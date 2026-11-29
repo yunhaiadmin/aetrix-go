@@ -1,0 +1,170 @@
+package workers
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RedisMini 是框架的最小 Redis 客户端：只实现工人框架当下需要的
+// GET（含连接期 AUTH/SELECT），供前台活跃闸这类「读一个键」的场景。
+// 不做连接池、不做重试轰炸：每次 Get 现连现用（调用频率是轮次级）。
+// 重度 Redis 场景（扫描队列等）留第 4 步评估是否引入 go-redis
+// （规格 §8）。
+type RedisMini struct {
+	addr string
+	user string
+	pass string
+	db   int
+}
+
+// RedisFromURL 解析 redis://[user[:pass]@]host[:port][/db]。
+// 空串返回 (nil, nil) 表示未配置。
+func RedisFromURL(raw string) (*RedisMini, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse REDIS_URL: %w", err)
+	}
+	if u.Scheme != "redis" && u.Scheme != "rediss" {
+		return nil, fmt.Errorf("unsupported REDIS_URL scheme %q", u.Scheme)
+	}
+	r := &RedisMini{addr: u.Host}
+	if r.addr == "" {
+		r.addr = "127.0.0.1:6379"
+	}
+	if !strings.Contains(r.addr, ":") {
+		r.addr += ":6379"
+	}
+	if u.User != nil {
+		r.user = u.User.Username()
+		r.pass, _ = u.User.Password()
+	}
+	if p := strings.Trim(u.Path, "/"); p != "" {
+		if n, err := strconv.Atoi(p); err == nil {
+			r.db = n
+		}
+	}
+	return r, nil
+}
+
+type respConn struct {
+	conn net.Conn
+	rd   *bufio.Reader
+}
+
+func (r *RedisMini) dial(ctx context.Context) (*respConn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", r.addr)
+	if err != nil {
+		return nil, err
+	}
+	c := &respConn{conn: conn, rd: bufio.NewReader(conn)}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	}
+	fail := func(err error) (*respConn, error) {
+		conn.Close()
+		return nil, err
+	}
+	if r.pass != "" {
+		args := []string{"AUTH"}
+		if r.user != "" {
+			args = append(args, r.user)
+		}
+		args = append(args, r.pass)
+		if _, err := c.cmd(args...); err != nil {
+			return fail(fmt.Errorf("redis AUTH: %w", err))
+		}
+	}
+	if r.db != 0 {
+		if _, err := c.cmd("SELECT", strconv.Itoa(r.db)); err != nil {
+			return fail(fmt.Errorf("redis SELECT: %w", err))
+		}
+	}
+	return c, nil
+}
+
+// cmd 发一条命令并读一个回复（只支持简单字符串/整数/批量字符串）。
+func (c *respConn) cmd(args ...string) (any, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "*%d\r\n", len(args))
+	for _, a := range args {
+		fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(a), a)
+	}
+	if _, err := c.conn.Write([]byte(b.String())); err != nil {
+		return nil, err
+	}
+	return c.readReply()
+}
+
+func (c *respConn) readReply() (any, error) {
+	line, err := c.rd.ReadString(10) // 10 = LF
+	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if line == "" {
+		return nil, errors.New("empty redis reply")
+	}
+	switch line[0] {
+	case 43: // +
+		return line[1:], nil
+	case 58: // :
+		return strconv.ParseInt(line[1:], 10, 64)
+	case 45: // -
+		return nil, errors.New("redis error: " + line[1:])
+	case 36: // $
+		n, err := strconv.Atoi(line[1:])
+		if err != nil {
+			return nil, err
+		}
+		if n < 0 {
+			return nil, nil
+		}
+		buf := make([]byte, n+2)
+		total := 0
+		for total < len(buf) {
+			m, err := c.rd.Read(buf[total:])
+			if err != nil {
+				return nil, err
+			}
+			total += m
+		}
+		return string(buf[:n]), nil
+	}
+	return nil, fmt.Errorf("unexpected redis reply %q", line[:1])
+}
+
+// Get 读一个键；键不存在返回 ("", false, nil)；任何连接/协议错误
+// 返回 error，调用方按各自降级口径处理（绝不 panic）。
+func (r *RedisMini) Get(ctx context.Context, key string) (string, bool, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer c.conn.Close()
+	v, err := c.cmd("GET", key)
+	if err != nil {
+		return "", false, err
+	}
+	if v == nil {
+		return "", false, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", false, fmt.Errorf("unexpected GET reply type %T", v)
+	}
+	return s, true, nil
+}
