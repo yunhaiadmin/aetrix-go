@@ -10,6 +10,10 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-worker ./cmd/worker
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates
+# 运行层须含 ffmpeg（含 ffprobe）与 mediainfo：episode_still 截帧调
+# ffmpeg 子进程、probe 的 ffprobe/MediaInfo 兜底也调子进程；对拍在
+# 装有它们的宿主机上跑、容器里没有会静默失败（缺 ffmpeg 时截帧记
+# 「截帧失败」耗尝试次数，2 次后不再重试）。不要为了省体积再拆掉。
+RUN apk add --no-cache ca-certificates ffmpeg mediainfo
 COPY --from=build /out/aetrix-worker /usr/local/bin/aetrix-worker
 ENTRYPOINT ["/usr/local/bin/aetrix-worker"]
