@@ -522,3 +522,77 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
   与第 1 步同口径靠单元测试 + 代码等价）；随机排序分支只验形状；
   库级语言/动态库/虚拟库封面派生在夹具内未设数据（由单元测试与
   代码走读覆盖，生产灰度阶段再验）。
+
+## 19. 部署（第 2 步后半段·上定夺，2026-11-29）
+
+### 19.1 部署形态
+
+- Docker 容器，与主栈同 compose 项目（aetrix-portal）、独立
+  compose 文件 `deploy/docker-compose.go-readapi.yml`，服务名
+  `aetrix-go-readapi`，监听 :18082 只在项目内网、**不发布
+  端口**。镜像 `deploy/Dockerfile.readapi`：多阶段构建静态
+  二进制 + alpine 运行层（ca-certificates 供图片代理腿 https
+  上游校验）。
+- 本步**零用户流量**：容器只待命 + 内网对拍抽查。灰度接线
+  （cedar-stack 侧开关把一部分只读请求转 Go）是后半段·下，
+  须另行定夺开关家族与落点，本节不含、生产不预置任何开关行。
+- 停用 = 该 compose 文件 down，不动其他服务；无开关、无写
+  路径，回滚即停容器。
+
+### 19.2 env 口径
+
+- env 与 api 同一份 .env（EMBY_SERVER_ID / EMBY_PUBLIC_URL /
+  EMBY_IMAGE_DIR / EMBY_LOCALIZE_IMAGES / EMBY_IMAGE_WEBP 等
+  与 Python 同值同义，见 §15），`environment` 只覆盖
+  `READAPI_GO_ADDR=:18082` 一键。
+- DATABASE_URL 例外：生产 .env 无此键（主栈由 compose
+  environment 注入 api 容器），readapi 必需之，经同目录
+  `.env.go-readapi` 单独注入（从在跑的 api 容器环境提取、
+  值不入仓、权限 600）；缺失时容器直接退出，落地必须验在位。
+- 时区：令牌/订阅时刻比较用进程本地墙钟对库内 naive 时间
+  戳（§16 第 3 条），Go 容器与 api 容器同为 UTC，口径一致。
+
+### 19.3 数据卷
+
+- 与 api 共用 `aetrix_data:/data`：图片本地目录
+  `EMBY_IMAGE_DIR=/data/images` 在卷内。Go 侧只读命中既有
+  落盘图；变体派生缓存落盘为例外（内容寻址、与 Python
+  resized_variant 同性质，§17 第 10 条）。不写库、不写
+  队列、不下载落盘原图（§16 第 1 条）。
+
+### 19.4 生产落地与内网对拍抽查记录
+
+- 落地（2026-11-29）：构建基于分支 head a601245（PR #5，
+  parent 审查合并前的预落地，与第 1 步同例）；镜像在 muse
+  构建 `aetrix-go-readapi:step2`（ID
+  sha256:17d44dc88577…，43.2MB），导入生产后镜像 ID 一致。
+  /opt/aetrix-go-src 已切到 a601245；`.env.go-readapi`
+  （仅 DATABASE_URL，从 api 容器环境提取，600）在位；
+  容器 aetrix-go-readapi healthy（healthcheck /api/health
+  通过），:18082 未发布端口，零用户流量。
+- 抽查方法：给 xiaye（user 1）自签临时令牌行
+  （emby_api_tokens，sha256 入库）打两侧同一批请求，验后
+  删行、复查残留 0。共 12 项，结果：
+  - PASS（5）：华语电影条目分页、剧集集挑选列表、条目图
+    （字节级一致 124,747B、sha256 同）、三个动态库的条目
+    列表 ×3。
+  - 差异（7），均为 Go 侧未覆盖/口径差，不影响本步零流量
+    落地，但灰度（后半段·下）前必须处理：
+    1. 动态库封面：三库（15/16/17）封面图 Go 均 404，
+       Python 200 webp（约 200–250KB 派生拼贴）；Views 里
+       三库的 Etag 与 ImageTags.Primary 亦因此不同
+       （Python 为派生 tag、Go 为占位 '1'）。即动态库封面
+       派生未在 Go 实现（§18 未覆盖项，生产坐实）。
+    2. 人物图：抽查演员 Python 200 webp（6,088B）、Go
+       404。夹具内本地人物图曾 PASS，生产此例未命中，
+       根因未定（疑与该演员图来源形态有关），待查。
+    3. 详情 MediaStreams 字段缺失：电影与剧集详情里
+       PixelFormat / Profile / VideoRange / BitRate /
+       ChannelLayout / DisplayTitle / SampleFormat /
+       SampleRate 等字段 Python 有、Go 未出（夹具种子流
+       无这些探测字段，故夹具对拍未暴露）。另
+       FrameRate / PlayedPercentage 有 25.0 vs 25 类 JSON
+       数字表示差（语义等价）。
+- 未覆盖：远程图代理成功路径（同 §18 口径）；Views 其余
+  库条目未逐项穷尽比对（差异清单有条数上限，已见差异均
+  集中在三个动态库条目）。
