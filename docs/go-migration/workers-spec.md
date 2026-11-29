@@ -345,3 +345,118 @@ NULL、16x16 极小 PNG（临界体积）、带 alpha 的 PNG。
   满程＋SIGTERM 优雅停，go build/vet/test 全绿。首次启动的
   重启循环容器已在修复后 force-recreate 换代，本条记录的
   验证值均取自修复后容器。
+
+## 10. 第二个工人：媒体信息探测 probe（2026-11-30 落地草稿）
+
+范围：cedar-stack 的 probe_worker（队列认领/triage/回收/调度/熔断/
+结局分类/写回/轨道替换/章节与片段同步/mediainfo JSON 持久化/状态
+发布）＋ scanner.probe_metadata 全跳序（登录页预检、头尾探测含
+L-045、双 Range 摘 moov、有界整拉、MediaInfo 兜底）＋ mounts 解析
+的 local 与 rclone 两 provider ＋ variant_availability 变体探活。
+代码：internal/workers/probe 与 internal/workers/variantprobe；
+框架闸 GO_WORKER_PROBE_ENABLED / GO_WORKER_VARIANT_PROBE_ENABLED
+（默认关），外加 Python 同名总开关 PROBE_ONDEMAND_ENABLED /
+VARIANT_AVAILABILITY_PROBE_ENABLED 在 Runner 内再查一层。框架
+RedisMini 为此加了 SetEX（状态发布写 rb:aetrix:probe:status，
+TTL 180 与 Python 一致）。
+
+### 10.1 语义对齐要点（逐项核对 Python 源码）
+
+- 认领谓词、排序（probe_priority DESC, id DESC）、FOR UPDATE
+  SKIP LOCKED、triage 四动作（含 NULL→pending 时 priority 直接
+  置 500、近 30 天播放提权 800）、残留 probing 回收（TTL 900s、
+  启动全量）、配额判死复活（1800s、[quota] 前缀、attempts 清零、
+  +86400s）、暂停键 probe_worker_paused（10s 缓存）均逐字对齐。
+- 结局分类顺序与全部错误文案逐字对齐（含 mark_retry 的
+  60×2^n×uniform(0.8,1.2) 退避、mark_long_retry 的
+  86400×uniform(0.7,1.3) 与 [kind] 前缀、auth 上限 2 次写死、
+  超时达上限转 kind=timeout 长退避）。probe_one 的 iso→degraded
+  捷径不在工人路径，未带入。
+- 写回：只写非空/>0；轨道先删内封行再插入（列白名单＋按真实列宽
+  截断＋外挂撞号顺延）；章节/轨道写失败按 Python 口径吞掉只记
+  日志、不回滚条目级结果；兄弟行（同库同路径 pending/failed/
+  NULL）同步标量＋轨道＋章节＋收尾；persist 指纹以 DB 列为准
+  （size 两侧非 0 且相等、mtime 两侧非 0 才比对差 ≤1s），恢复
+  只填空。
+- 探测管线：ffprobe 参数、Range 注入、头尾窗口与 EBML 只取头
+  窗＋截断（L-045）、头尾超时从熔断计数摘除、双 Range 的 moov
+  摘取与 mdat 长度改写、自适应补尾、整拉上限与截断剥 size/
+  bit_rate、合成 format 的 size/bit_rate 还原、HTTP 错误码提取
+  与 _FFPROBE_HTTP_ERRORS 文案表、MediaInfo 兜底（仅本机、且
+  最后一跳 ffprobe 非超时才跑；Duration 取 float/1000 系 Python
+  原样，见 10.3 注记）均对齐。
+- 变体探活：采样（24h 窗口、ok 事件、最新 500 条去重）、
+  variant_key、状态机（unknown 不建行/只推 checked、ok 复位、
+  连续失败达阈值才翻 unavailable 且 unavailable_since 只记
+  首次）、HTTP 分类（206 ok、200 看 Content-Type、401/403
+  credential、404 unknown、其余 remote_unavailable）对齐。
+
+### 10.2 对拍结果（tools/workers-parity/probe/）
+
+夹具：ffmpeg 确定性媒体（普通 mp4、多轨带章节 mkv、EBML 头后
+大空洞 24MiB mkv、损坏文件）＋ 本地 HTTP 端点（Range/登录页/
+403/404/429/500/rclone rc 形态）；种子 25 条覆盖认领边界、
+结局分类六路、兄弟行、suppressed 片段、persist 恢复、残留
+probing 回收、变体采样。
+
+- 终态逐字段全等（PARITY OK）：条目状态/attempts/错误文案/
+  编码/尺寸/码率/时长/moov、轨道行全字段、片段行、chapters_json、
+  变体可用性行，两侧一致；next_retry_at 按窗口类别比对（普通
+  重试与 24h 长退避均为带抖动的窗口值，逐字不可比）。
+- L-045 专项：hole.mkv（24MiB、真实内容在头部）两侧均走头尾
+  路径秒级完成、时长/码率一致（码率经合成 format 还原：
+  372731×6=2236386），无超时、无熔断误记。
+- 损坏文件：两侧均 3 次上限判 failed，文案一致。
+- 基准队列 120 条的终态亦全等。
+
+### 10.3 基准（同队列 120 个小 mp4，muse 实测 /usr/bin/time -v）
+
+| 形态 | 墙钟 | RSS 峰值 |
+|---|---|---|
+| Python 现行（串行 process_item 循环） | 17.66s | 123MB |
+| Go 并发 6（默认 PROBE_WORKERS） | 5.97s | 53MB |
+| Go 并发 1 | 9.65s | 53MB |
+
+同并发 1 下 Go 约为 Python 串行的 0.55 倍墙钟；RSS 约为 43%。
+注记：MediaInfo 的 Duration 在 Python 源码里就是
+float(Duration)/1000（疑似原作者笔误，但生产口径如此），Go
+照抄以保持写回值一致；该兜底仅本机文件且 muse/生产均以
+ffprobe 为主路径，实际触发面极小，修正与否待 parent 定夺。
+
+### 10.4 blurhash 口径纠正
+
+任务书原写「probe 含 blurhash 生成」与源码不符：probe 全链不产
+blurhash——poster_blur_hash/backdrop_blur_hash 由 enrich 的
+blurhash_patrol 与 episode_still 落图时计算。Go probe 同口径不
+写这两列；对拍中两侧该两列均保持种子原值。blurhash 移植归
+episode_still 批次（第 3 步第三个工人）。
+
+### 10.5 偏差清单（与 Python 的已知差异，等审查定夺）
+
+- D-1 凭据型 provider 未移植：Pan115（Cookie/换链）、Drive
+  （SA 池）、yun139 的 resolve 依赖第 4 步凭据子系统，本批未
+  搬。Go 侧处置：这类挂载的条目在解析期返回内部 kind=deferred，
+  processItem 无损放回 pending（不计 attempts、不写
+  probe_last_error），仅进程内计数。生产现行 storage_mounts
+  只有 rclone 两条（MP/paul_emby），对当前生产队列无实际影响；
+  切换前须先落第 4 步凭据子系统或确认队列无此类挂载条目。
+- D-2 变体探活的 drive_relay/drive_direct 目标：Go 侧跳过不
+  记账（Python 会取 SA token 探活、无 token 时记
+  credential_error）。若按 Python 落账会把未移植凭据误报成
+  变体不可用，故宁可不记；待 drive_auth 移植后对齐。
+- D-3 .strm 与 Drive 目标的 SA Bearer 头缺失：Go 只附
+  User-Agent（MOUNT_UA env 链已对齐）；私有 Drive 文件经 .strm
+  探测会拿到登录页/403 走长退避，不会误判死。
+- D-4 validate_remote_url 不做 DNS pinning（Python 返回 pinning
+  结果但探测链不消费），校验口径（scheme/内嵌凭据/私网拒绝）
+  一致。
+- D-5 变体探活不走 mounts 的解析缓存（Python fetch 经
+  resolve_play_target 有 30s 列举缓存）：Go 每轮现解析，结果
+  等价，仅请求量略增（探活为 5 分钟一轮、每轮 ≤20 目标）。
+- D-6 调度器形态：Go 用「按轮认领一批（min(PROBE_CLAIM_BATCH,
+  有效并发×PROBE_BACKLOG_FACTOR)）→ FanOut 扇出、任务内等挂载
+  槽位（超 PROBE_BUFFER_MAX_SEC 放回）」，非 Python 的常驻线程
+  池＋本地缓冲队列；提交节流（SubmitPacer）、播放降并发、空
+  队列退避、单并发冷却均已复刻，DB 状态流转与计数口径一致；
+  runtime_status 的 buffered 恒 0（无常驻缓冲），其余键与
+  Python 同名同义，另附 statuses/total 两键。

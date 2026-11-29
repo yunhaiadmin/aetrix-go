@@ -22,6 +22,8 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/variantprobe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
 )
 
@@ -80,6 +82,14 @@ func main() {
 		}
 	}()
 
+	// Redis（前台闸/状态发布共用）：地址非法只降级，不拦工人启动
+	// （与 Python Redis 不可用时降级同口径）。
+	redis, err := workers.RedisFromURL(cfg.Get("REDIS_URL", ""))
+	if err != nil {
+		log.Warn("REDIS_URL invalid, redis features degraded", "error", err)
+		redis = nil
+	}
+
 	// 试点工人：WebP 存量转换（规格 §4）。
 	if taskEnabled(cfg, "WEBP_BACKFILL") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "WEBP_BACKFILL")
@@ -88,17 +98,42 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
-		redis, err := workers.RedisFromURL(cfg.Get("REDIS_URL", ""))
-		if err != nil {
-			// Redis 地址非法只降级前台闸，不拦工人启动（与 Python
-			// Redis 不可用时降级同口径）。
-			log.Warn("REDIS_URL invalid, foreground gate degraded", "error", err)
-			redis = nil
-		}
 		sup.Register(webpbackfill.New(
 			webpbackfill.ConfigFromEnv(cfg),
 			webpbackfill.NewPgStore(pool),
 			redis, log))
+	}
+
+	// 第二个工人：媒体信息探测（规格 §10），含变体可用性探活。
+	if taskEnabled(cfg, "PROBE") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "PROBE")
+		if err != nil {
+			log.Error("probe pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		pcfg := probe.ConfigFromEnv(cfg)
+		sup.Register(probe.New(
+			pcfg,
+			probe.NewPgStore(pool, pcfg, log),
+			workers.NewSysConfig(pool),
+			redis, log))
+	}
+	if taskEnabled(cfg, "VARIANT_PROBE") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "VARIANT_PROBE")
+		if err != nil {
+			log.Error("variant_probe pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		vcfg := variantprobe.ConfigFromEnv(cfg)
+		pcfg := probe.ConfigFromEnv(cfg)
+		pstore := probe.NewPgStore(pool, pcfg, log)
+		sup.Register(variantprobe.New(
+			vcfg,
+			variantprobe.NewPgStore(pool, vcfg.FailureThreshold),
+			probe.NewResolver(pstore, pcfg),
+			log))
 	}
 
 	if len(sup.Names()) == 0 {
