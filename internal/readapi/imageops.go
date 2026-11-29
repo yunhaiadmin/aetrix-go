@@ -544,22 +544,19 @@ func verifyOutboundURL(ctx context.Context, rawurl string) error {
 // proxyRemoteImage 对齐 _proxy_remote_image：逐跳校验、手动跟随
 // ≤5 跳、10 秒超时。返回最终响应（状态码由调用方 raise_for_status）。
 func (s *Server) proxyRemoteImage(ctx context.Context, src string) (body []byte, contentType string, status int, err error) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	// 复用 Server.proxyClient（审计 8a）：连接复用、请求带 ctx，调用方
+	// 断开可取消出站抓取；重定向语义不变——client 不自动跟随，逐跳
+	// Location 由本函数拿回后经 verifyOutboundURL 再校验。
 	current := src
 	for hop := 0; hop <= 5; hop++ {
 		if verr := verifyOutboundURL(ctx, current); verr != nil {
 			return nil, "", 0, verr
 		}
-		req, rerr := http.NewRequest(http.MethodGet, current, nil)
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, current, nil)
 		if rerr != nil {
 			return nil, "", 0, rerr
 		}
-		resp, gerr := client.Do(req)
+		resp, gerr := s.proxyClient.Do(req)
 		if gerr != nil {
 			return nil, "", 0, gerr
 		}

@@ -33,6 +33,23 @@ type Meta struct {
 	UpdatedAt    float64 `json:"updated_at"`
 }
 
+// hotStats 是进程内计数器：类型化原子（Go 1.19+ 惯例，审计 1b），
+// 与对外快照 Stats（纯 int64，可安全按值传递）分开。
+type hotStats struct {
+	HitRequests     atomic.Int64
+	HitBytes        atomic.Int64
+	MissRequests    atomic.Int64
+	SegmentsWritten atomic.Int64
+	SegmentsDropped atomic.Int64
+	SegmentsEvicted atomic.Int64
+	PrefetchFetched atomic.Int64
+	PrefetchBytes   atomic.Int64
+	PrefetchBlocks  atomic.Int64
+	PrefetchFetchMs atomic.Int64
+	PartialRequests atomic.Int64
+	PartialBytes    atomic.Int64
+}
+
 // Stats 是进程内统计快照，键与 Python stats() 一致。
 type Stats struct {
 	HitRequests     int64 `json:"hit_requests"`
@@ -74,7 +91,7 @@ type HotCache struct {
 	cfg   Config
 	store MaxBytesStore
 
-	stats Stats // 字段一律走 atomic
+	stats hotStats
 
 	capMu     sync.Mutex
 	capValue  int64
@@ -148,37 +165,37 @@ func (h *HotCache) MaxBytes() int64 {
 // Stats 返回统计快照。
 func (h *HotCache) Stats() Stats {
 	return Stats{
-		HitRequests:     atomic.LoadInt64(&h.stats.HitRequests),
-		HitBytes:        atomic.LoadInt64(&h.stats.HitBytes),
-		MissRequests:    atomic.LoadInt64(&h.stats.MissRequests),
-		SegmentsWritten: atomic.LoadInt64(&h.stats.SegmentsWritten),
-		SegmentsDropped: atomic.LoadInt64(&h.stats.SegmentsDropped),
-		SegmentsEvicted: atomic.LoadInt64(&h.stats.SegmentsEvicted),
-		PrefetchFetched: atomic.LoadInt64(&h.stats.PrefetchFetched),
-		PrefetchBytes:   atomic.LoadInt64(&h.stats.PrefetchBytes),
-		PrefetchBlocks:  atomic.LoadInt64(&h.stats.PrefetchBlocks),
-		PrefetchFetchMs: atomic.LoadInt64(&h.stats.PrefetchFetchMs),
-		PartialRequests: atomic.LoadInt64(&h.stats.PartialRequests),
-		PartialBytes:    atomic.LoadInt64(&h.stats.PartialBytes),
+		HitRequests:     h.stats.HitRequests.Load(),
+		HitBytes:        h.stats.HitBytes.Load(),
+		MissRequests:    h.stats.MissRequests.Load(),
+		SegmentsWritten: h.stats.SegmentsWritten.Load(),
+		SegmentsDropped: h.stats.SegmentsDropped.Load(),
+		SegmentsEvicted: h.stats.SegmentsEvicted.Load(),
+		PrefetchFetched: h.stats.PrefetchFetched.Load(),
+		PrefetchBytes:   h.stats.PrefetchBytes.Load(),
+		PrefetchBlocks:  h.stats.PrefetchBlocks.Load(),
+		PrefetchFetchMs: h.stats.PrefetchFetchMs.Load(),
+		PartialRequests: h.stats.PartialRequests.Load(),
+		PartialBytes:    h.stats.PartialBytes.Load(),
 	}
 }
 
 // NoteHit / NoteMiss / NotePartial / NotePrefetch* 与 Python note_* 对应。
 func (h *HotCache) NoteHit(n int64) {
-	atomic.AddInt64(&h.stats.HitRequests, 1)
-	atomic.AddInt64(&h.stats.HitBytes, n)
+	h.stats.HitRequests.Add(1)
+	h.stats.HitBytes.Add(n)
 }
-func (h *HotCache) NoteMiss() { atomic.AddInt64(&h.stats.MissRequests, 1) }
+func (h *HotCache) NoteMiss() { h.stats.MissRequests.Add(1) }
 func (h *HotCache) NotePartial(n int64) {
-	atomic.AddInt64(&h.stats.PartialRequests, 1)
-	atomic.AddInt64(&h.stats.PartialBytes, n)
+	h.stats.PartialRequests.Add(1)
+	h.stats.PartialBytes.Add(n)
 }
-func (h *HotCache) notePrefetchFetched() { atomic.AddInt64(&h.stats.PrefetchFetched, 1) }
+func (h *HotCache) notePrefetchFetched() { h.stats.PrefetchFetched.Add(1) }
 func (h *HotCache) notePrefetchBlock(fetchMs int64) {
-	atomic.AddInt64(&h.stats.PrefetchBlocks, 1)
-	atomic.AddInt64(&h.stats.PrefetchFetchMs, fetchMs)
+	h.stats.PrefetchBlocks.Add(1)
+	h.stats.PrefetchFetchMs.Add(fetchMs)
 }
-func (h *HotCache) notePrefetchBytes(n int64) { atomic.AddInt64(&h.stats.PrefetchBytes, n) }
+func (h *HotCache) notePrefetchBytes(n int64) { h.stats.PrefetchBytes.Add(n) }
 
 // ---------------------------------------------------------------------------
 // 身份代际（_GEN 的移植）
@@ -796,7 +813,7 @@ func (h *HotCache) SubmitSegment(identity string, idx int64, data []byte, totalS
 	}
 	if free, err := diskFreeBytes(h.cfg.HotCacheDir); err == nil {
 		if free < h.cfg.HotCacheMinFreeBytes {
-			atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+			h.stats.SegmentsDropped.Add(1)
 			return false
 		}
 	} // 盘信息读不到不拦投递（与 Python 一致）
@@ -812,7 +829,7 @@ func (h *HotCache) SubmitSegment(identity string, idx int64, data []byte, totalS
 	case h.writeCh <- item:
 		return true
 	default:
-		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		h.stats.SegmentsDropped.Add(1)
 		return false
 	}
 }
@@ -837,7 +854,7 @@ func (h *HotCache) writerLoop() {
 
 func (h *HotCache) writeOne(item writeItem) {
 	if h.generation(item.identity) != item.gen {
-		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		h.stats.SegmentsDropped.Add(1)
 		return
 	}
 	path := h.segmentPath(item.identity, item.idx)
@@ -849,7 +866,7 @@ func (h *HotCache) writeOne(item writeItem) {
 		}
 	}()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		h.stats.SegmentsDropped.Add(1)
 		return
 	}
 	var oldSize int64
@@ -857,24 +874,24 @@ func (h *HotCache) writeOne(item writeItem) {
 		oldSize = st.Size()
 	}
 	if err := os.WriteFile(tmp, item.data, 0o644); err != nil {
-		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		h.stats.SegmentsDropped.Add(1)
 		return
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		h.stats.SegmentsDropped.Add(1)
 		return
 	}
 	written = true
 	if h.generation(item.identity) != item.gen {
 		// 写入期间身份被失效：这段是旧校验器的字节，删掉不计账。
 		_ = os.Remove(path)
-		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		h.stats.SegmentsDropped.Add(1)
 		return
 	}
 	now := time.Now()
 	_ = os.Chtimes(path, now, now)
 	h.addTotal(int64(len(item.data)) - oldSize)
-	atomic.AddInt64(&h.stats.SegmentsWritten, 1)
+	h.stats.SegmentsWritten.Add(1)
 	h.evictIfNeeded()
 }
 
@@ -914,7 +931,7 @@ func (h *HotCache) evictIfNeeded() {
 		if err := os.Remove(e.path); err == nil {
 			total -= e.size
 			h.addTotal(-e.size)
-			atomic.AddInt64(&h.stats.SegmentsEvicted, 1)
+			h.stats.SegmentsEvicted.Add(1)
 		}
 	}
 }
