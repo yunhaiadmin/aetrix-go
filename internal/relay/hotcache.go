@@ -1,0 +1,920 @@
+package relay
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// 本文件是 relay_hot_cache.py 的逐项移植：落盘布局、元数据、代际、
+// 写队列、总字节记账、LRU 淘汰、统计键全部同名同义。所有公开函数
+// fail-open（出错按未命中/丢弃处理，绝不把异常带进播放路径）。
+
+// Meta 是身份元数据（meta.json）。字段名与 Python 落盘 JSON 逐字一致
+// （可与 Python 侧互读同一缓存目录）。Python 里缺失的校验器写 null，
+// 这里用指针承接。
+type Meta struct {
+	Identity     string  `json:"identity"`
+	TotalSize    int64   `json:"total_size"`
+	ETag         *string `json:"etag"`
+	LastModified *string `json:"last_modified"`
+	ContentType  *string `json:"content_type"`
+	UpdatedAt    float64 `json:"updated_at"`
+}
+
+// Stats 是进程内统计快照，键与 Python stats() 一致。
+type Stats struct {
+	HitRequests     int64 `json:"hit_requests"`
+	HitBytes        int64 `json:"hit_bytes"`
+	MissRequests    int64 `json:"miss_requests"`
+	SegmentsWritten int64 `json:"segments_written"`
+	SegmentsDropped int64 `json:"segments_dropped"`
+	SegmentsEvicted int64 `json:"segments_evicted"`
+	PrefetchFetched int64 `json:"prefetch_fetched"`
+	PrefetchBytes   int64 `json:"prefetch_bytes"`
+	PrefetchBlocks  int64 `json:"prefetch_blocks"`
+	PrefetchFetchMs int64 `json:"prefetch_fetch_ms"`
+	PartialRequests int64 `json:"partial_requests"`
+	PartialBytes    int64 `json:"partial_bytes"`
+}
+
+// MaxBytesStore 是 SystemConfig 字符串读口（relay_hot_cache_max_bytes）。
+type MaxBytesStore interface {
+	GetValue(key string) (value string, found bool)
+}
+
+type genEntry struct {
+	gen     int64
+	touched float64 // monotonic seconds
+}
+
+type writeItem struct {
+	identity string
+	idx      int64
+	data     []byte
+	total    int64
+	gen      int64
+	barrier  chan struct{} // 非 nil 时是 flush 栅栏
+}
+
+// HotCache 是一个热缓存池实例（Python 侧是模块级单例；Go 侧按实例，
+// 生产由 cmd/relay 建一个，与单例语义等价）。
+type HotCache struct {
+	cfg   Config
+	store MaxBytesStore
+
+	stats Stats // 字段一律走 atomic
+
+	capMu     sync.Mutex
+	capValue  int64
+	capAt     time.Time
+	capCached bool
+
+	genMu sync.Mutex
+	gens  map[string]genEntry
+
+	totalMu    sync.Mutex
+	totalKnown bool
+	totalBytes int64
+	totalDir   string
+
+	writeCh   chan writeItem
+	startOnce sync.Once
+
+	pfMu       sync.Mutex
+	pfInflight map[string]*prefetchTask
+	pfSem      chan struct{}
+}
+
+// NewHotCache 建池。store 为 nil 时 max_bytes 恒回默认 20GiB。
+func NewHotCache(cfg Config, store MaxBytesStore) *HotCache {
+	return &HotCache{
+		cfg:        cfg,
+		store:      store,
+		gens:       make(map[string]genEntry),
+		pfInflight: make(map[string]*prefetchTask),
+		pfSem:      make(chan struct{}, cfg.PrefetchConcurrency),
+	}
+}
+
+// Enabled 对齐 enabled()：总开关开且缓存目录非空。
+func (h *HotCache) Enabled() bool {
+	return h.cfg.HotCacheEnabled && h.cfg.HotCacheDir != ""
+}
+
+// MaxBytes 对齐 max_bytes()：SystemConfig 热读（60 秒进程内缓存）、
+// 无行/非法/读失败回默认 20GiB、钳 [0, 1e15]、0=关缓存。
+func (h *HotCache) MaxBytes() int64 {
+	now := time.Now()
+	h.capMu.Lock()
+	if h.capCached && now.Sub(h.capAt) < 60*time.Second {
+		v := h.capValue
+		h.capMu.Unlock()
+		return v
+	}
+	h.capMu.Unlock()
+
+	value := int64(defaultHotCacheMaxBytes)
+	if h.store != nil {
+		if raw, found := h.store.GetValue(hotCacheMaxBytesConfigKey); found {
+			if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+				value = n
+			}
+		}
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > hotCacheMaxBytesCeil {
+		value = hotCacheMaxBytesCeil
+	}
+	h.capMu.Lock()
+	h.capValue, h.capAt, h.capCached = value, now, true
+	h.capMu.Unlock()
+	return value
+}
+
+// Stats 返回统计快照。
+func (h *HotCache) Stats() Stats {
+	return Stats{
+		HitRequests:     atomic.LoadInt64(&h.stats.HitRequests),
+		HitBytes:        atomic.LoadInt64(&h.stats.HitBytes),
+		MissRequests:    atomic.LoadInt64(&h.stats.MissRequests),
+		SegmentsWritten: atomic.LoadInt64(&h.stats.SegmentsWritten),
+		SegmentsDropped: atomic.LoadInt64(&h.stats.SegmentsDropped),
+		SegmentsEvicted: atomic.LoadInt64(&h.stats.SegmentsEvicted),
+		PrefetchFetched: atomic.LoadInt64(&h.stats.PrefetchFetched),
+		PrefetchBytes:   atomic.LoadInt64(&h.stats.PrefetchBytes),
+		PrefetchBlocks:  atomic.LoadInt64(&h.stats.PrefetchBlocks),
+		PrefetchFetchMs: atomic.LoadInt64(&h.stats.PrefetchFetchMs),
+		PartialRequests: atomic.LoadInt64(&h.stats.PartialRequests),
+		PartialBytes:    atomic.LoadInt64(&h.stats.PartialBytes),
+	}
+}
+
+// NoteHit / NoteMiss / NotePartial / NotePrefetch* 与 Python note_* 对应。
+func (h *HotCache) NoteHit(n int64) {
+	atomic.AddInt64(&h.stats.HitRequests, 1)
+	atomic.AddInt64(&h.stats.HitBytes, n)
+}
+func (h *HotCache) NoteMiss() { atomic.AddInt64(&h.stats.MissRequests, 1) }
+func (h *HotCache) NotePartial(n int64) {
+	atomic.AddInt64(&h.stats.PartialRequests, 1)
+	atomic.AddInt64(&h.stats.PartialBytes, n)
+}
+func (h *HotCache) notePrefetchFetched() { atomic.AddInt64(&h.stats.PrefetchFetched, 1) }
+func (h *HotCache) notePrefetchBlock(fetchMs int64) {
+	atomic.AddInt64(&h.stats.PrefetchBlocks, 1)
+	atomic.AddInt64(&h.stats.PrefetchFetchMs, fetchMs)
+}
+func (h *HotCache) notePrefetchBytes(n int64) { atomic.AddInt64(&h.stats.PrefetchBytes, n) }
+
+// ---------------------------------------------------------------------------
+// 身份代际（_GEN 的移植）
+// ---------------------------------------------------------------------------
+
+func monoSeconds() float64 {
+	return float64(time.Now().UnixNano()) / 1e9
+}
+
+func (h *HotCache) generation(identity string) int64 {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	e, ok := h.gens[identity]
+	if !ok {
+		return 0
+	}
+	e.touched = monoSeconds()
+	h.gens[identity] = e
+	return e.gen
+}
+
+// CurrentGeneration 对齐 current_generation()。
+func (h *HotCache) CurrentGeneration(identity string) int64 { return h.generation(identity) }
+
+func (h *HotCache) bumpGeneration(identity string) int64 {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	e := h.gens[identity]
+	e.gen++
+	e.touched = monoSeconds()
+	h.gens[identity] = e
+	h.pruneGenerationsLocked()
+	return e.gen
+}
+
+func (h *HotCache) pruneGenerationsLocked() {
+	if len(h.gens) <= generationDictCeil {
+		return
+	}
+	now := monoSeconds()
+	for id, e := range h.gens {
+		if now-e.touched >= generationIdleTTLSeconds {
+			delete(h.gens, id)
+		}
+	}
+	if len(h.gens) <= generationDictCeil {
+		return
+	}
+	type kv struct {
+		id string
+		e  genEntry
+	}
+	entries := make([]kv, 0, len(h.gens))
+	for id, e := range h.gens {
+		entries = append(entries, kv{id, e})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].e.touched < entries[j].e.touched })
+	for _, en := range entries {
+		if len(h.gens) <= generationDictCeil {
+			break
+		}
+		if now-en.e.touched < 60.0 { // _GEN_PRUNE_MIN_IDLE_SEC
+			continue
+		}
+		if h.identityHasSegments(en.id) {
+			continue
+		}
+		delete(h.gens, en.id)
+	}
+}
+
+func (h *HotCache) identityHasSegments(identity string) bool {
+	names, err := os.ReadDir(h.identityDir(identity))
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n.Name(), "seg-") && strings.HasSuffix(n.Name(), ".bin") {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// 落盘布局与元数据
+// ---------------------------------------------------------------------------
+
+func (h *HotCache) identityDir(identity string) string {
+	sum := sha256.Sum256([]byte(identity))
+	return filepath.Join(h.cfg.HotCacheDir, hex.EncodeToString(sum[:]))
+}
+
+func (h *HotCache) metaPath(identity string) string {
+	return filepath.Join(h.identityDir(identity), "meta.json")
+}
+
+func (h *HotCache) segmentPath(identity string, idx int64) string {
+	return filepath.Join(h.identityDir(identity), fmt.Sprintf("seg-%08d.bin", idx))
+}
+
+// GetMeta 对齐 get_meta()：不存在/损坏/total<=0 一律 nil。
+func (h *HotCache) GetMeta(identity string) *Meta {
+	if identity == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(h.metaPath(identity))
+	if err != nil {
+		return nil
+	}
+	var wire struct {
+		Identity     string          `json:"identity"`
+		TotalSize    json.RawMessage `json:"total_size"`
+		ETag         *string         `json:"etag"`
+		LastModified *string         `json:"last_modified"`
+		ContentType  *string         `json:"content_type"`
+		UpdatedAt    float64         `json:"updated_at"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil
+	}
+	total := parseMetaTotal(wire.TotalSize)
+	if total <= 0 {
+		return nil
+	}
+	return &Meta{
+		Identity:     wire.Identity,
+		TotalSize:    total,
+		ETag:         wire.ETag,
+		LastModified: wire.LastModified,
+		ContentType:  wire.ContentType,
+		UpdatedAt:    wire.UpdatedAt,
+	}
+}
+
+// parseMetaTotal 近似 Python int(meta["total_size"])：接受整数、浮点与
+// 数字字符串。
+func parseMetaTotal(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	if n, err := strconv.ParseInt(string(raw), 10, 64); err == nil {
+		return n
+	}
+	if f, err := strconv.ParseFloat(string(raw), 64); err == nil {
+		return int64(f)
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+func (h *HotCache) writeMeta(identity string, meta *Meta) error {
+	dir := h.identityDir(identity)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, fmt.Sprintf(".meta-%d.tmp", os.Getpid()))
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, h.metaPath(identity))
+}
+
+// NoteValidators 对齐 note_validators()：总大小或校验器（双方都有值时）
+// 变了 → 整身份失效后重建元数据；一致 → 原样返回已存的。
+func (h *HotCache) NoteValidators(identity string, totalSize int64, etag, lastModified, contentType string) *Meta {
+	if identity == "" || totalSize <= 0 {
+		return nil
+	}
+	if !h.Enabled() || h.MaxBytes() <= 0 {
+		return nil
+	}
+	existing := h.GetMeta(identity)
+	if existing != nil {
+		same := existing.TotalSize == totalSize
+		if same && etag != "" && existing.ETag != nil && etag != *existing.ETag {
+			same = false
+		}
+		if same && lastModified != "" && existing.LastModified != nil && lastModified != *existing.LastModified {
+			same = false
+		}
+		if same {
+			return existing
+		}
+		h.Invalidate(identity)
+	}
+	meta := &Meta{
+		Identity:  identity,
+		TotalSize: totalSize,
+		UpdatedAt: float64(time.Now().UnixNano()) / 1e9,
+	}
+	if etag != "" {
+		meta.ETag = &etag
+	}
+	if lastModified != "" {
+		meta.LastModified = &lastModified
+	}
+	if contentType != "" {
+		meta.ContentType = &contentType
+	}
+	if err := h.writeMeta(identity, meta); err != nil {
+		return nil
+	}
+	return meta
+}
+
+// Invalidate 对齐 invalidate()：代际 +1 ＋删整个身份目录。
+func (h *HotCache) Invalidate(identity string) {
+	if identity == "" {
+		return
+	}
+	h.bumpGeneration(identity)
+	_ = os.RemoveAll(h.identityDir(identity))
+}
+
+// ---------------------------------------------------------------------------
+// 分段读
+// ---------------------------------------------------------------------------
+
+// SegmentExpectedLen 对齐 segment_expected_len()。
+func SegmentExpectedLen(totalSize, idx int64) int64 {
+	start := idx * SegmentSize
+	if start >= totalSize {
+		return 0
+	}
+	if rem := totalSize - start; rem < SegmentSize {
+		return rem
+	}
+	return SegmentSize
+}
+
+// SegmentPresent 对齐 segment_present()：在盘且长度精确。
+func (h *HotCache) SegmentPresent(identity string, meta *Meta, idx int64) bool {
+	exp := SegmentExpectedLen(meta.TotalSize, idx)
+	if exp <= 0 {
+		return false
+	}
+	st, err := os.Stat(h.segmentPath(identity, idx))
+	return err == nil && st.Size() == exp
+}
+
+type segPiece struct {
+	file *os.File
+	take int64
+}
+
+// segReader 顺序读多个已打开分段（各自已 seek 到段内起点）。
+type segReader struct {
+	pieces []segPiece
+	cur    int
+	off    int64 // 当前 piece 内已读
+}
+
+func (r *segReader) Read(p []byte) (int, error) {
+	for r.cur < len(r.pieces) {
+		pc := &r.pieces[r.cur]
+		want := pc.take - r.off
+		if want <= 0 {
+			r.cur++
+			r.off = 0
+			continue
+		}
+		if int64(len(p)) > want {
+			p = p[:want]
+		}
+		n, err := pc.file.Read(p)
+		r.off += int64(n)
+		if r.off >= pc.take {
+			r.cur++
+			r.off = 0
+		}
+		if n > 0 {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+	}
+	return 0, io.EOF
+}
+
+func (r *segReader) Close() error {
+	for _, pc := range r.pieces {
+		_ = pc.file.Close()
+	}
+	return nil
+}
+
+// openPieces 按 open_segments 的口径打开 [start,end] 覆盖的全部分段；
+// 任一缺失/长度不符 → 全关回 nil。
+func (h *HotCache) openPieces(identity string, meta *Meta, start, end int64) []segPiece {
+	total := meta.TotalSize
+	first := start / SegmentSize
+	last := end / SegmentSize
+	var opened []segPiece
+	fail := func() []segPiece {
+		for _, pc := range opened {
+			_ = pc.file.Close()
+		}
+		return nil
+	}
+	for idx := first; idx <= last; idx++ {
+		segStart := idx * SegmentSize
+		exp := SegmentExpectedLen(total, idx)
+		path := h.segmentPath(identity, idx)
+		st, err := os.Stat(path)
+		if err != nil || st.Size() != exp {
+			return fail()
+		}
+		fh, err := os.Open(path)
+		if err != nil {
+			return fail()
+		}
+		inOff := start - segStart
+		if inOff < 0 {
+			inOff = 0
+		}
+		segEnd := segStart + exp - 1
+		upto := end
+		if segEnd < upto {
+			upto = segEnd
+		}
+		take := upto - (segStart + inOff) + 1
+		if take <= 0 {
+			_ = fh.Close()
+			continue
+		}
+		if _, err := fh.Seek(inOff, 0); err != nil {
+			_ = fh.Close()
+			return fail()
+		}
+		opened = append(opened, segPiece{file: fh, take: take})
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
+	if len(opened) == 0 {
+		return nil
+	}
+	return opened
+}
+
+// OpenSegments 对齐 open_segments()：整段全覆盖命中才返回读流。
+func (h *HotCache) OpenSegments(identity string, meta *Meta, start, end int64) *segReader {
+	pieces := h.openPieces(identity, meta, start, end)
+	if pieces == nil {
+		return nil
+	}
+	return &segReader{pieces: pieces}
+}
+
+// OpenCoveredPrefix 对齐 open_covered_prefix()：自起始段起的最长连续
+// 覆盖前缀；起始段缺失 → nil。
+func (h *HotCache) OpenCoveredPrefix(identity string, meta *Meta, start, end int64) (*segReader, int64) {
+	total := meta.TotalSize
+	first := start / SegmentSize
+	last := end / SegmentSize
+	var opened []segPiece
+	var coveredEnd int64 = -1
+	closeAll := func() {
+		for _, pc := range opened {
+			_ = pc.file.Close()
+		}
+	}
+	for idx := first; idx <= last; idx++ {
+		segStart := idx * SegmentSize
+		exp := SegmentExpectedLen(total, idx)
+		path := h.segmentPath(identity, idx)
+		st, err := os.Stat(path)
+		sizeOK := err == nil && st.Size() == exp
+		if !sizeOK {
+			if idx == first {
+				closeAll()
+				return nil, 0
+			}
+			break
+		}
+		fh, err := os.Open(path)
+		if err != nil {
+			closeAll()
+			return nil, 0
+		}
+		inOff := start - segStart
+		if inOff < 0 {
+			inOff = 0
+		}
+		segEnd := segStart + exp - 1
+		upto := end
+		if segEnd < upto {
+			upto = segEnd
+		}
+		take := upto - (segStart + inOff) + 1
+		if take <= 0 {
+			_ = fh.Close()
+			continue
+		}
+		if _, err := fh.Seek(inOff, 0); err != nil {
+			_ = fh.Close()
+			closeAll()
+			return nil, 0
+		}
+		opened = append(opened, segPiece{file: fh, take: take})
+		coveredEnd = segStart + inOff + take - 1
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
+	if len(opened) == 0 || coveredEnd < start {
+		closeAll()
+		return nil, 0
+	}
+	return &segReader{pieces: opened}, coveredEnd
+}
+
+// CoveredPrefixLen 对齐 covered_prefix_len()（miss 打点用，扫描上限
+// 512 段）。
+func (h *HotCache) CoveredPrefixLen(identity string, meta *Meta, start, end int64) int64 {
+	const maxScan = 512
+	total := meta.TotalSize
+	first := start / SegmentSize
+	last := end / SegmentSize
+	if last > first+maxScan-1 {
+		last = first + maxScan - 1
+	}
+	var covered int64
+	for idx := first; idx <= last; idx++ {
+		if !h.SegmentPresent(identity, meta, idx) {
+			break
+		}
+		segStart := idx * SegmentSize
+		segEnd := segStart + SegmentExpectedLen(total, idx) - 1
+		upto := end
+		if segEnd < upto {
+			upto = segEnd
+		}
+		covered = upto - start + 1
+	}
+	if covered < 0 {
+		return 0
+	}
+	return covered
+}
+
+// ---------------------------------------------------------------------------
+// Range 解析（parse_range / range_is_suffix 的移植）
+// ---------------------------------------------------------------------------
+
+// parsePyIntLoose 近似 Python int(str)：去空白、允许正负号。
+func parsePyIntLoose(s string) (int64, bool) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// ParseRange 对齐 parse_range()：只认单段 bytes 区间；多段/畸形/越界
+// 一律 ok=false（调用方回透传让上游处置，含 416）。无头 = 整文件。
+func ParseRange(rangeHeader string, totalSize int64) (int64, int64, bool) {
+	if totalSize <= 0 {
+		return 0, 0, false
+	}
+	if rangeHeader == "" {
+		return 0, totalSize - 1, true
+	}
+	spec := strings.TrimSpace(rangeHeader)
+	if !strings.HasPrefix(strings.ToLower(spec), "bytes=") {
+		return 0, 0, false
+	}
+	spec = strings.TrimSpace(spec[len("bytes="):])
+	if strings.Contains(spec, ",") || strings.Count(spec, "-") != 1 {
+		return 0, 0, false
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	a, b := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	if a == "" && b == "" {
+		return 0, 0, false
+	}
+	if a == "" {
+		n, ok := parsePyIntLoose(b)
+		if !ok || n <= 0 {
+			return 0, 0, false
+		}
+		start := totalSize - n
+		if start < 0 {
+			start = 0
+		}
+		return start, totalSize - 1, true
+	}
+	start, ok := parsePyIntLoose(a)
+	if !ok {
+		return 0, 0, false
+	}
+	end := totalSize - 1
+	if b != "" {
+		e, ok := parsePyIntLoose(b)
+		if !ok {
+			return 0, 0, false
+		}
+		end = e
+	}
+	if start < 0 || start >= totalSize {
+		return 0, 0, false
+	}
+	if end > totalSize-1 {
+		end = totalSize - 1
+	}
+	if end < start {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// RangeIsSuffix 对齐 range_is_suffix()：bytes=-N 形态判定。
+func RangeIsSuffix(rangeHeader string) bool {
+	if rangeHeader == "" {
+		return false
+	}
+	spec := strings.TrimSpace(rangeHeader)
+	if !strings.HasPrefix(strings.ToLower(spec), "bytes=") {
+		return false
+	}
+	spec = strings.TrimSpace(spec[len("bytes="):])
+	if strings.Contains(spec, ",") || strings.Count(spec, "-") != 1 {
+		return false
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	return strings.TrimSpace(parts[0]) == "" && strings.TrimSpace(parts[1]) != ""
+}
+
+// ---------------------------------------------------------------------------
+// 分段写（有界队列 + 单写 goroutine）
+// ---------------------------------------------------------------------------
+
+func (h *HotCache) ensureWriter() {
+	h.startOnce.Do(func() {
+		h.writeCh = make(chan writeItem, writeQueueSize)
+		go h.writerLoop()
+	})
+}
+
+// currentTotalBytes 对齐 _current_total_bytes()：首次（或目录变更时）
+// 扫描盘面初始化，之后纯增量。
+func (h *HotCache) currentTotalBytes() int64 {
+	h.totalMu.Lock()
+	defer h.totalMu.Unlock()
+	if !h.totalKnown || h.totalDir != h.cfg.HotCacheDir {
+		h.totalBytes = h.scanTotalBytes()
+		h.totalDir = h.cfg.HotCacheDir
+		h.totalKnown = true
+	}
+	return h.totalBytes
+}
+
+func (h *HotCache) scanTotalBytes() int64 {
+	var total int64
+	root := h.cfg.HotCacheDir
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			name := info.Name()
+			if strings.HasPrefix(name, "seg-") && strings.HasSuffix(name, ".bin") {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
+}
+
+// addTotal 对齐 _add_total()：纯增量，绝不扫描。
+func (h *HotCache) addTotal(delta int64) {
+	h.totalMu.Lock()
+	defer h.totalMu.Unlock()
+	if !h.totalKnown || h.totalDir != h.cfg.HotCacheDir {
+		h.totalBytes = 0
+		h.totalDir = h.cfg.HotCacheDir
+		h.totalKnown = true
+	}
+	h.totalBytes += delta
+	if h.totalBytes < 0 {
+		h.totalBytes = 0
+	}
+}
+
+func diskFreeBytes(path string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// SubmitSegment 对齐 submit_segment()：非阻塞投递；未启用/容量 0/
+// 长度不符/磁盘护栏/队列满 → 丢弃计数回 false。gen<0 表示用当前代际。
+func (h *HotCache) SubmitSegment(identity string, idx int64, data []byte, totalSize, gen int64) bool {
+	if identity == "" || len(data) == 0 {
+		return false
+	}
+	if !h.Enabled() || h.MaxBytes() <= 0 {
+		return false
+	}
+	if int64(len(data)) != SegmentExpectedLen(totalSize, idx) {
+		return false
+	}
+	if free, err := diskFreeBytes(h.cfg.HotCacheDir); err == nil {
+		if free < h.cfg.HotCacheMinFreeBytes {
+			atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+			return false
+		}
+	} // 盘信息读不到不拦投递（与 Python 一致）
+	h.currentTotalBytes() // 计数器初始化必须赶在本段落盘之前
+	h.ensureWriter()
+	if gen < 0 {
+		gen = h.generation(identity)
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	item := writeItem{identity: identity, idx: idx, data: cp, total: totalSize, gen: gen}
+	select {
+	case h.writeCh <- item:
+		return true
+	default:
+		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		return false
+	}
+}
+
+// FlushWrites 对齐 flush_writes()：等写队列排空（测试/对拍用）。
+func (h *HotCache) FlushWrites() {
+	h.ensureWriter()
+	done := make(chan struct{})
+	h.writeCh <- writeItem{barrier: done}
+	<-done
+}
+
+func (h *HotCache) writerLoop() {
+	for item := range h.writeCh {
+		if item.barrier != nil {
+			close(item.barrier)
+			continue
+		}
+		h.writeOne(item)
+	}
+}
+
+func (h *HotCache) writeOne(item writeItem) {
+	if h.generation(item.identity) != item.gen {
+		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		return
+	}
+	path := h.segmentPath(item.identity, item.idx)
+	tmp := fmt.Sprintf("%s.tmp-%d", path, os.Getpid())
+	written := false
+	defer func() {
+		if !written {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		return
+	}
+	var oldSize int64
+	if st, err := os.Stat(path); err == nil {
+		oldSize = st.Size()
+	}
+	if err := os.WriteFile(tmp, item.data, 0o644); err != nil {
+		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		return
+	}
+	written = true
+	if h.generation(item.identity) != item.gen {
+		// 写入期间身份被失效：这段是旧校验器的字节，删掉不计账。
+		_ = os.Remove(path)
+		atomic.AddInt64(&h.stats.SegmentsDropped, 1)
+		return
+	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	h.addTotal(int64(len(item.data)) - oldSize)
+	atomic.AddInt64(&h.stats.SegmentsWritten, 1)
+	h.evictIfNeeded()
+}
+
+// evictIfNeeded 对齐 _evict_if_needed()：仅写路径串行调用；按 mtime
+// 从旧到新 unlink 到 cap 的 95%。
+func (h *HotCache) evictIfNeeded() {
+	capBytes := h.MaxBytes()
+	if capBytes <= 0 {
+		return
+	}
+	total := h.currentTotalBytes()
+	if total <= capBytes {
+		return
+	}
+	target := capBytes * evictTargetPercent / 100
+	type entry struct {
+		mtime time.Time
+		size  int64
+		path  string
+	}
+	var entries []entry
+	root := h.cfg.HotCacheDir
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			name := info.Name()
+			if strings.HasPrefix(name, "seg-") && strings.HasSuffix(name, ".bin") {
+				entries = append(entries, entry{mtime: info.ModTime(), size: info.Size(), path: path})
+			}
+		}
+		return nil
+	})
+	sort.Slice(entries, func(i, j int) bool { return entries[i].mtime.Before(entries[j].mtime) })
+	for _, e := range entries {
+		if total <= target {
+			break
+		}
+		if err := os.Remove(e.path); err == nil {
+			total -= e.size
+			h.addTotal(-e.size)
+			atomic.AddInt64(&h.stats.SegmentsEvicted, 1)
+		}
+	}
+}
