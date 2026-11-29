@@ -27,6 +27,13 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+      # 生产 .env 里没有 DATABASE_URL（主栈由 compose 的
+      # environment 注入 api 容器）；Go 中继热读 SystemConfig
+      # 需要它，故单列一份只含 DATABASE_URL 的 .env.go-relay
+      # （部署时从在跑的 api 容器环境提取、值不入仓、权限 600），
+      # 缺失时不报错、Go 侧回落代码默认（当前与生产现值一致）。
+      - path: .env.go-relay
+        required: false
     environment:
       RELAY_GO_ADDR: ":18081"
       RELAY_HOT_CACHE_DIR: /data/relay-hot-cache-go

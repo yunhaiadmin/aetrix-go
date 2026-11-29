@@ -408,9 +408,13 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
   `aetrix-go-relay`，监听 :18081 只在项目内网、**不发布端口**。
 - 选容器而非 systemd：与现栈同生命周期/网络/卷口径；api 以
   服务名 DNS 达之；停用 = 该 compose 文件 down，不动其他服务。
-- env 与 api 同一份 .env（DATABASE_URL 供热读
-  `relay_hot_cache_max_bytes`；RELAY_* 与 Python 中继同口径），
+- env 与 api 同一份 .env（RELAY_* 与 Python 中继同口径），
   `environment` 只覆盖两键：RELAY_GO_ADDR、RELAY_HOT_CACHE_DIR。
+  DATABASE_URL 例外：生产 .env 无此键（主栈由 compose
+  environment 注入），Go 中继经同目录 `.env.go-relay` 单独
+  注入（从在跑的 api 容器环境提取，值不入仓）供热读
+  `relay_hot_cache_max_bytes`；缺失时回落默认 20GiB——生产
+  该键当前无行、Python 侧同为默认，行为一致。
 - extra_hosts `host.docker.internal:host-gateway` 与 api 同款
   （上游 rcd 在宿主机，上游 URL 必须同样可达）。
 - 镜像 `deploy/Dockerfile.relay`：多阶段构建静态二进制 +
