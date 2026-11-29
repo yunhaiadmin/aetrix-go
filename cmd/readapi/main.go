@@ -83,7 +83,15 @@ func main() {
 	mux.Handle("/", svc.Handler())
 
 	addr := cfg.Get("READAPI_GO_ADDR", ":18082")
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	// readapi 只做 JSON/图片短响应（非流式）：读超时与空闲超时可收紧；
+	// WriteTimeout 不设——图片变体等大响应体写出不应被掐断（审计 5a）。
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {
