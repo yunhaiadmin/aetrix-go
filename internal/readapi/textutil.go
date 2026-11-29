@@ -109,14 +109,6 @@ func externalIDsMap(it *Item) map[string]string {
 
 // ---- search.py ----
 
-// zhconv 注入点：繁简转换（to_simplified / to_traditional）。由
-// NewServer 按 gocc 可用性装配；不可用时为恒等函数（与 Python 缺
-// zhconv 时的退化口径一致）。
-var (
-	toSimplified  = func(s string) string { return s }
-	toTraditional = func(s string) string { return s }
-)
-
 var noiseWordRe = regexp.MustCompile(`(?i)(2160p|1080p|720p|480p|4k|uhd|hdr|dolby|dv|hevc|h264|h265|x264|x265|avc|aac|ac3|dts|flac|truehd|atmos|web-?dl|webrip|bluray|blu-ray|bdrip|remux|hdtv|repack|proper|internal|complete|multi|chs|cht|eng|gb|big5)`)
 
 // isWordRune 对齐 Python re 的 \w（Unicode 字母/数字/下划线/组合标记）。
@@ -171,27 +163,27 @@ var punctSet = func() map[rune]bool {
 
 // searchNormalize 对齐 search.normalize：NFKC → strip_noise → 标点转
 // 空格 → 繁→简 → 压空白/去首尾 → 小写。
-func searchNormalize(s string) string {
-	if s == "" {
+func (s *Server) searchNormalize(str string) string {
+	if str == "" {
 		return ""
 	}
-	s = norm.NFKC.String(s)
-	s = stripNoise(s)
+	str = norm.NFKC.String(str)
+	str = stripNoise(str)
 	var b strings.Builder
-	for _, r := range s {
+	for _, r := range str {
 		if punctSet[r] {
 			b.WriteRune(' ')
 		} else {
 			b.WriteRune(r)
 		}
 	}
-	s = toSimplified(b.String())
-	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+	str = s.toSimplified(b.String())
+	return strings.ToLower(strings.Join(strings.Fields(str), " "))
 }
 
 // searchNormalizeCompact 对齐 search.normalize_compact：normalize 后去全部空白。
-func searchNormalizeCompact(s string) string {
-	return strings.Join(strings.Fields(searchNormalize(s)), "")
+func (s *Server) searchNormalizeCompact(str string) string {
+	return strings.Join(strings.Fields(s.searchNormalize(str)), "")
 }
 
 // splitFields 对齐 search.split_fields：按 , 与 | 切分、逐个 strip、去空。
@@ -230,15 +222,15 @@ func splitComma(raw *string, strip bool) []string {
 var pinyinInputRe = regexp.MustCompile(`^[A-Za-z ]+$`)
 
 // searchVariants 对齐 search.search_variants。
-func searchVariants(term string) []string {
+func (s *Server) searchVariants(term string) []string {
 	term = strings.TrimSpace(term)
 	if term == "" {
 		return nil
 	}
-	variants := []string{term, toSimplified(term), toTraditional(term)}
+	variants := []string{term, s.toSimplified(term), s.toTraditional(term)}
 	core := strings.TrimSpace(stripNoise(term))
 	if core != "" && core != term {
-		variants = append(variants, core, toSimplified(core), toTraditional(core))
+		variants = append(variants, core, s.toSimplified(core), s.toTraditional(core))
 	}
 	if pinyinInputRe.MatchString(term) {
 		compact := strings.ToLower(strings.Join(strings.Fields(term), ""))
@@ -279,11 +271,11 @@ func searchVariants(term string) []string {
 }
 
 // titleScore 对齐 search._title_score。
-func titleScore(termN, termC, value string) int {
+func (s *Server) titleScore(termN, termC, value string) int {
 	if value == "" {
 		return 0
 	}
-	valueN := searchNormalize(value)
+	valueN := s.searchNormalize(value)
 	if valueN == "" {
 		return 0
 	}
@@ -301,7 +293,7 @@ func titleScore(termN, termC, value string) int {
 	if strings.Contains(valueN, termN) {
 		return 70
 	}
-	valueC := searchNormalizeCompact(value)
+	valueC := s.searchNormalizeCompact(value)
 	if termC != "" && termC != termN {
 		if valueC == termC {
 			return 98
@@ -317,20 +309,20 @@ func titleScore(termN, termC, value string) int {
 }
 
 // scoreItem 对齐 search.score_item（返回分值，0 = 不匹配）。
-func scoreItem(it *Item, term string) int {
+func (s *Server) scoreItem(it *Item, term string) int {
 	term = strings.TrimSpace(term)
 	if term == "" {
 		return 0
 	}
-	termN := searchNormalize(term)
-	termC := searchNormalizeCompact(term)
+	termN := s.searchNormalize(term)
+	termC := s.searchNormalizeCompact(term)
 	if termN == "" {
 		return 0
 	}
 	best := 0
 	// 1) 标题族
 	for _, field := range []*string{it.Name, it.OriginalTitle, it.SortName} {
-		if s := titleScore(termN, termC, strVal(field)); s > best {
+		if s := s.titleScore(termN, termC, strVal(field)); s > best {
 			best = s
 		}
 	}
@@ -343,19 +335,19 @@ func scoreItem(it *Item, term string) int {
 		{it.Tags, 55, 40},
 	} {
 		for _, value := range splitFields(spec.raw) {
-			valueN := searchNormalize(value)
+			valueN := s.searchNormalize(value)
 			if valueN == "" {
 				continue
 			}
-			var s int
-			if valueN == termN || searchNormalizeCompact(value) == termC {
-				s = spec.exact
+			var sc int
+			if valueN == termN || s.searchNormalizeCompact(value) == termC {
+				sc = spec.exact
 			} else if strings.Contains(valueN, termN) ||
-				(termC != "" && strings.Contains(searchNormalizeCompact(value), termC)) {
-				s = spec.contains
+				(termC != "" && strings.Contains(s.searchNormalizeCompact(value), termC)) {
+				sc = spec.contains
 			}
-			if s > best {
-				best = s
+			if sc > best {
+				best = sc
 			}
 		}
 	}
@@ -366,24 +358,24 @@ func scoreItem(it *Item, term string) int {
 			if f == "" {
 				continue
 			}
-			var s int
+			var sc int
 			switch {
 			case f == termC:
-				s = 52
+				sc = 52
 			case strings.HasPrefix(f, termC):
-				s = 50
+				sc = 50
 			case strings.Contains(f, termC):
-				s = 45
+				sc = 45
 			}
-			if s > best {
-				best = s
+			if sc > best {
+				best = sc
 			}
 		}
 	}
 	// 3) 分类元数据：genres / studios 命中给 40。
 	for _, raw := range []*string{it.Genres, it.Studios} {
 		for _, value := range splitFields(raw) {
-			valueN := searchNormalize(value)
+			valueN := s.searchNormalize(value)
 			if valueN != "" && (valueN == termN || strings.Contains(valueN, termN)) {
 				if 40 > best {
 					best = 40
@@ -394,7 +386,7 @@ func scoreItem(it *Item, term string) int {
 	}
 	// 5) 模糊兜底（只看 name）。
 	if best == 0 {
-		if nameN := searchNormalize(strVal(it.Name)); nameN != "" {
+		if nameN := s.searchNormalize(strVal(it.Name)); nameN != "" {
 			if seqRatio(termN, nameN) >= 0.72 {
 				return 25
 			}
@@ -731,14 +723,14 @@ func baseNameAny(p string) string {
 
 // rankItems 对齐 search.rank_items：打分、剔除 ≤0、按
 // (-score, season, episode, 名长（码点）, guid) 排序。
-func rankItems(items []*Item, term string) []*Item {
+func (s *Server) rankItems(items []*Item, term string) []*Item {
 	type scored struct {
 		it    *Item
 		score int
 	}
 	var list []scored
 	for _, it := range items {
-		if sc := scoreItem(it, term); sc > 0 {
+		if sc := s.scoreItem(it, term); sc > 0 {
 			list = append(list, scored{it, sc})
 		}
 	}

@@ -42,7 +42,7 @@ func seasonBelongsTo(season, show *Item) bool {
 func (s *Server) seasonSiblingIDs(dc *dtoCtx, season *Item, seriesIDs map[int64]bool) ([]int64, error) {
 	ctx := dc.ctx
 	delCond := ""
-	if softDeleteEnabled {
+	if s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	rows, err := s.store.queryItems(ctx,
@@ -94,7 +94,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 		return
 	}
 	delCond := ""
-	if softDeleteEnabled {
+	if s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	where := `(series_id = ANY($1) OR parent_id = $2) AND item_type = 'episode' AND merged_into_id IS NULL` + delCond

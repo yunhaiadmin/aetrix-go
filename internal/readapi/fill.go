@@ -388,7 +388,7 @@ func (dc *dtoCtx) versionSiblings(it *Item) []*Item {
 	}
 	var out []*Item
 	for _, c := range cands {
-		if softDeleteEnabled && c.DeletedAt != nil {
+		if dc.s.softDelete && c.DeletedAt != nil {
 			continue
 		}
 		if versionBaseName(c.FilePath) == base {

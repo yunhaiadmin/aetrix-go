@@ -16,9 +16,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,18 +27,6 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 )
-
-// 进程级开关（对齐 Python 模块导入时读一次 env 的口径）。
-var (
-	softDeleteEnabled = true
-	gateShelf         = true // IDENTITY_SHELF_GATE
-	gatePhase2        = true // IDENTITY_SHELF_PHASE2_ENABLED（须与总门同开）
-	gatePhase3        = true // IDENTITY_SHELF_PHASE3_ENABLED（须与总门同开）
-)
-
-// phase2On / phase3On 对齐 identity_gate 的组合判定。
-func phase2On() bool { return gateShelf && gatePhase2 }
-func phase3On() bool { return gateShelf && gatePhase3 }
 
 // identityClauseSQL 是 identity_gate.identity_clause 的物化列口径。
 const identityClauseSQL = `((item_type IN ('movie','series','season','episode') AND has_identity IS TRUE) OR item_type NOT IN ('movie','series','season','episode'))`
@@ -66,6 +54,21 @@ type Server struct {
 
 	serverID string
 
+	// 进程级开关（原包级可变全局，见审计 7a：New() 写入、多实例/
+	// 并行测试下互相覆盖；收进结构体后各 Server 实例独立）。
+	softDelete bool // MEDIA_SOFT_DELETE
+	gateShelf  bool // IDENTITY_SHELF_GATE
+	gatePhase2 bool // IDENTITY_SHELF_PHASE2_ENABLED（须与总门同开）
+	gatePhase3 bool // IDENTITY_SHELF_PHASE3_ENABLED（须与总门同开）
+	// 繁简转换（原包级函数变量，由 New 按 gocc 可用性装配；不可用
+	// 时为恒等函数，与 Python 缺 zhconv 时的退化口径一致）。
+	toSimplified  func(string) string
+	toTraditional func(string) string
+	// 缩略图变体生成并发控制（原包级懒初始化全局）。
+	thumbSem   chan struct{}
+	thumbLocks sync.Map // target path -> *sync.Mutex
+	jwtSecret  string   // JWT 验签密钥：JWT_SECRET_KEY，缺省回落 SECRET_KEY（审计 7b）
+
 	anonLimiter *ipLimiter
 	thumbCache  *memLRU
 	proxyClient *http.Client
@@ -76,6 +79,10 @@ type Server struct {
 	libCovers   *ttlMap[int64, derivedCover]
 	libEarliest *ttlMap[int64, *time.Time]
 }
+
+// phase2On / phase3On 对齐 identity_gate 的组合判定。
+func (s *Server) phase2On() bool { return s.gateShelf && s.gatePhase2 }
+func (s *Server) phase3On() bool { return s.gateShelf && s.gatePhase3 }
 
 // envInt 对齐 identity_gate 的 env 钳制读法：解析失败回默认，钳 [lo,hi]。
 func envInt(cfg *config.Config, name string, def, lo, hi int) int {
@@ -107,10 +114,16 @@ func envFlag(cfg *config.Config, name string, def bool) bool {
 
 // New 构建只读服务。pool 由调用方按 DATABASE_URL 建好（只读使用）。
 func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
-	softDeleteEnabled = envFlag(cfg, "MEDIA_SOFT_DELETE", true)
-	gateShelf = envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1
-	gatePhase2 = envInt(cfg, "IDENTITY_SHELF_PHASE2_ENABLED", 1, 0, 1) == 1
-	gatePhase3 = envInt(cfg, "IDENTITY_SHELF_PHASE3_ENABLED", 1, 0, 1) == 1
+	softDelete := envFlag(cfg, "MEDIA_SOFT_DELETE", true)
+
+	// 繁简转换缺省为恒等函数（gocc 装不上时保持该退化口径）。
+	toSimplified := func(s string) string { return s }
+	toTraditional := func(s string) string { return s }
+
+	jwtSecret := strings.TrimSpace(cfg.Get("JWT_SECRET_KEY", ""))
+	if jwtSecret == "" {
+		jwtSecret = strings.TrimSpace(cfg.Get("SECRET_KEY", ""))
+	}
 
 	// 繁简转换装配（zhconv 的 Go 等价 gocc/OpenCC）：装不上保持恒等
 	// 退化（与 Python 缺 zhconv 时同口径）。
@@ -138,16 +151,24 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		sid = "aetrix-emby-server"
 	}
 	return &Server{
-		store:       newStore(pool),
-		cfg:         cfg,
-		secret:      []byte(cfg.Get("SECRET_KEY", "")),
-		serverID:    sid,
-		anonLimiter: newIPLimiter(),
-		thumbCache:  newMemLRU(32 << 20),
-		proxyClient: &http.Client{Timeout: 10 * time.Second},
-		libCounts:   newTTLMap[int64, int64](libCountTTL),
-		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
-		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
+		store:         newStore(pool, softDelete),
+		softDelete:    softDelete,
+		gateShelf:     envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1,
+		gatePhase2:    envInt(cfg, "IDENTITY_SHELF_PHASE2_ENABLED", 1, 0, 1) == 1,
+		gatePhase3:    envInt(cfg, "IDENTITY_SHELF_PHASE3_ENABLED", 1, 0, 1) == 1,
+		toSimplified:  toSimplified,
+		toTraditional: toTraditional,
+		thumbSem:      make(chan struct{}, envInt(cfg, "EMBY_THUMB_CONCURRENCY", 4, 1, 1<<30)),
+		jwtSecret:     jwtSecret,
+		cfg:           cfg,
+		secret:        []byte(cfg.Get("SECRET_KEY", "")),
+		serverID:      sid,
+		anonLimiter:   newIPLimiter(),
+		thumbCache:    newMemLRU(32 << 20),
+		proxyClient:   &http.Client{Timeout: 10 * time.Second},
+		libCounts:     newTTLMap[int64, int64](libCountTTL),
+		libCovers:     newTTLMap[int64, derivedCover](libCoverTTL),
+		libEarliest:   newTTLMap[int64, *time.Time](libEarliestTTL),
 	}
 }
 
@@ -339,13 +360,10 @@ func (s *Server) jwtUserID(token string) *int64 {
 	if len(parts) != 3 {
 		return nil
 	}
-	secret := os.Getenv("JWT_SECRET_KEY")
-	if secret == "" {
-		secret = os.Getenv("SECRET_KEY")
-	}
-	if secret == "" {
+	if s.jwtSecret == "" {
 		return nil
 	}
+	secret := s.jwtSecret
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
 		return nil

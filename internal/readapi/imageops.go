@@ -308,16 +308,10 @@ func isThumbVariant(path string) bool {
 
 // ---- 变体生成（image_store.resized_variant） ----
 
-var thumbSem chan struct{}
-var thumbSemOnce sync.Once
-var thumbLocks sync.Map // target path -> *sync.Mutex
-
+// thumbSemaphore 返回本实例的缩略图生成并发信号量（New 时按
+// EMBY_THUMB_CONCURRENCY 建好；原包级懒初始化全局，见审计 7a）。
 func (s *Server) thumbSemaphore() chan struct{} {
-	thumbSemOnce.Do(func() {
-		n := envInt(s.cfg, "EMBY_THUMB_CONCURRENCY", 4, 1, 1<<30)
-		thumbSem = make(chan struct{}, n)
-	})
-	return thumbSem
+	return s.thumbSem
 }
 
 // resizedVariant 对齐 resized_variant：不需要/失败回空串。
@@ -348,7 +342,7 @@ func (s *Server) resizedVariant(path string, maxW, maxH *int, format string) str
 	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
 		return target
 	}
-	lockAny, _ := thumbLocks.LoadOrStore(target, &sync.Mutex{})
+	lockAny, _ := s.thumbLocks.LoadOrStore(target, &sync.Mutex{})
 	lock := lockAny.(*sync.Mutex)
 	lock.Lock()
 	defer lock.Unlock()
