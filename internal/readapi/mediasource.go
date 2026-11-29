@@ -173,19 +173,53 @@ func (dc *dtoCtx) streamDTO(st *Stream, base string, it *Item, apiKey, authQs st
 	} else if st.Language != nil && *st.Language != "" {
 		dto["DisplayTitle"] = *st.Language
 	}
-	// Python 的 (s.bit_rate or item.bitrate or None)：0 也回退。
-	if st.BitRate != nil && *st.BitRate != 0 {
+	isVideo := strings.EqualFold(st.StreamType, "video")
+	// BitRate 对齐 _stream_dto：video 走 (s.bit_rate or item.bitrate or
+	// None)（0 也回退）；其余类型原样发 s.bit_rate（0 也发、None 由
+	// stripNulls 去掉）。
+	if isVideo {
+		if st.BitRate != nil && *st.BitRate != 0 {
+			dto["BitRate"] = *st.BitRate
+		} else if it.Bitrate != nil && *it.Bitrate != 0 {
+			dto["BitRate"] = *it.Bitrate
+		}
+	} else if st.BitRate != nil {
 		dto["BitRate"] = *st.BitRate
-	} else if strings.EqualFold(st.StreamType, "video") && it.Bitrate != nil && *it.Bitrate != 0 {
-		dto["BitRate"] = *it.Bitrate
 	}
+	// 客户端「媒体信息」页逐行显示的字段（_stream_dto 的有值才发循环）：
+	// FrameRate/Level 走 _emby_num 数字转换（转不动不发），字符串字段
+	// 非空才发，BitDepth/SampleRate 整数列非 NULL 才发（0 也发）。
 	if v := embyNum(st.FrameRate); v != nil {
 		dto["FrameRate"] = v
+	}
+	if v := strVal(st.VideoRange); v != "" {
+		dto["VideoRange"] = v
+	}
+	if v := strVal(st.Profile); v != "" {
+		dto["Profile"] = v
 	}
 	if v := embyNum(st.Level); v != nil {
 		dto["Level"] = v
 	}
-	if strings.EqualFold(st.StreamType, "video") {
+	if v := strVal(st.PixelFormat); v != "" {
+		dto["PixelFormat"] = v
+	}
+	if v := strVal(st.AspectRatio); v != "" {
+		dto["AspectRatio"] = v
+	}
+	if st.BitDepth != nil {
+		dto["BitDepth"] = *st.BitDepth
+	}
+	if st.SampleRate != nil {
+		dto["SampleRate"] = *st.SampleRate
+	}
+	if v := strVal(st.ChannelLayout); v != "" {
+		dto["ChannelLayout"] = v
+	}
+	if v := strVal(st.SampleFormat); v != "" {
+		dto["SampleFormat"] = v
+	}
+	if isVideo {
 		// 流表无 width/height 列：画面尺寸取条目级（_stream_dto 原文）。
 		if it.Width != nil && *it.Width != 0 {
 			dto["Width"] = *it.Width
@@ -193,29 +227,34 @@ func (dc *dtoCtx) streamDTO(st *Stream, base string, it *Item, apiKey, authQs st
 		if it.Height != nil && *it.Height != 0 {
 			dto["Height"] = *it.Height
 		}
-		if st.AspectRatio != nil && *st.AspectRatio != "" {
-			dto["AspectRatio"] = *st.AspectRatio
-		} else if it.Width != nil && it.Height != nil && *it.Width > 0 && *it.Height > 0 {
+		// 流自身无画面比例时用分辨率约分算一个（setdefault 口径）。
+		if _, ok := dto["AspectRatio"]; !ok &&
+			it.Width != nil && it.Height != nil && *it.Width > 0 && *it.Height > 0 {
 			g := gcdInt(*it.Width, *it.Height)
 			if g > 0 {
 				dto["AspectRatio"] = strconv.FormatInt(*it.Width/g, 10) + ":" + strconv.FormatInt(*it.Height/g, 10)
 			}
 		}
 	}
-	if strings.EqualFold(st.StreamType, "subtitle") && isTextTrack(st.Codec) {
-		dto["IsTextSubtitleStream"] = true
-		dto["SupportsExternalStream"] = true
+	if strings.EqualFold(st.StreamType, "subtitle") {
+		// _stream_dto 对一切字幕轨都发这三行（非文本轨为 false），
+		// 只有文本轨才带 DeliveryUrl。
+		text := isTextTrack(st.Codec)
+		dto["IsTextSubtitleStream"] = text
+		dto["SupportsExternalStream"] = text
 		dto["DeliveryMethod"] = "External"
-		auth := authQs
-		if auth == "" && apiKey != "" {
-			auth = "api_key=" + apiKey
+		if text {
+			auth := authQs
+			if auth == "" && apiKey != "" {
+				auth = "api_key=" + apiKey
+			}
+			u := base + "/emby/Videos/" + it.GUID + "/" + it.GUID + "/Subtitles/" +
+				strconv.FormatInt(st.StreamIndex, 10) + "/Stream.vtt"
+			if auth != "" {
+				u += "?" + auth
+			}
+			dto["DeliveryUrl"] = u
 		}
-		u := base + "/emby/Videos/" + it.GUID + "/" + it.GUID + "/Subtitles/" +
-			strconv.FormatInt(st.StreamIndex, 10) + "/Stream.vtt"
-		if auth != "" {
-			u += "?" + auth
-		}
-		dto["DeliveryUrl"] = u
 	}
 	return stripNulls(dto).(M)
 }
