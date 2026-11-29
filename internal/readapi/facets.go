@@ -15,7 +15,7 @@ import (
 // （空表按 0）。
 func (s *Server) facetsReady(ctx context.Context) bool {
 	var wm int64
-	if raw, found := s.store.GetValue("item_facets_backfill_max_id"); found {
+	if raw, found := s.store.GetValueCtx(ctx, "item_facets_backfill_max_id"); found {
 		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
 			wm = n
 		}

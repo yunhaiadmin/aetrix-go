@@ -444,7 +444,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 			}
 		}
 		// Go 只读偏差：不落盘本地化，直接代理（见规格 §16）。
-		body, contentType, status, perr := s.proxyRemoteImage(src)
+		body, contentType, status, perr := s.proxyRemoteImage(r.Context(), src)
 		if perr != nil || status >= 400 {
 			return nil, errNotFound("Image not found")
 		}

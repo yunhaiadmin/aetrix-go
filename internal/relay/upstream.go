@@ -126,7 +126,7 @@ func (p *pinTable) lookup(host string) []net.IP {
 //   - URL 本身解析畸形 → 普通 error（serve 层 502 源站不可达）
 //   - DNS 解析失败 fail-open、不 pin（生产事故教训）
 //   - allowlist 命中主机 → 跳过私网检查（也不 pin）
-func validateRedirectTarget(rawurl string, allowlist []string, pin *pinTable) error {
+func validateRedirectTarget(ctx context.Context, rawurl string, allowlist []string, pin *pinTable) error {
 	u, err := url.Parse(rawurl)
 	if err != nil {
 		return err
@@ -157,7 +157,7 @@ func validateRedirectTarget(rawurl string, allowlist []string, pin *pinTable) er
 		pin.store(host, []net.IP{ip})
 		return nil
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil || len(addrs) == 0 {
 		return nil // 解析失败 fail-open、不 pin
 	}
@@ -374,7 +374,7 @@ func (rl *Relay) followRedirects(ctx context.Context, p *pool, startURL string, 
 			verr = lerr
 		} else {
 			target = base.ResolveReference(loc).String()
-			verr = validateRedirectTarget(target, rl.cfg.MediaURLAllowlist, rl.pin)
+			verr = validateRedirectTarget(ctx, target, rl.cfg.MediaURLAllowlist, rl.pin)
 		}
 		_ = resp.Body.Close()
 		if verr != nil {

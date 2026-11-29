@@ -1,6 +1,7 @@
 package readapi
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"sort"
@@ -179,10 +180,10 @@ func (dc *dtoCtx) fillFullDTO(dto M, it *Item, base, apiKey, authQs string) {
 		// 三来源互相独立（各自只查库、不写 dc 状态），并发扇出
 		// 后仍按串行版顺序汇合（规格 §20.1）。
 		var sibs, alts, group []*Item
-		_ = fanout(3,
-			func() error { sibs = dc.versionSiblings(it); return nil },
-			func() error { alts = dc.alternateVersions(primaryID); return nil },
-			func() error { group = dc.versionGroupItems(it); return nil },
+		_ = fanout(dc.ctx, 3,
+			func(ctx context.Context) error { sibs = dc.versionSiblings(it); return nil },
+			func(ctx context.Context) error { alts = dc.alternateVersions(primaryID); return nil },
+			func(ctx context.Context) error { group = dc.versionGroupItems(it); return nil },
 		)
 		add(sibs)
 		add(alts)

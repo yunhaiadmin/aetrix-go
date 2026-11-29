@@ -88,7 +88,7 @@ type userOverride struct {
 }
 
 func (s *Server) userOverride(ctx context.Context, userID int64) (userOverride, error) {
-	raw := s.store.configString("library_scope_user_overrides", "{}")
+	raw := s.store.configString(ctx, "library_scope_user_overrides", "{}")
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return userOverride{}, nil
@@ -153,9 +153,9 @@ func (s *Server) effectiveIDs(ctx context.Context, user *User) (idSet, error) {
 		}
 		return set, nil
 	}
-	if truthy(s.store.configString("library_scope_default_enabled", "0")) {
+	if truthy(s.store.configString(ctx, "library_scope_default_enabled", "0")) {
 		ids, err := s.resolveScopeIDs(ctx,
-			parseLibraryIDs(s.store.configString("library_scope_default_libraries", "[]")))
+			parseLibraryIDs(s.store.configString(ctx, "library_scope_default_libraries", "[]")))
 		if err != nil {
 			return nil, err
 		}
@@ -205,9 +205,9 @@ func (s *Server) libraryPubliclyVisible(ctx context.Context, libraryID *int64) b
 		return false
 	}
 	lid := *libraryID
-	if truthy(s.store.configString("library_scope_default_enabled", "0")) {
+	if truthy(s.store.configString(ctx, "library_scope_default_enabled", "0")) {
 		ids, err := s.resolveScopeIDs(ctx,
-			parseLibraryIDs(s.store.configString("library_scope_default_libraries", "[]")))
+			parseLibraryIDs(s.store.configString(ctx, "library_scope_default_libraries", "[]")))
 		if err == nil && len(ids) > 0 {
 			found := false
 			for _, id := range ids {
@@ -221,7 +221,7 @@ func (s *Server) libraryPubliclyVisible(ctx context.Context, libraryID *int64) b
 		}
 	}
 	// 任一 enabled 用户覆盖解析非空且不含该库 → 不公开。
-	raw := s.store.configString("library_scope_user_overrides", "{}")
+	raw := s.store.configString(ctx, "library_scope_user_overrides", "{}")
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
 		for _, entry := range parsed {
@@ -278,7 +278,7 @@ func itemVisible(allowed idSet, it *Item) bool {
 // （legacy_realm）；无任何服时返回 nil（Python 会建默认服，只读面
 // 按不过滤处理，生产恒有服）。
 func (s *Server) activeRealmID(ctx context.Context) *int64 {
-	raw := strings.TrimSpace(s.store.configString("active_realm_id", ""))
+	raw := strings.TrimSpace(s.store.configString(ctx, "active_realm_id", ""))
 	if raw != "" {
 		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
 			var active bool
@@ -373,7 +373,7 @@ func (s *Server) signAllowedForItem(ctx context.Context, user *User) bool {
 
 // downloadOK 对齐 api._download_ok / subscriptions.download_allowed。
 func (s *Server) downloadOK(ctx context.Context) bool {
-	raw, found := s.store.GetValue("allow_download")
+	raw, found := s.store.GetValueCtx(ctx, "allow_download")
 	global := true
 	if found {
 		global = strings.ToLower(strings.TrimSpace(raw)) == "true"

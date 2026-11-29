@@ -49,7 +49,15 @@ func newStore(pool *pgxpool.Pool, softDelete bool) *store {
 // GetValue 对齐 playsign.StringStore 与 store.get_value：行存在用行值
 // （哪怕空串），行不存在 found=false。读失败回落 found=false 并记日志点
 // （调用方按各自缺省口径处理，与 Python 读失败回默认值的点位一致）。
+// GetValue 是 playsign.StringStore 接口的实现（无 ctx 的便捷版，
+// 内部同样 5 秒上限）；请求路径一律用 GetValueCtx 透传请求 ctx。
 func (s *store) GetValue(key string) (string, bool) {
+	return s.GetValueCtx(context.Background(), key)
+}
+
+// GetValueCtx 的 ctx 由调用方（请求处理链）透传，查询另加 5 秒上限
+// （与 relay PgStore.GetValue 同口径，审计 2a）。
+func (s *store) GetValueCtx(ctx context.Context, key string) (string, bool) {
 	s.mu.Lock()
 	if e, ok := s.cfgCache[key]; ok && time.Since(e.at) < cfgTTL {
 		s.mu.Unlock()
@@ -58,7 +66,9 @@ func (s *store) GetValue(key string) (string, bool) {
 	s.mu.Unlock()
 
 	var v *string
-	err := s.pool.QueryRow(context.Background(),
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := s.pool.QueryRow(qctx,
 		`SELECT value FROM system_configs WHERE key = $1`, key).Scan(&v)
 	found := err == nil
 	val := ""
@@ -72,8 +82,8 @@ func (s *store) GetValue(key string) (string, bool) {
 }
 
 // configString 是 store.get_value(db, key, default) 的等价物。
-func (s *store) configString(key, def string) string {
-	if v, found := s.GetValue(key); found {
+func (s *store) configString(ctx context.Context, key, def string) string {
+	if v, found := s.GetValueCtx(ctx, key); found {
 		return v
 	}
 	return def
