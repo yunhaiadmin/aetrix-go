@@ -115,6 +115,15 @@ func main() {
 		log.Info("once run finished")
 		return
 	}
+
+	// 零启用驻留：Supervisor.Run 在无 Runner 时会立即返回（WaitGroup
+	// 为空），而零启用落地（部署先行、任务后切）要求进程只驻留不
+	// 退出——否则容器陷入重启循环。此处直接等停机信号。
+	if len(sup.Names()) == 0 {
+		<-ctx.Done()
+		log.Info("worker stopped")
+		return
+	}
 	if err := sup.Run(ctx); err != nil {
 		log.Error("supervisor exited", "error", err)
 		os.Exit(1)
