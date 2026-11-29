@@ -1,0 +1,5 @@
+{
+  "cases": [
+    {"name": "health", "method": "GET", "path": "/api/health"}
+  ]
+}
