@@ -324,3 +324,24 @@ NULL、16x16 极小 PNG（临界体积）、带 alpha 的 PNG。
 回滚办法固定：停 aetrix-go-worker 容器即全停 Go 工人；已切任务
 的回滚按该任务的切换记录执行（janitor 闸 env 改回开启并重建
 对应 Python 容器）。
+
+### 9.1 落地记录
+
+- **2026-11-29 22:46 CST：首次落地（零启用）**。镜像
+  aetrix-go-worker:step3（ID 36d16800ec37，44.8MB），构建来源
+  分支 feat/step3-worker-deploy head cbe1c91；生产
+  /opt/aetrix-go-src 已同步到该 head；.env.go-worker 仅含
+  DATABASE_URL（权限 600）。启用开关：**全关**
+  （GO_WORKER_WEBP_BACKFILL_ENABLED 未设）。验证证据：容器
+  healthy、RestartCount=0、日志仅一行 idling
+  （no worker tasks enabled ... idling）、worker_stats 0 行；
+  水位 webp_backfill_last_id 落地前 2101 → 落地后 2101、
+  emby_items 413402 → 413402，零变化。
+- 落地中发现并已修复的框架缺陷：Supervisor.Run 在零 Runner
+  时立即返回（WaitGroup 为空），进程随即退出、容器陷入重启
+  循环，与 cmd/worker 头注释「无任务点亮时进程零启用驻留」的
+  设计意图相悖。修法（commit cbe1c91）：cmd/worker 在零启用
+  时直接等停机信号驻留，不走 Supervisor.Run；本地实测驻留
+  满程＋SIGTERM 优雅停，go build/vet/test 全绿。首次启动的
+  重启循环容器已在修复后 force-recreate 换代，本条记录的
+  验证值均取自修复后容器。
