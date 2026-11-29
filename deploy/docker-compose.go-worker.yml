@@ -1,0 +1,70 @@
+# Go 后台工人待命服务（迁移第 3 步后半段，2026-11-29）。
+#
+# 部署位置：本文件复制到生产机 portal 目录
+# （/opt/aetrix-backend-stage/portal/）后执行：
+#   docker compose -p aetrix-portal -f docker-compose.go-worker.yml up -d --no-build
+# （镜像在 muse 构建后导入生产，本文件保留 build 段仅作来源
+# 说明与应急重建用；日常落地走 --no-build 用既有镜像。）
+#
+# 形态要点：
+# - 与主栈同项目名（aetrix-portal）→ 同网络 aetrix-portal_default；
+#   工人无监听端口、不发布端口、不接任何流量，只连同一个
+#   PostgreSQL 按队列干活。
+# - 本步零启用落地：任务开关 GO_WORKER_<NAME>_ENABLED 默认全关，
+#   本文件不设任何开关 → 容器起来只打一行 idling 日志驻留，不认领
+#   任何队列、不写任何数据。按任务逐个切是后续步骤（切 WebP 前
+#   须先让 cedar-stack 的 janitor 独立闸合并部署并关闸，规格 §6）。
+# - env 与 api 同一份 .env（EMBY_* 等口径与 Python 一致）。
+#   但 DATABASE_URL 生产 .env 里没有、是主栈 compose 用 environment
+#   给 api 单独注入的，单列一份只含此键的 .env.go-worker（部署
+#   时从在跑的 api 容器环境提取、值不入仓、权限 600）；该文件
+#   缺失时 compose 不报错，但容器会因缺 DATABASE_URL 直接退出，
+#   落地时必须确保在位。
+# - EMBY_IMAGE_DIR：下方 environment 写死 /data/images（与主栈
+#   docker-compose.yml 给 api 的注入逐字同值）。漏了它 Go 侧
+#   imageDir 会回退 /tmp/aetrix_cache/images，WebP 工人认不到
+#   已落盘的图（第 2 步 §19.5 差异 1/2 的同款教训）。
+# - 数据卷与 api 共用 aetrix_data（/data）：图片本地目录
+#   EMBY_IMAGE_DIR=/data/images 在卷内，WebP 存量转换要读写它。
+# - 健康检查：工人无 HTTP 端口，以进程存活为准（kill -0 1）；
+#   运行心跳看日志（启动行，以及任务启用后的 worker_stats
+#   周期行；零启用时不应出现任何 worker_stats）。
+# - extra_hosts 与 api 同款，保持上游 URL 可达性口径一致。
+services:
+  aetrix-go-worker:
+    build:
+      # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
+      # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
+      context: ../aetrix-go-src
+      dockerfile: deploy/Dockerfile.worker
+    image: aetrix-go-worker:step3
+    container_name: aetrix-go-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+      - path: .env.go-worker
+        required: false
+    environment:
+      # 与主栈给 api 的 compose 注入同值（.env 里没有此键，见文件头）
+      EMBY_IMAGE_DIR: /data/images
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - aetrix_data:/data
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "sh", "-c", "kill -0 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+volumes:
+  aetrix_data:
+    external: true
+    name: aetrix-portal_aetrix_data
+
+networks:
+  default:
+    external: true
+    name: aetrix-portal_default
