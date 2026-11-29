@@ -18,6 +18,11 @@ type store struct {
 
 	mu       sync.Mutex
 	cfgCache map[string]cfgEntry
+
+	// libs 是 emby_libraries 全表快照（短 TTL，规格 §20.2）：库表
+	// 变更只经管理端编辑与动态库每日刷新，属「贵且稳」。快照里的
+	// *Library 只读共享，调用方不许改字段。
+	libs *ttlValue[[]*Library]
 }
 
 type cfgEntry struct {
@@ -29,7 +34,11 @@ type cfgEntry struct {
 const cfgTTL = 60 * time.Second
 
 func newStore(pool *pgxpool.Pool) *store {
-	return &store{pool: pool, cfgCache: map[string]cfgEntry{}}
+	return &store{
+		pool:     pool,
+		cfgCache: map[string]cfgEntry{},
+		libs:     newTTLValue[[]*Library](libsSnapshotTTL),
+	}
 }
 
 // GetValue 对齐 playsign.StringStore 与 store.get_value：行存在用行值
@@ -137,39 +146,15 @@ func (s *store) itemsByIDs(ctx context.Context, ids []int64) (map[int64]*Item, e
 	return out, nil
 }
 
-func (s *store) libraryByGUID(ctx context.Context, guid string) (*Library, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+libraryCols+` FROM emby_libraries WHERE guid = $1`, guid)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		lib, err := pgx.RowToStructByName[Library](rows)
-		if err != nil {
-			return nil, err
-		}
-		return &lib, nil
-	}
-	return nil, rows.Err()
+// librariesSnapshot 返回 emby_libraries 全表快照（TTL 内零查库）。
+// 快照加载失败时错误原样返回，与无缓存时查库失败口径一致。
+func (s *store) librariesSnapshot(ctx context.Context) ([]*Library, error) {
+	return s.libs.get(func() ([]*Library, error) {
+		return s.loadAllLibraries(ctx)
+	})
 }
 
-func (s *store) libraryByID(ctx context.Context, id int64) (*Library, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+libraryCols+` FROM emby_libraries WHERE id = $1`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		lib, err := pgx.RowToStructByName[Library](rows)
-		if err != nil {
-			return nil, err
-		}
-		return &lib, nil
-	}
-	return nil, rows.Err()
-}
-
-func (s *store) allLibraries(ctx context.Context) ([]*Library, error) {
+func (s *store) loadAllLibraries(ctx context.Context) ([]*Library, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+libraryCols+` FROM emby_libraries`)
 	if err != nil {
 		return nil, err
@@ -185,6 +170,36 @@ func (s *store) allLibraries(ctx context.Context) ([]*Library, error) {
 		out = append(out, &cp)
 	}
 	return out, rows.Err()
+}
+
+func (s *store) libraryByGUID(ctx context.Context, guid string) (*Library, error) {
+	libs, err := s.librariesSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, lib := range libs {
+		if lib.GUID == guid {
+			return lib, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *store) libraryByID(ctx context.Context, id int64) (*Library, error) {
+	libs, err := s.librariesSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, lib := range libs {
+		if lib.ID == id {
+			return lib, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *store) allLibraries(ctx context.Context) ([]*Library, error) {
+	return s.librariesSnapshot(ctx)
 }
 
 // count 执行 COUNT 类查询。

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -117,6 +118,7 @@ type dtoCtx struct {
 	user *User
 
 	prefetched bool
+	relMu      sync.Mutex // 保护 relations 的懒加载写入（列表补齐并发扇出用，规格 §20.1）
 	umd        map[int64]*UMD
 	counts     map[int64]int64
 	recursive  map[int64]int64
@@ -140,12 +142,16 @@ func (s *Server) newDtoCtx(ctx context.Context, user *User) *dtoCtx {
 }
 
 // relation 取关系行（series/parent）：预取 map 优先，否则单查
-// （软删开启时滤 deleted_at，与 ORM 钩子口径一致）。
+// （软删开启时滤 deleted_at，与 ORM 钩子口径一致）。懒加载写入
+// 经 relMu 串行化：列表补齐的并发扇出会多 goroutine 同时调用。
 func (dc *dtoCtx) relation(id *int64) *Item {
 	if id == nil {
 		return nil
 	}
-	if it, ok := dc.relations[*id]; ok {
+	dc.relMu.Lock()
+	it, ok := dc.relations[*id]
+	dc.relMu.Unlock()
+	if ok {
 		return it
 	}
 	sql := `SELECT ` + itemCols + ` FROM emby_items WHERE id = $1`
@@ -157,7 +163,9 @@ func (dc *dtoCtx) relation(id *int64) *Item {
 		return nil
 	}
 	if it != nil {
+		dc.relMu.Lock()
 		dc.relations[*id] = it
+		dc.relMu.Unlock()
 	}
 	return it
 }
@@ -198,31 +206,8 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 		itemIDs = append(itemIDs, it.ID)
 		dc.pageIDs[it.ID] = true
 	}
-	// 1) UMD
-	if dc.user != nil {
-		rows, err := s.store.pool.Query(ctx,
-			`SELECT `+umdCols+` FROM emby_user_media_data WHERE user_id = $1 AND item_id = ANY($2)`,
-			dc.user.ID, itemIDs)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var u UMD
-			if err := rows.Scan(&u.ID, &u.UserID, &u.ItemID, &u.PlaybackPositionTicks,
-				&u.MaxPositionTicks, &u.PlayCount, &u.Played, &u.IsFavorite,
-				&u.HideFromResume, &u.LastPlayedAt, &u.UpdatedAt); err != nil {
-				return err
-			}
-			cp := u
-			dc.umd[u.ItemID] = &cp
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
-	// 2) series/parent 关系（排除已在页内的 id，与 Python 同口径；
-	// 页内关系走 relation() 单查兜底，净效果一致）。
+	// 扇出前的输入集（只依赖 items 本身，各分支互不依赖）：
+	// 关系 id、series/season 分组、people id 集。
 	relIDs := map[int64]bool{}
 	for _, it := range items {
 		if it.SeriesID != nil && !dc.pageIDs[*it.SeriesID] {
@@ -232,33 +217,6 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			relIDs[*it.ParentID] = true
 		}
 	}
-	if len(relIDs) > 0 {
-		ids := make([]int64, 0, len(relIDs))
-		for id := range relIDs {
-			ids = append(ids, id)
-		}
-		sql := `SELECT ` + itemCols + ` FROM emby_items WHERE id = ANY($1)`
-		if softDeleteEnabled {
-			sql += ` AND deleted_at IS NULL`
-		}
-		rels, err := s.store.queryItems(ctx, sql, ids)
-		if err != nil {
-			return err
-		}
-		for _, r := range rels {
-			dc.relations[r.ID] = r
-		}
-	}
-	// series 名称表（标题美化用，由 get_episodes 显式传入时用
-	// seriesName 覆盖；此处预填关系行的名称）。
-	for _, it := range items {
-		if it.SeriesID != nil {
-			if r := dc.relations[*it.SeriesID]; r != nil {
-				dc.seriesName[*it.SeriesID] = strVal(r.Name)
-			}
-		}
-	}
-	// 3) counts / recursive / season_effective
 	var seriesIDs, seasonIDs []int64
 	for _, it := range items {
 		switch it.ItemType {
@@ -268,83 +226,6 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			seasonIDs = append(seasonIDs, it.ID)
 		}
 	}
-	if len(seriesIDs) > 0 {
-		if err := dc.prefetchSeriesCounts(seriesIDs); err != nil {
-			return err
-		}
-	}
-	if len(seasonIDs) > 0 {
-		// 预取口径：parent_id IN 的全部子行计数（无 merged/type 过滤；
-		// 软删由钩子口径 deleted_at IS NULL 补齐）——与单条回退口径
-		// （count_visible 带 merged 过滤）不同，按 Python 原样保留。
-		sql := `SELECT parent_id, COUNT(*) FROM emby_items WHERE parent_id = ANY($1)`
-		if softDeleteEnabled {
-			sql += ` AND deleted_at IS NULL`
-		}
-		sql += ` GROUP BY parent_id`
-		rows, err := s.store.pool.Query(ctx, sql, seasonIDs)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var pid, n int64
-			if err := rows.Scan(&pid, &n); err != nil {
-				return err
-			}
-			dc.counts[pid] = n
-			dc.recursive[pid] = n
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, sid := range seasonIDs {
-			if _, ok := dc.counts[sid]; !ok {
-				dc.counts[sid] = 0
-				dc.recursive[sid] = 0
-			}
-		}
-		// 季行有效季号。
-		var seasonItems []*Item
-		for _, it := range items {
-			if it.ItemType == "season" {
-				seasonItems = append(seasonItems, it)
-			}
-		}
-		epMap, err := dc.epSeasonNumbersByParent(needModeIDs(seasonItems))
-		if err != nil {
-			return err
-		}
-		for _, r := range seasonItems {
-			dc.seasonEff[r.ID] = effectiveSeasonNumber(r, epMap)
-		}
-	}
-	// 3b) unplayed
-	if len(seriesIDs) > 0 && dc.user != nil {
-		rows, err := s.store.pool.Query(ctx,
-			`SELECT i.series_id, COUNT(*) FROM emby_items i
-			 LEFT JOIN emby_user_media_data u
-			   ON u.item_id = i.id AND u.user_id = $2
-			 WHERE i.series_id = ANY($1) AND i.item_type = 'episode'
-			   AND i.merged_into_id IS NULL AND i.deleted_at IS NULL
-			   AND u.played IS NOT TRUE
-			 GROUP BY i.series_id`, seriesIDs, dc.user.ID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var sid, n int64
-			if err := rows.Scan(&sid, &n); err != nil {
-				return err
-			}
-			dc.unplayed[sid] = n
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
-	// 4) people（条目自身 + episode/season 的 series）
 	peopleIDs := map[int64]bool{}
 	for _, id := range itemIDs {
 		peopleIDs[id] = true
@@ -354,28 +235,179 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			peopleIDs[*it.SeriesID] = true
 		}
 	}
-	ids := make([]int64, 0, len(peopleIDs))
-	for id := range peopleIDs {
-		ids = append(ids, id)
-	}
-	rows, err := s.store.pool.Query(ctx,
-		`SELECT id, item_id, name, role, image, sort_order, person_tmdb_id
-		 FROM emby_people WHERE item_id = ANY($1)
-		 ORDER BY item_id, sort_order, id`, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var p Person
-		if err := rows.Scan(&p.ID, &p.ItemID, &p.Name, &p.Role, &p.Image,
-			&p.SortOrder, &p.PersonTmdbID); err != nil {
-			return err
-		}
-		cp := p
-		dc.people[p.ItemID] = append(dc.people[p.ItemID], &cp)
-	}
-	return rows.Err()
+
+	// 并发扇出（规格 §20.1）：五条分支各写自有 map——UMD→umd、
+	// 关系→relations/seriesName、计数→counts/recursive/seasonEff、
+	// 未看→unplayed、演员→people——键集互不相交，无共享写。
+	// 错误口径与串行版同级：任一分支失败即整体失败（fanout 回
+	// 第一个错误）；串行版在首错处中断、扇出版其余分支会跑完，
+	// 仅失败时的 map 完整度不同，成功路径逐字一致。
+	return fanout(0,
+		// 1) UMD
+		func() error {
+			if dc.user == nil {
+				return nil
+			}
+			rows, err := s.store.pool.Query(ctx,
+				`SELECT `+umdCols+` FROM emby_user_media_data WHERE user_id = $1 AND item_id = ANY($2)`,
+				dc.user.ID, itemIDs)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var u UMD
+				if err := rows.Scan(&u.ID, &u.UserID, &u.ItemID, &u.PlaybackPositionTicks,
+					&u.MaxPositionTicks, &u.PlayCount, &u.Played, &u.IsFavorite,
+					&u.HideFromResume, &u.LastPlayedAt, &u.UpdatedAt); err != nil {
+					return err
+				}
+				cp := u
+				dc.umd[u.ItemID] = &cp
+			}
+			return rows.Err()
+		},
+		// 2) series/parent 关系（排除已在页内的 id，与 Python 同口径；
+		// 页内关系走 relation() 单查兜底，净效果一致）+ series 名称表。
+		func() error {
+			if len(relIDs) > 0 {
+				ids := make([]int64, 0, len(relIDs))
+				for id := range relIDs {
+					ids = append(ids, id)
+				}
+				sql := `SELECT ` + itemCols + ` FROM emby_items WHERE id = ANY($1)`
+				if softDeleteEnabled {
+					sql += ` AND deleted_at IS NULL`
+				}
+				rels, err := s.store.queryItems(ctx, sql, ids)
+				if err != nil {
+					return err
+				}
+				for _, r := range rels {
+					dc.relations[r.ID] = r
+				}
+			}
+			// series 名称表（标题美化用，由 get_episodes 显式传入时用
+			// seriesName 覆盖；此处预填关系行的名称）。
+			for _, it := range items {
+				if it.SeriesID != nil {
+					if r := dc.relations[*it.SeriesID]; r != nil {
+						dc.seriesName[*it.SeriesID] = strVal(r.Name)
+					}
+				}
+			}
+			return nil
+		},
+		// 3) counts / recursive / season_effective（series 与 season
+		// 两组同分支内串行：同写 counts/recursive 但键集不相交，
+		// 归一分支免锁）。
+		func() error {
+			if len(seriesIDs) > 0 {
+				if err := dc.prefetchSeriesCounts(seriesIDs); err != nil {
+					return err
+				}
+			}
+			if len(seasonIDs) == 0 {
+				return nil
+			}
+			// 预取口径：parent_id IN 的全部子行计数（无 merged/type 过滤；
+			// 软删由钩子口径 deleted_at IS NULL 补齐）——与单条回退口径
+			// （count_visible 带 merged 过滤）不同，按 Python 原样保留。
+			sql := `SELECT parent_id, COUNT(*) FROM emby_items WHERE parent_id = ANY($1)`
+			if softDeleteEnabled {
+				sql += ` AND deleted_at IS NULL`
+			}
+			sql += ` GROUP BY parent_id`
+			rows, err := s.store.pool.Query(ctx, sql, seasonIDs)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var pid, n int64
+				if err := rows.Scan(&pid, &n); err != nil {
+					return err
+				}
+				dc.counts[pid] = n
+				dc.recursive[pid] = n
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, sid := range seasonIDs {
+				if _, ok := dc.counts[sid]; !ok {
+					dc.counts[sid] = 0
+					dc.recursive[sid] = 0
+				}
+			}
+			// 季行有效季号。
+			var seasonItems []*Item
+			for _, it := range items {
+				if it.ItemType == "season" {
+					seasonItems = append(seasonItems, it)
+				}
+			}
+			epMap, err := dc.epSeasonNumbersByParent(needModeIDs(seasonItems))
+			if err != nil {
+				return err
+			}
+			for _, r := range seasonItems {
+				dc.seasonEff[r.ID] = effectiveSeasonNumber(r, epMap)
+			}
+			return nil
+		},
+		// 3b) unplayed
+		func() error {
+			if len(seriesIDs) == 0 || dc.user == nil {
+				return nil
+			}
+			rows, err := s.store.pool.Query(ctx,
+				`SELECT i.series_id, COUNT(*) FROM emby_items i
+				 LEFT JOIN emby_user_media_data u
+				   ON u.item_id = i.id AND u.user_id = $2
+				 WHERE i.series_id = ANY($1) AND i.item_type = 'episode'
+				   AND i.merged_into_id IS NULL AND i.deleted_at IS NULL
+				   AND u.played IS NOT TRUE
+				 GROUP BY i.series_id`, seriesIDs, dc.user.ID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var sid, n int64
+				if err := rows.Scan(&sid, &n); err != nil {
+					return err
+				}
+				dc.unplayed[sid] = n
+			}
+			return rows.Err()
+		},
+		// 4) people（条目自身 + episode/season 的 series）
+		func() error {
+			ids := make([]int64, 0, len(peopleIDs))
+			for id := range peopleIDs {
+				ids = append(ids, id)
+			}
+			rows, err := s.store.pool.Query(ctx,
+				`SELECT id, item_id, name, role, image, sort_order, person_tmdb_id
+				 FROM emby_people WHERE item_id = ANY($1)
+				 ORDER BY item_id, sort_order, id`, ids)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var p Person
+				if err := rows.Scan(&p.ID, &p.ItemID, &p.Name, &p.Role, &p.Image,
+					&p.SortOrder, &p.PersonTmdbID); err != nil {
+					return err
+				}
+				cp := p
+				dc.people[p.ItemID] = append(dc.people[p.ItemID], &cp)
+			}
+			return rows.Err()
+		},
+	)
 }
 
 // needModeIDs 挑出需要众数兜底的季行 id（season_number 空且名字解析不出）。

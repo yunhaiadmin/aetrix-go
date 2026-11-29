@@ -707,18 +707,21 @@ func (s *Server) fillListMediaSources(ctx context.Context, r *http.Request, user
 		return
 	}
 	base := s.clientBaseURL(r)
-	for _, raw := range items {
-		dto, _ := raw.(M)
+	// 逐条补齐互相独立（每条只写自己的 dto；dc 的懒加载关系写
+	// 入已由 relMu 串行化），有界并发扇出（规格 §20.1）。单条
+	// 失败口径与串行版一致：跳过该条、不影响整页。
+	parallelFor(len(items), 8, func(i int) {
+		dto, _ := items[i].(M)
 		if dto == nil {
-			continue
+			return
 		}
 		guid, _ := dto["Id"].(string)
 		it, err := s.store.itemByGUID(ctx, guid, true)
 		if err != nil || it == nil {
-			continue
+			return
 		}
 		if it.ItemType != "movie" && it.ItemType != "episode" {
-			continue
+			return
 		}
 		full := dc.itemDTO(it, base, true, "", "")
 		sources, _ := full["MediaSources"].([]any)
@@ -727,7 +730,7 @@ func (s *Server) fillListMediaSources(ctx context.Context, r *http.Request, user
 		}
 		dto["MediaSources"] = sources
 		dto["MediaSourceCount"] = len(sources)
-	}
+	})
 }
 
 // currentGeneration 对齐 dynamic_library.current_generation。
