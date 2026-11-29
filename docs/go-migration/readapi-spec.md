@@ -522,3 +522,45 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
   与第 1 步同口径靠单元测试 + 代码等价）；随机排序分支只验形状；
   库级语言/动态库/虚拟库封面派生在夹具内未设数据（由单元测试与
   代码走读覆盖，生产灰度阶段再验）。
+
+## 19. 部署（第 2 步后半段·上定夺，2026-11-29）
+
+### 19.1 部署形态
+
+- Docker 容器，与主栈同 compose 项目（aetrix-portal）、独立
+  compose 文件 `deploy/docker-compose.go-readapi.yml`，服务名
+  `aetrix-go-readapi`，监听 :18082 只在项目内网、**不发布
+  端口**。镜像 `deploy/Dockerfile.readapi`：多阶段构建静态
+  二进制 + alpine 运行层（ca-certificates 供图片代理腿 https
+  上游校验）。
+- 本步**零用户流量**：容器只待命 + 内网对拍抽查。灰度接线
+  （cedar-stack 侧开关把一部分只读请求转 Go）是后半段·下，
+  须另行定夺开关家族与落点，本节不含、生产不预置任何开关行。
+- 停用 = 该 compose 文件 down，不动其他服务；无开关、无写
+  路径，回滚即停容器。
+
+### 19.2 env 口径
+
+- env 与 api 同一份 .env（EMBY_SERVER_ID / EMBY_PUBLIC_URL /
+  EMBY_IMAGE_DIR / EMBY_LOCALIZE_IMAGES / EMBY_IMAGE_WEBP 等
+  与 Python 同值同义，见 §15），`environment` 只覆盖
+  `READAPI_GO_ADDR=:18082` 一键。
+- DATABASE_URL 例外：生产 .env 无此键（主栈由 compose
+  environment 注入 api 容器），readapi 必需之，经同目录
+  `.env.go-readapi` 单独注入（从在跑的 api 容器环境提取、
+  值不入仓、权限 600）；缺失时容器直接退出，落地必须验在位。
+- 时区：令牌/订阅时刻比较用进程本地墙钟对库内 naive 时间
+  戳（§16 第 3 条），Go 容器与 api 容器同为 UTC，口径一致。
+
+### 19.3 数据卷
+
+- 与 api 共用 `aetrix_data:/data`：图片本地目录
+  `EMBY_IMAGE_DIR=/data/images` 在卷内。Go 侧只读命中既有
+  落盘图；变体派生缓存落盘为例外（内容寻址、与 Python
+  resized_variant 同性质，§17 第 10 条）。不写库、不写
+  队列、不下载落盘原图（§16 第 1 条）。
+
+### 19.4 生产落地与内网对拍抽查记录
+
+（落地完成后补记：构建 SHA、镜像 ID、容器健康、逐项抽查
+结果、临时令牌清理结果。）
