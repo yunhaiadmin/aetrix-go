@@ -1,0 +1,123 @@
+// Command worker 是定格清单第 3 步的后台工人进程（规格见
+// docs/go-migration/workers-spec.md）：一个进程托管多类任务，每类
+// 任务一个 Runner，各有独立有界池与独立小连接池；任务级开关
+// GO_WORKER_<NAME>_ENABLED 默认全关，无任务点亮时进程零启用驻留。
+//
+// 配置：AETRIX_GO_ENV_FILE 指向 .env（可选），进程环境变量优先；
+// DATABASE_URL 必需（同一个 PostgreSQL，表结构不动）。
+// GO_WORKER_ONCE=1 时对点亮的 Runner 各跑一轮即退出（对拍/基准用）。
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
+)
+
+func taskEnabled(cfg *config.Config, name string) bool {
+	raw := strings.ToLower(strings.TrimSpace(cfg.Get("GO_WORKER_"+name+"_ENABLED", "")))
+	switch raw {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// runnerPool 给单个 Runner 建独立小连接池（默认 MaxConns=2）。
+func runnerPool(ctx context.Context, dbURL string, cfg *config.Config, name string) (*pgxpool.Pool, error) {
+	poolCfg, err := pgxpool.ParseConfig(dbURL)
+	if err != nil {
+		return nil, err
+	}
+	maxConns := 2
+	if v := cfg.Get("GO_WORKER_"+name+"_POOL_MAX_CONNS", ""); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxConns = n
+		}
+	}
+	poolCfg.MaxConns = int32(maxConns)
+	poolCfg.MinConns = 0
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	return pgxpool.NewWithConfig(ctx, poolCfg)
+}
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	log := slog.Default().With("service", "worker")
+
+	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
+	if err != nil {
+		log.Error("load config failed", "error", err)
+		os.Exit(1)
+	}
+	dbURL := cfg.DatabaseURL()
+	if dbURL == "" {
+		log.Error("DATABASE_URL is required")
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(),
+		syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	sup := workers.NewSupervisor(log, 30*time.Second)
+	var pools []*pgxpool.Pool
+	defer func() {
+		for _, p := range pools {
+			p.Close()
+		}
+	}()
+
+	// 试点工人：WebP 存量转换（规格 §4）。
+	if taskEnabled(cfg, "WEBP_BACKFILL") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "WEBP_BACKFILL")
+		if err != nil {
+			log.Error("webp_backfill pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		redis, err := workers.RedisFromURL(cfg.Get("REDIS_URL", ""))
+		if err != nil {
+			// Redis 地址非法只降级前台闸，不拦工人启动（与 Python
+			// Redis 不可用时降级同口径）。
+			log.Warn("REDIS_URL invalid, foreground gate degraded", "error", err)
+			redis = nil
+		}
+		sup.Register(webpbackfill.New(
+			webpbackfill.ConfigFromEnv(cfg),
+			webpbackfill.NewPgStore(pool),
+			redis, log))
+	}
+
+	if len(sup.Names()) == 0 {
+		log.Info("no worker tasks enabled (GO_WORKER_<NAME>_ENABLED all off), idling")
+	} else {
+		log.Info("worker starting", "runners", sup.Names())
+	}
+
+	if cfg.Get("GO_WORKER_ONCE", "") == "1" {
+		if err := sup.RunOnce(ctx); err != nil {
+			log.Error("once run failed", "error", err)
+			os.Exit(1)
+		}
+		log.Info("once run finished")
+		return
+	}
+	if err := sup.Run(ctx); err != nil {
+		log.Error("supervisor exited", "error", err)
+		os.Exit(1)
+	}
+	log.Info("worker stopped")
+}
