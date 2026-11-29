@@ -346,6 +346,24 @@ NULL、16x16 极小 PNG（临界体积）、带 alpha 的 PNG。
   重启循环容器已在修复后 force-recreate 换代，本条记录的
   验证值均取自修复后容器。
 
+- **2026-11-30 02:45 CST：镜像更新换代（probe＋variantprobe 入镜像，
+  两开关仍关）**。镜像 aetrix-go-worker:step3（新 ID
+  f23e972731b3，48MB；旧 ID 36d16800ec37），构建来源 main
+  head 304c4b7d（PR #15 合并提交，含 probe 与 variantprobe 两
+  Runner）；muse 构建后 save/load 导入生产，生产镜像 ID 与
+  构建端逐字一致；生产 /opt/aetrix-go-src 已同步到
+  304c4b7dc105。启用开关：GO_WORKER_WEBP_BACKFILL_ENABLED=1
+  （延续在开）；probe、variantprobe 开关未设＝关
+  （.env.go-worker 键仅 DATABASE_URL＋
+  GO_WORKER_WEBP_BACKFILL_ENABLED）。验证证据：容器 healthy、
+  RestartCount=0、运行镜像 ID f23e972731b3；启动日志
+  runners=["webp_backfill"]（probe 不在列）；换代后首轮
+  webp backfill round processed=100、converted=100、
+  worker_stats 照常输出；水位 webp_backfill_last_id 换代前
+  3701 → 换代后 3901；emby_items 413414（较首次落地
+  413402 的 +12 为日常扫描新增、与本次换代无关）；公网
+  https://cdn.aetrix.love/api/health 200。
+
 ## 10. 第二个工人：媒体信息探测 probe（2026-11-30 落地草稿）
 
 范围：cedar-stack 的 probe_worker（队列认领/triage/回收/调度/熔断/
