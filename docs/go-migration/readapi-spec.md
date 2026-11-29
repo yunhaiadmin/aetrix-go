@@ -562,5 +562,37 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
 
 ### 19.4 生产落地与内网对拍抽查记录
 
-（落地完成后补记：构建 SHA、镜像 ID、容器健康、逐项抽查
-结果、临时令牌清理结果。）
+- 落地（2026-11-29）：构建基于分支 head a601245（PR #5，
+  parent 审查合并前的预落地，与第 1 步同例）；镜像在 muse
+  构建 `aetrix-go-readapi:step2`（ID
+  sha256:17d44dc88577…，43.2MB），导入生产后镜像 ID 一致。
+  /opt/aetrix-go-src 已切到 a601245；`.env.go-readapi`
+  （仅 DATABASE_URL，从 api 容器环境提取，600）在位；
+  容器 aetrix-go-readapi healthy（healthcheck /api/health
+  通过），:18082 未发布端口，零用户流量。
+- 抽查方法：给 xiaye（user 1）自签临时令牌行
+  （emby_api_tokens，sha256 入库）打两侧同一批请求，验后
+  删行、复查残留 0。共 12 项，结果：
+  - PASS（5）：华语电影条目分页、剧集集挑选列表、条目图
+    （字节级一致 124,747B、sha256 同）、三个动态库的条目
+    列表 ×3。
+  - 差异（7），均为 Go 侧未覆盖/口径差，不影响本步零流量
+    落地，但灰度（后半段·下）前必须处理：
+    1. 动态库封面：三库（15/16/17）封面图 Go 均 404，
+       Python 200 webp（约 200–250KB 派生拼贴）；Views 里
+       三库的 Etag 与 ImageTags.Primary 亦因此不同
+       （Python 为派生 tag、Go 为占位 '1'）。即动态库封面
+       派生未在 Go 实现（§18 未覆盖项，生产坐实）。
+    2. 人物图：抽查演员 Python 200 webp（6,088B）、Go
+       404。夹具内本地人物图曾 PASS，生产此例未命中，
+       根因未定（疑与该演员图来源形态有关），待查。
+    3. 详情 MediaStreams 字段缺失：电影与剧集详情里
+       PixelFormat / Profile / VideoRange / BitRate /
+       ChannelLayout / DisplayTitle / SampleFormat /
+       SampleRate 等字段 Python 有、Go 未出（夹具种子流
+       无这些探测字段，故夹具对拍未暴露）。另
+       FrameRate / PlayedPercentage 有 25.0 vs 25 类 JSON
+       数字表示差（语义等价）。
+- 未覆盖：远程图代理成功路径（同 §18 口径）；Views 其余
+  库条目未逐项穷尽比对（差异清单有条数上限，已见差异均
+  集中在三个动态库条目）。
