@@ -398,3 +398,71 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
    盒是第 5 步解析缓存的接线，本步未落。
 10. **QuotaPageError 的 HTTP 映射**是独立服务的新契约（第 2 节），
     部署半步定夺。
+
+## 16. 部署与灰度（第 1 步后半段定夺，2026-11-29）
+
+### 16.1 部署形态
+
+- Docker 容器，与主栈同 compose 项目（aetrix-portal）、独立
+  compose 文件 `deploy/docker-compose.go-relay.yml`，服务名
+  `aetrix-go-relay`，监听 :18081 只在项目内网、**不发布端口**。
+- 选容器而非 systemd：与现栈同生命周期/网络/卷口径；api 以
+  服务名 DNS 达之；停用 = 该 compose 文件 down，不动其他服务。
+- env 与 api 同一份 .env（DATABASE_URL 供热读
+  `relay_hot_cache_max_bytes`；RELAY_* 与 Python 中继同口径），
+  `environment` 只覆盖两键：RELAY_GO_ADDR、RELAY_HOT_CACHE_DIR。
+- extra_hosts `host.docker.internal:host-gateway` 与 api 同款
+  （上游 rcd 在宿主机，上游 URL 必须同样可达）。
+- 镜像 `deploy/Dockerfile.relay`：多阶段构建静态二进制 +
+  alpine 运行层（ca-certificates 供 Drive 腿 https 上游）。
+
+### 16.2 灰度开关（cedar-stack 侧，emby_server/go_relay.py）
+
+- 落点：请求链不变（nginx → Python api），现行全链
+  （get_play_user 验签/令牌 → 可见范围 → 订阅/转存门禁 →
+  delivery_plan 选路）跑完、挂载腿上游 URL 与凭据头解析出来
+  之后，只在 video_stream 挂载腿分发点决定字节搬运者。**Go
+  中继不自立鉴权**：它只接已过门禁的搬运活。
+- 键（SystemConfig 热读，store 60 秒 TTL，**无行＝关**）：
+  `go_relay_enabled`（总开关，默认关）、`go_relay_percent`
+  （0–100，按 (user_id, item_id) md5 稳定分桶，同用户同条目
+  恒落同一侧）、`go_relay_allowlist_users` /
+  `go_relay_allowlist_items`（逗号分隔 id，命中优先于比例）、
+  `go_relay_base_url`（默认 `http://aetrix-go-relay:18081`）。
+  家族在 config_schema 注册为 `go_relay`，写入走
+  config_service 校验。
+- 回滚：`go_relay_enabled` 置关即一键全量回 Python（≤60 秒
+  热读生效）；另有单请求级双保险——Go 侧在响应头到达前传输
+  失败（连不上/超时/池满）时，本次请求自动回落 Python 中继；
+  响应头到达后原样透传（错误形状已对拍一致，不二次回落
+  避免双打上游）。
+- 范围：本步只接挂载腿主分发点。Drive 腿不接——SA 池
+  TokenSource 是第 6 步（现静态占位不得承接生产凭据流量）；
+  fastpath 续段仍走 Python（首播走主分发，段间混腿无状态、
+  字节口径一致）。
+
+### 16.3 热缓存：灰度期独立目录（定夺）
+
+- 结论：Go 用 `/data/relay-hot-cache-go`（与 Python 同卷、
+  不同目录），**不共写** Python 的 `/data/relay-hot-cache`。
+  第 7 步全量接管后只剩单写者，可沿用任一目录（布局逐字节
+  一致、互读无碍，见第 9 节）。
+- 理由：①总账是进程内增量记账（双方都「绝不写后扫描」），
+  共写使各自 total 视图缺对方写入，合计可冲过 20GiB 上限
+  近一倍、淘汰决策失真；②代际/校验器失效是进程内状态，
+  Python 失效删目录与 Go 写穿竞态时，Go 可能按旧代际重建
+  已更换文件的分段，有读到旧字节的正确性风险；③分段文件
+  本身是临时文件+原子换名，文件级共写不会坏文件——问题
+  只在协调状态，灰度期没必要冒这个险。
+- 代价与护栏：Go 侧冷缓存起步（灰度流量小，正好是冷起播
+  的诚实样本）；两池各读同一 `relay_hot_cache_max_bytes`
+  上限键，最坏合计 40GiB，生产盘余量充足且 10GiB 磁盘
+  护栏按真实余量在两侧都生效。
+
+### 16.4 第 2 节遗留定夺
+
+- QuotaPageError 的 HTTP 映射维持现实现：502 + detail
+  「上游响应为 Quota 额度页」。理由：本步接线的挂载腿在
+  Python 语义下本就不产生该错误（额度嗅探只在 Drive 腿）；
+  Drive 端点未接生产流量、映射处于惰性状态，第 6 步 Drive
+  接线时随 SA 池一并复核。
