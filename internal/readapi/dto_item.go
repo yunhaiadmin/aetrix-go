@@ -16,7 +16,7 @@ func (dc *dtoCtx) blurHashes(it *Item) M {
 		if needPoster || needBackdrop {
 			var parents []*Item
 			if it.ParentID != nil {
-				if p := dc.relation(it.ParentID); p != nil && visibleInSession(p) {
+				if p := dc.relation(it.ParentID); p != nil && dc.visibleInSession(p) {
 					parents = append(parents, p)
 				}
 			}
@@ -56,8 +56,8 @@ func (dc *dtoCtx) blurHashes(it *Item) M {
 
 // visibleInSession 对齐 soft_delete._visible_in_session：软删关闭时恒
 // 可见；开启时 deleted_at 为空才可见。
-func visibleInSession(it *Item) bool {
-	if !softDeleteEnabled {
+func (dc *dtoCtx) visibleInSession(it *Item) bool {
+	if !dc.s.softDelete {
 		return true
 	}
 	return it.DeletedAt == nil

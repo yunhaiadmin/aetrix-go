@@ -60,7 +60,7 @@ func (s *Server) kindValues(ctx context.Context, kind string) []string {
 // kindValuesVisible 对齐 facets.kind_values_visible：身份门关＝
 // kind_values；开＝join 条目套 identity_clause + 显式排除软删的值。
 func (s *Server) kindValuesVisible(ctx context.Context, kind string) []string {
-	if !gateShelf {
+	if !s.gateShelf {
 		return s.kindValues(ctx, kind)
 	}
 	rows, err := s.store.pool.Query(ctx,
@@ -141,10 +141,10 @@ func (s *Server) countVirtualItems(ctx context.Context, lib *Library) int64 {
 	}
 	b := &argBuilder{}
 	where := "is_hidden = false AND item_type IN ('movie','series')"
-	if softDeleteEnabled {
+	if s.softDelete {
 		where += " AND deleted_at IS NULL"
 	}
-	if gateShelf {
+	if s.gateShelf {
 		where += " AND " + identityClauseSQL
 	}
 	if s.facetsReady(ctx) {

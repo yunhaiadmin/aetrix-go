@@ -229,7 +229,7 @@ func (s *Server) imageChain(dc *dtoCtx, it *Item, kind string) []string {
 	if it.ItemType == "episode" || it.ItemType == "season" {
 		var parents []*Item
 		if it.ParentID != nil {
-			if p := dc.relation(it.ParentID); p != nil && visibleInSession(p) {
+			if p := dc.relation(it.ParentID); p != nil && dc.visibleInSession(p) {
 				parents = append(parents, p)
 			}
 		}

@@ -15,10 +15,10 @@ import (
 
 // imageDir 对齐 image_store.image_dir。
 func (s *Server) imageDir() string {
-	if root := strings.TrimSpace(os.Getenv("EMBY_IMAGE_DIR")); root != "" {
+	if root := strings.TrimSpace(s.cfg.Get("EMBY_IMAGE_DIR", "")); root != "" {
 		return root
 	}
-	base := os.Getenv("EMBY_CACHE_DIR")
+	base := s.cfg.Get("EMBY_CACHE_DIR", "")
 	if base == "" {
 		base = "/tmp/aetrix_cache"
 	}
@@ -150,7 +150,7 @@ func (s *Server) virtualMemberRows(ctx context.Context, lib *Library) ([]*coverR
 	}
 	b := &argBuilder{}
 	where := "is_hidden = false AND item_type IN ('movie','series')"
-	if softDeleteEnabled {
+	if s.softDelete {
 		where += " AND deleted_at IS NULL"
 	}
 	if s.facetsReady(ctx) {
@@ -269,7 +269,7 @@ func (s *Server) resolveDynamicLibraryCover(ctx context.Context, lib *Library) d
 		FROM emby_dynamic_library_items d
 		JOIN emby_items i ON i.id = d.item_id
 		WHERE d.library_id = $1 AND d.generation = $2`
-	if softDeleteEnabled {
+	if s.softDelete {
 		sql += ` AND i.deleted_at IS NULL`
 	}
 	sql += ` ORDER BY d.rank ASC`
