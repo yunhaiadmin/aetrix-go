@@ -163,7 +163,7 @@ func (s *Server) apiKeyFor(r *http.Request) string {
 	if tok == "" {
 		return ""
 	}
-	if s.jwtUserID(tok) != nil {
+	if s.jwtUserID(r.Context(), tok) != nil {
 		return ""
 	}
 	return tok
