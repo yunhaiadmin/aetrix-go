@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// RedisMini 是框架的最小 Redis 客户端：只实现工人框架当下需要的
-// GET（含连接期 AUTH/SELECT），供前台活跃闸这类「读一个键」的场景。
+// RedisMini 是框架的最小 Redis 客户端：实现工人框架当下需要的
+// GET/SETEX（含连接期 AUTH/SELECT），供前台活跃闸这类「读一个键」
+// 与 probe 工人发布状态这类「写一个带 TTL 的键」的场景。
 // 不做连接池、不做重试轰炸：每次 Get 现连现用（调用频率是轮次级）。
 // 重度 Redis 场景（扫描队列等）留第 4 步评估是否引入 go-redis
 // （规格 §8）。
@@ -167,4 +168,17 @@ func (r *RedisMini) Get(ctx context.Context, key string) (string, bool, error) {
 		return "", false, fmt.Errorf("unexpected GET reply type %T", v)
 	}
 	return s, true, nil
+}
+
+// SetEX 写一个带 TTL（秒）的键（SET key value EX ttl）。probe 工人
+// 发布 runtime_status 用（键口径 rb:aetrix:probe:status 与 Python
+// CacheManager 一致）。错误只回传，调用方按降级口径处理。
+func (r *RedisMini) SetEX(ctx context.Context, key, value string, ttlSeconds int) error {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.conn.Close()
+	_, err = c.cmd("SET", key, value, "EX", strconv.Itoa(ttlSeconds))
+	return err
 }
