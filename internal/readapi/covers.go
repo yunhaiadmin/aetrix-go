@@ -218,6 +218,26 @@ func identityKeyOf(tmdb, imdb *string) string {
 	return ""
 }
 
+// derivedLibraryCover 是动态/虚拟库派生封面的缓存入口（规格
+// §20.2）：Views 的 tag 与图片端的借图走同一份 TTL 快照，保证
+// 两处在同一窗口内看到同一派生结果。dynamic 参数选择解析分支
+// （false=虚拟、true=动态，与各调用点原分支逐字一致），缓存键
+// 带分支位，两分支互不串味。仅对无 cover_path 的派生形态调用
+// （有 cover_path 时不派生）。
+func (s *Server) derivedLibraryCover(ctx context.Context, lib *Library, dynamic bool) derivedCover {
+	key := lib.ID * 2
+	if dynamic {
+		key++
+	}
+	derived, _ := s.libCovers.get(key, func() (derivedCover, error) {
+		if dynamic {
+			return s.resolveDynamicLibraryCover(ctx, lib), nil
+		}
+		return s.resolveVirtualLibraryCover(ctx, lib), nil
+	})
+	return derived
+}
+
 // resolveVirtualLibraryCover 对齐 resolve_virtual_library_cover。
 func (s *Server) resolveVirtualLibraryCover(ctx context.Context, lib *Library) derivedCover {
 	rows, err := s.virtualMemberRows(ctx, lib)

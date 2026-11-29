@@ -364,7 +364,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 				return nil, errNotFound("Image not found")
 			}
 			if lib.IsVirtual {
-				derived := s.resolveVirtualLibraryCover(ctx, lib)
+				derived := s.derivedLibraryCover(ctx, lib, false)
 				if (derived.source == "borrow" || derived.source == "fallback") && derived.itemID != nil {
 					derivedItem, _ = s.store.itemByID(ctx, *derived.itemID)
 					if derivedItem == nil {
@@ -375,7 +375,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 				}
 			}
 			if lib.Kind == "dynamic" {
-				derived := s.resolveDynamicLibraryCover(ctx, lib)
+				derived := s.derivedLibraryCover(ctx, lib, true)
 				if derived.source == "borrow" && derived.itemID != nil {
 					derivedItem, _ = s.store.itemByID(ctx, *derived.itemID)
 					if derivedItem == nil {

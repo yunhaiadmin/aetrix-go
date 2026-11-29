@@ -176,9 +176,17 @@ func (dc *dtoCtx) fillFullDTO(dto M, it *Item, base, apiKey, authQs string) {
 				}
 			}
 		}
-		add(dc.versionSiblings(it))
-		add(dc.alternateVersions(primaryID))
-		add(dc.versionGroupItems(it))
+		// 三来源互相独立（各自只查库、不写 dc 状态），并发扇出
+		// 后仍按串行版顺序汇合（规格 §20.1）。
+		var sibs, alts, group []*Item
+		_ = fanout(3,
+			func() error { sibs = dc.versionSiblings(it); return nil },
+			func() error { alts = dc.alternateVersions(primaryID); return nil },
+			func() error { group = dc.versionGroupItems(it); return nil },
+		)
+		add(sibs)
+		add(alts)
+		add(group)
 		sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 		all = sortVersionsByBitrate(all)
 		if len(all) > 1 {
@@ -311,20 +319,19 @@ func (dc *dtoCtx) librarySwitches(ids []int64) map[int64]libSwitch {
 	if len(list) == 0 {
 		return out
 	}
-	rows, err := dc.s.store.pool.Query(dc.ctx,
-		`SELECT id, merge_same, enable_merge FROM emby_libraries WHERE id = ANY($1)`, list)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			var mergeSame *bool
-			var enableMerge bool
-			if err := rows.Scan(&id, &mergeSame, &enableMerge); err != nil {
-				continue
-			}
-			out[id] = libSwitch{
-				mergeSame:   mergeSame == nil || *mergeSame,
-				enableMerge: enableMerge,
+	// 开关列经库表快照取（规格 §20.2；快照失败与旧版查库失败
+	// 同口径：out 留空、下方默认填充）。
+	if libs, err := dc.s.store.librariesSnapshot(dc.ctx); err == nil {
+		byID := make(map[int64]*Library, len(libs))
+		for _, l := range libs {
+			byID[l.ID] = l
+		}
+		for _, id := range list {
+			if l, ok := byID[id]; ok {
+				out[id] = libSwitch{
+					mergeSame:   l.MergeSame == nil || *l.MergeSame,
+					enableMerge: l.EnableMerge,
+				}
 			}
 		}
 	}

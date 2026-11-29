@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +31,14 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
+// envInt 解析正整数 env 值，非法/缺失回默认。
+func envInt(raw string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
 func main() {
 	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
 	if err != nil {
@@ -38,7 +48,20 @@ func main() {
 	if dbURL == "" {
 		log.Fatalf("DATABASE_URL is required")
 	}
-	pool, err := pgxpool.New(context.Background(), dbURL)
+	poolCfg, err := pgxpool.ParseConfig(dbURL)
+	if err != nil {
+		log.Fatalf("pg pool config: %v", err)
+	}
+	// 只读高频场景调参（规格 §20.3）：上限 32 与 Python 侧连接池
+	// （生产 25）同量级、互不抢占同一 PostgreSQL；下限 4 保持热
+	// 连接，削冷连接建立延迟；连接最长存活 30 分钟、空闲 5 分钟
+	// 回收，防服务端重启/长闲置后坏连接滞留。均可 env 覆盖。
+	poolCfg.MaxConns = int32(envInt(cfg.Get("READAPI_POOL_MAX_CONNS", ""), 32))
+	poolCfg.MinConns = int32(envInt(cfg.Get("READAPI_POOL_MIN_CONNS", ""), 4))
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = 30 * time.Second
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		log.Fatalf("pg pool: %v", err)
 	}
