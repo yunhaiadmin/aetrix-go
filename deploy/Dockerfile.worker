@@ -1,0 +1,15 @@
+# aetrix-go 后台工人镜像（迁移第 3 步后半段部署产物）。
+# 多阶段：Go 构建静态二进制 → alpine 运行。二进制无 cgo、可移植；
+# WebP 编码器带 -tags nodynamic 钉死纯 Go 后端（规格 §8），避免
+# 部署机恰好装有不同版本系统 libwebp 时行为漂移。
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-worker ./cmd/worker
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates
+COPY --from=build /out/aetrix-worker /usr/local/bin/aetrix-worker
+ENTRYPOINT ["/usr/local/bin/aetrix-worker"]
