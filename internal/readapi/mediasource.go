@@ -168,10 +168,19 @@ func (dc *dtoCtx) streamDTO(st *Stream, base string, it *Item, apiKey, authQs st
 		"IsExternal": st.IsExternal,
 		"Channels":   intOrNil(st.Channels),
 	}
-	if st.DisplayTitle != nil && *st.DisplayTitle != "" {
-		dto["DisplayTitle"] = *st.DisplayTitle
-	} else if st.Language != nil && *st.Language != "" {
-		dto["DisplayTitle"] = *st.Language
+	// DisplayTitle 对齐 _stream_dto 的 s.display_title or s.language：
+	// display_title 空（NULL 或空串）时回退 language；结果只要不是
+	// None 就发——两列皆空串时 Python 发 ""（_strip_nulls 只去
+	// None），两列皆 NULL 时才不发。生产抽查实证（§19.5 差异 3
+	// 附带项）：真实条目视频轨两列皆空串，旧实现吞掉该键被抓。
+	{
+		dt := st.DisplayTitle
+		if dt == nil || *dt == "" {
+			dt = st.Language
+		}
+		if dt != nil {
+			dto["DisplayTitle"] = *dt
+		}
 	}
 	isVideo := strings.EqualFold(st.StreamType, "video")
 	// BitRate 对齐 _stream_dto：video 走 (s.bit_rate or item.bitrate or

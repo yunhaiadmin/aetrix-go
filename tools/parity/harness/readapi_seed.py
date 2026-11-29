@@ -225,6 +225,13 @@ def main():
         # 应为 false、DeliveryMethod=External、无 DeliveryUrl。
         stream(m1.id, stream_index=3, stream_type="Subtitle",
                codec="hdmv_pgs_subtitle", language="chi", is_default=False)
+        # display_title 与 language 皆空串的音频轨：Python 的
+        # display_title or language 给出 ""、且 _strip_nulls 只去
+        # None → DisplayTitle 发空串；Go 旧实现吞键（生产抽查抓到，
+        # 见规格 §19.5）。本行即该形态的回归覆盖。
+        stream(m1.id, stream_index=4, stream_type="Audio", codec="ac3",
+               language="", display_title="", channels=2,
+               is_default=False)
         # EP1 流（HDR 整套字段，详情深比对覆盖）
         stream(ep1.id, stream_index=0, stream_type="Video", codec="hevc",
                is_default=True, display_title="1080p HEVC HDR10",

@@ -640,7 +640,12 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
    （有值才发循环 + 字幕三行恒发 + BitRate 分型口径）；
    种子给 M1/EP1 流补全探测字段并加 PGS 字幕轨，修复前
    深比对 M1/EP1 共 17 处字段差（红），修复后深比对 4/4
-   全等（绿）。
+   全等（绿）。**附带项（生产复验抓到、夹具补回归）**：
+   DisplayTitle 的 `display_title or language` 两列皆空串
+   时 Python 发 ""（_strip_nulls 只去 None），Go 旧实现
+   把空串也吞掉——生产电影《金鸡2》视频轨即此形态；已
+   对齐（结果非 NULL 才发、空串照发）并在种子加同形态
+   音频轨覆盖。
 3. **数字表示差（25.0 vs 25）**：FrameRate / PlayedPercentage
    等浮点字段 Python JSON 发 25.0、Go 发 25，数值语义等
    价；深比对工具按数值比较（int/float 混比只看值），
@@ -654,3 +659,12 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
 dyn-derive-is-borrowed / dyn-svg / person-webp-sibling 五
 项。修复后全量：parity 27/30（3 失败即详情 host:port 既
 有基线）、深比对 4/4、图片专项 24/24、go test 全绿。
+
+生产复验（本轮镜像＋新 compose 更新容器后，自签临时令牌
+打两侧、验后删行残留 0，共 15 项）：Views、华语电影/国产
+剧条目列表、动态库 15/16/17 条目列表 ×3、HDR 全字段集
+详情、另一集详情、条目图（字节级一致）、人物图按名/按
+id 两路（200、字节级一致）、动态库封面 ×3（200、字节级
+一致，202–254KB）全 PASS；首轮仅电影《金鸡2》详情差
+DisplayTitle 空串一项（即上文附带项），补修后复跑该项
+PASS，15/15 全过。
