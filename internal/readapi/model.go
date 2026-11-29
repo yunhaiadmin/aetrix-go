@@ -1,0 +1,202 @@
+package readapi
+
+import "time"
+
+// 本文件是 cedar-stack backend/emby_server/models.py 中与只读面相关表的
+// Go 映射（表结构不动，只读查询）。列集合以 models.py 原文为准。
+
+// Item 对应 emby_items。
+type Item struct {
+	ID                   int64      `db:"id"`
+	GUID                 string     `db:"guid"`
+	LibraryID            *int64     `db:"library_id"`
+	ItemType             string     `db:"item_type"`
+	Name                 *string    `db:"name"`
+	OriginalTitle        *string    `db:"original_title"`
+	SortName             *string    `db:"sort_name"`
+	FilePath             *string    `db:"file_path"`
+	DriveFileID          *string    `db:"drive_file_id"`
+	Size                 *int64     `db:"size"`
+	Container            *string    `db:"container"`
+	DurationTicks        *int64     `db:"duration_ticks"`
+	MetadataRuntimeTicks *int64     `db:"metadata_runtime_ticks"`
+	Bitrate              *int64     `db:"bitrate"`
+	Width                *int64     `db:"width"`
+	Height               *int64     `db:"height"`
+	VideoCodec           *string    `db:"video_codec"`
+	AudioCodec           *string    `db:"audio_codec"`
+	VideoResolution      *string    `db:"video_resolution"`
+	MediaSource          *string    `db:"media_source"`
+	ProductionYear       *int64     `db:"production_year"`
+	PremiereDate         *time.Time `db:"premiere_date"`
+	DateAdded            *time.Time `db:"date_added"`
+	CommunityRating      *float64   `db:"community_rating"`
+	OfficialRating       *string    `db:"official_rating"`
+	Overview             *string    `db:"overview"`
+	Genres               *string    `db:"genres"`
+	Tags                 *string    `db:"tags"`
+	Studios              *string    `db:"studios"`
+	Countries            *string    `db:"countries"`
+	Languages            *string    `db:"languages"`
+	Aliases              *string    `db:"aliases"`
+	PinyinFull           *string    `db:"pinyin_full"`
+	PinyinInitials       *string    `db:"pinyin_initials"`
+	Platforms            *string    `db:"platforms"`
+	PosterPath           *string    `db:"poster_path"`
+	PrimaryImageURL      *string    `db:"primary_image_url"`
+	BackdropPath         *string    `db:"backdrop_path"`
+	BackdropImageURL     *string    `db:"backdrop_image_url"`
+	PosterBlurHash       *string    `db:"poster_blur_hash"`
+	BackdropBlurHash     *string    `db:"backdrop_blur_hash"`
+	SeriesID             *int64     `db:"series_id"`
+	ParentID             *int64     `db:"parent_id"`
+	SeasonNumber         *int64     `db:"season_number"`
+	EpisodeNumber        *int64     `db:"episode_number"`
+	TmdbID               *string    `db:"tmdb_id"`
+	ImdbID               *string    `db:"imdb_id"`
+	ExternalIDs          *string    `db:"external_ids"`
+	MetadataSource       *string    `db:"metadata_source"`
+	ChaptersJSON         *string    `db:"chapters_json"`
+	IsHidden             bool       `db:"is_hidden"`
+	HasIdentity          *bool      `db:"has_identity"`
+	MergedIntoID         *int64     `db:"merged_into_id"`
+	DeletedAt            *time.Time `db:"deleted_at"`
+	LastContentAddedAt   *time.Time `db:"last_content_added_at"`
+}
+
+// itemCols 是条目全列（与 Item 结构一一对应，显式列名不用 SELECT *）。
+const itemCols = `id, guid, library_id, item_type, name, original_title, sort_name,
+file_path, drive_file_id, size, container, duration_ticks, metadata_runtime_ticks,
+bitrate, width, height, video_codec, audio_codec, video_resolution, media_source,
+production_year, premiere_date, date_added, community_rating, official_rating,
+overview, genres, tags, studios, countries, languages, aliases, pinyin_full,
+pinyin_initials, platforms, poster_path, primary_image_url, backdrop_path,
+backdrop_image_url, poster_blur_hash, backdrop_blur_hash, series_id, parent_id,
+season_number, episode_number, tmdb_id, imdb_id, external_ids, metadata_source,
+chapters_json, is_hidden, has_identity, merged_into_id, deleted_at, last_content_added_at`
+
+// Library 对应 emby_libraries（只读面用到的列）。
+type Library struct {
+	ID             int64      `db:"id"`
+	GUID           string     `db:"guid"`
+	Name           string     `db:"name"`
+	CollectionType *string    `db:"collection_type"`
+	IsEnabled      bool       `db:"is_enabled"`
+	IsVirtual      bool       `db:"is_virtual"`
+	Platform       *string    `db:"platform"`
+	Kind           string     `db:"kind"`
+	CoverPath      *string    `db:"cover_path"`
+	CoverTemplate  *string    `db:"cover_template"`
+	CoverTitle     *string    `db:"cover_title"`
+	CoverSubtitle  *string    `db:"cover_subtitle"`
+	ItemCount      *int64     `db:"item_count"`
+	SortOrder      int64      `db:"sort_order"`
+	MergeSame      *bool      `db:"merge_same"`
+	EnableMerge    bool       `db:"enable_merge"`
+	CreatedAt      *time.Time `db:"created_at"`
+}
+
+const libraryCols = `id, guid, name, collection_type, is_enabled, is_virtual,
+platform, kind, cover_path, cover_template, cover_title, cover_subtitle, item_count,
+sort_order, merge_same, enable_merge, created_at`
+
+// Person 对应 emby_people。
+type Person struct {
+	ID           int64   `db:"id"`
+	ItemID       int64   `db:"item_id"`
+	Name         *string `db:"name"`
+	Role         *string `db:"role"`
+	Image        *string `db:"image"`
+	SortOrder    int64   `db:"sort_order"`
+	PersonTmdbID *string `db:"person_tmdb_id"`
+}
+
+// Stream 对应 emby_media_streams。
+type Stream struct {
+	ID            int64   `db:"id"`
+	ItemID        int64   `db:"item_id"`
+	StreamIndex   int64   `db:"stream_index"`
+	StreamType    string  `db:"stream_type"`
+	Codec         *string `db:"codec"`
+	Language      *string `db:"language"`
+	DisplayTitle  *string `db:"display_title"`
+	Title         *string `db:"title"`
+	IsDefault     bool    `db:"is_default"`
+	IsForced      bool    `db:"is_forced"`
+	IsExternal    bool    `db:"is_external"`
+	ExternalPath  *string `db:"external_path"`
+	Channels      *int64  `db:"channels"`
+	BitRate       *int64  `db:"bit_rate"`
+	FrameRate     *string `db:"frame_rate"`
+	VideoRange    *string `db:"video_range"`
+	Profile       *string `db:"profile"`
+	Level         *string `db:"level"`
+	PixelFormat   *string `db:"pixel_format"`
+	AspectRatio   *string `db:"aspect_ratio"`
+	BitDepth      *int64  `db:"bit_depth"`
+	SampleRate    *int64  `db:"sample_rate"`
+	ChannelLayout *string `db:"channel_layout"`
+	SampleFormat  *string `db:"sample_format"`
+}
+
+const streamCols = `id, item_id, stream_index, stream_type, codec, language,
+display_title, title, is_default, is_forced, is_external, external_path,
+channels, bit_rate, frame_rate, video_range, profile, level, pixel_format,
+aspect_ratio, bit_depth, sample_rate, channel_layout, sample_format`
+
+// UMD 对应 emby_user_media_data。
+type UMD struct {
+	ID                    int64      `db:"id"`
+	UserID                int64      `db:"user_id"`
+	ItemID                int64      `db:"item_id"`
+	PlaybackPositionTicks int64      `db:"playback_position_ticks"`
+	MaxPositionTicks      *int64     `db:"max_position_ticks"`
+	PlayCount             int64      `db:"play_count"`
+	Played                bool       `db:"played"`
+	IsFavorite            bool       `db:"is_favorite"`
+	HideFromResume        bool       `db:"hide_from_resume"`
+	LastPlayedAt          *time.Time `db:"last_played_at"`
+	UpdatedAt             *time.Time `db:"updated_at"`
+}
+
+const umdCols = `id, user_id, item_id, playback_position_ticks, max_position_ticks,
+play_count, played, is_favorite, hide_from_resume, last_played_at, updated_at`
+
+// User 对应 web_users（只读面用到的列）。
+type User struct {
+	ID           int64  `db:"id"`
+	Username     string `db:"username"`
+	IsActive     bool   `db:"is_active"`
+	IsStaff      bool   `db:"is_staff"`
+	ParentUserID *int64 `db:"parent_user_id"`
+}
+
+// Segment 对应 emby_media_segments。
+type Segment struct {
+	ID           int64   `db:"id"`
+	ItemID       int64   `db:"item_id"`
+	SegmentType  string  `db:"segment_type"`
+	StartTicks   *int64  `db:"start_ticks"`
+	EndTicks     *int64  `db:"end_ticks"`
+	Source       *string `db:"source"`
+	IsSuppressed bool    `db:"is_suppressed"`
+}
+
+// 指针取值小工具（对齐 Python 的 getattr(...) or 默认 口径时用）。
+func strVal(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func intVal(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func strPtr(s string) *string { return &s }
+
+func intPtr(v int64) *int64 { return &v }

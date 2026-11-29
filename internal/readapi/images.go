@@ -1,0 +1,532 @@
+package readapi
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// 本文件对齐 image_routes.py + media_routes.py 的图片下发三端点。
+// 与 Python 的写副作用差异（落盘本地化、修复入队、_remember_local_image
+// 写库）见规格 §16：Go 只读面一律跳过，只走只读命中。
+
+func sha1hex(s string) string {
+	sum := sha1.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// imgResp 是一次图片下发的完整响应（供条件请求统一处理）。
+type imgResp struct {
+	status       int
+	contentType  string
+	etag         string
+	lastModified string
+	cacheControl string
+	vary         string
+	acceptRanges bool
+	body         []byte
+	filePath     string
+}
+
+func notModified(r *http.Request, resp *imgResp) bool {
+	if resp.etag != "" {
+		if inm := r.Header.Get("If-None-Match"); inm != "" {
+			for _, tag := range strings.Split(inm, ",") {
+				tag = strings.TrimSpace(tag)
+				if tag == "*" || tag == resp.etag || tag == "W/"+resp.etag {
+					return true
+				}
+			}
+		}
+	}
+	if ims := r.Header.Get("If-Modified-Since"); ims != "" && resp.lastModified != "" {
+		lm, err1 := http.ParseTime(resp.lastModified)
+		since, err2 := http.ParseTime(ims)
+		if err1 == nil && err2 == nil && !lm.After(since) {
+			return true
+		}
+	}
+	return false
+}
+
+// emitImage 统一写出图片响应（with_conditional_get + 文件 Range）。
+func (s *Server) emitImage(w http.ResponseWriter, r *http.Request, resp *imgResp) {
+	h := w.Header()
+	if resp.status == 200 && resp.etag != "" &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) && notModified(r, resp) {
+		// 304：透传五个头中存在的（对齐 with_conditional_get）。
+		if resp.etag != "" {
+			h.Set("ETag", resp.etag)
+		}
+		if resp.lastModified != "" {
+			h.Set("Last-Modified", resp.lastModified)
+		}
+		if resp.cacheControl != "" {
+			h.Set("Cache-Control", resp.cacheControl)
+		}
+		if resp.acceptRanges {
+			h.Set("Accept-Ranges", "bytes")
+		}
+		if resp.contentType != "" {
+			h.Set("Content-Type", resp.contentType)
+		}
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if resp.contentType != "" {
+		h.Set("Content-Type", resp.contentType)
+	}
+	if resp.etag != "" {
+		h.Set("ETag", resp.etag)
+	}
+	if resp.lastModified != "" {
+		h.Set("Last-Modified", resp.lastModified)
+	}
+	if resp.cacheControl != "" {
+		h.Set("Cache-Control", resp.cacheControl)
+	}
+	if resp.vary != "" {
+		h.Set("Vary", resp.vary)
+	}
+	if resp.filePath != "" {
+		st, err := os.Stat(resp.filePath)
+		if err != nil || !st.Mode().IsRegular() {
+			writeDetail(w, 404, "Image not found")
+			return
+		}
+		if resp.acceptRanges {
+			h.Set("Accept-Ranges", "bytes")
+		}
+		f, err := os.Open(resp.filePath)
+		if err != nil {
+			writeDetail(w, 404, "Image not found")
+			return
+		}
+		defer f.Close()
+		// http.ServeContent 提供与 Starlette FileResponse 等价的
+		// Range/HEAD 行为（不可预先 WriteHeader，否则 206 被压成 200）。
+		http.ServeContent(w, r, "", st.ModTime(), f)
+		return
+	}
+	h.Set("Content-Length", strconv.Itoa(len(resp.body)))
+	w.WriteHeader(resp.status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(resp.body)
+	}
+}
+
+// fileValidators 对齐 streaming._file_validators。
+func fileValidators(st os.FileInfo) (etag, lastModified string) {
+	etag = fmt.Sprintf("\"%d-%d\"", st.ModTime().Unix(), st.Size())
+	lastModified = st.ModTime().UTC().Format(http.TimeFormat)
+	return etag, lastModified
+}
+
+// serveImage 对齐 streaming.serve_image（FileResponse 路径）。
+func (s *Server) serveImage(path string) (*imgResp, *httpError) {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, errNotFound("Image not found")
+	}
+	mediaType := "application/octet-stream"
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
+		mediaType = "image/jpeg"
+	case ".png":
+		mediaType = "image/png"
+	case ".webp":
+		mediaType = "image/webp"
+	}
+	etag, lm := fileValidators(st)
+	return &imgResp{
+		status: 200, contentType: mediaType, etag: etag, lastModified: lm,
+		cacheControl: "private, max-age=86400", acceptRanges: true,
+		filePath: path,
+	}, nil
+}
+
+// serveThumbnail 对齐 image_store.serve_thumbnail（内存缓存 + 校验头）。
+func (s *Server) serveThumbnail(path string) (*imgResp, *httpError) {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, errNotFound("Image not found")
+	}
+	name := filepath.Base(path)
+	mediaType := "image/jpeg"
+	if strings.HasSuffix(strings.ToLower(name), ".webp") {
+		mediaType = "image/webp"
+	}
+	etag, lm := fileValidators(st)
+	if data := s.thumbCache.get(name); data != nil {
+		return &imgResp{
+			status: 200, contentType: mediaType, etag: etag, lastModified: lm,
+			cacheControl: "private, max-age=86400", vary: "Accept", body: data,
+		}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errNotFound("Image not found")
+	}
+	s.thumbCache.put(name, data)
+	return &imgResp{
+		status: 200, contentType: mediaType, etag: etag, lastModified: lm,
+		cacheControl: "private, max-age=86400", vary: "Accept", body: data,
+	}, nil
+}
+
+// serveSized 对齐 _serve_sized。
+func (s *Server) serveSized(src string, ew, eh *int, format string) (*imgResp, *httpError) {
+	sized := src
+	if ew != nil || eh != nil {
+		if st, err := os.Stat(src); err == nil && st.Mode().IsRegular() {
+			if v := s.resizedVariant(src, ew, eh, format); v != "" {
+				sized = v
+			}
+		}
+	}
+	if isThumbVariant(sized) {
+		return s.serveThumbnail(sized)
+	}
+	// 对齐 _serve_sized：变体名不是内容摘要名（is_thumb_variant 为
+	// 假）时回退发原图 src，而不是变体文件本身。
+	return s.serveImage(src)
+}
+
+// ---- 图片源链（api._image_chain / _first_image） ----
+
+func (dc *dtoCtx) imageSrcs(it *Item, kind string) []string {
+	var remote, local string
+	if kind == "Primary" {
+		remote, local = strVal(it.PrimaryImageURL), strVal(it.PosterPath)
+	} else {
+		remote, local = strVal(it.BackdropImageURL), strVal(it.BackdropPath)
+	}
+	if local != "" && dc.s.isCachedPath(local) {
+		if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() {
+			return []string{local, remote}
+		}
+	}
+	return []string{remote, local}
+}
+
+// imageChain 对齐 _image_chain（含 L2 人工覆盖层）。
+func (s *Server) imageChain(dc *dtoCtx, it *Item, kind string) []string {
+	var chain []string
+	if envInt(s.cfg, "ITEM_ARTWORK_OVERRIDE_ENABLED", 0, 0, 1) > 0 &&
+		(kind == "Primary" || kind == "Backdrop") {
+		if url := s.store.artworkOverride(dc.ctx, it.ID, kind); url != "" {
+			chain = append(chain, url)
+		}
+	}
+	chain = append(chain, dc.imageSrcs(it, kind)...)
+	if it.ItemType == "episode" || it.ItemType == "season" {
+		var parents []*Item
+		if it.ParentID != nil {
+			if p := dc.relation(it.ParentID); p != nil && visibleInSession(p) {
+				parents = append(parents, p)
+			}
+		}
+		if it.SeriesID != nil {
+			dup := false
+			for _, p := range parents {
+				if p.ID == *it.SeriesID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				if sr := dc.relation(it.SeriesID); sr != nil {
+					parents = append(parents, sr)
+				}
+			}
+		}
+		for _, p := range parents {
+			chain = append(chain, dc.imageSrcs(p, kind)...)
+		}
+	}
+	seen := map[string]bool{}
+	out := chain[:0]
+	for _, src := range chain {
+		if src == "" || seen[src] {
+			continue
+		}
+		seen[src] = true
+		out = append(out, src)
+	}
+	return out
+}
+
+// firstImage 对齐 _first_image。
+func (s *Server) firstImage(dc *dtoCtx, it *Item, kind string) string {
+	for _, src := range s.imageChain(dc, it, kind) {
+		if src != "" {
+			return src
+		}
+	}
+	return ""
+}
+
+// ---- 匿名图片门（media_routes._anon_image_gate） ----
+
+func (s *Server) anonImageGate(ctx context.Context, r *http.Request, item *Item, libraryID *int64, imageType string) *httpError {
+	if item != nil {
+		libraryID = item.LibraryID
+	}
+	typ := imageType
+	if !(typ == "Primary" || typ == "Backdrop") {
+		return &httpError{status: 401, detail: "Invalid access token"}
+	}
+	if !s.libraryPubliclyVisible(ctx, libraryID) {
+		return &httpError{status: 401, detail: "Invalid access token"}
+	}
+	key := "image-anon:" + s.clientIP(r)
+	if !s.anonLimiter.check(key, 600, time.Minute) {
+		return &httpError{status: 429, detail: "Too many requests"}
+	}
+	return nil
+}
+
+// ---- 人物图（_serve_person_image） ----
+
+func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int, format string) (*imgResp, *httpError) {
+	image, err := s.store.personImageByName(ctx, name)
+	if err != nil || image == "" || !(strings.HasPrefix(image, "http://") || strings.HasPrefix(image, "https://")) {
+		return nil, errNotFound("Image not found")
+	}
+	if local := s.landedPath(&image); local != "" {
+		if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() {
+			return s.serveSized(local, ew, eh, format)
+		}
+	}
+	return nil, errNotFound("Image not found")
+}
+
+// ---- 条目图 impl（media_routes._item_image_impl） ----
+
+func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *User) (*imgResp, *httpError) {
+	ctx := r.Context()
+	itemID := params["id"]
+	imageType := params["type"]
+	ew := s.pickDim(qget(r, "maxWidth"), qget(r, "w"))
+	eh := s.pickDim(qget(r, "maxHeight"), qget(r, "h"))
+	imgFmt := "jpg"
+	if wantsWebp(qget(r, "format"), r.Header.Get("Accept")) {
+		imgFmt = "webp"
+	}
+	anon := user == nil
+	if anon {
+		switch imageType {
+		case "Primary":
+			if ew == nil || *ew > 600 {
+				v := 600
+				ew = &v
+			}
+		case "Backdrop":
+			if ew == nil || *ew > 1280 {
+				v := 1280
+				ew = &v
+			}
+		}
+	}
+	dc := s.newDtoCtx(ctx, user)
+
+	// —— 库封面分支（仅 Primary） ——
+	var derivedItem *Item
+	if imageType == "Primary" {
+		if lib, _ := s.store.libraryByGUID(ctx, itemID); lib != nil {
+			if anon {
+				lid := lib.ID
+				if herr := s.anonImageGate(ctx, r, nil, &lid, "Primary"); herr != nil {
+					return nil, herr
+				}
+			} else {
+				allowed := s.effectiveIDsSafe(ctx, user)
+				if allowed != nil && !allowed[lib.ID] {
+					return nil, &httpError{status: 403, detail: "Library not accessible"}
+				}
+			}
+			if lib.CoverPath != nil && *lib.CoverPath != "" {
+				coverAbs := *lib.CoverPath
+				if !filepath.IsAbs(coverAbs) {
+					coverAbs = filepath.Join(s.imageDir(), coverAbs)
+				}
+				coverAbs = filepath.Clean(coverAbs)
+				if st, err := os.Stat(coverAbs); err == nil && st.Mode().IsRegular() {
+					return s.serveSized(coverAbs, ew, eh, imgFmt)
+				}
+				return nil, errNotFound("Image not found")
+			}
+			if lib.IsVirtual {
+				derived := s.resolveVirtualLibraryCover(ctx, lib)
+				if (derived.source == "borrow" || derived.source == "fallback") && derived.itemID != nil {
+					derivedItem, _ = s.store.itemByID(ctx, *derived.itemID)
+					if derivedItem == nil {
+						return nil, errNotFound("Item not found")
+					}
+				} else if derived.source == "svg" {
+					return svgResp(), nil
+				}
+			}
+			if lib.Kind == "dynamic" {
+				derived := s.resolveDynamicLibraryCover(ctx, lib)
+				if derived.source == "borrow" && derived.itemID != nil {
+					derivedItem, _ = s.store.itemByID(ctx, *derived.itemID)
+					if derivedItem == nil {
+						return nil, errNotFound("Item not found")
+					}
+				} else if derived.source == "svg" {
+					return svgResp(), nil
+				}
+			}
+		}
+	}
+
+	// —— 条目解析 ——
+	item := derivedItem
+	if item == nil {
+		item, _ = s.store.itemByGUID(ctx, itemID, true)
+	}
+	if item == nil {
+		if imageType == "Primary" && isAllDigits(itemID) {
+			if pid, err := strconv.ParseInt(itemID, 10, 64); err == nil {
+				if person := dc.personByID(pid); person != nil {
+					if anon {
+						return nil, &httpError{status: 401, detail: "Invalid access token"}
+					}
+					return s.servePersonImage(ctx, strVal(person.Name), ew, eh, imgFmt)
+				}
+			}
+		}
+		if vs := s.virtualSeasonSeries(ctx, itemID); vs != nil {
+			item = vs
+		}
+	}
+	if item == nil {
+		return nil, errNotFound("Image not found")
+	}
+
+	// —— 可见性 ——
+	if !anon {
+		allowed := s.effectiveIDsSafe(ctx, user)
+		if !itemVisible(allowed, item) {
+			return nil, &httpError{status: 403, detail: "Library not accessible"}
+		}
+	} else {
+		if herr := s.anonImageGate(ctx, r, item, nil, imageType); herr != nil {
+			return nil, herr
+		}
+	}
+
+	switch imageType {
+	case "Primary", "Backdrop", "Art", "Thumb", "Logo":
+	default:
+		return nil, errNotFound("Image not found")
+	}
+	kind := "Backdrop"
+	if imageType == "Primary" {
+		kind = "Primary"
+	}
+	src := s.firstImage(dc, item, kind)
+	if src == "" {
+		return nil, errNotFound("Image not found")
+	}
+	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+		if local := s.landedPath(&src); local != "" {
+			if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() {
+				return s.serveSized(local, ew, eh, imgFmt)
+			}
+		}
+		// Go 只读偏差：不落盘本地化，直接代理（见规格 §16）。
+		body, contentType, status, perr := s.proxyRemoteImage(src)
+		if perr != nil || status >= 400 {
+			return nil, errNotFound("Image not found")
+		}
+		if anon {
+			if shrunk, ok := s.shrinkImageBytes(body, ew, imgFmt); ok {
+				body = shrunk
+				if imgFmt == "webp" {
+					contentType = "image/webp"
+				} else {
+					contentType = "image/jpeg"
+				}
+			}
+		}
+		return &imgResp{
+			status: 200, contentType: contentType,
+			cacheControl: "private, max-age=86400", body: body,
+		}, nil
+	}
+	// 本地源。
+	if st, err := os.Stat(src); err != nil || !st.Mode().IsRegular() {
+		return nil, errNotFound("Image not found")
+	}
+	return s.serveSized(src, ew, eh, imgFmt)
+}
+
+func svgResp() *imgResp {
+	return &imgResp{
+		status: 200, contentType: "image/svg+xml",
+		cacheControl: "private, max-age=86400", body: svgPlaceholderBytes,
+	}
+}
+
+// virtualSeasonSeries 对齐 _virtual_season_series 回退。
+func (s *Server) virtualSeasonSeries(ctx context.Context, guid string) *Item {
+	dbID, _, ok := parseVirtualSeasonID(guid)
+	if !ok {
+		return nil
+	}
+	it, _ := s.store.itemByID(ctx, dbID)
+	if it == nil || it.ItemType != "series" {
+		return nil
+	}
+	return it
+}
+
+// ---- 路由 handler ----
+
+func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params map[string]string) {
+	user, herr := s.optionalUser(r.Context(), r)
+	if herr != nil {
+		s.fail(w, herr)
+		return
+	}
+	resp, herr := s.itemImageImpl(r, params, user)
+	if herr != nil {
+		// 无凭据时外层收敛 404（F5-C），429 除外。
+		if user == nil && herr.status != 429 {
+			herr = errNotFound("Image not found")
+		}
+		s.fail(w, herr)
+		return
+	}
+	s.emitImage(w, r, resp)
+}
+
+func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request, params map[string]string) {
+	user, herr := s.requireUser(r.Context(), r)
+	if herr != nil {
+		s.fail(w, herr)
+		return
+	}
+	_ = user
+	ew := s.pickDim(qget(r, "maxWidth"), qget(r, "w"))
+	eh := s.pickDim(qget(r, "maxHeight"), qget(r, "h"))
+	imgFmt := "jpg"
+	if wantsWebp(qget(r, "format"), r.Header.Get("Accept")) {
+		imgFmt = "webp"
+	}
+	resp, herr := s.servePersonImage(r.Context(), params["name"], ew, eh, imgFmt)
+	if herr != nil {
+		s.fail(w, herr)
+		return
+	}
+	s.emitImage(w, r, resp)
+}
