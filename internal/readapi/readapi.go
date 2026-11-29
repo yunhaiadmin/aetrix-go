@@ -69,6 +69,12 @@ type Server struct {
 	anonLimiter *ipLimiter
 	thumbCache  *memLRU
 	proxyClient *http.Client
+
+	// 第 2 步强化进程内缓存（规格 §20.2）：仅 Views 面的「贵且稳」
+	// 聚合——每库条目计数、动态/虚拟库派生封面、库最早入库时间。
+	libCounts   *ttlMap[int64, int64]
+	libCovers   *ttlMap[int64, derivedCover]
+	libEarliest *ttlMap[int64, *time.Time]
 }
 
 // envInt 对齐 identity_gate 的 env 钳制读法：解析失败回默认，钳 [lo,hi]。
@@ -139,6 +145,9 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		anonLimiter: newIPLimiter(),
 		thumbCache:  newMemLRU(32 << 20),
 		proxyClient: &http.Client{Timeout: 10 * time.Second},
+		libCounts:   newTTLMap[int64, int64](libCountTTL),
+		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
+		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
 	}
 }
 

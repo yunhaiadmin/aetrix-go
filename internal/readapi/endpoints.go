@@ -63,11 +63,17 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 	virtualOn := envFlag(s.cfg, "ENABLE_VIRTUAL_LIBRARIES", true)
 	allowed := s.effectiveIDsSafe(ctx, user)
 	// created_at 为空的库：库内最早 movie/series 的 date_added。
+	// 该聚合贵且极稳，走进程内缓存（规格 §20.2）：先取缓存命中，
+	// 只对未命中的库跑一条聚合查询并回填。
 	earliest := map[int64]*time.Time{}
 	var needEarliest []int64
 	for _, lib := range libs {
 		if lib.CreatedAt == nil {
-			needEarliest = append(needEarliest, lib.ID)
+			if dt, ok := s.libEarliest.peek(lib.ID); ok {
+				earliest[lib.ID] = dt
+			} else {
+				needEarliest = append(needEarliest, lib.ID)
+			}
 		}
 	}
 	if len(needEarliest) > 0 {
@@ -85,12 +91,21 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 				var dt *time.Time
 				if err := rows.Scan(&lid, &dt); err == nil && dt != nil {
 					earliest[lid] = dt
+					s.libEarliest.set(lid, dt)
 				}
 			}
 		}
 	}
 	downloadOK := s.downloadOK(ctx)
-	items := []any{}
+	// 可见库先过滤定序；每库的封面派生与条目计数（贵、互相独立）
+	// 有界并发扇出，结果按原顺序汇合（规格 §20.1/§20.2）。
+	type viewLib struct {
+		lib       *Library
+		isVirtual bool
+		isDynamic bool
+	}
+	var visible []viewLib
+	dynamicOn := envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true)
 	for _, lib := range libs {
 		if allowed != nil && !allowed[lib.ID] {
 			continue
@@ -100,51 +115,69 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 			continue
 		}
 		isDynamic := lib.Kind == "dynamic"
-		if isDynamic && !envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true) {
+		if isDynamic && !dynamicOn {
 			continue
 		}
-		var primaryAspect any
-		var imageTags M
+		visible = append(visible, viewLib{lib: lib, isVirtual: isVirtual, isDynamic: isDynamic})
+	}
+	type viewFacet struct {
+		coverTag      string
+		imageTags     M
+		primaryAspect any
+		childCount    int64
+	}
+	facets := make([]viewFacet, len(visible))
+	parallelFor(len(visible), 8, func(i int) {
+		vl := visible[i]
+		lib := vl.lib
+		var f viewFacet
 		coverPath := strVal(lib.CoverPath)
-		var coverTag string
 		if coverPath != "" {
-			primaryAspect = 0.6666667
-			coverTag = s.libraryCoverTag(lib.CoverPath)
-			imageTags = M{"Primary": coverTag}
-		} else if isVirtual || isDynamic {
-			var derived derivedCover
-			if isVirtual {
-				derived = s.resolveVirtualLibraryCover(ctx, lib)
-			} else {
-				derived = s.resolveDynamicLibraryCover(ctx, lib)
-			}
-			coverTag = derived.tag
+			f.primaryAspect = 0.6666667
+			f.coverTag = s.libraryCoverTag(lib.CoverPath)
+			f.imageTags = M{"Primary": f.coverTag}
+		} else if vl.isVirtual || vl.isDynamic {
+			derived := s.derivedLibraryCover(ctx, lib, !vl.isVirtual)
+			f.coverTag = derived.tag
 			switch derived.source {
 			case "borrow", "fallback":
-				imageTags = M{"Primary": coverTag}
-				primaryAspect = 0.6666667
+				f.imageTags = M{"Primary": f.coverTag}
+				f.primaryAspect = 0.6666667
 			case "svg":
-				imageTags = M{"Primary": coverTag}
-				primaryAspect = 800.0 / 450.0
+				f.imageTags = M{"Primary": f.coverTag}
+				f.primaryAspect = 800.0 / 450.0
 			default:
-				coverTag = s.libraryCoverTag(lib.CoverPath)
-				imageTags = M{}
+				f.coverTag = s.libraryCoverTag(lib.CoverPath)
+				f.imageTags = M{}
 			}
 		} else {
-			coverTag = s.libraryCoverTag(lib.CoverPath)
-			imageTags = M{}
+			f.coverTag = s.libraryCoverTag(lib.CoverPath)
+			f.imageTags = M{}
 		}
-		var childCount int64
 		switch {
-		case isVirtual:
-			childCount = s.countVirtualItems(ctx, lib)
-		case isDynamic:
-			childCount = intVal(lib.ItemCount)
+		case vl.isVirtual:
+			f.childCount, _ = s.libCounts.get(lib.ID, func() (int64, error) {
+				return s.countVirtualItems(ctx, lib), nil
+			})
+		case vl.isDynamic:
+			f.childCount = intVal(lib.ItemCount)
 		default:
-			childCount = s.libraryItemCount(ctx, lib)
+			f.childCount, _ = s.libCounts.get(lib.ID, func() (int64, error) {
+				return s.libraryItemCount(ctx, lib), nil
+			})
 		}
+		facets[i] = f
+	})
+	items := []any{}
+	for i, vl := range visible {
+		lib := vl.lib
+		f := facets[i]
+		coverTag := f.coverTag
+		imageTags := f.imageTags
+		primaryAspect := f.primaryAspect
+		childCount := f.childCount
 		collectionType := strVal(lib.CollectionType)
-		if isVirtual {
+		if vl.isVirtual {
 			collectionType = "mixed"
 		}
 		entry := M{
