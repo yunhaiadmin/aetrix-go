@@ -242,9 +242,9 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 	// 错误口径与串行版同级：任一分支失败即整体失败（fanout 回
 	// 第一个错误）；串行版在首错处中断、扇出版其余分支会跑完，
 	// 仅失败时的 map 完整度不同，成功路径逐字一致。
-	return fanout(0,
+	return fanout(ctx, 0,
 		// 1) UMD
-		func() error {
+		func(ctx context.Context) error {
 			if dc.user == nil {
 				return nil
 			}
@@ -269,7 +269,7 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 		},
 		// 2) series/parent 关系（排除已在页内的 id，与 Python 同口径；
 		// 页内关系走 relation() 单查兜底，净效果一致）+ series 名称表。
-		func() error {
+		func(ctx context.Context) error {
 			if len(relIDs) > 0 {
 				ids := make([]int64, 0, len(relIDs))
 				for id := range relIDs {
@@ -301,7 +301,7 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 		// 3) counts / recursive / season_effective（series 与 season
 		// 两组同分支内串行：同写 counts/recursive 但键集不相交，
 		// 归一分支免锁）。
-		func() error {
+		func(ctx context.Context) error {
 			if len(seriesIDs) > 0 {
 				if err := dc.prefetchSeriesCounts(seriesIDs); err != nil {
 					return err
@@ -357,7 +357,7 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			return nil
 		},
 		// 3b) unplayed
-		func() error {
+		func(ctx context.Context) error {
 			if len(seriesIDs) == 0 || dc.user == nil {
 				return nil
 			}
@@ -383,7 +383,7 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			return rows.Err()
 		},
 		// 4) people（条目自身 + episode/season 的 series）
-		func() error {
+		func(ctx context.Context) error {
 			ids := make([]int64, 0, len(peopleIDs))
 			for id := range peopleIDs {
 				ids = append(ids, id)

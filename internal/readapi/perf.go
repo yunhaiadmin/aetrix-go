@@ -1,6 +1,7 @@
 package readapi
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -25,14 +26,15 @@ const (
 )
 
 // fanout 并发执行一组互相独立的任务（limit>0 时限并发），返回第
-// 一个非 nil 错误。
-func fanout(limit int, tasks ...func() error) error {
-	g := errgroup.Group{}
+// 一个非 nil 错误。任务收到 errgroup.WithContext 派生的 ctx：任一
+// 任务先出错时其余任务的 ctx 即取消，不再白跑完（审计 1a）。
+func fanout(ctx context.Context, limit int, tasks ...func(ctx context.Context) error) error {
+	g, gctx := errgroup.WithContext(ctx)
 	if limit > 0 {
 		g.SetLimit(limit)
 	}
 	for _, t := range tasks {
-		g.Go(t)
+		g.Go(func() error { return t(gctx) })
 	}
 	return g.Wait()
 }

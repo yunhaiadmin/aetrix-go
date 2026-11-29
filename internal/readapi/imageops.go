@@ -507,7 +507,7 @@ func isPublicIP(ip net.IP) bool {
 }
 
 // verifyOutboundURL 对齐 verify_outbound_url：不合法回 errOutboundBlocked。
-func verifyOutboundURL(rawurl string) error {
+func verifyOutboundURL(ctx context.Context, rawurl string) error {
 	parts, err := url.Parse(rawurl)
 	if err != nil {
 		return errOutboundBlocked
@@ -529,7 +529,7 @@ func verifyOutboundURL(rawurl string) error {
 		}
 		return nil
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil || len(addrs) == 0 {
 		return errOutboundBlocked
 	}
@@ -543,7 +543,7 @@ func verifyOutboundURL(rawurl string) error {
 
 // proxyRemoteImage 对齐 _proxy_remote_image：逐跳校验、手动跟随
 // ≤5 跳、10 秒超时。返回最终响应（状态码由调用方 raise_for_status）。
-func (s *Server) proxyRemoteImage(src string) (body []byte, contentType string, status int, err error) {
+func (s *Server) proxyRemoteImage(ctx context.Context, src string) (body []byte, contentType string, status int, err error) {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -552,7 +552,7 @@ func (s *Server) proxyRemoteImage(src string) (body []byte, contentType string, 
 	}
 	current := src
 	for hop := 0; hop <= 5; hop++ {
-		if verr := verifyOutboundURL(current); verr != nil {
+		if verr := verifyOutboundURL(ctx, current); verr != nil {
 			return nil, "", 0, verr
 		}
 		req, rerr := http.NewRequest(http.MethodGet, current, nil)
