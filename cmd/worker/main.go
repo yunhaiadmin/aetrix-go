@@ -22,6 +22,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/variantprobe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
@@ -134,6 +135,24 @@ func main() {
 			variantprobe.NewPgStore(pool, vcfg.FailureThreshold),
 			probe.NewResolver(pstore, pcfg),
 			log))
+	}
+
+	// 第三个工人：截图补剧照（规格 §11，含落图时 blurhash 移植）。
+	if taskEnabled(cfg, "EPISODE_STILL") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "EPISODE_STILL")
+		if err != nil {
+			log.Error("episode_still pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		pcfg := probe.ConfigFromEnv(cfg)
+		pstore := probe.NewPgStore(pool, pcfg, log)
+		sup.Register(episodestill.New(
+			episodestill.ConfigFromEnv(cfg),
+			episodestill.NewPgStore(pool),
+			workers.NewSysConfig(pool),
+			probe.NewResolver(pstore, pcfg),
+			redis, log))
 	}
 
 	if len(sup.Names()) == 0 {
