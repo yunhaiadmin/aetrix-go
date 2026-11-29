@@ -355,7 +355,7 @@ func falsyParam(raw string) bool {
 // 验签（面板 SECRET_KEY）+ exp + token_version 与库内一致才算数。
 // 本步只读面只用它判断「该凭据是不是 JWT」（_api_key_for 回显规则），
 // 不用它做鉴权（鉴权只认 Emby 令牌，见 auth.go）。
-func (s *Server) jwtUserID(token string) *int64 {
+func (s *Server) jwtUserID(ctx context.Context, token string) *int64 {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil
@@ -394,7 +394,9 @@ func (s *Server) jwtUserID(token string) *int64 {
 	}
 	if payload.TokenVersion != nil {
 		var tv *int64
-		err := s.store.pool.QueryRow(context.Background(),
+		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err := s.store.pool.QueryRow(qctx,
 			`SELECT token_version FROM web_users WHERE id = $1`, uid).Scan(&tv)
 		if err != nil || tv == nil || *tv != *payload.TokenVersion {
 			return nil

@@ -1,6 +1,7 @@
 package readapi
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -14,10 +15,10 @@ import (
 func TestFanoutRunsAllAndReturnsError(t *testing.T) {
 	var ran atomic.Int64
 	sentinel := errors.New("boom")
-	err := fanout(2,
-		func() error { ran.Add(1); return nil },
-		func() error { ran.Add(1); return sentinel },
-		func() error { ran.Add(1); return nil },
+	err := fanout(context.Background(), 2,
+		func(ctx context.Context) error { ran.Add(1); return nil },
+		func(ctx context.Context) error { ran.Add(1); return sentinel },
+		func(ctx context.Context) error { ran.Add(1); return nil },
 	)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("expected sentinel error, got %v", err)
@@ -25,7 +26,7 @@ func TestFanoutRunsAllAndReturnsError(t *testing.T) {
 	if ran.Load() != 3 {
 		t.Fatalf("expected all 3 tasks to run, ran %d", ran.Load())
 	}
-	if err := fanout(0, func() error { return nil }); err != nil {
+	if err := fanout(context.Background(), 0, func(ctx context.Context) error { return nil }); err != nil {
 		t.Fatalf("expected nil, got %v", err)
 	}
 }

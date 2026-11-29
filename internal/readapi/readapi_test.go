@@ -1,6 +1,7 @@
 package readapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -255,11 +256,11 @@ func TestVerifyOutboundURL(t *testing.T) {
 		"http:///x.jpg",
 	}
 	for _, u := range blocked {
-		if err := verifyOutboundURL(u); err == nil {
+		if err := verifyOutboundURL(context.Background(), u); err == nil {
 			t.Errorf("verifyOutboundURL(%q) should block", u)
 		}
 	}
-	if err := verifyOutboundURL("http://8.8.8.8/x.jpg"); err != nil {
+	if err := verifyOutboundURL(context.Background(), "http://8.8.8.8/x.jpg"); err != nil {
 		t.Errorf("public literal should pass: %v", err)
 	}
 }

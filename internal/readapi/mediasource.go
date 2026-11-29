@@ -1,6 +1,7 @@
 package readapi
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
 	"strconv"
@@ -438,7 +439,7 @@ func (dc *dtoCtx) chaptersForItem(it *Item) []any {
 			}
 		}
 	}
-	if dc.s.mediaSegmentsEnabled() {
+	if dc.s.mediaSegmentsEnabled(dc.ctx) {
 		for _, seg := range dc.winningSegments(it) {
 			switch seg.SegmentType {
 			case "intro":
@@ -489,8 +490,8 @@ func jsonInt(v any) int64 {
 
 // mediaSegmentsEnabled 对齐 media_segments.media_segments_enabled
 // （默认开、读失败回默认开）。
-func (s *Server) mediaSegmentsEnabled() bool {
-	raw, _ := s.store.GetValue("media_segments_enabled")
+func (s *Server) mediaSegmentsEnabled(ctx context.Context) bool {
+	raw, _ := s.store.GetValueCtx(ctx, "media_segments_enabled")
 	raw = strings.ToLower(strings.TrimSpace(raw))
 	if raw == "" {
 		return true
