@@ -75,6 +75,8 @@ type Server struct {
 
 	anonLimiter *ipLimiter
 	thumbCache  *memLRU
+	// proxyClient 供 proxyRemoteImage 复用（审计 8a）：不自动跟随重定向，
+	// 逐跳 Location 由调用方拿回后经 verifyOutboundURL 再校验。
 	proxyClient *http.Client
 
 	// 第 2 步强化进程内缓存（规格 §20.2）：仅 Views 面的「贵且稳」
@@ -170,10 +172,15 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		serverID:      sid,
 		anonLimiter:   newIPLimiter(),
 		thumbCache:    newMemLRU(32 << 20),
-		proxyClient:   &http.Client{Timeout: 10 * time.Second},
-		libCounts:     newTTLMap[int64, int64](libCountTTL),
-		libCovers:     newTTLMap[int64, derivedCover](libCoverTTL),
-		libEarliest:   newTTLMap[int64, *time.Time](libEarliestTTL),
+		proxyClient: &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		libCounts:   newTTLMap[int64, int64](libCountTTL),
+		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
+		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
 	}
 }
 
