@@ -15,7 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,17 +40,23 @@ func envInt(raw string, def int) int {
 }
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	log := slog.Default().With("service", "readapi")
+
 	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		log.Error("load config", "error", err)
+		os.Exit(1)
 	}
 	dbURL := cfg.DatabaseURL()
 	if dbURL == "" {
-		log.Fatalf("DATABASE_URL is required")
+		log.Error("DATABASE_URL is required")
+		os.Exit(1)
 	}
 	poolCfg, err := pgxpool.ParseConfig(dbURL)
 	if err != nil {
-		log.Fatalf("pg pool config: %v", err)
+		log.Error("pg pool config", "error", err)
+		os.Exit(1)
 	}
 	// 只读高频场景调参（规格 §20.3）：上限 32 与 Python 侧连接池
 	// （生产 25）同量级、互不抢占同一 PostgreSQL；下限 4 保持热
@@ -63,7 +69,8 @@ func main() {
 	poolCfg.HealthCheckPeriod = 30 * time.Second
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
-		log.Fatalf("pg pool: %v", err)
+		log.Error("pg pool", "error", err)
+		os.Exit(1)
 	}
 	defer pool.Close()
 
@@ -85,8 +92,9 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("aetrix-go readapi listening on %s", addr)
+	log.Info("aetrix-go readapi listening", "addr", addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("serve: %v", err)
+		log.Error("serve", "error", err)
+		os.Exit(1)
 	}
 }

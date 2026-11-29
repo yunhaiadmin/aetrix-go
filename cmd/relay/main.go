@@ -25,7 +25,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -102,9 +103,13 @@ func forwardHeaders(r *http.Request) http.Header {
 }
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	log := slog.Default().With("service", "relay")
+
 	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		log.Error("load config", "error", err)
+		os.Exit(1)
 	}
 	relayCfg := relay.LoadConfig(cfg)
 
@@ -112,7 +117,7 @@ func main() {
 	if dbURL := cfg.DatabaseURL(); dbURL != "" {
 		pgStore, err := relay.NewPgStore(context.Background(), dbURL)
 		if err != nil {
-			log.Printf("system config store unavailable (%v); falling back to defaults", err)
+			log.Warn("system config store unavailable; falling back to defaults", "error_type", fmt.Sprintf("%T", err))
 		} else {
 			defer pgStore.Close()
 			store = pgStore
@@ -190,8 +195,9 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("aetrix-go relay listening on %s", addr)
+	log.Info("aetrix-go relay listening", "addr", addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("serve: %v", err)
+		log.Error("serve", "error", err)
+		os.Exit(1)
 	}
 }
