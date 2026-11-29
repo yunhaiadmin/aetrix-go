@@ -259,9 +259,9 @@ func primaryScore(it *Item) [5]int64 {
 }
 
 // pickPrimary 对齐 dedup.pick_primary（phase3 开时先滤已绑定成员）。
-func pickPrimary(group []*Item) *Item {
+func pickPrimary(group []*Item, phase3 bool) *Item {
 	cands := group
-	if len(group) > 1 && phase3On() {
+	if len(group) > 1 && phase3 {
 		var bound []*Item
 		for _, g := range group {
 			if isBoundRow(g) {
@@ -294,7 +294,7 @@ func scoreLess(a, b [5]int64) bool {
 
 // deduplicateItems 对齐 dedup.deduplicate_items。
 // switches 为 nil 时全部按缺省（同库开）。
-func deduplicateItems(items []*Item, switches map[int64]libSwitch) []*Item {
+func deduplicateItems(items []*Item, switches map[int64]libSwitch, phase3 bool) []*Item {
 	var filtered []*Item
 	for _, it := range items {
 		if it.MergedIntoID == nil {
@@ -333,13 +333,13 @@ func deduplicateItems(items []*Item, switches map[int64]libSwitch) []*Item {
 			out = append(out, group[0])
 			continue
 		}
-		out = append(out, pickPrimary(group))
+		out = append(out, pickPrimary(group, phase3))
 	}
 	return out
 }
 
 // deduplicateSearchItems 对齐 dedup.deduplicate_search_items。
-func deduplicateSearchItems(items []*Item) []*Item {
+func deduplicateSearchItems(items []*Item, phase3 bool) []*Item {
 	var filtered []*Item
 	for _, it := range items {
 		if it.MergedIntoID == nil {
@@ -365,7 +365,7 @@ func deduplicateSearchItems(items []*Item) []*Item {
 			out = append(out, group[0])
 			continue
 		}
-		out = append(out, pickPrimary(group))
+		out = append(out, pickPrimary(group, phase3))
 	}
 	return out
 }

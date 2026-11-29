@@ -167,23 +167,24 @@ func TestBeautifyEpisodeTitle(t *testing.T) {
 // ---- 搜索打分 ----
 
 func TestTitleScore(t *testing.T) {
-	term := searchNormalize("流浪地球")
-	if got := titleScore(term, searchNormalizeCompact("流浪地球"), "流浪地球"); got != 100 {
+	s := testServer(t)
+	term := s.searchNormalize("流浪地球")
+	if got := s.titleScore(term, s.searchNormalizeCompact("流浪地球"), "流浪地球"); got != 100 {
 		t.Errorf("exact = %d", got)
 	}
-	if got := titleScore(term, "", "流浪地球2"); got != 90 {
+	if got := s.titleScore(term, "", "流浪地球2"); got != 90 {
 		t.Errorf("prefix = %d", got)
 	}
-	if got := titleScore(term, "", "看流浪地球吧"); got != 70 {
+	if got := s.titleScore(term, "", "看流浪地球吧"); got != 70 {
 		t.Errorf("contains = %d", got)
 	}
-	if got := titleScore(term, "", "无关标题"); got != 0 {
+	if got := s.titleScore(term, "", "无关标题"); got != 0 {
 		t.Errorf("miss = %d", got)
 	}
 }
 
 func TestSearchVariants(t *testing.T) {
-	vs := searchVariants("流浪地球 2160p")
+	vs := testServer(t).searchVariants("流浪地球 2160p")
 	found := false
 	for _, v := range vs {
 		if v == "流浪地球" {

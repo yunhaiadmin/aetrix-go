@@ -268,7 +268,7 @@ func (s *Server) getSeasons(dc *dtoCtx, item *Item, r *http.Request) ([]M, error
 	}
 	sidList := idMapList(seriesIDs)
 	delCond := ""
-	if softDeleteEnabled {
+	if s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	seasonRows, err := s.store.queryItems(ctx,
@@ -390,7 +390,7 @@ func (s *Server) missingSeasonNumbers(ctx context.Context, item *Item, sidList [
 	sql := `SELECT DISTINCT season_number FROM emby_items
 		WHERE (series_id = ANY($1) OR parent_id = $2) AND item_type = 'episode'
 		  AND merged_into_id IS NULL AND season_number IS NOT NULL`
-	if softDeleteEnabled {
+	if s.softDelete {
 		sql += ` AND deleted_at IS NULL`
 	}
 	rows, err := s.store.pool.Query(ctx, sql, sidList, item.ID)
@@ -421,7 +421,7 @@ func (s *Server) episodeCountsBySeasonNumber(ctx context.Context, item *Item, si
 	sql := `SELECT season_number, COUNT(*) FROM emby_items
 		WHERE (series_id = ANY($1) OR parent_id = $2) AND item_type = 'episode'
 		  AND merged_into_id IS NULL AND season_number = ANY($3)`
-	if softDeleteEnabled {
+	if s.softDelete {
 		sql += ` AND deleted_at IS NULL`
 	}
 	sql += ` GROUP BY season_number`
@@ -497,7 +497,7 @@ func (s *Server) episodeCountsByParent(ctx context.Context, parentIDs []int64) (
 	}
 	sql := `SELECT parent_id, COUNT(*) FROM emby_items
 		WHERE parent_id = ANY($1) AND item_type = 'episode' AND merged_into_id IS NULL`
-	if softDeleteEnabled {
+	if s.softDelete {
 		sql += ` AND deleted_at IS NULL`
 	}
 	sql += ` GROUP BY parent_id`
