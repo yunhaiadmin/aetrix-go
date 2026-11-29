@@ -313,3 +313,14 @@ NULL、16x16 极小 PNG（临界体积）、带 alpha 的 PNG。
 - probe 的输入解析移植、blurhash 移植不在本单（第 3 步后续批次）。
 - 前台活跃闸的 Redis 读实现为框架最小 RESP 客户端（仅 GET＋AUTH/SELECT）；
   scan_queue 等 Redis 重度场景留第 4 步评估是否引入 go-redis。
+
+## 9. 生产落地记录口径（第 3 步后半段）
+
+工人容器每次落地/更新在本节追加一条记录，固定记五项：①日期时间；
+②镜像 tag 与镜像 ID；③构建来源（aetrix-go 分支与 head SHA）；
+④启用开关清单（逐个 GO_WORKER_<NAME>_ENABLED 的取值，零启用
+落地记「全关」）；⑤验证证据（启动日志关键行、worker_stats 有无
+活动、水位键 webp_backfill_last_id 与 emby_items 计数的前后值）。
+回滚办法固定：停 aetrix-go-worker 容器即全停 Go 工人；已切任务
+的回滚按该任务的切换记录执行（janitor 闸 env 改回开启并重建
+对应 Python 容器）。
