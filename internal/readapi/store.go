@@ -1,0 +1,238 @@
+package readapi
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// store 是只读数据访问层：同一 PostgreSQL 的只读查询 + SystemConfig
+// 60 秒热读缓存（对齐 backend/integrations/store.py 的 TTL 口径）。
+// 本包不执行任何写 SQL。
+type store struct {
+	pool *pgxpool.Pool
+
+	mu       sync.Mutex
+	cfgCache map[string]cfgEntry
+}
+
+type cfgEntry struct {
+	value string
+	found bool
+	at    time.Time
+}
+
+const cfgTTL = 60 * time.Second
+
+func newStore(pool *pgxpool.Pool) *store {
+	return &store{pool: pool, cfgCache: map[string]cfgEntry{}}
+}
+
+// GetValue 对齐 playsign.StringStore 与 store.get_value：行存在用行值
+// （哪怕空串），行不存在 found=false。读失败回落 found=false 并记日志点
+// （调用方按各自缺省口径处理，与 Python 读失败回默认值的点位一致）。
+func (s *store) GetValue(key string) (string, bool) {
+	s.mu.Lock()
+	if e, ok := s.cfgCache[key]; ok && time.Since(e.at) < cfgTTL {
+		s.mu.Unlock()
+		return e.value, e.found
+	}
+	s.mu.Unlock()
+
+	var v *string
+	err := s.pool.QueryRow(context.Background(),
+		`SELECT value FROM system_configs WHERE key = $1`, key).Scan(&v)
+	found := err == nil
+	val := ""
+	if found && v != nil {
+		val = *v
+	}
+	s.mu.Lock()
+	s.cfgCache[key] = cfgEntry{value: val, found: found, at: time.Now()}
+	s.mu.Unlock()
+	return val, found
+}
+
+// configString 是 store.get_value(db, key, default) 的等价物。
+func (s *store) configString(key, def string) string {
+	if v, found := s.GetValue(key); found {
+		return v
+	}
+	return def
+}
+
+// nowWall 返回当前本地墙钟（naive 时间戳比对口径）：库内 timestamp 列是
+// 无时区墙钟，Python 用 datetime.now()（进程本地时间）比对。pgx 把
+// timestamp 解码为 UTC 位置的 time.Time（墙钟数字不变），故这里把本地
+// 墙钟数字重组为 UTC 位置再比，保证与 Python 同口径（部署须同 TZ）。
+func nowWall() time.Time {
+	n := time.Now()
+	return time.Date(n.Year(), n.Month(), n.Day(), n.Hour(), n.Minute(),
+		n.Second(), n.Nanosecond(), time.UTC)
+}
+
+// ---- 通用查询小工具 ----
+
+func collectItems(ctx context.Context, rows pgx.Rows, err error) ([]*Item, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Item
+	for rows.Next() {
+		it, err := pgx.RowToStructByName[Item](rows)
+		if err != nil {
+			return nil, err
+		}
+		cp := it
+		out = append(out, &cp)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) queryItems(ctx context.Context, sql string, args ...any) ([]*Item, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
+	return collectItems(ctx, rows, err)
+}
+
+func (s *store) queryItem(ctx context.Context, sql string, args ...any) (*Item, error) {
+	items, err := s.queryItems(ctx, sql, args...)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return items[0], nil
+}
+
+// itemByGUID 按 guid 取条目（带软删口径由调用方决定：ORM 钩子口径的
+// 查询走 deletedCond=true）。
+func (s *store) itemByGUID(ctx context.Context, guid string, deletedCond bool) (*Item, error) {
+	sql := `SELECT ` + itemCols + ` FROM emby_items WHERE guid = $1`
+	if deletedCond && softDeleteEnabled {
+		sql += ` AND deleted_at IS NULL`
+	}
+	return s.queryItem(ctx, sql, guid)
+}
+
+func (s *store) itemByID(ctx context.Context, id int64) (*Item, error) {
+	return s.queryItem(ctx, `SELECT `+itemCols+` FROM emby_items WHERE id = $1`, id)
+}
+
+// itemsByIDs 批量取条目（不过滤软删，调用方按口径处理）。
+func (s *store) itemsByIDs(ctx context.Context, ids []int64) (map[int64]*Item, error) {
+	out := map[int64]*Item{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	items, err := s.queryItems(ctx, `SELECT `+itemCols+` FROM emby_items WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		out[it.ID] = it
+	}
+	return out, nil
+}
+
+func (s *store) libraryByGUID(ctx context.Context, guid string) (*Library, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+libraryCols+` FROM emby_libraries WHERE guid = $1`, guid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		lib, err := pgx.RowToStructByName[Library](rows)
+		if err != nil {
+			return nil, err
+		}
+		return &lib, nil
+	}
+	return nil, rows.Err()
+}
+
+func (s *store) libraryByID(ctx context.Context, id int64) (*Library, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+libraryCols+` FROM emby_libraries WHERE id = $1`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		lib, err := pgx.RowToStructByName[Library](rows)
+		if err != nil {
+			return nil, err
+		}
+		return &lib, nil
+	}
+	return nil, rows.Err()
+}
+
+func (s *store) allLibraries(ctx context.Context) ([]*Library, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+libraryCols+` FROM emby_libraries`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Library
+	for rows.Next() {
+		lib, err := pgx.RowToStructByName[Library](rows)
+		if err != nil {
+			return nil, err
+		}
+		cp := lib
+		out = append(out, &cp)
+	}
+	return out, rows.Err()
+}
+
+// count 执行 COUNT 类查询。
+func (s *store) count(ctx context.Context, sql string, args ...any) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, sql, args...).Scan(&n)
+	return n, err
+}
+
+// truthy 对齐 Python 常见的配置真值解析（store 侧 _env_bool / scope 的
+// _truthy）：去空白小写后 ∈ {1,true,yes,on}。
+func truthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// itemColsAliased 生成带表别名前缀的条目列清单（顺序同 itemCols）。
+func itemColsAliased(alias string) string {
+	parts := strings.Split(itemCols, ",")
+	for i, p := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(p)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// artworkOverride 取人工覆盖 URL（无行回空串）。
+func (s *store) artworkOverride(ctx context.Context, itemID int64, kind string) string {
+	var url string
+	err := s.pool.QueryRow(ctx,
+		`SELECT image_url FROM emby_item_artwork_overrides WHERE item_id = $1 AND kind = $2`,
+		itemID, kind).Scan(&url)
+	if err != nil {
+		return ""
+	}
+	return url
+}
+
+// personImageByName 对齐 _serve_person_image 的演员图查询。
+func (s *store) personImageByName(ctx context.Context, name string) (string, error) {
+	var image *string
+	err := s.pool.QueryRow(ctx,
+		`SELECT image FROM emby_people WHERE name = $1 AND image IS NOT NULL AND image <> '' ORDER BY id LIMIT 1`,
+		name).Scan(&image)
+	if err != nil {
+		return "", err
+	}
+	return strVal(image), nil
+}
