@@ -799,3 +799,8 @@ uvicorn（与生产同代码路径、非生产进程拓扑），其并发数
 字按同口径相对比较解读；其连接池（25+10）在 200 并发下
 会出现排队超时（py 侧日志可见），是 harness/池配置口径
 而非本节改动对象。
+注：生产抽查第二轮曾报 detail-episode/detail-movie 两项
+DIFF，定性为比对假象——DirectPlayUrl/DirectStreamUrl 的
+exp/sign 是逐请求签名（同为 Python 侧两次连抓也只差这两
+参），跨秒界即不一致；剥掉签名 URL 后两边详情逐字段全
+等。后续生产抽查比对应先剥离签名参数再比。
