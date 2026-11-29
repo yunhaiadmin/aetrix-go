@@ -10,13 +10,18 @@
 # - 与主栈同项目名（aetrix-portal）→ 同网络 aetrix-portal_default；
 #   监听 18082 只在项目内网、不发布端口、不接公网流量。本步零
 #   用户流量：灰度接线（cedar-stack 侧开关）是后半段·下的事。
-# - env 与 api 同一份 .env（EMBY_* 等口径与 Python 一致），
-#   environment 只覆盖监听地址一键。DATABASE_URL 例外：生产
-#   .env 里没有此键（主栈由 compose 的 environment 注入 api
-#   容器），readapi 必需它，故单列一份只含 DATABASE_URL 的
-#   .env.go-readapi（部署时从在跑的 api 容器环境提取、值不
-#   入仓、权限 600）；该文件缺失时 compose 不报错，但容器会
-#   因缺 DATABASE_URL 直接退出，落地时必须确保在位。
+# - env 与 api 同一份 .env（EMBY_* 等口径与 Python 一致）。
+#   但有两键生产 .env 里没有、是主栈 compose 用 environment
+#   给 api 单独注入的，readapi 必须同法补齐（§19.5 差异 1/2
+#   的根因就是漏了这一课）：
+#   - DATABASE_URL：单列一份只含此键的 .env.go-readapi（部署
+#     时从在跑的 api 容器环境提取、值不入仓、权限 600）；
+#     该文件缺失时 compose 不报错，但容器会因缺 DATABASE_URL
+#     直接退出，落地时必须确保在位。
+#   - EMBY_IMAGE_DIR：下方 environment 写死 /data/images（与
+#     主栈 docker-compose.yml 给 api 的注入逐字同值）。漏了它
+#     Go 侧 imageDir 会回退 /tmp/aetrix_cache/images，库封面
+#     与人物图等一切只认落盘命中的图片全部 404。
 # - 数据卷与 api 共用 aetrix_data（/data）：图片本地目录
 #   EMBY_IMAGE_DIR=/data/images 在卷内，Go 侧只读命中与变体
 #   派生缓存落盘（规格 §17 第 10 条口径），不写库不写队列。
@@ -37,6 +42,8 @@ services:
         required: false
     environment:
       READAPI_GO_ADDR: ":18082"
+      # 与主栈给 api 的 compose 注入同值（.env 里没有此键，见文件头）
+      EMBY_IMAGE_DIR: /data/images
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

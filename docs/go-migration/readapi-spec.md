@@ -542,13 +542,20 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
 ### 19.2 env 口径
 
 - env 与 api 同一份 .env（EMBY_SERVER_ID / EMBY_PUBLIC_URL /
-  EMBY_IMAGE_DIR / EMBY_LOCALIZE_IMAGES / EMBY_IMAGE_WEBP 等
-  与 Python 同值同义，见 §15），`environment` 只覆盖
-  `READAPI_GO_ADDR=:18082` 一键。
-- DATABASE_URL 例外：生产 .env 无此键（主栈由 compose
-  environment 注入 api 容器），readapi 必需之，经同目录
-  `.env.go-readapi` 单独注入（从在跑的 api 容器环境提取、
-  值不入仓、权限 600）；缺失时容器直接退出，落地必须验在位。
+  EMBY_LOCALIZE_IMAGES / EMBY_IMAGE_WEBP 等与 Python 同值
+  同义，见 §15），`environment` 覆盖 `READAPI_GO_ADDR=:18082`
+  与 `EMBY_IMAGE_DIR=/data/images` 两键。
+- **compose 注入键（.env 里没有，漏了必错）**：DATABASE_URL 与
+  EMBY_IMAGE_DIR 在生产 .env 里都不存在（后者只有一行注释掉
+  的示例），都是主栈 docker-compose.yml 用 `environment:` 给
+  api 单独注入的。readapi 必须同法补齐：DATABASE_URL 经同
+  目录 `.env.go-readapi` 单独注入（从在跑的 api 容器环境提
+  取、值不入仓、权限 600；缺失时容器直接退出，落地必须验
+  在位）；EMBY_IMAGE_DIR 在 go-readapi 的 compose 里写死
+  `/data/images`（与主栈注入逐字同值）。初版落地只补了
+  DATABASE_URL、漏了 EMBY_IMAGE_DIR，即 §19.5 差异 1/2 的
+  根因——Go 侧 imageDir 与 Python 同逻辑回退到
+  /tmp/aetrix_cache/images，落盘图全部看不见。
 - 时区：令牌/订阅时刻比较用进程本地墙钟对库内 naive 时间
   戳（§16 第 3 条），Go 容器与 api 容器同为 UTC，口径一致。
 
@@ -596,3 +603,54 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
 - 未覆盖：远程图代理成功路径（同 §18 口径）；Views 其余
   库条目未逐项穷尽比对（差异清单有条数上限，已见差异均
   集中在三个动态库条目）。
+
+### 19.5 三项差异的根因与修复（2026-11-29，对拍差异修复轮）
+
+§19.4 的 7 项差异归并为 3 个根因，逐项先红后绿：
+
+1. **动态库封面（差异 1）与人物图（差异 2）：同一根因——部署
+   env 漏键，与 Go 代码无关。** 生产三库都有 cover_path
+   （`library-covers/*.webp` 相对路径、#582 生成落盘），
+   Python 按 image_dir 解析出图；Go 容器 env 里没有
+   EMBY_IMAGE_DIR（见 §19.2 更正），imageDir 回退到
+   /tmp/aetrix_cache/images，封面文件 stat 不到 → Views
+   tag 回占位 "1"、图片 404。人物图同理：人物图不走代理、
+   只认 localize 落盘命中，落盘路径按 imageDir 计算，根
+   错位后必然未命中 → 404（Python 200 的那张正是落盘图）。
+   夹具复现：env 齐全时动态封面三形（cover_path 直出 /
+   派生借图 / 空库 SVG）与人物图（含 WebP 兄弟落盘形态）
+   24/24 全绿；另起一个不带 EMBY_IMAGE_DIR 的 Go 实例，
+   dyn-cover 404、人物图 404、Views 有封面库 tag="1"，
+   与生产症状逐项一致（派生库 tag 也会因 poster_key 误走
+   url 分支而不同，同根因）。修法：`deploy/docker-compose.
+   go-readapi.yml` 的 environment 补 `EMBY_IMAGE_DIR:
+   /data/images`（与主栈给 api 的注入同值），代码不动
+   （imageDir 回退逻辑与 Python 逐字同口径，不许另 invent
+   默认值破坏对拍）。
+2. **详情 MediaStreams 字段缺失（差异 3）：Go 代码真缺。**
+   emby_media_streams 的列早已扫进 Stream 结构，但
+   streamDTO 没发 VideoRange / Profile / PixelFormat /
+   BitDepth / SampleRate / ChannelLayout / SampleFormat 七
+   字段；另有两处同源口径差：非文本字幕轨（PGS 等）Python
+   照发 IsTextSubtitleStream=false / SupportsExternalStream=
+   false / DeliveryMethod="External"（仅不带 DeliveryUrl），
+   Go 旧实现只给文本轨发；非视频轨 BitRate=0 时 Python 原
+   样发 0，Go 旧实现吞掉。根因是夹具种子流没给探测字段、
+   对拍照不出来。修法：streamDTO 逐字对齐 `_stream_dto`
+   （有值才发循环 + 字幕三行恒发 + BitRate 分型口径）；
+   种子给 M1/EP1 流补全探测字段并加 PGS 字幕轨，修复前
+   深比对 M1/EP1 共 17 处字段差（红），修复后深比对 4/4
+   全等（绿）。
+3. **数字表示差（25.0 vs 25）**：FrameRate / PlayedPercentage
+   等浮点字段 Python JSON 发 25.0、Go 发 25，数值语义等
+   价；深比对工具按数值比较（int/float 混比只看值），
+   parity 本体对详情的差异仍只有各自 base 的 host:port
+   一项（与 §18 基线同形）。此项不改代码，口径记于此。
+
+夹具覆盖补强（本轮新增，后续回归基线）：种子加动态库三
+形（有 cover_path / 无 cover_path 派生 / 空库）与成员代际
+（旧代应被忽略）、人物 WebP 兄弟落盘形态；cases 加动态
+库条目列表 ×3；图片专项加 dyn-cover / dyn-derive /
+dyn-derive-is-borrowed / dyn-svg / person-webp-sibling 五
+项。修复后全量：parity 27/30（3 失败即详情 host:port 既
+有基线）、深比对 4/4、图片专项 24/24、go test 全绿。

@@ -59,4 +59,22 @@ chk variant-digest-src "$DIM2_OLD" "$DIM2_NEW"
 R_OLD=$(curl -s -o /dev/null -w "%{http_code}" -H "$TOK" -H "Range: bytes=0-99" $OLD/emby/Items/$M1/Images/Primary)
 R_NEW=$(curl -s -o /dev/null -w "%{http_code}" -H "$TOK" -H "Range: bytes=0-99" $NEW/emby/Items/$M1/Images/Primary)
 chk range-code "$R_OLD" "$R_NEW"
+# 13. 动态库封面·有 cover_path（文件直出；生产差异 1 的同形——生产是
+# 部署 env 漏 EMBY_IMAGE_DIR 致 Go 侧 404，夹具 env 齐全时两边应一致）
+DYNCOVER=paritylibdyncover0000000000003
+chk dyn-cover-code "$(code $OLD/emby/Items/$DYNCOVER/Images/Primary "$TOK")" "$(code $NEW/emby/Items/$DYNCOVER/Images/Primary "$TOK")"
+chk dyn-cover-bytes "$(body_hash $OLD/emby/Items/$DYNCOVER/Images/Primary "$TOK")" "$(body_hash $NEW/emby/Items/$DYNCOVER/Images/Primary "$TOK")"
+# 14. 动态库封面·派生借图（无 cover_path：当前代 rank 首个有海报成员）
+DYNDERIVE=paritylibdynderive000000000004
+chk dyn-derive-code "$(code $OLD/emby/Items/$DYNDERIVE/Images/Primary "$TOK")" "$(code $NEW/emby/Items/$DYNDERIVE/Images/Primary "$TOK")"
+chk dyn-derive-bytes "$(body_hash $OLD/emby/Items/$DYNDERIVE/Images/Primary "$TOK")" "$(body_hash $NEW/emby/Items/$DYNDERIVE/Images/Primary "$TOK")"
+# 借到的应是被借条目（dn2）自身的 Primary（同侧自洽校验）
+DN2=$(python3 -c "import hashlib;print(hashlib.md5('rb:item:/mnt/media/movies/dyn-borrow.mkv'.encode()).hexdigest())")
+chk dyn-derive-is-borrowed "$(body_hash $OLD/emby/Items/$DYNDERIVE/Images/Primary "$TOK")" "$(body_hash $OLD/emby/Items/$DN2/Images/Primary "$TOK")"
+# 15. 动态库封面·空库 → SVG 占位字节
+DYNEMPTY=paritylibdynempty0000000000005
+chk dyn-svg-code "$(code $OLD/emby/Items/$DYNEMPTY/Images/Primary "$TOK")" "$(code $NEW/emby/Items/$DYNEMPTY/Images/Primary "$TOK")"
+chk dyn-svg-bytes "$(body_hash $OLD/emby/Items/$DYNEMPTY/Images/Primary "$TOK")" "$(body_hash $NEW/emby/Items/$DYNEMPTY/Images/Primary "$TOK")"
+# 16. 人物图·WebP 兄弟落盘形态（演员丙：源图只落 .webp 兄弟文件）
+chk person-webp-sibling "$(body_hash $OLD/emby/Persons/%E6%BC%94%E5%91%98%E4%B8%99/Images/Primary "$TOK")" "$(body_hash $NEW/emby/Persons/%E6%BC%94%E5%91%98%E4%B8%99/Images/Primary "$TOK")"
 echo "IMAGE-PARITY pass=$PASS fail=$FAIL"
