@@ -14,7 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -53,6 +53,10 @@ type Server struct {
 	secret []byte // play_sign 密钥（面板 SECRET_KEY，与 Python 同源）
 
 	serverID string
+
+	// 结构化日志（审计 4a：缺省 slog.Default()，带 service=readapi，
+	// 与 internal/workers 的口径一致）。
+	log *slog.Logger
 
 	// 进程级开关（原包级可变全局，见审计 7a：New() 写入、多实例/
 	// 并行测试下互相覆盖；收进结构体后各 Server 实例独立）。
@@ -151,6 +155,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		sid = "aetrix-emby-server"
 	}
 	return &Server{
+		log:           slog.Default().With("service", "readapi"),
 		store:         newStore(pool, softDelete),
 		softDelete:    softDelete,
 		gateShelf:     envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1,
@@ -288,7 +293,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeDetail(w, he.status, he.detail)
 		return
 	}
-	log.Printf("readapi: internal error: %v", err)
+	s.log.Error("internal error", "error", err)
 	writeDetail(w, 500, "Internal Server Error")
 }
 
