@@ -1,0 +1,746 @@
+package readapi
+
+import (
+	"context"
+	"math/rand"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// 本文件对齐 api.py 的 get_items / _query_items（含搜索/随机/普通三
+// 分支）、_synthetic_map、_facet_or_legacy。Python 的两层缓存
+// （list cache / dedup cache）是性能层：普通分支按 _dedup_primary_ids
+// 全量基准直算，结果等价（见规格 §7）。
+
+// syntheticMap 对齐 _synthetic_map：{md5("Kind:name"): (kind, name)}。
+func (s *Server) syntheticMap(ctx context.Context) (map[string][2]string, error) {
+	buckets := map[string]map[string]bool{"Genre": {}, "Studio": {}, "Year": {}}
+	if s.facetsReady(ctx) {
+		for _, v := range s.kindValues(ctx, "genre") {
+			buckets["Genre"][v] = true
+		}
+		for _, v := range s.kindValues(ctx, "studio") {
+			buckets["Studio"][v] = true
+		}
+	} else {
+		rows, err := s.store.pool.Query(ctx, `SELECT genres, studios FROM emby_items`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var genres, studios *string
+			if err := rows.Scan(&genres, &studios); err != nil {
+				return nil, err
+			}
+			for _, g := range strings.Split(strVal(genres), ",") {
+				if g != "" {
+					buckets["Genre"][g] = true
+				}
+			}
+			for _, st := range strings.Split(strVal(studios), ",") {
+				if st != "" {
+					buckets["Studio"][st] = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	yrows, err := s.store.pool.Query(ctx,
+		`SELECT DISTINCT production_year FROM emby_items WHERE production_year IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer yrows.Close()
+	for yrows.Next() {
+		var y int64
+		if err := yrows.Scan(&y); err != nil {
+			return nil, err
+		}
+		buckets["Year"][strconv.FormatInt(y, 10)] = true
+	}
+	if err := yrows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string][2]string{}
+	for kind, names := range buckets {
+		for name := range names {
+			out[md5hex(kind+":"+name)] = [2]string{kind, name}
+		}
+	}
+	return out, nil
+}
+
+// facetOrLegacy 对齐 _facet_or_legacy：返回条件片段（"" = 不加条件）。
+func (s *Server) facetOrLegacy(ctx context.Context, column, kind string, names []string, b *argBuilder) string {
+	var wanted []string
+	for _, n := range names {
+		if n != "" {
+			wanted = append(wanted, n)
+		}
+	}
+	if len(wanted) == 0 {
+		return ""
+	}
+	if s.facetsReady(ctx) {
+		frag, present := s.facetCondition(ctx, kind, wanted, "i", b)
+		if present {
+			return frag
+		}
+		return ""
+	}
+	var ors []string
+	for _, n := range wanted {
+		ors = append(ors, "i."+column+" ILIKE "+b.ph("%"+n+"%"))
+	}
+	return "(" + strings.Join(ors, " OR ") + ")"
+}
+
+func (s *Server) handleItems(w http.ResponseWriter, r *http.Request, params map[string]string) {
+	ctx := r.Context()
+	user, herr := s.requireUser(ctx, r)
+	if herr != nil {
+		s.fail(w, herr)
+		return
+	}
+	result, herr := s.queryItems(ctx, r, user)
+	if herr != nil {
+		s.fail(w, herr)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+// queryItems 对齐 _query_items（+ get_items 的 Fields 补齐；热搜计数
+// 与 first-play 预热是写副作用，Go 跳过，见规格偏差清单）。
+func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M, *httpError) {
+	q := r.URL.Query()
+	parentID, hasParent := qgetOK(r, "ParentId")
+	includeTypes := strings.Split(qget(r, "IncludeItemTypes"), ",")
+	explicitTypes := len(includeTypes) > 0 && includeTypes[0] != ""
+	excludeTypes := strings.Split(qget(r, "ExcludeItemTypes"), ",")
+	sortBy := strings.Split(qgetDefault(r, "SortBy", "SortName"), ",")
+	sortOrder := strings.Split(qgetDefault(r, "SortOrder", "Ascending"), ",")
+	search := strings.TrimSpace(qget(r, "SearchTerm"))
+	genres := strings.Split(qget(r, "Genres"), "|")
+	years := strings.Split(qget(r, "Years"), ",")
+	ratings := strings.Split(qget(r, "OfficialRatings"), ",")
+	tags := strings.Split(qget(r, "Tags"), "|")
+	start := qstart(r)
+	limit := qlimit(r, 100, 500)
+	recursive := strings.ToLower(qgetDefault(r, "Recursive", "false")) == "true"
+	allowed := s.effectiveIDsSafe(ctx, user)
+	randomSort := false
+	for _, c := range sortBy {
+		if strings.ToLower(strings.TrimSpace(c)) == "random" {
+			randomSort = true
+		}
+	}
+	var ids []string
+	for _, v := range q["Ids"] {
+		for _, x := range strings.Split(v, ",") {
+			if t := strings.TrimSpace(x); t != "" {
+				ids = append(ids, t)
+			}
+		}
+	}
+	syntheticNames := func(kind, param string) []string {
+		var raw []string
+		for _, v := range q[param] {
+			for _, x := range strings.Split(v, ",") {
+				if t := strings.TrimSpace(x); t != "" {
+					raw = append(raw, t)
+				}
+			}
+		}
+		if len(raw) == 0 {
+			return nil
+		}
+		lookup, err := s.syntheticMap(ctx)
+		if err != nil {
+			return nil
+		}
+		var out []string
+		seen := map[string]bool{}
+		for _, rid := range raw {
+			if hit, ok := lookup[rid]; ok && hit[0] == kind && !seen[hit[1]] {
+				seen[hit[1]] = true
+				out = append(out, hit[1])
+			}
+		}
+		return out
+	}
+	filters := map[string]bool{}
+	for _, f := range strings.Split(qget(r, "Filters"), ",") {
+		if t := strings.TrimSpace(f); t != "" {
+			filters[strings.ToLower(t)] = true
+		}
+	}
+	for _, flag := range []string{"IsFavorite", "IsPlayed", "IsUnplayed", "IsResumable"} {
+		if strings.ToLower(qget(r, flag)) == "true" {
+			filters[strings.ToLower(flag)] = true
+		}
+	}
+
+	b := &argBuilder{}
+	var conds []string
+	conds = append(conds, "i.is_hidden = false", "i.deleted_at IS NULL")
+	if len(ids) > 0 {
+		conds = append(conds, "i.guid = ANY("+b.ph(ids)+")")
+	}
+	// AnyProviderIdEquals。
+	var provConds []string
+	for _, raw := range strings.Split(qget(r, "AnyProviderIdEquals"), ",") {
+		raw = strings.TrimSpace(raw)
+		idx := strings.Index(raw, ".")
+		if idx < 0 {
+			continue
+		}
+		prov := strings.ToLower(strings.TrimSpace(raw[:idx]))
+		pid := strings.TrimSpace(raw[idx+1:])
+		col := ""
+		switch prov {
+		case "tmdb":
+			col = "tmdb_id"
+		case "imdb":
+			col = "imdb_id"
+		}
+		if col != "" && pid != "" {
+			provConds = append(provConds, "i."+col+" = "+b.ph(pid))
+		}
+	}
+	hasProv := len(provConds) > 0
+	if hasProv {
+		or := strings.Join(provConds, " OR ")
+		seriesConds := strings.ReplaceAll(or, "i.", "s.")
+		conds = append(conds, "("+or+" OR (i.item_type = 'episode' AND i.series_id IN "+
+			"(SELECT s.id FROM emby_items s WHERE s.item_type = 'series' AND ("+seriesConds+"))))")
+	}
+	if strings.ToLower(qget(r, "HasAnyProviderId")) == "true" {
+		conds = append(conds, "(i.tmdb_id IS NOT NULL OR i.imdb_id IS NOT NULL)")
+	}
+	if gateShelf && len(ids) == 0 && search == "" && !hasProv {
+		conds = append(conds, identityClauseSQL)
+	}
+	if len(ids) == 0 {
+		conds = append(conds, "(i.item_type <> 'episode' OR i.merged_into_id IS NULL)")
+	}
+	dynamicRankOrder := false
+	dynamicJoin := ""
+	if hasParent {
+		parent, _ := s.store.itemByGUID(ctx, parentID, true)
+		if parent != nil {
+			switch {
+			case parent.ItemType == "series":
+				dups, err := s.findDuplicateIDs(ctx, parent)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				set := map[int64]bool{parent.ID: true}
+				for _, d := range dups {
+					set[d] = true
+				}
+				list := idMapList(set)
+				conds = append(conds, "(i.series_id = ANY("+b.ph(list)+") OR i.id = ANY("+b.ph(list)+"))")
+			case parent.ItemType == "season":
+				conds = append(conds, "(i.parent_id = "+b.ph(parent.ID)+" OR i.id = "+b.ph(parent.ID)+")")
+			}
+		} else {
+			lib, _ := s.store.libraryByGUID(ctx, parentID)
+			if lib != nil {
+				if allowed != nil && !allowed[lib.ID] {
+					return nil, &httpError{status: 404, detail: "Not found"}
+				}
+				switch {
+				case lib.IsVirtual:
+					if !envFlag(s.cfg, "ENABLE_VIRTUAL_LIBRARIES", true) || !lib.IsEnabled {
+						return nil, &httpError{status: 404, detail: "Not found"}
+					}
+					platform := strings.TrimSpace(strVal(lib.Platform))
+					if platform != "" {
+						if c := s.facetOrLegacy(ctx, "platforms", "platform", []string{platform}, b); c != "" {
+							conds = append(conds, c)
+						} else {
+							conds = append(conds, "i.id = -1")
+						}
+					} else {
+						conds = append(conds, "i.id = -1")
+					}
+				case lib.Kind == "dynamic":
+					if !envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true) || !lib.IsEnabled {
+						return nil, &httpError{status: 404, detail: "Not found"}
+					}
+					gen, err := s.currentGeneration(ctx, lib.ID)
+					if err != nil {
+						return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					}
+					dynamicJoin = " JOIN emby_dynamic_library_items dyn ON dyn.item_id = i.id" +
+						" AND dyn.library_id = " + b.ph(lib.ID) + " AND dyn.generation = " + b.ph(gen)
+					if qget(r, "SortBy") == "" {
+						dynamicRankOrder = true
+					}
+				default:
+					conds = append(conds, "i.library_id = "+b.ph(lib.ID))
+				}
+				if !explicitTypes {
+					conds = append(conds, "i.item_type IN ('movie','series')")
+				}
+			} else {
+				lookup, err := s.syntheticMap(ctx)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				hit, ok := lookup[parentID]
+				switch {
+				case ok && hit[0] == "Genre":
+					if c := s.facetOrLegacy(ctx, "genres", "genre", []string{hit[1]}, b); c != "" {
+						conds = append(conds, c)
+					} else {
+						conds = append(conds, "FALSE")
+					}
+				case ok && hit[0] == "Studio":
+					if c := s.facetOrLegacy(ctx, "studios", "studio", []string{hit[1]}, b); c != "" {
+						conds = append(conds, c)
+					} else {
+						conds = append(conds, "FALSE")
+					}
+				case ok && hit[0] == "Year" && isAllDigits(hit[1]):
+					n, _ := strconv.ParseInt(hit[1], 10, 64)
+					conds = append(conds, "i.production_year = "+b.ph(n))
+				default:
+					conds = append(conds, "i.guid = "+b.ph(parentID))
+				}
+			}
+		}
+	} else if !recursive && !explicitTypes {
+		conds = append(conds, "i.item_type IN ('movie','series')")
+	}
+	if sf := scopeFilterSQL(allowed, "i", b); sf != "" {
+		conds = append(conds, sf)
+	}
+	if search != "" && !hasParent && !explicitTypes {
+		conds = append(conds, "i.item_type IN ('movie','series')")
+	}
+	typeMap := map[string]string{"Movie": "movie", "Series": "series", "Season": "season", "Episode": "episode"}
+	mapTypes := func(list []string) []string {
+		var out []string
+		for _, t := range list {
+			t = strings.TrimSpace(t)
+			if t == "" {
+				continue
+			}
+			if v, ok := typeMap[t]; ok {
+				out = append(out, v)
+			} else {
+				out = append(out, strings.ToLower(t))
+			}
+		}
+		return out
+	}
+	if explicitTypes {
+		if mapped := mapTypes(includeTypes); len(mapped) > 0 {
+			conds = append(conds, "i.item_type = ANY("+b.ph(mapped)+")")
+		}
+	}
+	if len(excludeTypes) > 0 && excludeTypes[0] != "" {
+		if mapped := mapTypes(excludeTypes); len(mapped) > 0 {
+			conds = append(conds, "i.item_type <> ALL("+b.ph(mapped)+")")
+		}
+	}
+	if search != "" {
+		variants := searchVariants(search)
+		var ors []string
+		for _, v := range variants {
+			like := "%" + v + "%"
+			for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials"} {
+				ors = append(ors, "i."+col+" ILIKE "+b.ph(like))
+			}
+		}
+		if len(ors) > 0 {
+			conds = append(conds, "("+strings.Join(ors, " OR ")+")")
+		}
+	}
+	genreNames := []string{}
+	for _, g := range genres {
+		if g != "" {
+			genreNames = append(genreNames, g)
+		}
+	}
+	if len(genreNames) == 0 {
+		genreNames = syntheticNames("Genre", "GenreIds")
+	}
+	if len(genreNames) > 0 {
+		if c := s.facetOrLegacy(ctx, "genres", "genre", genreNames, b); c != "" {
+			conds = append(conds, c)
+		}
+	}
+	if studioNames := syntheticNames("Studio", "StudioIds"); len(studioNames) > 0 {
+		if c := s.facetOrLegacy(ctx, "studios", "studio", studioNames, b); c != "" {
+			conds = append(conds, c)
+		}
+	}
+	var yearValues []int64
+	for _, y := range years {
+		if t := strings.TrimSpace(y); t != "" && isAllDigits(t) {
+			n, _ := strconv.ParseInt(t, 10, 64)
+			yearValues = append(yearValues, n)
+		}
+	}
+	for _, name := range syntheticNames("Year", "Years") {
+		if isAllDigits(name) {
+			n, _ := strconv.ParseInt(name, 10, 64)
+			found := false
+			for _, v := range yearValues {
+				if v == n {
+					found = true
+				}
+			}
+			if !found {
+				yearValues = append(yearValues, n)
+			}
+		}
+	}
+	if len(yearValues) > 0 {
+		conds = append(conds, "i.production_year = ANY("+b.ph(yearValues)+")")
+	}
+	var ratingValues []string
+	for _, r := range ratings {
+		if t := strings.TrimSpace(r); t != "" {
+			ratingValues = append(ratingValues, t)
+		}
+	}
+	if len(ratingValues) > 0 {
+		conds = append(conds, "i.official_rating = ANY("+b.ph(ratingValues)+")")
+	}
+	var tagNames []string
+	for _, t := range tags {
+		if t != "" {
+			tagNames = append(tagNames, t)
+		}
+	}
+	if len(tagNames) > 0 {
+		if c := s.facetOrLegacy(ctx, "tags", "tag", tagNames, b); c != "" {
+			conds = append(conds, c)
+		}
+	}
+	// UMD 按需联结。
+	wantsUserSort := false
+	for _, c := range sortBy {
+		l := strings.ToLower(strings.TrimSpace(c))
+		if l == "dateplayed" || l == "playcount" {
+			wantsUserSort = true
+		}
+	}
+	needUMD := wantsUserSort || filters["isfavorite"] || filters["isplayed"] ||
+		filters["isunplayed"] || filters["isresumable"]
+	umdJoin := ""
+	if needUMD {
+		umdJoin = " LEFT JOIN emby_user_media_data u ON u.item_id = i.id AND u.user_id = " + b.ph(user.ID)
+		if filters["isfavorite"] {
+			conds = append(conds, "u.is_favorite = true")
+		}
+		if filters["isplayed"] {
+			conds = append(conds, "u.played = true")
+		}
+		if filters["isunplayed"] {
+			conds = append(conds, "(u.played = false OR u.played IS NULL)")
+		}
+		if filters["isresumable"] {
+			conds = append(conds, "u.playback_position_ticks > 0")
+		}
+	}
+	where := strings.Join(conds, " AND ")
+	from := " FROM emby_items i" + dynamicJoin + umdJoin + " WHERE " + where
+
+	// 排序列。
+	desc := len(sortOrder) > 0 && strings.HasPrefix(strings.ToLower(sortOrder[0]), "desc")
+	dir := func(col string) string {
+		if desc {
+			return col + " DESC"
+		}
+		return col + " ASC"
+	}
+	var orderCols []string
+	for _, c := range sortBy {
+		key := strings.TrimSpace(c)
+		switch key {
+		case "DatePlayed":
+			orderCols = append(orderCols, "(u.last_played_at IS NULL) ASC", dir("u.last_played_at"))
+		case "PlayCount":
+			orderCols = append(orderCols, "(u.play_count IS NULL) ASC", dir("u.play_count"))
+		case "SortName":
+			orderCols = append(orderCols, dir("i.sort_name"))
+		case "Name":
+			orderCols = append(orderCols, dir("i.name"))
+		case "DateCreated":
+			orderCols = append(orderCols, dir("i.date_added"))
+		case "ProductionYear":
+			orderCols = append(orderCols, dir("i.production_year"))
+		case "PremiereDate":
+			orderCols = append(orderCols, dir("i.premiere_date"))
+		case "CommunityRating":
+			orderCols = append(orderCols, dir("i.community_rating"))
+		case "DateLastContentAdded":
+			orderCols = append(orderCols, dir(`COALESCE(i.last_content_added_at,
+				(SELECT MAX(c.date_added) FROM emby_items c WHERE c.series_id = i.id AND c.deleted_at IS NULL),
+				i.date_added)`))
+		}
+	}
+	if len(orderCols) == 0 {
+		orderCols = []string{"i.sort_name ASC"}
+	}
+	if dynamicRankOrder {
+		orderCols = []string{"dyn.rank ASC", "i.id ASC"}
+	}
+
+	wantTotal := true
+	if v := strings.TrimSpace(strings.ToLower(qgetDefault(r, "EnableTotalRecordCount", "true"))); v == "false" || v == "0" || v == "no" || v == "off" {
+		wantTotal = false
+	}
+
+	dc := s.newDtoCtx(ctx, user)
+	base := s.clientBaseURL(r)
+	buildResult := func(page []*Item, total int64, hasMore *bool) M {
+		_ = dc.prefetch(page)
+		out := make([]any, 0, len(page))
+		for _, it := range page {
+			out = append(out, dc.itemDTO(it, base, false, "", ""))
+		}
+		res := M{"Items": out, "TotalRecordCount": total, "StartIndex": start}
+		if hasMore != nil {
+			res["HasMore"] = *hasMore
+		}
+		return res
+	}
+
+	// ---- 搜索分支 ----
+	if search != "" && !randomSort {
+		var total int64
+		if err := s.store.pool.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
+			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		}
+		coarse := coarseOrderSQL(search, b)
+		cands, err := s.store.queryItems(ctx,
+			"SELECT "+itemColsAliased("i")+from+" ORDER BY "+coarse+" LIMIT 500", b.args...)
+		if err != nil {
+			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		}
+		ranked := rankItems(cands, search)
+		folded := deduplicateSearchItems(ranked)
+		total -= int64(len(ranked) - len(folded))
+		page := pageSlice(folded, start, limit)
+		res := buildResult(page, total, nil)
+		s.fillListMediaSources(ctx, r, user, dc, res)
+		return res, nil
+	}
+
+	// ---- 随机分支 ----
+	if randomSort {
+		if !wantTotal {
+			rows, err := s.store.queryItems(ctx,
+				"SELECT "+itemColsAliased("i")+from+" ORDER BY random() OFFSET "+strconv.Itoa(start)+
+					" LIMIT "+strconv.Itoa(limit+1), b.args...)
+			if err != nil {
+				return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			}
+			hasMore := len(rows) > limit
+			page := rows
+			if hasMore {
+				page = rows[:limit]
+			}
+			res := buildResult(page, int64(len(page)), &hasMore)
+			s.fillListMediaSources(ctx, r, user, dc, res)
+			return res, nil
+		}
+		var total int64
+		if err := s.store.pool.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
+			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		}
+		if total == 0 {
+			return M{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": start}, nil
+		}
+		need := 0
+		if start < int(total) {
+			need = limit
+			if int(total)-start < need {
+				need = int(total) - start
+			}
+		}
+		var page []*Item
+		if need > 0 {
+			offsets := randSample(int(total), need) // 1..total 的行号（升序）
+			ph := b.ph(offsets)
+			pairs, err := s.store.pool.Query(ctx,
+				`SELECT id, rn FROM (
+					SELECT i.id AS id, ROW_NUMBER() OVER (ORDER BY i.id) AS rn
+					FROM emby_items i`+dynamicJoin+umdJoin+` WHERE `+where+`
+				) numbered WHERE rn = ANY(`+ph+`)`, b.args...)
+			if err != nil {
+				return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			}
+			rnToID := map[int64]int64{}
+			var pickedIDs []int64
+			for pairs.Next() {
+				var id, rn int64
+				if err := pairs.Scan(&id, &rn); err != nil {
+					pairs.Close()
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				rnToID[rn] = id
+			}
+			pairs.Close()
+			if err := pairs.Err(); err != nil {
+				return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			}
+			for _, rn := range offsets {
+				if id, ok := rnToID[rn]; ok {
+					pickedIDs = append(pickedIDs, id)
+				}
+			}
+			if len(pickedIDs) > 0 {
+				rows, err := s.store.queryItems(ctx,
+					`SELECT `+itemCols+` FROM emby_items WHERE id = ANY($1)`, pickedIDs)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				byID := map[int64]*Item{}
+				for _, row := range rows {
+					byID[row.ID] = row
+				}
+				for _, id := range pickedIDs {
+					if it := byID[id]; it != nil {
+						page = append(page, it)
+					}
+				}
+				rand.Shuffle(len(page), func(x, y int) { page[x], page[y] = page[y], page[x] })
+			}
+		}
+		res := buildResult(page, total, nil)
+		s.fillListMediaSources(ctx, r, user, dc, res)
+		return res, nil
+	}
+
+	// ---- 普通分支 ----
+	orderCols = append(orderCols, "i.id ASC")
+	cands, err := s.store.queryItems(ctx,
+		"SELECT "+itemColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
+	if err != nil {
+		return nil, &httpError{status: 500, detail: "Internal Server Error"}
+	}
+	primaryIDs, err := s.dedupPrimaryIDs(ctx, cands)
+	if err != nil {
+		return nil, &httpError{status: 500, detail: "Internal Server Error"}
+	}
+	byID := map[int64]*Item{}
+	for _, c := range cands {
+		byID[c.ID] = c
+	}
+	var total int64
+	var hasMore *bool
+	var pageIDs []int64
+	if wantTotal {
+		total = int64(len(primaryIDs))
+		pageIDs = pageSlice(primaryIDs, start, limit)
+	} else {
+		hm := len(primaryIDs) > start+limit
+		hasMore = &hm
+		pageIDs = pageSlice(primaryIDs, start, limit)
+		total = int64(len(pageIDs))
+	}
+	page := make([]*Item, 0, len(pageIDs))
+	for _, id := range pageIDs {
+		if it := byID[id]; it != nil {
+			page = append(page, it)
+		}
+	}
+	res := buildResult(page, total, hasMore)
+	s.fillListMediaSources(ctx, r, user, dc, res)
+	return res, nil
+}
+
+// coarseOrderSQL 对齐 search.coarse_order。
+func coarseOrderSQL(term string, b *argBuilder) string {
+	variants := searchVariants(term)
+	if len(variants) == 0 {
+		return "i.sort_name ASC"
+	}
+	var exact, prefix []string
+	for _, v := range variants {
+		for _, col := range []string{"name", "original_title", "sort_name"} {
+			exact = append(exact, "i."+col+" ILIKE "+b.ph(v))
+			prefix = append(prefix, "i."+col+" ILIKE "+b.ph(v+"%"))
+		}
+	}
+	return "CASE WHEN (" + strings.Join(exact, " OR ") + ") THEN 0 WHEN (" +
+		strings.Join(prefix, " OR ") + ") THEN 1 ELSE 2 END ASC, i.sort_name ASC"
+}
+
+// randSample 对齐 random.sample(range(1, total+1), need) 后排序。
+func randSample(total, need int) []int64 {
+	picked := rand.Perm(total)[:need]
+	out := make([]int64, 0, need)
+	for _, p := range picked {
+		out = append(out, int64(p)+1)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// fillListMediaSources 对齐 _fill_list_media_sources：Fields 明确要
+// MediaSources/MediaStreams 时，按详情面同口径逐条补（仅 movie/
+// episode；单条失败跳过）。
+func (s *Server) fillListMediaSources(ctx context.Context, r *http.Request, user *User, dc *dtoCtx, result M) {
+	raw := qget(r, "Fields")
+	fields := map[string]bool{}
+	for _, f := range strings.Split(raw, ",") {
+		fields[strings.ToLower(strings.TrimSpace(f))] = true
+	}
+	if !fields["mediasources"] && !fields["mediastreams"] {
+		return
+	}
+	items, _ := result["Items"].([]any)
+	if len(items) == 0 {
+		return
+	}
+	base := s.clientBaseURL(r)
+	for _, raw := range items {
+		dto, _ := raw.(M)
+		if dto == nil {
+			continue
+		}
+		guid, _ := dto["Id"].(string)
+		it, err := s.store.itemByGUID(ctx, guid, true)
+		if err != nil || it == nil {
+			continue
+		}
+		if it.ItemType != "movie" && it.ItemType != "episode" {
+			continue
+		}
+		full := dc.itemDTO(it, base, true, "", "")
+		sources, _ := full["MediaSources"].([]any)
+		if sources == nil {
+			sources = []any{}
+		}
+		dto["MediaSources"] = sources
+		dto["MediaSourceCount"] = len(sources)
+	}
+}
+
+// currentGeneration 对齐 dynamic_library.current_generation。
+func (s *Server) currentGeneration(ctx context.Context, libraryID int64) (int64, error) {
+	var gen *int64
+	err := s.store.pool.QueryRow(ctx,
+		`SELECT MAX(generation) FROM emby_dynamic_library_items WHERE library_id = $1`,
+		libraryID).Scan(&gen)
+	if err != nil {
+		return 0, err
+	}
+	if gen == nil {
+		return 0, nil
+	}
+	return *gen, nil
+}
