@@ -223,7 +223,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	if strings.ToLower(qget(r, "HasAnyProviderId")) == "true" {
 		conds = append(conds, "(i.tmdb_id IS NOT NULL OR i.imdb_id IS NOT NULL)")
 	}
-	if gateShelf && len(ids) == 0 && search == "" && !hasProv {
+	if s.gateShelf && len(ids) == 0 && search == "" && !hasProv {
 		conds = append(conds, identityClauseSQL)
 	}
 	if len(ids) == 0 {
@@ -352,7 +352,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 	}
 	if search != "" {
-		variants := searchVariants(search)
+		variants := s.searchVariants(search)
 		var ors []string
 		for _, v := range variants {
 			like := "%" + v + "%"
@@ -523,14 +523,14 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		if err := s.store.pool.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
 			return nil, &httpError{status: 500, detail: "Internal Server Error"}
 		}
-		coarse := coarseOrderSQL(search, b)
+		coarse := s.coarseOrderSQL(search, b)
 		cands, err := s.store.queryItems(ctx,
 			"SELECT "+itemColsAliased("i")+from+" ORDER BY "+coarse+" LIMIT 500", b.args...)
 		if err != nil {
 			return nil, &httpError{status: 500, detail: "Internal Server Error"}
 		}
-		ranked := rankItems(cands, search)
-		folded := deduplicateSearchItems(ranked)
+		ranked := s.rankItems(cands, search)
+		folded := deduplicateSearchItems(ranked, s.phase3On())
 		total -= int64(len(ranked) - len(folded))
 		page := pageSlice(folded, start, limit)
 		res := buildResult(page, total, nil)
@@ -663,8 +663,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 }
 
 // coarseOrderSQL 对齐 search.coarse_order。
-func coarseOrderSQL(term string, b *argBuilder) string {
-	variants := searchVariants(term)
+func (s *Server) coarseOrderSQL(term string, b *argBuilder) string {
+	variants := s.searchVariants(term)
 	if len(variants) == 0 {
 		return "i.sort_name ASC"
 	}

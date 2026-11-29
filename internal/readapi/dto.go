@@ -155,7 +155,7 @@ func (dc *dtoCtx) relation(id *int64) *Item {
 		return it
 	}
 	sql := `SELECT ` + itemCols + ` FROM emby_items WHERE id = $1`
-	if softDeleteEnabled {
+	if dc.s.softDelete {
 		sql += ` AND deleted_at IS NULL`
 	}
 	it, err := dc.s.store.queryItem(dc.ctx, sql, *id)
@@ -276,7 +276,7 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 					ids = append(ids, id)
 				}
 				sql := `SELECT ` + itemCols + ` FROM emby_items WHERE id = ANY($1)`
-				if softDeleteEnabled {
+				if dc.s.softDelete {
 					sql += ` AND deleted_at IS NULL`
 				}
 				rels, err := s.store.queryItems(ctx, sql, ids)
@@ -314,7 +314,7 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			// 软删由钩子口径 deleted_at IS NULL 补齐）——与单条回退口径
 			// （count_visible 带 merged 过滤）不同，按 Python 原样保留。
 			sql := `SELECT parent_id, COUNT(*) FROM emby_items WHERE parent_id = ANY($1)`
-			if softDeleteEnabled {
+			if dc.s.softDelete {
 				sql += ` AND deleted_at IS NULL`
 			}
 			sql += ` GROUP BY parent_id`
@@ -430,7 +430,7 @@ func (dc *dtoCtx) epSeasonNumbersByParent(parentIDs []int64) (map[int64][]int64,
 	sql := `SELECT parent_id, season_number FROM emby_items
 		WHERE parent_id = ANY($1) AND item_type = 'episode'
 		  AND merged_into_id IS NULL AND season_number IS NOT NULL`
-	if softDeleteEnabled {
+	if dc.s.softDelete {
 		sql += ` AND deleted_at IS NULL`
 	}
 	rows, err := dc.s.store.pool.Query(dc.ctx, sql, parentIDs)
@@ -454,7 +454,7 @@ func (dc *dtoCtx) prefetchSeriesCounts(seriesIDs []int64) error {
 	s := dc.s
 	ctx := dc.ctx
 	delCond := ""
-	if softDeleteEnabled {
+	if dc.s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	rows, err := s.store.pool.Query(ctx,
@@ -528,7 +528,7 @@ func (dc *dtoCtx) prefetchSeriesCounts(seriesIDs []int64) error {
 // seriesCounts 对齐 _series_counts（单条回退）。
 func (dc *dtoCtx) seriesCounts(seriesID int64) (int64, int64, error) {
 	delCond := ""
-	if softDeleteEnabled {
+	if dc.s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	epCount, err := dc.s.store.count(dc.ctx,
@@ -596,7 +596,7 @@ func (dc *dtoCtx) childCount(it *Item) *int64 {
 		return &sc
 	}
 	delCond := ""
-	if softDeleteEnabled {
+	if dc.s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	n, err := dc.s.store.count(dc.ctx,
@@ -629,7 +629,7 @@ func (dc *dtoCtx) recursiveItemCount(it *Item) *int64 {
 		return &rc
 	}
 	delCond := ""
-	if softDeleteEnabled {
+	if dc.s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
 	n, err := dc.s.store.count(dc.ctx,

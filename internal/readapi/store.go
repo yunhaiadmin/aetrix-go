@@ -16,6 +16,10 @@ import (
 type store struct {
 	pool *pgxpool.Pool
 
+	// softDelete 是 MEDIA_SOFT_DELETE 开关（由 Server.New 注入；原
+	// 包级全局 softDeleteEnabled，见审计 7a）。
+	softDelete bool
+
 	mu       sync.Mutex
 	cfgCache map[string]cfgEntry
 
@@ -33,11 +37,12 @@ type cfgEntry struct {
 
 const cfgTTL = 60 * time.Second
 
-func newStore(pool *pgxpool.Pool) *store {
+func newStore(pool *pgxpool.Pool, softDelete bool) *store {
 	return &store{
-		pool:     pool,
-		cfgCache: map[string]cfgEntry{},
-		libs:     newTTLValue[[]*Library](libsSnapshotTTL),
+		pool:       pool,
+		softDelete: softDelete,
+		cfgCache:   map[string]cfgEntry{},
+		libs:       newTTLValue[[]*Library](libsSnapshotTTL),
 	}
 }
 
@@ -120,7 +125,7 @@ func (s *store) queryItem(ctx context.Context, sql string, args ...any) (*Item, 
 // 查询走 deletedCond=true）。
 func (s *store) itemByGUID(ctx context.Context, guid string, deletedCond bool) (*Item, error) {
 	sql := `SELECT ` + itemCols + ` FROM emby_items WHERE guid = $1`
-	if deletedCond && softDeleteEnabled {
+	if deletedCond && s.softDelete {
 		sql += ` AND deleted_at IS NULL`
 	}
 	return s.queryItem(ctx, sql, guid)

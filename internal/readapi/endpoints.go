@@ -79,7 +79,7 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 	if len(needEarliest) > 0 {
 		sql := `SELECT library_id, MIN(date_added) FROM emby_items
 			WHERE library_id = ANY($1) AND item_type IN ('movie','series')`
-		if softDeleteEnabled {
+		if s.softDelete {
 			sql += ` AND deleted_at IS NULL`
 		}
 		sql += ` GROUP BY library_id`
@@ -231,10 +231,10 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 func (s *Server) libraryItemCount(ctx context.Context, lib *Library) int64 {
 	b := &argBuilder{}
 	where := "library_id = " + b.ph(lib.ID) + " AND item_type IN ('movie','series') AND merged_into_id IS NULL"
-	if softDeleteEnabled {
+	if s.softDelete {
 		where += " AND deleted_at IS NULL"
 	}
-	if gateShelf {
+	if s.gateShelf {
 		where += " AND " + identityClauseSQL
 		n, err := s.store.count(ctx, "SELECT COUNT(*) FROM emby_items WHERE "+where, b.args...)
 		if err != nil {
@@ -299,7 +299,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 		AND u.played = false AND u.hide_from_resume = false
 		AND i.item_type IN ('movie','series','episode') AND i.is_hidden = false
 		AND i.deleted_at IS NULL AND i.merged_into_id IS NULL`
-	if phase2On() {
+	if s.phase2On() {
 		where += " AND " + identityClauseSQL
 	}
 	if sf := scopeFilterSQL(s.effectiveIDsSafe(ctx, user), "i", b); sf != "" {
@@ -324,10 +324,10 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 	if len(sidSet) > 0 {
 		b2 := &argBuilder{}
 		swhere := `id = ANY(` + b2.ph(idMapList(sidSet)) + `) AND is_hidden = false AND merged_into_id IS NULL`
-		if softDeleteEnabled {
+		if s.softDelete {
 			swhere += ` AND deleted_at IS NULL`
 		}
-		if phase2On() {
+		if s.phase2On() {
 			swhere += " AND " + identityClauseSQL
 		}
 		if sf := scopeFilterSQL(s.effectiveIDsSafe(ctx, user), "", b2); sf != "" {
@@ -372,7 +372,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 			libIDs = append(libIDs, *it.LibraryID)
 		}
 	}
-	items := deduplicateItems(shown, dc.librarySwitches(libIDs))
+	items := deduplicateItems(shown, dc.librarySwitches(libIDs), s.phase3On())
 	_ = dc.prefetch(items)
 	base := s.clientBaseURL(r)
 	out := make([]any, 0, len(items))
@@ -398,10 +398,10 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 	limit := qlimit(r, 16, 200)
 	b := &argBuilder{}
 	where := "item_type IN ('movie','series') AND is_hidden = false AND merged_into_id IS NULL"
-	if softDeleteEnabled {
+	if s.softDelete {
 		where += " AND deleted_at IS NULL"
 	}
-	if gateShelf {
+	if s.gateShelf {
 		where += " AND " + identityClauseSQL
 	}
 	if parentID := qget(r, "ParentId"); parentID != "" {
@@ -426,7 +426,7 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 			libIDs = append(libIDs, *it.LibraryID)
 		}
 	}
-	items = deduplicateItems(items, dc.librarySwitches(libIDs))
+	items = deduplicateItems(items, dc.librarySwitches(libIDs), s.phase3On())
 	if len(items) > limit {
 		items = items[:limit]
 	}
@@ -457,10 +457,10 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	if guid := strings.TrimSpace(qget(r, "SeriesId")); guid != "" {
 		b := &argBuilder{}
 		where := "guid = " + b.ph(guid) + " AND item_type = 'series'"
-		if softDeleteEnabled {
+		if s.softDelete {
 			where += " AND deleted_at IS NULL"
 		}
-		if phase2On() {
+		if s.phase2On() {
 			where += " AND " + identityClauseSQL
 		}
 		series, err := s.store.queryItem(ctx, `SELECT `+itemCols+` FROM emby_items WHERE `+where, b.args...)
@@ -529,7 +529,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	epWhere := `EXISTS (SELECT 1 FROM emby_user_media_data u WHERE u.item_id = i.id AND u.user_id = ` +
 		b.ph(user.ID) + ` AND (u.played = true OR u.playback_position_ticks > 0 OR u.play_count > 0))` + `
 		AND i.series_id IS NOT NULL`
-	if softDeleteEnabled {
+	if s.softDelete {
 		epWhere += " AND i.deleted_at IS NULL"
 	}
 	if sf := scopeFilterSQL(allowed, "i", b); sf != "" {
@@ -565,7 +565,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	}
 	seriesIDs := idMapList(seriesSet)
 	sort.Slice(seriesIDs, func(i, j int) bool { return seriesIDs[i] < seriesIDs[j] })
-	if phase2On() && len(seriesIDs) > 0 {
+	if s.phase2On() && len(seriesIDs) > 0 {
 		bound, err := s.store.pool.Query(ctx,
 			`SELECT id FROM emby_items WHERE id = ANY($1) AND `+identityClauseSQL, seriesIDs)
 		if err != nil {
@@ -680,7 +680,7 @@ func (s *Server) nextUnwatchedEpisode(ctx context.Context, userID int64, seriesI
 		return out, nil
 	}
 	delCond := ""
-	if softDeleteEnabled {
+	if s.softDelete {
 		delCond = " AND i2.deleted_at IS NULL"
 	}
 	rows, err := s.store.queryItems(ctx,
@@ -762,7 +762,7 @@ func (s *Server) handleUMDList(w http.ResponseWriter, r *http.Request, umdCond, 
 	b := &argBuilder{}
 	where := "u.user_id = " + b.ph(user.ID) + " AND " + umdCond +
 		" AND i.deleted_at IS NULL AND i.is_hidden = false"
-	if phase2On() {
+	if s.phase2On() {
 		where += " AND " + identityClauseSQL
 	}
 	from := ` FROM emby_user_media_data u JOIN emby_items i ON i.id = u.item_id WHERE ` + where
@@ -804,10 +804,10 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 	allowed := s.effectiveIDsSafe(ctx, user)
 	b := &argBuilder{}
 	where := "is_hidden = false"
-	if softDeleteEnabled {
+	if s.softDelete {
 		where += " AND deleted_at IS NULL"
 	}
-	if gateShelf {
+	if s.gateShelf {
 		where += " AND " + identityClauseSQL
 	}
 	if sf := scopeFilterSQL(allowed, "", b); sf != "" {
@@ -838,13 +838,13 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 		return
 	}
 	movieC, seriesC, episodeC := byType["movie"], byType["series"], byType["episode"]
-	if phase3On() {
+	if s.phase3On() {
 		gb := &argBuilder{}
 		gwhere := "is_hidden = false AND item_type IN ('movie','series')"
-		if softDeleteEnabled {
+		if s.softDelete {
 			gwhere += " AND deleted_at IS NULL"
 		}
-		if gateShelf {
+		if s.gateShelf {
 			gwhere += " AND " + identityClauseSQL
 		}
 		if sf := scopeFilterSQL(allowed, "", gb); sf != "" {
@@ -906,10 +906,10 @@ func (s *Server) handleFilters(w http.ResponseWriter, r *http.Request, params ma
 	} else {
 		b := &argBuilder{}
 		where := "is_hidden = false"
-		if softDeleteEnabled {
+		if s.softDelete {
 			where += " AND deleted_at IS NULL"
 		}
-		if gateShelf {
+		if s.gateShelf {
 			where += " AND " + identityClauseSQL
 		}
 		rows, err := s.store.pool.Query(ctx,
@@ -953,10 +953,10 @@ func (s *Server) handleFilters(w http.ResponseWriter, r *http.Request, params ma
 	distinct := func(col string) ([]string, error) {
 		b := &argBuilder{}
 		where := "is_hidden = false AND " + col + " IS NOT NULL"
-		if softDeleteEnabled {
+		if s.softDelete {
 			where += " AND deleted_at IS NULL"
 		}
-		if gateShelf {
+		if s.gateShelf {
 			where += " AND " + identityClauseSQL
 		}
 		rows, err := s.store.pool.Query(ctx,
@@ -985,10 +985,10 @@ func (s *Server) handleFilters(w http.ResponseWriter, r *http.Request, params ma
 	yearRows, err := func() ([]int64, error) {
 		b := &argBuilder{}
 		where := "is_hidden = false AND production_year IS NOT NULL"
-		if softDeleteEnabled {
+		if s.softDelete {
 			where += " AND deleted_at IS NULL"
 		}
-		if gateShelf {
+		if s.gateShelf {
 			where += " AND " + identityClauseSQL
 		}
 		rows, err := s.store.pool.Query(ctx,
