@@ -659,3 +659,18 @@ blurhash.go／pgstore.go／episodestill_test.go／testdata/），
   判定层串行执行），截帧经当轮并发建的 Pool 派发（并发数取
   配置，默认 1，等效串行）；与 Python 的逐条处理＋条间 1s
   停顿同口径。对拍与基准均按默认并发 1 测得。
+
+### 11.6 部署要求：工人镜像须含 ffmpeg/ffprobe/mediainfo
+
+- 落地时发现：`deploy/Dockerfile.worker` 运行层只装了
+  ca-certificates，容器内无 ffmpeg/ffprobe/mediainfo；而
+  episode_still 截帧调 ffmpeg 子进程（缺失时 `grabFrame` 因
+  LookPath 失败返回 nil，记「截帧失败」耗 1 次尝试，2 次后
+  不再重试——切换前必须先补镜像，否则会毒化尝试表）。
+  probe 的 ffprobe/MediaInfo 兜底同样调子进程（缺失时退化，
+  触发面见 §10.5）。
+- 修法：运行层 `apk add --no-cache ffmpeg mediainfo`
+  （ffmpeg 包自带 ffprobe；与 api 容器口径一致，api 内三者
+  均在 /usr/bin）。镜像体积会涨，正确性优先。
+- 验收：新镜像 `docker run --rm <image> sh -c 'which ffmpeg ffprobe mediainfo'`
+  三者均在位；切换后首轮 episode_still 有 landed 计数再算通。
