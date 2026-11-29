@@ -523,6 +523,23 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
   库级语言/动态库/虚拟库封面派生在夹具内未设数据（由单元测试与
   代码走读覆盖，生产灰度阶段再验）。
 
+- 路由迁移（2026-11-30，审计 5b）：readapi 自研线性路由（readapi.go
+  的 router 类型）换 Go 1.22+ 标准库 ServeMux；handler 签名不变
+  （params map 由 PathValue 还原），路由全集不变（/emby 前缀与裸路径
+  双注册）。逐条对拍零差异：JSON 对拍 30 例 27 PASS、3 失败（仍为已
+  知详情 host:port 基线，PASS/FAIL 行与迁移前逐行一致）、深比对
+  4/4、图片专项 24/24；另 21 条路由边缘探测（尾斜杠/方法/未知路径/
+  双斜杠/HEAD/大小写/查询串/图片索引段/编码人名）新旧两版逐条一致。
+- 迁移保留的旧路由口径（与标准库默认行为不同处，特意包住）：方法
+  只放行 GET/HEAD、其余回 FastAPI 形状 405（标准库默认纯文本
+  405）；未知路径回 FastAPI 形状 404（标准库默认纯文本 404）；尾斜
+  杠不影响匹配（/Items/Counts/ 与 /Items/Counts 同路由，入口统一去
+  尾斜杠；Python 侧是 307，Go 现行口径是直接 200，迁移保持 Go 口
+  径）；字面段优先于 {id} 由 mux 具体度排序天然保证，注册序不再决
+  定优先级（Counts/Filters/Filters2/Intros/Resume/Latest/PlayedItems
+  与 {id} 同位均已对拍）。双斜杠（/emby//Items/Counts）仍为外层
+  cmd/readapi 的 ServeMux cleanPath 307（迁移前后一致，不在本次改动内）。
+
 ## 19. 部署（第 2 步后半段·上定夺，2026-11-29）
 
 ### 19.1 部署形态
