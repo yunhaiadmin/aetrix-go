@@ -186,80 +186,45 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 
 // ---- HTTP 基础设施 ----
 
-// route 是一条路由模板（段内 {name} 为路径参数）。
-type route struct {
-	segments []string
-	handler  func(http.ResponseWriter, *http.Request, map[string]string)
-}
-
-type router struct {
-	routes []route
-}
-
-func (rt *router) add(pattern string, h func(http.ResponseWriter, *http.Request, map[string]string)) {
-	rt.routes = append(rt.routes, route{
-		segments: strings.Split(strings.Trim(pattern, "/"), "/"),
-		handler:  h,
-	})
-}
-
-func splitPath(p string) []string {
-	p = strings.Trim(p, "/")
-	if p == "" {
-		return nil
+// routeHandler 把 ServeMux 的 PathValue 参数还原为旧 handler 的
+// params map，并保持旧自研路由的方法口径：只放行 GET/HEAD，其余
+// 回 FastAPI 形状的 405（标准库 ServeMux 默认是纯文本 405，口径不同）。
+func (s *Server) routeHandler(pattern string, h func(http.ResponseWriter, *http.Request, map[string]string)) http.HandlerFunc {
+	var names []string
+	for _, seg := range strings.Split(strings.Trim(pattern, "/"), "/") {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			names = append(names, seg[1:len(seg)-1])
+		}
 	}
-	return strings.Split(p, "/")
-}
-
-func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	segs := splitPath(r.URL.Path)
-	pathMatched := false
-	for _, ro := range rt.routes {
-		if len(ro.segments) != len(segs) {
-			continue
-		}
-		params := map[string]string{}
-		ok := true
-		for i, seg := range ro.segments {
-			if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-				params[seg[1:len(seg)-1]] = segs[i]
-				continue
-			}
-			if seg != segs[i] {
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			continue
-		}
-		pathMatched = true
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			writeDetail(w, 405, "Method Not Allowed")
 			return
 		}
-		ro.handler(w, r, params)
-		return
+		params := make(map[string]string, len(names))
+		for _, n := range names {
+			params[n] = r.PathValue(n)
+		}
+		h(w, r, params)
 	}
-	if pathMatched {
-		writeDetail(w, 405, "Method Not Allowed")
-		return
-	}
-	writeDetail(w, 404, "Not Found")
 }
 
 // Handler 构建全部路由（/emby 前缀与裸路径双注册，与 Python 一致）。
+// 标准库 ServeMux（Go 1.22+，审计 5b）：字面段天然优先于 {name}
+// 通配段，注册序不再决定优先级；未知路径由 "/" 兜底回 FastAPI
+// 形状的 404（标准库默认是纯文本 404，口径不同）。
 func (s *Server) Handler() http.Handler {
-	rt := &router{}
+	mux := http.NewServeMux()
 	both := func(pattern string, h func(http.ResponseWriter, *http.Request, map[string]string)) {
-		rt.add("/emby"+pattern, h)
-		rt.add(pattern, h)
+		mux.HandleFunc("/emby"+pattern, s.routeHandler(pattern, h))
+		mux.HandleFunc(pattern, s.routeHandler(pattern, h))
 	}
 	both("/Users/{uid}/Views", s.handleViews)
 	both("/Users/{uid}/Items", s.handleItems)
 	both("/Items", s.handleItems)
-	// 字面段路由必须先于 /Items/{id} 注册（对齐 Python 的注册序：
-	// Counts/Filters/Intros/Resume/Latest/PlayedItems 都会被 {id} 吞）。
+	// 字面段（Counts/Filters/Intros/Resume/Latest/PlayedItems）与
+	// {id} 同位时字面段优先——旧自研路由靠注册序保证，标准 mux 按
+	// 具体度排序天然保证，注册序现已不影响结果。
 	both("/Items/Counts", s.handleCounts)
 	both("/Items/Filters", s.handleFilters)
 	both("/Items/Filters2", s.handleFilters)
@@ -277,7 +242,22 @@ func (s *Server) Handler() http.Handler {
 	both("/Items/{id}/Images/{type}", s.handleItemImage)
 	both("/Items/{id}/Images/{type}/{index}", s.handleItemImage)
 	both("/Persons/{name}/Images/{type}", s.handlePersonImage)
-	return rt
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeDetail(w, 404, "Not Found")
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
+		// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
+		// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
+		// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
+		if len(r.URL.Path) > 1 {
+			if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+				r.URL.Path = p
+				r.URL.RawPath = ""
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // writeJSON 输出 JSON（不转义 HTML，对齐 orjson 的 UTF-8 直出）。
