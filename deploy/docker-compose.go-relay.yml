@@ -1,0 +1,60 @@
+# Go 中继灰度待命服务（迁移第 1 步后半段，2026-11-29）。
+#
+# 部署位置：本文件复制到生产机 portal 目录
+# （/opt/aetrix-backend-stage/portal/）后执行：
+#   docker compose -p aetrix-portal -f docker-compose.go-relay.yml up -d
+#
+# 形态要点：
+# - 与主栈同项目名（aetrix-portal）→ 同网络 aetrix-portal_default，
+#   Python api 以服务名 http://aetrix-go-relay:18081 达之（灰度
+#   开关 go_relay_base_url 的默认值）；端口不发布、不接公网流量。
+# - env 与 api 同一份 .env（DATABASE_URL 给热读
+#   relay_hot_cache_max_bytes；RELAY_* 口径与 Python 中继一致），
+#   environment 两键覆盖：监听地址与灰度期独立热缓存目录。
+# - 数据卷与 api 共用 aetrix_data（/data），缓存目录分开
+#   （relay-hot-cache-go vs relay-hot-cache，规格第 16 节）。
+# - extra_hosts 与 api 同款：上游 URL 里的 host.docker.internal
+#   必须同样可达（rcd 在宿主机）。
+services:
+  aetrix-go-relay:
+    build:
+      # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
+      # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
+      context: ../aetrix-go-src
+      dockerfile: deploy/Dockerfile.relay
+    image: aetrix-go-relay:step1
+    container_name: aetrix-go-relay
+    restart: unless-stopped
+    env_file:
+      - .env
+      # 生产 .env 里没有 DATABASE_URL（主栈由 compose 的
+      # environment 注入 api 容器）；Go 中继热读 SystemConfig
+      # 需要它，故单列一份只含 DATABASE_URL 的 .env.go-relay
+      # （部署时从在跑的 api 容器环境提取、值不入仓、权限 600），
+      # 缺失时不报错、Go 侧回落代码默认（当前与生产现值一致）。
+      - path: .env.go-relay
+        required: false
+    environment:
+      RELAY_GO_ADDR: ":18081"
+      RELAY_HOT_CACHE_DIR: /data/relay-hot-cache-go
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - aetrix_data:/data
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18081/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+volumes:
+  aetrix_data:
+    external: true
+    name: aetrix-portal_aetrix_data
+
+networks:
+  default:
+    external: true
+    name: aetrix-portal_default
