@@ -478,3 +478,184 @@ episode_still 批次（第 3 步第三个工人）。
   队列退避、单并发冷却均已复刻，DB 状态流转与计数口径一致；
   runtime_status 的 buffered 恒 0（无常驻缓冲），其余键与
   Python 同名同义，另附 statuses/total 两键。
+
+## 11. 第三个工人：截图补剧照 episode_still（2026-11-30 草稿 PR）
+
+Python 原实现：`backend/emby_server/episode_still_worker.py`
+（522 行，#574 引入；cedar-stack tip 8074f9a8 起未变）＋
+`backend/emby_server/blurhash_util.py`（落图 blurhash）＋
+`image_store.enabled()/image_dir()`＋`EpisodeStillAttempt` 模型
+（`backend/emby_server/models.py:3267`，表
+`emby_episode_still_attempts`）＋`media_probe.resolve_probe_input`
+＋`foreground_activity.active()`。Go 实现：
+`internal/workers/episodestill/`（episodestill.go／ffmpeg.go／
+blurhash.go／pgstore.go／episodestill_test.go／testdata/），
+`cmd/worker/main.go` 注册 Runner（开关
+`GO_WORKER_EPISODE_STILL_ENABLED`，默认关）。
+
+### 11.1 语义对齐表（Python → Go，逐项核对 cedar-tip 源码）
+
+- 候选谓词：episode＋未删＋未合并＋未锁定＋file_path 非空＋
+  四图字段（poster_path、primary_image_url、backdrop_path、
+  backdrop_image_url）全空＋container 非 iso；FindCandidates
+  SQL 与 Python 的 find_candidates 逐字一致。
+- 尝试门：无行可试；failed 且 attempts<2 且
+  last_attempt_at<当日 0 点（SQL 里 `att.last_attempt_at <
+  day_start`；NULL 行被 SQL 排除——与 `_attempt_allowed` 的
+  None→True 不一致，但工人自产行恒有 last_attempt_at，实际无分叉）。
+- 每晚默认 100 条（钳 [0,2000]）、超时 30s（钳 [5,120]）、
+  probe 8MB（钳 [1,50]）、并发 1（钳 [1,2]）；每轮最多 20 条、
+  id 升序；`_POLL_SEC` env `EPISODE_STILL_POLL_SEC` 默认 300
+  钳 [10,86400]。
+- 取帧位置：时长≥30s 取 1/3，否则固定 10s——用 DB
+  duration_ticks，不用 ffprobe；近黑（灰度均值<6.0）换 1/2 处
+  再截一次（取帧条件 `alt_lum is None or alt_lum >= lum`，
+  再复核仍黑则不落图）；`capture_still` 的 1/2 回退仅在
+  duration>=30 时做。
+- ffmpeg 参数：`-probesize <probeMB*1024*1024> -analyzeduration
+  10000000 -ss <seek:.3f> -i <path> -frames:v 1 -vf scale=640:-2
+  -f image2pipe -vcodec mjpeg pipe:1`；帧字节 <1024 判失败；
+  `_FRAME_WIDTH=640`、`_MIN_FRAME_BYTES=1024`、`_DARK_LUMINANCE=6.0`。
+- 落图：sha1("episode-still:"+guid)[:24] 分片
+  `<imageDir>/<2位>/<24位>.jpg`；tmp 名 pid＋随机 hex、
+  os.replace 发布；回写 poster_path＋
+  primary_image_source="screenshot"＋poster_blur_hash（算不出写
+  NULL），与尝试记账分两次提交。
+- 失败文案：「无法解析读取地址」／「截帧失败」；last_error 截
+  255 字符（Python 按字符切片，Go 按 rune 截 255）；attempts
+  满 2 次记 given_up；ok→done、last_error=NULL。
+- 轮次驱动：`run_round`（cfg 检查→remaining→
+  find_candidates(min(20, remaining))→逐条 process_item→
+  yielded break→每条后 sleep 1s）；quota 在 processItem 内逐条
+  重查、yielded 整轮 break；`process_item` 顺序：
+  candidate_ok→attempt_allowed→nightly_used>=limit 记 quota→
+  foreground_active 记 yielded→gate.acquire(blocking=False)
+  拿不到记 busy→resolve→capture→land→commit→record ok。
+- 缺失文件口径：本机路径经 `resolve_probe_input` 的
+  `os.path.isfile` 查存在，不存在记「无法解析读取地址」
+  （不是「截帧失败」）。施工中曾误读 media_probe docstring，
+  以为本机路径不查存在，给 processOne 加了绕过 resolver 直
+  接交 ffmpeg 的 bypass；Python 侧对拍终态证明缺失文件记的
+  是「无法解析读取地址」，Go resolver 原本就一致——bypass
+  已 revert，processOne 恢复走 resolver 全量路径。
+- 时间一律本地时区（Python datetime.now() 同口径）；
+  RecordAttempt 事务内先读后写（created_at/updated_at 显式写）；
+  LoadItem 用指针接 NULL。
+
+### 11.2 blurhash 移植（本单，probe §10.4 纠正的归属）
+
+- 口径：episode_still 落图时算 poster_blur_hash；enrich 的
+  blurhash_patrol 不在本单（第 4 步 enrich 族）。4×3 分量、
+  32×32 LANCZOS 缩略、DCT＋base83、sRGB↔线性分段函数、DC 打包、
+  AC signPow 量化，与 `blurhash_util.py` 逐字一致。
+- 缩略数学（Pillow 10.4.0 源码核对，逐像素等价）：
+  `thumbnail((32,32), LANCZOS)` 的 `reducing_gap=2.0` 两步缩略——
+  先 `preserve_aspect_ratio()` 算目标尺寸（长宽比择优：
+  `round_aspect` 在 floor/ceil 中按 `abs(aspect - n/尺寸)` 选更保
+  真者，平局取 floor，再钳 ≥1；两边都 ≤32 时不缩放），再
+  `resize(final_size, LANCZOS, box, reducing_gap=2.0)`；`resize`
+  内 `factor = int((box宽)/size/2.0) or 1`，任一 >1 则先
+  `reduce((fx,fy))`（全图 box 时 reduce_box 即全图），再 Lanczos
+  缩到目标尺寸。Go 侧 `thumbnailTargetSize`＋`thumbnailResize`＋
+  `reduceBox` 同口径；`draft()` 只对未加载 JPEG 生效，
+  `encode_from_file` 先 `img.load()` 全解码故 draft 不插手。
+- reduce 定点公式（Pillow 10.4.0 Reduce.c，GitHub raw 10.4.0
+  标签）：所有 reduce 路径统一为
+  `(sum + divider/2) * multiplier >> 24`，其中
+  `multiplier = floor(2^32 / (256*divider))`，
+  `amend = divider/2`（整数除）；2x2/3x3/4x4/5x5/1xN 专用路径
+  与通用 NxN 用同一公式（2 的幂 divider 时乘数精确、等价半向上
+  舍入，其余略小、恰 .5 处向下）；`ImagingReduceCorners` 补末行
+  末列（末列 divider=余宽×fy、末行 divider=fx×余高、角
+  divider=余宽×余高，同一公式）。Go 侧 `reduceBox` 用
+  `reduceMultiplier`＋`reduceAverage` 同口径，边缘块 divider 取
+  实际像素数。
+- JPEG 解码（libjpeg 整数口径，纯色 4:4:4 上逐像素一致）：
+  Go 的 image/jpeg 对下采样图做最近邻色度上采样，libjpeg 用
+  fancy 上采样（可分离三角滤波 3/4–1/4），锐利彩色边缘可差
+  ~10 级；Go 侧 `decodeImage` 复现 libjpeg fancy 上采样
+  （jdsample.c：h2v2/h2v1/h1v2 整数，+8/+7、+1/+2 偏置）与
+  YCbCr→RGB 整数查表（jdcolor.c：FIX 91881/116130/46802/
+  22554）。施工中抓出的真 bug：`resamplePixel` 纵向调用把输出
+  行/列写反（应为 `(mid, y, x, …)`）。
+- JPEG 解码残差（IDCT，见 11.5 D-2）：Go 1.27 的 IDCT
+  （Loeffler 11 乘法）与 libjpeg islow 的定点舍入不同；4:4:4
+  实证 1747/230400 像素差 ±1–3，纯色块 0 差证明转换与上采样
+  精确、残差纯属 IDCT。缩略平均后本种子集哈希全等（11.3），
+  但边界帧仍可差 1 量子。
+
+### 11.3 对拍结果（tools/workers-parity/episodestill/）
+
+- 夹具：`gen_fixtures.py`（ffmpeg 确定性媒体：亮场 60s、全黑
+  60s、前黑后亮 60s、20s 短片、纯音频、损坏文件、bench 亮场
+  ×30）；`seed.py`（parity 21 条＋bench N 条；21 条因单轮上限
+  20 条须跑两轮）；`run_python.py`（调 Python `run_round()`
+  至多 5 轮至无进展→导出）、`run_go.sh`（编译 Go 工人跑两轮
+  ONCE→导出）、`dump.py`（两侧共用）、`compare.py`（逐字段
+  比对）、`rerun.sh`（重建两库→播种→Python 两轮→Go 两轮→对比）。
+- 种子 21 条：1 bright→landed；2 dark→failed；3 halfdark→
+  landed（1/2 回退）；4 short→landed；5 corrupt→failed；
+  6 novideo→failed；7 缺失文件→failed「无法解析读取地址」；
+  8 已有 poster_path→skipped；9 已有 primary_image_url→
+  skipped；10 已有 backdrop_path→skipped；11 已有
+  backdrop_image_url→skipped；12 movie→skipped；13
+  metadata_locked→skipped；14 file_path NULL→skipped；15
+  container=iso→skipped；16 昨日 failed 1 次→landed
+  （attempts→2/done）；17 今日 failed 1 次→skipped；18 昨日
+  failed 2 次→skipped；19 done→skipped；20 deleted_at→
+  skipped；21 merged_into_id→skipped（第二轮）。
+- 结果（2026-11-30 22:14，muse pg-repro）：**PARITY OK**——
+  items=20、attempts=11、files=4；落图文件 sha256 全一致；
+  两轮计数完全一致（Python round 0 landed 4 / failed 4 /
+  skipped 0，round 1 全 0；Go 同）。item 20 未进 dump：cedar
+  全局 ORM 钩子 `_hide_soft_deleted` 自动给 MediaItem 查询拼
+  `deleted_at IS NULL`，两侧 dump 对称排除；两库原始行已核对，
+  item 20 均未触碰（无图、无尝试行），尝试表各 11 行。
+- 单测 14 项（`go test ./internal/workers/episodestill/` 全过，
+  含真实 MJPEG 帧的 PIL 精确哈希回归、整数 fancy 上采样向量、
+  yccToRGB 查表向量、reduce 定点向量、seek/尝试门/候选/落图
+  路径/亮度/截断）；`go vet` 干净、`go test -race` 通过、
+  `go build ./...` 通过。
+
+### 11.4 基准（同队列 30 条亮场 mp4，muse 实测 /usr/bin/time -v）
+
+- Python（run_round 循环至无进展，串行、条间 1s）：**37.88s**、
+  最大 RSS **120.8MB**（123744KB）；round 0 landed 20、
+  round 1 landed 10、round 2 为 0；30/30 landed。
+- Go（ONCE 两轮，20＋10；串行、条间 1s；并发数 1）：**
+  36.14s**（23.99＋12.15）、最大 RSS **76.6MB**（78396KB）；
+  30/30 landed。
+- 解读：两边各约 30s 是条间 1s 停顿（同口径），实际工作
+  Python ~7.9s、Go ~6.1s；本工人 ffmpeg-bound（同 ffmpeg
+  同参截帧），Go 的赢面主要在内存（-37%），耗时大体持平。
+  换算单条约 1.2s（含 1s 停顿）。
+
+### 11.5 偏差清单（与 Python 的已知差异，等审查定夺）
+
+- D-1 凭据型 provider 未移植：与 probe D-1 同处置——这类挂载
+  的条目解析期返回 kind=deferred，processItem 不记尝试、记
+  skipped（与 probe 的「无损放回 pending」对应：episode_still
+  无认领状态，不写尝试行即等于未处理，下轮可再试）；生产
+  storage_mounts 只有 rclone 两条，对当前生产队列无实际影响。
+- D-2 JPEG IDCT 残差：Go stdlib JPEG 的 IDCT（Loeffler 11
+  乘法）与 libjpeg islow 的定点舍入不同，真实照片约 0.8%
+  像素差 ±1–3（4:4:4 实证 1747/230400；纯色块 0 差）。缩略
+  平均后本种子集 blurhash 全等，但边界帧仍可差 1 量子
+  （AC 系数量化档位差 1）。纯 Go 逐字节消除须分叉
+  image/jpeg 重写 IDCT——不做；落图字节与其他字段仍全等，
+  哈希差 1 量子不影响展示（BlurHash 本就是近似占位图）。
+- D-3 亮度判定：Python 用 PIL convert("L") 后 resize (16,9)
+  取灰度均值，Go 用全图灰度均值（ITU-R 601-2 系数 299/587/
+  114 相同）；夹具的黑/亮帧均值远离 6.0 阈值，两边决策一致。
+  接近阈值的帧理论上可能分叉，未在夹具中出现。
+- D-4 busy 在串行形态下不可达：Python 的 busy 是信号量
+  `gate.acquire(blocking=False)` 拿不到时记；Go 轮次串行、
+  判定逐条执行，Pool 满时阻塞而非返回 busy，故 busy 计数器
+  恒 0（与 probe 的 runtime_status.buffered 恒 0 同类）。
+- D-5 MediaInfo Duration 注记不在本工人路径：probe §10.3
+  的 float/1000 注记属 probe 的 MediaInfo 兜底；episode_still
+  取帧位置用 DB duration_ticks，不读 MediaInfo。
+- D-6 轮次形态：Go 判定逐条串行（配额/尝试门/前台让路均在
+  判定层串行执行），截帧经当轮并发建的 Pool 派发（并发数取
+  配置，默认 1，等效串行）；与 Python 的逐条处理＋条间 1s
+  停顿同口径。对拍与基准均按默认并发 1 测得。
