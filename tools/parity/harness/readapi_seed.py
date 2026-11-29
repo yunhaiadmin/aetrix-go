@@ -43,6 +43,25 @@ def main():
         make_image(series_poster, (600, 900), (30, 140, 60))
         person_url = "https://img.example.test/people/p1.jpg"
         make_image(landed_path_for(person_url), (400, 400), (200, 180, 40))
+        # 演员丙：源图只落了 WebP 兄弟文件（localize 开 WebP 时的形态），
+        # landed 命中走 webp sibling 分支——生产人物图 404 差异的覆盖形态。
+        person2_url = "https://img.example.test/people/p2.png"
+        p2_local = landed_path_for(person2_url)
+        p2_webp = os.path.splitext(p2_local)[0] + ".webp"
+        os.makedirs(os.path.dirname(p2_webp), exist_ok=True)
+        try:
+            Image.new("RGB", (300, 300), (40, 90, 200)).save(p2_webp, "WEBP", quality=85)
+        except Exception:
+            make_image(p2_webp, (300, 300), (40, 90, 200))
+        # 动态库封面文件（cover_path 相对路径，与生产同形）
+        dyn_cover = os.path.join(IMG_DIR, "library-covers", "fixture-dyn-cover.webp")
+        os.makedirs(os.path.dirname(dyn_cover), exist_ok=True)
+        try:
+            Image.new("RGB", (600, 900), (120, 40, 140)).save(dyn_cover, "WEBP", quality=88)
+        except Exception:
+            make_image(dyn_cover, (600, 900), (120, 40, 140))
+        dyn_borrow_poster = os.path.join(IMG_DIR, "posters", "dyn-borrow.jpg")
+        make_image(dyn_borrow_poster, (600, 900), (70, 160, 190))
 
         # ---------- 用户与令牌 ----------
         user = bm.WebUser(id=1, username="parity", password_hash="x",
@@ -65,7 +84,25 @@ def main():
                             name="剧集", is_enabled=True, is_virtual=False,
                             kind="media", sort_order=0,
                             created_at=datetime(2023, 1, 2, 0, 0, 0))
-        db.add_all([lib_movie, lib_tv])
+        lib_dyn_cover = em.Library(
+            id=3, guid="paritylibdyncover0000000000003",
+            name="动态·有封面", is_enabled=True, is_virtual=False,
+            kind="dynamic", sort_order=0, item_count=2,
+            cover_path="library-covers/fixture-dyn-cover.webp",
+            cover_template="poster",
+            created_at=datetime(2023, 1, 3, 0, 0, 0))
+        lib_dyn_derive = em.Library(
+            id=4, guid="paritylibdynderive000000000004",
+            name="动态·派生", is_enabled=True, is_virtual=False,
+            kind="dynamic", sort_order=0, item_count=3,
+            created_at=datetime(2023, 1, 4, 0, 0, 0))
+        lib_dyn_empty = em.Library(
+            id=5, guid="paritylibdynempty0000000000005",
+            name="动态·空", is_enabled=True, is_virtual=False,
+            kind="dynamic", sort_order=0, item_count=0,
+            created_at=datetime(2023, 1, 5, 0, 0, 0))
+        db.add_all([lib_movie, lib_tv, lib_dyn_cover, lib_dyn_derive,
+                    lib_dyn_empty])
         db.flush()
 
         base_time = datetime(2024, 1, 1, 12, 0, 0)
@@ -167,12 +204,45 @@ def main():
                     setattr(row, k, v)
             db.add(row)
 
+        # 流字段给全（ffprobe 探测字段整套）：第 2 步生产抽查抓到 Go
+        # streamDTO 漏发 VideoRange/Profile/PixelFormat/BitRate/
+        # ChannelLayout/DisplayTitle/SampleFormat/SampleRate 等字段，
+        # 根因是旧种子流没给这些列、夹具对拍照不出来——本节补齐。
         stream(m1.id, stream_index=0, stream_type="Video", codec="h264",
-               width=1920, height=1080, is_default=True)
+               width=1920, height=1080, is_default=True,
+               display_title="1080p H264", bit_rate=7_000_000,
+               frame_rate="30000/1001", video_range="SDR", profile="High",
+               level="51", pixel_format="yuv420p", aspect_ratio="16:9",
+               bit_depth=8)
         stream(m1.id, stream_index=1, stream_type="Audio", codec="aac",
-               language="chi", channels=2, is_default=True)
+               language="chi", channels=6, is_default=True,
+               display_title="中文 5.1", bit_rate=640_000,
+               sample_rate=48000, channel_layout="5.1",
+               sample_format="fltp")
         stream(m1.id, stream_index=2, stream_type="Subtitle", codec="subrip",
                language="chi", is_default=False)
+        # 非文本字幕轨（PGS）：IsTextSubtitleStream/SupportsExternalStream
+        # 应为 false、DeliveryMethod=External、无 DeliveryUrl。
+        stream(m1.id, stream_index=3, stream_type="Subtitle",
+               codec="hdmv_pgs_subtitle", language="chi", is_default=False)
+        # display_title 与 language 皆空串的音频轨：Python 的
+        # display_title or language 给出 ""、且 _strip_nulls 只去
+        # None → DisplayTitle 发空串；Go 旧实现吞键（生产抽查抓到，
+        # 见规格 §19.5）。本行即该形态的回归覆盖。
+        stream(m1.id, stream_index=4, stream_type="Audio", codec="ac3",
+               language="", display_title="", channels=2,
+               is_default=False)
+        # EP1 流（HDR 整套字段，详情深比对覆盖）
+        stream(ep1.id, stream_index=0, stream_type="Video", codec="hevc",
+               is_default=True, display_title="1080p HEVC HDR10",
+               bit_rate=15_000_000, frame_rate="24000/1001",
+               video_range="HDR10", profile="Main 10", level="51",
+               pixel_format="yuv420p10le", aspect_ratio="16:9",
+               bit_depth=10)
+        stream(ep1.id, stream_index=1, stream_type="Audio", codec="eac3",
+               language="chi", channels=6, is_default=True,
+               bit_rate=768_000, sample_rate=48000, channel_layout="5.1",
+               sample_format="fltp")
 
         # ---------- 片段（M1 片头） ----------
         seg = em.MediaSegment(item_id=m1.id, segment_type="intro",
@@ -186,6 +256,52 @@ def main():
                              person_tmdb_id="5001"))
         db.add(em.EmbyPerson(item_id=m1.id, name="演员乙", role="主角",
                              image=None, sort_order=0))
+        db.add(em.EmbyPerson(item_id=m1.id, name="演员丙", role="配角",
+                             image=person2_url, sort_order=1))
+
+        # ---------- 动态库成员（lib 4 派生封面） ----------
+        # 成员本体是 lib 1 里的普通条目（与生产同形：动态库只存引用）。
+        dn1_path = "/mnt/media/movies/dyn-no-poster.mkv"
+        dn1 = item(
+            guid=guid_for(dn1_path), name="动态成员·无海报",
+            sort_name="动态成员·无海报", item_type="movie", library_id=1,
+            file_path=dn1_path, tmdb_id="9001", production_year=2024,
+            date_added=base_time, has_identity=True, is_hidden=False,
+        )
+        dn2_path = "/mnt/media/movies/dyn-borrow.mkv"
+        dn2 = item(
+            guid=guid_for(dn2_path), name="动态成员·借图",
+            sort_name="动态成员·借图", item_type="movie", library_id=1,
+            file_path=dn2_path, tmdb_id="9002", production_year=2024,
+            poster_path=dyn_borrow_poster,
+            primary_image_url="https://img.example.test/posters/dyn-borrow.jpg",
+            date_added=base_time, has_identity=True, is_hidden=False,
+        )
+        dn3_path = "/mnt/media/movies/dyn-remote.mkv"
+        dn3 = item(
+            guid=guid_for(dn3_path), name="动态成员·远程海报",
+            sort_name="动态成员·远程海报", item_type="movie", library_id=1,
+            file_path=dn3_path, tmdb_id="9003", production_year=2024,
+            primary_image_url="https://img.example.test/posters/dyn-remote.jpg",
+            date_added=base_time, has_identity=True, is_hidden=False,
+        )
+
+        def dyn_member(lib_id, item_id, rank, generation):
+            db.add(em.DynamicLibraryItem(library_id=lib_id,
+                                         item_id=item_id, rank=rank,
+                                         generation=generation))
+
+        # lib 3（有封面文件）：成员只影响列表口径，给当前代两行
+        dyn_member(3, dn2.id, 0, 1)
+        dyn_member(3, dn3.id, 1, 1)
+        # lib 4（派生）：gen 1 是旧代（应被忽略）；gen 2 当前代：
+        # rank0 无海报、rank1 本地海报（借图目标、poster_key=file:）、
+        # rank2 远程海报。
+        dyn_member(4, m2.id, 0, 1)
+        dyn_member(4, dn1.id, 0, 2)
+        dyn_member(4, dn2.id, 1, 2)
+        dyn_member(4, dn3.id, 2, 2)
+        db.flush()
 
         # ---------- 用户数据 ----------
         db.add(em.UserMediaData(
@@ -205,6 +321,7 @@ def main():
 
         db.commit()
         print("SEED_OK")
+        print("DN2_GUID", dn2.guid)
         print("M1_GUID", m1.guid)
         print("M3_GUID", m3.guid)
         print("S1_GUID", s1.guid)
