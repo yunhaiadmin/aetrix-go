@@ -286,12 +286,14 @@ func (p *Pool) affinityPick(key string) *SA {
 			email := entry.sa.ClientEmail
 			if email == "" || !p.coolingEmailsLocked(now)[email] {
 				sa := entry.sa
+				p.affinityHits.Add(1)
 				p.mu.Unlock()
 				return &sa
 			}
 		}
 		delete(p.affinity, key)
 	}
+	p.affinityMisses.Add(1)
 	if len(p.affinity) >= affinityMaxEntries {
 		p.affinity = map[string]affinityEntry{}
 	}
@@ -580,4 +582,15 @@ func (p *Pool) StartPremintHook(ctx context.Context, env PremintEnv) {
 			p.Premint(ctx, env.MaxWorkers, env.StaggerSeconds)
 		}()
 	}()
+}
+
+// AffinityStats 导出亲和命中率指标（S0 挂账 2）：hits/misses 为进程
+// 累计计数，rate = hits/(hits+misses)，无样本时 rate=0。
+func (p *Pool) AffinityStats() (hits, misses int64, rate float64) {
+	hits = p.affinityHits.Load()
+	misses = p.affinityMisses.Load()
+	if hits+misses > 0 {
+		rate = float64(hits) / float64(hits+misses)
+	}
+	return hits, misses, rate
 }

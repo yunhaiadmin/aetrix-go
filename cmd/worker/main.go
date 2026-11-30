@@ -22,6 +22,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/autoscan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/changewatcher"
@@ -30,8 +31,9 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/dynamiclibrary"
-	"github.com/yunhaiadmin/aetrix-go/internal/workers/fswatcher"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/enrich"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/fswatcher"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/itemproj"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/janitor"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/listprojection"
@@ -217,7 +219,7 @@ func main() {
 	var tmdbClient *tmdb.Client
 	var doubanClient *douban.Client
 	var sharedSys *workers.SysConfig
-	if taskEnabled(cfg, "MISSING_EPISODES") || taskEnabled(cfg, "REFRESH_PERSON") || taskEnabled(cfg, "DYNAMIC_LIBRARY") || taskEnabled(cfg, "MERGE_VERSIONS") {
+	if taskEnabled(cfg, "MISSING_EPISODES") || taskEnabled(cfg, "REFRESH_PERSON") || taskEnabled(cfg, "DYNAMIC_LIBRARY") || taskEnabled(cfg, "MERGE_VERSIONS") || taskEnabled(cfg, "ENRICH") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "SHARED_CLIENTS")
 		if err != nil {
 			log.Error("shared clients pool config failed", "error", err)
@@ -455,6 +457,31 @@ func main() {
 		sup.Register(dynamiclibrary.New(
 			pool, tmdbClient,
 			dynamiclibrary.ConfigFromEnv(getenv), log))
+	}
+
+	// 第 4 步 S2：enrich 刮削族（规格 scan-scrape-spec §4 S2）。
+	// 双队列认领 + janitor 巡检环；metasources 引擎在此装配
+	// （Frodo 线按定版关闭，豆瓣开关/封禁状态接 douban 客户端）。
+	if taskEnabled(cfg, "ENRICH") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "ENRICH")
+		if err != nil {
+			log.Error("enrich pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		msDeps := &metasources.Deps{
+			TMDB:  tmdbClient,
+			Frodo: metasources.DisabledFrodo{},
+			DoubanEnabled: func(ctx context.Context) bool {
+				return doubanClient.Enabled(ctx)
+			},
+			DoubanBanned: func() bool {
+				return doubanClient.BanRemaining() > 0
+			},
+		}
+		sup.Register(enrich.New(
+			enrich.NewEnv(pool, tmdbClient, doubanClient, msDeps, sharedSys, log),
+			log))
 	}
 
 	if len(sup.Names()) == 0 {
