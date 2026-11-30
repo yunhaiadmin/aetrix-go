@@ -204,7 +204,7 @@
 | 片 | 判据要点 |
 |---|---|
 | S1/S2 | §6.1 全等；静态面逐端点比对含大小写别名与双前缀四形态 |
-| S3 | 响应全等＋**DB 终态全等**（目标行逐字段比对，含时间戳的相对关系）；重复提交（连发两次）的终态与单次一致（幂等面） |
+| S3 | 响应全等＋**DB 终态全等**（目标行逐字段比对，含时间戳的相对关系）；重复提交（连发两次）的终态与单次一致（幂等面；澄清见 DV-14：计数类端点每次调用都 +1，判据为同一请求序列→同一终态） |
 | S4 | 脚本化上报序列（Playing→Progress×N→拖动→暂停→Progress→Stopped）双跑后：`emby_playback_sessions` 与 `emby_user_media_data` 终态逐字段全等（节流用冻结时钟夹具控制窗口）；守卫开/关两态各跑一遍；撞键并发序列终态一致 |
 | S5 | §6.3 门禁矩阵全过＋PlaybackInfo 响应全等（DirectPlayUrl 仅 host:port 段可差，签名值因同密钥同算法必须**逐字一致**——exp 同秒夹具下比对）＋MediaSources 逐字段全等 |
 | S6 | 登录矩阵：密码对/错、用户不存在、锁定中、限流中、黑名单命中（4 条生产规则＋代码默认 2 条＋空数组三态配置各一轮）、设备超限——状态码与响应体逐字全等；签发行格式与 Python 签发互认（Go 签发的令牌 Python 校验通过、反之亦然，用同一夹具 DB 双向验） |
@@ -371,7 +371,8 @@ RSS（VmHWM）：Python 约 139 MB、Go 约 44.5 MB（约 1/3）。
 - DV-6：POST /Users/{user_id}/Policy（S3）在 proto 未注册，
   proto 独立形态下回 FastAPI 形状 405（Python 现行是 200 回当
   前策略）。cedar 接线时必须按方法+路径分片转发（POST Policy
-  留 Python），S3 落地后消除。
+  留 Python）。**S3 已落地消除（见 §14.5）**：POST Policy 已在
+  proto 注册并分发，对拍 policy 家族 7/7 PASS。
 - DV-7：Branding/Logo 的文件定位口径不同：Python 按源码树相对
   路径找 user_frontend/public/favicon.ico（全量部署形态命中、
   后端独立镜像不命中回 PNG）；Go 按 BRANDING_LOGO_FILE >
@@ -453,7 +454,7 @@ RSS（VmHWM）：Python 约 154 MB、Go 约 64 MB。
 ### 13.5 偏差登记（续 DV 序列）
 
 - **DV-8**：`EpisodeGroups/{group_id}` 详情为 TMDB 原始 dict 透传，Go 以 map 回放、JSON 键序不保证（值逐字段全等）。其余端点的 DTO 字段序均按 Python dict 插入序钉死。
-- **DV-9**：`IntroMarkers` 的 POST/DELETE/`{marker_id}/suppress` 与 `EpisodeGroups` 的 PUT `EpisodeGroupSelection` 未注册（写面属 S3）：proto 对其回 FastAPI 形状 405，Python 有端点。cedar 接线时须按方法＋路径分片，不得把这些路径的写方法切给 proto；S3 落地后消除。
+- **DV-9**：`IntroMarkers` 的 POST/DELETE/`{marker_id}/suppress` 与 `EpisodeGroups` 的 PUT `EpisodeGroupSelection` 未注册（写面属 S3）：proto 对其回 FastAPI 形状 405，Python 有端点。cedar 接线时须按方法＋路径分片，不得把这些路径的写方法切给 proto。**S3 已落地消除（见 §14.5）**：写面已在 proto 注册，对拍 seg 家族 73 例＋grp 家族 23 例全 PASS。
 - **DV-10**：facets `ensure_ready` 的回填写副作用不复刻：Go 只读判 ready、未就绪走文本列回退（与第 2 步 `kind_values` 同口径）；对拍阶段 B 证明结果等价。
 - **DV-11**：`EpisodeGroups` 列表在 TMDB 缓存命中时按归一后形状重建（Python 原样回放缓存 dict）。该缓存的唯一写入方即归一路径、形状恒定，两者等价；对拍已覆盖缓存命中路径。
 - **DV-12**：`Suggestions` 的 popular 层同分名次在 Python 无顺序保证（中间步的 DB 返回序未定），Go 以聚合序（总播放降序、id 升序）定版；对拍种子下两边一致。
@@ -462,3 +463,108 @@ RSS（VmHWM）：Python 约 154 MB、Go 约 64 MB。
 
 - `go build ./...`、`go vet ./...` 通过；`go test -race ./...` 全绿（`internal/proto` 新增纯函数单测：include_types 归一、guid 锚点、pyFloat 形态、qint/pyInt 容错、缺集构造）；gofmt 改动面无残留。
 - 对拍三阶段全 PASS（67＋7＋2）。
+
+## 14. 第 5 步 S3 实现记录（2026-11-30，用户数据小写面）
+
+### 14.1 实现
+
+沿 S1/S2 形态：端点全部落在 `internal/proto`（`cmd/proto` 同进程，:18083），鉴权复用 readapi `Authenticate`，可见性复用 readapi `RequireVisibleItem`，DTO 字段序按 Python dict 插入序钉死；写 SQL 走 proto 自己的 pgx pool（readapi 包维持只读，S3 不动它）；`cmd/proto/main.go` 头注释"只读"已改。readapi 补丁：`User` 加 `AdminRole *string`（`userByID` 的 SELECT 同步加列）、bridge 导出 `IsoZ`/`NowWall`/`InvalidateConfig`（写配置后立即失效 60s 热读缓存）。
+
+端点清单（全部需鉴权、`/emby` 与裸路径双注册）：
+
+- 收藏/已看：`POST/DELETE Users/{user_id}/FavoriteItems/{item_id}`、`POST/DELETE Users/{user_id}/PlayedItems/{item_id}`。
+- 评分：`POST Users/{user_id}/Items/{item_id}/Rating`。
+- 隐藏：`POST Users/{user_id}/Items/{item_id}/HideFromResume`。
+- 偏好（不持久化，与 Python 同）：`GET/POST DisplayPreferences/users`、`GET/POST DisplayPreferences/{pref_id}`。
+- 策略写：`POST Users/{user_id}/Policy`（忽略 body，直接回当前策略 DTO；DV-6 消除）。
+- 片段写：`POST Items/{item_id}/IntroMarkers`、`DELETE Items/{item_id}/IntroMarkers/{segment_id}`（仅 manual 源可删）、`POST Items/{item_id}/IntroMarkers/{segment_id}/suppress`；`PUT Items/{item_id}/EpisodeGroupSelection`（DV-9 消除）。
+- 库刷新壳：`POST Library/Refresh`（staff＋写角色检查后逐库 `PushScanRequestWhole`，复用 workers/drivechanges 扫描桥；桥失败 → 500 纯文本，与 Python 的 `push_scan_request` 在 Redis 为 None 时 RuntimeError → 500 同口径）。
+- 转码空壳：`DELETE Videos/ActiveEncodings`、`POST Videos/ActiveEncodings/Delete`（204 空体）。
+
+路由合并注意：Go ServeMux 同一 pattern 注册两次会 panic——S1 已注册的 `GET Users/{user_id}/Policy` 与 S2 已注册的 `GET Items/{item_id}/IntroMarkers`，S3 的写方法并进同一条路由按方法分发（`handleUserPolicy`、`handleIntroMarkers`）。
+
+归类说明（§4 的 S3 切片未逐项点名、本轮按「用户数据写面、非播放门禁、非认证」判据归入 S3）：
+
+- `DisplayPreferences` 的 GET 与 POST 同片迁（S2 已言明避免读写拆分）。
+- `POST Users/{user_id}/Policy`：A3 Policy 写，DV-6 的消除项。
+- `Library/Refresh`：触发语义对齐第 4 步规格（逐库入队、Redis 桥去重），端点壳属 S3、扫描执行仍在第 4 步工人侧。
+- 不纳入：S4 会话写面（Playing/Progress/Stopped/Capabilities/Logout/Sessions）、S5 PlaybackInfo＋门禁＋签名、S6 认证与令牌——本片一律未碰。
+
+### 14.2 对拍
+
+夹具与 S1/S2 同机同库（`proto_parity`）＋同 Redis（127.0.0.1:16399），新增 `harness/s3_seed.py`（在 proto_seed＋s2_seed 之上叠 S3 种子：用户 5/6/7＝super/operator/viewer＋对应令牌；UMD 4 行、片段 5 行、剧集组配置 `tmdb_episode_group_3001=g1`、库范围覆盖配置）。驱动 `harness/s3_parity.py`（写面专用，S1/S2 的 `cmd/parity` 只读驱动不适用）：每用例先重置（s3_seed.py：UMD 全清重插、片段全清重插、剧集组配置复位、Redis 扫描桥三键清掉），再先后打旧/新两边，比较响应（状态码＋体，JSON 深比）与写后 DB 终态（目标行逐字段比，时间戳字段按"新鲜度桶"比：双方都在距现在 600 秒内且互差 <60 秒即等；行有无必须一致；Redis 载荷只比 library_id/trigger/force_full）。
+
+`s3-cases.json` 187 例——**187/187 PASS**（`run-proto-parity-s3.sh` 一键跑；首轮 176/187，5 例失败＝4 类实现差异＋1 例用例夹具错误＋1 处驱动缺陷，修后重跑全绿，见 14.5/14.6）：
+
+| 家族 | 例数 | 覆盖要点 |
+|---|---|---|
+| 收藏 fav | 14 | 增/删/重复/已有行/404/403（库范围）/401/405/user_id 忽略/双前缀 |
+| 已看 played | 11 | 增/重复＋1/删/无行删/剧集级联（季＋集、软删集不动）/404/403/401/405 |
+| 评分 rating | 32 | 双键/空体/非法 JSON/数字·布尔·null 体/数组·字符串含键 TypeError/大小写敏感/404 优先于 TypeError/text/plain 与无 Content-Type/401/405 |
+| 隐藏 hide | 8 | 基本/剧集级联（仅集、软删集不动）/重复/404/403/401/405 |
+| 偏好 dp | 7 | users 与按 id 两组 GET/POST、垃圾体、401/405 |
+| 策略 policy | 7 | 基本/staff/super/垃圾体/401/405/GET 回归 |
+| 片段 seg | 73 | 创建 upsert/空 end/字符串·浮点·布尔 ticks/各类 400/角色矩阵/422 全形（缺体/坏 JSON/数组/字符串/数字/null/表单/纯文本/大写 JSON/vnd+json/无头）/超大整数/NaN/Infinity/删除（非 manual→400、错条目→404、+5/007/-3/1.5/超大/abc）/suppress（默认 True、0→False、"false"→True、manual 可禁用、abc＋无体双错、abc＋坏 JSON 仅 json_invalid） |
+| 剧集组 grp | 23 | 空体/{}/非字符串/数组·数字·null 体/坏 JSON/坏令牌＋坏 JSON→422/角色矩阵/无 tmdb→400/404/401/405/表单/纯文本/无头/vnd+json/大写 JSON/多余键 |
+| 库刷新 refresh | 7 | 基本（库序 [3,2,1] 无 ORDER BY＋Redis 快照）/repeat 全 already/角色矩阵/401/405 |
+| 转码 enc | 5 | DELETE/POST 各 204、裸路径、401/405 |
+
+归一化项（逐项说明）：
+
+- `LastPlayedDate`：只验存在＋新鲜度（双方在 600 秒内且互差 <60 秒），不逐字比——两值取自各自请求时刻的墙钟。
+- `last_played_at`/`updated_at`/`created_at`：同上按"新鲜度桶"比（双方都在距现在 600 秒内即等），否则逐字比。
+- `PlayedPercentage`：`pyFloat` 保 `0.0` 浮点形态（S2 同口径）；极小值（<1e-4）的 Python repr 指数形态与 Go 'f' 格式在原始字节上不同，解析后 float64 相同——对拍按解析后语义比。
+- Redis 扫描载荷：只比 `library_id`/`trigger`/`force_full`，`enqueued_at` 是墙钟浮点不比；dedup 集按集合比。
+- 时间戳种子行：`s3_seed.py` 每次重置都重插 UMD/片段行，`updated_at` 取重置时刻——双方都在新鲜度桶内，不逐字比。
+- 尾斜杠：不含尾斜杠用例（Python 307 vs Go 直接命中是 S1/S2 已接受的既存分歧）。
+
+### 14.3 基准
+
+`tools/proto-parity/run-proto-bench-s3.sh`（同夹具同数据：顺序热身 20＋采样 200 报中位/P90；并发 10/50/200 各 500 次报吞吐与非 200 数；RSS 取 VmHWM）。2026-11-30 实测一轮，muse load 约 24–29（8 核，多条并行施工线在跑，绝对值重污染、仅作方向参考，生产预期须空闲机复测）：
+
+| 端点 | Python 顺序中位 | Go 顺序中位 | Python P90 | Go P90 | Python c10/c50/c200 rps | Go c10/c50/c200 rps | 非 200 |
+|---|---|---|---|---|---|---|---|
+| POST fav | 17.58 ms | 0.80 ms | 25.45 ms | 1.75 ms | 45.1 / 37.3 / 37.9 | 1110.2 / 752.7 / 457.6 | 0 |
+| POST played | 22.57 ms | 0.64 ms | 30.28 ms | 1.01 ms | 40.8 / 42.3 / 39.1 | 1053.6 / 950.7 / 493.0 | 0 |
+| POST rating | 21.33 ms | 0.85 ms | 30.34 ms | 1.13 ms | 41.3 / 40.8 / 39.6 | 1074.8 / 877.3 / 518.6 | 0 |
+| POST dispprefs | 8.06 ms | 0.35 ms | 14.36 ms | 0.48 ms | 119.7 / 113.3 / 95.3 | 2330.5 / 1192.7 / 477.6 | 0 |
+| POST policy | 7.91 ms | 0.32 ms | 13.95 ms | 0.46 ms | 114.3 / 107.2 / 92.7 | 1809.5 / 1235.2 / 587.8 | 0 |
+| POST marker | 21.06 ms | 0.67 ms | 28.67 ms | 0.89 ms | 41.1 / 38.2 / 36.7 | 1034.0 / 935.9 / 429.6 | 0 |
+| DELETE encodings | 8.42 ms | 0.31 ms | 14.08 ms | 0.42 ms | 114.5 / 111.7 / 84.1 | 1776.1 / 1253.5 / 473.3 | 0 |
+| POST refresh | 13.93 ms | 1.29 ms | 19.69 ms | 3.90 ms | 76.5 / 69.4 / 60.9 | 778.2 / 858.3 / 452.3 | 0 |
+
+RSS（VmHWM）：Python 约 150 MB、Go 约 54 MB。
+
+注：refresh 第二次起走 Redis 去重分支（already），表中为去重态稳态值；首刷入队代价另计（对拍 refresh-basic 已覆盖入队终态）。
+
+### 14.4 强化（§8：并发写原子化——Python 做不动的事）
+
+Go 写面全部用单条 `INSERT ... ON CONFLICT ... DO UPDATE`（play_count 原子 `COALESCE+1`、片段/配置 upsert 同口径）；Python 的 ORM 是先查后写，并发下会丢更新或报唯一冲突 500。对照证据（`run-concurrency-s3.sh`，10 并发对同一 UMD 行打 mark_played，各侧跑前重置，2026-11-30 两轮复现一致）：
+
+| 侧 | 状态码 | play_count 增量 |
+|---|---|---|
+| Python | 4×200、6×500（唯一冲突） | +4（丢 6 次） |
+| Go | 10×200 | +10 |
+
+顺序行为全等（对拍 187 例覆盖），并发行为是刻意改进，登记为 DV-13。
+
+### 14.5 偏差登记（续 DV 序列；DV-6/DV-9 消除）
+
+- **DV-6 已消除**：`POST Users/{user_id}/Policy` 已在 proto 注册并分发（与 S1 的 GET 同路由），对拍 policy 家族 7/7 PASS。§12.6 的 DV-6 条目同步改写为已消除。
+- **DV-9 已消除**：`IntroMarkers` 写面（POST/DELETE/suppress）与 `PUT EpisodeGroupSelection` 已在 proto 注册，对拍 seg 家族 73 例＋grp 家族 23 例全 PASS。§13.5 的 DV-9 条目同步改写为已消除。
+- **DV-13**：并发写口径刻意不同（见 14.4）：Go 用原子 upsert（最后写者胜、无 500），Python 的 ORM 先查后写在并发下可能丢更新或报唯一冲突 500。顺序行为全等；cedar 接线时 S3 写面切给 proto 即取 Go 口径，不回落。
+- **DV-14**：`mark_played` 与 rating `Played=true` 每次调用 play_count 都 +1（非幂等）：§6.2 的"重复提交终态与单次一致"对计数类端点不成立——判据应为"同一请求序列→同一终态"。置位类（收藏/取消收藏/取消已看/仅 IsFavorite 的评分/隐藏/禁用/剧集组选择/片段创建）连发两次终态与单次一致。§6.2 同步加注澄清。
+- **DV-15**：无 Content-Type 的请求体不按 JSON 解析（FastAPI 0.162 的 `strict_content_type` 默认 True）：group 的 embed 字段取默认 ""、markers/suppress 的 dict 字段报 dict_type；rating 因在函数内 `request.json()`（不看 Content-Type）不受影响。L2 待办结案：http.client 真无头实测确认（grp-put-no-ctype、seg-create-no-ctype、seg-sup-no-ctype 均 PASS）。
+- **DV-16**：`Library/Refresh` 的库遍历无 ORDER BY（Python 堆序，夹具下为 [3,2,1]）：Go 用同样无序查询对上顺序；生产库堆序变化时两边同查同序，结果一致。
+
+勘误（实施中发现的旧记录错误，随本片更正，不另编号）：
+
+- 摘要转述"group 数字/布尔/null 体→422 string_type"有误：实测 Python 对 5/true/null/"g2"/["g2"] 五种非对象体一律报 `missing`（loc ["body","group_id"]）；string_type 只发生在对象内 `{"group_id": 123}`。Go 实现与对拍均按实测为准（grp-put-number-body / grp-put-null-body / grp-put-nonstring 全 PASS）。
+- 摘要转述"无 Content-Type 头→按 JSON 解析"有误：FastAPI 0.162 的 strict 默认 True，无头体按原始字节处理（见 DV-15）。Go 的 `isJSONContentType` 已按实测修正，旧单测期望同步改。
+
+### 14.6 质量门
+
+- `go build ./...`、`go vet ./...` 通过；`go test -race ./internal/proto/ ./internal/readapi/` 全绿（新增纯函数单测：pyJSONDecode 错误表 43 条、pyBool、pyIntCoerce/pyIntBig、pyStrOrEmpty、路径 segment_id 解析、角色口径、validateSegment 含超大整数、ratingKeys、isJSONContentType、DTO 字段序）；gofmt 改动面无残留。
+- 对拍 187/187 PASS（首轮 176/187：5 例失败＝4 类实现差异：① upsertPlayed 的 INSERT 分支 max_position_ticks 写 NULL（Python 两 ticks 清 0）；② rating 数字/布尔/null 体的 500 应在可见性之后（空体/语法错才在之前）；③ 片段超大 start_ticks 的比较应在 Python 大整数域做（end<=start → 400，写盘才因超 int64 而 500）；④ 无 Content-Type 的体不按 JSON 解析；另 1 例用例夹具错误（seg-create-upsert-existing 预插行撞唯一键，种子已有 manual intro 行）＋1 处驱动缺陷（diff 格式化时 tuple 键崩溃）；修后重跑全绿）。
+- 基准见 14.3，并发对照见 14.4。
+- 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排，cedar 侧 §10 闸门另行施工）。

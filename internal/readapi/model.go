@@ -169,6 +169,9 @@ type User struct {
 	IsActive     bool   `db:"is_active"`
 	IsStaff      bool   `db:"is_staff"`
 	ParentUserID *int64 `db:"parent_user_id"`
+	// AdminRole 是 web_users.admin_role（S3 角色口径用；NULL/未知
+	// 值一律按 viewer 处理，见 proto 的 normalizeRole）。
+	AdminRole *string `db:"admin_role"`
 }
 
 // Segment 对应 emby_media_segments。
