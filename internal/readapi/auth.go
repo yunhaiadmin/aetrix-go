@@ -113,9 +113,9 @@ func (s *Server) resolveTokenRow(ctx context.Context, raw string) (*User, bool) 
 func (s *Server) userByID(ctx context.Context, id int64) (*User, error) {
 	var u User
 	err := s.store.pool.QueryRow(ctx,
-		`SELECT id, username, is_active, is_staff, parent_user_id
+		`SELECT id, username, is_active, is_staff, parent_user_id, admin_role
 		 FROM web_users WHERE id = $1`, id).
-		Scan(&u.ID, &u.Username, &u.IsActive, &u.IsStaff, &u.ParentUserID)
+		Scan(&u.ID, &u.Username, &u.IsActive, &u.IsStaff, &u.ParentUserID, &u.AdminRole)
 	if err != nil {
 		return nil, err
 	}

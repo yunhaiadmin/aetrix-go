@@ -3,6 +3,7 @@ package readapi
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 // 本文件是第 5 步（协议面）与第 2 步（只读面）共用同一份基础实现的
@@ -38,4 +39,19 @@ func (s *Server) ConfigString(ctx context.Context, key, def string) string {
 // Python 的 SERVER_ID 同源。
 func (s *Server) ServerID() string {
 	return s.serverID
+}
+
+// IsoZ 导出 isoZ（proto 的 S3 DTO 用同一时间格式：6 位小数秒
+// 补 0 成 7 位、无时区补 Z）。
+func IsoZ(t *time.Time) string { return isoZ(t) }
+
+// NowWall 导出 nowWall（proto 的 S3 写盘时间戳用同一墙钟口径：
+// 本地墙钟数字重组为 UTC 位置，与 Python datetime.now() 同口径）。
+func NowWall() time.Time { return nowWall() }
+
+// InvalidateConfig 删掉 SystemConfig 热读缓存里指定键。S3 写配
+// 置（剧集组选择）后立即失效，避免同进程 60 秒 TTL 内读到旧值；
+// 与 Python write_values 的 invalidate 同点位。
+func (s *Server) InvalidateConfig(key string) {
+	s.store.invalidateConfig(key)
 }

@@ -81,6 +81,14 @@ func (s *store) GetValueCtx(ctx context.Context, key string) (string, bool) {
 	return val, found
 }
 
+// invalidateConfig 删掉 cfgCache 里指定键（S3 写配置后调用，
+// 见 bridge.go 的 InvalidateConfig）。
+func (s *store) invalidateConfig(key string) {
+	s.mu.Lock()
+	delete(s.cfgCache, key)
+	s.mu.Unlock()
+}
+
 // configString 是 store.get_value(db, key, default) 的等价物。
 func (s *store) configString(ctx context.Context, key, def string) string {
 	if v, found := s.GetValueCtx(ctx, key); found {

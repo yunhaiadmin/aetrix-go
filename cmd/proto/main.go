@@ -6,12 +6,13 @@
 // 验复用第 2 步 readapi 实现）。
 //
 // 路由：proto.Handler() 的全集（/emby 前缀与裸路径双注册），外加
-// GET /api/health（骨架同款存活体）。本服务对业务库只读：不执行
-// 任何写 SQL；唯一写动作是 TMDB 剧集组/详情的磁盘缓存回写
-// （与 Python episode_groups 本体同行为、同格式）。
+// GET /api/health（骨架同款存活体）。S3 起本服务执行用户数据写
+// SQL（收藏/已看/评分/片段等，仅 S3 切片内的端点）；其余仍只读，
+// 另一写动作是 TMDB 剧集组/详情的磁盘缓存回写（与 Python
+// episode_groups 本体同行为、同格式）。
 //
 // 配置：AETRIX_GO_ENV_FILE 指向 .env（可选）；进程环境变量优先；
-// DATABASE_URL 必需（同一 PostgreSQL，只读使用）；监听地址
+// DATABASE_URL 必需（同一 PostgreSQL；S3 起执行 S3 切片内的写 SQL）；监听地址
 // PROTO_GO_ADDR（默认 :18083，与 readapi 的 :18082 错开、内网）。
 package main
 
