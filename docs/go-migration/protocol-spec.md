@@ -568,3 +568,71 @@ Go 写面全部用单条 `INSERT ... ON CONFLICT ... DO UPDATE`（play_count 原
 - 对拍 187/187 PASS（首轮 176/187：5 例失败＝4 类实现差异：① upsertPlayed 的 INSERT 分支 max_position_ticks 写 NULL（Python 两 ticks 清 0）；② rating 数字/布尔/null 体的 500 应在可见性之后（空体/语法错才在之前）；③ 片段超大 start_ticks 的比较应在 Python 大整数域做（end<=start → 400，写盘才因超 int64 而 500）；④ 无 Content-Type 的体不按 JSON 解析；另 1 例用例夹具错误（seg-create-upsert-existing 预插行撞唯一键，种子已有 manual intro 行）＋1 处驱动缺陷（diff 格式化时 tuple 键崩溃）；修后重跑全绿）。
 - 基准见 14.3，并发对照见 14.4。
 - 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排，cedar 侧 §10 闸门另行施工）。
+## 15. 第 5 步 S4 实现记录（2026-12-01，会话写面）
+
+### 15.1 实现
+
+覆盖端点（/emby 前缀与裸路径双注册，全部需鉴权）：`POST Sessions/Playing`、`POST Sessions/Playing/Progress`、`POST Sessions/Playing/Stopped`、`POST Sessions/Capabilities`、`POST Sessions/Capabilities/Full`、`GET Sessions`、`DELETE Sessions/{key}`、`POST Sessions/Logout`。
+
+对齐来源：`compat_routes.py`（_upsert_session、_record_playing/_record_progress/_record_stopped）、`session_routes.py`（键归一化 HMAC 派生、列表作用域、停播权限收口）、`play_session.py`（一等预建行消费，DV-4 关态基线）、`share_guard.py`（同播/跨城市两守卫）、`panel_feed.py`（播放 feed）、`transfer_cleanup.py`（转存副本回写）、`watch_settle.py`（只搬触发＋rewards_settled_at 幂等标记，结算本体归第 6 步，见 E3）。
+
+事务结构逐字镜像 Python 的 commit 点位（upsert 一事务、Progress 的 UMD 第二事务、Stopped 的结算标记第三个独立 commit；节流跳过路径回滚 UMD 事务），否则终态对不上（细节见 s4.go 文件头）。S4 内 500 一律纯文本 Internal Server Error（Starlette ServerErrorMiddleware 形），不用 S3 的 JSON 形 fail500。
+
+对拍基线修正（harness 侧，不动端点行为）：py_proto_harness 自 S4 起先调 install_session_routes 再 include_router——生产里会话面本就由该包装替换，旧 harness 基线与生产有效行为不一致；S1–S3 用例集不含会话路径，S3 全量复跑 187/187 验证无影响（见 15.6）。run-proto-parity-s3.sh 的 seed() 首步加 s4_preclean（S4 对拍残留的会话行会挡 s2_seed 清 emby_items 的外键，只清夹具态）。
+
+令牌 touch（touch_device / last_used_at 节流写）不写，沿 readapi 既定口径（S1/S2 已定，非承重）。
+
+### 15.2 对拍
+
+驱动 tools/proto-parity/harness/s4_parity.py（写面专用：每用例先 s4_seed 重置 S4 可变态→打旧→快照→重置→打新→快照；多步响应状态码＋体深比，写后 DB 终态逐字段比：会话行/UMD/守卫事件/站内信/feed/转存变体/令牌吊销态；时间戳按新鲜度桶比）。守卫配置是运行级（60 秒 TTL 缓存），五轮轮间重启服务：
+
+| 轮 | 配置 | 用例 | 结果 |
+|---|---|---|---|
+| guard-off | 守卫全关、权益关 | s4-cases.json 137 | PASS |
+| guard-enforce | 同播 enforce 上限 2＋权益开 | s4-cases-guard.json 7 | PASS |
+| guard-record | 同播 record | s4-cases-guard-record.json 2 | PASS |
+| guard-alert | 同播 alert | s4-cases-guard-alert.json 1 | PASS |
+| guard-travel | 跨城市 record（geoip 未配，travel 恒 no-op） | s4-cases-guard-travel.json 2 | PASS |
+
+合计 149/149 PASS。一键脚本 run-proto-parity-s4.sh。
+
+首轮 136/137：progress-runtime-long 失败，抓到 Go 真 bug——applyPlayProgressTx 的 CASE WHEN $1 THEN 0 ELSE $2 END 里整数字面量让 PG 把 $2 推断为 int4，pos 超 int4（43.2e9 ticks）时 pgx 编码失败回 500；Python 在内存里先按 finished 清零再写盘、同场景回 200。修法：CASE 字面量钉 0::bigint（列本身是 bigint，纯参数推断问题）。修后复跑 149/149。
+
+并发对照（run-concurrency-s4.sh）：10 并发同键 Playing 两边均 10×200、会话行恰 1 行（撞键合并）；10 并发同体 Progress 两边终态一致（umd pos=100）。
+
+### 15.3 基准
+
+同夹具同请求（run-proto-bench-s4.sh；muse load 约 25、8 核多线争抢，绝对值带污染、仅作方向参考，两边同条件）：
+
+| 端点 | Python 顺序中位 | Go 顺序中位 | Python 并发 50 | Go 并发 50 |
+|---|---|---|---|---|
+| POST Playing（新会话） | 42.11 ms | 1.91 ms | 32.1 rps | 722.2 rps |
+| POST Progress（拖动） | 33.95 ms | 1.65 ms | 25.9 rps | 369.5 rps |
+| POST Progress（节流内） | 27.34 ms | 0.89 ms | 32.2 rps | 877.5 rps |
+| GET Sessions | 20.51 ms | 0.95 ms | 39.5 rps | 755.5 rps |
+| POST Capabilities | 8.30 ms | 0.33 ms | 98.8 rps | 1128.9 rps |
+| POST Stopped（新会话） | 58.63 ms | 2.59 ms | 20.9 rps | 492.3 rps |
+| DELETE Sessions/{key} | 13.06 ms | 0.84 ms | 57.0 rps | 765.0 rps |
+
+非 200 计数两边全 0。RSS（VmHWM）：Python 约 159 MB、Go 约 59 MB。
+
+写次数验收（§8）：200 并发单调 Progress burst——会话行 UPDATE 次数 Python +631 vs Go +13；UMD UPDATE +175 vs +3；umd_max 终态两边同为 8e10（期望值）。终态 pos 因并发落点顺序不同而不同（两边同理），基准只钉 max 与写次数。
+
+### 15.4 强化（§8：Progress 有界合并）
+
+progressCoalescer：同 session_key 的 in-flight Progress 在 Go 侧有界合并（等待者折叠进 leader 的当前值，材质性事件不合并、立即落行）；顺序行为与 Python 逐字一致。验收数字见 15.3 写次数（同等上报量下 DB 写次数降约 1/50–1/60，终态不变）。并发线性化边界登记为 DV-20。
+
+### 15.5 偏差登记（续 DV 序列）
+
+- **DV-17**：geoip 已配时的跨城市（travel）判定未移植——城市解析走 tencent/mmdb 外部查询，Go 侧城市恒按未知处理（travel 守卫不触发）。夹具与本片对拍基线均为 geoip 未配（travel 恒 no-op，两边一致）。处置：S4 接 cedar 灰度前只读核生产 geoip 配置；若生产已配，须先补齐城市判定或该配置下不切 Go。
+- **DV-18**：stream_limits.release 未移植（Stopped 时提前释放 Redis 播放租约）；租约靠 TTL 自然收敛，无同步终态影响。处置：接受，S7 流面接线时复核租约口径。
+- **DV-19**：剧集预热后台线程未移植（仅 finished 时触发的异步预热，无同步终态影响）。处置：接受。
+- **DV-20**：合并写线性化边界：并发下同一 flight 内非单调 pattern（如 seek-back 穿插）的落盘线性化顺序可与 Python 的串行化顺序不同；§6.2 的并发判据以同体/单调负载验收（已过）。顺序请求永不触发合并，行为逐字一致。处置：接受并登记，cedar 接线时 S4 按 session_key 分桶黏性（§5）进一步收敛混写面。
+- **DV-21**：SECRET_KEY 未配时口径不同：Python 进程随机生成、Go 以空密钥做 HMAC 派生——会话键派生结果两边不一致。生产恒配 SECRET_KEY（对拍夹具亦配），不触发。处置：接受；proto 进程部署清单须含 SECRET_KEY 必填校验。
+
+### 15.6 质量门
+
+- go build ./...、go vet ./... 通过；go test -race ./... 全量 37 包 ok、0 失败（2026-12-01 接手复跑；新增单测 13 个：会话键派生向量、PositionTicks 解析、finishedFor、守卫档位/节流、seek 判定、登出令牌来源、foldPending、pyFloatRepr、proxyClientHost、PlayMethod 强转等）；gofmt 改动面（cmd/proto、internal/proto）干净。
+- S4 对拍 149/149（首轮 136/137，抓修 int4 推断 bug 后复跑全过，见 15.2）；并发对照终态一致；基准见 15.3。
+- S3 回归：harness 基线修正（install_session_routes）与 s3 脚本加 preclean 后，S3 对拍复跑 187/187 PASS，S3 已落地端点行为未动。
+- 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排，cedar 侧 §10 闸门另行施工；接线前须核 DV-17 的生产 geoip 配置）。

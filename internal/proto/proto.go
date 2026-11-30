@@ -4,8 +4,9 @@
 // 等条目附属只读端点、分类与分面列表、片段读口、缺集与建议、
 // 多版本与剧集组；S3 落用户数据小写面（规格 A7/A3 Policy 写/
 // A6 写面）：收藏/已看/评分/隐藏/偏好、Policy 写、片段写、剧集
-// 组选择、库刷新、转码空壳。响应形状逐字对齐 Python 现行实现
-// （含错误体与状态码）。
+// 组选择、库刷新、转码空壳；S4 落会话写面（规格 A13 + E1–E5）：
+// 播放上报/进度/停止、能力空壳、会话列表与停播、登出吊销。
+// 响应形状逐字对齐 Python 现行实现（含错误体与状态码）。
 //
 // 基础实现不另立第二套：令牌校验、SystemConfig 热读、clientBaseURL
 // 口径全部经 internal/readapi 的导出桥（bridge.go）复用第 2 步的
@@ -70,6 +71,22 @@ type Server struct {
 	// 配时 redis 为 nil，入队恒错、handler 回 500 纯文本（与
 	// Python 侧 Redis 不可用时 push_scan_request 抛错同口径）。
 	scanBridge *drivechanges.RedisBridge
+
+	// ---- S4 会话写面进程级字段（initS4Fields 在 New 内初始化） ----
+	// s4Secret 是会话键 HMAC 派生的密钥（SECRET_KEY 环境变量；
+	// 为空时 Python 侧随机生成，Go 侧以空密钥派生——生产恒配值，
+	// 见规格 §15 已知未覆盖）。
+	s4Secret string
+	// s4WriteSeconds 是进度上报节流窗口秒数
+	//（EMBY_PROGRESS_WRITE_SECONDS，默认 15.0）。
+	s4WriteSeconds float64
+	// s4SeekTicks 是拖动判定阈值 ticks
+	//（EMBY_PROGRESS_SEEK_TICKS，默认 300000000 = 30 秒）。
+	s4SeekTicks int64
+	// s4Notify 是防共享站内信的进程内 10 分钟节流。
+	s4Notify *guardNotifier
+	// s4Coalescer 是 Progress in-flight 有界合并器（规格 §8 强化）。
+	s4Coalescer *progressCoalescer
 }
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
@@ -80,7 +97,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		log.Warn("redis url invalid, scan bridge disabled", "error", err)
 		redisMini = nil
 	}
-	return &Server{
+	srv := &Server{
 		pool:       pool,
 		cfg:        cfg,
 		shared:     readapi.New(pool, cfg),
@@ -90,6 +107,8 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		facets:     newFacetCache(cfg),
 		scanBridge: drivechanges.NewRedisBridge(redisMini),
 	}
+	srv.initS4Fields()
+	return srv
 }
 
 func resolveLogoFile(cfg *config.Config) string {
@@ -291,6 +310,21 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Library/Refresh", map[string]bool{http.MethodPost: true}, true, s.handleLibraryRefresh})
 	both(route{"/Videos/ActiveEncodings", map[string]bool{http.MethodDelete: true}, true, s.handleDeleteActiveEncodings})
 	both(route{"/Videos/ActiveEncodings/Delete", map[string]bool{http.MethodPost: true}, true, s.handleDeleteActiveEncodings})
+
+	// ---- A13/E1–E5 会话写面（S4，需鉴权） ----
+	// 上报三件：Playing / Progress / Stopped（POST；坏 JSON 与非 dict
+	// 体在 handler 内回 500 纯文本，不用 bodyParamMethods 预解析）。
+	both(route{"/Sessions/Playing", map[string]bool{http.MethodPost: true}, true, s.handleSessionReport(reportPlaying)})
+	both(route{"/Sessions/Playing/Progress", map[string]bool{http.MethodPost: true}, true, s.handleSessionReport(reportProgress)})
+	both(route{"/Sessions/Playing/Stopped", map[string]bool{http.MethodPost: true}, true, s.handleSessionReport(reportStopped)})
+	// 能力空壳与登出。
+	both(route{"/Sessions/Capabilities", map[string]bool{http.MethodPost: true}, true, s.handleSessionCapabilities})
+	both(route{"/Sessions/Capabilities/Full", map[string]bool{http.MethodPost: true}, true, s.handleSessionCapabilities})
+	both(route{"/Sessions/Logout", map[string]bool{http.MethodPost: true}, true, s.handleSessionLogout})
+	// 列表与停播（DELETE /Sessions/{key}：POST /Sessions/Playing 等
+	// 字面路由优先于 {session_key} 通配，ServeMux 按字面优先匹配）。
+	both(route{"/Sessions", getOnly(), true, s.handleSessionsList})
+	both(route{"/Sessions/{session_key}", map[string]bool{http.MethodDelete: true}, true, s.handleSessionDelete})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
