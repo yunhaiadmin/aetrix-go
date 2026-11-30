@@ -478,8 +478,8 @@ func (s *Server) notePlayAccess(ctx context.Context, userID, itemID *int64, entr
 		}
 	}
 	_, _ = s.pool.Exec(ctx, `INSERT INTO drive_play_access_events
-		(user_id, binding_id, item_id, entry, action, result, reason, detail)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,'')`,
+		(user_id, binding_id, item_id, entry, action, result, reason, detail, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,'',now())`,
 		userID, bindingID, itemID, trimTo(entry, 20), trimTo(action, 40),
 		trimTo(result, 40), trimTo(reason, 200))
 }
@@ -498,8 +498,8 @@ func (s *Server) createPlaySession(ctx context.Context, user *readapi.User, it *
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO emby_playback_sessions
 		(session_key, server_session_id, user_id, item_id, variant, device_id,
-		 lease_identity, awaiting_first_report, remote_addr)
-		VALUES ($1,$1,$2,$3,$4,$5,$6,true,NULL)`,
+		 lease_identity, awaiting_first_report, remote_addr, start_time, last_update_at)
+		VALUES ($1,$1,$2,$3,$4,$5,$6,true,NULL,now(),now())`,
 		serverID, user.ID, it.ID, nullableStr(variant), dev, "ses:"+serverID)
 	if err != nil {
 		return ""
@@ -1092,7 +1092,7 @@ func (s *Server) resolveSeriesPlaybackEpisode(ctx context.Context, user *readapi
 		}
 		played := false
 		var p *bool
-		err = s.pool.QueryRow(ctx, `SELECT played FROM user_media_data WHERE user_id=$1 AND item_id=$2`,
+		err = s.pool.QueryRow(ctx, `SELECT played FROM emby_user_media_data WHERE user_id=$1 AND item_id=$2`,
 			user.ID, id).Scan(&p)
 		if err == nil && p != nil {
 			played = *p
@@ -1128,64 +1128,36 @@ func (s *Server) copyVersionSources(ctx context.Context, r *http.Request, user *
 		if src == nil {
 			continue
 		}
-		streamURL, _, _ := s.shared.SignedStreamURL(ctx, user, ver, baseURL, apiKey, apiKey == "")
-		src["DirectStreamUrl"] = streamURL
-		if s.driveDirectEnabled(ctx) && ver.DriveFileID != nil && strings.TrimSpace(*ver.DriveFileID) != "" {
-			// 直链模式跳过改写（与主源同口径）。
-		} else {
-			if u, ok := src["DirectStreamUrl"].(string); ok {
-				src["DirectStreamUrl"] = s.rewritePlaybackURLsUnified(ctx, u, baseURL)
-			}
+		streamURL, cExp, cSign := s.shared.SignedStreamURL(ctx, user, ver, baseURL, apiKey, true)
+		if !(s.driveDirectEnabled(ctx) && ver.DriveFileID != nil && strings.TrimSpace(*ver.DriveFileID) != "") {
+			streamURL = s.rewritePlaybackURLsUnified(ctx, streamURL, baseURL)
 		}
-		fixSubtitleAuth(src, apiKey, user.ID)
+		src["DirectStreamUrl"] = streamURL
+		// 字幕补尾用副本自己的签名（与主源同处理）。
+		fixSubtitleAuthFull(src, apiKey, user.ID, cExp, cSign)
 		if hideMediaPath() {
 			delete(src, "Path")
 		}
-		if eff := s.shared.EffectiveBitrateOf(ver); eff != nil && maxBitrate > 0 && *eff > maxBitrate {
-			src["SupportsDirectStream"] = false
-		}
+		eff := s.shared.EffectiveBitrateOf(ver)
+		src["SupportsDirectPlay"] = true
+		src["SupportsDirectStream"] = eff != nil && *eff > 0 && *eff <= maxBitrate
+		src["SupportsTranscoding"] = false
+		src["DirectPlayUrl"] = streamURL
+		src["DirectStreamUrl"] = streamURL
+		delete(src, "TranscodingUrl")
 		label := s.shared.VersionLabel(ver)
-		name, _ := src["Name"].(string)
-		if label != "" {
-			src["Name"] = name + " · " + label
+		baseName, _ := src["Name"].(string)
+		if baseName == "" && ver.Name != nil {
+			baseName = *ver.Name
+		}
+		if baseName != "" {
+			src["Name"] = baseName + " · " + label
 		} else {
-			src["Name"] = name
+			src["Name"] = label
 		}
 		out = append(out, src)
 	}
 	return out
-}
-
-// fixSubtitleAuth 对齐 playback_info 的字幕凭据补尾：字幕流
-// DeliveryUrl 以 "?api_key=" 结尾时，按本次请求凭据补全（api_key
-// 优先，否则 uid/exp/sign 三件套）。
-func fixSubtitleAuth(src map[string]any, apiKey string, userID int64) {
-	streams, ok := src["MediaStreams"].([]any)
-	if !ok {
-		return
-	}
-	for _, raw := range streams {
-		st, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := st["Type"].(string); t != "Subtitle" {
-			continue
-		}
-		du, _ := st["DeliveryUrl"].(string)
-		if !strings.HasSuffix(du, "?api_key=") {
-			continue
-		}
-		var subAuth string
-		if apiKey != "" {
-			subAuth = "api_key=" + apiKey
-		}
-		// uid/exp/sign 形态由 handler 在签发后补（见 handler 的第二遍
-		// 处理）；此处只处理 api_key 形态。
-		if subAuth != "" {
-			st["DeliveryUrl"] = du[:len(du)-len("api_key=")] + subAuth
-		}
-	}
 }
 
 // ---- 用户副本直链（api._apply_usercopy_direct 一段） -------------------------------
@@ -1285,25 +1257,26 @@ func s5ItemOf(it *readapi.Item) *s5Item {
 	return out
 }
 
-// requestMaxBitrate 对齐 playback_info 的 MaxStreamingBitrate 解析：
-// body 优先，其次查询参数，最后 120Mbps 缺省。
-func requestMaxBitrate(r *http.Request, payload map[string]any) int64 {
-	toInt := func(v any) (int64, bool) {
+// requestMaxBitrate 对齐 playback_info 的 max_bitrate 计算：
+// body.MaxStreamingBitrate → body.DeviceProfile.MaxStreamingBitrate
+// → 120_000_000。
+func requestMaxBitrate(payload map[string]any) int64 {
+	toInt := func(v any) int64 {
 		switch n := v.(type) {
 		case float64:
-			return int64(n), true
+			return int64(n)
 		case string:
 			if iv, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil {
-				return iv, true
+				return iv
 			}
 		}
-		return 0, false
+		return 0
 	}
-	if v, ok := toInt(payload["MaxStreamingBitrate"]); ok && v > 0 {
+	if v := toInt(payload["MaxStreamingBitrate"]); v != 0 {
 		return v
 	}
-	if raw := r.URL.Query().Get("MaxStreamingBitrate"); raw != "" {
-		if v, ok := toInt(raw); ok && v > 0 {
+	if dp, ok := payload["DeviceProfile"].(map[string]any); ok {
+		if v := toInt(dp["MaxStreamingBitrate"]); v != 0 {
 			return v
 		}
 	}
@@ -1373,7 +1346,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 			}
 		}
 	}
-	maxBitrate := requestMaxBitrate(r, payload)
+	maxBitrate := requestMaxBitrate(payload)
 	baseURL := s.shared.ClientBaseURL(r)
 	// 基础体缓存（只存 _media_source 基础体，字幕尾 ?api_key=）。
 	cacheKey := "pi:" + item.GUID + ":" + strconv.FormatInt(user.ID, 10)
@@ -1401,7 +1374,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	// 签名流地址（唯一构造点）：有 Emby 令牌回显时带 api_key，
 	// 否则签发 uid/exp/sign 三件套。
 	apiKey := s.shared.APIKeyFor(r)
-	streamURL, signExp, signVal := s.shared.SignedStreamURL(ctx, user, item, baseURL, apiKey, apiKey == "")
+	streamURL, signExp, signVal := s.shared.SignedStreamURL(ctx, user, item, baseURL, apiKey, true)
 	source["DirectStreamUrl"] = streamURL
 	// 字幕凭据补尾。
 	fixSubtitleAuthFull(source, apiKey, user.ID, signExp, signVal)
@@ -1409,9 +1382,11 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	if !(s.driveDirectEnabled(ctx) && s5it.DriveFileID != "") {
 		source["DirectStreamUrl"] = s.rewritePlaybackURLsUnified(ctx, streamURL, baseURL)
 	}
-	if eff := s.shared.EffectiveBitrateOf(item); eff != nil && *eff > maxBitrate {
-		source["SupportsDirectStream"] = false
-	}
+	effMain := s.shared.EffectiveBitrateOf(item)
+	directMain := effMain != nil && *effMain > 0 && *effMain <= maxBitrate
+	source["SupportsDirectPlay"] = true
+	source["SupportsDirectStream"] = directMain
+	source["SupportsTranscoding"] = false
 	source["DirectPlayUrl"] = source["DirectStreamUrl"]
 	delete(source, "TranscodingUrl")
 	sources := []map[string]any{source}

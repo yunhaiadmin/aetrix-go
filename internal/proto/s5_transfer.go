@@ -1039,8 +1039,8 @@ func (s *Server) noteGateDecision(ctx context.Context, result transferVerdict, i
 	}
 	candJSON, _ := json.Marshal(candidates)
 	_, _ = s.pool.Exec(ctx, `INSERT INTO transfer_decision_rounds
-		(scope, resource_key, policy_hash, candidates_json, decision, reason, execution_ref)
-		VALUES ('transfer_gate', $1, $2, $3, $4, $5, $6)`,
+		(scope, resource_key, policy_hash, candidates_json, decision, reason, execution_ref, created_at)
+		VALUES ('transfer_gate', $1, $2, $3, $4, $5, $6, now())`,
 		fmt.Sprintf("item:%d", it.ID), hex.EncodeToString(sum[:]), string(candJSON),
 		trimTo(result.Verdict, 60), nullableStr(trimTo(result.Reason, 120)), execRef)
 }
