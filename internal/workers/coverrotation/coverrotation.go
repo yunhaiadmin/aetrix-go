@@ -67,7 +67,7 @@ type Config struct {
 	RotationHour   int           // COVER_DAILY_ROTATION_HOUR，默认 5，钳 0-23
 	MaxLibsPerRun  int           // COVER_DAILY_ROTATION_MAX_LIBS，默认 200，钳 >=1
 	MinIntervalSec float64       // COVER_MIN_INTERVAL_SEC，默认 2.0，钳 >=0（渲染间限速）
-	Concurrency    int           // GO_WORKER_COVER_ROTATION_CONCURRENCY，默认 1，钳 1-4
+	Concurrency    int           // GO_WORKER_COVER_ROTATION_CONCURRENCY，默认 4，钳 1-4
 	ImageDir       string        // EMBY_IMAGE_DIR / EMBY_CACHE_DIR 派生
 	FontDir        string        // GO_WORKER_COVER_ROTATION_FONT_DIR；空 = 默认搜索路径
 	FakeNow        time.Time     // GO_WORKER_COVER_ROTATION_FAKE_NOW（RFC3339）；对拍/测试用，零值 = 真实时间
@@ -122,7 +122,7 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		RotationHour:   envInt(cfg, "COVER_DAILY_ROTATION_HOUR", 5, 0, 23),
 		MaxLibsPerRun:  envInt(cfg, "COVER_DAILY_ROTATION_MAX_LIBS", 200, 1, 0),
 		MinIntervalSec: envFloat(cfg, "COVER_MIN_INTERVAL_SEC", 2.0, 0),
-		Concurrency:    envInt(cfg, "GO_WORKER_COVER_ROTATION_CONCURRENCY", 1, 1, 4),
+		Concurrency:    envInt(cfg, "GO_WORKER_COVER_ROTATION_CONCURRENCY", 4, 1, 4),
 		ImageDir:       imageDirFromEnv(cfg),
 		FontDir:        strings.TrimSpace(cfg.Get("GO_WORKER_COVER_ROTATION_FONT_DIR", "")),
 	}
@@ -363,8 +363,21 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 			return nil
 		}
 	}
-	_ = workers.FanOut(ctx, r.cfg.Concurrency, tasks)
-	for _, o := range outcomes {
+	errs := workers.FanOut(ctx, r.cfg.Concurrency, tasks)
+	for i, o := range outcomes {
+		if o == "" {
+			// 任务 panic 被框架 recover 进 errs、结果位落空：按失败
+			// 计并把栈打进日志，不许静默丢库（2026-11-30 并发压测
+			// 抓到的真实缺陷：30 个库偶发只渲染 29 个且无任何日志）。
+			o = "failed"
+			if i < len(errs) && errs[i] != nil {
+				r.log.Warn("cover rotation task error",
+					"library_id", selected[i].ID, "error", errs[i])
+			} else {
+				r.log.Warn("cover rotation task produced no outcome",
+					"library_id", selected[i].ID)
+			}
+		}
 		switch o {
 		case "rendered":
 			res.Rendered++
