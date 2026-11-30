@@ -421,6 +421,134 @@ D-S1-2 口径）逐项全等。
    page token 在同一 SystemConfig 键上双向兼容，回滚不丢
    水位。
 
+### 5.2 S3 实现回填（2026-11-30，草稿 PR 阶段，未切换）
+
+实现形态（五件各一个独立 Runner，开关 GO_WORKER_<NAME>_ENABLED
+默认关，cmd/worker 注册；与 S1 共用 driveauth 池、tmdb 共享客户端
+与 Redis 桥三键契约，未另立第二套）：
+
+- A3 auto_scan（internal/workers/autoscan）：守护循环先等 60s 再
+  tick；get_config/should_run_today/enqueue_all 逐项对齐 Python
+  （含「先写 last_run 再入队、忙不回滚」的占位口径、远程归属按
+  Library.node_id→RemoteServer 存在性判定）。判忙跨进程等价见
+  D-S3-10。入队走 Redis 桥整库四键载荷（D-S3-1）。
+- A4 fs_watcher（internal/workers/fswatcher）：原生 inotify
+  （标准库 syscall，无第三方依赖）替代 watchdog；事件防抖
+  1.0s/最小间隔 60s/单轮最多 8 次触发、15 分钟对账同步、
+  FUSE 与网络文件系统按 /proc/self/mountinfo 的 fstype 判定降级、
+  子目录上限（FS_WATCH_MAX_SUBDIRS，缺省 2000）降级——全部按
+  Python 代码逐字复刻（含 drain 超额弹出即丢弃，D-S3-2）。
+  强化（§6 S3）：pending/last_trigger/coalesce 记账全在进程内，
+  零 DB 读写；状态面 Status() 与 watcher_status() 同形。
+- A5 change_watcher（internal/workers/changewatcher）：轮询守护
+  ＋PG advisory lock 20261010 单例（专属连接持有）；本地 find
+  （超时回退单层 scandir）、RC（operations/list＋heal_fs）、
+  Drive（合并枚举 walk_media_merged、fid 缓存、分页护栏与
+  drivechanges 同常量）三提供者；快照 diff 与源状态机逐字对齐。
+  chase_run/chase_new_last_check/last_found 同键同形落库。
+- B1 merge_versions（internal/workers/mergeversions）：五段
+  （严格/宽松/宽松修复/按季折叠/单集版本）逐段独立事务口径与
+  Python 一致；配置走 series_merge_config 同口径（布尔键 env
+  覆盖 DB、其余 DB>env>缺省的反直觉顺序按代码复刻）；心跳
+  worker:heartbeat:merge_versions 与 Python 同键。强化：Python
+  的同进程 nudge() 跨进程无等价，改用 Redis processing 队列
+  >0→0 边沿触发 Wake()（D-S3-5）。
+- D1 dynamic_library（internal/workers/dynamiclibrary）：调度
+  tick（到期序 LIMIT 20）＋claim 租约 30 分钟＋原子换代；
+  normalize_rule 全部校验文案逐字复刻（会落 last_refresh_error
+  对拍）；compute_members 的身份门/facets 双分支/派生来源与
+  分辨率/按身份去重逐项对齐。时间口径全程本地 naive（同
+  Python datetime.now() 落 TIMESTAMP 的墙钟语义）。
+- 共享地基：libsrc（库/来源行/挂载解析、resolve_excluded 含
+  legacy 迁移、SelfNodeID）、dedupcache（items_dedup_version
+  bump，与 Python 同键同文案）、filenamemeta（filename_meta
+  模式表逐字移植）、RedisMini.LLen、RedisBridge
+  .PushScanRequestWhole（整库四键载荷）。
+
+对拍（tools/workers-parity/{autoscan,fswatcher,changewatcher,
+mergeversions,dynamiclibrary}/rerun.sh，2026-11-30 muse 实跑）：
+
+- autoscan：三场景（到期首轮/同日复跑/忙占位）入队集合与
+  last_run 终态全等，PARITY OK。
+- fswatcher：真 inotify 端到端，两侧 captures/watched/degraded
+  /triggers 全等，PARITY OK（事件原始计数不比，见夹具 README）。
+- changewatcher：本地＋假 RC＋假 Drive 两轮，captures 与 chase
+  三表终态全等，PARITY OK。
+- mergeversions：五场景一轮，返回值（groups=1, merged=5）与
+  全部条目终态全等，PARITY OK。对拍抓到并已修复两处 Go 侧
+  偏差：宽松守卫 b 的年份完整性判定误用去重集（应为有年份
+  成员数）、新建季行缺 ORM 客户端默认值（enrich_status=
+  'pending'、is_hidden=false）。
+- dynamiclibrary：成员表与刷新终态全等（含榜单不可用的失败
+  路径与 claim 租约保留），PARITY OK。
+
+基准（2026-11-30 muse，pg-repro 同机；方法见各夹具 bench.sh）：
+
+- A5 单轮全库列举（RC 1000 文件＋Drive 500 文件＋本地 200
+  文件，基线轮）：Python _check_once 6,675 ms vs Go CheckOnce 5,846 ms（listed=1700 两侧一致，单轮基线；耗时由假服务 HTTP 往返与 1700 行快照落库主导，Go 快约 13%）。
+- D1 单库刷新（7 条候选小库，固定开销口径）：Python refresh_library 平均 21.4 ms vs Go Tick 平均约 4 ms（各 5 轮；小库固定开销口径，Go 快约 5 倍）。
+- 其余三件为调度/事件件，按 §6 只验不劣化（对拍轮次耗时同
+  量级，无单独基准）。
+
+切换清单（parent 执行，本单不动 cedar、不动生产）：
+
+- B1 停法现成：Python 侧 MERGE_VERSIONS_ENABLED=0 ＋ Go 侧
+  GO_WORKER_MERGE_VERSIONS_ENABLED=1。
+- A3/A4/A5/D1 需 §7 新闸（#4 AUTO_SCAN_IN_SCHEDULER、#5
+  CHASE_NEW_IN_SCHEDULER、#6 FS_WATCHER_IN_SCHEDULER、#9
+  DYNAMIC_LIBRARY_IN_SCHEDULER）落地后，再 Python 关闸＋Go 开
+  GO_WORKER_AUTO_SCAN_ENABLED / GO_WORKER_FS_WATCHER_ENABLED /
+  GO_WORKER_CHANGE_WATCHER_ENABLED / GO_WORKER_DYNAMIC_LIBRARY
+  _ENABLED。注意 A5 与 S1 的关系：Go chase 的远程 Drive 快照
+  在 drive_changes 运行时跳过（同进程 Running() 注入），切换
+  A5 时应与 S1 的 Go drive_changes 同进程部署。
+
+偏差清单（D-S3-*）：
+
+- D-S3-1 入队通道差异（A3/A4/A5）：Python worker 角色走进程内
+  队列（同库重复入队在进程内合并），Go 跨进程走 Redis 桥
+  （dedup 集占位、整库四键/定向扩展键载荷）。与 D-S1-1/D-S1-2
+  同源：现行 Python 消费者忽略 limit_prefixes/targeted 扩展
+  键、整库增量扫，无实际漏扫；S4 Go 消费者按桥契约接线后
+  结案。处置：接受。
+- D-S3-2 A4 drain 超额丢弃：到期 pending 超过 8 个时，Python
+  代码把全部到期项弹出、只触发前 8 个（与本模块 docstring
+  「下轮补发」矛盾），Go 按代码复刻。处置：接受（按代码）。
+- D-S3-3 A5 Pan115 提供者未移植：mount_type=pan115 与未知
+  类型在 Go 侧按构造失败跳过（Python 是走 list_dir BFS 的
+  远程提供者）。生产 115 已下线、无此挂载；如恢复 115 供给
+  需另立小片。处置：接受。
+- D-S3-4 D1 facets 回填副作用未移植：Python ensure_ready 在
+  水位不足时会顺带跑一轮 facets 回填（预算
+  ITEM_FACETS_FILTER_BUDGET）；Go 只做 ready 判定与两分支
+  条件（Python 自注两分支结果等价）。回填本体属 scanner/
+  facets 线，随 S4 结案。处置：接受。
+- D-S3-5 B1 nudge 跨进程等价（强化）：见上 B1 条。最坏退化
+  为日级间隔轮询，与 Python 跨进程部署形态（nudge 本就只在
+  同进程有效）一致。处置：接受。
+- D-S3-6 无序查询确定性化（B1/D1）：Python 若干查询无
+  ORDER BY（宽松修复孪生表 setdefault 首个、单集版本分组与
+  孤儿回收顺序），Go 一律加 ORDER BY id。链式孤儿等顺序
+  敏感场景的单次运行结果可能与 Python 某次运行不同（Python
+  本身运行间亦不确定）；种子对拍全等。处置：接受。
+- D-S3-7 A5 Drive 合并枚举顺序：Python 4 线程并行、Go 顺序
+  BFS；产出经 (rel, file_id) 分组排序后确定性一致，仅同
+  (rel, file_id) 重复条目的 setdefault 先到者在极端情况下
+  可能不同。处置：接受。
+- D-S3-8 D1 规则 JSON 损坏错误文本：parse_rule 对损坏 JSON
+  的报错文本 Go 与 Python 天然不同（会落 last_refresh_error
+  的具体字面），状态流（failed＋保留旧成员＋next 按租约）一
+  致；夹具只比状态流不比该文本。处置：接受。
+- D-S3-9 A5 列举 TTL 缓存未移植：Python mounts 有
+  MOUNT_LIST_CACHE_SECONDS（缺省 30s）共享列举缓存，Go 每
+  次实时列举——追新发现可能比 Python 早 ≤30s，仅时效差异、
+  终态集合一致。对拍时 Python 侧置 0 后全等。处置：接受。
+- D-S3-10 A3 判忙口径：Python snapshot() 读同进程扫描队列；
+  Go 读 Redis 桥 queue＋processing 长度。S4 切换后桥即唯一
+  队列、口径收敛；切换前 Go 判忙只对桥内请求可见（与 Python
+  API 角色同口径）。处置：接受，S4 结案。
+
+
 ## 6. 对拍判据与基准方法（逐片）
 
 对拍夹具统一放 `tools/workers-parity/` 下按片建目录（照第 3 步先例：
