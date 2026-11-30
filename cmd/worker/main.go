@@ -24,6 +24,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/thumbbackfill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/variantprobe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
 )
@@ -152,6 +153,20 @@ func main() {
 			episodestill.NewPgStore(pool),
 			workers.NewSysConfig(pool),
 			probe.NewResolver(pstore, pcfg),
+			redis, log))
+	}
+
+	// 第四个工人：缩略图补生成（规格 §12）。
+	if taskEnabled(cfg, "THUMB_BACKFILL") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "THUMB_BACKFILL")
+		if err != nil {
+			log.Error("thumb_backfill pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(thumbbackfill.New(
+			thumbbackfill.ConfigFromEnv(cfg),
+			thumbbackfill.NewPgStore(pool),
 			redis, log))
 	}
 
