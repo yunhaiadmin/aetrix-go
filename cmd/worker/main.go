@@ -27,6 +27,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/itemproj"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/janitor"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/listprojection"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
@@ -299,6 +300,21 @@ func main() {
 			rcfg,
 			coverrotation.NewPgStore(pool),
 			coverrotation.NewFileRenderer(rcfg),
+			log))
+	}
+
+	// janitor 本体（规格 §22，第 3 步收口）：维护 tick 全套分项。
+	if taskEnabled(cfg, "JANITOR") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "JANITOR")
+		if err != nil {
+			log.Error("janitor pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		jcfg := janitor.ConfigFromEnv(cfg)
+		sup.Register(janitor.New(
+			jcfg,
+			janitor.NewPgStore(pool, jcfg.ImageDir),
 			log))
 	}
 
