@@ -1,0 +1,285 @@
+# 第 4 步规格：扫描与刮削（scan-scrape-spec）
+
+状态：前半段（盘点＋规格）施工稿。本单只出地基：全量盘点、切片顺序、
+凭据子系统判断、对拍总门与闸门清单；实现代码留待后半段逐片派工。
+基线：aetrix-go main 33241277；cedar-stack main faf17d78（读码 worktree
+cedar-step4-read 核 tip 于 2026-11-30）。
+现行实现依据：`backend/background_tasks.py`（TaskSpec 注册表）、
+`backend/worker.py`（工人进程入口）、`backend/emby_server/scanner.py`、
+`backend/emby_server/enrich_worker.py` 等（逐项见 §2 入口列）。
+
+## 1. 范围与总原则
+
+- 第 4 步把 Python 的**扫描入库、识别、补资料（刮削）**三条线搬到 Go
+  （定格清单第 4 步原文）。归属总账以第 0 步盘点（inventory.md §6）为准：
+  冻结点 = scanner、enrich_*、identify_*、metasources、mounts*、drive_*、
+  transfer*；与 workers-spec §2 表归 4 的 TaskSpec 逐项对账见 §2。
+- **按 Go 惯用形态设计，不平移 Python 结构**（用户 2026-11-29 22:09
+  亲令，长期规矩）：每类任务一个有界 goroutine 池＋channel 派活（背压）、
+  队列认领用 PG 的 `FOR UPDATE SKIP LOCKED`、每任务带 context（可取消/
+  超时/优雅停机）、扇出用 errgroup＋SetLimit、重试指数退避＋随机抖动、
+  外部限流用官方 `x/time/rate`、单任务 panic recover 隔离、slog 结构化
+  日志＋计数器；不用要求自建任务表的重型队列框架。第 3 步框架
+  （internal/workers 的 framework/pool/backoff/foreground/redismini/
+  sysconfig）直接复用，不另起炉灶。
+- **扫描/刮削按 Go 并发模型设计**（定格纪律点名）：目录遍历、Drive
+  Changes 增量、SA 轮询都按 Go 的扇出形态来，不照搬 Python 的线程池/
+  进程池结构（见 §4）。
+- 行为对拍先行：每片搬迁前先钉死现行语义（队列/状态载体、认领、失败
+  与重试、产出落点、DB 写口径），Go 侧写路径逐项对齐；对不齐的进偏差
+  节（格式见 §8），不许静默改口径。表结构全程不动（定格纪律）。
+- 每片先对拍保行为一致，随后**同片内加「强化」小阶段**（用户
+  2026-11-29 19:55 亲令）：只做 Python 做不动的事，并用基准数字验收
+  （同数据同请求，耗时/内存对比入各片规格小节）。
+- **对拍总门（第 4 步总验收口径）**：
+  - 扫描：同库同目录，两边各扫一轮，终态逐项全等——条目集合（guid
+    集合一致）、每条关键字段（library_id / item_type / file_path /
+    drive_file_id / name / production_year / 季集号 / 身份列 /
+    enrich_status / 探测口径列）、清理集合（被删条目一致）、
+    `emby_scan_runs` 统计键全等。
+  - 刮削：同队列种子（识别/刮削两队列各备种子），两边各跑至排空，
+    终态逐条全等——身份列、external_ids、文本字段、图片列与图片入队
+    记录、enrich_status / attempts / next_retry_at 形态。外部源用录制
+    回放（假 TMDB/豆瓣端点按请求回放同一份数据），保证同数据。
+  - 基准红线：入库速度与队列消化速度不低于 Python 现行（扫描速度是
+    用户 2026-09-26 亲定的硬要求）；后台不抢主链路（池/连接池上界＋
+    前台让路闸，沿第 3 步口径）。
+- 切换前 Python 与 Go 不许同时消化同一队列/同一水位（互斥办法逐项写
+  在 §2 表与 §7 闸门清单内）。
+
+## 2. 全量盘点（cedar-stack faf17d78 实查）
+
+盘点口径：workers-spec §2 表归 4 的共 13 项（sa_premint、enrich_worker、
+merge_versions_worker、auto_scan、dynamic_library、change_watcher、
+drive_changes、pan115_mirror、fs_watcher、drive_cred_maintenance、
+transfer_variant、scan_queue 消费者、p115 sidecar 监督），加上不在注册
+表内、但同属扫描/刮削面的：scanner 本体、scan_queue 本体、启动维护扫描
+三件套、metasources 引擎与各源客户端、BYOS 定向扫描。逐项如下
+（切片编号见 §5：S0 凭据地基 / S1 drive_changes / S2 enrich 族 /
+S3 触发与日级件 / S4 scanner 压轴 / 不搬 / 另定）。
+
+### 2.1 扫描入库簇
+
+| # | 项 | 入口（文件/函数） | 触发 | 状态载体 | 外部依赖 | 与已迁工人的边界 | 切片 |
+|---|---|---|---|---|---|---|---|
+| A1 | scanner 本体 | `emby_server/scanner.py`（7988 行）`scan_library_sync(db, library, snapshot, trigger, source_override)`；`_scan_library_body` 为主体 | scan_queue 派发（手动/定时/事件/定向） | `emby_libraries.is_scanning/scan_status/scan_stats`、`emby_scan_runs` 流水、`emby_scan_dirs`＋`directory_scan_snapshots`（目录指纹秒跳）、`emby_items` 全表 | mounts provider `list_dir`（local/rclone/drive/pan115/yun139 五种）、ffprobe/mediainfo 子进程、TMDB（非分层内联刮削时） | 扫描内联探测只探新文件/尺寸变化（`needs_probe`），存量补探归 probe 工人（已迁）；新条目写 `enrich_status=pending` 交 C1；落图入队交图片线（第 2/3 步已迁） | S4 |
+| A2 | scan_queue 本体＋Redis 桥 | `emby_server/scan_queue.py`（1214 行）`enqueue/enqueue_targeted/enqueue_local`；`scan_queue_redis.py`（376 行）；worker.py 直挂 `scan_queue.start_redis_consumer()` | API 进程入队（手动扫描、auto_scan、watcher 族、drive_changes、管理端） | Redis 三键：`aetrix:scan:queue`（list，BLMOVE 原子转移）、`aetrix:scan:processing`（崩溃恢复）、`aetrix:scan:dedup`（set，TTL 1h）；进程内：挂载串行化＋全局并发 `EMBY_SCAN_MAX_PARALLEL`（默认 2）；进度快照进程内＋`scan_progress` | Redis、mounts（挂载 id 解析） | 扫完钩子 `new_media_notify.maybe_notify_new_media`（TG 入库播报，scan_queue.py:1084）随本项一并对齐；进度口径（snapshot/live_payload）管理端在读，字段不许变 | S4 |
+| A3 | auto_scan 定时扫描 | `emby_server/auto_scan.py`（205 行）`start_auto_scan_scheduler()` | daemon 线程 60s tick；到点（`auto_scan_time` 默认 03:00）且当天未跑 → 本节点启用库按 trigger="auto" 入队 | SystemConfig 三键：`auto_scan_enabled`（默认开，业务开关）/`auto_scan_time`/`auto_scan_last_run` | scan_queue（A2）；节点归属（nodes） | 纯调度件，不碰扫描本体；有扫描在跑/排队时整轮跳过 | S3 |
+| A4 | fs_watcher 本机目录监听 | `emby_server/fs_watcher.py`（668 行）`start_fs_watcher()`（watchdog/inotify） | 文件系统事件；1s 防抖＋同库 60s 合并窗口，延迟补发不丢弃 | 进程内（监听集启动时从 DB 库路径重建；大树 degraded 标记进程内）；`FS_WATCH_MAX_SUBDIRS` 默认 2000 超限降级 | inotify（watchdog 库）、scan_queue | 只入队 trigger="fs-event" 的增量扫描，不做遍历重活；降级时靠 A3 兜底 | S3 |
+| A5 | change_watcher 追新 | `emby_server/change_watcher.py`（957 行）`start_chase_new_watcher()` | 周期轮询（`chase_new_interval` 用户可配）：local 用 `find -newermt`、rclone 用 ModTime 窗口，均走 mounts 公共通道（缓存/单飞/限流） | SystemConfig：`chase_new_enabled`（业务开关）/interval/排除库清单；运行历史落 `chase_run` 行；检测本身无游标（时间窗） | mounts provider、scan_queue | 发现新文件 → 整库入队 trigger="chase-new"；新条目刮削由 C1 承接；115 直挂不直接检测（每日扫描兜底） | S3 |
+| A6 | drive_changes 增量发现 | `emby_server/drive_changes.py`（2031 行）`start()` | 守护线程 5 分钟轮询（`DRIVE_CHANGES_INTERVAL` 默认 300s，±20% 抖动为反风控亲定口径） | SystemConfig：`drive_changes_page_token_<drive_id>` 逐盘水位；dead 盘标记进程内（404 退避 24h） | **SA 池（S0）**：`/sa-accounts/sa/*.json` 轮询＋JWT RS256 换 token；rclone.conf 读 team_drive 映射；Drive Changes API | 变化 → walk parents 建路径 → 匹配库 Drive 子目录前缀 → `scan_queue.enqueue_targeted` 定向扫描（无 targeted 时回落整库）；不直接写条目 | S1 |
+| A7 | 启动维护扫描三件套 | `emby_server/maintenance.py` `run_startup_maintenance(scan_owner)` 内：`reset_stale_scan_flags`/`close_stale_scan_runs`/`resume_interrupted_scans` | 进程启动一次；**只许真扫描进程做**（EA 传 False，2026-10-22 双跑事故口径） | `emby_libraries.scan_status/is_scanning`、`emby_scan_runs` | scan_queue（续扫入队） | janitor 本体（已迁，workers-spec §22）明确把这三件留给第 4 步：Go scanner 接管后 scan owner 易主到 Go worker，Python 侧须关（§7） | S4 |
+| A8 | BYOS 定向扫描 | `emby_server/byos_scan.py` `scan_binding`（总开关 `BYOS_SCAN_ENABLED` 默认关） | 绑定事件（绑盘线） | 用户绑定行＋绑定级凭据 | scanner targeted 模式（source_override） | 绑盘已于 2026-11-23 下线、生产无调用：**只搬 A1 的 targeted 模式本体，BYOS 选源层不搬**（随第 7 步下线） | S4（仅 targeted 本体） |
+
+### 2.2 识别/去重簇
+
+| # | 项 | 入口（文件/函数） | 触发 | 状态载体 | 外部依赖 | 与已迁工人的边界 | 切片 |
+|---|---|---|---|---|---|---|---|
+| B1 | merge_versions 版本合并 | `emby_server/merge_versions_worker.py`（895 行）`start()` | 周期线程（`MERGE_VERSIONS_INTERVAL_SEC` 默认 24h）；`MERGE_VERSIONS_ENABLED` 默认开 | SystemConfig `series_merge_*` 开关族；`emby_items.merged_into_id` 物理合并标记 | dedup.pick_primary（主记录选择口径共用） | 数据层物理合并（按 tmdb_id 分组＋union-find 传递闭包；无 tmdb 不合）；展示层去重（readapi，第 2 步已迁）是合并前兜底，不动 | S3 |
+| B2 | 识别路径（分散，不单独立项） | scanner 内联识别（A1，非分层/策略触发时）＋ enrich 识别队列（C1，`enrich_queues.py` 谓词）＋ `identify_two_stage.py`/`identity_gate.py`（绑定判据：任一身份列或 external_ids 在用来源键非空） | 随 A1/C1 | `emby_items` 身份列＋`external_ids`；未定身份走 `metadata_source='none'` 终态/审查 | metasources 引擎（C3）、TMDB（C4）、NFO（`nfo.py`，NFO 管文字口径不变） | 人工认亲任务表 `emby_identify_review_tasks` 由本线写入、管理端处理属第 6 步业务核心，本步只保证写入形态不变 | 随 A1/C1 |
+
+### 2.3 刮削补资料簇（enrich）
+
+| # | 项 | 入口（文件/函数） | 触发 | 状态载体 | 外部依赖 | 与已迁工人的边界 | 切片 |
+|---|---|---|---|---|---|---|---|
+| C1 | enrich_worker 本体 | `emby_server/enrich_worker.py`（7748 行）`start()`；`ENRICH_WORKER` env 默认开 | 常驻：N 个 worker 线程（io_bound，默认 8、上限 16，启动时解析）＋空转 30s 轮询；启动先 `_recover_crashed`＋`_suppress_flood` | `emby_items.enrich_status`（pending/enriching/done/failed）＋`enrich_attempts`/`enrich_claimed_at`（租约）/`next_retry_at`/`enrich_field_refill_done`；**双队列**（`enrich_queues.py`：识别队列＝未绑定 pending、刮削队列＝已绑定 pending；`ENRICH_TWO_QUEUE_ENABLED` 默认开）；组认领（按父级整组 `FOR UPDATE SKIP LOCKED`＋共享一份目录/NFO 上下文；纯继承零网络落 done）；失败 5 次转 failed、退避 60s×2^n；挂载不可用打回 pending 不涨 attempts | TMDB 批量计划（batch_search/batch_details，C4）、metasources 多源采集（C3）、豆瓣兜底（C5）、NFO、mounts（side 文件读取） | 落图决策在本项，编码/落盘/变体归图片线（第 2/3 步已迁，`_enqueue_item_images_after_commit` 入队为界）；演员行写入后 kick refresh_person（已迁，进程外等价口径照第 3 步 §15.4 先例）；单集补全夜间窗口（用户 2026-11-22 亲令已改全天开，配置口径照现行） | S2 |
+| C2 | enrich janitor 环（与 C1 同进程同开关） | `enrich_worker._janitor_loop()` | 周期轮（与 worker 同启停） | 同 C1 状态列 | drive_share（`drive_share_patrol`）、TMDB（dirty_done 复核抽样） | 含：租约回收 `_reclaim_stale`、none/failed 自动重排、field_refill_recovery、`parity_patrol_rescue`（集号对齐救援）、fake_done/merged_pending/dirty_done 三巡检、image_backlog_patrol、**blurhash_patrol**（poster/backdrop 的 blur_hash 补算，probe §10.4 定性归 enrich 的那一半；episode_still 落图时算的是另一半，已迁）、阶段统计发布 Redis `aetrix:enrich:stage_stats`（health 在读，键名口径不许变） | S2 |
+| C3 | metasources 多源引擎 | `emby_server/metasources/`：`engine.py`（按字段先到先得合并＋失败隔离＋external_ids 合并＋中文优先仅作用于 title/overview）、`sources.py`（7 源：tmdb/douban/bangumi/anilist/tvmaze/omdb/tvdb）、`keypool.py`（逐源密钥池：轮换起点＋逐 key 冷却，进程内状态）、`breaker.py`（逐源熔断）、`douban_frodo.py`、`zh_aggregate.py`、`people_scrape.py` | 被 C1（及手动识别、refresh_person）调用，无独立触发 | SystemConfig `meta_source_*` 族（开关/速率/keys）；熔断与冷却为进程内运行时状态（重启重置，与 Python 同口径） | 各源 HTTP API；豆瓣 Frodo 需用户自备 key（env `DOUBAN_FRODO_APIKEY`，内置公开 key 已被豆瓣拒、无 key 时 fail-fast 不发请求——2026-11-30 用户已定演员残余全量走 TMDB，Frodo 腿保持 fail-fast 形态原样搬，不新增能力） | Go 侧已有共享包 `internal/workers/tmdb`、`internal/workers/douban`（第 3 步 §13，为 refresh_person/missing_episodes 而建）是本引擎的子集；本步在共享包上扩齐引擎合并口径与剩余源，不另写第二套 TMDB/豆瓣客户端（横切只许一套） | S0（扩齐）＋S2（接线） |
+| C4 | TMDB 客户端 | `emby_server/tmdb.py` `TmdbClient`（搜索/详情/分集/batch_search/batch_details/find by imdb） | 被 A1/C1/C3/D1 调用 | SystemConfig `tmdb_api_keys`（多 key 文本）；磁盘缓存 `tmdb_cache`（信封格式与 C3 共用） | TMDB API；**请求级令牌桶逐 key 独立**（`ENRICH_TMDB_PER_SEC` 默认 4/s/key，429 自适应降至 1/s；有效上限 = key 数 × 速率）——全站只有一个桶口径，scanner 内联刮削与 enrich 共用 | Go `internal/workers/tmdb` 已对齐核心（key 轮询＋逐 key 冷却＋令牌桶＋L1/L2 磁盘缓存＋熔断）；本步补 batch 与全端点口径，并成为 A1 内联刮削的唯一 TMDB 入口 | S0（补齐） |
+| C5 | 豆瓣网页腿＋altmeta | `emby_server/douban.py`（subject_suggest 搜索＋subject 页 JSON-LD 详情，Chrome UA、默认 1/s 限速、封禁退避喂 metasources 熔断）、`altmeta.py`（同口径兜底：只补标题/年份/海报，只兜底不覆盖） | 被 C1/C3 调用（中文标题优先、TMDB miss 兜底、豆瓣封禁期降级口径在 enrich_worker 内） | 豆瓣封禁期为全局运行时状态（enrich 侧 `_douban_currently_banned` 等） | movie.douban.com（无需 key） | Go `internal/workers/douban` 已对齐限速/封禁退避/熔断；本步补 suggest＋JSON-LD 详情全口径 | S0（补齐） |
+| C6 | 海报/图片补齐决策 | C1 内：`_enrich_season_posters_io`/`_apply_season_posters`、C2 的 image_backlog_patrol、`item_artwork.py` | 随 C1/C2 | `emby_items` 图片列＋`primary_image_source`（#574 口径） | TMDB/豆瓣图片 URL、图床本地目录 | 只搬「决定补哪张、从哪拉」的决策与拉取；编码/WebP/缩略图/落盘一致性归第 2/3 步已迁的图片线，不重做 | S2 |
+
+### 2.4 动态库
+
+| # | 项 | 入口（文件/函数） | 触发 | 状态载体 | 外部依赖 | 与已迁工人的边界 | 切片 |
+|---|---|---|---|---|---|---|---|
+| D1 | dynamic_library 动态库刷新 | `emby_server/dynamic_library.py`（861 行）`start_dynamic_library_scheduler()` | daemon 线程 60s tick；`next_refresh_at` 作租约（claim 推后 30 分钟，崩溃到期自愈）；`ENABLE_DYNAMIC_LIBRARIES` 默认开（总开关，关时 Views/直达一并摘除） | `emby_libraries.dynamic_rule/last_refresh_*/next_refresh_at/refresh_stats`；成员表 `emby_dynamic_library_items`（generation 原子换代，失败保留旧代） | TMDB 榜单（C4）、本地条目条件匹配（身份门同判据） | 成员只是现有条目的快照，条目本体/权限沿用原库（readapi 第 2 步已按此口径读）；封面派生归图片线 | S3 |
+
+### 2.5 供给/凭据簇（§2 表归 4 的剩余项，逐项给去留判断）
+
+| # | 项 | 入口（文件/函数） | 触发 | 状态载体 | 外部依赖 | 判断 |
+|---|---|---|---|---|---|---|
+| E1 | drive_auth SA 池 | `emby_server/drive_auth.py`（849 行）：SA 发现（复用 drive_changes 的 `_discover_sa_files`）、JWT 换 token（`_sa_access_token`）、进程内按 SA 缓存（TTL 55 分钟、剩余 >120s 命中、逐 SA 单飞铸币锁）、配额冷却（`note_sa_cooldown`）、affinity 选号＋随机抖动选号、401 按值失效 | 被调用（streaming/mounts/media_probe/variant_availability/transfer 等 17 个模块 import） | SA JSON 文件（`/sa-accounts/sa/*.json`，100 个号同一谷歌项目）；缓存/冷却全为进程内状态 | Google OAuth token 端点、Drive API | **必搬，S0 地基**（§3） |
+| E2 | sa_premint 预铸 | `background_tasks._start_sa_premint` → `drive_auth.premint_tokens(max_workers=2, stagger)`；env `SA_PREMINT_STARTUP_DELAY_SECONDS`（默认 60）/`SA_PREMINT_STAGGER_SECONDS`（默认 180） | monolith 上下文一次性后台线程（启动延迟＋SA 间错峰） | 同 E1 进程内缓存 | 同 E1 | 随 E1 搬：Go 侧形态 = worker 启动钩子（延迟＋错峰＋有界并发铸满缓存），不单独立项 |
+| E3 | drive_cred_maintenance 用户凭据维护 | `emby_server/drive_oauth.py` `start_drive_cred_maintenance_worker` → `sweep_drive_credentials`；`maint_enabled()` 门控 | worker 周期线程（启动即跑一轮） | 用户 Drive OAuth 凭据行 | Google OAuth | **不搬**：绑盘已于 2026-11-23 下线、播放门禁已改订阅口径，用户凭据线无活功能；随第 7 步下线。保留意见：派 S0 实现单前须以生产实查复核凭据行是否还有活行，有则改判（§9） |
+| E4 | pan115_mirror＋p115 sidecar 监督 | `emby_server/pan115_mirror.py`（478 行）`start()`（`PAN115_MIRROR_ENABLED` 门控）；`p115_sidecar_supervisor.ensure_started()`（worker.py 直挂，`PAN115_SIDECAR_ENABLED` 默认开） | worker 常驻线程＋启动拉起 | `pan115_raw_nodes/pan115_sync_checkpoints/pan115_sync_tasks/pan115_life_events` 四表（代际镜像） | 115 API（sidecar 进程） | **不搬**：115 供给已下线（2026-11-21 实查定版）、生产无 115 挂载；镜像表与 sidecar 随第 7 步下线。Go probe 的 pan115 deferred 随之改记「不搬（供给下线）」，不再算挂账 |
+| E5 | transfer_variant 转存变体守护 | `emby_server/transfer_variant.py`（8681 行）`start_transfer_daemon()`：事件唤醒（Redis publish）＋认领式并行＋60s 兜底扫＋租约回收看门狗＋每日巡检线程；一族 SystemConfig 闸（cross_provider/manifest/preheat 等，默认开） | worker 常驻守护（总闸关时空转） | 转存单/变体状态表族＋租约列 | Drive API（E1）、115/139 provider | **本步只盘点不排期**：它名义归 4（供给簇），实质是「按用户转存副本」的播放供给件，与第 5 步协议面/供给衔接更紧；且生产转存当前停转（副本未在制备）。搬迁时机请 parent 随第 5 步衔接另定，不塞进扫描刮削主线（§9） |
+| E6 | mount_source_credentials 源级凭据 | `emby_server/mount_source_credentials.py`：KEK 文件信封（`kek-v1:`）＋旧密封（`fernet-v1:`）双读、源级行迁移/轮换运维函数；`MOUNT_SOURCE_CREDENTIALS_ENABLED` 默认关 | 被 mounts 读路径调用（仅 scope=source 行） | `mount_credentials` 表＋KEK 文件（`MOUNT_KEK_DIR`，0600、拒符号链接，fail-closed） | 无（本地解密） | 随 S0 做**读取兼容层**（两种密封格式都要能解，口径逐字对齐）；迁移/轮换运维函数不搬（显式运维动作，第 7 步前如需再议） |
+
+## 3. 凭据子系统（S0 地基，本步必须一并解决 SA 池）
+
+### 3.1 结论
+
+**第 4 步一并落地 SA 池凭据层（E1＋E2＋E6 读取层），不等第 6 步。**
+依据：
+
+1. **drive_changes（S1）本身就是 SA 池消费者**：它靠 SA 轮询＋JWT 换
+   token 才能调 Changes API。不搬凭据层，S1 无从搬起——凭据层是第 4 步
+   内部的前置，不是外部依赖。
+2. **probe 的挂账 D-1/D-2/D-3 在等这层**（workers-spec §10.5）：Drive
+   （SA 池）resolve 未移植，致 .strm/Drive 目标探测缺 Bearer 头、变体
+   探活 drive 目标跳过不记账。SA 池落地后三项可全部结案（结案动作在
+   probe/variantprobe 侧补 resolve 接线，属 S0 的收尾小片）。
+3. **scanner 的 drive 直挂来源**（A1 经 mounts 的 drive provider）与
+   第 1 步中继 Drive 腿同样在等这层；先在工人侧落地、把铸币/缓存/冷却
+   口径钉死，后续中继接线（第 5 步衔接）只消费不重写。
+4. 范围可控：SA 池是无 DB 状态的进程内组件（文件发现＋JWT＋缓存＋
+   冷却），对拍面小（见 §6），不是第 6 步那种账目级业务凭据。
+
+**口径冲突明示**：第 1 步规格（relay-spec）第 15 节曾记「真实 SA 池属
+第 6 步」。本规格建议改为第 4 步落地，请 parent 定夺后回写 relay-spec
+口径；第 6 步届时只剩用户域业务凭据（OAuth 绑定等，而绑盘已下线、
+E3 已判不搬，第 6 步凭据面实际已近乎清空）。
+
+### 3.2 Go 侧形态（按 Go 最佳方案，不平移）
+
+- 包位置：`internal/driveauth`（worker 与将来 readapi/relay 共用一套，
+  横切只许一套）；本步先在 cmd/worker 接线。
+- SA 发现：扫 `RCLONE_SA_DIR`（默认 `/sa-accounts`）下 `sa/*.json`，
+  解析 client_email/private_key/project_id；文件增减按目录 mtime 定期
+  重扫（Python 口径为进程内发现，逐项对齐后在偏差节登记）。
+- 铸币：JWT RS256 断言换 access_token——标准库 `crypto/rsa`＋
+  `x/sign` 口径手写断言或 `golang.org/x/oauth2/google`，二选一在实现
+  单定；产出 token 与 Python `cryptography` 路径等价（同端点、同
+  scope、同断言字段）。
+- 缓存：进程内 map（client_email → token/expire），`sync.Mutex`＋逐 SA
+  singleflight 铸币（对应 Python 逐 SA 锁）；TTL 55 分钟、剩余 >120s
+  命中、401 按 token 值失效（不按 email 误删新 token）——逐项对齐
+  drive_auth 头注口径。
+- 选号：affinity 键稳定哈希选号（同亲和键同 SA）＋无亲和时随机选号；
+  **轮询/选号加随机抖动**（反风控亲定纪律，drive_changes 的 ±20%
+  抖动同源）；配额类失败（403/429 quota）记逐 SA 冷却，冷却中跳过、
+  全冷却时仍发（与 keypool「冷却不是锁死」同口径）。
+- premint：worker 启动钩子——延迟（默认 60s）后以有界并发（默认 2）＋
+  SA 间错峰（默认 180s 总窗）铸满缓存；失败只记日志不挡启动。
+- 安全口径：SA 私钥与 token 绝不进日志（只记 sa_log_id 脱敏标识，
+  与 Python 同口径）；凭据原文不落盘、不进规格与 PR 描述。
+
+### 3.3 D-1 挂账的最终处置
+
+| 挂账项 | 处置 |
+|---|---|
+| Drive（SA 池）resolve | S0 落地后结案：probe/variantprobe/scanner 的 drive 目标补 Bearer 头与 resolve 接线（S0 收尾小片） |
+| Pan115 resolve | 改记**不搬（供给下线）**：生产无 115 挂载，deferred 分支永不触发；Go probe 的 deferred 代码保留无害（E4） |
+| yun139 resolve | **继续挂账但缩减**：生产 storage_mounts 只有 rclone 两条、无 yun139 直挂来源，deferred 无损放回口径不变；待真有 yun139 来源接入时另立小片，不阻塞第 4 步收口 |
+
+## 4. Go 侧设计要点（逐簇，只写与 Python 形态不同处）
+
+- **scanner（A1）**：遍历按来源分片扇出（errgroup＋SetLimit，Limit 按
+  挂载串行化口径折算：同挂载的 list_dir 并发 = 1，其余来源并行）；
+  list_dir 走进程内缓存＋singleflight（对应 Python 的目录缓存＋mounts
+  公共通道的缓存/单飞/限流四件套，口径逐项对齐）；解析/指纹/落库三段
+  用 channel 流水（背压），写库批量短事务（对应 Python「IO 在写事务
+  之外、单条短事务」口径，按组批提交）；ffprobe/mediainfo 子进程带
+  context 超时（L-045 头窗口径随 probe 已迁实现共用，不另写一套）。
+- **scan_queue（A2）**：Redis 三键就是现成跨进程契约——Go 消费者
+  BLMOVE 同口径接管，API 侧 Python 入队桥在 S4 期间不变（第 5 步再议
+  入队侧）；进程内调度改为「每任务一个 goroutine＋per-mount 信号量＋
+  全局信号量（默认 2）」，进度快照写回同一口径（管理端读面不变）。
+- **watcher 族（A4/A5/A6）**：fs_watcher 用 `fsnotify` 替代 watchdog
+  （防抖/合并窗口/大树降级口径逐项照搬）；change_watcher 的列举走
+  provider list_dir 扇出＋ModTime 窗口过滤，不再 shell 出 `find`；
+  drive_changes 的 parents walk 用带缓存的并发解析（同轮内同 parent
+  只查一次），轮询抖动保留（反风控）。
+- **enrich（C1/C2）**：直接套第 3 步框架——组认领 = 按父级整组
+  SKIP LOCKED（认领 SQL 口径逐项对齐 `_claim_batch`/`_claim_group_atomic`，
+  含租约列与 claim token 校验）；每组一个 context（组内共享目录/NFO
+  上下文，对应 `_ScanContext`）；TMDB 批量计划保留（batch 先行、逐条
+  兜底）；janitor 环拆成框架内的一个低频 Runner（各巡检按轮次模数
+  触发，口径照 `_janitor_loop`）；夜间窗口/封禁降级等配置热读走
+  sysconfig（第 3 步已有 sysconfig 包）。
+- **metasources（C3–C5）**：在第 3 步共享包上扩：keypool 语义（轮换
+  起点、逐 key 冷却、全冷却仍发）用 `sync.Mutex`＋`x/time/rate` 逐 key
+  桶实现；引擎合并是纯函数（按字段先到先得＋external_ids 并集＋中文
+  优先），天然可对拍；熔断器进程内状态、重启重置，与 Python 同口径。
+- **凭据（E1）**：见 §3.2。
+
+## 5. 切片顺序与理由（先稳妥后核心）
+
+| 片 | 内容 | 前置 | 理由 |
+|---|---|---|---|
+| S0 | 凭据地基：driveauth 包（E1＋E2 premint 钩子＋E6 读取兼容）＋ metasources 共享层补齐（C3 引擎口径、C4 batch、C5 豆瓣详情）＋ probe/variantprobe 的 drive 接线结案 D-1/D-2/D-3 | 无 | 无 DB 写面、消费者明确、对拍面最小；解锁 S1/S2/S4 三片，是全步地基 |
+| S1 | drive_changes（A6） | S0 | 状态只有 page token 水位、产出只是定向扫描入队（扫描本体仍在 Python），是真扫描链上风险最低的一环；先把「增量发现→入队」契约钉死 |
+| S2 | enrich 族（C1＋C2＋C6，C3/C4/C5 接线） | S0 | 状态载体是现成队列（SKIP LOCKED 与第 3 步框架同构）、与 scanner 靠 enrich_status 解耦（SCAN_LAYERED 已分层）；对拍总门可独立验；体量最大但边界最干净，用户最在意的识别口径在此 |
+| S3 | 触发与日级件：auto_scan（A3）、change_watcher（A5）、fs_watcher（A4）、dynamic_library（D1）、merge_versions（B1） | S1（入队契约已钉）、S2（D1 用 C4） | 全是「产出 = 入队/成员表」的轻件；scanner 本体搬迁前先把入队方换完，S4 切换时入队口只剩管理端一路 |
+| S4 | scanner 压轴：scanner 本体（A1）＋scan_queue 消费（A2）＋启动三件套易主（A7）＋targeted 模式（A8 本体） | S1、S2、S3 | 全站写入面最大、与 probe/enrich/图片/通知四方耦合、进程拓扑变化（Go worker 成为 scan owner）；等入队方与下游都稳了再动，对拍总门在此片验收 |
+| 不搬 | E3（用户凭据维护）、E4（115 镜像/sidecar）、A8 的 BYOS 选源层 | — | 功能已下线/无生产调用，随第 7 步下线 |
+| 另定 | E5 transfer_variant | — | 只盘点，时机随第 5 步衔接由 parent 另定 |
+
+- 每片验收红线：对拍总门对应部分全等（§6）＋基准不低于 Python＋
+  回滚演练（关 Go 开关、恢复 Python 侧闸）做完才算切换完成，照第 3 步
+  §5 先例。
+- 冻结纪律：第 4 步开工即冻结上述 Python 文件的新功能（只修 P0/P1 且
+  两边同步），冻结点清单 = inventory.md §6 第 4 步行。
+
+## 6. 对拍判据与基准方法（逐片）
+
+对拍夹具统一放 `tools/workers-parity/` 下按片建目录（照第 3 步先例：
+种子→两边各跑→dump 终态→compare 逐项比对，归一化项必须在夹具
+README 里明示）。
+
+| 片 | 对拍判据 | 基准方法 |
+|---|---|---|
+| S0 | token 缓存行为对拍（假 OAuth 端点录制：铸币次数、命中/失效/冷却/affinity 选号逐项一致）；引擎合并纯函数对拍（同组多源 Hit 输入 → 合并结果逐字段全等）；密封双读对拍（fernet-v1/kek-v1 样本行两边解出同一明文） | 100 SA premint 全程耗时/铸币并发；引擎合并 1 万次耗时（纯函数，无外部 IO） |
+| S1 | 同 page token 起点＋录制的 Changes 变化集，两边产出的定向入队集合全等（库、prefix 集、trigger）；dead 盘退避与抖动分布口径一致（抖动只验区间不验逐值） | 单轮 1 万条变化集处理耗时/内存 |
+| S2 | §1 总门刮削部分：同队列种子（识别/刮削各 ≥25 条，覆盖纯继承、TMDB miss 豆瓣兜底、封禁降级、挂载不可用、5 次失败转 failed 等形态）跑至排空，终态逐条全等；janitor 环各巡检同种子各跑一轮，改动行集全等 | 同队列 300 条（录制回放源）耗时/内存，对照 Python 现行（口径照第 3 步基准先例：含/不含启动开销分别注明） |
+| S3 | 五件逐件：同配置同输入 → 入队集合（A3/A4/A5）/成员表终态（D1）/合并行集（B1）全等 | A5 单轮全库列举耗时；D1 单库刷新耗时；其余调度件只验不劣化 |
+| S4 | §1 总门扫描部分：夹具目录树（本地＋假 rclone provider，万级文件，覆盖新入/变更/删除/脏标题/多集文件/外挂字幕形态）两边各扫一轮，终态逐项全等＋清理集合一致＋scan_runs 统计键全等；再扫第二轮验指纹秒跳（两边第二轮耗时同量级、终态不变） | 万级文件首扫＋二扫耗时/内存；红线 = 不低于 Python（用户硬要求） |
+
+强化小阶段（每片对拍过后、同片内做，数字入各片回填小节）：
+S0：铸币 singleflight＋affinity 命中率统计；S1：parents walk 并发
+缓存；S2：TMDB batch 计划＋组内上下文共享（Python 已有同名优化的，
+只做其做不到的：如逐 key 桶的进程内自适应调速可视化计数）；S3：
+fsnotify 事件合并的进程内零 DB 记账；S4：遍历扇出＋流水线写库。
+不许为了「强化」改对拍口径——强化只动非功能形态，行为变更走偏差节。
+
+## 7. 需要的 cedar-stack 配套改动清单（本单不改，仅登记）
+
+照第 3 步 #590–#593 先例：调度闸 = `background_tasks.py` 加
+`*_in_scheduler_enabled()`（env 默认开）＋启动器关闸日志行＋env.example
+文档行＋闸门单测。逐项：
+
+| # | 项 | 现行停法 | 需要的闸 | 备注 |
+|---|---|---|---|---|
+| 1 | scan_queue 消费者（A2） | 无（worker.py 直挂） | worker.py 直挂处加 env 闸 `SCAN_QUEUE_CONSUMER_IN_SCHEDULER`（默认开） | API 侧 enqueue 桥**不加闸、不改**：Redis 三键是跨进程契约，Go 消费同键即完成切换 |
+| 2 | 启动三件套（A7） | 无（janitor 启动维护内、scan_owner 布尔） | `run_startup_maintenance` 的 scan_owner 在 Python worker 侧可关：env `STARTUP_SCAN_TAKEOVER_IN_SCHEDULER`（默认开） | 防双跑（2026-10-22 EA 事故口径）；Go worker 接管后 Python 侧关此闸、janitor 其余部分已迁不受影响 |
+| 3 | enrich_worker（C1/C2） | **现成**：`ENRICH_WORKER=0`（start() 内判） | 无需新闸 | 注意 monolith 与 worker 两上下文都起 enrich，切换时两处 env 都要关；`_start_enrich` 无条件记 started 的日志形态照旧 |
+| 4 | auto_scan（A3） | 业务开关 `auto_scan_enabled`（用户可配，不许当调度闸用） | 新闸 `AUTO_SCAN_IN_SCHEDULER`（默认开） | — |
+| 5 | change_watcher（A5） | 业务开关 `chase_new_enabled`（同上） | 新闸 `CHASE_NEW_IN_SCHEDULER`（默认开） | — |
+| 6 | fs_watcher（A4） | 无总停法（未启用时自记 not_started） | 新闸 `FS_WATCHER_IN_SCHEDULER`（默认开） | — |
+| 7 | drive_changes（A6） | **现成**：`DRIVE_CHANGES_ENABLED`（模块级 env，默认开） | 无需新闸 | Go 侧用 `GO_WORKER_DRIVE_CHANGES_ENABLED`，切换 = Python 关旧 env＋Go 开新开关 |
+| 8 | merge_versions（B1） | **现成**：`MERGE_VERSIONS_ENABLED`（默认开） | 无需新闸 | 同上形态 |
+| 9 | dynamic_library（D1） | 总开关 `ENABLE_DYNAMIC_LIBRARIES`（关时连读面都摘，不许当调度闸） | 新闸 `DYNAMIC_LIBRARY_IN_SCHEDULER`（默认开） | — |
+| 10 | sa_premint（E2） | 无（monolith 一次性线程） | 新闸 `SA_PREMINT_IN_SCHEDULER`（默认开） | 落点取决于 monolith 上下文在生产实际跑于哪个进程（§9 未知项），派闸门单前先核 |
+| 11 | scanner 本体（A1） | 随 #1（无消费者即无扫描） | 无独立闸 | 管理端手动扫描入队口在 S4 期间仍走 Python API → Redis → Go 消费，口径不变 |
+
+## 8. 偏差登记格式
+
+照 workers-spec §10.5 体例：每片规格小节末尾设备差清单，逐条编号
+`D-<片号>-<序>`，写清：现象（与 Python 的差异）、证据（代码行/对拍
+用例）、影响面、处置（接受/修/挂账）、结案条件。已预知的登记方向：
+SA 发现的重扫口径（§3.2）、抖动类随机口径只验分布不验逐值（§6 S1）、
+Frodo fail-fast 形态原样搬（§2 C3）。不许把行为差异藏进实现里——
+对拍 compare 不为凑绿放宽，差异一律先登记再定夺（第 3 步先例）。
+
+## 9. 未覆盖/未知项
+
+- 生产进程拓扑里 monolith 上下文（`_M`）实际落点未核：sa_premint、
+  auto_scan、dynamic_library、change_watcher、fs_watcher 均有
+  (worker, monolith) 双上下文注册，生产三进程（api/worker/ea）里
+  monolith 路径由哪个进程承载，影响 §7 闸门落点与切换顺序，派实现
+  单前须以生产进程实查为准（本单只读代码、未查生产）。
+- E3 改判条件未核：drive_cred 用户凭据行在绑盘下线后是否还有活行，
+  未查生产 DB；S0 派单前 parent 复核一次即可定 E3 生死。
+- EA 进程与扫描的关系只核到「EA 不做启动三件套（scan_owner=False）」；
+  EA 是否消费 scan 队列、是否入队，未逐行核。
+- metasources 的 `zh_aggregate.py`、`people_scrape.py` 未细读：前者是
+  中文聚合源、后者与 refresh_person（已迁）的边界（演员刮削的归属）
+  待 S2 派单前细盘。
+- transfer_variant（E5）去留与搬迁时机未定：本规格只盘点，parent
+  随第 5 步衔接另定；其 8681 行内的子件（preheat/manifest/cross
+  provider）未逐件细盘。
+- scanner 的库级扫描预设（`library_scan_presets`，L10 策略挂快照）
+  与 scan_instrument 进度包装未细盘，S4 派单前补。
+- §3.1 的口径冲突（SA 池第 4 步 vs relay-spec 第 15 节的第 6 步）
+  待 parent 定夺后回写两处规格。
