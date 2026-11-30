@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"golang.org/x/image/draw"
@@ -13,7 +14,45 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/sync/errgroup"
 )
+
+// renderBands 是渲染内部的行分带并行度（有界：min(8, GOMAXPROCS)）。
+// 全画布逐像素效果（暗角/底影/微光/渐隐/混合）按行分带并发，数学
+// 口径与串行逐行完全一致，只改调度不改结果。
+func renderBands(n int) int {
+	b := runtime.GOMAXPROCS(0)
+	if b > 8 {
+		b = 8
+	}
+	if b > n {
+		b = n
+	}
+	if b < 1 {
+		b = 1
+	}
+	return b
+}
+
+// parallelBands 把 [0,n) 切成若干连续带并发执行 fn(lo,hi)。
+// fn 只许写自己带内的行（不同带写不相交的像素行，安全）。
+func parallelBands(n int, fn func(lo, hi int)) {
+	bands := renderBands(n)
+	if bands <= 1 {
+		fn(0, n)
+		return
+	}
+	step := (n + bands - 1) / bands
+	var g errgroup.Group
+	for lo := 0; lo < n; lo += step {
+		lo, hi := lo, min(lo+step, n)
+		g.Go(func() error {
+			fn(lo, hi)
+			return nil
+		})
+	}
+	_ = g.Wait()
+}
 
 // 本文件是渲染的底层工具：像素合成、几何效果（暗角/底影/微光/渐隐/
 // 投影/圆角边框）、cover-fit 裁切、字体加载与排字。效果参数逐项对
@@ -33,12 +72,14 @@ var (
 func toOpaque(src image.Image) *image.RGBA {
 	b := src.Bounds()
 	out := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	for y := 0; y < b.Dy(); y++ {
-		for x := 0; x < b.Dx(); x++ {
-			c := color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
-			out.SetRGBA(x, y, color.RGBA{c.R, c.G, c.B, 255})
+	parallelBands(b.Dy(), func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < b.Dx(); x++ {
+				c := color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+				out.SetRGBA(x, y, color.RGBA{c.R, c.G, c.B, 255})
+			}
 		}
-	}
+	})
 	return out
 }
 
@@ -101,14 +142,16 @@ func coverFit(src image.Image, boxW, boxH int, anchor float64) *image.RGBA {
 // blendSolid 复刻 Image.blend(img, solid, alpha)：逐通道线性混合。
 func blendSolid(img *image.RGBA, c color.RGBA, alpha float64) {
 	b := img.Bounds()
-	for y := 0; y < b.Dy(); y++ {
-		for x := 0; x < b.Dx(); x++ {
-			i := img.PixOffset(x, y)
-			img.Pix[i+0] = uint8(float64(img.Pix[i+0])*(1-alpha) + float64(c.R)*alpha)
-			img.Pix[i+1] = uint8(float64(img.Pix[i+1])*(1-alpha) + float64(c.G)*alpha)
-			img.Pix[i+2] = uint8(float64(img.Pix[i+2])*(1-alpha) + float64(c.B)*alpha)
+	parallelBands(b.Dy(), func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < b.Dx(); x++ {
+				i := img.PixOffset(x, y)
+				img.Pix[i+0] = uint8(float64(img.Pix[i+0])*(1-alpha) + float64(c.R)*alpha)
+				img.Pix[i+1] = uint8(float64(img.Pix[i+1])*(1-alpha) + float64(c.G)*alpha)
+				img.Pix[i+2] = uint8(float64(img.Pix[i+2])*(1-alpha) + float64(c.B)*alpha)
+			}
 		}
-	}
+	})
 }
 
 // applyVignette 复刻 _apply_vignette：椭圆亮区＋高斯模糊的暗角。
@@ -120,65 +163,73 @@ func applyVignette(img *image.RGBA, strength float64) {
 	small := image.NewGray(image.Rect(0, 0, mw, mh))
 	cx, cy := float64(w)/2, float64(h)/2
 	rx, ry := 0.75*float64(w), 1.05*float64(h)
-	for y := 0; y < mh; y++ {
-		for x := 0; x < mw; x++ {
-			fx := (float64(x) + 0.5) * 8
-			fy := (float64(y) + 0.5) * 8
-			dx := (fx - cx) / rx
-			dy := (fy - cy) / ry
-			if dx*dx+dy*dy <= 1 {
-				small.SetGray(x, y, color.Gray{255})
+	parallelBands(mh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < mw; x++ {
+				fx := (float64(x) + 0.5) * 8
+				fy := (float64(y) + 0.5) * 8
+				dx := (fx - cx) / rx
+				dy := (fy - cy) / ry
+				if dx*dx+dy*dy <= 1 {
+					small.SetGray(x, y, color.Gray{255})
+				}
 			}
 		}
-	}
+	})
 	mask := image.NewGray(image.Rect(0, 0, w, h))
 	draw.BiLinear.Scale(mask, mask.Bounds(), small, small.Bounds(), draw.Src, nil)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			v := float64(mask.GrayAt(x, y).Y)
-			inv := int((1 - v/255) * 255 * strength)
-			if inv <= 0 {
-				continue
+	parallelBands(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < w; x++ {
+				v := float64(mask.GrayAt(x, y).Y)
+				inv := int((1 - v/255) * 255 * strength)
+				if inv <= 0 {
+					continue
+				}
+				i := img.PixOffset(x, y)
+				keep := 255 - inv
+				img.Pix[i+0] = uint8(int(img.Pix[i+0]) * keep / 255)
+				img.Pix[i+1] = uint8(int(img.Pix[i+1]) * keep / 255)
+				img.Pix[i+2] = uint8(int(img.Pix[i+2]) * keep / 255)
 			}
-			i := img.PixOffset(x, y)
-			keep := 255 - inv
-			img.Pix[i+0] = uint8(int(img.Pix[i+0]) * keep / 255)
-			img.Pix[i+1] = uint8(int(img.Pix[i+1]) * keep / 255)
-			img.Pix[i+2] = uint8(int(img.Pix[i+2]) * keep / 255)
 		}
-	}
+	})
 }
 
 // bottomShade 复刻 _bottom_shade：底部渐变压暗（指数 1.7）。
 func bottomShade(img *image.RGBA, topRatio float64, alpha int) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	for y := 0; y < h; y++ {
-		t := (float64(y)/float64(h) - topRatio) / (1 - topRatio)
-		if t < 0 {
-			t = 0
+	parallelBands(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			t := (float64(y)/float64(h) - topRatio) / (1 - topRatio)
+			if t < 0 {
+				t = 0
+			}
+			a := int(float64(alpha) * math.Pow(t, 1.7))
+			if a <= 0 {
+				continue
+			}
+			for x := 0; x < w; x++ {
+				blendOver(img, x, y, 5, 8, 14, a)
+			}
 		}
-		a := int(float64(alpha) * math.Pow(t, 1.7))
-		if a <= 0 {
-			continue
-		}
-		for x := 0; x < w; x++ {
-			blendOver(img, x, y, 5, 8, 14, a)
-		}
-	}
+	})
 }
 
 // topGlow 复刻 filmstrip 的顶部微光：(70,90,130) 自顶部向下衰减。
 func topGlow(img *image.RGBA) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	for y := 0; y < h; y++ {
-		a := int(26 * math.Max(0, 1-float64(y)/(float64(h)*0.7)))
-		if a <= 0 {
-			continue
+	parallelBands(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			a := int(26 * math.Max(0, 1-float64(y)/(float64(h)*0.7)))
+			if a <= 0 {
+				continue
+			}
+			for x := 0; x < w; x++ {
+				blendOver(img, x, y, 70, 90, 130, a)
+			}
 		}
-		for x := 0; x < w; x++ {
-			blendOver(img, x, y, 70, 90, 130, a)
-		}
-	}
+	})
 }
 
 // fadeEdge 复刻 poster 模板面板右缘渐隐：220px 宽、alpha 按
@@ -207,15 +258,17 @@ func fadeEdge(img *image.RGBA, x0 int) {
 		smoothed[i] = sum / n
 	}
 	h := img.Bounds().Dy()
-	for dx := 0; dx < width; dx++ {
-		a := smoothed[dx]
-		if a <= 0 {
-			continue
+	parallelBands(width, func(x0b, x1b int) {
+		for dx := x0b; dx < x1b; dx++ {
+			a := smoothed[dx]
+			if a <= 0 {
+				continue
+			}
+			for y := 0; y < h; y++ {
+				blendOver(img, x0+dx, y, colInk.R, colInk.G, colInk.B, a)
+			}
 		}
-		for y := 0; y < h; y++ {
-			blendOver(img, x0+dx, y, colInk.R, colInk.G, colInk.B, a)
-		}
-	}
+	})
 }
 
 // sdRoundedRect 是圆角矩形的有向距离场（中心 cx,cy，半宽高 hx,hy，
@@ -308,30 +361,34 @@ func dropShadow(img *image.RGBA, box image.Rectangle) {
 	cy := float64(box.Min.Y+box.Max.Y)/2 + yOffset - float64(ly0)
 	hx := float64(box.Dx()) / 2
 	hy := float64(box.Dy()) / 2
-	for y := 0; y < lh; y++ {
-		for x := 0; x < lw; x++ {
-			d := sdRoundedRect(float64(x)+0.5, float64(y)+0.5, cx, cy, hx, hy, radius)
-			a := 0.5 - d
-			if a < 0 {
-				a = 0
+	parallelBands(lh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < lw; x++ {
+				d := sdRoundedRect(float64(x)+0.5, float64(y)+0.5, cx, cy, hx, hy, radius)
+				a := 0.5 - d
+				if a < 0 {
+					a = 0
+				}
+				if a > 1 {
+					a = 1
+				}
+				mask.SetGray(x, y, color.Gray{uint8(a * 255)})
 			}
-			if a > 1 {
-				a = 1
-			}
-			mask.SetGray(x, y, color.Gray{uint8(a * 255)})
 		}
-	}
+	})
 	for i := 0; i < 3; i++ {
 		mask = boxBlurGray(mask, blurRad/3)
 	}
-	for y := 0; y < lh; y++ {
-		for x := 0; x < lw; x++ {
-			a := int(mask.GrayAt(x, y).Y) * opacity / 255
-			if a > 0 {
-				blendOver(img, lx0+x, ly0+y, 0, 0, 0, a)
+	parallelBands(lh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < lw; x++ {
+				a := int(mask.GrayAt(x, y).Y) * opacity / 255
+				if a > 0 {
+					blendOver(img, lx0+x, ly0+y, 0, 0, 0, a)
+				}
 			}
 		}
-	}
+	})
 }
 
 // strokeRoundedRect 复刻海报卡片的圆角细边框（radius=10、线宽 2、
@@ -347,21 +404,23 @@ func strokeRoundedRect(img *image.RGBA, box image.Rectangle, radius, width int, 
 	hx := float64(box.Dx()) / 2
 	hy := float64(box.Dy()) / 2
 	half := float64(width) / 2
-	for y := ly0; y < ly1; y++ {
-		for x := lx0; x < lx1; x++ {
-			d := math.Abs(sdRoundedRect(float64(x)+0.5, float64(y)+0.5, cx, cy, hx, hy, float64(radius)))
-			cov := half + 0.5 - d
-			if cov < 0 {
-				cov = 0
-			}
-			if cov > 1 {
-				cov = 1
-			}
-			if cov > 0 {
-				blendOver(img, x, y, 255, 255, 255, int(cov*float64(alpha)))
+	parallelBands(ly1-ly0, func(y0, y1 int) {
+		for y := ly0 + y0; y < ly0+y1; y++ {
+			for x := lx0; x < lx1; x++ {
+				d := math.Abs(sdRoundedRect(float64(x)+0.5, float64(y)+0.5, cx, cy, hx, hy, float64(radius)))
+				cov := half + 0.5 - d
+				if cov < 0 {
+					cov = 0
+				}
+				if cov > 1 {
+					cov = 1
+				}
+				if cov > 0 {
+					blendOver(img, x, y, 255, 255, 255, int(cov*float64(alpha)))
+				}
 			}
 		}
-	}
+	})
 }
 
 // drawLineH 画一条水平线（填充矩形近似 PIL 的 line+width）。
@@ -459,8 +518,17 @@ func (l *fontLoader) face(size int, bold bool) font.Face {
 	return face
 }
 
+// faceDrawMu 串行化一切 Face 的量测与排字：opentype.Face 内部有
+// 字形掩膜缓存、不支持并发使用——两个 goroutine 同时拿缓存里的
+// 同一个 Face 排字会在 image/draw.drawGlyphOver 里 index out of
+// range（2026-11-30 并发压测实证：30 库并发 4 偶发 panic 丢库）。
+// 排字只占单张渲染的一小部分，串行化对吞吐无感。
+var faceDrawMu sync.Mutex
+
 // measureText 量字符串的排印宽度（像素）。
 func measureText(face font.Face, s string) float64 {
+	faceDrawMu.Lock()
+	defer faceDrawMu.Unlock()
 	d := &font.Drawer{Face: face}
 	return float64(d.MeasureString(s)) / 64
 }
@@ -468,6 +536,12 @@ func measureText(face font.Face, s string) float64 {
 // drawText 在 (x, y) 处排字：y 的口径与 PIL draw.text 默认锚点一致
 // （ascender 顶端），内部换算到基线。
 func drawText(dst *image.RGBA, text string, face font.Face, x, y float64, c color.Color) {
+	faceDrawMu.Lock()
+	defer faceDrawMu.Unlock()
+	drawTextLocked(dst, text, face, x, y, c)
+}
+
+func drawTextLocked(dst *image.RGBA, text string, face font.Face, x, y float64, c color.Color) {
 	m := face.Metrics()
 	d := &font.Drawer{
 		Dst:  dst,
@@ -483,10 +557,13 @@ func drawText(dst *image.RGBA, text string, face font.Face, x, y float64, c colo
 
 // drawSpacedText 复刻 _spaced_text：逐字排字距。
 func drawSpacedText(dst *image.RGBA, text string, face font.Face, x, y float64, c color.Color, spacing float64) {
+	faceDrawMu.Lock()
+	defer faceDrawMu.Unlock()
 	cx := x
 	for _, ch := range text {
 		s := string(ch)
-		drawText(dst, s, face, cx, y, c)
-		cx += measureText(face, s) + spacing
+		drawTextLocked(dst, s, face, cx, y, c)
+		d := &font.Drawer{Face: face}
+		cx += float64(d.MeasureString(s))/64 + spacing
 	}
 }

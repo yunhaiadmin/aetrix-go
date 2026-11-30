@@ -14,13 +14,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gen2brain/webp"
 	_ "golang.org/x/image/bmp" // 解码广度对齐 Pillow
 	"golang.org/x/image/font"
 	_ "golang.org/x/image/tiff" // 解码广度对齐 Pillow
+	"golang.org/x/sync/errgroup"
 
 	_ "image/gif"  // 注册 GIF 解码
 	_ "image/jpeg" // 注册 JPEG 解码
@@ -84,13 +87,15 @@ func RenderText(text, libraryName, mediaType string, year int) string {
 }
 
 // FileRenderer 是默认 Renderer：从本地文件/远程 URL 取图、拼图、
-// 编码 WebP。
+// 编码 WebP。本地来源图的解码结果进程内缓存（同一批库共享海报时
+// 不重复解码）；字体 Face 由 fontLoader 缓存。
 type FileRenderer struct {
 	cfg    Config
 	fonts  *fontLoader
 	client *http.Client
 	now    func() time.Time
 	log    *slog.Logger
+	cache  *srcCache
 }
 
 // NewFileRenderer 建默认渲染器。
@@ -101,7 +106,64 @@ func NewFileRenderer(cfg Config) *FileRenderer {
 		client: &http.Client{Timeout: 15 * time.Second},
 		now:    time.Now,
 		log:    slog.Default().With("runner", "cover_daily_rotation"),
+		cache:  newSrcCache(),
 	}
+}
+
+// srcCache 是本地来源图的进程内解码缓存：键＝路径＋大小＋mtime
+// （文件被替换即失效），上限 128MiB（按 RGBA 估算），超限整表
+// 清空（简单有界，不做 LRU 链表）。远程 URL 不缓存（每次现拉，
+// 与 Python 一致）。缓存的图解码后只读（coverFit/toOpaque 只读
+// 源图），并发安全。
+const srcCacheMaxBytes = 128 << 20
+
+type srcCache struct {
+	mu    sync.Mutex
+	items map[string]*srcCacheItem
+	bytes int64
+}
+
+type srcCacheItem struct {
+	img   image.Image
+	bytes int64
+}
+
+func newSrcCache() *srcCache {
+	return &srcCache{items: make(map[string]*srcCacheItem)}
+}
+
+func (c *srcCache) get(key string) image.Image {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if it, ok := c.items[key]; ok {
+		return it.img
+	}
+	return nil
+}
+
+func (c *srcCache) put(key string, img image.Image) {
+	if c == nil {
+		return
+	}
+	b := img.Bounds()
+	est := int64(b.Dx()) * int64(b.Dy()) * 4
+	if est > srcCacheMaxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.items[key]; ok {
+		c.bytes -= old.bytes
+	}
+	if c.bytes+est > srcCacheMaxBytes {
+		c.items = make(map[string]*srcCacheItem)
+		c.bytes = 0
+	}
+	c.items[key] = &srcCacheItem{img: img, bytes: est}
+	c.bytes += est
 }
 
 // RenderCover 复刻 render_cover_bytes＋regenerate_cover_for_library
@@ -194,8 +256,8 @@ func (fr *FileRenderer) renderCollage(ctx context.Context, posters []string, bac
 
 // openSource 复刻 _open_source：本地路径直接读、远程 URL 现下载
 // （15 秒超时、跟随跳转、HTTP >=400 视为失败）；打不开返回 nil。
+// 本地文件走进程内解码缓存（键含大小＋mtime，文件变了自动失效）。
 func (fr *FileRenderer) openSource(ctx context.Context, src string) image.Image {
-	var data []byte
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
 		if err != nil {
@@ -209,70 +271,115 @@ func (fr *FileRenderer) openSource(ctx context.Context, src string) image.Image 
 		if resp.StatusCode >= 400 {
 			return nil
 		}
-		data, err = io.ReadAll(resp.Body)
+		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return nil
 		}
-	} else {
-		var err error
-		data, err = os.ReadFile(src)
+		img, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil
 		}
+		return img
+	}
+	var cacheKey string
+	if fi, err := os.Stat(src); err == nil && fi.Mode().IsRegular() {
+		cacheKey = src + "|" + strconv.FormatInt(fi.Size(), 10) +
+			"|" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
+		if img := fr.cache.get(cacheKey); img != nil {
+			return img
+		}
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return nil
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil
 	}
+	if cacheKey != "" {
+		fr.cache.put(cacheKey, img)
+	}
 	return img
 }
 
-// posterCard 复刻 _poster_card：投影＋本体＋细边框；打不开返回 false
-// （调用方的排布位置照常推进，与 Python 一致）。
-func (fr *FileRenderer) posterCard(ctx context.Context, canvas *image.RGBA, src string, box image.Rectangle, borderAlpha int) bool {
+// prepareCard 并发准备一张海报卡片：取图＋cover-fit（纯计算，不
+// 碰画布，可并发）；打不开返回 nil（调用方照常推进排布位置，与
+// Python 一致）。
+func (fr *FileRenderer) prepareCard(ctx context.Context, src string, box image.Rectangle) *image.RGBA {
 	srcImg := fr.openSource(ctx, src)
 	if srcImg == nil {
-		return false
+		return nil
 	}
-	card := coverFit(toOpaque(srcImg), box.Dx(), box.Dy(), 0.5)
+	return coverFit(toOpaque(srcImg), box.Dx(), box.Dy(), 0.5)
+}
+
+// placeCard 把准备好的卡片合成到画布：投影＋本体＋细边框（须在
+// 画布上按模板顺序串行执行，保证合成次序与 Python 一致）。
+func (fr *FileRenderer) placeCard(canvas *image.RGBA, card *image.RGBA, box image.Rectangle, borderAlpha int) {
+	if card == nil {
+		return
+	}
 	dropShadow(canvas, box)
 	paste(canvas, card, box.Min.X, box.Min.Y)
 	strokeRoundedRect(canvas, box, 10, 2, borderAlpha)
-	return true
 }
 
 // templateVisual 复刻 _template_visual：宽底图压暗铺满＋三张海报
-// 右侧错落＋左下角大标题。
+// 右侧错落＋左下角大标题。底图与卡片的取图/缩放并发准备（任务数
+// ≤1+海报数，天生有界），合成仍按 Python 的次序串行执行。
 func (fr *FileRenderer) templateVisual(ctx context.Context, canvas *image.RGBA, posters []string, backdrop, titleText, subText string) {
-	var bgImg image.Image
-	if backdrop != "" {
-		bgImg = fr.openSource(ctx, backdrop)
-	}
-	if bgImg == nil {
-		bgImg = fr.openSource(ctx, posters[0])
-	}
-	if bgImg == nil {
-		fillAll(canvas, colInk)
-	} else {
-		bg := coverFit(toOpaque(bgImg), CanvasW, CanvasH, 0.42)
-		blendSolid(bg, color.RGBA{8, 10, 16, 255}, 0.38)
-		applyVignette(bg, 0.5)
-		paste(canvas, bg, 0, 0)
-	}
-	bottomShade(canvas, 0.5, 215)
-
 	pw, ph, gap := 300, 450, 36
 	count := len(posters)
 	total := count*pw + (count-1)*gap
-	x := CanvasW - total - 90
+	x0 := CanvasW - total - 90
 	baseTop := 150
-	for i, src := range posters {
+	boxes := make([]image.Rectangle, count)
+	for i := range posters {
 		top := baseTop
 		if !(count == 1 || i == count/2) {
 			top += 46
 		}
-		fr.posterCard(ctx, canvas, src, image.Rect(x, top, x+pw, top+ph), 40)
-		x += pw + gap
+		x := x0 + i*(pw+gap)
+		boxes[i] = image.Rect(x, top, x+pw, top+ph)
+	}
+
+	var bg *image.RGBA
+	cards := make([]*image.RGBA, count)
+	var g errgroup.Group
+	g.Go(func() error {
+		var bgImg image.Image
+		if backdrop != "" {
+			bgImg = fr.openSource(ctx, backdrop)
+		}
+		if bgImg == nil {
+			bgImg = fr.openSource(ctx, posters[0])
+		}
+		if bgImg != nil {
+			fitted := coverFit(toOpaque(bgImg), CanvasW, CanvasH, 0.42)
+			blendSolid(fitted, color.RGBA{8, 10, 16, 255}, 0.38)
+			applyVignette(fitted, 0.5)
+			bg = fitted
+		}
+		return nil
+	})
+	for i, src := range posters {
+		i, src := i, src
+		g.Go(func() error {
+			cards[i] = fr.prepareCard(ctx, src, boxes[i])
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	if bg == nil {
+		fillAll(canvas, colInk)
+	} else {
+		paste(canvas, bg, 0, 0)
+	}
+	bottomShade(canvas, 0.5, 215)
+	for i, box := range boxes {
+		fr.placeCard(canvas, cards[i], box, 40)
 	}
 
 	var titleFace, subFace font.Face
@@ -297,32 +404,54 @@ func (fr *FileRenderer) templateVisual(ctx context.Context, canvas *image.RGBA, 
 }
 
 // templatePoster 复刻 _template_poster：左侧深色面板排印＋右侧宽图
-// 满幅＋三张小海报面板内居中。
+// 满幅＋三张小海报面板内居中。底图与卡片并发准备、串行合成。
 func (fr *FileRenderer) templatePoster(ctx context.Context, canvas *image.RGBA, posters []string, backdrop, titleText, subText string) {
 	rightW := 1180
 	panelW := CanvasW - rightW + 60 // 800，含 60px 衔接带
-	var bgImg image.Image
-	if backdrop != "" {
-		bgImg = fr.openSource(ctx, backdrop)
-	}
-	if bgImg == nil && len(posters) > 0 {
-		bgImg = fr.openSource(ctx, posters[0])
-	}
-	if bgImg != nil {
-		bg := coverFit(toOpaque(bgImg), rightW, CanvasH, 0.45)
-		applyVignette(bg, 0.35)
-		paste(canvas, bg, CanvasW-rightW, 0)
-	}
-	fillRect(canvas, 0, 0, panelW, CanvasH, colInk)
-	fadeEdge(canvas, CanvasW-rightW-160)
-
 	pw, ph, gap := 180, 270, 26
 	count := len(posters)
 	total := count*pw + max(0, count-1)*gap
 	x0 := (panelW - total) / 2
-	for i, src := range posters {
+	boxes := make([]image.Rectangle, count)
+	for i := range posters {
 		x := x0 + i*(pw+gap)
-		fr.posterCard(ctx, canvas, src, image.Rect(x, 620, x+pw, 620+ph), 36)
+		boxes[i] = image.Rect(x, 620, x+pw, 620+ph)
+	}
+
+	var bg *image.RGBA
+	cards := make([]*image.RGBA, count)
+	var g errgroup.Group
+	g.Go(func() error {
+		var bgImg image.Image
+		if backdrop != "" {
+			bgImg = fr.openSource(ctx, backdrop)
+		}
+		if bgImg == nil && len(posters) > 0 {
+			bgImg = fr.openSource(ctx, posters[0])
+		}
+		if bgImg != nil {
+			fitted := coverFit(toOpaque(bgImg), rightW, CanvasH, 0.45)
+			applyVignette(fitted, 0.35)
+			bg = fitted
+		}
+		return nil
+	})
+	for i, src := range posters {
+		i, src := i, src
+		g.Go(func() error {
+			cards[i] = fr.prepareCard(ctx, src, boxes[i])
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	if bg != nil {
+		paste(canvas, bg, CanvasW-rightW, 0)
+	}
+	fillRect(canvas, 0, 0, panelW, CanvasH, colInk)
+	fadeEdge(canvas, CanvasW-rightW-160)
+	for i, box := range boxes {
+		fr.placeCard(canvas, cards[i], box, 36)
 	}
 
 	pad := 70
@@ -353,10 +482,24 @@ func (fr *FileRenderer) templateFilmstrip(ctx context.Context, canvas *image.RGB
 	pw, ph, gap := 300, 450, 44
 	count := len(posters)
 	total := count*pw + (count-1)*gap
-	x := (CanvasW - total) / 2
-	for _, src := range posters {
-		fr.posterCard(ctx, canvas, src, image.Rect(x, 170, x+pw, 170+ph), 30)
-		x += pw + gap
+	x0 := (CanvasW - total) / 2
+	boxes := make([]image.Rectangle, count)
+	for i := range posters {
+		x := x0 + i*(pw+gap)
+		boxes[i] = image.Rect(x, 170, x+pw, 170+ph)
+	}
+	cards := make([]*image.RGBA, count)
+	var g errgroup.Group
+	for i, src := range posters {
+		i, src := i, src
+		g.Go(func() error {
+			cards[i] = fr.prepareCard(ctx, src, boxes[i])
+			return nil
+		})
+	}
+	_ = g.Wait()
+	for i, box := range boxes {
+		fr.placeCard(canvas, cards[i], box, 30)
 	}
 
 	var titleFace, subFace font.Face
