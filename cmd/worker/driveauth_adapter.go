@@ -80,11 +80,12 @@ func (a driveAuthAdapter) APIGet(ctx context.Context, token, rawURL string, para
 }
 
 // buildDriveAuth 建全进程共享的 SA 凭据池（横切只许一套）：PROBE /
-// VARIANT_PROBE 任一点亮时建，注入两者的 probe.Config / Runner；
-// 同时挂 premint 启动钩子（E2）与 Drive API QPS 配置来源
-// （SystemConfig 的 drive_api_qps 键，30 秒节流在 driveauth 内）。
+// VARIANT_PROBE / DRIVE_CHANGES 任一点亮时建，probe 侧经适配器注入、
+// drivechanges 直接用底层池；同时挂 premint 启动钩子（E2）与 Drive
+// API QPS 配置来源（SystemConfig 的 drive_api_qps 键，30 秒节流在
+// driveauth 内）。
 // syscfg 用调用方给的任一 SysConfig（同一 DB 的 system_configs）。
-func buildDriveAuth(ctx context.Context, getenv func(string) string, syscfg *workers.SysConfig) probe.DriveAuth {
+func buildDriveAuth(ctx context.Context, getenv func(string) string, syscfg *workers.SysConfig) (probe.DriveAuth, *driveauth.Pool) {
 	pool := driveauth.New(driveauth.ConfigFromEnv(getenv))
 	if syscfg != nil {
 		pool.SetQPSProvider(func() (float64, bool) {
@@ -100,5 +101,5 @@ func buildDriveAuth(ctx context.Context, getenv func(string) string, syscfg *wor
 		})
 	}
 	pool.StartPremintHook(ctx, driveauth.PremintEnvFromEnv(getenv))
-	return driveAuthAdapter{pool: pool}
+	return driveAuthAdapter{pool: pool}, pool
 }
