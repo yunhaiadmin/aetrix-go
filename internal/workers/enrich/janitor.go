@@ -1,0 +1,848 @@
+package enrich
+
+// janitor.go 对应 enrich_worker 的 janitor 环：租约回收（claim.go）、
+// none/failed 定时回捞、P5 field_refill 回捞、奇偶归一（写库触发 + 巡检）、
+// fake_done / merged_pending / dirty_done 巡检、图片补下载、BlurHash 补算、
+// 启动 _suppress_flood。Drive 分享巡检不在 S2 范围（D-S2-6 只留调用位）；
+// stage_stats Redis 发布无 Go 侧 Redis 客户端，跳过（D-S2-16）。
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
+)
+
+// ---------- 奇偶双倍编号归一 ----------
+
+var (
+	parityMu   sync.Mutex
+	parityDone = map[[2]int64]bool{}
+)
+
+func parityMark(key [2]int64) bool {
+	parityMu.Lock()
+	defer parityMu.Unlock()
+	if parityDone[key] {
+		return false
+	}
+	if len(parityDone) >= 5000 {
+		parityDone = map[[2]int64]bool{}
+	}
+	parityDone[key] = true
+	return true
+}
+
+func parityUnmark(key [2]int64) {
+	parityMu.Lock()
+	delete(parityDone, key)
+	parityMu.Unlock()
+}
+
+// maybeParityRenumberSeason 对应 _maybe_parity_renumber_season（写库触发点）。
+// 异常时清掉 DONE 标记以便下轮重试（与 Python apply 侧兜底同口径）。
+func (e *Env) maybeParityRenumberSeason(ctx context.Context, q Querier, it *Item) {
+	defer func() {
+		if recover() != nil {
+			if sid, sno := it.Int("series_id"), it.Int("season_number"); sid != 0 {
+				parityUnmark([2]int64{sid, sno})
+			}
+		}
+	}()
+	sid, sno := it.Int("series_id"), it.Int("season_number")
+	if sid == 0 || it.Get("season_number") == nil {
+		return
+	}
+	_, _ = e.parityRenumberSeason(ctx, q, sid, sno)
+}
+
+// parityRenumberSeason 归一本体（巡检与写库共用）。返回是否执行了归一。
+func (e *Env) parityRenumberSeason(ctx context.Context, q Querier, seriesID, seasonNo int64) (bool, error) {
+	key := [2]int64{seriesID, seasonNo}
+	if !parityMark(key) {
+		return false, nil
+	}
+	series, err := LoadItem(ctx, q, seriesID)
+	if err != nil || series == nil {
+		return false, nil
+	}
+	tmdbID := strings.TrimSpace(series.Str("tmdb_id"))
+	if tmdbID == "" {
+		return false, nil
+	}
+	eps, err := e.TMDB.SeasonEpisodes(ctx, tmdbID, int(seasonNo))
+	if err != nil || len(eps) == 0 {
+		return false, nil
+	}
+	tmdbNums := map[int64]bool{}
+	for _, ep := range eps {
+		epm, _ := ep.(map[string]any)
+		if v := anyInt(epm["episode_number"]); v != nil {
+			tmdbNums[int64(*v)] = true
+		}
+	}
+	n := int64(len(tmdbNums))
+	if n <= 0 {
+		return false, nil
+	}
+	rows, err := q.Query(ctx, `
+		SELECT id, episode_number, COALESCE(duration_ticks,0),
+		       COALESCE(metadata_runtime_ticks,0)
+		FROM emby_items
+		WHERE item_type='episode' AND series_id=$1 AND season_number=$2
+		  AND deleted_at IS NULL AND merged_into_id IS NULL
+		  AND episode_number IS NOT NULL`, seriesID, seasonNo)
+	if err != nil {
+		return false, err
+	}
+	type sib struct {
+		id, num, dur, ref int64
+	}
+	var sibs []sib
+	seen := map[int64]bool{}
+	dup := false
+	for rows.Next() {
+		var s sib
+		if err := rows.Scan(&s.id, &s.num, &s.dur, &s.ref); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if seen[s.num] {
+			dup = true
+		}
+		seen[s.num] = true
+		sibs = append(sibs, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if dup {
+		return false, nil
+	}
+	cnt := int64(len(sibs))
+	localEvenHalf := cnt > 0
+	for i := int64(1); i <= cnt; i++ {
+		if !seen[2*i] {
+			localEvenHalf = false
+			break
+		}
+	}
+	tmdbFullSeq := true
+	for i := int64(1); i <= 2*cnt; i++ {
+		if !tmdbNums[i] {
+			tmdbFullSeq = false
+			break
+		}
+	}
+	applyRenumber := func(path, evidence string) (bool, error) {
+		sort.Slice(sibs, func(a, b int) bool { return sibs[a].num < sibs[b].num })
+		e.Log.Info("[parity-renumber] 奇偶双倍编号归一", "path", path,
+			"series_id", seriesID, "season", seasonNo, "tmdb", tmdbID,
+			"n", cnt, "evidence", evidence)
+		for idx, s := range sibs {
+			e.Log.Info("[parity-renumber] 集号归一", "item_id", s.id,
+				"from", s.num, "to", idx+1)
+			if _, err := q.Exec(ctx, `
+				UPDATE emby_items SET episode_number=$1 WHERE id=$2`,
+				int64(idx+1), s.id); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	// 路径 A：TMDB 集数 == 可见行数且集号恰为偶数列
+	if cnt == n && localEvenHalf {
+		return applyRenumber("A", "")
+	}
+	// 路径 B：TMDB 集数 == 2×行数 + 时长证据
+	if cnt >= 2 && n == 2*cnt && tmdbFullSeq && localEvenHalf {
+		var pairs [][2]int64
+		for _, s := range sibs {
+			if s.dur > 0 && s.ref > 0 {
+				pairs = append(pairs, [2]int64{s.dur, s.ref})
+			}
+		}
+		nc := int64(len(pairs))
+		if nc >= 3 && nc*2 >= cnt {
+			hit := int64(0)
+			for _, p := range pairs {
+				if p[0]*2 >= p[1]*3 {
+					hit++
+				}
+			}
+			if hit*3 >= nc*2 {
+				return applyRenumber("B", "duration")
+			}
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+// ParityPatrolRescue 对应 parity_patrol_rescue：预筛偶数列季、逐季强制重判。
+func (e *Env) ParityPatrolRescue(ctx context.Context) int {
+	rows, err := e.Pool.Query(ctx, `
+		SELECT series_id, season_number
+		FROM emby_items
+		WHERE item_type='episode' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND series_id IS NOT NULL
+		  AND season_number IS NOT NULL AND episode_number IS NOT NULL
+		GROUP BY series_id, season_number
+		HAVING COUNT(*) >= 2
+		   AND COUNT(DISTINCT episode_number) = COUNT(*)
+		   AND MIN(episode_number) = 2
+		   AND MAX(episode_number) = 2 * COUNT(*)
+		   AND SUM(episode_number) = COUNT(*) * (COUNT(*) + 1)
+		   AND bool_and(episode_number % 2 = 0)
+		LIMIT 200`)
+	if err != nil {
+		return 0
+	}
+	var seasons [][2]int64
+	for rows.Next() {
+		var s, n int64
+		if err := rows.Scan(&s, &n); err == nil {
+			seasons = append(seasons, [2]int64{s, n})
+		}
+	}
+	rows.Close()
+	done := 0
+	for _, sn := range seasons {
+		parityUnmark(sn)
+		ok, err := e.parityRenumberSeason(ctx, e.Pool, sn[0], sn[1])
+		if err == nil && ok {
+			done++
+		}
+	}
+	return done
+}
+
+// ---------- 假完成 / 合并副本巡检 ----------
+
+// FakeDonePatrol 对应 fake_done_patrol。
+func (e *Env) FakeDonePatrol(ctx context.Context) int {
+	tag, err := e.Pool.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=50
+		WHERE id IN (
+			SELECT id FROM emby_items
+			WHERE enrich_status='done' AND last_scraped_at IS NULL
+			  AND item_type IN ('series','movie')
+			  AND deleted_at IS NULL AND merged_into_id IS NULL
+			  AND metadata_locked IS NOT TRUE AND manual_unbound IS NOT TRUE
+			ORDER BY id ASC LIMIT 1000)`)
+	if err != nil {
+		return 0
+	}
+	return int(tag.RowsAffected())
+}
+
+// MergedPendingPatrol 对应 merged_pending_patrol。
+func (e *Env) MergedPendingPatrol(ctx context.Context) int {
+	tag, err := e.Pool.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='done'
+		WHERE id IN (
+			SELECT id FROM emby_items
+			WHERE merged_into_id IS NOT NULL AND enrich_status='pending'
+			ORDER BY id ASC LIMIT 2000)`)
+	if err != nil {
+		return 0
+	}
+	return int(tag.RowsAffected())
+}
+
+// ---------- 干净度巡检 ----------
+
+// DirtyDonePatrol 对应 dirty_done_patrol：候选逐行拉 details 复核。
+func (e *Env) DirtyDonePatrol(ctx context.Context) (int, int) {
+	if !e.Tuning.Flag(ctx, "enrich_dirty_done_patrol") {
+		return 0, 0
+	}
+	rows, err := e.Pool.Query(ctx, `
+		SELECT id FROM emby_items
+		WHERE enrich_status='done' AND item_type IN ('series','movie')
+		  AND deleted_at IS NULL AND merged_into_id IS NULL
+		  AND metadata_locked IS NOT TRUE AND manual_unbound IS NOT TRUE
+		  AND (file_fingerprint IS NOT NULL OR repair_requested_at IS NOT NULL)
+		  AND (last_scraped_at IS NULL
+		       OR last_scraped_at <= now() - interval '7 days'
+		       OR repair_requested_at IS NOT NULL)
+		ORDER BY last_scraped_at ASC NULLS FIRST, id ASC LIMIT 200`)
+	if err != nil {
+		return 0, 0
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	configured := e.TMDB.Configured(ctx)
+	scanned, requeued := 0, 0
+	for _, id := range ids {
+		it, err := LoadItem(ctx, e.Pool, id)
+		if err != nil || it == nil {
+			continue
+		}
+		scanned++
+		kind := itemKind(it.Str("item_type"))
+		hasPoster := it.PosterPath() != "" || it.PrimaryImageURL() != ""
+		reason := ""
+		clearTmdb := false
+		if tid := strings.TrimSpace(it.Str("tmdb_id")); tid != "" && configured {
+			details, derr := e.TMDB.Details(ctx, tid, kind)
+			if derr != nil || details == nil {
+				continue // 瞬态/异常跳过
+			}
+			if r := tmdb.BindingRejectReason(details, kind, KnownItemYear(it)); r != "" {
+				reason = "bind_" + r
+				clearTmdb = true
+			} else if mStr(details, "poster_path") == "" && !hasPoster {
+				reason = "no_poster"
+			}
+		} else if tid == "" {
+			if !hasPoster {
+				reason = "no_tmdb_no_poster"
+			} else {
+				reason = "no_tmdb"
+			}
+		} else if !hasPoster {
+			// TMDB 未配置：只判 no_poster（按条目自身图）
+			reason = "no_poster"
+		}
+		if reason == "" {
+			continue
+		}
+		sets := `enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=now(), enrich_priority=50`
+		args := []any{id}
+		if clearTmdb {
+			sets += `, tmdb_id=NULL`
+		}
+		if _, err := e.Pool.Exec(ctx,
+			`UPDATE emby_items SET `+sets+` WHERE id=$1`, args...); err == nil {
+			requeued++
+			e.Log.Info("enrich 干净度巡检翻回", "id", id, "reason", reason)
+		}
+	}
+	return scanned, requeued
+}
+
+// ---------- 图片补下载 / BlurHash 补算 ----------
+
+var (
+	imageCooldownMu sync.Mutex
+	imageCooldown   = map[int64]time.Time{}
+)
+
+func imageInCooldown(id int64) bool {
+	imageCooldownMu.Lock()
+	defer imageCooldownMu.Unlock()
+	until, ok := imageCooldown[id]
+	return ok && time.Now().Before(until)
+}
+
+func imageSetCooldown(id int64) {
+	imageCooldownMu.Lock()
+	defer imageCooldownMu.Unlock()
+	if len(imageCooldown) > 10000 {
+		now := time.Now()
+		for k, v := range imageCooldown {
+			if now.After(v) {
+				delete(imageCooldown, k)
+			}
+		}
+	}
+	imageCooldown[id] = time.Now().Add(1800 * time.Second)
+}
+
+// playSignal 对应 image_backlog 的播放信号门。
+func (e *Env) playSignal(ctx context.Context, it *Item) bool {
+	signal := func(itemID int64) (bool, error) {
+		var has bool
+		err := e.Pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM emby_user_media_data
+				WHERE item_id=$1 AND (played OR playback_position_ticks > 0
+					OR play_count > 0))`, itemID).Scan(&has)
+		return has, err
+	}
+	typ := it.Str("item_type")
+	switch typ {
+	case "series":
+		var has bool
+		err := e.Pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM emby_user_media_data umd
+				JOIN emby_items ep ON ep.id = umd.item_id
+				WHERE ep.series_id=$1 AND (umd.played
+					OR umd.playback_position_ticks > 0 OR umd.play_count > 0))`,
+			it.ID()).Scan(&has)
+		return err == nil && has
+	case "episode", "season":
+		sid := it.Int("series_id")
+		if sid == 0 {
+			return false
+		}
+		var has bool
+		err := e.Pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM emby_user_media_data umd
+				JOIN emby_items ep ON ep.id = umd.item_id
+				WHERE ep.series_id=$1 AND (umd.played
+					OR umd.playback_position_ticks > 0 OR umd.play_count > 0))`,
+			sid).Scan(&has)
+		if err == nil && has {
+			return true
+		}
+		var followed bool
+		err = e.Pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM emby_series_follows
+				WHERE series_id=$1 AND status='active')`, sid).Scan(&followed)
+		return err == nil && followed
+	default:
+		has, err := signal(it.ID())
+		return err == nil && has
+	}
+}
+
+// ImageBacklogPatrol 对应 image_backlog_patrol。
+func (e *Env) ImageBacklogPatrol(ctx context.Context) int {
+	if !LocalizeEnabled() || !BackfillEnabled() {
+		return 0
+	}
+	const perRound, chunk, scanCap = 60, 240, 2400
+	done, scanned := 0, 0
+	var lastID int64 = -1
+	for scanned < scanCap && done < perRound {
+		pgRows, err := e.Pool.Query(ctx, `
+			SELECT id FROM emby_items
+			WHERE deleted_at IS NULL AND merged_into_id IS NULL
+			  AND ((COALESCE(primary_image_url,'') <> '' AND COALESCE(poster_path,'') = '')
+			    OR (COALESCE(backdrop_image_url,'') <> '' AND COALESCE(backdrop_path,'') = ''))
+			  AND ($1 < 0 OR id < $1)
+			ORDER BY id DESC LIMIT $2`, lastID, chunk)
+		if err != nil {
+			break
+		}
+		var ids []int64
+		for pgRows.Next() {
+			var id int64
+			if err := pgRows.Scan(&id); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		pgRows.Close()
+		if len(ids) == 0 {
+			break
+		}
+		for _, id := range ids {
+			scanned++
+			lastID = id
+			if done >= perRound || scanned > scanCap {
+				break
+			}
+			if imageInCooldown(id) {
+				continue
+			}
+			imageSetCooldown(id)
+			it, err := LoadItem(ctx, e.Pool, id)
+			if err != nil || it == nil {
+				continue
+			}
+			if !e.playSignal(ctx, it) {
+				continue
+			}
+			var urls []string
+			if it.PrimaryImageURL() != "" {
+				urls = append(urls, it.PrimaryImageURL())
+			}
+			if it.Str("backdrop_image_url") != "" {
+				urls = append(urls, it.Str("backdrop_image_url"))
+			}
+			Prewarm(ctx, urls)
+			landed := false
+			if it.PosterPath() == "" && it.PrimaryImageURL() != "" {
+				if local := Localize(ctx, it.PrimaryImageURL(), false, 1); local != "" {
+					it.Set("poster_path", local)
+					if h := episodestill.EncodeBlurHashFile(local); h != nil {
+						it.Set("poster_blur_hash", *h)
+					}
+					landed = true
+				}
+			}
+			if it.Str("backdrop_path") == "" && it.Str("backdrop_image_url") != "" {
+				if local := Localize(ctx, it.Str("backdrop_image_url"), false, 1); local != "" {
+					it.Set("backdrop_path", local)
+					if h := episodestill.EncodeBlurHashFile(local); h != nil {
+						it.Set("backdrop_blur_hash", *h)
+					}
+					landed = true
+				}
+			}
+			if landed {
+				if err := SaveItem(ctx, e.Pool, it); err == nil {
+					done++
+				}
+			}
+		}
+	}
+	return done
+}
+
+// BlurhashPatrol 对应 blurhash_patrol。
+func (e *Env) BlurhashPatrol(ctx context.Context) int {
+	rows, err := e.Pool.Query(ctx, `
+		SELECT id FROM emby_items
+		WHERE deleted_at IS NULL AND merged_into_id IS NULL
+		  AND ((COALESCE(poster_path,'') <> '' AND poster_blur_hash IS NULL)
+		    OR (COALESCE(backdrop_path,'') <> '' AND backdrop_blur_hash IS NULL))
+		ORDER BY id DESC LIMIT 60`)
+	if err != nil {
+		return 0
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	done := 0
+	for _, id := range ids {
+		it, err := LoadItem(ctx, e.Pool, id)
+		if err != nil || it == nil {
+			continue
+		}
+		changed := false
+		if it.PosterPath() != "" && it.Get("poster_blur_hash") == nil {
+			if h := BlurHashForFile(it.PosterPath()); h != nil {
+				it.Set("poster_blur_hash", *h)
+				changed = true
+			}
+		}
+		if it.Str("backdrop_path") != "" && it.Get("backdrop_blur_hash") == nil {
+			if h := BlurHashForFile(it.Str("backdrop_path")); h != nil {
+				it.Set("backdrop_blur_hash", *h)
+				changed = true
+			}
+		}
+		if changed {
+			if err := SaveItem(ctx, e.Pool, it); err == nil {
+				done++
+			}
+		}
+	}
+	return done
+}
+
+// ---------- none / failed 定时回捞 ----------
+
+var (
+	noneEmptyMu    sync.Mutex
+	noneEmptyUntil time.Time
+)
+
+// invalidateSearchCache 清 TMDB 阴性搜索缓存（回捞配套，best-effort）。
+func (e *Env) invalidateSearchCache(ctx context.Context, cands []rescueCand) {
+	for _, c := range cands {
+		e.TMDB.InvalidateSearch(ctx, c.name, c.year, c.kind)
+	}
+}
+
+type rescueCand struct {
+	id   int64
+	name string
+	year *int
+	kind string
+}
+
+func (e *Env) scanRescueCands(ctx context.Context, sql string, args ...any) []rescueCand {
+	rows, err := e.Pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []rescueCand
+	for rows.Next() {
+		var c rescueCand
+		var y *int64
+		if err := rows.Scan(&c.id, &c.name, &y, &c.kind); err == nil {
+			if y != nil {
+				v := int(*y)
+				c.year = &v
+			}
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// NoneRescue 对应 enrich_none_auto_reschedule。
+func (e *Env) NoneRescue(ctx context.Context) int {
+	if !e.Tuning.Flag(ctx, "enrich_none_auto_reschedule") {
+		return 0
+	}
+	noneEmptyMu.Lock()
+	if time.Now().Before(noneEmptyUntil) {
+		noneEmptyMu.Unlock()
+		return 0
+	}
+	noneEmptyMu.Unlock()
+	days := e.Tuning.Int(ctx, "enrich_none_reschedule_days")
+	maxRounds := e.Tuning.Int(ctx, "enrich_none_max_reschedules")
+	longtailDays := e.Tuning.Int(ctx, "enrich_none_longtail_days")
+	now := time.Now()
+	cutoff := now.AddDate(0, 0, -days)
+	longtailCutoff := now.AddDate(0, 0, -longtailDays)
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE enrich_status='done' AND deleted_at IS NULL
+		  AND (metadata_source='none' OR metadata_source IS NULL)
+		  AND (poster_path IS NULL OR poster_path='')
+		  AND (primary_image_url IS NULL OR primary_image_url='')
+		  AND tmdb_id IS NULL AND item_type IN ('series','movie')
+		  AND (file_fingerprint IS NOT NULL OR (item_type='series' AND EXISTS (
+			SELECT 1 FROM emby_items c WHERE c.series_id = emby_items.id
+			  AND c.item_type='episode' AND c.deleted_at IS NULL
+			  AND c.merged_into_id IS NULL AND c.file_fingerprint IS NOT NULL)))
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE
+		  AND ((COALESCE(enrich_none_reschedules,0) < $1
+		        AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $2))
+		    OR (COALESCE(enrich_none_reschedules,0) >= $1
+		        AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $3)))
+		ORDER BY enrich_next_retry_at ASC NULLS FIRST, id ASC LIMIT 2000`,
+		maxRounds, cutoff, longtailCutoff)
+	if len(cands) == 0 {
+		noneEmptyMu.Lock()
+		noneEmptyUntil = time.Now().Add(
+			time.Duration(EnvInt("ENRICH_NONE_EMPTY_CACHE_SECONDS", 600)) * time.Second)
+		noneEmptyMu.Unlock()
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tag, err := e.Pool.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_none_reschedules = COALESCE(enrich_none_reschedules,0)+1,
+			enrich_next_retry_at=$1, enrich_priority=50
+		WHERE id = ANY($2)`, now, ids)
+	if err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich none 定时回捞", "n", n, "days", days, "max_rounds", maxRounds)
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
+// FailedRescue 对应 enrich_failed_auto_reschedule（轮数裸比较，NULL 不捞）。
+func (e *Env) FailedRescue(ctx context.Context) int {
+	if !e.Tuning.Flag(ctx, "enrich_failed_auto_reschedule") {
+		return 0
+	}
+	days := e.Tuning.Int(ctx, "enrich_failed_reschedule_days")
+	maxRounds := e.Tuning.Int(ctx, "enrich_failed_max_reschedules")
+	cutoff := time.Now().AddDate(0, 0, -days)
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE enrich_status='failed' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL
+		  AND enrich_failed_reschedules < $1
+		  AND manual_unbound IS NOT TRUE
+		  AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $2)
+		ORDER BY enrich_next_retry_at ASC NULLS FIRST, id ASC LIMIT 2000`,
+		maxRounds, cutoff)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tag, err := e.Pool.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_failed_reschedules = enrich_failed_reschedules+1,
+			enrich_next_retry_at=$1, enrich_priority=50
+		WHERE id = ANY($2)`, time.Now(), ids)
+	if err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich failed 定时回捞", "n", n, "days", days, "max_rounds", maxRounds)
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
+// FieldRefillRecovery 对应 enrich_field_refill_recovery（P5 存量回捞）。
+func (e *Env) FieldRefillRecovery(ctx context.Context) int {
+	rows, err := e.Pool.Query(ctx, `
+		SELECT id FROM emby_libraries
+		WHERE upstream_source_ids IS NOT NULL AND upstream_source_ids <> ''
+		  AND upstream_source_ids <> '[]'`)
+	if err != nil {
+		return 0
+	}
+	var libs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			libs = append(libs, id)
+		}
+	}
+	rows.Close()
+	if len(libs) == 0 {
+		return 0
+	}
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE enrich_status='done' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE AND library_id = ANY($1)
+		  AND enrich_field_refill_done IS NOT TRUE
+		  AND (metadata_source IS NULL OR metadata_source <> 'none')
+		  AND ((tmdb_id IS NOT NULL AND tmdb_id <> '')
+		    OR ((CASE WHEN COALESCE(btrim(name),'')<>'' THEN 1 ELSE 0 END)
+		      + (CASE WHEN production_year IS NOT NULL THEN 1 ELSE 0 END)
+		      + (CASE WHEN COALESCE(btrim(poster_path),'')<>''
+		             OR COALESCE(btrim(primary_image_url),'')<>'' THEN 1 ELSE 0 END)) >= 2)
+		  AND (overview IS NULL OR btrim(overview)=''
+		    OR genres IS NULL OR btrim(genres)=''
+		    OR NOT EXISTS (SELECT 1 FROM emby_people p WHERE p.item_id = emby_items.id))
+		ORDER BY id ASC LIMIT 2000`, libs)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tag, err := e.Pool.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=-10,
+			enrich_field_refill_done=true
+		WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich P5 存量回捞", "n", n)
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
+// ---------- 启动洪水抑制 ----------
+
+// SuppressFlood 对应 _suppress_flood：已绑定但从未真刮的 pending 行翻 done。
+func (e *Env) SuppressFlood(ctx context.Context) int {
+	total := 0
+	for {
+		rows, err := e.Pool.Query(ctx, `
+			SELECT id FROM emby_items
+			WHERE enrich_status='pending' AND file_fingerprint IS NULL
+			  AND last_scraped_at IS NOT NULL
+			  AND (COALESCE(btrim(tmdb_id),'') <> ''
+			    OR COALESCE(btrim(imdb_id),'') <> ''
+			    OR (external_ids IS NOT NULL AND (`+externalBoundSQL("external_ids")+`)))
+			ORDER BY id ASC LIMIT 500`)
+		if err != nil {
+			return total
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		if len(ids) == 0 {
+			return total
+		}
+		tag, err := e.Pool.Exec(ctx, `
+			UPDATE emby_items SET
+				tmdb_id = CASE WHEN btrim(tmdb_id)='' THEN NULL ELSE tmdb_id END,
+				imdb_id = CASE WHEN btrim(imdb_id)='' THEN NULL ELSE imdb_id END,
+				enrich_status='done'
+			WHERE id = ANY($1)`, ids)
+		if err != nil {
+			return total
+		}
+		total += int(tag.RowsAffected())
+		if len(ids) < 500 {
+			return total
+		}
+	}
+}
+
+// ---------- janitor 主环 ----------
+
+// JanitorRound 跑一轮 janitor（round 自 1 起计）。整轮兜底不杀循环。
+func (e *Env) JanitorRound(ctx context.Context, round int64) {
+	defer func() { _ = recover() }()
+	e.TMDB.RefreshKeys(ctx)
+	if n, err := e.ReclaimStale(ctx, nil); err == nil && n > 0 {
+		e.Log.Info("enrich janitor 回收超时租约", "n", n)
+	}
+	if n := e.NoneRescue(ctx); n > 0 {
+		e.Log.Info("enrich janitor 回捞超期 none", "n", n)
+	}
+	if n := e.FailedRescue(ctx); n > 0 {
+		e.Log.Info("enrich janitor 回捞超期 failed", "n", n)
+	}
+	if round%30 == 0 {
+		if n := e.ParityPatrolRescue(ctx); n > 0 {
+			e.Log.Info("enrich janitor 奇偶巡检归一", "seasons", n)
+		}
+		if n := e.FakeDonePatrol(ctx); n > 0 {
+			e.Log.Info("enrich janitor 假完成巡检翻回", "n", n)
+		}
+		if n := e.MergedPendingPatrol(ctx); n > 0 {
+			e.Log.Info("enrich janitor 合并副本巡检结算", "n", n)
+		}
+		func() {
+			defer func() { _ = recover() }()
+			if n := e.FieldRefillRecovery(ctx); n > 0 {
+				e.Log.Info("enrich janitor P5 回捞", "n", n)
+			}
+		}()
+	}
+	if round%1440 == 0 {
+		func() {
+			defer func() { _ = recover() }()
+			e.DirtyDonePatrol(ctx)
+		}()
+	}
+	func() {
+		defer func() { _ = recover() }()
+		if n := e.ImageBacklogPatrol(ctx); n > 0 {
+			e.Log.Info("enrich janitor 图片补下载", "n", n)
+		}
+	}()
+	func() {
+		defer func() { _ = recover() }()
+		if n := e.BlurhashPatrol(ctx); n > 0 {
+			e.Log.Info("enrich janitor BlurHash 补算", "n", n)
+		}
+	}()
+	// round%120: drive_share 巡检不在 S2 范围（D-S2-6），仅留调用位。
+	// stage_stats Redis 发布：Go noteStage 只有计数、无阶段耗时统计，
+	// payload 形状与 Python stage_stats() 不同，宁可不发也不发错形状（D-S2-16）。
+}

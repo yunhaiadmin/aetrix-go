@@ -549,6 +549,154 @@ mergeversions,dynamiclibrary}/rerun.sh，2026-11-30 muse 实跑）：
   API 角色同口径）。处置：接受，S4 结案。
 
 
+### 5.3 S2 实现回填（2026-11-30，草稿 PR 阶段，未切换）
+
+实现形态（internal/workers/enrich，独立 Runner＋开关
+GO_WORKER_ENRICH_ENABLED 默认关，cmd/worker 注册；盘点对照表
+tools/workers-parity/enrich/INVENTORY.md，约 60 条 Python 语义逐项
+落点）：
+
+- 工人形态照第 3 步框架与 Go 最佳方案定版：认领走组快照＋
+  FOR UPDATE SKIP LOCKED 原子认领（claim.go）；抓取三段
+  （pre/post/写库）以 errgroup 式 FanOut＋SetLimit 有界并发，
+  组间并发组内串行；每任务 context；失败退避逐字对齐 Python
+  的无抖动 60s×2^(n-1)（本包专用，不用框架带抖动 backoff，
+  见 D-S2-5）；panic 在任务粒度 recover 隔离；slog 结构化日志。
+- 双队列（identify/fill 谓词与 enrich_queues.queue_filter 逐字
+  对齐，fill＝identify 反面）＋两段写库（identify 段落绑定回
+  pending、fill 段补资料置终态）＋经典单段模式（两开关全关时
+  回落，含 stage 回填口径）；纯继承/阴性继承、绑定复核门、
+  豆瓣 rich 兜底＋封禁降级、多源 guarded collect、altmeta 轻量
+  兜底、NFO/side 信息、季海报、奇偶归一、字段级完整度回填
+  （Step5 口径，块只在 series/movie 分支内）均已落地。
+- janitor 环全量：租约回收、suppress_flood、none/failed 定时
+  回捞、parity/fake_done/merged_pending/dirty_done 巡检、
+  field_refill_recovery、image_backlog（播放信号门）、
+  blurhash 补算；轮次口径（%30 / %1440）与 Python
+  _janitor_loop 一致。RunOnce＝startup 恢复＋排空（上限 10 轮）
+  ＋图片队列排空＋JanitorRound(1440)，供对拍与一次性触发。
+- metasources 的 apply_to_item 落库在本批补齐
+  （internal/metasources/apply.go：ApplyToItem＋
+  OverrideDoubanRate）。S0 两笔挂账已接线：①豆瓣源 rate 以
+  豆瓣客户端 MinInterval 覆盖默认间隔（collectMultisource 内
+  SnapshotFromConfig 后调用 OverrideDoubanRate）；②driveauth
+  Pool 新增 affinity 命中/未命中原子计数与 AffinityStats()
+  导出（命中率可观测）。
+- 图片线复用已迁实现：落盘走本包 imagestore（内容寻址＋
+  WebP 转换共用 webpbackfill.ToWebPBytes；blurhash 共用
+  episodestill 实现）；下载带出站守卫（对齐
+  outbound_http.verify_outbound_url：协议/userinfo/解析 IP
+  全公网才放行、重定向逐跳复验，上限 5 跳）——此守卫在对拍中
+  补齐（Go 侧原缺失，属横切口径对齐）。prewarm 开关位置对齐
+  Python：本体不查开关、抓取侧调用点（prewarm_images 等价点）
+  查 EMBY_IMAGE_PREWARM、janitor 补下载巡检直调。
+- 对拍中发现并修复的 Go 侧真 bug（均先红后绿、由夹具终态
+  差异抓出）：组认领 ORDER BY 裸常量 0 被 PG 拒（快照查询
+  整体失效、认领恒空）；BindingRejectReason 把数字型 TMDB id
+  误判 details_not_found（搜索命中全被复核门拒）；
+  backdrop_image_url 列名两处误写 backdrop_url（巡检 SQL
+  报错＋背景图永不落盘）；SaveItem 跳过写回条件按 sets 长度
+  误判（单集单脏列时整行被跳过，剧照落盘不回写）；
+  图片队列非阻塞信号量满员丢任务（改无界队列，见 D-S2-11）。
+
+对拍与基准（tools/workers-parity/enrich，假 TMDB 18741／假
+豆瓣 18742，两侧同种子同假上游）：
+
+- 对拍：26 条种子覆盖识别/继承/阴性继承/NFO/季海报/补资料/
+  回填/豆瓣兜底/封禁重排/锁定/解绑填/崩溃恢复＋janitor 五
+  巡检族，两侧排空＋一轮全量巡检后终态逐字段全等
+  （items 26、people 9、stage 记录 9；归一化：时间戳只验
+  set/null、本地图路径→LOCAL、blur→set/null、last_error→
+  set/null、external_ids 按 JSON 比）。**PARITY OK**。
+- 基准：300 条已绑定电影补资料队列排空——Python 18.70s／
+  RSS 200,856KB，Go 1.56s／RSS 26,536KB（均含进程启动；
+  Python 侧含解释器与导入约 2–3s）。Go 约 12× 快、内存约
+  1/7.6，§6 红线（消化速度不低于 Python）达标。两侧均
+  300/300 done。
+- 外挂字幕一项夹具未触发：种子 10 的本地路径在两侧均无
+  side 产出（streams 0＝0；生产条目为 mount:// 路径、
+  scanfile-lite 覆盖挂载读）。ReplaceExternalSubtitles 的
+  删/序号/默认轨口径已按 Python 逐项对齐并有 store 层
+  单测覆盖，登记为夹具未覆盖项（§9 同步）。
+
+偏差清单（D-S2，格式见 §8）：
+
+- D-S2-1 组快照失效：Python 同进程靠 ORM 事件即时失效、
+  跨进程靠 TTL；Go 无 ORM 事件，本包写路径显式调用
+  InvalidateClaimGroups＋TTL 300s 兜底。跨进程口径与 Python
+  一致，同进程即时性略弱。处置：接受（TTL 与 Python 同值）。
+- D-S2-2 扫描让路 permit：Python 读 task_scheduler 扫描派发
+  信号；Go 读第 3 步 foreground/scan 活跃标记等价实现。
+  处置：接受，切换后观察让路行为。
+- D-S2-3 Frodo 补资料字段：Go 侧 Frodo 按既定版禁用
+  （DisabledFrodo），FRODO_FILL_FIELDS 恒空，与 Python 开关
+  关时一致；开关开的形态不搬。处置：接受（既定口径）。
+- D-S2-4 zh_aggregate 二次请求：apply_fill 的中文聚合补字段
+  在 Go 侧消费 fetch 阶段已采集的 multisource fields（同
+  白名单），不二次发请求。处置：接受（请求数更少、字段
+  口径同）。
+- D-S2-5 失败退避：Python 无抖动 60s×2^(n-1)；Go 本包专用
+  同公式无抖动实现（不用框架带抖动 backoff）。逐值可对拍，
+  非偏差性差异，登记备查。
+- D-S2-6 drive_share 巡检（每 120 轮）：不在 S2 范围，
+  janitor 只保留调用位，待供给侧切片接线。处置：挂账。
+- D-S2-7 管理动作（retry_unmatched 等 API 触发面）：归第
+  5/6 步，本批不实现。处置：挂账。
+- D-S2-8 item_artwork 人工覆盖：读侧口径（第 2 步已迁），
+  enrich 写路径不读。处置：登记不实现（与 Python 一致）。
+- D-S2-9 flip 监控告警：Python 写 PG 事件；Go 以结构化
+  日志＋计数等价，事件表写入归后续 API/审计面。处置：挂账。
+- D-S2-10 scanfile-lite 范围：Go 侧 scanfile 只覆盖 enrich
+  链需要的挂载读（side/NFO/字幕存在性与内容），不做全量
+  扫描器文件枚举（归 S4）。处置：接受。
+- D-S2-11 image_queue 等价形态（修订）：Python 进程内无界
+  队列＋工作线程；Go 为大缓冲 channel＋溢出转投的无界队列
+  ＋4 工作 goroutine，任务不丢弃（早先有界异步版会丢任务，
+  对拍实证后已改）。ONCE 模式收尾排空、常驻模式持续消费。
+  处置：接受（落盘结果一致）。
+- D-S2-12 zh_aggregate 源本身未迁：多源集合不含中文聚合源
+  （默认关口径下无差异）；源本体归 S3/S4 评估。处置：挂账。
+- D-S2-13 pinyin 索引：多音字词组消歧与 Python pypinyin
+  词组口径可有细差（单字口径一致）；sort_name 逐字对拍在
+  夹具覆盖范围内一致。处置：接受，长尾差异靠生产抽查。
+- D-S2-14 季海报 IO 位置：Python 在 apply 内拉季海报；Go
+  写库阶段不碰网络，IO 内移到 fetch 阶段末（结果集合同，
+  时序不同）。处置：接受（Go 最佳方案口径）。
+- D-S2-15 绑定门现拉详情非瞬态错误：Python 抛异常整条走
+  失败重试；Go 按「无证据放行」＋janitor 巡检兜底（避免假
+  服务器/源站抖动把对绑定打成失败）。处置：接受，生产
+  观察错绑率。
+- D-S2-16 stage_stats Redis 发布跳过：Go noteStage 只有
+  计数、无阶段耗时统计，payload 形状与 Python stage_stats()
+  不同，宁可不发也不发错形状（框架有 Redis 客户端，缺的是
+  耗时统计口径）。处置：挂账，待耗时统计口径统一后补。
+- D-S2-17 挂载不可用重排触发面：scanfile-lite 下挂载不可用
+  主要表现为 side/NFO 静默缺失，整条 mount 重排仅在错误
+  冒泡到 fetch 顶层（文案匹配）时触发（与 D-S2-10 同源）。
+  处置：接受。
+- D-S2-18 Python 轻量兜底一处疑似 bug 的良性分歧：altmeta
+  轻量兜底支在 tried 为真且 douban_hit 未 setdefault 时
+  `if not result["douban_hit"]` 会 KeyError、被外层吞成
+  ok=False 整条失败；Go 按 nil 检查继续走 Bangumi 兜底。
+  处置：接受（Go 行为更接近设计意图，登记备查）。
+
+切换命令清单（§7 闸门实查：enrich 的停法现成——
+ENRICH_WORKER 开关在 monolith 与 worker 两上下文都读同一
+env，本单不执行、待 parent 切换轮）：
+
+1. 停 Python：生产 `.env` 把 `ENRICH_WORKER` 置 0（两上下文
+   一并生效），重建 aetrix-worker（及承载 monolith 上下文的
+   进程）。在途批次跑完为止；认领租约由 Go 侧 startup 的
+   RecoverCrashed 按同口径回收，无状态外泄。
+2. 开 Go：`.env.go-worker` 加 `GO_WORKER_ENRICH_ENABLED=1`，
+   用新镜像重建 aetrix-go-worker。前置核对：TMDB/豆瓣配置
+   （system_configs 与 env）与 Python worker 同源、图片目录
+   EMBY_IMAGE_DIR 与 Python 同一挂载（落盘路径双向兼容）、
+   EMBY_LOCALIZE_IMAGES 等图片开关两侧一致。
+3. 回滚：反之（Go 开关置 0 重建 go-worker；Python
+   ENRICH_WORKER 恢复 1 重建）。队列状态全在 emby_items
+   认领列上、双向兼容，回滚不丢水位。
+
 ## 6. 对拍判据与基准方法（逐片）
 
 对拍夹具统一放 `tools/workers-parity/` 下按片建目录（照第 3 步先例：
@@ -620,6 +768,11 @@ Frodo fail-fast 形态原样搬（§2 C3）。不许把行为差异藏进实现�
 - transfer_variant（E5）去留与搬迁时机未定：本规格只盘点，parent
   随第 5 步衔接另定；其 8681 行内的子件（preheat/manifest/cross
   provider）未逐件细盘。
+- S2 对拍夹具未覆盖：外挂字幕刷新（种子本地路径两侧均无
+  side 产出，见 §5.3）；Step5 经典单段模式的 stage 回填只由
+  代码对齐覆盖、夹具默认两段模式不触发；多源 metasources
+  默认关未在 enrich 夹具开启（引擎已由 S0 s0metaengine
+  夹具对拍）。
 - scanner 的库级扫描预设（`library_scan_presets`，L10 策略挂快照）
   与 scan_instrument 进度包装未细盘，S4 派单前补。
 - §3.1 的口径冲突（SA 池第 4 步 vs relay-spec 第 15 节的第 6 步）

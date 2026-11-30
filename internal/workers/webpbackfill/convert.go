@@ -128,3 +128,7 @@ func convertFile(path string, quality int, seq *atomic.Int64) string {
 	}
 	return target
 }
+
+// ToWebPBytes 是 toWebpBytes 的导出面：enrich 的图片落盘（image_store
+// localize 口径）与本包共用同一套 WebP 转换口径，横切能力只许一套。
+func ToWebPBytes(data []byte, quality int) []byte { return toWebpBytes(data, quality) }

@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -165,11 +166,14 @@ type Pool struct {
 	dictsCache []SA
 
 	// _cache_lock 对应物：令牌缓存/亲和/冷却/铸币锁注册表。
-	mu           sync.Mutex
-	tokens       map[string]tokenEntry
-	affinity     map[string]affinityEntry
-	cooldownTill map[string]time.Time
-	mintLocks    map[string]*sync.Mutex
+	mu       sync.Mutex
+	tokens   map[string]tokenEntry
+	affinity map[string]affinityEntry
+	// S0 挂账 2（S2 接线）：亲和命中/未命中计数，AffinityStats 导出。
+	affinityHits   atomic.Int64
+	affinityMisses atomic.Int64
+	cooldownTill   map[string]time.Time
+	mintLocks      map[string]*sync.Mutex
 
 	// 轮换计数器（drive_changes._sa_index，独立锁）。
 	rotMu    sync.Mutex

@@ -1,0 +1,320 @@
+package enrich
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
+)
+
+// 本文件是 tmdb.py 的 apply 家族（apply / apply_details / apply_images /
+// apply_episode / apply_runtime / _fill_air_dates）在 Item 上的落点。
+// 图片写入一律经 imagestore.SetImage（写事务不发网络，与 Python
+// _set_image 同口径）。
+
+// ApplyRuntime 元数据片长只补空（apply_runtime）。
+func ApplyRuntime(it *Item, details map[string]any) bool {
+	ticks := tmdb.RuntimeTicksFrom(details)
+	if ticks > 0 && it.Int("metadata_runtime_ticks") == 0 {
+		it.Set("metadata_runtime_ticks", ticks)
+		return true
+	}
+	return false
+}
+
+// FillAirDates 首播/上映日期只补缺项（_fill_air_dates）。
+func FillAirDates(it *Item, data map[string]any) {
+	year, premiere := tmdb.ExtractAirDates(data)
+	if year != nil && it.Year() == nil {
+		it.SetYear(*year)
+	}
+	if premiere != nil && it.TimePtr("premiere_date") == nil {
+		it.Set("premiere_date", *premiere)
+	}
+}
+
+// ApplyTmdbImages 把详情图片落到条目（apply_images），返回是否拿到图。
+func (e *Env) ApplyTmdbImages(ctx context.Context, it *Item, data map[string]any, imagesLang map[string]any, textlessFirst bool) bool {
+	if data == nil {
+		return false
+	}
+	base := e.TMDB.ImageBase(ctx)
+	specs := tmdb.ImageSpecs(base, data)
+	if imagesLang != nil {
+		var posters []map[string]any
+		for _, p := range mList(imagesLang, "posters") {
+			if pm, ok := p.(map[string]any); ok && mStr(pm, "file_path") != "" {
+				posters = append(posters, pm)
+			}
+		}
+		if len(posters) > 0 {
+			picked := tmdb.PickPrimaryPoster(posters, textlessFirst)
+			langPoster := base + "/w500" + mStr(picked, "file_path")
+			var rest [][2]string
+			for _, s := range specs {
+				if s[0] != "Primary" {
+					rest = append(rest, s)
+				}
+			}
+			specs = append([][2]string{{"Primary", langPoster}}, rest...)
+		}
+	}
+	for _, s := range specs {
+		SetImage(ctx, it, s[0], s[1])
+	}
+	if len(specs) > 0 && it.MetadataSource() == "nfo" {
+		it.SetMetadataSource("tmdb_img")
+	}
+	return len(specs) > 0
+}
+
+// ApplyTmdbDetails 把详情落到条目（apply_details，只补缺项）。
+func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]any) {
+	if data == nil {
+		return
+	}
+	provisional := it.MetadataSource() == tmdb.ProvisionalMetadataSource
+	if it.MetadataSource() == "" || provisional {
+		it.SetMetadataSource("tmdb")
+	}
+	ApplyRuntime(it, data)
+	if provisional || strings.TrimSpace(it.Genres()) == "" {
+		if names := tmdb.GenresFromDetails(data); len(names) > 0 {
+			it.SetGenres(strings.Join(names, ","))
+		}
+	}
+	imdb := mStr(mMap(data, "external_ids"), "imdb_id")
+	if imdb == "" {
+		imdb = mStr(data, "imdb_id")
+	}
+	if imdb != "" && !it.Bool("manual_unbound") {
+		it.SetImdbID(imdb)
+	}
+	if it.Year() == nil {
+		if y := tmdb.YearFromTMDBDate(data); y != nil {
+			it.SetYear(*y)
+		}
+	}
+	fillOnly := e.TMDB.TextFillOnly(ctx) && !provisional
+	if ov := mStr(data, "overview"); ov != "" &&
+		(!fillOnly || strings.TrimSpace(it.Overview()) == "") {
+		it.SetOverview(ov)
+	}
+	if rating := mFloat(data, "vote_average"); rating != nil &&
+		(!fillOnly || it.Rating() == nil) {
+		it.SetRating(round1(*rating))
+	}
+	// 别名：name/original_name/title/original_title + alternative_titles。
+	var names []string
+	for _, k := range []string{"name", "original_name", "title", "original_title"} {
+		if v := mStr(data, k); v != "" {
+			names = append(names, v)
+		}
+	}
+	alt := mMap(data, "alternative_titles")
+	for _, key := range []string{"titles", "results"} {
+		for _, t := range mList(alt, key) {
+			if tm, ok := t.(map[string]any); ok {
+				if v := mStr(tm, "title"); v != "" {
+					names = append(names, v)
+				}
+			}
+		}
+	}
+	if len(names) > 0 {
+		seen := map[string]bool{}
+		var dedup []string
+		for _, n := range names {
+			n = strings.TrimSpace(n)
+			if n != "" && !seen[n] {
+				seen[n] = true
+				dedup = append(dedup, n)
+			}
+		}
+		if fillOnly {
+			// 增量合并（保留已有、追加新增，上限 12 条——apply_details 口径）
+			var existing []string
+			for _, a := range strings.Split(it.Str("aliases"), ",") {
+				if strings.TrimSpace(a) != "" {
+					existing = append(existing, a)
+				}
+			}
+			merged := append([]string{}, existing...)
+			for _, n := range dedup {
+				found := false
+				for _, x := range existing {
+					if x == n {
+						found = true
+						break
+					}
+				}
+				if !found {
+					merged = append(merged, n)
+				}
+			}
+			if len(merged) > 0 {
+				if len(merged) > 12 {
+					merged = merged[:12]
+				}
+				it.Set("aliases", strings.Join(merged, ","))
+			}
+		} else if len(dedup) > 0 {
+			if len(dedup) > 12 {
+				dedup = dedup[:12]
+			}
+			it.Set("aliases", strings.Join(dedup, ","))
+		}
+	}
+	FillAirDates(it, data)
+	var countries []string
+	for _, c := range mList(data, "origin_country") {
+		if s, ok := c.(string); ok && strings.TrimSpace(s) != "" {
+			countries = append(countries, strings.TrimSpace(s))
+		}
+	}
+	if len(countries) > 0 && (provisional || it.Str("countries") == "") {
+		v := strings.Join(countries, ",")
+		if len(v) > 500 {
+			v = v[:500]
+		}
+		it.Set("countries", v)
+	}
+	var langNames []string
+	for _, l := range mList(data, "spoken_languages") {
+		if lm, ok := l.(map[string]any); ok {
+			n := strings.TrimSpace(mStr(lm, "english_name"))
+			if n == "" {
+				n = strings.TrimSpace(mStr(lm, "name"))
+			}
+			if n != "" {
+				langNames = append(langNames, n)
+			}
+		}
+	}
+	if len(langNames) == 0 {
+		if orig := strings.TrimSpace(mStr(data, "original_language")); orig != "" {
+			langNames = []string{orig}
+		}
+	}
+	if len(langNames) > 0 && it.Str("languages") == "" {
+		v := strings.Join(langNames, ",")
+		if len(v) > 500 {
+			v = v[:500]
+		}
+		it.Set("languages", v)
+	}
+}
+
+// ApplyTmdbHit 把搜索命中落到条目（apply）。
+func (e *Env) ApplyTmdbHit(ctx context.Context, it *Item, hit map[string]any, kind string) {
+	if it.Bool("manual_unbound") || hit == nil {
+		return
+	}
+	provisional := it.MetadataSource() == tmdb.ProvisionalMetadataSource
+	it.SetTmdbID(idStr(hit["id"]))
+	now := time.Now()
+	it.Set("last_scraped_at", now)
+	it.SetMetadataSource("tmdb")
+	fillOnly := e.TMDB.TextFillOnly(ctx) && !provisional
+	if !fillOnly || strings.TrimSpace(it.Overview()) == "" {
+		if ov := mStr(hit, "overview"); ov != "" {
+			it.SetOverview(ov)
+		}
+	}
+	if rating := mFloat(hit, "vote_average"); rating != nil &&
+		(!fillOnly || it.Rating() == nil) {
+		it.SetRating(round1(*rating))
+	}
+	base := e.TMDB.ImageBase(ctx)
+	for _, s := range tmdb.ImageSpecs(base, hit) {
+		SetImage(ctx, it, s[0], s[1])
+	}
+	if !fillOnly || strings.TrimSpace(it.Name()) == "" {
+		var raw string
+		if kind == "series" {
+			raw = mStr(hit, "name")
+		} else {
+			raw = mStr(hit, "title")
+		}
+		if raw != "" {
+			if cleaned := tmdb.CleanTitle(raw); cleaned != "" {
+				it.SetName(cleaned)
+			}
+		}
+	}
+	if it.Year() == nil {
+		if y := tmdb.YearFromTMDBDate(hit); y != nil {
+			it.SetYear(*y)
+		}
+	}
+	mergeAliases(it, mStr(hit, "name"), mStr(hit, "title"),
+		mStr(hit, "original_name"), mStr(hit, "original_title"))
+	genreIDs := mList(hit, "genre_ids")
+	if len(genreIDs) > 0 && (!fillOnly || strings.TrimSpace(it.Genres()) == "") {
+		var names []string
+		for _, g := range genreIDs {
+			if len(names) >= 4 {
+				break
+			}
+			id := 0
+			switch v := g.(type) {
+			case float64:
+				id = int(v)
+			case int:
+				id = v
+			}
+			if n, ok := tmdb.GenreNames[id]; ok {
+				names = append(names, n)
+			} else {
+				names = append(names, strconv.Itoa(id))
+			}
+		}
+		it.SetGenres(strings.Join(names, ","))
+	}
+	FillAirDates(it, hit)
+}
+
+// ApplyEpisodeTmdb 把单集 TMDB 数据落到条目（TmdbClient.apply_episode）。
+// fields 为分项开关（title/overview/still），返回 (是否有更新, still 路径)。
+func ApplyEpisodeTmdb(it *Item, data map[string]any, fields map[string]bool) (bool, string) {
+	updated := false
+	stillPath := ""
+	if data == nil {
+		return false, ""
+	}
+	enabled := map[string]bool{"title": true, "overview": true, "still": true}
+	for k, v := range fields {
+		if _, ok := enabled[k]; ok {
+			enabled[k] = v
+		}
+	}
+	tmdbName := strings.TrimSpace(mStr(data, "name"))
+	isPlaceholder := tmdbName == "" ||
+		strings.HasPrefix(strings.ToLower(tmdbName), "episode ") ||
+		episodePlaceholderRe.MatchString(tmdbName)
+	current := strings.TrimSpace(it.Name())
+	isGeneric := tmdb.IsPlaceholderEpisodeTitle(current)
+	if enabled["title"] && !isPlaceholder && isGeneric {
+		if cleaned := tmdb.CleanTitle(tmdbName); cleaned != "" {
+			it.SetName(cleaned)
+			it.Set("sort_name", MakeSortName(cleaned))
+			updated = true
+		}
+	}
+	ov := strings.TrimSpace(mStr(data, "overview"))
+	if enabled["overview"] && ov != "" && strings.TrimSpace(it.Overview()) == "" {
+		it.SetOverview(ov)
+		updated = true
+	}
+	if ApplyRuntime(it, data) {
+		updated = true
+	}
+	if enabled["still"] {
+		if sp := mStr(data, "still_path"); sp != "" {
+			stillPath = sp
+		}
+	}
+	return updated, stillPath
+}
