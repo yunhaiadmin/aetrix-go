@@ -264,3 +264,130 @@
 6. EM 与 EA 的生产流量分工未核：两进程同挂协议面，真实客户端各走哪个进程、灰度接线是否两边都要验，未查（S1 复核项）。
 7. 字幕的「列表/搜索」端点未在路由 grep 中出现（只有 Stream 投递）——是否存在非装饰器注册的挂载，未查。
 8. `can_play` 中子账号附加判定（主账号套餐 `sub_account_limit>0`）与 `view_grant` 子账号回落的交互矩阵未逐格推演，留待 §6.3 矩阵夹具生成时以 Python 现行为准落实。
+
+
+## 12. S1 实现记录（2026-11-30）
+
+### 12.1 前置：有效路由全清单（§11 未知 1 结案）
+
+运行期导出（只读内省：导入 cedar-stack 现行 app，展开 FastAPI
+0.162 惰性 `_IncludedRouter.original_router.routes`；installer 已
+在 include 前就地替换，展开结果即有效表；生成脚本与清单在
+`tools/proto-parity/`）：
+
+- EM 350 条（emby_router 269 + search_router 4 + preflight_router
+  2 + 门户面 75）、EA 277 条（emby_router 269 与 EM 逐条一致 +
+  search_router 4 + 节点面 4）。
+- 第 5 步协议面基线 = emby_router 269 + search 4 + preflight 2。
+- S1 子集 EM/EA 各 58 条物理路由（`s1-routes-{em,ea}.json`，含
+  小写别名与 GET /emby 本体；POST /Users/{user_id}/Policy 属 S3
+  已剔除）。
+
+### 12.2 实现
+
+- 新进程 `cmd/proto`（:18083 内网，PROTO_GO_ADDR 可覆盖；连接池
+  口径同 readapi；不设 WriteTimeout 同对齐批 D 裁定）。
+- 新包 `internal/proto`：标准库 ServeMux、/emby+裸路径双注册、
+  入口去尾斜杠（Go 现行口径，同第 2 步）、FastAPI 形状 404/405、
+  JSON 紧凑无尾随换行（Starlette 形状）、DTO 字段序按 Python
+  dict 插入序以结构体钉死。
+- **鉴权不另立第二套**：`internal/readapi/bridge.go` 给 readapi
+  Server 加导出桥（Authenticate / ClientBaseURL / ConfigString /
+  ServerID），proto 复用第 2 步同一实现（令牌候选顺序、sha256
+  查表、未吊销/未过期、用户须 active、全败 401
+  "Invalid access token"，与 Python get_emby_user +
+  token_is_usable 逐项对齐已核）。DTO 取数所需的 emby_username
+  由 proto 自行按 user_id 查 web_users（只是取数，非鉴权语义）。
+- 端点：A1 无鉴权 13 逻辑端点（System/Info 及 /Public、小写
+  别名、Ping GET+POST 及小写别名、Ext/ServerDomains、
+  Branding/Configuration 及 /branding/config 别名、LiveTV/
+  Channels、Localization/Culture、Localization/countries、
+  Web/DefaultRoutingMap、MediaBackup/Status、swagger.json、
+  quickconnect/info、Users/Public、GET /emby 本体）；A1 需鉴权
+  6 个（System/Endpoint、Localization/ParentalRatings、Plugins、
+  ScheduledTasks、Activity/Log/Entries、Branding/Logo）；A14
+  弹幕空兼容 2 个（/api/danmu/{item_id} 与 /raw，定夺结论：纳入
+  S1——无状态、只回合法空弹幕 XML、需鉴权，与切片表「A14 定夺
+  后」一致）；A3 只读 4 个（Users/Me、Users、Users/{user_id}、
+  Users/{user_id}/Policy 的 GET）。POST Policy 归 S3 不在本批。
+- server_display_name 回落链逐字对齐（配置行 emby_server_name
+  strip 非空 > env EMBY_SERVER_NAME > "Aetrix Media Server"，
+  DB 读失败回落不 500）；Localization/countries 的
+  TwoLetter 原样小写 "cn" 不做规范化。
+
+### 12.3 go_proto_* 灰度键族（Go 侧读取口径，接线在 cedar 侧）
+
+实现于 `internal/proto/gray.go`（键名/分桶/回落口径钉成两边共用
+实现 + 单元测试向量，向量由 Python hashlib 独立算出互证）：
+
+- 键：go_proto_enabled（默认关）、go_proto_percent（默认 0，
+  片级覆盖 go_proto_percent_<slice> 优先）、go_proto_allowlist
+  （逗号分隔 user_id）、go_proto_base_url（默认
+  http://aetrix-go-proto:18083）。均经 readapi 桥的 SystemConfig
+  热读缓存（60 秒 TTL）读取，读不到/非法回默认。
+- 分桶与 go_relay/go_readapi 同数学（md5 前 8 位 hex % 100 <
+  percent）：用户片 md5("go_proto:<slice>:{user_id}")；静态片
+  md5("go_proto:static:{path}") 按路径分桶，percent=100 即整面
+  切换。slice 名：static/reads/writes/session/playback/auth/
+  stream（§10.1）。
+- 回落（§10.2，接线时 cedar 侧执行）：static/reads 片转发失败
+  或 5xx 在响应头出前回落 Python、4xx 权威透传；auth 片不回落。
+  S1 属 static 片。
+
+### 12.4 对拍（tools/proto-parity/）
+
+同夹具 PG（proto_parity 库）、同请求集 48 例，Python 侧为最小
+harness 挂 emby_router（S1 端点全在其上；installer 替换的三组
+路由不在 S1 范围）：
+
+- P1（EMBY_PUBLIC_URL 已设 + env 服务器名）：48/48 PASS。
+- P2（配置行 emby_server_name 已设）：48/48 PASS。
+- P3（无 EMBY_PUBLIC_URL）：System/Info 经 host 归一化后逐字段
+  全等（第 2 步 DirectPlayUrl 同口径）；/Users 按 Id 排序后逐
+  字段全等（Python 无 ORDER BY，两边同口径不加排序）。
+- 覆盖：四种令牌候选通道（Bearer / X-Emby-Token /
+  X-Emby-Authorization 的 Token 字段 / api_key 查询参数）、过
+  期/吊销/禁用用户令牌 401、非 staff 名单 403、get_user 的四种
+  合法 id 形态与他人 id 403、Policy 不校验 id、Logo 的 ico 分
+  支（字节比）、弹幕 XML（字节比）、405/404 形状、尾斜杠。
+- 过程如实记：首跑 17 例失败全是 harness 漏导入 compat_routes
+  （导入即注册），修 harness 后全过，非实现差异。
+
+### 12.5 基准（同夹具同请求，muse load 约 24.8/8 核、并行施工
+线在跑，两轮同形；绝对值带争用污染、方向稳定）
+
+| 端点 | Python rps | Go rps | Python 中位 | Go 中位 |
+|---|---|---|---|---|
+| GET /emby/System/Ping | 2081–2261 | 2430–2804 | 17.0–18.0 ms | 10.9–13.2 ms |
+| GET /emby/System/Info | 1041–1104 | 2581–2754 | 37.3–39.3 ms | 10.9–12.2 ms |
+| GET /Users/Me（鉴权） | 98–129 | 1538–1710 | 338–483 ms | 16.9–21.7 ms |
+
+RSS（VmHWM）：Python 约 139 MB、Go 约 44.5 MB（约 1/3）。
+/Users/Me 的 Python 绝对值被争用主导（单进程 uvicorn + 同步依
+赖线程池），只作方向参考，生产预期须空闲机复测。
+
+### 12.6 偏差与边界（本批新增登记）
+
+- DV-6：POST /Users/{user_id}/Policy（S3）在 proto 未注册，
+  proto 独立形态下回 FastAPI 形状 405（Python 现行是 200 回当
+  前策略）。cedar 接线时必须按方法+路径分片转发（POST Policy
+  留 Python），S3 落地后消除。
+- DV-7：Branding/Logo 的文件定位口径不同：Python 按源码树相对
+  路径找 user_frontend/public/favicon.ico（全量部署形态命中、
+  后端独立镜像不命中回 PNG）；Go 按 BRANDING_LOGO_FILE >
+  工作目录相对路径解析。对拍以 BRANDING_LOGO_FILE 指同一文件
+  覆盖 ico 分支；PNG 兜底分支由单元测试逐字节对 Python 常量
+  钉死。生产现行 Python（后端镜像无 favicon）回 PNG，Go 无文
+  件时同回 PNG，两边生产形态一致。
+- 令牌 touch：Go 不写 emby_api_tokens.last_used_at（与 readapi
+  同口径）；生产接线时 Python 鉴权依赖先于拦截点执行、touch
+  照旧发生（第 2 步已裁定非承重）。
+- EA:8001 的同请求 Go 复核属 cedar 接线项（§10.4），本批未做；
+  本批已在清单层确认 EA 的 emby_router 面与 EM 逐条一致。
+
+### 12.7 质量门
+
+go build ./...、go vet ./...、go test -race ./... 全绿（30 个包
+ok，含新增 internal/proto 与 internal/readapi 桥的既有测试）；
+gofmt 无残留。本批只出草稿 PR，不接生产灰度（切换等 parent 按
+步序安排，cedar 侧 §10 闸门另行施工）。
