@@ -1220,6 +1220,8 @@ missing_episodes 与 refresh_person 共用两个外部源客户端，与 Python 
 
 ## 20. 封面日轮换 cover_daily_rotation：阻塞说明与本批闸门清单
 
+> 2026-11-30 更新：阻塞经用户亲令改走 Go 从零重写并已落地，见 §21；本节保留为历史定性与闸门清单出处。
+
 ### 20.1 阻塞（未实现，2026-11-30 定性）
 
 - cover_rotation 工人（126 行）唯一的工作是到点调用
@@ -1246,7 +1248,7 @@ missing_episodes 与 refresh_person 共用两个外部源客户端，与 Python 
 | cover_mirror | COVER_MIRROR_ENABLED=0（守护进程空转） | 否 |
 | list_projection | LIST_PROJECTION_ENABLED=0（start 返回 False） | 否 |
 | item_sort_projection | ITEM_CURSOR_PAGINATION_ENABLED=0（默认即 0） | 否（且属新开功能，见 19.5） |
-| cover_daily_rotation | 无停法 | 暂缓（见 20.1） |
+| cover_daily_rotation | 无停法 | 是：见 §21.6（建议名 COVER_ROTATION_WORKER_IN_SCHEDULER） |
 
 Go 侧开关（cmd/worker 注册、默认全关）：GO_WORKER_SUBTITLE_SCAN_ENABLED /
 GO_WORKER_MISSING_EPISODES_ENABLED / GO_WORKER_REFRESH_PERSON_ENABLED /
@@ -1262,3 +1264,161 @@ GO_WORKER_ITEM_SORT_PROJECTION_ENABLED。
   （#29，阻塞见 20.1）、list_projection（#21）、
   item_sort_projection（#22）。merge_versions 与 dynamic_library
   留第 4 步，未动。
+
+## 21. 封面日轮换 cover_daily_rotation：Go 从零重写（2026-11-30 草稿 PR）
+
+### 21.1 背景与定版
+
+§20.1 的结构性阻塞经用户 2026-11-30 亲令解开：**不做跨进程移植，
+调度＋渲染整套在 Go 侧从零重写**（用户定版：Go 功能按 Go 最佳方案
+做，不平移 Python 结构）。实现为 `internal/workers/coverrotation`：
+独立 Runner＋有界 goroutine 池（FanOut 并发默认 1＝与 Python 串行
+队列同序，钳 1–4）、每库一任务带 context、双层 panic recover、
+slog＋原子计数器、轮次内用 x/time/rate 按 COVER_MIN_INTERVAL_SEC
+限速；开关 `GO_WORKER_COVER_DAILY_ROTATION_ENABLED` 默认关，
+cmd/worker 注册。Python 的进程内队列（_COVER_PENDING/_COVER_WAKE/
+_COVER_STATUS）不复刻：Go 在一轮内同步处理选中库，状态只体现在
+worker_stats 轮次日志与 DB 终态。
+
+### 21.2 语义对齐表（逐项对 Python 源码核实）
+
+调度（backend/emby_server/cover_rotation.py）：
+
+| 项 | Python | Go |
+|---|---|---|
+| 检查间隔 | COVER_ROTATION_CHECK_SECONDS 默认 1800（钳 ≥60） | 同 env、同默认、同钳制 |
+| 轮换时点 | ROTATION_HOUR 默认 5（钳 0–23），本地时间 hour≥此值 | COVER_DAILY_ROTATION_HOUR，同 |
+| 每轮上限 | COVER_DAILY_ROTATION_MAX_LIBS 默认 200（钳 ≥1），只数成功入选 | 同 env、同口径 |
+| 日期标记 | system_configs 键 library_cover_daily_rotation_last_date（ISO 日期） | 同键同格式 |
+| due 判定 | hour≥ROTATION_HOUR 且标记≠今天 | 同（本地时间） |
+| 选库 | 全部库 id 升序：mode=daily＋模板非空＋非手传，入选才计数 | 同 |
+| mode 推导 | 显式档位（trim 后 ∈{off,on_new,daily}）优先；否则 cover_auto_regen→on_new；否则 off | 同（coverRefreshModeOf） |
+| source 推导 | 显式（trim 后 ∈{generated,upload}）优先；无 cover_path→无；有模板→generated；否则 upload | 同（coverSourceOf） |
+| 手传保护 | cover_path 非空且 source=upload 不入选；worker 二次闸再查一次 | 同（选库＋processLibrary 双闸） |
+| 标记写入 | 跑完必写（哪怕入选 0 个） | 同 |
+| 任务间隔 | 队列 worker 两任务间 ≥COVER_MIN_INTERVAL_SEC（默认 2.0） | rate.Limiter 同 env 同默认 |
+| 渲染失败 | 旧封面不动，状态 failed | 同（rendered/failed 计数） |
+
+取图与渲染（backend/api/library_cover.py＋emby_server/
+library_cover_render.py）：
+
+- 静态库：emby_items 按 last_scraped_at DESC（非空且 poster_path/
+  primary_image_url 任一非空），查询 limit=max(need*4,20)，逐行取
+  首个 usable（poster_path 优先；usable＝http(s) 原样、本地须
+  isfile）；backdrop 同口径 limit 20（backdrop_path→
+  backdrop_image_url）；poster/visual 无 backdrop 时用 posters[0]。
+- 动态库（kind='dynamic'）：当前代（max(generation)）成员按 rank
+  ASC，posters fetch=max(need*4,20)、backdrop fetch=20。
+- 海报张数：poster/visual=3、filmstrip=4，不足少放；无可用海报
+  渲染失败保旧封面。
+- 画布 1920×1080，WebP quality=86/method=5；模板 poster（默认）/
+  visual/filmstrip，非法模板回退 poster。三模板几何常量逐项照
+  Python 源值实现（卡片尺寸/间距/位置、面板墨色 (13,16,24)、
+  渐隐带、暗角、底部阴影、标题/副标题字号与坐标、金线/分隔线、
+  眉题「AETRIX · 媒体库」等），明细在 render.go 常量与注释。
+- 文字：render_text 替换 {library}/{type}/{year}（{type} 走
+  TYPE_LABELS 中文映射、未知原样；{year} 为渲染时年份；未知占位
+  符保留；strip）；标题＝cover_title 非空优先否则库名，副标题＝
+  cover_subtitle 或 ""。字体 NotoSansSC Bold/Regular（与 Python
+  同一份仓库 assets 字体文件），缺失/损坏时省略文字照常出图
+  （与 Python 同口径）。
+- 远程图：GET 15 秒超时、跟随重定向、HTTP ≥400 失败（两侧同）。
+
+写回（library_cover._write_generated_cover）：
+
+- 文件名 library-covers/<库 guid>.<uuid4 前 8 位>.webp（image_dir
+  下），tmp（.<pid>.<uuid8>.rendering）＋fsync＋os.replace 原子
+  发布；写回 cover_path＋cover_source='generated'，commit 后清理
+  旧文件。
+- **旧文件清理逐字复刻 Python 的实际行为**：_cleanup_old_cover_
+  by_path 经 image_store.local_path 做内容寻址（sha1 前 24 位＋
+  扩展名白名单、两位分片），相对路径算出的哈希路径实际不存在，
+  故对生成封面恒为无操作、旧文件保留。Go 同样复刻（localPathFor
+  Cleanup），对拍已验旧文件在两侧都保留——这是保终态一致的
+  有意对齐，不是疏漏。
+
+### 21.3 对拍（tools/workers-parity/coverrotation/）
+
+夹具四相位（种子 12 库覆盖：daily 渲染/手传保护/无模板/on_new/
+off/双推导/filmstrip 仅 2 张/无海报失败保旧/动态库成员取图/
+source NULL 推导/visual 带 backdrop）：
+
+- 相位 A（正常到期）：**PARITY OK**——selected/enqueued=6、
+  rendered/done=5、failed=1、标记 2026-12-01 两侧一致；库行逐
+  字段相等、文件集合相等；新封面视觉差（48×27 下采样平均绝对
+  差）：poster 库 0.55–0.60、filmstrip 0.82、visual 0.92。
+- 相位 B（MAX_LIBS=1）：**PARITY OK**——两侧都只处理 id 最小的
+  到期库（enqueued/selected=1、rendered=1），标记照写。
+- 相位 C（标记已是今天）：**PARITY OK**——两侧都不动，库行与
+  文件集合不变，标记保持 2026-12-01。
+- 相位 D（凌晨 3 点未到时点）：**PARITY OK**——两侧都不动，
+  不写标记（标记仍为 NULL）。
+
+视觉等价判据（像素不要求与 PIL 逐字一致）：尺寸 1920×1080
+WebP 两侧一致；模板版式探针全过（poster 左上墨色面板＋标题区
+亮度＋卡片行非空、filmstrip 左上底色＋标题区亮度、visual 标题
+区亮度）；对照图在 /tmp/cr-parity/compare/<相位>/（上 Python、
+下 Go）。
+
+### 21.4 基准（30 个 daily 库全渲染，poster 模板）
+
+| 侧 | wall | 峰值 RSS | 终态 |
+|---|---|---|---|
+| Python（串行队列，间隔 0） | 14.04s | 192,660 KB | 30 done |
+| Go（并发 1，ONCE 模式） | 28.37s | 187,332 KB | 30 rendered |
+
+终态对拍 PARITY OK（30 张新封面视觉差均 0.55–0.56）。Go 慢在
+纯 Go WebP 编码器（gen2brain/webp method 5，单张约 0.9s vs
+Pillow C 路径约 0.45s，与 §4 webp 工人的同栈结论一致）；日轮换
+每轮上限 200 个库、一天一轮，吞吐不构成约束，且 FanOut 并发
+可调到 4。RSS 两侧同量级（Python 含解释器＋应用导入，Go 含
+worker 启动开销，均为夹具口径）。
+
+### 21.5 偏差清单
+
+- D-1 渲染像素与 PIL 不逐字一致：缩放 CatmullRom（x/image/draw）
+  vs Lanczos、圆角/投影 SDF 近似 vs PIL 高斯模糊、文字 opentype
+  光栅 vs FreeType、渐变/暗角掩膜低分辨率近似后上采样。版式
+  几何常量逐项对齐，视觉等价判据见 21.3。
+- D-2 gen2brain/webp 纯 Go**解码**器对暗色有约 +13 提亮，只
+  影响 Go 侧自检读数；**编码产物经 PIL 解码逐值精确**（实测
+  纯色 (19,22,30)：PIL 读回 (19,22,30)、Go 解码器读回
+  (32,35,42)）。生产文件不受影响。
+- D-3 字体光栅差异：同一份 NotoSansSC TTF，Go 用 opentype/
+  rasterx 光栅、Python 用 FreeType，字形边缘像素略异；字号、
+  坐标、行距对齐（letter-spacing 以空白字形宽近似 Python 的
+  spacing 口径）。**部署要求**：工人镜像须带字体到
+  /usr/local/share/aetrix/fonts（或 env
+  GO_WORKER_COVER_ROTATION_FONT_DIR 指向仓库
+  backend/assets/fonts）；本单不改 Dockerfile，落地步由 parent
+  处理。无字体时两侧行为一致（省略文字出图）。
+- D-4 due 判定用进程本地时间：容器 TZ 须与 Python 进程一致
+  （生产同机部署，两侧同 TZ，无实际差）。
+- D-5 跨进程互斥不复刻：Python 的队列与状态是进程内的，两侧
+  同开会双渲染双写（版本文件名带随机段不互相覆盖，但
+  cover_path 写回互相覆盖、标记重复写无害）。切换必须先关
+  Python 侧再开 Go 侧，步骤见 21.6。
+- D-6 首检时点：Python 调度线程启动后先等一个 CHECK_INTERVAL
+  再首检；Go Runner 启动即首检、其后每 CheckInterval 一轮。
+  对 due 判定无影响（按日期标记幂等）。
+- D-7 cover_status 进程内状态字典不落库、不复刻（前端封面状态
+  展示在切换后需另行接线，不在本单范围）。
+- D-8 依赖新增：golang.org/x/image/vector 需要 golang.org/x/sys
+  （v0.50.0，indirect）随字体光栅引入，已入 go.mod/go.sum。
+
+### 21.6 Python 侧停法与切换清单（parent 落地用，本单不施工）
+
+- **现行无 env 停法**：cover_rotation.start 经 background_tasks
+  在 worker 与 monolith 两进程无条件启动，无 env 闸；§20.2
+  表格中 cover_daily_rotation 一行就此更新为「需闸门 PR」。
+- 需 cedar-stack 闸门 PR：在 _start_cover_rotation（或
+  cover_rotation.start）加 env 闸，建议名
+  `COVER_ROTATION_WORKER_IN_SCHEDULER`（默认开，照 #591
+  EPISODE_STILL_WORKER_IN_SCHEDULER 形态），两进程启动路径都
+  要覆盖。
+- 切换步骤：① 闸门 PR 合并部署；② portal/.env 置
+  COVER_ROTATION_WORKER_IN_SCHEDULER=0 并重建 api/worker；
+  ③ .env.go-worker 置 GO_WORKER_COVER_DAILY_ROTATION_ENABLED=1
+  ＋字体就位，重建 go-worker；④ 对账首轮 worker_stats
+  （selected/rendered/failed）与日期标记。
+- 回滚：两边 env 改回＋重建两容器。

@@ -23,6 +23,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/covermirror"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/coverrotation"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/itemproj"
@@ -281,6 +282,23 @@ func main() {
 		sup.Register(itemproj.New(
 			itemproj.ConfigFromEnv(cfg),
 			itemproj.NewPgStore(pool),
+			log))
+	}
+
+	// 封面每日换组（规格 §21）：调度＋渲染整套在 Go 侧重写，不再
+	// 依赖 Python 进程内封面队列。
+	if taskEnabled(cfg, "COVER_DAILY_ROTATION") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "COVER_DAILY_ROTATION")
+		if err != nil {
+			log.Error("cover_daily_rotation pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		rcfg := coverrotation.ConfigFromEnv(cfg)
+		sup.Register(coverrotation.New(
+			rcfg,
+			coverrotation.NewPgStore(pool),
+			coverrotation.NewFileRenderer(rcfg),
 			log))
 	}
 
