@@ -28,7 +28,7 @@ worker 上下文子集；monolith 上下文是另一子集，搬迁以 worker �
 
 | # | 任务（注册名） | 队列 / 状态载体 | 认领与节奏 | 归属 | 与 Python 共存的互斥办法 |
 |---|---|---|---|---|---|
-| 1 | janitor（maintenance 本体） | 调度型，无单一队列；状态散在各业务表（会话清理、统计滚动、各类 prune） | 启动维护一次＋MAINTENANCE_INTERVAL（默认 600s）周期；重活带每日闸 | 3（后批，钩子先拆） | 按钩子/子项逐个切，见 #30–#32；本体最后切 |
+| 1 | janitor（maintenance 本体） | 调度型，无单一队列；状态散在各业务表（会话清理、统计滚动、各类 prune） | 启动维护一次＋MAINTENANCE_INTERVAL（默认 600s）周期；重活带每日闸 | **3（第十二个，§22）** | 按钩子/子项逐个切，见 #30–#32；本体已落地（§22），切换待闸门 PR（§22.6） |
 | 2 | sa_premint | 无队列：启动延迟＋SA 间错峰预铸令牌 | monolith 上下文一次性后台线程 | 4 | 随 Drive 供给线切；切前 Python 侧 env 关预铸 |
 | 3 | enrich_worker | `emby_items` 的 enrich_* 列＋enrich 队列结构（enrich_queues） | 列状态认领＋分层扫描 L2/L3 | 4 | — |
 | 4 | probe_worker | `emby_items` 探测状态列（probe 口径见 probe_worker 模块头）＋启动/6h triage 分段 | 列状态认领；`probe_worker_paused` 配置键可暂停；状态写 Redis `aetrix:probe:status` | **3（第二个）** | Python 侧已有 env 总开关（`probe_worker.enabled()`）＋暂停键；切时关 Python、开 Go，同队列 FOR UPDATE SKIP LOCKED 认领（§3.2） |
@@ -1422,3 +1422,205 @@ worker 启动开销，均为夹具口径）。
   ＋字体就位，重建 go-worker；④ 对账首轮 worker_stats
   （selected/rendered/failed）与日期标记。
 - 回滚：两边 env 改回＋重建两容器。
+
+## 22. janitor 本体（第十二个工人，2026-11-30，第 3 步收口）
+
+实现：`internal/workers/janitor`（janitor.go／pgstore.go／
+files.go），开关 `GO_WORKER_JANITOR_ENABLED` 默认关，cmd/worker
+已注册。对拍对象：cedar-stack bccc0555 的
+`backend/emby_server/maintenance.py` `janitor_tick(heavy=True)`
+（调度入口 `background_tasks._start_janitor`：启动维护一次＋
+`start_janitor` 周期线程，周期 `MAINTENANCE_INTERVAL` 默认
+600s、下限 60，首拍不等、启动即跑）。
+
+### 22.1 盘点：tick 分项与去向
+
+移植（16 项，全部在本单落地）：
+
+| # | 分项 | 状态载体 | 口径要点 |
+|---|------|----------|----------|
+| 1 | reap_stale_playback_sessions | emby_playback_sessions | STALE 默认 10 分钟；逐条 settle 后关单 |
+| 2 | prune_playback_sessions | 同上 | RETENTION_DAYS 默认 0＝关 |
+| 3 | purge_expired_emby_tokens | emby_api_tokens | expires_at 非空且已过 |
+| 4 | facets.ensure_backfill | emby_item_facets＋水位键 | 批 2000、水位推进与批同事务 |
+| 5 | facets.prune_orphans | emby_item_facets | NOT EXISTS 删除、30s 语句超时 |
+| 6 | last_content.ensure_backfill | emby_items.last_content_added_at | 批 2000、series 取未软删单集最大值 |
+| 7 | prune_scan_dir_states | emby_scan_dirs | 库已删的目录状态 |
+| 8 | prune_scan_runs | emby_scan_runs | 孤儿＋每库 keep（默认 20，钳 [1,10000]） |
+| 9 | transfer_decisions.purge_expired_rounds | transfer_decision_rounds | config 保留天数默认 30 钳 [1,365] |
+| 10 | drive_error_events.purge_expired_events | drive_api_error_events | 默认 14 天 |
+| 11 | play_access_events.purge_expired_events | drive_play_access_events | 默认 30 天 |
+| 12 | image_store.prune | 图床目录＋引用集快照 | 见 22.2 |
+| 13 | prune_ai_usage | ai_usage | day 字符串 < 今天-90 天 |
+| 14 | prune_subtitle_cache | 字幕缓存目录 | 天数＋数量双限 |
+| 15 | tmdb_cache.prune(force=True) | TMDB 磁盘缓存 | TTL＋容量淘汰到 80% |
+| 16 | _idle_gc_if_quiet | 进程内 | 无 running 扫描时 GC＋归还内存 |
+
+不移植（写明归属）：
+
+- **启动维护扫描三件套**（reset_stale_scan_flags／
+  close_stale_scan_runs／resume_interrupted_scans）：与 scanner
+  进程内 `_ACTIVE_SCANS` 状态和 scan_queue 入队绑死（2026-10-22
+  EA/worker 双跑三件套出过事故），归**第 4 步**随 scanner 迁。
+- **启动变体回收**（run_startup_maintenance 以 stale_minutes=1
+  跑一遍 reap）：与 Python 进程生命周期绑死——它是「进程重启
+  时上一进程的活会话必然已死」的推论；Go 工人不是会话属主，
+  照搬会误杀活会话。周期回收（10 分钟口径）已覆盖，Go 启动
+  不做 1 分钟变体。
+- **thumb/webp 两钩子**：已迁出（§4／§12），tick 里恒
+  thumbs_backfilled=0／thumbs_backfill_done=false、webp 键不
+  出现，与 Python 关闸后口径一致。
+- resource_report／active_scan_count：健康检查只读口，非
+  janitor 职责（后者是 scanner 进程内状态）。
+
+**settle 的现行语义**：watch_settle 三条奖励腿（点数／活力／
+推广）均已下线，`settle_session_rewards` 是空转；现行语义
+只剩幂等标记——rewards_settled_at 为空才置 now。Go 按此实现
+（单条 UPDATE 内 COALESCE 两列），不复刻已下线的奖励计算。
+
+**软删钩子（对拍实证）**：Python 的 facets 回填、last_content
+回填、图片引用集扫描都走 ORM 查询，被 cedar 的全局软删钩子
+（with_loader_criteria）隐式加上 `deleted_at IS NULL`——源码
+函数体内看不见。对拍首轮即因此差 1 条（软删单集）。Go 三处
+均显式补该谓词，终态全等。此条对第 4 步同样适用：凡 Python
+ORM 查询移植成裸 SQL，必须先确认软删钩子是否在该实体上。
+
+### 22.2 image_store.prune 口径
+
+总闸 `EMBY_LOCALIZE_IMAGES`（默认关）。引用集走 C-05 快照：
+全量快照按 TTL（`EMBY_IMAGE_REF_CACHE_TTL_SECONDS` 默认
+21600，0＝每轮全量）重建，轮间只增量合并水位后新行；
+built_at 是删除安全界（mtime 不早于 built_at 的文件本轮绝不
+删，快照后新落盘的图天然受保护）。全量构建先取 items/people
+各自 max(id) 为上界再按 5000 批扫：items 取 poster/backdrop
+中 is_cached_path 者的 basename；people 取 http(s) URL 经
+sha1 前 24 位＋后缀规则映射的原图名与 .webp 兄弟名。枚举只
+进根目录＋2 位十六进制分片子目录（library-covers 等业务子
+目录绝不枚举，与 WebP/thumb 工人的写面不冲突）。主循环三
+分支：引用中（含「原图 digest 被引用」的缩略图）保留，其中
+配置档位（EMBY_THUMB_WIDTHS）变体记 protected；孤儿缩略图
+不享保护期、直接删（仍守快照界）；其余未引用文件过保护期
+（`EMBY_IMAGE_GRACE_SECONDS` 默认 3600）后级联删（本体＋其
+缩略图）。总量超 cap（`EMBY_IMAGE_CACHE_MB` 默认 2048MiB）
+时两遍淘汰：pass1 按 mtime 升序删未 protected 者，pass2 只
+删缩略图（protected 也删），两遍都守快照界。
+
+### 22.3 Go 形态（22:09 定版在本单的落法）
+
+- 分项不是 16 个 Runner，而是一个 janitor Runner 内按依赖
+  分组扇出：会话组（回收→裁剪→令牌清理，组内顺序，回收要
+  先 settle）先行；facets 组（回填→孤儿，组内顺序）与
+  last_content、扫描清理、三类保留期清理、ai_usage 共 6 组
+  经 errgroup＋SetLimit(4) 并发；文件三项（图片/字幕/TMDB）
+  随后并发；idle_gc 收尾。单组失败只记该组（subDuty 双层
+  panic recover），不拖垮整轮——与 Python 的逐项 try 口径
+  一致（结果字典只记成功项，失败项键缺失，两边同形）。
+- 批量写：facets 回填用 unnest 数组参数整批插入＋水位同事务
+  推进；各类 prune 用集合式 DELETE；scan_runs 裁剪用「孤儿
+  一条＋分组 OFFSET 一条」两条语句代替 Python 的逐行收集。
+- 进程内缓存：只缓存图片引用集快照（口径即 Python 的 C-05
+  缓存，本就为跨轮复用设计）；其余分项全部现查现删，不引
+  入新缓存。
+- 让路：Python tick 本体不做前台活跃/扫描中整轮让路（只有
+  thumb/webp 钩子让路），Go 同样不让路；heavy 语义即本单
+  范围（EA 进程的 light tick 见 22.6）。
+
+### 22.4 对拍（tools/workers-parity/janitor/）
+
+种子覆盖 16 分项的删/留两侧（明细见夹具 README），文件树
+双边各自独立目录、同名同大小同 mtime。结论 **PARITY OK**：
+rounds 字典 19 键逐键全等（sessions_reaped=3、facets
+backfilled=8、scan_runs_pruned=7、images_pruned=5、
+images_freed_bytes=180000 等），DB 全表终态（会话/令牌/
+facets 行集/水位/last_content/扫描/三类事件/ai_usage）与三
+棵文件树（相对路径＋大小）逐项全等。归一化仅一处：由运行
+时刻写下的会话时间戳在 dump 里记 "SET" 只断言非空（见
+README）。单测 6 项（facet 切分截断、缩略图命名、字幕/
+TMDB 淘汰、URL digest、is_cached_path）。go build／vet／
+test -race 全仓全绿。
+
+基准（bench.sh，同种子放量：300 stale 会话＋2000 过期令牌
+＋3000 过期事件＋3000 条 facets 待回填＋3000 条扫描记录＋
+每树 300 文件；两边 rounds 逐键全等）：
+
+| | Python | Go |
+|---|---|---|
+| wall | 5.06s | 0.93s |
+| RSS | 146,844 KB | 40,064 KB |
+
+诚实分解：Python 的 5.06s 含解释器＋cedar 全量导入约
+1.5–2s，tick 本体约 3s——大头是逐行 ORM：300 条会话逐条
+settle＋逐条 commit、facets 逐条 sync（删＋插走 ORM）。
+Go 的 0.93s 含 run_go.sh 里一次热缓存 `go build` 空转
+（约 0.3–0.5s），tick 本体约 0.5s：集合式删除＋unnest 批
+插＋6 组并发扇出。内存差（约 3.7 倍）主要来自解释器与 ORM
+常驻，Go 侧是单二进制常驻。
+
+### 22.5 偏差清单
+
+- D-1 会话回收的单行错误语义：Python 逐条 commit_with_retry
+  （退避重试 3 次），单行重试耗尽会中断整组回收；Go 逐行
+  UPDATE、单行失败记日志跳过（reaped 只数成功行）。终态在
+  无错误时一致；有坏行时 Go 更能推进其余行。判定可接受。
+- D-2 facets 值的 strip：Python str.strip() 去除全部 Unicode
+  空白；Go 用 unicode.IsSpace 判定的手写 trim——集合一致
+  （含 U+3000 等），零宽字符两边都不去。一致。
+- D-3 facets 回填期 Python 的进程内 values 缓存（facets.py
+  模块级、最长 600s TTL）可能让 API 进程在回填中途读到旧
+  值集；Go 工人无此缓存（回填只写表）。生产水位已满、回填
+  恒空跑，无实际影响。
+- D-4 thumb_mem_drop（image_store 进程内缩略图记忆缓存的
+  淘汰通知）是 Python 进程内操作，Go 工人无对应缓存，不
+  适用；readapi 进程的变体缓存与图床文件删除的联动不在
+  本单范围（与 Python 时代同一问题形态：删文件后进程内
+  记忆至多多留已删路径，读时落空回源）。
+- D-5 idle_gc：Python gc.collect()＋malloc_trim(0) 的返回值
+  决定 idle_gc_done；Go 用 runtime.GC()＋debug.FreeOSMemory()
+  （等价的「请求归还」语义），done 只表达「已执行」。对拍
+  以 running 扫描记录钉住两边同为 false；无扫描时两边同为
+  true。
+- D-6 §10.3 注记（MediaInfo Duration 口径）不在 janitor 路径。
+- D-7 引用集快照的 built_at：Python 在 prune 内部取，Go 在
+  Runner 内取，均为本轮 prune 开始时刻；跨轮 TTL 语义一致。
+
+未发现 Python 真 bug（subtitle_scan 那类）。发现一条隐性
+口径并已对齐：22.1 的软删钩子。
+
+### 22.6 切换方法与 cedar-stack 闸门需求清单（只列不施工）
+
+切换步骤（parent 执行）：
+
+1. cedar-stack 落地下方闸门 PR 并部署。
+2. 生产 portal/.env 写 `JANITOR_WORKER_IN_SCHEDULER=0`、
+   .env.go-worker 写 `GO_WORKER_JANITOR_ENABLED=1`，重建
+   aetrix-worker 与 aetrix-go-worker 两容器。
+3. 亲验：Python worker 日志出现关闸行；Go worker_stats 出现
+   janitor 轮次日志（`"msg":"janitor round"`）；公网 health
+   200；抽查一轮计数与 DB 终态。
+4. 回滚：两边 env 改回、重建两容器。
+
+闸门需求清单（cedar-stack 侧，本单未施工）：
+
+- **worker 进程的 janitor 需新闸**：`background_tasks.py`
+  `_start_janitor()` 现无条件拉起（run_startup_maintenance＋
+  start_janitor）。需加 `JANITOR_WORKER_IN_SCHEDULER`（默认
+  开，照 #590/#592 形态）：关时跳过周期 janitor 线程并打
+  关闸日志。注意启动维护里的**扫描三件套不在本闸范围**
+  （归第 4 步）——闸只关 janitor_tick 周期线程，启动维护
+  本体保持原样。
+- **EA 进程的 light janitor 待定去留**：EA 以 heavy=False
+  周期跑同一 tick 的轻分项（会话回收/裁剪、令牌清理、字幕
+  缓存），与 Go janitor 重活 tick 的同分项是**幂等双跑**
+  （谓词互斥、重复执行无害，Python 时代 EA 与 worker 本就
+  双跑）。切换时二选一并写进切换单：①EA light 保持（Go
+  侧同分项变成三跑，仍无害）；②EA 侧也加同一闸（light
+  分项全归 Go）。本单建议①（少动 EA），由 parent 定夺。
+- env.example 补 `JANITOR_WORKER_IN_SCHEDULER` 文档行
+  （r44 envdoc 门）。
+
+### 22.7 第 3 步收口状态
+
+至此 §2 归属第 3 步的工人全部落地：WebP 试点（§4）、probe
+（§10）、episode_still（§11）、缩略图（§12）、轻工人族六个
+（§13–§19）、封面日轮换（§21）、
+janitor 本体（本节）。第 3 步余下动作只剩各工人的生产切换，均由 parent 调度。
