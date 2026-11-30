@@ -58,7 +58,7 @@ def _license_token(expires_delta_days):
         "tier": "pro",
         "grace_days": 7,
         "expires_at": (NOW + timedelta(days=expires_delta_days)).strftime(
-            "%Y-%m-%dT%H:%M:%S"),
+            "%Y-%m-%dT%H:%M:%SZ"),
     }
     canonical = json.dumps(payload, sort_keys=True,
                            separators=(",", ":"), ensure_ascii=False)

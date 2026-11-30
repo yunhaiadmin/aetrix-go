@@ -223,12 +223,9 @@ func licenseParseISO(raw any) *time.Time {
 	if str == "" {
 		return nil
 	}
-	for _, layout := range []string{
-		time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05",
-	} {
-		if t, err := time.Parse(layout, str); err == nil {
-			return &t
-		}
+	// Python _parse_iso 只认 "%Y-%m-%dT%H:%M:%SZ" 一种格式（UTC）。
+	if t, err := time.Parse("2006-01-02T15:04:05Z", str); err == nil {
+		return &t
 	}
 	return nil
 }

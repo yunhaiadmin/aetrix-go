@@ -537,12 +537,12 @@ func (s *Server) createUserJob(ctx context.Context, it *s5Item, userID int64, pr
 	now := time.Now()
 	var jobID int64
 	err := s.pool.QueryRow(ctx, `INSERT INTO emby_transfer_jobs
-		(item_id, trigger, drive_id, provider, owner_scope, owner_ref, dest_drive_id, status, gate_rebuild, created_at, updated_at, cooldown_until)
-		VALUES ($1,$2,$3,$4,'user',$5,$6,'pending',$7,$8,$8,$9) RETURNING id`,
+		(item_id, trigger, drive_id, provider, owner_scope, owner_ref, dest_drive_id, status, attempts, reschedule_count, gate_rebuild, created_at, updated_at, cooldown_until)
+		VALUES ($1,$2,$3,$4,'user',$5,$6,'pending',0,0,$7,$8,$8,$9) RETURNING id`,
 		it.ID, trigger, nullableStr(sourceDrive), provider, strconv.FormatInt(userID, 10),
 		dest, gateRebuild, now, now.Add(throttleWindowSec*time.Second)).Scan(&jobID)
 	if err != nil {
-		return 0, &transferError{Kind: "internal", Detail: err.Error()}
+			return 0, &transferError{Kind: "internal", Detail: err.Error()}
 	}
 	if useWaiver {
 		_, _ = s.pool.Exec(ctx, `INSERT INTO emby_transfer_throttle_waivers (user_id, item_id, from_scheme, to_scheme, job_id, created_at)
@@ -597,12 +597,12 @@ func (s *Server) createCrossProviderJob(ctx context.Context, it *s5Item, userID 
 	now := time.Now()
 	var jobID int64
 	err := s.pool.QueryRow(ctx, `INSERT INTO emby_transfer_jobs
-		(item_id, trigger, drive_id, provider, owner_scope, owner_ref, dest_drive_id, status, gate_rebuild, created_at, updated_at, cooldown_until)
-		VALUES ($1,$2,$3,$4,'user',$5,$6,'pending',$7,$8,$8,$9) RETURNING id`,
+		(item_id, trigger, drive_id, provider, owner_scope, owner_ref, dest_drive_id, status, attempts, reschedule_count, gate_rebuild, created_at, updated_at, cooldown_until)
+		VALUES ($1,$2,$3,$4,'user',$5,$6,'pending',0,0,$7,$8,$8,$9) RETURNING id`,
 		it.ID, trigger, nullableStr(sourceDrive), sourceProvider, strconv.FormatInt(userID, 10),
 		dest, gateRebuild, now, now.Add(throttleWindowSec*time.Second)).Scan(&jobID)
 	if err != nil {
-		return 0, &transferError{Kind: "internal", Detail: err.Error()}
+			return 0, &transferError{Kind: "internal", Detail: err.Error()}
 	}
 	if useWaiver {
 		_, _ = s.pool.Exec(ctx, `INSERT INTO emby_transfer_throttle_waivers (user_id, item_id, from_scheme, to_scheme, job_id, created_at)

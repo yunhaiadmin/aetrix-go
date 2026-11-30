@@ -524,14 +524,14 @@ func periodBounds(anchorDay int, ref time.Time) (time.Time, time.Time) {
 func (s *Server) trafficUsedBytes(ctx context.Context, userID int64, start, end time.Time) (int64, error) {
 	var gross int64
 	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(relay_bytes,0)+COALESCE(local_bytes,0)),0)
-		FROM traffic_usage_daily WHERE user_id=$1 AND day >= $2 AND day < $3`,
+		FROM user_traffic_usage_daily WHERE user_id=$1 AND day >= $2 AND day < $3`,
 		userID, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&gross)
 	if err != nil {
 		return 0, err
 	}
 	var credit int64
 	err = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(bytes_credited,0)),0)
-		FROM traffic_exchange_logs WHERE user_id=$1 AND period_start = $2`,
+		FROM user_traffic_exchange_logs WHERE user_id=$1 AND period_start = $2`,
 		userID, start.Format("2006-01-02")).Scan(&credit)
 	if err != nil {
 		return 0, err
@@ -550,7 +550,7 @@ func (s *Server) trafficUsageSum(ctx context.Context, pool []int64, start, end t
 	}
 	var used int64
 	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(relay_bytes,0)+COALESCE(local_bytes,0)),0)
-		FROM traffic_usage_daily WHERE user_id = ANY($1) AND day >= $2 AND day < $3`,
+		FROM user_traffic_usage_daily WHERE user_id = ANY($1) AND day >= $2 AND day < $3`,
 		pool, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&used)
 	return used, err
 }

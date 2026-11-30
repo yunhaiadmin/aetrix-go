@@ -157,10 +157,13 @@ def snapshot_sessions(conn):
                 " user_id, item_id FROM emby_playback_sessions ORDER BY id")
     out = []
     for r in cur.fetchall():
+        lease = r[4]
+        if isinstance(lease, str) and lease.startswith("ses:"):
+            lease = "ses:<key>"
         out.append({"key": "<key>", "server_id": "<key>",
                     "variant": r[2], "device_id": r[3],
-                    "lease": "ses:<key>", "awaiting": r[4],
-                    "user": r[5], "item": r[6]})
+                    "lease": lease, "awaiting": r[5],
+                    "user": r[6], "item": r[7]})
     return out
 
 

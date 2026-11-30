@@ -1209,8 +1209,9 @@ func (s *Server) noteUsercopyIssued(ctx context.Context, userID, itemID int64, v
 
 // ---- 流量门应用（api._apply_traffic_gate_to_sources） -------------------------------
 
-// applyTrafficGateToSources 返回 (sources, descriptors, 拦截详情)；
-// 拦截详情非 nil 时 handler 回 403 + {"detail": {...}}。
+// applyTrafficGateToSources 对齐 api._apply_traffic_gate_to_sources：
+// 用尽时摘 metered 源（全摘光 → 403 详情）；描述子按 kind 独立过滤
+// （源未变也过滤）。
 func (s *Server) applyTrafficGateToSources(ctx context.Context, userID int64,
 	sources []map[string]any, descriptors []map[string]any) ([]map[string]any, []map[string]any, map[string]any) {
 	if len(sources) == 0 {
@@ -1220,8 +1221,11 @@ func (s *Server) applyTrafficGateToSources(ctx context.Context, userID int64,
 		return sources, descriptors, nil
 	}
 	kept := dropMeteredSources(sources)
-	if len(kept) == len(sources) {
-		return sources, descriptors, nil
+	if len(kept) == 0 {
+		return kept, descriptors, map[string]any{
+			"error_code": "TRAFFIC_EXHAUSTED",
+			"message":    trafficExhaustedMessage,
+		}
 	}
 	keptDesc := descriptors
 	if descriptors != nil {
@@ -1231,12 +1235,6 @@ func (s *Server) applyTrafficGateToSources(ctx context.Context, userID int64,
 			if !variantIsMetered(kind) {
 				keptDesc = append(keptDesc, d)
 			}
-		}
-	}
-	if len(kept) == 0 {
-		return kept, keptDesc, map[string]any{
-			"error_code": "TRAFFIC_EXHAUSTED",
-			"message":    trafficExhaustedMessage,
 		}
 	}
 	return kept, keptDesc, nil
@@ -1299,13 +1297,10 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	s5it := s5ItemOf(item)
 	// 第二层资格门（binding_required_for_item 恒 True）。
-	queryMap := map[string]string{}
-	for k, vs := range r.URL.Query() {
-		if len(vs) > 0 {
-			queryMap[k] = vs[0]
-		}
-	}
-	if ge := s.ensureBindingPlaybackAllowedForItem(ctx, user, queryMap, item.GUID); ge != nil {
+	// 注意：Python playback_info 调 ensure_binding_playback_allowed_
+	// for_item 时不传 request——已下发签名豁免在 PlaybackInfo 不生效
+	// （豁免只在传 request 的取流端点，S7 面），这里传 nil 对齐。
+	if ge := s.ensureBindingPlaybackAllowedForItem(ctx, user, nil, item.GUID); ge != nil {
 		var uidPtr, itemPtr *int64
 		uid := user.ID
 		uidPtr = &uid

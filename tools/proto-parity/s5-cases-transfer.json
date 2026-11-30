@@ -1,0 +1,92 @@
+{
+ "cases": [
+  {
+   "name": "f-ready-copy-506-102",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-506/PlaybackInfo",
+     "token": "proto-token-s5-102"
+    }
+   ]
+  },
+  {
+   "name": "f-preparing-507-102",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-507/PlaybackInfo",
+     "token": "proto-token-s5-102"
+    }
+   ]
+  },
+  {
+   "name": "f-create-job-503-102",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-503/PlaybackInfo",
+     "token": "proto-token-s5-102"
+    }
+   ]
+  },
+  {
+   "name": "f-local-nofid-501-102",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-501/PlaybackInfo",
+     "token": "proto-token-s5-102"
+    }
+   ]
+  },
+  {
+   "name": "f-nobinding-502-104",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-502/PlaybackInfo",
+     "token": "proto-token-s5-104"
+    }
+   ]
+  },
+  {
+   "name": "f-115-cross-513-102",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-513/PlaybackInfo",
+     "token": "proto-token-s5-102"
+    }
+   ]
+  },
+  {
+   "name": "f-byos-508-102",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-508/PlaybackInfo",
+     "token": "proto-token-s5-102"
+    }
+   ]
+  },
+  {
+   "name": "f-gate2-blocked-108-501",
+   "steps": [
+    {
+     "body": "{}",
+     "method": "POST",
+     "path": "/emby/Items/s5-501/PlaybackInfo",
+     "token": "proto-token-s5-108"
+    }
+   ]
+  }
+ ]
+}
