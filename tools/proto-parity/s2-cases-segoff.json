@@ -1,0 +1,1 @@
+{"cases":[{"headers":{"X-Emby-Token":"proto-token-user"},"method":"GET","name":"mediasegments-off","path":"/MediaSegments/s2-101"},{"headers":{"X-Emby-Token":"proto-token-user"},"method":"GET","name":"intromarkers-off","path":"/Items/s2-101/IntroMarkers"}]}

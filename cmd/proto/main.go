@@ -1,12 +1,14 @@
 // Command proto 是定格清单第 5 步的独立协议面服务：把
-// internal/proto 的 Emby 协议面暴露成 HTTP 接口。本批（S1）只落
-// 静态兼容面，供第 0 步 parity 对拍工具与 Python 侧 harness 打同
-// 一组用例；生产灰度接线（cedar 侧 go_proto_* 拦截转发）在后续
-// 批次，本进程不自立鉴权（令牌校验复用第 2 步 readapi 实现）。
+// internal/proto 的 Emby 协议面暴露成 HTTP 接口。S1 落静态兼容
+// 面、S2 落未迁只读面（规格 §2 A5），供第 0 步 parity 对拍工具
+// 与 Python 侧 harness 打同一组用例；生产灰度接线（cedar 侧
+// go_proto_* 拦截转发）在后续批次，本进程不自立鉴权（令牌校
+// 验复用第 2 步 readapi 实现）。
 //
 // 路由：proto.Handler() 的全集（/emby 前缀与裸路径双注册），外加
-// GET /api/health（骨架同款存活体）。本服务只读：不执行任何写
-// SQL（S1 端点全为无状态兼容面与用户面只读）。
+// GET /api/health（骨架同款存活体）。本服务对业务库只读：不执行
+// 任何写 SQL；唯一写动作是 TMDB 剧集组/详情的磁盘缓存回写
+// （与 Python episode_groups 本体同行为、同格式）。
 //
 // 配置：AETRIX_GO_ENV_FILE 指向 .env（可选）；进程环境变量优先；
 // DATABASE_URL 必需（同一 PostgreSQL，只读使用）；监听地址

@@ -1,0 +1,374 @@
+package proto
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+)
+
+// 本文件对齐 gate-shell-repo/backend/emby_server 的 facets.py
+// （菜单名/分面取值）与 api.py 的 Genres/Studios/Years/Tags/
+// OfficialRatings/Persons 端点。进程内缓存（规格 §8 强化）：
+// Python 侧本身就有进程级缓存——_filters_payload 的结果缓存
+// TTL = EMBY_FILTERS_CACHE_TTL（默认 300 秒）、facets 模块的
+// kind_values/kind_values_visible 结果缓存 TTL = 600 秒。两类
+// 载荷都不含用户维度：_filters_payload 明文不叠 library_scope
+// （api.py 原注释：「全站聚合不按用户收窄」），kind_values 无
+// 库范围概念，kind_values_visible 仅叠进程级 env 决定的身份
+// 门——同一进程内对所有用户同值。故进程内缓存不串人，TTL 与
+// Python 对齐（_filters_payload 的 TTL 随同名 env 热读）。
+
+const facetKindTTL = 600 * time.Second
+
+type facetCache struct {
+	mu      sync.Mutex
+	kinds   map[string]facetEntry[[]string]
+	visible map[string]facetEntry[[]string]
+	filters *facetEntry[readapi.M]
+	cfg     *config.Config
+}
+
+type facetEntry[T any] struct {
+	at  time.Time
+	val T
+}
+
+func newFacetCache(cfg *config.Config) *facetCache {
+	return &facetCache{
+		kinds:   map[string]facetEntry[[]string]{},
+		visible: map[string]facetEntry[[]string]{},
+		cfg:     cfg,
+	}
+}
+
+// kindValues 缓存版 facets.kind_values（TTL 600 秒）。
+func (s *Server) kindValues(ctx context.Context, kind string) []string {
+	c := s.facets
+	c.mu.Lock()
+	if e, ok := c.kinds[kind]; ok && time.Since(e.at) < facetKindTTL {
+		v := e.val
+		c.mu.Unlock()
+		return v
+	}
+	c.mu.Unlock()
+	vals := s.shared.KindValues(ctx, kind, false)
+	c.mu.Lock()
+	c.kinds[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
+	c.mu.Unlock()
+	return vals
+}
+
+// kindValuesVisible 缓存版 facets.kind_values_visible（TTL
+// 600 秒；门关时与 kind_values 同源同缓存键空间，Python 侧
+// 两者共用同一 _cache，这里分开存、行为等价）。
+func (s *Server) kindValuesVisible(ctx context.Context, kind string) []string {
+	c := s.facets
+	c.mu.Lock()
+	if e, ok := c.visible[kind]; ok && time.Since(e.at) < facetKindTTL {
+		v := e.val
+		c.mu.Unlock()
+		return v
+	}
+	c.mu.Unlock()
+	vals := s.shared.KindValues(ctx, kind, true)
+	c.mu.Lock()
+	c.visible[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
+	c.mu.Unlock()
+	return vals
+}
+
+// filtersPayload 缓存版 _filters_payload（TTL 随
+// EMBY_FILTERS_CACHE_TTL，默认 300 秒，对齐 api.py 的
+// _filters_cache 口径：命中直接回缓存对象）。构建失败回
+// error（Python 侧 DB 异常上抛 500），不写缓存。
+func (s *Server) filtersPayload(ctx context.Context) (readapi.M, error) {
+	c := s.facets
+	ttl := filtersCacheTTL()
+	c.mu.Lock()
+	if c.filters != nil && time.Since(c.filters.at) < ttl {
+		v := c.filters.val
+		c.mu.Unlock()
+		return v, nil
+	}
+	c.mu.Unlock()
+	payload, err := s.shared.FiltersPayload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.filters = &facetEntry[readapi.M]{at: time.Now(), val: payload}
+	c.mu.Unlock()
+	return payload, nil
+}
+
+func filtersCacheTTL() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("EMBY_FILTERS_CACHE_TTL")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return 300 * time.Second
+}
+
+// ---- 命名项（_named_items） ----
+
+// namedUserData 对齐 api.py _named_items 的 UserData（字段序与
+// Python dict 插入序一致；PlayedPercentage 在 Python 是 float
+// 0.0，用 pyFloat 保持 "0.0" 形态）。
+type namedUserData struct {
+	PlaybackPositionTicks int64   `json:"PlaybackPositionTicks"`
+	PlayCount             int     `json:"PlayCount"`
+	Played                bool    `json:"Played"`
+	IsFavorite            bool    `json:"IsFavorite"`
+	PlayedPercentage      pyFloat `json:"PlayedPercentage"`
+	ItemID                string  `json:"ItemId"`
+	Key                   string  `json:"Key"`
+}
+
+// namedItem 对齐 _named_items 的单项 DTO（Type 为 kind 原样、
+// Id 为 md5("kind:name")、MediaType 恒 "Unknown"）。
+type namedItem struct {
+	Name              string         `json:"Name"`
+	ServerID          string         `json:"ServerId"`
+	ID                string         `json:"Id"`
+	Type              string         `json:"Type"`
+	MediaType         string         `json:"MediaType"`
+	ImageTags         map[string]any `json:"ImageTags"`
+	BackdropImageTags []any          `json:"BackdropImageTags"`
+	ImageBlurHashes   map[string]any `json:"ImageBlurHashes"`
+	UserData          namedUserData  `json:"UserData"`
+}
+
+type namedItemsResult struct {
+	Items            []namedItem `json:"Items"`
+	TotalRecordCount int         `json:"TotalRecordCount"`
+	StartIndex       int         `json:"StartIndex"`
+}
+
+func (s *Server) namedItems(ctx context.Context, kind string, names []string) namedItemsResult {
+	serverID := s.shared.ServerID()
+	items := make([]namedItem, 0, len(names))
+	for _, name := range names {
+		gid := guidOf(kind, name)
+		items = append(items, namedItem{
+			Name:              name,
+			ServerID:          serverID,
+			ID:                gid,
+			Type:              kind,
+			MediaType:         "Unknown",
+			ImageTags:         map[string]any{},
+			BackdropImageTags: []any{},
+			ImageBlurHashes:   map[string]any{},
+			UserData: namedUserData{
+				PlaybackPositionTicks: 0,
+				PlayCount:             0,
+				Played:                false,
+				IsFavorite:            false,
+				PlayedPercentage:      0,
+				ItemID:                gid,
+				Key:                   gid,
+			},
+		})
+	}
+	return namedItemsResult{Items: items, TotalRecordCount: len(items), StartIndex: 0}
+}
+
+// menuNames 对齐 facets._menu_names：分面就绪 → kind_values
+// 排序；未就绪 → 文本列整列切分去重排序（列直查同样带软删
+// 过滤，S2 对拍阶段 B 实证）。
+func (s *Server) menuNames(ctx context.Context, kind, column string) []string {
+	if s.shared.FacetsReady(ctx) {
+		vals := append([]string(nil), s.kindValues(ctx, kind)...)
+		sort.Strings(vals)
+		return vals
+	}
+	where := column + " IS NOT NULL AND " + column + " <> ''"
+	if s.shared.SoftDeleteOn() {
+		// 列直查同样吃 ORM 软删钩子（S2 对拍阶段 B 实证：软删
+		// 条目独有的流派/厂牌不进回退菜单），与 Python 一致。
+		where += " AND deleted_at IS NULL"
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+column+` FROM emby_items WHERE `+where)
+	if err != nil {
+		return []string{}
+	}
+	defer rows.Close()
+	set := map[string]bool{}
+	for rows.Next() {
+		var cell string
+		if err := rows.Scan(&cell); err != nil {
+			continue
+		}
+		// Python 原口径：split(",") 后只滤空串，不 strip
+		// （"动作, 科幻" 会留下带前导空格的 " 科幻"）。
+		for _, part := range strings.Split(cell, ",") {
+			if part != "" {
+				set[part] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for v := range set {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// handleGenres 对齐 compat_routes.genres_list
+// （_menu_names(KIND_GENRE, MediaItem.genres)）。
+func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Genre", s.menuNames(r.Context(), "genre", "genres")))
+}
+
+// handleGenreByName 对齐 api.get_genre：单项同形 DTO，不查
+// 存在性。
+func (s *Server) handleGenreByName(w http.ResponseWriter, r *http.Request, params map[string]string) {
+	name := params["name"]
+	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Genre", []string{name}).Items[0])
+}
+
+// handleStudios 对齐 compat_routes.studios_list
+// （_menu_names(KIND_STUDIO, MediaItem.studios)）。
+func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Studio", s.menuNames(r.Context(), "studio", "studios")))
+}
+
+// payloadKind 取 _filters_payload 的一段并包成命名项（kind：
+// Years→"Year"、Tags→"Tag"、OfficialRatings→
+// "ParentalRating"）。
+func (s *Server) payloadKind(w http.ResponseWriter, r *http.Request, kind string, pick func(readapi.M) []string) {
+	payload, err := s.filtersPayload(r.Context())
+	if err != nil {
+		fail500(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), kind, pick(payload)))
+}
+
+// handleYears 对齐 api.list_years（_filters_payload 的 Years
+// 段转字符串）。
+func (s *Server) handleYears(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	s.payloadKind(w, r, "Year", func(p readapi.M) []string {
+		years, _ := p["Years"].([]any)
+		out := make([]string, 0, len(years))
+		for _, y := range years {
+			if n, ok := y.(int64); ok {
+				out = append(out, strconv.FormatInt(n, 10))
+			}
+		}
+		return out
+	})
+}
+
+// handleTags 对齐 api.list_tags。
+func (s *Server) handleTags(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	s.payloadKind(w, r, "Tag", func(p readapi.M) []string { return anyStrList(p["Tags"]) })
+}
+
+// handleOfficialRatings 对齐 api.list_official_ratings。
+func (s *Server) handleOfficialRatings(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	s.payloadKind(w, r, "OfficialRating", func(p readapi.M) []string { return anyStrList(p["OfficialRatings"]) })
+}
+
+// ---- 人物（api.list_persons） ----
+
+// personEntry 对齐 list_persons 的条目 DTO（字段序同 Python
+// dict；ImageTags 在人物有图时为 {"Primary": str(id)}，无图
+// 为 {}）。
+type personEntry struct {
+	Name              string         `json:"Name"`
+	ID                string         `json:"Id"`
+	Type              string         `json:"Type"`
+	ImageTags         map[string]any `json:"ImageTags"`
+	BackdropImageTags []any          `json:"BackdropImageTags"`
+}
+
+type personsResult struct {
+	Items            []personEntry `json:"Items"`
+	TotalRecordCount int64         `json:"TotalRecordCount"`
+	StartIndex       int           `json:"StartIndex"`
+}
+
+// handlePersons 对齐 api.list_persons：emby_people 按姓名分组
+// （MIN(id) 为代表行、MAX(image) 判有图），姓名升序，
+// StartIndex/Limit 切片（Limit 经 qint 默认 5000 钳 [0,5000]、
+// StartIndex 默认 0 钳 [0,100000]——注意 Python 这里收的是
+// str 原样参数、不是标准 qlimit）。
+func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	ctx := r.Context()
+	limit := qint(r, "Limit", 5000, 0, 5000)
+	start := qstart(r)
+	rows, err := s.pool.Query(ctx,
+		`SELECT name, MIN(id), MAX(image) FROM emby_people GROUP BY name ORDER BY name`)
+	if err != nil {
+		fail500(w)
+		return
+	}
+	defer rows.Close()
+	type personRow struct {
+		name string
+		pid  int64
+		img  *string
+	}
+	var all []personRow
+	for rows.Next() {
+		var pr personRow
+		if err := rows.Scan(&pr.name, &pr.pid, &pr.img); err != nil {
+			fail500(w)
+			return
+		}
+		all = append(all, pr)
+	}
+	if err := rows.Err(); err != nil {
+		fail500(w)
+		return
+	}
+	total := int64(len(all))
+	page := all
+	if start >= len(page) {
+		page = []personRow{}
+	} else {
+		page = page[start:]
+	}
+	if limit < len(page) {
+		page = page[:limit]
+	}
+	items := make([]personEntry, 0, len(page))
+	for _, pr := range page {
+		tags := map[string]any{}
+		if pr.img != nil && *pr.img != "" {
+			tags["Primary"] = strconv.FormatInt(pr.pid, 10)
+		}
+		items = append(items, personEntry{
+			Name:              pr.name,
+			ID:                strconv.FormatInt(pr.pid, 10),
+			Type:              "Person",
+			ImageTags:         tags,
+			BackdropImageTags: []any{},
+		})
+	}
+	writeJSON(w, http.StatusOK, personsResult{Items: items, TotalRecordCount: total, StartIndex: start})
+}
+
+// anyStrList 把 FiltersPayload（readapi.M）里的 []any 字符串
+// 列表取回 []string。
+func anyStrList(v any) []string {
+	list, _ := v.([]any)
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		if s, ok := e.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}

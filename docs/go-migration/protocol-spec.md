@@ -391,3 +391,74 @@ go build ./...、go vet ./...、go test -race ./... 全绿（30 个包
 ok，含新增 internal/proto 与 internal/readapi 桥的既有测试）；
 gofmt 无残留。本批只出草稿 PR，不接生产灰度（切换等 parent 按
 步序安排，cedar 侧 §10 闸门另行施工）。
+
+
+## 13. 第 5 步 S2 实现记录（2026-11-30，未迁只读面）
+
+### 13.1 实现
+
+沿 S1 形态：端点全部落在 `internal/proto`（`cmd/proto` 同进程），数据面复用 `internal/readapi` 新桥 `bridge_s2.go`（身份子句、条目列、门禁开关、条目查询、去重、版本组装自 readapi 包内导出，proto 不另立第二套查询）；TMDB 分集组复用 `internal/workers/tmdb` 客户端（新增 `RawGet` 与 details 磁盘缓存的导出包装，缓存目录与文件格式同 Python `tmdb_cache`、读写兼容）。
+
+端点清单（全 GET、需鉴权、`/emby` 与裸路径双注册，与 S1 同）：
+
+- 相似与亲属：`Items/{id}/Similar`、`Movies/{id}/Similar`、`Shows/{id}/Similar`、`Trailers/{id}/Similar`（四前缀共用 handler）、`Items/{id}/Ancestors`。
+- 空集族（关系表恒空的既定行为，与 S1 的 ThemeMedia 空集同源）：`Items/{id}/LocalTrailers`、`Items/{id}/SpecialFeatures`、`Users/{uid}/Items/{id}/SpecialFeatures`、`Items/{id}/ThemeVideos`、`Items/{id}/ThemeSongs`、`Items/{id}/Intros`、`Users/{uid}/Items/{id}/Intros`。
+- `Items/{id}/ThemeMedia`（全空信封）、`Items/{id}/CriticReviews`（裸数组 `[]`）、`Items/{id}/ThumbnailSet`（恒 404）。
+- 菜单面：`Genres`、`Genres/{name}`、`Studios`、`Years`、`Tags`、`OfficialRatings`、`Persons`、`Library/MediaFolders`、`UserViews`。
+- 剧集面：`Shows/{id}/MissingEpisodes`、`Users/{uid}/Suggestions`、`Items/{id}/AlternateVersions`、`Items/{id}/EpisodeGroups`、`EpisodeGroups/{group_id}`。
+- 片段面：`MediaSegments/{item_id}`、`Items/{id}/IntroMarkers`（仅 GET）。
+
+归类说明（§2 的 A5 未逐项点名、本轮按「只读、无副作用、无写库」判据归入 S2）：
+
+- `Intros` 两形态：A5 未单列；与 `LocalTrailers` 同为关系表恒空的只读面，纳入。
+- `Library/MediaFolders`：即 UserViews 同一 handler 的别名路由，纳入。
+- 不纳入：`DisplayPreferences` 的 GET（属 A7 用户偏好面，与其 POST 在 S3 一并迁，避免读写拆分）；`Search/Hints` 与 `UnifiedSearch`（A15 未定版）；`PlayPreflight`（播放邻接，S5）；`IntroMarkers` 写面与 `EpisodeGroupSelection` 的 PUT（S3）。
+
+### 13.2 对拍
+
+夹具与 S1 同机同库（`proto_parity`），新增 `harness/s2_seed.py`（在 `proto_seed` 之上叠 S2 种子：四库与门禁组合、16 部电影含软删/未绑定/跨库样本、剧集与缺集样本、人物四行、片段五行、UMD 观看记录、3000 行填充电影、TMDB 磁盘缓存两件、库范围覆盖配置）。三阶段：
+
+- 阶段 A（facets 就绪）：`s2-cases.json` 67 例——相似四前缀/去重代表/版本组、菜单六面与按名取条目、缺集三来源、建议三分支、分集组列表/详情/已选、片段开关开、门禁与库范围 403/404 形状、405/尾斜杠——**67/67 PASS**。
+- 阶段 B（facets 未就绪回退）：`ensure_backfill` 为整表排干式（预算只控批大小、钉不住未就绪态），夹具库以 INSERT 触发器钉住 facet 回填恒失败制造未就绪态；`s2-cases-fallback.json` 7 例（菜单六面＋Filters 回退路径）——**7/7 PASS**。
+- 阶段 C（片段开关关）：`EMBY_INTRO_SEGMENTS_ENABLED` 关，`s2-cases-segoff.json` 2 例——**2/2 PASS**。
+
+归一化项：无新增。JSON 深比逐字段全等（键序不比、值全比）；`PlayedPercentage` 的 `0.0` 浮点形态以自定义 MarshalJSON 保 Python repr 形态，两边同形。
+
+### 13.3 基准
+
+`tools/proto-parity/run-proto-bench-s2.sh`（同夹具同数据，并发 50 × 2000 请求/端点）。2026-11-30 实测一轮，muse load 约 33（8 核，多条并行施工线在跑，绝对值重污染、仅作方向参考，生产预期须空闲机复测）：
+
+| 端点 | Python rps | Go rps | Python 中位 | Go 中位 | Python P90 | Go P90 |
+|---|---|---|---|---|---|---|
+| GET /Items/{id}/Similar | 31.2 | 597.7 | 1592.0 ms | 72.3 ms | 1828.6 ms | 102.8 ms |
+| GET /Genres | 104.4 | 2166.2 | 459.2 ms | 15.4 ms | 563.1 ms | 31.9 ms |
+| GET /Persons | 81.9 | 2171.9 | 585.3 ms | 14.9 ms | 730.6 ms | 32.1 ms |
+| GET /Users/{id}/Suggestions | 19.7 | 294.0 | 2510.3 ms | 162.3 ms | 2843.1 ms | 205.2 ms |
+| GET /MediaSegments/{id} | 67.6 | 1699.1 | 715.1 ms | 20.5 ms | 891.2 ms | 38.9 ms |
+| GET /UserViews | 37.4 | 1883.6 | 1328.1 ms | 18.6 ms | 1542.8 ms | 36.1 ms |
+
+RSS（VmHWM）：Python 约 154 MB、Go 约 64 MB。
+
+### 13.4 强化（§8 缓存评估结论）
+
+收进 proto 进程内缓存（与 Python 自身进程缓存同 TTL、同失效语义）：
+
+- `FiltersPayload`：TTL 随 `EMBY_FILTERS_CACHE_TTL`（默认 300s）。
+- `kind_values` / `kind_values_visible`：TTL 600s。
+
+两类载荷均无用户维度：`_filters_payload` 明文不叠 `library_scope`（范围只在计数查询里按人收窄，Filters 路由亦然）、`kind_values` 无库范围入参、身份门为进程级 env——全用户同值、无串人风险。
+
+不收：`Persons`（Python 无缓存且 GROUP BY 便宜）、`Suggestions`（per-user 的 UMD 聚合）、`Similar`（per-item 且 Limit 多变）、`MediaSegments`/`IntroMarkers`（S3 写面将使其可变，先不缓存）、`UserViews`（readapi 侧 §20.2 已缓存其贵聚合）。
+
+### 13.5 偏差登记（续 DV 序列）
+
+- **DV-8**：`EpisodeGroups/{group_id}` 详情为 TMDB 原始 dict 透传，Go 以 map 回放、JSON 键序不保证（值逐字段全等）。其余端点的 DTO 字段序均按 Python dict 插入序钉死。
+- **DV-9**：`IntroMarkers` 的 POST/DELETE/`{marker_id}/suppress` 与 `EpisodeGroups` 的 PUT `EpisodeGroupSelection` 未注册（写面属 S3）：proto 对其回 FastAPI 形状 405，Python 有端点。cedar 接线时须按方法＋路径分片，不得把这些路径的写方法切给 proto；S3 落地后消除。
+- **DV-10**：facets `ensure_ready` 的回填写副作用不复刻：Go 只读判 ready、未就绪走文本列回退（与第 2 步 `kind_values` 同口径）；对拍阶段 B 证明结果等价。
+- **DV-11**：`EpisodeGroups` 列表在 TMDB 缓存命中时按归一后形状重建（Python 原样回放缓存 dict）。该缓存的唯一写入方即归一路径、形状恒定，两者等价；对拍已覆盖缓存命中路径。
+- **DV-12**：`Suggestions` 的 popular 层同分名次在 Python 无顺序保证（中间步的 DB 返回序未定），Go 以聚合序（总播放降序、id 升序）定版；对拍种子下两边一致。
+
+### 13.6 质量门
+
+- `go build ./...`、`go vet ./...` 通过；`go test -race ./...` 全绿（`internal/proto` 新增纯函数单测：include_types 归一、guid 锚点、pyFloat 形态、qint/pyInt 容错、缺集构造）；gofmt 改动面无残留。
+- 对拍三阶段全 PASS（67＋7＋2）。

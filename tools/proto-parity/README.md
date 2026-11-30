@@ -1,4 +1,4 @@
-# 协议面对拍（第 5 步 S1 静态兼容面）
+# 协议面对拍（第 5 步 S1 静态兼容面＋S2 未迁只读面）
 
 ## 有效路由清单（规格 §11 未知 1 的交付物）
 
@@ -60,3 +60,25 @@ P3 无公开地址深比对；夹具 PG 复用第 2 步的 127.0.0.1:54399，
 RSS（VmHWM）：Python 约 139 MB、Go 约 44.5 MB。/Users/Me 的
 Python 绝对值被机器争用主导（单进程 uvicorn + 同步依赖线程池），
 只作方向参考，生产预期须空闲机复测。
+
+## S2 对拍
+
+组成：
+
+- `harness/s2_seed.py`：S2 种子（叠在 `proto_seed` 上：四库门禁组合、
+  电影/剧集/人物/片段/UMD 样本、3000 行填充电影、TMDB 磁盘缓存、
+  库范围覆盖配置）。
+- `s2-cases.json`：67 例（facets 就绪）。
+- `s2-cases-fallback.json`：7 例（facets 未就绪回退；未就绪态由夹具库
+  INSERT 触发器钉住 facet 回填恒失败制造——`ensure_backfill` 是整表
+  排干式，靠行数/预算钉不住）。
+- `s2-cases-segoff.json`：2 例（片段开关关）。
+
+跑法：`bash tools/proto-parity/run-proto-parity-s2.sh`（三阶段：
+A 就绪 / B 回退 / C 片段关）。2026-11-30 实测：67/67、7/7、2/2 全 PASS。
+
+## S2 基准
+
+`bash tools/proto-parity/run-proto-bench-s2.sh`（同夹具同 env，
+并发 50 × 2000 请求/端点 + 两边进程 RSS）。数字与口径见规格 §13.3
+（2026-11-30，muse load 约 33，绝对值重污染、仅作方向参考）。
