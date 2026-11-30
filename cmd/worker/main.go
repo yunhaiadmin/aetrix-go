@@ -22,9 +22,17 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/covermirror"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/itemproj"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/listprojection"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/refreshperson"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/subtitlescan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/thumbbackfill"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/variantprobe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
 )
@@ -168,6 +176,112 @@ func main() {
 			thumbbackfill.ConfigFromEnv(cfg),
 			thumbbackfill.NewPgStore(pool),
 			redis, log))
+	}
+
+	// 第五批工人：轻工人族（规格 §13）。
+
+	// 轻工人族共用的 TMDB/豆瓣客户端（Python tmdb_client 单例的 Go
+	// 对应物；缺集检查与人物刷新共用同一份密钥轮询/缓存/熔断状态）。
+	// 只在任一使用者点亮时才建。
+	var tmdbClient *tmdb.Client
+	var doubanClient *douban.Client
+	var sharedSys *workers.SysConfig
+	if taskEnabled(cfg, "MISSING_EPISODES") || taskEnabled(cfg, "REFRESH_PERSON") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "SHARED_CLIENTS")
+		if err != nil {
+			log.Error("shared clients pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sharedSys = workers.NewSysConfig(pool)
+		tmdbClient = tmdb.New(cfg, sharedSys, nil)
+		doubanClient = douban.NewFromEnv(cfg.Get).WithSysConfig(sharedSys)
+	}
+
+	// 字幕扫描游标（规格 §13.7）。
+	if taskEnabled(cfg, "SUBTITLE_SCAN") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "SUBTITLE_SCAN")
+		if err != nil {
+			log.Error("subtitle_scan pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(subtitlescan.New(
+			subtitlescan.ConfigFromEnv(cfg),
+			subtitlescan.NewPgStore(pool),
+			nil, log))
+	}
+
+	// 缺集检查（规格 §13.1）。
+	if taskEnabled(cfg, "MISSING_EPISODES") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "MISSING_EPISODES")
+		if err != nil {
+			log.Error("missing_episodes pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(missingepisodes.New(
+			missingepisodes.ConfigFromEnv(cfg),
+			missingepisodes.NewPgStore(pool, sharedSys),
+			tmdbClient, redis, log))
+	}
+
+	// 人物刷新（规格 §13.3）。
+	if taskEnabled(cfg, "REFRESH_PERSON") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "REFRESH_PERSON")
+		if err != nil {
+			log.Error("refresh_person pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(refreshperson.New(
+			refreshperson.ConfigFromEnv(cfg),
+			refreshperson.NewPgStore(pool),
+			tmdbClient, doubanClient, log))
+	}
+
+	// 图床镜像（规格 §13.4）。
+	if taskEnabled(cfg, "COVER_MIRROR") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "COVER_MIRROR")
+		if err != nil {
+			log.Error("cover_mirror pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		mcfg := covermirror.ConfigFromEnv(cfg)
+		sup.Register(covermirror.New(
+			mcfg,
+			covermirror.NewPgStore(pool, mcfg.ImageDir, mcfg.RetryMax, nil),
+			log))
+	}
+
+	// 媒体库列表投影（规格 §13.5）。
+	if taskEnabled(cfg, "LIST_PROJECTION") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "LIST_PROJECTION")
+		if err != nil {
+			log.Error("list_projection pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		lcfg := listprojection.ConfigFromEnv(cfg)
+		sup.Register(listprojection.New(
+			lcfg,
+			listprojection.NewPgStore(pool, lcfg.ImageDir),
+			log))
+	}
+
+	// 条目排序投影（规格 §13.6）。
+	if taskEnabled(cfg, "ITEM_SORT_PROJECTION") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "ITEM_SORT_PROJECTION")
+		if err != nil {
+			log.Error("item_sort_projection pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(itemproj.New(
+			itemproj.ConfigFromEnv(cfg),
+			itemproj.NewPgStore(pool),
+			log))
 	}
 
 	if len(sup.Names()) == 0 {

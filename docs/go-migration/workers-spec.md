@@ -801,3 +801,464 @@ Python 源：`backend/emby_server/image_store.py` 的
   processed/generated 计数推进，水位
   `thumb_backfill_last_id` 前进；变体文件 `_w{宽}.jpg`
   在图床根落盘。
+## 13. 共享包：tmdb 与 douban（轻工人族前置，2026-11-30）
+
+missing_episodes 与 refresh_person 共用两个外部源客户端，与 Python 的
+`emby_server/tmdb.py`（单例）＋`emby_server/douban.py`（模块级全局）逐项对齐：
+
+### 13.1 internal/workers/tmdb
+
+- 设置：env（TMDB_API_BASE/TMDB_IMAGE_BASE/TMDB_KEY_COOLDOWN_SEC/
+  TMDB_KEY_INVALID_COOLDOWN_SEC/TMDB_LANGUAGE）＞ SystemConfig
+  （tmdb_api_base 等）＞ 默认值，30s TTL；密钥 env TMDB_API_KEYS/
+  TMDB_API_KEY 优先、否则 SystemConfig tmdb_api_keys。
+- 密钥轮询：随机起点＋确定性轮转（_pick_key 同构：跳过被排除与冷却中
+  的 key，全部冷却时允许取冷却中的）；429 → Retry-After（上限 20s）
+  或配置冷却（默认 900s）＋换 key；401 → 失效冷却（默认 6h）；
+  全部 429 → 瞬态错误（先睡最后一个 wait）；全部 401 → 负结果。
+- 逐 key 令牌桶（x/time/rate）：ENRICH_TMDB_PER_SEC 默认 4.0、
+  下限 ENRICH_TMDB_MIN_PER_SEC 默认 1.0；429 自适应减半、成功恢复。
+- 网络重试 TMDB_NET_RETRIES 默认 2，退避 0.5s 起翻倍、上限 4s、带抖动；
+  5xx/解析失败/网络耗尽 → ErrTransient；4xx → 负结果。
+- 熔断：与 douban 共用进程级单例（metasources/breaker 同构：403/429
+  首次即开、阈值 3、冷却 60s、半开单探针、PROVIDER_BREAKER_ENABLED
+  关时只记不开）。
+- 两级缓存：L1 内存 300s/上限 20000 条、淘汰到 75%；L2 磁盘
+  （tmdb_cache 同构：信封 {"at","v","hits","raw"}、sha1 分片键、
+  search 7 天/负结果 24h/details 30 天、RAW_MAX_KB 64、剪枝同口径），
+  与 Python 写的缓存文件互读。details 老载荷无 credits 键视为过期重拉；
+  真 404 写持久负标记；season_episodes 的 200 无 episodes 数组 → 瞬态。
+- 对外方法：Details / SeasonEpisodes / FindEpisode / Person /
+  SearchPerson / ImageBase / Configured；IsRomanizedRole 在 roles.go。
+
+### 13.2 internal/workers/douban
+
+- 限速：间隔读 SystemConfig douban_min_interval（默认 2.5s），实际
+  等待 = 间隔 × [1.0,1.6) 随机；总开关 douban_enabled（缺省开、
+  读不到时 fail-closed）。
+- 封禁：403/418/429 或 200+sec.douban.com/captcha 页 → BanError，
+  冷却 900×2^(n-1) 上限 7200s ＋ 0–60s 抖动，一次成功清零连续封禁
+  计数，并同步共享熔断 record_failure("douban", 403)。
+- 方法：Search（只取首条、清洗后标题精确或互为前缀、年份须符、
+  series 类型须 tv/show/series）/ GetDetails（subject 页 JSON-LD）/
+  GetCelebrities（/celebrities 页正则解析，与 Python 同正则）/
+  ParseCelebrities / NameMatches / DisplayName / ParseISODuration。
+
+### 13.3 已接受偏差（共享包）
+
+- D-13-1 tmdb Details 的 L1 负结果（nil）在 300s L1 窗口内直接返回、
+  不再复查 L2——窗口内观测等价。
+- D-13-2 douban 的封禁状态与限速器在 Go 侧挂 Client 实例（Python 是
+  模块级全局）；cmd/worker 每进程只建一个实例，行为等价。
+
+## 14. 字幕扫描游标 subtitle_scan（第五个工人，2026-11-30）
+
+### 14.1 语义对齐表
+
+- 开关/参数：SUBTITLE_SCAN_ENABLED（默认开）、SUBTITLE_SCAN_INTERVAL_SEC
+  （默认 43200、钳 ≥3600）、SUBTITLE_SCAN_BATCH_LIMIT（默认 10000、
+  钳 100–100000），与 Python 同名同义；Go 侧另有 cmd 总闸
+  GO_WORKER_SUBTITLE_SCAN_ENABLED。
+- 游标：system_configs.subtitle_scan_cursor；每轮取 movie/episode、
+  未删、未合并、file_path 非空、id>游标、id 升序、limit；到尾绕回；
+  max_id>last_id 才持久化游标。
+- 探测：subtitle_match 全量移植（同名/前缀/分辨率一致/集号+剧名核心/
+  rclone sidecar 两轮剥扩展名；语言表 zh-cn/zh-tw/chs/cht/简/繁→chi
+  等；RE2 无 lookbehind/lookahead，ASCII 标签词边界与 EP 分支的
+  (?!\d) 守卫手工重写）。目录不可访问（含 mount://）→ 跳过（未知），
+  绝不按"无字幕"处理；目录枚举用 Readdirnames（与 os.listdir 同源）。
+- 写回：DB 外挂字幕集合（emby_media_streams，stream_type=Subtitle、
+  is_external）与探测集合不一致才更新：删旧外挂轨、建新轨
+  （stream_index 从现存最大+1、第一条 is_default、codec=扩展名、
+  language=subtitle_language(名)、display_title/title=basename）；
+  同步 item.subtitle_languages（全部字幕轨语言去重排序逗号拼接、
+  无则 NULL）。
+
+### 14.2 对拍结果（tools/workers-parity/subtitlescan/）
+
+- 游标 20=20、字幕轨 19 条逐字段全等、两轮 rounds
+  [{checked:15, updated:13}, {checked:15, updated:0}] 两边完全一致。
+- **唯一分歧：13 条更新条目的 subtitle_languages——Python 侧全是种子
+  原值，Go 侧为正确同步值。此分歧是 Python 真 bug（见 14.4），
+  compare 未为凑绿放宽，rerun 结论为 PARITY FAIL（Python 侧）。**
+
+### 14.3 基准（300 条，2 轮，muse 实测 /usr/bin/time -v）
+
+- Python：wall 3.75s / RSS 117744 KB。
+- Go：wall 0.52s / RSS 18352 KB（约 7 倍快、约 6 倍省内存）。
+- 轮次与终态（游标 300、轨 300 条）一致；compare 仅在 langs 一项失败。
+
+### 14.4 Python 侧缺陷（对拍发现，Go 按正确语义实现）
+
+- 根因一（值算错）：_scan_once 在 update_external_subtitles 刚
+  db.add() 新轨后立即 db.query(MediaStream) 查 langs；生产
+  SessionLocal 为 autoflush=False（database.py:166），待提交 INSERT
+  对查询不可见——新轨语言永远不在 langs 里，无内嵌轨时 langs 恒 []、
+  恒写 None。隔离复现 workers_sub_repro2 钉死。
+- 根因二（写不下去）：循环 finally 里立即 db.expunge(item)，批量提交
+  在整轮结束后——被 expunge 的对象不再属于会话，赋值被丢弃。隔离
+  复现 workers_sub_repro 钉死：设值→expunge→commit→重读仍为原值。
+- 生产破坏面：每 100 条提交边界上提交先于当条 expunge，NULL 真落库
+  （bench 300 条里恰好 id 100/200/300 被写成 NULL，其余 297 条保留
+  旧值）。即生产 subtitle_languages 基本靠旧值残留、新扫描不更新。
+- 覆盖：只影响 _scan_once 的 langs 同步；字幕轨删旧建新不受影响。
+  未知：生产 subtitle_languages 是否另有写入路径兜底，未查。
+- 处置：修法须同时动两处（langs 查询前 db.flush()＋expunge 移到提交
+  后或去掉），须走 cedar-stack PR；本单不改 cedar-stack。Go 切换后
+  subtitle_languages 将按正确语义更新——属行为修正，切换时须明示。
+
+### 14.5 已接受偏差（Go 侧）
+
+- D-14-1 逐条事务代替 Python 的 100 条攒批提交：终态一致；单条失败
+  只回滚该条（Python 会连带同批未提交条目）。
+- D-14-2 探测取消的条目保持"未知"、永不删轨（与 Python 一致，非偏差，
+  登记备查）。
+- D-14-3 任务书勘误：字幕轨表实为 emby_media_streams 而非
+  emby_subtitles；语言回落实为 eng（subtitle_language 无标签无中文时
+  返回 eng），源码里的 language=lang or "und" 在实践中不可达，
+  Go 与 Python 行为一致（19 条轨全等为证）。
+
+### 14.6 部署要求
+
+- cedar-stack 侧无需改代码：portal/.env 置 SUBTITLE_SCAN_ENABLED=0
+  即停 Python（start() 读该开关）；Go 侧开
+  GO_WORKER_SUBTITLE_SCAN_ENABLED=1。
+- 切换前须先定 14.4 的 Python 修复是否先行（或接受 Go 先行修正
+  subtitle_languages 的行为变化）。
+
+## 15. 缺集检查 missing_episodes（第六个工人，2026-11-30）
+
+### 15.1 语义对齐表
+
+- 开关/参数（全部热读）：MISSING_EPISODES_ENABLED（默认开）、
+  MISSING_EPISODES_INTERVAL_SEC（默认 3600、钳 60–86400）、
+  MISSING_EPISODES_REFRESH_DAYS（默认 7、钳 0–90）、
+  MISSING_EPISODES_MAX_SERIES_PER_ROUND（默认 200、钳 1–5000）、
+  MISSING_EPISODES_MAX_TMDB_CALLS_PER_ROUND（默认 400、钳 1–100000，
+  含缓存命中）、MISSING_EPISODES_ROUND_BUDGET_SEC（默认 600、钳
+  10–7200）、MISSING_EPISODES_INCLUDE_SPECIALS（默认关）、
+  MISSING_EPISODES_JITTER_SEC（默认 2、钳 0–60）、
+  MISSING_EPISODES_BUSY_PLAYS_5MIN（默认 30）、
+  MISSING_EPISODES_LOAD_RATIO（默认 0.85）。
+- 让路顺序：总开关 → 1 分钟负载/CPU 数 → 近 5 分钟播放数
+  （emby_play_start_events）→ 逐部核算（轮次时间＋TMDB 双预算）。
+- 应有集：TMDB details（季表）＋season_episodes（每集 air_date），
+  air_date ≤ 今天（Asia/Shanghai）才算；第 0 季默认不算；任一季
+  取不到/瞬态异常 → 整部跳过；预算耗尽整部放弃。
+- 实有集：series 名下可见 episode 行的 (season, episode) 集合。
+- 台账 emby_missing_episode_records：open/resolved、missing_detail
+  JSON（{季号:[集号...]}，键数值升序、紧凑分隔符——Go map 序列化会
+  按字典序排 "10" 在 "2" 前，故手工拼串）、missing_count、
+  first_detected_at/resolved_at/last_checked_at；新发现 open →
+  first_detected_at=now；补齐 → resolved＋未完结补缺求片置 completed
+  并走"到货通知"落库（见 15.4）；部分补齐只刷新求片快照；剧不可见
+  → open 行置 resolved。
+- 到期排序：从未核算优先，其次 last_checked_at 最久在前，单轮截断
+  max_series；无 tmdb_id 的剧计 skipped_no_tmdb。
+- 状态发布：Redis 键 aetrix:missing_episodes:status（TTL 1800，
+  runtime_status JSON）；Redis 不可用时降级跳过发布（对拍环境无
+  Redis 也可跑）。
+
+### 15.2 对拍结果（tools/workers-parity/missingepisodes/，假 TMDB）
+
+- 轮次统计两边逐项一致：checked=5 opened=1 kept_open=1 resolved=1
+  clean=2 tmdb_skipped=1 skipped_no_tmdb=1 invalidated=1
+  requests_closed=1 tmdb_calls=12；终态 dump 一致：台账 7 行、求片
+  2 行、通知 2 行逐字段全对。连续两遍通过。**PARITY OK**。
+- 覆盖：新发现缺集（A 剧 {"1":[2,3],"2":[1]}）、全部补齐→resolved＋
+  求片 completed＋通知入队、部分补齐→kept_open＋快照刷新不发通知、
+  TMDB 404→tmdb_skipped、無 tmdb_id→skipped_no_tmdb、7 天内算过
+  →不算、open 行剧已软删→invalidate resolved。
+
+### 15.3 基准（100 部剧，300 次 TMDB 调用，muse 实测）
+
+- Python：wall 75.44s / RSS 123416 KB。
+- Go：wall 74.10s / RSS 19376 KB。
+- 耗时基本持平：两边都被 4 req/s 限流钉住；Go 内存约为 Python 的 1/6。
+  bench 终态也是 PARITY OK。
+
+### 15.4 求片到货通知（seek.fulfilled 的跨进程等价）
+
+- Python 的 seek.fulfilled 是进程内插件事件；其订阅者终点是向
+  tg_proactive_notices 的一次 INSERT（唯一约束 kind/subject_id/
+  user_id，status pending）。Go 直接复刻该 INSERT，门控相同：
+  plugin_registry 里 aetrix.proactive-notify 无行时按内置启用、
+  system_configs tg_notify_store_arrival_enabled 缺省开、web_users
+  有 telegram_id 才留。_mark_wake 是 session.info 标记、无跨进程
+  效应，跳过。
+
+### 15.5 对拍发现并已修的 Go 缺陷（2 项，属本工人与共享包）
+
+- D-15-F1 tmdb doRequest 提前 cancel：http.Do 一返回就取消上下文，
+  响应体还没读完，读体随机报 context canceled（直调复现 6/30 次），
+  工人把整部剧误判 tmdb_skipped。修法：doRequest 返回
+  (resp, cancel)，调用方读完/关掉 body 后再 cancel。修后直调
+  0/30。最小实验证实：提前 cancel 8/50 失败，读完再 cancel 0/50。
+- D-15-F2 redismini dial 空指针：RedisFromURL("") 返回 typed nil
+  *RedisMini，塞进 StatusPublisher 接口后 == nil 恒为假；无 Redis
+  时轮次末尾 publishStatus → SetEX → dial 取 r.addr panic。修法：
+  dial 首行判 nil 返回 "redis not configured" 错误，调用方按降级
+  处理（临时堆栈补丁定位后已还原）。
+- D-15-F3（日志）：RunOnce 不打轮次日志；抽 logRound 供 Run/
+  RunOnce 共用，并补 requests_closed 字段进日志行。
+
+### 15.6 已接受偏差
+
+- D-15-1 每部剧一个事务（Python 每部剧提交一次，同口径，非偏差，
+  登记备查）。
+- D-15-2 负载比读 /proc/loadavg（与 Python os.getloadavg 同源）。
+- D-15-3 worker_registry 心跳由 Supervisor 的 worker_stats 替代。
+- D-15-4 状态 JSON 里空 reason/stopped 用 ""（Python emits null）。
+- D-15-5 request_detail/missing_detail JSON 手工拼串、季键数值排序
+  （见 15.1）。
+
+### 15.7 部署要求
+
+- cedar-stack 侧无需改代码：MISSING_EPISODES_ENABLED=0 即停
+  Python；Go 侧开 GO_WORKER_MISSING_EPISODES_ENABLED=1。
+
+## 16. 人物刷新 refresh_person（第七个工人，2026-11-30）
+
+### 16.1 语义对齐表
+
+- 节奏：去重每 PERSON_REFRESH_INTERVAL_SEC（默认 86400）、补头像
+  每 PERSON_FILL_INTERVAL_SEC（默认 1800，kick 唤醒）；进程内
+  PERSON_FILL_RETRY_SEC（默认 86400）防同批重试；FILL_BATCH
+  默认 50；PERSON_DOUBAN_ITEMS_PER_RUN 默认 10；NO_TMDB_MARK="none"。
+- 去重：单条窗口函数 DELETE（按 item_id, person_tmdb_id 分组，
+  优先保留有头像、其次 id 最小；person_tmdb_id 非空且 ≠'none'）。
+- 补头像：有 tmdb id 的按 id 降序取 FILL_BATCH×4、先滤 24h 内试过
+  的、取 50 → TMDB /person/{id}（language en-US）→
+  image={image_base}/w185{profile_path}；无 tmdb id 的按名 →
+  TMDB /search/person，只接受名字完全一致（多同名优先有头像、
+  再按热度第一）→ 补 person_tmdb_id（[:32]）或记 "none"；搜不到
+  不记头像。
+- 豆瓣兜底 fill_from_douban：按条目（series/movie）取有缺头像演员
+  或汉字演员缺角色名的条目，item.name 须含 CJK → douban search
+  （名＋production_year＋item_type）→ get_celebrities → 按
+  name_matches 匹配 → 头像为空才写（[:1024]）、角色为空或是汉字
+  演员配拼音角色（IsRomanizedRole）才写（[:200]）；DoubanBannedError
+  时本条不算试过、本轮停止。
+- run_once = 去重＋补头像；启动即跑一轮，此后去重按 24h 节奏、
+  补头像按 30m/kick 节奏。
+
+### 16.2 对拍结果（tools/workers-parity/refreshperson/，假 TMDB＋假豆瓣）
+
+- deduplicated=2 images_fixed=8；18 行演员终态按 id 逐字段全对。
+  连续两遍通过。**PARITY OK**。
+- 覆盖：去重（删无头像、留小 id、'none' 不参与）、有 id 补头像
+  （有头像/无 profile/404 三态）、无 id 按名搜（唯一/多同名优先
+  有头像/搜不到记 none/非精确记 none/精确无头像只补 id）、豆瓣
+  兜底（CJK 补头像+角色、拼音角色换中文、已有中文角色不动、导演行
+  跳过、非 CJK 条目不走豆瓣、搜不到不动）。
+
+### 16.3 基准（200 演员行，muse 实测）
+
+- Python：wall 25.35s / RSS 103876 KB。
+- Go：wall 24.12s / RSS 17604 KB。bench 终态 PARITY OK。
+- 注：一轮 images_fixed=100 是设计如此：FILL_BATCH=50 每阶段只取
+  50 行（50 有 id＋50 无 id），其余 100 行下一轮才补，两边一致。
+
+### 16.4 已接受偏差
+
+- D-16-1 逐行显式 UPDATE 代替 ORM 脏检查＋段末提交（同终态）。
+- D-16-2 豆瓣候选顺序显式按最大 person id 降序排（Python 的
+  MediaItem 查询无 ORDER BY，属未定义顺序；Go 取确定性顺序）。
+
+### 16.5 部署要求
+
+- **cedar-stack 侧需加闸**：refresh_person_worker.start() 无任何
+  总开关、无条件拉线程。建议照 probe 形态在 background_tasks.py
+  加 REFRESH_PERSON_WORKER_IN_SCHEDULER（默认开）。Go 侧开
+  GO_WORKER_REFRESH_PERSON_ENABLED=1。
+
+## 17. 封面镜像 cover_mirror（第八个工人，2026-11-30）
+
+### 17.1 语义对齐表
+
+- 开关/参数：COVER_MIRROR_ENABLED（默认关）、COVER_MIRROR_BORROW_ENABLED
+  （默认关）、COVER_MIRROR_RETRY_MAX（默认 3、钳 0–10）、
+  COVER_MIRROR_WORKER_CONCURRENCY（默认 1、钳 1–4）；工人间隔 60s、
+  每轮 20 行；镜像目录 image_dir/cover-mirrors；单文件上限 8MB；
+  下载超时 15s；磁盘入队护栏 1GB；退避 60s 起翻倍、上限 3600s。
+- 源指纹：本地文件（大小，mtime_ns）、远端 URL 本身；
+  source_hash=sha256("local:{size}:{mtime_ns}" 或 "url:{url}")，一行一指纹。
+- 认领：pending 全认领、failed 只认领过了 next_attempt_at 的；逐行
+  UPDATE status CAS → running，updated==1 才算认领成功。
+- 取源顺序：hint 文件（指纹不符 → source_changed，绝不用错文件）→
+  Images 路由 guid 解析（先库 guid → cover_path，再条目 guid →
+  poster_path）→ http(s) 远端下载（跟随重定向、8MB 上限）。
+- 扩展名：本地取后缀（须在已知集）、远端取 content-type 映射、
+  再按文件头嗅探（JPEG/PNG/WebP/GIF），未知 → unknown_type。
+- 落盘：临时文件＋fsync＋rename 原子写；成功 status=success、
+  mirror_rel={hash}{ext}、attempts 清零；失败 attempts+1、达上限
+  dead、否则 failed＋next_attempt_at=now+退避。
+- 读口（apply_mirror/enqueue_mirror/classify_enqueue/mirror_stats/
+  retry_mirror）属 API 层，不在本批。
+
+### 17.2 对拍结果（tools/workers-parity/covermirror/）
+
+- claimed=14 success=8 failed=6，与设计完全一致；16 行逐字段相等，
+  含 source_changed / local_missing / http_404 / too_large /
+  unknown_type / unresolvable 六种失败 kind；failed 未到期与 dead 行
+  原样不动；镜像文件 8=8、sha256 全等。**PARITY OK**。
+
+### 17.3 基准（100 行 hint，1 轮，muse 实测 /usr/bin/time -v）
+
+- Python：wall 0.71s / RSS 83348 KB。
+- Go：wall 0.07s / RSS 14828 KB。
+- 注：一轮只认领 20 行（每轮上限，两边同值），终态 PARITY OK。
+
+### 17.4 已接受偏差
+
+- D-17-1 并发 >1 时 Go 用 errgroup＋SetLimit 在共享 pgxpool 上跑
+  （Python 是逐行新开 SQLAlchemy session）；连接池上限 2，背压等价。
+- D-17-2 HTTP 超时 Go 为 15s 总超时（Python httpx timeout=15 为逐
+  操作口径），Go 更严。
+- D-17-3 ExtFor 对 content-type 先剥 ";..." 参数再查表（与 Python
+  _download_http 同口径，非偏差，登记备查）。
+
+### 17.5 部署要求
+
+- cedar-stack 侧无需改代码：COVER_MIRROR_ENABLED=0 时 Python 守护
+  进程照常起但空转；Go 侧开 GO_WORKER_COVER_MIRROR_ENABLED=1。
+
+## 18. 媒体库列表投影 list_projection（第九个工人，2026-11-30）
+
+### 18.1 语义对齐表
+
+- 开关/参数：LIST_PROJECTION_ENABLED（默认开）、LIST_PROJECTION_REFRESH_SEC
+  （默认 120、钳 10–3600）、LIST_PROJECTION_MAX_STALE_SEC（默认 900、
+  钳 60–86400）；计数类型仅 movie/series。
+- 目标库：is_enabled 且非虚拟（is_virtual false）。
+- child_count：lib.item_count 有值直接用；否则实时计数（movie/series、
+  merged_into_id IS NULL、deleted_at IS NULL）。
+- earliest：每库 min(date_added)（movie/series、deleted_at IS NULL；
+  注：Python 与 Go 的 earliest 查询都没有 merged 过滤——同一 quirk，
+  两边一致，见 18.2）。
+- cover_tag：无封面 "1"、有封面取文件 mtime、读不到 "1"（相对路径
+  拼 image_dir）；computed_at 同批一致。
+- 重建形态：staging 切换——build_staging（清 staging→算行→写）→
+  switch_to_staging（校验 staging 覆盖全部目标库、缺任一抛错且 live
+  原样保留 → 删全部 live 行 → 只把目标库 staging 行拷进 live）。
+  Go 侧 staging DELETE+INSERT 与 live 切换在单个事务内完成（Python
+  靠两次显式 flush，同终态、避免唯一约束撞车）。
+- 读口（load_projection/projection_health/refresh_now）属 API 层，
+  不在本批。
+
+### 18.2 对拍结果（tools/workers-parity/listprojection/）
+
+- live 6 行 / staging 6 行逐字段相等；rounds libraries=6 updated=6
+  deleted=2 两边一致。**PARITY OK**。
+- 覆盖：item_count 有值直用（42）、NULL 实时计数（child=3：2 movie+
+  1 series；episode/软删/已合并不计）、无条目库 child=0/earliest
+  NULL、禁用库与虚拟库的预置旧 live 行被删、相对封面 cover_tag=
+  钉死 mtime、缺失封面 "1"、绝对路径封面、预置 staging 垃圾行被清。
+- quirk 记录：已合并行仍进 earliest（两边查询都无 merged 过滤），
+  对拍证实两边一致，不改口径。
+
+### 18.3 基准（50 库 × 每库 200 条目 = 10000 条，muse 实测）
+
+- Python：wall 0.91s / RSS 79MB。
+- Go：wall 0.18s / RSS 14MB。基准终态仍 PARITY OK。
+
+### 18.4 已接受偏差
+
+- D-18-1 整个重建在单个事务内（Python 是 staging 与 live 两段显式
+  flush）；校验失败时 live 原样保留的语义一致。
+
+### 18.5 部署要求
+
+- cedar-stack 侧无需改代码：LIST_PROJECTION_ENABLED=0 时
+  start_projection_worker 返回 False 不启动；Go 侧开
+  GO_WORKER_LIST_PROJECTION_ENABLED=1。
+
+## 19. 条目排序投影 item_sort_projection（第十个工人，2026-11-30）
+
+### 19.1 语义对齐表
+
+- 开关/参数：ITEM_CURSOR_PAGINATION_ENABLED（默认关——注意这是
+  功能总开关，Python 默认就不跑）、ITEM_SORT_PROJECTION_REFRESH_SEC
+  （默认 300、钳 10–3600）、ITEM_SORT_PROJECTION_MAX_STALE_SEC
+  （默认 900、钳 60–86400）；排序类型仅 movie/series。
+- 键：title_key=pinyin_full(name)（依赖 internal/workers/pinyin，
+  对照 pypinyin 0.55.0 共 46169 例零差异）；year_key=
+  production_year（空=NULL）。
+- 活条目：目标库（启用非虚拟）内 movie/series、merged_into_id
+  IS NULL、is_hidden=false、deleted_at IS NULL。
+- 增量重建：缺行补、键变化重算（脏检查只比键）、失效行删（库不在
+  目标集或条目不在该库活集合）；computed_at 同批一致。
+- 读口（游标分页 _projection_page/live_page/load_page）属 API 层，
+  不在本批。
+
+### 19.2 对拍结果（tools/workers-parity/itemproj/）
+
+- 11 行逐字段相等；rounds libraries=2 updated=11 deleted=6 两边
+  一致；重跑第二遍同样 OK。**PARITY OK**。
+- title_key 逐项核对：santi、hongloumeng、qingyunian2、dune、
+  liulangdiqiuthewanderingearth、""（空名）、fanhua、quyoufengdedifang、
+  wodealeitai、changanshiershichen（旧错值被重算）、shanhualanmanshi
+  （换库后 library_id 修正）；is_hidden/已合并/已软删/episode/禁用库
+  条目均不建行且旧行被删，孤行被删。title_key 预期值事先用
+  smoke-venv 实测 pinyin_full 验证，非估算。
+
+### 19.3 基准（2 库 × 5000 条目 = 10000 条，混合中英文名，muse 实测）
+
+- Python：wall 2.64s / RSS 191MB。
+- Go：wall 0.99s / RSS 28MB。万行终态 PARITY OK。
+
+### 19.4 已接受偏差
+
+- 无语义偏差。读口不在本批（见 19.1）。
+
+### 19.5 部署要求
+
+- cedar-stack 侧无需改代码。**注意：ITEM_CURSOR_PAGINATION_ENABLED
+  在 Python 侧默认关、工人默认不跑；Go 侧开
+  GO_WORKER_ITEM_SORT_PROJECTION_ENABLED=1 等于新开一个功能，
+  切换时须按新功能验收，不得按"平移"处理。**
+
+## 20. 封面日轮换 cover_daily_rotation：阻塞说明与本批闸门清单
+
+### 20.1 阻塞（未实现，2026-11-30 定性）
+
+- cover_rotation 工人（126 行）唯一的工作是到点调用
+  backend/api/library_cover.py 的 enqueue_cover_regeneration，把
+  渲染任务塞进 **Python 进程内的内存队列**（_COVER_PENDING 集合＋
+  _COVER_WAKE 事件＋_COVER_STATUS 字典），由同进程的 _cover_worker
+  线程用 library_cover_render.py（613 行，PIL 拼贴＋文字＋WebP、
+  三种模板）渲染。
+- Go 工人是独立进程，无法向 Python 进程的内存队列投递；把渲染器
+  整体移植超出"轻工人"范围。**不写"只写日期标记不渲染"的假实现**
+  （会让库封面静默停更，比不迁移更坏）。
+- 待定夺：① 留 Python 继续跑（现状，无风险）；② 另立单移植封面
+  渲染器（613 行 PIL → Go 图像栈，需单独对拍封面字节级观感）。
+- Python 侧该调度线程无停用开关（start_cover_rotation_scheduler
+  无条件启动）；若将来选 ②，须同时在 cedar-stack 给它加闸。
+
+### 20.2 本批 cedar-stack 闸门清单（已逐个核 cedar-tip 源码）
+
+| 工人 | Python 侧停法 | 需 cedar-stack 改代码 |
+|---|---|---|
+| subtitle_scan | portal/.env 置 SUBTITLE_SCAN_ENABLED=0（start() 读开关） | 否 |
+| missing_episodes | MISSING_EPISODES_ENABLED=0（config enabled） | 否 |
+| refresh_person | **无停法**（start() 无条件拉线程） | **是：建议照 probe 形态在 background_tasks.py 加 REFRESH_PERSON_WORKER_IN_SCHEDULER（默认开）** |
+| cover_mirror | COVER_MIRROR_ENABLED=0（守护进程空转） | 否 |
+| list_projection | LIST_PROJECTION_ENABLED=0（start 返回 False） | 否 |
+| item_sort_projection | ITEM_CURSOR_PAGINATION_ENABLED=0（默认即 0） | 否（且属新开功能，见 19.5） |
+| cover_daily_rotation | 无停法 | 暂缓（见 20.1） |
+
+Go 侧开关（cmd/worker 注册、默认全关）：GO_WORKER_SUBTITLE_SCAN_ENABLED /
+GO_WORKER_MISSING_EPISODES_ENABLED / GO_WORKER_REFRESH_PERSON_ENABLED /
+GO_WORKER_COVER_MIRROR_ENABLED / GO_WORKER_LIST_PROJECTION_ENABLED /
+GO_WORKER_ITEM_SORT_PROJECTION_ENABLED。
+
+### 20.3 本批范围说明
+
+- 规格 §2 把 merge_versions（#7）与 dynamic_library（#15）归第 4 步；
+  本批任务书列了这两个名字但同时声明"按规格为准"，故本批做的是
+  §2 第 3 步归属里的 subtitle_scan（#6）、missing_episodes（#8）、
+  refresh_person（#11）、cover_mirror（#25）、cover_daily_rotation
+  （#29，阻塞见 20.1）、list_projection（#21）、
+  item_sort_projection（#22）。merge_versions 与 dynamic_library
+  留第 4 步，未动。

@@ -63,7 +63,13 @@ type respConn struct {
 	rd   *bufio.Reader
 }
 
+// dial 在 nil receiver 上返回错误而非 panic：RedisFromURL("")
+// 返回 typed nil *RedisMini，塞进接口后 == nil 恒为假，调用方
+// 的 nil 检查拦不住；未配 Redis 时 dial 必须走降级错误路径。
 func (r *RedisMini) dial(ctx context.Context) (*respConn, error) {
+	if r == nil {
+		return nil, errors.New("redis not configured")
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", r.addr)
 	if err != nil {

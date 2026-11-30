@@ -1,0 +1,368 @@
+package tmdb
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/config"
+)
+
+// diskCache 是 tmdb_cache.py 的 Go 移植：信封与 Python 共读
+// （{"at","v","hits","raw"}，sha1 分片键），故 Go/Python 切换后
+// 缓存不冷启动。TTL：search 7 天、阴性 24h、详情 30 天；
+// 单条 raw 上限 64KB（超限存截断标记）；巡检：写入量累计 32MB
+// 或距上次 ≥5 分钟时删过期＋容量淘汰到 80%。
+type diskCache struct {
+	cfg *config.Config
+
+	mu                sync.Mutex
+	disabled          bool
+	warned            bool
+	writtenSincePrune int64
+	lastPrune         time.Time
+
+	flightMu sync.Mutex
+	flight   map[string]chan struct{}
+}
+
+func newDiskCache(cfg *config.Config) *diskCache {
+	return &diskCache{cfg: cfg, flight: map[string]chan struct{}{}}
+}
+
+func (d *diskCache) enabled() bool {
+	if d.disabled {
+		return false
+	}
+	return envFlag(d.cfg.Get("EMBY_TMDB_CACHE", "1"), true)
+}
+
+func (d *diskCache) dir() string {
+	if v := strings.TrimSpace(d.cfg.Get("EMBY_TMDB_CACHE_DIR", "")); v != "" {
+		return v
+	}
+	base := strings.TrimSpace(d.cfg.Get("EMBY_CACHE_DIR", ""))
+	if base == "" {
+		base = "/tmp/aetrix_cache"
+	}
+	return filepath.Join(base, "tmdb")
+}
+
+func (d *diskCache) maxBytes() int64 {
+	mb := envInt(d.cfg, "EMBY_TMDB_CACHE_MB", 256, 0, 0)
+	if mb < 0 {
+		mb = 0
+	}
+	return int64(mb) * 1024 * 1024
+}
+
+func (d *diskCache) ttlSearch() time.Duration {
+	return time.Duration(envInt(d.cfg, "EMBY_TMDB_TTL_SEARCH", 7*86400, 60, 0)) * time.Second
+}
+
+func (d *diskCache) ttlNegative() time.Duration {
+	return time.Duration(envInt(d.cfg, "EMBY_TMDB_TTL_NEGATIVE", 86400, 60, 0)) * time.Second
+}
+
+func (d *diskCache) ttlDetails() time.Duration {
+	return time.Duration(envInt(d.cfg, "EMBY_TMDB_TTL_DETAILS", 30*86400, 60, 0)) * time.Second
+}
+
+func (d *diskCache) rawMaxBytes() int64 {
+	return int64(envInt(d.cfg, "EMBY_TMDB_CACHE_RAW_MAX_KB", 64, 0, 0)) * 1024
+}
+
+func (d *diskCache) warnOnce(reason string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.warned {
+		d.warned = true
+		// 只记一次：磁盘不可用时降级为每次都真的请求。
+		_ = reason
+	}
+}
+
+// keyPath 复刻 _key_path：sha1("{endpoint}|{ident}|{year}|{lang}")，前 2 位分片。
+func (d *diskCache) keyPath(endpoint, ident string, year int, lang string) string {
+	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%s|%d|%s", endpoint, ident, year, lang)))
+	digest := hex.EncodeToString(sum[:])
+	return filepath.Join(d.dir(), digest[:2], digest+".json")
+}
+
+type envelope struct {
+	At   float64 `json:"at"`
+	V    any     `json:"v"`
+	Hits int     `json:"hits"`
+	Raw  any     `json:"raw,omitempty"`
+}
+
+func (d *diskCache) loadEnvelope(path string, ttlFor func(v any) time.Duration) (bool, *envelope) {
+	if !d.enabled() {
+		return false, nil
+	}
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		return false, nil
+	}
+	var env envelope
+	dec := json.NewDecoder(strings.NewReader(string(blob)))
+	dec.UseNumber()
+	if err := dec.Decode(&env); err != nil {
+		_ = os.Remove(path)
+		return false, nil
+	}
+	age := time.Since(time.Unix(0, int64(env.At*1e9)))
+	if age > ttlFor(env.V) {
+		_ = os.Remove(path)
+		return false, nil
+	}
+	env.Hits++
+	// 命中计数写回（尽力而为）：保留 at 不动，mtime 顺带刷新（容量淘汰按 mtime）。
+	d.bumpEntryHits(path, &env)
+	return true, &env
+}
+
+func (d *diskCache) bumpEntryHits(path string, env *envelope) {
+	blob, err := json.Marshal(env)
+	if err != nil {
+		return
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, blob, 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+func (d *diskCache) load(path string, ttlFor func(v any) time.Duration) (bool, any) {
+	hit, env := d.loadEnvelope(path, ttlFor)
+	if !hit {
+		return false, nil
+	}
+	return true, env.V
+}
+
+func (d *diskCache) capRaw(raw any) any {
+	if raw == nil {
+		return nil
+	}
+	capBytes := d.rawMaxBytes()
+	if capBytes <= 0 {
+		return nil
+	}
+	blob, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	if int64(len(blob)) <= capBytes {
+		return raw
+	}
+	head := string(blob)
+	if len(head) > 2048 {
+		head = head[:2048]
+	}
+	return map[string]any{"_truncated": true, "_bytes": len(blob), "head": head}
+}
+
+func (d *diskCache) save(path string, payload any, raw any) bool {
+	if !d.enabled() {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		d.mu.Lock()
+		d.disabled = true
+		d.mu.Unlock()
+		return false
+	}
+	env := envelope{At: float64(time.Now().UnixNano()) / 1e9, V: payload, Hits: 0}
+	if capped := d.capRaw(raw); capped != nil {
+		env.Raw = capped
+	}
+	blob, err := json.Marshal(env)
+	if err != nil {
+		return false
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, blob, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return false
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return false
+	}
+	d.mu.Lock()
+	d.writtenSincePrune += int64(len(blob))
+	due := d.writtenSincePrune >= 32*1024*1024 || time.Since(d.lastPrune) >= 300*time.Second
+	d.mu.Unlock()
+	if due {
+		d.prune()
+	}
+	return true
+}
+
+// LoadSearch 读搜索缓存：hit=True 时 results 可能是 []（阴性命中）。
+func (d *diskCache) LoadSearch(endpoint, normQuery string, year int, lang string) (bool, []any) {
+	hit, v := d.load(d.keyPath(endpoint, normQuery, year, lang), func(v any) time.Duration {
+		if v == nil {
+			return d.ttlNegative()
+		}
+		if arr, ok := v.([]any); ok && len(arr) == 0 {
+			return d.ttlNegative()
+		}
+		return d.ttlSearch()
+	})
+	if !hit {
+		return false, nil
+	}
+	if arr, ok := v.([]any); ok {
+		return true, arr
+	}
+	return true, []any{}
+}
+
+// SaveSearch 写搜索缓存；空列表（阴性）同样落盘，读时用更短的 TTL。
+func (d *diskCache) SaveSearch(endpoint, normQuery string, year int, results []any, lang string, raw any) bool {
+	if results == nil {
+		results = []any{}
+	}
+	return d.save(d.keyPath(endpoint, normQuery, year, lang), results, raw)
+}
+
+// IsDetailsNegative 判断详情载荷是不是「坏 id」阴性标记（哨兵键 _negative）。
+func IsDetailsNegative(data any) bool {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return false
+	}
+	b, _ := m["_negative"].(bool)
+	return b
+}
+
+func isDetailsNegative(data any) bool { return IsDetailsNegative(data) }
+
+func (d *diskCache) ttlForDetails(v any) time.Duration {
+	if v == nil || IsDetailsNegative(v) {
+		return d.ttlNegative()
+	}
+	return d.ttlDetails()
+}
+
+// LoadDetails 读详情缓存：data 可能是阴性标记。
+func (d *diskCache) LoadDetails(endpoint, tmdbID, lang string) (bool, any) {
+	return d.load(d.keyPath(endpoint, tmdbID, 0, lang), d.ttlForDetails)
+}
+
+// SaveDetails 写详情缓存：data 为空 = 请求失败，不落盘。
+func (d *diskCache) SaveDetails(endpoint, tmdbID string, data any, lang string, raw any) bool {
+	if data == nil {
+		return false
+	}
+	return d.save(d.keyPath(endpoint, tmdbID, 0, lang), data, raw)
+}
+
+// SaveDetailsNegative 写详情阴性标记（只由真实 HTTP 404 触发）。
+func (d *diskCache) SaveDetailsNegative(endpoint, tmdbID, lang string) bool {
+	return d.save(d.keyPath(endpoint, tmdbID, 0, lang), map[string]any{"_negative": true}, nil)
+}
+
+// singleFlight 复刻 tmdb_cache.single_flight：同 key 的并发调用只
+// 放一个去发请求，其余等它填好缓存后二次检查。返回解锁函数。
+func (d *diskCache) singleFlight(key string) func() {
+	d.flightMu.Lock()
+	ch, ok := d.flight[key]
+	if !ok {
+		ch = make(chan struct{})
+		d.flight[key] = ch
+		d.flightMu.Unlock()
+		return func() {
+			d.flightMu.Lock()
+			delete(d.flight, key)
+			d.flightMu.Unlock()
+			close(ch)
+		}
+	}
+	d.flightMu.Unlock()
+	<-ch
+	return func() {}
+}
+
+// prune 复刻 tmdb_cache.prune：删过期（mtime 超三 TTL 最大值）＋
+// 超容量按 mtime 从旧到新淘汰到 80%；残留写临时文件超 1 小时清掉。
+// 限频：距上次 <5 分钟直接返回（_save 只在写满 32MB 或 ≥5 分钟时调）。
+func (d *diskCache) prune() {
+	if !d.enabled() {
+		return
+	}
+	dir := d.dir()
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return
+	}
+	d.mu.Lock()
+	if time.Since(d.lastPrune) < 300*time.Second {
+		d.mu.Unlock()
+		return
+	}
+	d.lastPrune = time.Now()
+	d.writtenSincePrune = 0
+	d.mu.Unlock()
+
+	maxTTL := d.ttlSearch()
+	if d.ttlNegative() > maxTTL {
+		maxTTL = d.ttlNegative()
+	}
+	if d.ttlDetails() > maxTTL {
+		maxTTL = d.ttlDetails()
+	}
+	maxBytes := d.maxBytes()
+	type entry struct {
+		path  string
+		size  int64
+		mtime time.Time
+	}
+	var kept []entry
+	var total int64
+	now := time.Now()
+	_ = filepath.WalkDir(dir, func(path string, de os.DirEntry, err error) error {
+		if err != nil || de.IsDir() {
+			return nil
+		}
+		info, err := de.Info()
+		if err != nil {
+			return nil
+		}
+		if !strings.HasSuffix(de.Name(), ".json") {
+			// 残留的写临时文件：超过 1 小时就是孤儿，清掉。
+			if now.Sub(info.ModTime()) > time.Hour {
+				_ = os.Remove(path)
+			}
+			return nil
+		}
+		if now.Sub(info.ModTime()) > maxTTL {
+			_ = os.Remove(path)
+			return nil
+		}
+		kept = append(kept, entry{path: path, size: info.Size(), mtime: info.ModTime()})
+		total += info.Size()
+		return nil
+	})
+	if maxBytes > 0 && total > maxBytes {
+		sort.Slice(kept, func(i, j int) bool { return kept[i].mtime.Before(kept[j].mtime) })
+		limit := maxBytes * 80 / 100
+		for _, e := range kept {
+			if total <= limit {
+				break
+			}
+			if err := os.Remove(e.path); err == nil {
+				total -= e.size
+			}
+		}
+	}
+}
