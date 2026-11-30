@@ -23,8 +23,9 @@
   中继主体不验签（验签在上层 video_stream 链）。Go 侧对应：
   `internal/playsign`。
 - 本步不含：客户端路由（/Videos/{id}/stream.* 等 Emby 协议面，第 5 步）、
-  选路/门禁/fastpath 解析缓存（第 5/6 步）、SA 池本体（第 6 步，经
-  `TokenSource` 接口承接）。
+  选路/门禁/fastpath 解析缓存（第 5/6 步）、SA 池本体（原记第 6 步，
+  经 `TokenSource` 接口承接；**2026-11-30 parent 裁定改归第 4 步 S0，
+  已落地 `internal/driveauth`，见 scan-scrape-spec §3.4 回填**）。
 
 ## 2. 路由与服务契约
 
@@ -377,7 +378,10 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
 3. **最终 URL 缓存跨进程**：Python 走 Redis 共享，Go 本步进程内；
    多进程部署前须接 Redis（键形 `rb:d:playback:drive_final_url:{scope}`）。
 4. **TokenSource 真实实现未落**：SA 池选号/失效/冷却本体在
-   drive_auth/drive_changes（第 6 步核心）；本步只有接口 + 静态源。
+   drive_auth/drive_changes；本步只有接口 + 静态源。**2026-11-30
+   更正：SA 池本体已按第 4 步 S0 落地 `internal/driveauth`
+   （parent 2026-11-30 14:31 裁定，不再属第 6 步）；relay 侧
+   TokenSource 接线随 Drive 腿接线时进行。**
 5. **配置热读差异**：Python 多数 env/SystemConfig 为请求时热读，
    Go 独立服务在启动时解析 env（SystemConfig 键仍走 60 秒热读）；
    部署半步决定是否需要热读 env。
@@ -441,7 +445,9 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
   响应头到达后原样透传（错误形状已对拍一致，不二次回落
   避免双打上游）。
 - 范围：本步只接挂载腿主分发点。Drive 腿不接——SA 池
-  TokenSource 是第 6 步（现静态占位不得承接生产凭据流量）；
+  TokenSource 当时只有静态占位、不得承接生产凭据流量
+  （2026-11-30 更正：SA 池本体已归第 4 步 S0 并落地
+  `internal/driveauth`，Drive 腿接线时以它实现 TokenSource）；
   fastpath 续段仍走 Python（首播走主分发，段间混腿无状态、
   字节口径一致）。
 
@@ -468,5 +474,5 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
 - QuotaPageError 的 HTTP 映射维持现实现：502 + detail
   「上游响应为 Quota 额度页」。理由：本步接线的挂载腿在
   Python 语义下本就不产生该错误（额度嗅探只在 Drive 腿）；
-  Drive 端点未接生产流量、映射处于惰性状态，第 6 步 Drive
-  接线时随 SA 池一并复核。
+  Drive 端点未接生产流量、映射处于惰性状态，Drive
+  接线时随 SA 池（已归第 4 步 S0，见 §15 第 4 条更正）一并复核。
