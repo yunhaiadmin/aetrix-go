@@ -1,7 +1,9 @@
 // Package proto 是定格清单第 5 步（Emby 协议面与播放门禁）的 Go
-// 实现。本批（S1）只落静态兼容面：无状态、无用户数据写的兼容性
-// 端点群 + A3 用户面只读三件，响应形状逐字对齐 Python 现行实现
-// （含错误体与状态码）。
+// 实现。S1 落静态兼容面：无状态、无用户数据写的兼容性端点群 +
+// A3 用户面只读三件；S2 落未迁只读面（规格 A5）：相似/祖先/主题
+// 等条目附属只读端点、分类与分面列表、片段读口、缺集与建议、
+// 多版本与剧集组。响应形状逐字对齐 Python 现行实现（含错误体
+// 与状态码）。
 //
 // 基础实现不另立第二套：令牌校验、SystemConfig 热读、clientBaseURL
 // 口径全部经 internal/readapi 的导出桥（bridge.go）复用第 2 步的
@@ -27,6 +29,8 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	wtmdb "github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
 
 // serverVersion 对齐 backend/emby_server/api.py 的 SERVER_VERSION。
@@ -46,6 +50,17 @@ type Server struct {
 	// user_frontend/public/favicon.ico（全量部署形态）；都没有则
 	// handler 回 1x1 透明 PNG，与 Python 后端独立镜像形态一致。
 	logoFile string
+
+	// tmdb 是 S2 剧集组/缺集用的 TMDB 客户端（第 4 步工人侧
+	// 同一实现，含同一磁盘缓存格式与密钥池口径）；仅在缓存未
+	// 命中时回源，与 Python episode_groups 本体同行为。
+	tmdb *wtmdb.Client
+
+	// facets 是 S2 分面列表的进程内缓存（规格 §8 强化评估：
+	// 对齐 Python 自身的进程级缓存 TTL——_filters_payload
+	// 300 秒、facets.kind_values 600 秒；载荷无用户维度，
+	// 串人风险判定见 s2_facets.go 文件头）。
+	facets *facetCache
 }
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
@@ -57,6 +72,8 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		shared:   readapi.New(pool, cfg),
 		log:      log,
 		logoFile: resolveLogoFile(cfg),
+		tmdb:     wtmdb.New(cfg, workers.NewSysConfig(pool), nil),
+		facets:   newFacetCache(cfg),
 	}
 }
 
@@ -177,6 +194,45 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Users", getOnly(), true, s.handleUsersList})
 	both(route{"/Users/{user_id}", getOnly(), true, s.handleGetUser})
 	both(route{"/Users/{user_id}/Policy", getOnly(), true, s.handleGetUserPolicy})
+
+	// ---- A5 未迁只读面（S2，需鉴权） ----
+	// 条目附属：相似（四前缀同 handler）、祖先、恒空集族、缩略图集。
+	both(route{"/Items/{item_id}/Similar", getOnly(), true, s.handleSimilar})
+	both(route{"/Movies/{item_id}/Similar", getOnly(), true, s.handleSimilar})
+	both(route{"/Shows/{item_id}/Similar", getOnly(), true, s.handleSimilar})
+	both(route{"/Trailers/{item_id}/Similar", getOnly(), true, s.handleSimilar})
+	both(route{"/Items/{item_id}/Ancestors", getOnly(), true, s.handleAncestors})
+	both(route{"/Items/{item_id}/LocalTrailers", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Items/{item_id}/SpecialFeatures", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Users/{user_id}/Items/{item_id}/SpecialFeatures", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Items/{item_id}/ThemeVideos", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Items/{item_id}/ThemeSongs", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Items/{item_id}/ThemeMedia", getOnly(), true, s.handleThemeMedia})
+	both(route{"/Items/{item_id}/Intros", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Users/{user_id}/Items/{item_id}/Intros", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Items/{item_id}/CriticReviews", getOnly(), true, s.handleCriticReviews})
+	both(route{"/Items/{item_id}/ThumbnailSet", getOnly(), true, s.handleThumbnailSet})
+	// 多版本与剧集组。
+	both(route{"/Items/{item_id}/AlternateVersions", getOnly(), true, s.handleAlternateVersions})
+	both(route{"/Items/{item_id}/EpisodeGroups", getOnly(), true, s.handleEpisodeGroups})
+	both(route{"/EpisodeGroups/{group_id}", getOnly(), true, s.handleEpisodeGroupDetail})
+	// 片段读口（写口属 S3，本批不注册 → 405，见规格 DV-9）。
+	both(route{"/MediaSegments/{item_id}", getOnly(), true, s.handleMediaSegments})
+	both(route{"/Items/{item_id}/IntroMarkers", getOnly(), true, s.handleIntroMarkers})
+	// 分类与分面列表、人物。
+	both(route{"/Genres", getOnly(), true, s.handleGenres})
+	both(route{"/Genres/{name}", getOnly(), true, s.handleGenreByName})
+	both(route{"/Studios", getOnly(), true, s.handleStudios})
+	both(route{"/Years", getOnly(), true, s.handleYears})
+	both(route{"/Tags", getOnly(), true, s.handleTags})
+	both(route{"/OfficialRatings", getOnly(), true, s.handleOfficialRatings})
+	both(route{"/Persons", getOnly(), true, s.handlePersons})
+	// 媒体库视图别名（委托 readapi 的 Views 同一实现）。
+	both(route{"/Library/MediaFolders", getOnly(), true, s.handleViewsDelegated})
+	both(route{"/UserViews", getOnly(), true, s.handleViewsDelegated})
+	// 缺集与建议。
+	both(route{"/Shows/{item_id}/MissingEpisodes", getOnly(), true, s.handleMissingEpisodes})
+	both(route{"/Users/{user_id}/Suggestions", getOnly(), true, s.handleSuggestions})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
