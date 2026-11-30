@@ -261,3 +261,36 @@ func (r *RedisMini) Expire(ctx context.Context, key string, seconds int) (bool, 
 	}
 	return n == 1, nil
 }
+
+// Del 删除一个或多个键，返回删除个数（第 5 步 S5 的 CacheManager 口径）。
+func (r *RedisMini) Del(ctx context.Context, keys ...string) (int64, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer c.conn.Close()
+	args := make([]string, 0, len(keys)+1)
+	args = append(args, "DEL")
+	args = append(args, keys...)
+	v, err := c.cmd(args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := v.(int64)
+	return n, nil
+}
+
+// Publish 发布一条消息（第 5 步 S5 的转存唤醒口径），返回订阅者数。
+func (r *RedisMini) Publish(ctx context.Context, channel, message string) (int64, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer c.conn.Close()
+	v, err := c.cmd("PUBLISH", channel, message)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := v.(int64)
+	return n, nil
+}

@@ -1,0 +1,621 @@
+package proto
+
+// S5 用户副本额度探针（transfer_variant 的 usercopy_quota_* 簇对齐）
+// 与签发侧流量门（traffic_gate.py 对齐）。探针两腿均为免凭据 HTTP
+// 只读探测（Range 腿 + 整拉腿并行），判定缓存走 Redis 的
+// CacheManager 口径（rb: 前缀 + playback 域）。
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ---- CacheManager 口径（database.py） -----------------------------------
+//
+// get：无域读 rb:{key}；带域先读 rb:d:{domain}:{key}、未命中回退旧键。
+// set：SETEX rb:{logical}。delete：带域时新旧键一并删。
+
+func (s *Server) cacheGet(ctx context.Context, key, domain string) (string, bool) {
+	if s.s5Redis == nil {
+		return "", false
+	}
+	if domain == "" {
+		v, ok, err := s.s5Redis.Get(ctx, "rb:"+key)
+		return v, err == nil && ok
+	}
+	v, ok, err := s.s5Redis.Get(ctx, "rb:d:"+domain+":"+key)
+	if err == nil && ok {
+		return v, true
+	}
+	v, ok, err = s.s5Redis.Get(ctx, "rb:"+key)
+	return v, err == nil && ok
+}
+
+func (s *Server) cacheSet(ctx context.Context, key, value string, ttlSec int, domain string) {
+	if s.s5Redis == nil {
+		return
+	}
+	logical := key
+	if domain != "" {
+		logical = "d:" + domain + ":" + key
+	}
+	_ = s.s5Redis.SetEX(ctx, "rb:"+logical, value, ttlSec)
+}
+
+func (s *Server) cacheDelete(ctx context.Context, key, domain string) {
+	if s.s5Redis == nil {
+		return
+	}
+	if domain == "" {
+		_, _ = s.s5Redis.Del(ctx, "rb:"+key)
+		return
+	}
+	_, _ = s.s5Redis.Del(ctx, "rb:d:"+domain+":"+key, "rb:"+key)
+}
+
+// ---- 额度探针 --------------------------------------------------------------
+
+func usercopyQuotaProbeEnabled() bool {
+	return envOnS5("TRANSFER_USERCOPY_QUOTA_PROBE_ENABLED", true)
+}
+
+func usercopyQuotaProbeTTL() int {
+	raw := strings.TrimSpace(os.Getenv("TRANSFER_USERCOPY_QUOTA_PROBE_TTL_SEC"))
+	if raw == "" {
+		raw = "600"
+	}
+	ttl, err := strconv.Atoi(raw)
+	if err != nil || ttl <= 0 {
+		return 600
+	}
+	return ttl
+}
+
+func usercontentDownloadURL(fid string) string {
+	if fid == "" {
+		return ""
+	}
+	return "https://drive.usercontent.google.com/download?id=" + fid + "&export=download&confirm=t"
+}
+
+var quotaMarkers = []string{"quota exceeded", "quotaexceeded", "downloadquotaexceeded"}
+var scanPageMarkers = []string{"virus scan", "virusscan", "too large for google to scan", "cannot scan this file", "can't scan this file"}
+
+func isQuotaPageBytes(status int, contentType string, body []byte) bool {
+	if status != 200 {
+		return false
+	}
+	if !strings.HasPrefix(strings.ToLower(contentType), "text/html") {
+		return false
+	}
+	text := strings.ToLower(string(body))
+	for _, m := range quotaMarkers {
+		if strings.Contains(text, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// htmlPageKind 对齐 _html_page_kind：quota / scan / html / ""。
+func htmlPageKind(status int, contentType string, body []byte) string {
+	if status != 200 {
+		return ""
+	}
+	if !strings.HasPrefix(strings.ToLower(contentType), "text/html") {
+		return ""
+	}
+	if isQuotaPageBytes(status, contentType, body) {
+		return "quota"
+	}
+	text := strings.ToLower(string(body))
+	for _, m := range scanPageMarkers {
+		if strings.Contains(text, m) {
+			return "scan"
+		}
+	}
+	return "html"
+}
+
+var probeHTTPClient = &http.Client{
+	Timeout: 3 * time.Second,
+}
+
+// probeLeg 发一腿探测：withRange 时带 Range: bytes=0-；读前段字节
+// （HTML 4096、其余 512）即停。返回 (status, contentType, head)。
+func probeLeg(ctx context.Context, url string, withRange bool) (int, string, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	if withRange {
+		req.Header.Set("Range", "bytes=0-")
+	}
+	resp, err := probeHTTPClient.Do(req)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	defer resp.Body.Close()
+	ctype := resp.Header.Get("Content-Type")
+	limit := int64(512)
+	if strings.HasPrefix(strings.ToLower(ctype), "text/html") {
+		limit = 4096
+	}
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
+	return resp.StatusCode, ctype, head, nil
+}
+
+func (s *Server) publishDriveExistsOK(ctx context.Context, fid string) {
+	fid = strings.TrimSpace(fid)
+	if fid == "" || s.s5Redis == nil {
+		return
+	}
+	ttl := 600
+	if raw := strings.TrimSpace(os.Getenv("DRIVE_EXISTS_CACHE_TTL_SEC")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			ttl = v
+		}
+	}
+	if ttl <= 0 {
+		return
+	}
+	_ = s.s5Redis.SetEX(ctx, "aetrix:drive_exists:ok:"+fid, "1", ttl)
+	_, _ = s.s5Redis.Del(ctx, "aetrix:drive_exists:inv:"+fid)
+}
+
+// probeUserCopyQuota 对齐 probe_user_copy_quota：两腿并行，返回值只认
+// Range 腿（quota / ok / error），GET 腿信号只进明细缓存。
+func (s *Server) probeUserCopyQuota(ctx context.Context, userID int64, fid string) string {
+	if !usercopyQuotaProbeEnabled() {
+		return "ok"
+	}
+	fid = strings.TrimSpace(fid)
+	if fid == "" {
+		return "error"
+	}
+	url := usercontentDownloadURL(fid)
+	type legResult struct {
+		status int
+		ctype  string
+		head   []byte
+		err    error
+	}
+	getCh := make(chan legResult, 1)
+	go func() {
+		st, ct, head, err := probeLeg(ctx, url, false)
+		getCh <- legResult{st, ct, head, err}
+	}()
+	status, ctype, head, err := probeLeg(ctx, url, true)
+	if err != nil {
+		return "error"
+	}
+	var verdict, shape, page string
+	if isQuotaPageBytes(status, ctype, head) {
+		verdict, shape, page = "quota", "range", "quota"
+	} else if status != 200 && status != 206 {
+		return "error"
+	}
+	if verdict == "" {
+		gr := <-getCh
+		if gr.err != nil {
+			verdict, shape = "ok", "range"
+		} else if kind := htmlPageKind(gr.status, gr.ctype, gr.head); kind != "" {
+			verdict, shape, page = "ok", "get", kind
+		} else {
+			verdict, shape = "ok", "get"
+		}
+	}
+	if verdict == "ok" {
+		s.publishDriveExistsOK(ctx, fid)
+	}
+	ttl := usercopyQuotaProbeTTL()
+	s.cacheSet(ctx, usercopyQuotaCacheKey(userID, fid), verdict, ttl, "playback")
+	s.cacheSet(ctx, usercopyQuotaDetailKey(userID, fid), shape+":"+page, ttl, "playback")
+	return verdict
+}
+
+func usercopyQuotaCacheKey(userID int64, fid string) string {
+	return "usercopy_quota:" + strconv.FormatInt(userID, 10) + ":" + fid
+}
+
+func usercopyQuotaDetailKey(userID int64, fid string) string {
+	return "usercopy_quota_detail:" + strconv.FormatInt(userID, 10) + ":" + fid
+}
+
+// usercopyQuotaProbeCached 对齐 usercopy_quota_probe_cached（只读）。
+func (s *Server) usercopyQuotaProbeCached(ctx context.Context, userID int64, fid string) bool {
+	fid = strings.TrimSpace(fid)
+	if fid == "" {
+		return false
+	}
+	v, ok := s.cacheGet(ctx, usercopyQuotaCacheKey(userID, fid), "playback")
+	return ok && (v == "ok" || v == "quota" || v == "interstitial")
+}
+
+// usercopyQuotaProbeDetail 对齐 usercopy_quota_probe_detail（只读）。
+func (s *Server) usercopyQuotaProbeDetail(ctx context.Context, userID int64, fid string) map[string]string {
+	out := map[string]string{}
+	fid = strings.TrimSpace(fid)
+	if fid == "" {
+		return out
+	}
+	raw, ok := s.cacheGet(ctx, usercopyQuotaDetailKey(userID, fid), "playback")
+	if !ok || raw == "" {
+		return out
+	}
+	shape, page, _ := strings.Cut(raw, ":")
+	if shape != "" {
+		out["shape"] = shape
+	}
+	if page != "" {
+		out["page"] = page
+	}
+	return out
+}
+
+// usercopyQuotaDivert 对齐 usercopy_quota_divert。
+func usercopyQuotaDivert(detail map[string]string) bool {
+	return detail["page"] == "quota"
+}
+
+// ---- ok 复用层 / 秒级短缓存 -------------------------------------------------
+
+func (s *Server) probeOKReuseTTL(ctx context.Context) int {
+	raw := s.shared.ExactConfigValue(ctx, "usercopy_probe_ok_reuse_ttl_sec", "")
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < 0 {
+		return 600
+	}
+	if v > 3600 {
+		return 3600
+	}
+	return v
+}
+
+func (s *Server) probeOKReuseHit(ctx context.Context, userID int64, fid string) bool {
+	if s.probeOKReuseTTL(ctx) <= 0 || s.s5Redis == nil {
+		return false
+	}
+	v, ok, err := s.s5Redis.Get(ctx, "aetrix:usercopy_probe_ok:"+strconv.FormatInt(userID, 10)+":"+fid)
+	return err == nil && ok && v == "1"
+}
+
+func (s *Server) probeOKReuseStore(ctx context.Context, userID int64, fid string) {
+	ttl := s.probeOKReuseTTL(ctx)
+	if ttl <= 0 || s.s5Redis == nil {
+		return
+	}
+	_ = s.s5Redis.SetEX(ctx, "aetrix:usercopy_probe_ok:"+strconv.FormatInt(userID, 10)+":"+fid, "1", ttl)
+}
+
+func (s *Server) probeOKReuseClear(ctx context.Context, userID int64, fid string) {
+	if s.s5Redis == nil {
+		return
+	}
+	_, _ = s.s5Redis.Del(ctx, "aetrix:usercopy_probe_ok:"+strconv.FormatInt(userID, 10)+":"+fid)
+}
+
+func probeBurstTTL() int {
+	raw := strings.TrimSpace(os.Getenv("TRANSFER_USERCOPY_PROBE_BURST_TTL_SEC"))
+	if raw == "" {
+		return 5
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 5
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 30 {
+		return 30
+	}
+	return v
+}
+
+func (s *Server) probeBurstHit(ctx context.Context, userID int64, fid string) string {
+	if probeBurstTTL() <= 0 {
+		return ""
+	}
+	v, ok := s.cacheGet(ctx, "usercopy_quota_burst:"+strconv.FormatInt(userID, 10)+":"+fid, "playback")
+	if ok && (v == "ok" || v == "interstitial") {
+		return v
+	}
+	return ""
+}
+
+func (s *Server) probeBurstStore(ctx context.Context, userID int64, fid string, verdict string) {
+	if verdict != "ok" && verdict != "interstitial" {
+		return
+	}
+	ttl := probeBurstTTL()
+	if ttl <= 0 {
+		return
+	}
+	s.cacheSet(ctx, "usercopy_quota_burst:"+strconv.FormatInt(userID, 10)+":"+fid, verdict, ttl, "playback")
+}
+
+// probeUserCopyQuotaDecision 对齐 probe_user_copy_quota_decision。
+func (s *Server) probeUserCopyQuotaDecision(ctx context.Context, userID int64, fid string) string {
+	fid = strings.TrimSpace(fid)
+	if fid != "" && usercopyQuotaProbeEnabled() {
+		cached, ok := s.cacheGet(ctx, usercopyQuotaCacheKey(userID, fid), "playback")
+		if ok && cached == "quota" {
+			return "quota"
+		}
+		if ok && cached == "ok" && usercopyQuotaDivert(s.usercopyQuotaProbeDetail(ctx, userID, fid)) {
+			return "ok"
+		}
+		if s.probeOKReuseHit(ctx, userID, fid) {
+			return "ok"
+		}
+		if burst := s.probeBurstHit(ctx, userID, fid); burst != "" {
+			return burst
+		}
+	}
+	if fid != "" {
+		s.cacheDelete(ctx, usercopyQuotaCacheKey(userID, fid), "playback")
+		s.cacheDelete(ctx, usercopyQuotaDetailKey(userID, fid), "playback")
+	}
+	verdict := s.probeUserCopyQuota(ctx, userID, fid)
+	if usercopyQuotaProbeEnabled() {
+		s.probeBurstStore(ctx, userID, fid, verdict)
+	}
+	if verdict == "ok" && usercopyQuotaProbeEnabled() {
+		s.probeOKReuseStore(ctx, userID, fid)
+	} else if verdict == "quota" {
+		s.probeOKReuseClear(ctx, userID, fid)
+	}
+	return verdict
+}
+
+// ---- 流量门（traffic_gate.py） ----------------------------------------------
+
+const trafficExhaustedMessage = "本月流量已用完：中继和本站文件播放先停了。可以去概览页的流量区购买流量，或用订阅时长换流量；也可以改走直链线路播放（直链不耗本站流量）。"
+
+type trafficCacheEntry struct {
+	value   bool
+	expires time.Time
+}
+
+// userTrafficExhausted 对齐 traffic_gate.user_traffic_exhausted
+// （30 秒进程内缓存；异常一律放行且不进缓存）。
+func (s *Server) userTrafficExhausted(ctx context.Context, userID int64) bool {
+	s.s5TrafficMu.Lock()
+	if e, ok := s.s5TrafficCache[userID]; ok && time.Now().Before(e.expires) {
+		s.s5TrafficMu.Unlock()
+		return e.value
+	}
+	s.s5TrafficMu.Unlock()
+	exhausted, ok := s.trafficExhaustedUncached(ctx, userID)
+	if !ok {
+		return false
+	}
+	s.s5TrafficMu.Lock()
+	if s.s5TrafficCache == nil {
+		s.s5TrafficCache = map[int64]trafficCacheEntry{}
+	}
+	s.s5TrafficCache[userID] = trafficCacheEntry{exhausted, time.Now().Add(30 * time.Second)}
+	s.s5TrafficMu.Unlock()
+	return exhausted
+}
+
+// trafficExhaustedUncached 返回 (结论, 是否可信)；不可信 = 判定异常放行。
+func (s *Server) trafficExhaustedUncached(ctx context.Context, userID int64) (bool, bool) {
+	// 拦截总开关：默认开，只有明确 false/0/no/off 才关。
+	raw := s.shared.ExactConfigValue(ctx, "traffic_enforce_enabled", "")
+	text := strings.ToLower(strings.TrimSpace(raw))
+	if text != "" {
+		switch text {
+		case "0", "false", "no", "off":
+			return false, true
+		}
+	}
+	exhausted, err := s.usageExhausted(ctx, userID)
+	if err != nil {
+		return false, false
+	}
+	return exhausted, true
+}
+
+// usageExhausted 对齐 traffic_quota.usage_summary 的 exhausted 结论：
+// 团队池口径优先，否则个人口径（套餐权益 monthly_traffic_bytes →
+// 配置 traffic_default_monthly_bytes → 未启用）。
+func (s *Server) usageExhausted(ctx context.Context, userID int64) (bool, error) {
+	if team, ok := s.eligibleTeamRow(ctx, userID); ok {
+		quota := team.PlanTrafficBytes
+		if quota == nil {
+			return false, nil
+		}
+		start, end := teamPeriod(team, time.Now())
+		pool := s.teamPoolUserIDs(ctx, team.ID, team.OwnerID)
+		used, err := s.trafficUsageSum(ctx, pool, start, end)
+		if err != nil {
+			return false, err
+		}
+		return used >= *quota, nil
+	}
+	effUID := userID
+	if u := s.userByID(ctx, userID); u != nil {
+		effUID = s.effectiveUserID(ctx, u)
+	}
+	quota, err := s.trafficQuotaBytes(ctx, effUID)
+	if err != nil {
+		return false, err
+	}
+	if quota == nil {
+		return false, nil
+	}
+	start, end := s.currentTrafficPeriod(ctx, effUID)
+	used, err := s.trafficUsedBytes(ctx, effUID, start, end)
+	if err != nil {
+		return false, err
+	}
+	return used >= *quota, nil
+}
+
+// trafficQuotaBytes 对齐 quota_bytes_for（权益声明 → 配置默认 → None）。
+func (s *Server) trafficQuotaBytes(ctx context.Context, userID int64) (*int64, error) {
+	if v, ok := s.userEntitlement(ctx, userID, "monthly_traffic_bytes"); ok {
+		return &v, nil
+	}
+	raw := s.shared.ExactConfigValue(ctx, "traffic_default_monthly_bytes", "")
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return nil, nil
+	}
+	return &v, nil
+}
+
+// currentTrafficPeriod 对齐 current_period + period_bounds：锚点＝
+// 当前有效订阅 start_date 之日，无订阅回退自然月（锚点 1）。
+func (s *Server) currentTrafficPeriod(ctx context.Context, userID int64) (time.Time, time.Time) {
+	anchor := 1
+	var startDate *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT start_date FROM user_subscriptions
+		WHERE user_id=$1 AND status='active' AND end_date > now()
+		ORDER BY end_date DESC LIMIT 1`, userID).Scan(&startDate)
+	if err == nil && startDate != nil {
+		anchor = startDate.Day()
+	}
+	now := time.Now()
+	return periodBounds(anchor, now)
+}
+
+// periodBounds 对齐 traffic_quota.period_bounds（锚点日逐月滚动、钳月末）。
+func periodBounds(anchorDay int, ref time.Time) (time.Time, time.Time) {
+	anchorIn := func(y int, m time.Month) time.Time {
+		last := time.Date(y, m+1, 0, 0, 0, 0, 0, time.Local).Day()
+		d := anchorDay
+		if d > last {
+			d = last
+		}
+		return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+	}
+	cur := anchorIn(ref.Year(), ref.Month())
+	if cur.After(time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, time.Local)) {
+		y, m := ref.Year(), ref.Month()-1
+		if m < 1 {
+			m = 12
+			y--
+		}
+		cur = anchorIn(y, m)
+	}
+	y, m := cur.Year(), cur.Month()+1
+	if m > 12 {
+		m = 1
+		y++
+	}
+	return cur, anchorIn(y, m)
+}
+
+// trafficUsedBytes 对齐个人口径已用：日账 relay+local 合计 − 本周期
+// 抵扣（抵扣封顶为毛已用）。
+func (s *Server) trafficUsedBytes(ctx context.Context, userID int64, start, end time.Time) (int64, error) {
+	var gross int64
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(relay_bytes,0)+COALESCE(local_bytes,0)),0)
+		FROM traffic_usage_daily WHERE user_id=$1 AND day >= $2 AND day < $3`,
+		userID, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&gross)
+	if err != nil {
+		return 0, err
+	}
+	var credit int64
+	err = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(bytes_credited,0)),0)
+		FROM traffic_exchange_logs WHERE user_id=$1 AND period_start = $2`,
+		userID, start.Format("2006-01-02")).Scan(&credit)
+	if err != nil {
+		return 0, err
+	}
+	applied := credit
+	if applied > gross {
+		applied = gross
+	}
+	return gross - applied, nil
+}
+
+// trafficUsageSum 团队池口径已用（池内全员日账合计）。
+func (s *Server) trafficUsageSum(ctx context.Context, pool []int64, start, end time.Time) (int64, error) {
+	if len(pool) == 0 {
+		return 0, nil
+	}
+	var used int64
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(relay_bytes,0)+COALESCE(local_bytes,0)),0)
+		FROM traffic_usage_daily WHERE user_id = ANY($1) AND day >= $2 AND day < $3`,
+		pool, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&used)
+	return used, err
+}
+
+// variantNameOf 对齐 traffic_gate._variant_name_of。
+func variantNameOf(source map[string]any) string {
+	sid, _ := source["Id"].(string)
+	if i := strings.LastIndex(sid, ":"); i >= 0 {
+		name := strings.TrimSpace(sid[i+1:])
+		if _, ok := variantTable[name]; ok {
+			return name
+		}
+	}
+	for _, key := range []string{"DirectStreamUrl", "DirectPlayUrl"} {
+		url, _ := source[key].(string)
+		if strings.Contains(url, "variant=") {
+			tail := strings.SplitN(url, "variant=", 2)[1]
+			name := strings.TrimSpace(strings.SplitN(tail, "&", 2)[0])
+			if _, ok := variantTable[name]; ok {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// variantIsMetered 对齐 traffic_gate.variant_is_metered。
+func variantIsMetered(name string) bool {
+	if name == "" {
+		return false
+	}
+	v, ok := variantTable[name]
+	return ok && !v.IsRemote
+}
+
+// classifySource 对齐 traffic_gate.classify_source。
+func classifySource(source map[string]any) string {
+	if name := variantNameOf(source); name != "" {
+		if variantIsMetered(name) {
+			return "metered"
+		}
+		return "direct"
+	}
+	if remote, _ := source["IsRemote"].(bool); remote {
+		return "direct"
+	}
+	if h, ok := source["RequiredHttpHeaders"]; ok && h != nil {
+		if hm, ok := h.(map[string]any); ok && len(hm) == 0 {
+			// 空 dict 在 Python 里是 falsy → 不算 direct。
+		} else {
+			return "direct"
+		}
+	}
+	return "unknown"
+}
+
+// dropMeteredSources 对齐 traffic_gate.drop_metered_sources。
+func dropMeteredSources(sources []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(sources))
+	for _, src := range sources {
+		if classifySource(src) != "metered" {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+var _ = sync.Mutex{}
