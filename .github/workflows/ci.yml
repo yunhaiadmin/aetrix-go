@@ -9,6 +9,10 @@ on:
 jobs:
   build-test:
     runs-on: self-hosted
+    env:
+      # Go 链接临时文件默认走 /tmp；muse 的 /tmp 是 4G tmpfs，曾满盘导致
+      # go build 链接失败（PR #22）。runner.temp 在 /data 下磁盘-backed。
+      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
