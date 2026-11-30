@@ -21,10 +21,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/covermirror"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/coverrotation"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/itemproj"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/janitor"
@@ -116,18 +118,20 @@ func main() {
 			redis, log))
 	}
 
-	// 第 4 步 S0 凭据地基（internal/driveauth）：PROBE / VARIANT_PROBE
-	// 任一点亮时建全进程共享的 SA 池（E1），并挂 premint 启动钩子
-	// （E2）。QPS 配置来源用一个独立小连接池读 system_configs。
+	// 第 4 步 S0 凭据地基（internal/driveauth）：PROBE / VARIANT_PROBE /
+	// EPISODE_STILL / DRIVE_CHANGES 任一点亮时建全进程共享的 SA 池
+	// （E1），并挂 premint 启动钩子（E2）。QPS 配置来源用一个独立
+	// 小连接池读 system_configs。
 	var driveAuth probe.DriveAuth
-	if taskEnabled(cfg, "PROBE") || taskEnabled(cfg, "VARIANT_PROBE") || taskEnabled(cfg, "EPISODE_STILL") {
+	var driveAuthPool *driveauth.Pool
+	if taskEnabled(cfg, "PROBE") || taskEnabled(cfg, "VARIANT_PROBE") || taskEnabled(cfg, "EPISODE_STILL") || taskEnabled(cfg, "DRIVE_CHANGES") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "DRIVEAUTH")
 		if err != nil {
 			log.Error("driveauth pool config failed", "error", err)
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
-		driveAuth = buildDriveAuth(ctx,
+		driveAuth, driveAuthPool = buildDriveAuth(ctx,
 			func(k string) string { return cfg.Get(k, "") },
 			workers.NewSysConfig(pool))
 	}
@@ -335,6 +339,32 @@ func main() {
 		sup.Register(janitor.New(
 			jcfg,
 			janitor.NewPgStore(pool, jcfg.ImageDir),
+			log))
+	}
+
+	// 第 4 步 S1：Drive Changes 增量同步（规格 scan-scrape-spec §4
+	// S1）。凭据走 S0 的共享 SA 池（driveAuthPool）；入队走 Redis
+	// 扫描桥（与 Python scan_queue_redis.push_scan_request 同一跨
+	// 进程契约）；redis 未配时桥为 nil，入队恒失败、page token 不
+	// 推进（不静默丢变化）。
+	if taskEnabled(cfg, "DRIVE_CHANGES") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "DRIVE_CHANGES")
+		if err != nil {
+			log.Error("drive_changes pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		var enq drivechanges.Enqueuer
+		if redis != nil {
+			enq = drivechanges.NewRedisBridge(redis)
+		}
+		dccfg := drivechanges.ConfigFromEnv(cfg,
+			driveauth.ConfigFromEnv(func(k string) string { return cfg.Get(k, "") }).RcloneConf)
+		sup.Register(drivechanges.New(
+			dccfg,
+			drivechanges.NewPgStore(pool, log),
+			driveAuthPool,
+			enq,
 			log))
 	}
 

@@ -188,3 +188,59 @@ func (r *RedisMini) SetEX(ctx context.Context, key, value string, ttlSeconds int
 	_, err = c.cmd("SET", key, value, "EX", strconv.Itoa(ttlSeconds))
 	return err
 }
+
+// SAdd 往集合加一个成员，返回新加入个数（0 = 已在集合内）。
+// 第 4 步 S1（drive_changes 的 Redis 扫描桥）起用：桥的去重口径就是
+// SADD aetrix:scan:dedup <library_id> 的返回值（见 drivechanges 包）。
+func (r *RedisMini) SAdd(ctx context.Context, key, member string) (int64, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer c.conn.Close()
+	v, err := c.cmd("SADD", key, member)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := v.(int64)
+	if !ok {
+		return 0, fmt.Errorf("unexpected SADD reply type %T", v)
+	}
+	return n, nil
+}
+
+// RPush 往列表尾部推一个值，返回推后长度。
+func (r *RedisMini) RPush(ctx context.Context, key, value string) (int64, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer c.conn.Close()
+	v, err := c.cmd("RPUSH", key, value)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := v.(int64)
+	if !ok {
+		return 0, fmt.Errorf("unexpected RPUSH reply type %T", v)
+	}
+	return n, nil
+}
+
+// Expire 给键设过期秒数；键不存在返回 false。
+func (r *RedisMini) Expire(ctx context.Context, key string, seconds int) (bool, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer c.conn.Close()
+	v, err := c.cmd("EXPIRE", key, strconv.Itoa(seconds))
+	if err != nil {
+		return false, err
+	}
+	n, ok := v.(int64)
+	if !ok {
+		return false, fmt.Errorf("unexpected EXPIRE reply type %T", v)
+	}
+	return n == 1, nil
+}
