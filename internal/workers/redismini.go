@@ -150,6 +150,23 @@ func (c *respConn) readReply() (any, error) {
 			total += m
 		}
 		return string(buf[:n]), nil
+	case 42: // *
+		n, err := strconv.Atoi(line[1:])
+		if err != nil {
+			return nil, err
+		}
+		if n < 0 {
+			return nil, nil
+		}
+		arr := make([]any, 0, n)
+		for i := 0; i < n; i++ {
+			e, err := c.readReply()
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, e)
+		}
+		return arr, nil
 	}
 	return nil, fmt.Errorf("unexpected redis reply %q", line[:1])
 }

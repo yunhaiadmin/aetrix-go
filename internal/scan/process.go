@@ -1,0 +1,639 @@
+package scan
+
+// process.go —— 写库主循环（scanner.py 的 _process_one 移植）。
+//
+// 每文件：字段落库 → probe 写回 → 侧图 → episode 层级（series/season
+// 骨架 + NFO + 隐式 TMDB）→ 顶层 TMDB（series/movie）→ 海报回退 →
+// 内封轨重建 → 外挂字幕刷新 → 条目 diff 写回。Python 的每文件
+// db.commit() 在批处理里被替换为同事务写回（批末统一提交，语义等价）。
+
+import (
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
+)
+
+// processOne 处理一个 pending（批事务内）。
+func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
+	sf := p.SF
+	var item *Item
+	isNew := false
+	if p.Item != nil {
+		item = p.Item
+	} else if p.Claimed != nil {
+		item = p.Claimed
+		isNew = true
+		c.Stats.Inc("added", 1)
+	} else {
+		row, err := c.Store.LoadItemByGUID(c.Ctx, tx, p.GUID)
+		if err != nil {
+			return err
+		}
+		if row != nil {
+			item = row
+			c.Stats.Inc("conflict_taken_over", 1)
+		} else {
+			c.Stats.Inc("conflict_skipped", 1)
+			return nil
+		}
+	}
+	orig := *item
+	if !isNew {
+		c.Stats.Inc("updated", 1)
+		if item.DeletedAt != nil {
+			item.DeletedAt = nil
+			c.Stats.Inc("resurrected", 1)
+		}
+	}
+	probeData := p.ProbeData
+	if probeData != nil {
+		c.Stats.Inc("probed", 1)
+	}
+	// ---- 基础字段 ----
+	item.ItemType = p.ItemType
+	item.Name = p.Parsed.Name
+	item.OriginalTitle = strPtr(p.Parsed.Name)
+	item.SortName = strPtr(MakeSortName(c.Cfg, p.Parsed.Name))
+	item.ProductionYear = p.Parsed.Year
+	scanTitle := p.Parsed.Name
+	if p.ItemType == "episode" && p.SeriesName != "" {
+		scanTitle = p.SeriesName
+	}
+	if scanTitle == "" {
+		item.ScanTitle = nil
+	} else {
+		item.ScanTitle = &scanTitle
+	}
+	item.ScanYear = p.Parsed.Year
+	item.FilePath = strPtr(sf.Path)
+	// 改名 guid 防线。
+	if p.Renamed {
+		holder, err := c.Store.GuidHeldByOther(c.Ctx, tx, p.GUID, item.ID)
+		if err != nil {
+			return err
+		}
+		if holder != nil {
+			h, err := c.Store.LoadItemByID(c.Ctx, tx, *holder)
+			if err != nil {
+				return err
+			}
+			if h != nil && h.DeletedAt == nil {
+				item = h
+				orig = *h
+				isNew = false
+				c.Stats.Inc("rename_collision_rerouted", 1)
+			} else {
+				c.Stats.Inc("conflict_skipped", 1)
+				return nil
+			}
+		} else {
+			item.GUID = p.GUID
+			c.Stats.Inc("renamed_updated", 1)
+		}
+	}
+	fid := sf.DriveFileID
+	if fid != "" {
+		item.DriveFileID = &fid
+		item.ProviderFileID = &fid
+	}
+	if sf.SourceRowID != nil {
+		item.SourceID = sf.SourceRowID
+	}
+	ApplyScanIdentity(item, sf)
+	container := sf.Container
+	if container == "" {
+		container = strings.TrimPrefix(strings.ToLower(path.Ext(sf.Name)), ".")
+	}
+	item.Container = &container
+	if p.FileFingerprint != "" {
+		item.FileFingerprint = &p.FileFingerprint
+	}
+	ApplyEnrichStatus(item, sf, isNew, p.Layered, p.ItemType, &c.EnrichFlips, ScanHasMetadata(item, p))
+	if platforms := DetectPlatforms(sf.Path); len(platforms) > 0 {
+		item.Platforms = strPtr(strings.Join(platforms, ","))
+	}
+	// ---- probe 写回 ----
+	if probeData != nil {
+		applyProbe(item, probeData, sf)
+	} else if p.ProbeDeferred {
+		item.ProbeStatus = strPtr("pending")
+		sizeChanged := orig.Size == nil || *orig.Size != sf.Size
+		if isNew || sizeChanged {
+			item.ProbePriority = intPtrV(100)
+		} else {
+			item.ProbePriority = intPtrV(0)
+		}
+		item.ProbeAttempts = intPtrV(0)
+		item.ProbeNextRetryAt = nil
+		c.Stats.Inc("probe_queued", 1)
+	} else if strOr(item.ProbeStatus) != "done" && !NeedsProbe(&orig, sf.Path, &sf.Size) {
+		item.ProbeStatus = strPtr("done")
+	}
+	// ---- 侧图 ----
+	if p.SidePoster != nil {
+		item.PosterPath = p.SidePoster
+	}
+	if p.SideFanart != nil {
+		item.BackdropPath = p.SideFanart
+	}
+	// ---- episode 层级 / 顶层 TMDB ----
+	var seasonItem *Item
+	if p.ItemType == "episode" {
+		season, err := c.processEpisode(tx, p, item)
+		if err != nil {
+			return err
+		}
+		seasonItem = season
+	} else if p.ItemType == "series" || p.ItemType == "movie" {
+		if err := c.processTopLevelTmdb(tx, p, item); err != nil {
+			return err
+		}
+	}
+	// ---- episode 海报回退 ----
+	if p.ItemType == "episode" {
+		series := c.SeriesItems[p.SeriesGUID]
+		for _, cand := range []*Item{seasonItem, series} {
+			if cand == nil {
+				continue
+			}
+			if strOr(item.PosterPath) == "" && strOr(item.PrimaryImageURL) == "" {
+				if strOr(cand.PosterPath) != "" || strOr(cand.PrimaryImageURL) != "" {
+					item.PosterPath = cand.PosterPath
+					item.PrimaryImageURL = cand.PrimaryImageURL
+				}
+			}
+			if strOr(item.BackdropPath) == "" && strOr(item.BackdropImageURL) == "" {
+				if strOr(cand.BackdropPath) != "" || strOr(cand.BackdropImageURL) != "" {
+					item.BackdropPath = cand.BackdropPath
+					item.BackdropImageURL = cand.BackdropImageURL
+				}
+			}
+			break
+		}
+	}
+	// ---- 条目写回 ----
+	if err := c.Store.UpdateItemDiff(c.Ctx, tx, &orig, item); err != nil {
+		return err
+	}
+	// ---- 内封轨重建（probe 非空才动） ----
+	if probeData != nil && item.ID != 0 {
+		if err := c.rebuildInternalStreams(tx, item.ID, probeData); err != nil {
+			return err
+		}
+	}
+	// ---- 外挂字幕刷新 ----
+	if item.ID != 0 {
+		dbPaths := c.ExtSubtitles[item.ID]
+		if extSubtitlesNeedRefresh(p.SideExternal, dbPaths) {
+			// stream_index 基准复刻 Python 的会话可见性：其 max() 查询
+			// 看不见本轮刚 add 的内封轨（autoflush 关）——本轮重建过
+			// 内封轨时基准恒 0；没重建时基准 = 既有内封轨最大 index。
+			extBase := 0
+			if probeData == nil {
+				m, err := c.Store.MaxEmbeddedStreamIndex(c.Ctx, tx, item.ID)
+				if err != nil {
+					return err
+				}
+				extBase = m
+			}
+			if err := c.refreshExternalSubtitles(tx, item.ID, p.SideExternal, extBase); err != nil {
+				return err
+			}
+		}
+	}
+	// 新文件 drive_share.note_new_file 钩子未移植（见规格偏差 D-S4）。
+	return nil
+}
+
+// applyProbe probe 结果写回条目字段。
+func applyProbe(item *Item, info *probe.ProbeInfo, sf *ScanFile) {
+	if info.Size > 0 {
+		item.Size = int64PtrV(info.Size)
+	} else if item.Size == nil {
+		item.Size = int64PtrV(sf.Size)
+	}
+	item.DurationTicks = int64PtrV(info.DurationTicks)
+	item.Bitrate = int64PtrV(info.Bitrate)
+	item.Width = intPtrV(info.Width)
+	item.Height = intPtrV(info.Height)
+	item.VideoCodec = strPtr(info.VideoCodec)
+	item.AudioCodec = strPtr(info.AudioCodec)
+	// 语言串恒写（探不到为空串，与 Python 落库一致，不留 NULL）。
+	item.AudioLanguages = &info.AudioLanguages
+	item.SubtitleLanguages = &info.SubtitleLanguages
+	if info.MoovPosition != "" {
+		item.MoovPosition = strPtr(info.MoovPosition)
+	}
+	now := time.Now()
+	item.LastProbedAt = &now
+	if info.Degraded {
+		item.ProbeStatus = strPtr("degraded")
+	} else {
+		item.ProbeStatus = strPtr("done")
+	}
+	item.ProbeAttempts = intPtrV(0)
+	item.ProbeNextRetryAt = nil
+}
+
+// processEpisode episode 分支：series/season 骨架 + NFO + 集名。
+// 返回 season 行（海报回退用）。
+func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, error) {
+	sf := p.SF
+	seasonNo := 1
+	if p.Parsed.Season != nil {
+		seasonNo = *p.Parsed.Season
+	}
+	var seriesNfo, seasonNfo, epNfo *NfoData
+	if nw := p.nfoForWrite(); nw != nil {
+		seriesNfo = nw.Series
+		seasonNfo = nw.Season
+		epNfo = nw.Data
+	}
+	series := c.SeriesItems[p.SeriesGUID]
+	if series == nil {
+		var nfoTmdb *string
+		if seriesNfo != nil && seriesNfo.TmdbID != "" {
+			nfoTmdb = &seriesNfo.TmdbID
+		}
+		dupIDs, err := c.Store.FindDuplicateSeries(c.Ctx, tx, c.LibID, strOr(nfoTmdb), p.SeriesName, p.Parsed.Year)
+		if err != nil {
+			return nil, err
+		}
+		ns := scanNamespace(sf.Path)
+		for _, dupID := range dupIDs {
+			row, err := c.Store.LoadItemByID(c.Ctx, tx, dupID)
+			if err != nil {
+				return nil, err
+			}
+			if row == nil {
+				continue
+			}
+			dns := "shared"
+			if row.FilePath != nil {
+				dns = scanNamespace(*row.FilePath)
+			}
+			if dns != ns {
+				continue
+			}
+			series = row
+			break
+		}
+		if series != nil {
+			c.SeriesItems[p.SeriesGUID] = series
+			c.rememberSeriesOrig(series)
+		}
+	}
+	if series == nil {
+		series = &Item{
+			GUID: p.SeriesGUID, LibraryID: c.LibID, ItemType: "series",
+			Name: p.SeriesName, SortName: strPtr(MakeSortName(c.Cfg, p.SeriesName)),
+			ProductionYear: p.Parsed.Year,
+			Platforms:      strPtr(strOr(item.Platforms)),
+			DateAdded:      timePtr(time.Now()),
+			ProbeStatus:    strPtr("done"),
+			EnrichStatus:   strPtr(EnrichPending),
+		}
+		if _, err := c.Store.InsertItem(c.Ctx, tx, series); err != nil {
+			return nil, err
+		}
+		c.SeriesItems[p.SeriesGUID] = series
+		c.NewSeriesIDs[series.ID] = true
+		c.rememberSeriesOrig(series)
+	}
+	if series.MergedIntoID != nil {
+		root, err := c.Store.ResolveMergedRoot(c.Ctx, tx, series)
+		if err != nil {
+			return nil, err
+		}
+		if root != nil && root.ID != series.ID {
+			series = root
+			c.SeriesItems[p.SeriesGUID] = series
+			c.rememberSeriesOrig(series)
+		}
+	}
+	if p.SeriesName != "" && strOr(series.TmdbID) == "" {
+		series.Name = p.SeriesName
+		series.SortName = strPtr(MakeSortName(c.Cfg, p.SeriesName))
+	}
+	_, rejected := c.applyImplicitSeriesTmdb(tx, series, p.SeriesGUID)
+	if _, searched := c.SeriesTmdbSearched[p.SeriesGUID]; searched {
+		if strOr(series.TmdbID) == "" && series.LastScrapedAt == nil && !rejected {
+			now := time.Now()
+			series.LastScrapedAt = &now
+		}
+	}
+	if seriesNfo != nil {
+		if seriesNfo.TmdbID != "" && strOr(series.PosterPath) == "" && strOr(series.PrimaryImageURL) == "" {
+			if details := c.NfoSeriesDetails[p.SeriesGUID]; details != nil && !rejected {
+				ApplyImages(series, details, c.tmdbImageBase())
+			}
+		}
+		ApplyNFO(series, seriesNfo, "series")
+		if series.ID != 0 {
+			ApplyNFOCast(c.Ctx, c.Store, tx, series, seriesNfo.Actors)
+		}
+		c.Stats.Inc("nfo", 1)
+		if details := c.NfoSeriesDetails[p.SeriesGUID]; details != nil {
+			ApplyScanCast(c.Ctx, c.Store, tx, series, details, c.tmdbImageBase())
+		}
+	}
+	// series 写回。
+	if orig, ok := c.seriesOrig[series.ID]; ok {
+		if err := c.Store.UpdateItemDiff(c.Ctx, tx, orig, series); err != nil {
+			return nil, err
+		}
+		c.rememberSeriesOrig(series)
+	}
+	season, err := c.ensureSeasonRow(tx, series, seasonNo, p.SeasonGUID)
+	if err != nil {
+		return nil, err
+	}
+	if seasonNfo != nil {
+		seasonOrig := *season
+		ApplyNFO(season, seasonNfo, "season")
+		if err := c.Store.UpdateItemDiff(c.Ctx, tx, &seasonOrig, season); err != nil {
+			return nil, err
+		}
+	}
+	item.ParentID = &season.ID
+	item.SeriesID = &series.ID
+	item.SeasonNumber = intPtrV(seasonNo)
+	item.EpisodeNumber = p.Parsed.Episode
+	// 集名。
+	epTitle := ""
+	if epNfo != nil {
+		epTitle = epNfo.Title
+	}
+	switch {
+	case epTitle != "":
+		item.Name = EpisodeDisplayName(epTitle, &seasonNo, p.Parsed.Episode)
+	case p.Parsed.Episode != nil:
+		item.Name = fmt.Sprintf("第 %d 集", *p.Parsed.Episode)
+	default:
+		base := p.Parsed.Name
+		if base == "" || IsSeasonLikeName(base) {
+			if p.SeriesName != "" {
+				base = p.SeriesName
+			} else {
+				base = series.Name
+			}
+		}
+		item.Name = EpisodeDisplayName(base, &seasonNo, p.Parsed.Episode)
+	}
+	// 集的 sort_name 用剧名（Python 口径：pending.sort_name 按剧名算），
+	// 不是集名拼音。
+	item.SortName = strPtr(MakeSortName(c.Cfg, series.Name))
+	if epNfo != nil {
+		ApplyNFO(item, epNfo, "episode")
+		c.Stats.Inc("nfo", 1)
+	}
+	return season, nil
+}
+
+// applyImplicitSeriesTmdb _apply_implicit_series_tmdb。
+func (c *ScanContext) applyImplicitSeriesTmdb(tx pgx.Tx, series *Item, seriesGUID string) (bool, bool) {
+	res, ok := c.SeriesTmdbResults[seriesGUID]
+	if !ok || strOr(series.TmdbID) != "" {
+		return false, false
+	}
+	if series.ManualUnbound != nil && *series.ManualUnbound {
+		return false, false
+	}
+	hit, details := res.Hit, res.Details
+	if hit == nil {
+		if details != nil {
+			ApplyDetails(series, details, TextFillOnly(c.Ctx, c.Store, tx))
+			ApplyScanCast(c.Ctx, c.Store, tx, series, details, c.tmdbImageBase())
+		}
+		return false, false
+	}
+	check := details
+	if check == nil {
+		check = hit
+	}
+	if rej := BindingRejectReason(check, "series", series.ProductionYear); rej != "" {
+		return false, true
+	}
+	ApplyHit(series, hit, "series", c.tmdbImageBase(), TextFillOnly(c.Ctx, c.Store, tx))
+	c.Stats.Inc("scraped", 1)
+	if details != nil {
+		ApplyDetails(series, details, TextFillOnly(c.Ctx, c.Store, tx))
+		ApplyScanCast(c.Ctx, c.Store, tx, series, details, c.tmdbImageBase())
+	}
+	return true, false
+}
+
+// processTopLevelTmdb series/movie 顶层 TMDB + NFO 分支。
+func (c *ScanContext) processTopLevelTmdb(tx pgx.Tx, p *Pending, item *Item) error {
+	kind := p.ItemType
+	var nfoData *NfoData
+	if nw := p.nfoForWrite(); nw != nil {
+		nfoData = nw.Data
+	}
+	needsRepair := item.RepairRequestedAt != nil
+	fillOnly := TextFillOnly(c.Ctx, c.Store, tx)
+	base := c.tmdbImageBase()
+	if nfoData != nil && nfoData.TmdbID != "" {
+		// NFO 优先支。
+		if nfoData.ImdbID == "" && (needsRepair || strOr(item.ImdbID) == "" || strOr(item.Aliases) == "") {
+			if p.TmdbDetails != nil {
+				ApplyDetails(item, p.TmdbDetails, fillOnly)
+			}
+		}
+		if needsRepair || (strOr(item.PosterPath) == "" && strOr(item.PrimaryImageURL) == "") {
+			if p.TmdbDetails != nil {
+				ApplyImages(item, p.TmdbDetails, base)
+			}
+		}
+		ApplyNFO(item, nfoData, kind)
+		if item.ID != 0 {
+			ApplyNFOCast(c.Ctx, c.Store, tx, item, nfoData.Actors)
+		}
+		c.Stats.Inc("nfo", 1)
+		if needsRepair {
+			item.RepairRequestedAt = nil
+			c.Stats.Inc("repaired", 1)
+		}
+	} else if nfoData != nil || needsRepair || (item != nil && ShouldScrape(item, c.Snap.ScrapePolicy, c.Now)) {
+		if needsRepair || ShouldScrape(item, c.Snap.ScrapePolicy, c.Now) {
+			hit := p.TmdbHit
+			if hit != nil {
+				if rej := BindingRejectReason(hit, kind, item.ProductionYear); rej != "" {
+					hit = nil
+				}
+			}
+			if hit != nil {
+				ApplyHit(item, hit, kind, base, fillOnly)
+				c.Stats.Inc("scraped", 1)
+			}
+		}
+		if nfoData != nil {
+			ApplyNFO(item, nfoData, kind)
+			if item.ID != 0 {
+				ApplyNFOCast(c.Ctx, c.Store, tx, item, nfoData.Actors)
+			}
+			c.Stats.Inc("nfo", 1)
+		}
+	} else if nfoData != nil {
+		ApplyNFO(item, nfoData, kind)
+		c.Stats.Inc("nfo", 1)
+	}
+	// 补详情支。
+	if strOr(item.TmdbID) != "" && (needsRepair || strOr(item.ImdbID) == "" || strOr(item.Aliases) == "") {
+		if p.TmdbDetails != nil {
+			if !needsRepair || ApplyImages(item, p.TmdbDetails, base) {
+				ApplyDetails(item, p.TmdbDetails, fillOnly)
+			}
+		}
+		if needsRepair {
+			item.RepairRequestedAt = nil
+			c.Stats.Inc("repaired", 1)
+		}
+	}
+	ApplyScanCast(c.Ctx, c.Store, tx, item, p.TmdbDetails, base)
+	return nil
+}
+
+// ensureSeasonRow _ensure_season_row。
+func (c *ScanContext) ensureSeasonRow(tx pgx.Tx, series *Item, seasonNo int, seasonGUIDHint string) (*Item, error) {
+	key := seasonKey{series.ID, seasonNo}
+	visible := func(it *Item) bool {
+		return it != nil && it.DeletedAt == nil && it.MergedIntoID == nil
+	}
+	if it := c.SeasonBySeries[key]; visible(it) {
+		return it, nil
+	}
+	if it := c.SeasonItems[seasonGUIDHint]; visible(it) {
+		if it.SeriesID != nil && *it.SeriesID == series.ID && it.SeasonNumber != nil && *it.SeasonNumber == seasonNo {
+			c.SeasonBySeries[key] = it
+			return it, nil
+		}
+	}
+	var season *Item
+	if !c.NewSeriesIDs[series.ID] {
+		row, err := c.Store.LoadSeasonBySeriesNo(c.Ctx, tx, series.ID, seasonNo)
+		if err != nil {
+			return nil, err
+		}
+		season = row
+	}
+	if season == nil {
+		season = &Item{
+			GUID: seasonGUIDHint, LibraryID: c.LibID, ItemType: "season",
+			Name:         fmt.Sprintf("第 %d 季", seasonNo),
+			ParentID:     &series.ID,
+			SeriesID:     &series.ID,
+			SeasonNumber: intPtrV(seasonNo),
+			DateAdded:    timePtr(time.Now()),
+			ProbeStatus:  strPtr("done"),
+			EnrichStatus: strPtr(EnrichPending),
+		}
+		if _, err := c.Store.InsertItem(c.Ctx, tx, season); err != nil {
+			if IsUniqueViolation(err) {
+				// 并发先建：按 guid 重查复用（含软删行）。
+				row, lerr := c.Store.LoadItemByGUID(c.Ctx, tx, seasonGUIDHint)
+				if lerr != nil || row == nil {
+					return nil, err
+				}
+				season = row
+			} else {
+				return nil, err
+			}
+		}
+	}
+	c.SeasonBySeries[key] = season
+	c.SeasonItems[seasonGUIDHint] = season
+	return season, nil
+}
+
+// rebuildInternalStreams 内封轨重建（删旧内封 + 按 probe 流表重建）。
+func (c *ScanContext) rebuildInternalStreams(tx pgx.Tx, itemID int64, info *probe.ProbeInfo) error {
+	if err := c.Store.DeleteInternalStreams(c.Ctx, tx, itemID); err != nil {
+		return err
+	}
+	var rows []StreamRow
+	for _, s := range info.Streams {
+		rows = append(rows, streamInfoToRow(s))
+	}
+	if len(rows) > 0 {
+		return c.Store.InsertStreams(c.Ctx, tx, itemID, rows)
+	}
+	return nil
+}
+
+// streamInfoToRow probe.StreamInfo → StreamRow（_PROBE_STREAM_COLS 口径）。
+func streamInfoToRow(s probe.StreamInfo) StreamRow {
+	lang := s.Language
+	row := StreamRow{
+		StreamIndex:   s.StreamIndex,
+		StreamType:    s.StreamType,
+		Codec:         s.Codec,
+		Language:      &lang,
+		DisplayTitle:  sanitizeStreamStr(s.DisplayTitle),
+		Title:         sanitizeStreamStr(s.Title),
+		Channels:      s.Channels,
+		VideoRange:    s.VideoRange,
+		Profile:       s.Profile,
+		PixelFormat:   s.PixelFormat,
+		AspectRatio:   s.AspectRatio,
+		BitDepth:      s.BitDepth,
+		SampleRate:    s.SampleRate,
+		ChannelLayout: s.ChannelLayout,
+		SampleFormat:  s.SampleFormat,
+	}
+	// Python 落库 bit_rate 恒有值（探不到为 0），不留 NULL。
+	row.BitRate = int64PtrV(s.BitRate)
+	// level 列是 varchar（存 "40" 这类原始串），与 Python 一致直传。
+	row.Level = s.Level
+	// frame_rate 列是 varchar，存 ffprobe 原始分数串（"25/1"），
+	// 与 Python 落库一致，不转 float。
+	row.FrameRate = s.FrameRate
+	return row
+}
+
+func sanitizeStreamStr(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	v := strings.ReplaceAll(*s, "\x00", "")
+	return &v
+}
+
+// refreshExternalSubtitles 外挂字幕删旧重建（index 基准由调用点按
+// Python 会话可见性语义算好传入）。
+func (c *ScanContext) refreshExternalSubtitles(tx pgx.Tx, itemID int64, external []SubRef, next int) error {
+	if err := c.Store.DeleteExternalStreams(c.Ctx, tx, itemID); err != nil {
+		return err
+	}
+	if len(external) == 0 {
+		return nil
+	}
+	var rows []StreamRow
+	for i, sub := range external {
+		ext := strings.TrimPrefix(strings.ToLower(path.Ext(sub.Path)), ".")
+		rows = append(rows, StreamRow{
+			StreamIndex:  next + i + 1,
+			StreamType:   "Subtitle",
+			Codec:        strPtr(ext),
+			Language:     strPtr(sub.Lang),
+			DisplayTitle: strPtr(path.Base(sub.Path)),
+			IsDefault:    i == 0,
+			IsExternal:   true,
+			ExternalPath: strPtr(sub.Path),
+		})
+	}
+	return c.Store.InsertStreams(c.Ctx, tx, itemID, rows)
+}
+
+// tmdbImageBase 本轮 TMDB 图片基址。
+func (c *ScanContext) tmdbImageBase() string {
+	if c.TMDB != nil {
+		return c.TMDB.ImageBase()
+	}
+	return "https://image.tmdb.org/t/p"
+}
