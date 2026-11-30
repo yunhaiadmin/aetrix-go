@@ -494,6 +494,15 @@ mergeversions,dynamiclibrary}/rerun.sh，2026-11-30 muse 实跑）：
 
 - B1 停法现成：Python 侧 MERGE_VERSIONS_ENABLED=0 ＋ Go 侧
   GO_WORKER_MERGE_VERSIONS_ENABLED=1。
+  注意：MERGE_VERSIONS_ENABLED 是 Python 与 Go 共读的模块级开关，
+  只在 portal `.env` 写 0 会同时关掉 Go 的 merge_versions（Go 的
+  mergeversions.Runner 在 Run 入口也读它，默认开）。正确做法是
+  `.env` 写 0（停 Python）＋`.env.go-worker` 追加
+  MERGE_VERSIONS_ENABLED=1 覆盖（env_file 后加载者胜出，仅 Go
+  容器见效；Python worker 只读 `.env`，仍见 0）。实证：2026-11-30
+  收口切换首轮 Go 侧日志报「版本合并工人已被
+  MERGE_VERSIONS_ENABLED 关闭」，覆盖后 merge_versions rounds=2，
+  Python 侧「多版本合并已禁用」仍在位。
 - A3/A4/A5/D1 需 §7 新闸（#4 AUTO_SCAN_IN_SCHEDULER、#5
   CHASE_NEW_IN_SCHEDULER、#6 FS_WATCHER_IN_SCHEDULER、#9
   DYNAMIC_LIBRARY_IN_SCHEDULER）落地后，再 Python 关闸＋Go 开
