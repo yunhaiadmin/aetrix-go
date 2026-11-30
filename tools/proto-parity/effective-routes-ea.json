@@ -1,0 +1,2499 @@
+{
+ "app": "ea",
+ "count": 277,
+ "routes": [
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Activity/Log/Entries",
+   "name": "activity_log",
+   "endpoint": "backend.emby_server.compat_routes.activity_log",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Branding/Configuration",
+   "name": "branding_config",
+   "endpoint": "backend.emby_server.api.branding_config",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Branding/Logo",
+   "name": "branding_logo",
+   "endpoint": "backend.emby_server.compat_routes.branding_logo",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/DisplayPreferences/users",
+   "name": "display_prefs",
+   "endpoint": "backend.emby_server.compat_routes.display_prefs",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/DisplayPreferences/users",
+   "name": "save_display_prefs",
+   "endpoint": "backend.emby_server.compat_routes.save_display_prefs",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/DisplayPreferences/{pref_id}",
+   "name": "display_prefs_folder",
+   "endpoint": "backend.emby_server.compat_routes.display_prefs_folder",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/DisplayPreferences/{pref_id}",
+   "name": "save_display_prefs_folder",
+   "endpoint": "backend.emby_server.compat_routes.save_display_prefs_folder",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/EpisodeGroups/{group_id}",
+   "name": "episode_group_detail",
+   "endpoint": "backend.emby_server.media_routes.episode_group_detail",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Genres",
+   "name": "genres_list",
+   "endpoint": "backend.emby_server.compat_routes.genres_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Genres/{name}",
+   "name": "genre_by_name",
+   "endpoint": "backend.emby_server.compat_routes.genre_by_name",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items",
+   "name": "get_items",
+   "endpoint": "backend.emby_server.api.get_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/Counts",
+   "name": "items_counts",
+   "endpoint": "backend.emby_server.api.items_counts",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/Filters",
+   "name": "items_filters",
+   "endpoint": "backend.emby_server.api.items_filters",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/Filters2",
+   "name": "items_filters",
+   "endpoint": "backend.emby_server.api.items_filters",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/Intros",
+   "name": "items_intros",
+   "endpoint": "backend.emby_server.api.items_intros",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}",
+   "name": "get_item_detail",
+   "endpoint": "backend.emby_server.api.get_item_detail",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/AlternateVersions",
+   "name": "item_alternate_versions",
+   "endpoint": "backend.emby_server.media_routes.item_alternate_versions",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/Ancestors",
+   "name": "item_ancestors",
+   "endpoint": "backend.emby_server.compat_routes.item_ancestors",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/CriticReviews",
+   "name": "critic_reviews",
+   "endpoint": "backend.emby_server.compat_routes.critic_reviews",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/Download",
+   "name": "download_item",
+   "endpoint": "backend.emby_server.media_routes.download_item",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "path": "/Items/{item_id}/EpisodeGroupSelection",
+   "name": "item_episode_group_select",
+   "endpoint": "backend.emby_server.media_routes.item_episode_group_select",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/EpisodeGroups",
+   "name": "item_episode_groups",
+   "endpoint": "backend.emby_server.media_routes.item_episode_groups",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/File",
+   "name": "mounted_item_file",
+   "endpoint": "backend.emby_server.mount_routes.mounted_item_file",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/Images/{image_type}",
+   "name": "item_image_cached",
+   "endpoint": "backend.emby_server.image_routes.item_image_cached",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/Images/{image_type}/{index}",
+   "name": "item_image_index_cached",
+   "endpoint": "backend.emby_server.image_routes.item_image_index_cached",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/IntroMarkers",
+   "name": "get_intro_markers",
+   "endpoint": "backend.emby_server.api.get_intro_markers",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Items/{item_id}/IntroMarkers",
+   "name": "create_intro_marker",
+   "endpoint": "backend.emby_server.api.create_intro_marker",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/Items/{item_id}/IntroMarkers/{segment_id}",
+   "name": "delete_intro_marker",
+   "endpoint": "backend.emby_server.api.delete_intro_marker",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Items/{item_id}/IntroMarkers/{segment_id}/suppress",
+   "name": "suppress_intro_marker",
+   "endpoint": "backend.emby_server.api.suppress_intro_marker",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/Intros",
+   "name": "item_intros",
+   "endpoint": "backend.emby_server.compat_routes.item_intros",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/LocalTrailers",
+   "name": "local_trailers",
+   "endpoint": "backend.emby_server.compat_routes.local_trailers",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/SpecialFeatures",
+   "name": "special_features",
+   "endpoint": "backend.emby_server.compat_routes.special_features",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/ThemeMedia",
+   "name": "theme_media",
+   "endpoint": "backend.emby_server.compat_routes.theme_media",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/ThemeSongs",
+   "name": "theme_items",
+   "endpoint": "backend.emby_server.compat_routes.theme_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/ThemeVideos",
+   "name": "theme_items",
+   "endpoint": "backend.emby_server.compat_routes.theme_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Items/{item_id}/ThumbnailSet",
+   "name": "item_thumbnail_set",
+   "endpoint": "backend.emby_server.media_routes.item_thumbnail_set",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Library/MediaFolders",
+   "name": "library_media_folders",
+   "endpoint": "backend.emby_server.compat_routes.library_media_folders",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Library/Refresh",
+   "name": "library_refresh",
+   "endpoint": "backend.emby_server.compat_routes.library_refresh",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/LiveTV/Channels",
+   "name": "livetv_channels",
+   "endpoint": "backend.emby_server.compat_routes.livetv_channels",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Localization/Culture",
+   "name": "localization_cultures",
+   "endpoint": "backend.emby_server.compat_routes.localization_cultures",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Localization/ParentalRatings",
+   "name": "parental_ratings",
+   "endpoint": "backend.emby_server.compat_routes.parental_ratings",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Localization/countries",
+   "name": "localization_countries",
+   "endpoint": "backend.emby_server.compat_routes.localization_countries",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/MediaBackup/Status",
+   "name": "media_backup_status",
+   "endpoint": "backend.emby_server.compat_routes.media_backup_status",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/MediaSegments/{item_id}",
+   "name": "get_media_segments",
+   "endpoint": "backend.emby_server.api.get_media_segments",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Movies/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/OfficialRatings",
+   "name": "official_ratings_list",
+   "endpoint": "backend.emby_server.compat_routes.official_ratings_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Persons",
+   "name": "persons_list",
+   "endpoint": "backend.emby_server.compat_routes.persons_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Persons/{name}/Images/Primary",
+   "name": "person_image",
+   "endpoint": "backend.emby_server.media_routes.person_image",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Plugins",
+   "name": "plugins",
+   "endpoint": "backend.emby_server.compat_routes.plugins",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/ScheduledTasks",
+   "name": "scheduled_tasks",
+   "endpoint": "backend.emby_server.compat_routes.scheduled_tasks",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Search/Hints",
+   "name": "search_hints",
+   "endpoint": "backend.emby_server.search_api.search_hints",
+   "router": "search_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Sessions",
+   "name": "get_sessions_scoped",
+   "endpoint": "backend.emby_server.session_routes.get_sessions_scoped",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Sessions/Capabilities",
+   "name": "session_capabilities",
+   "endpoint": "backend.emby_server.compat_routes.session_capabilities",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Sessions/Capabilities/Full",
+   "name": "session_capabilities",
+   "endpoint": "backend.emby_server.compat_routes.session_capabilities",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Sessions/Logout",
+   "name": "sessions_logout",
+   "endpoint": "backend.emby_server.compat_routes.sessions_logout",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Sessions/Playing",
+   "name": "report",
+   "endpoint": "backend.emby_server.session_routes._install_report_routes.<locals>.report",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Sessions/Playing/Progress",
+   "name": "report",
+   "endpoint": "backend.emby_server.session_routes._install_report_routes.<locals>.report",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Sessions/Playing/Stopped",
+   "name": "report",
+   "endpoint": "backend.emby_server.session_routes._install_report_routes.<locals>.report",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/Sessions/{session_key}",
+   "name": "stop_session_checked",
+   "endpoint": "backend.emby_server.session_routes.stop_session_checked",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Shows/NextUp",
+   "name": "get_next_up",
+   "endpoint": "backend.emby_server.api.get_next_up",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Shows/{item_id}/Episodes",
+   "name": "get_episodes",
+   "endpoint": "backend.emby_server.api.get_episodes",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Shows/{item_id}/MissingEpisodes",
+   "name": "get_missing_episodes",
+   "endpoint": "backend.emby_server.api.get_missing_episodes",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Shows/{item_id}/Seasons",
+   "name": "get_seasons",
+   "endpoint": "backend.emby_server.api.get_seasons",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Shows/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Studios",
+   "name": "studios_list",
+   "endpoint": "backend.emby_server.compat_routes.studios_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/System/Endpoint",
+   "name": "system_endpoint",
+   "endpoint": "backend.emby_server.compat_routes.system_endpoint",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/System/Ext/ServerDomains",
+   "name": "system_ext_server_domains",
+   "endpoint": "backend.emby_server.api.system_ext_server_domains",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/System/Info",
+   "name": "system_info",
+   "endpoint": "backend.emby_server.api.system_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/System/Info/Public",
+   "name": "system_info",
+   "endpoint": "backend.emby_server.api.system_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/System/Ping",
+   "name": "system_ping",
+   "endpoint": "backend.emby_server.api.system_ping",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/System/Ping",
+   "name": "system_ping_post",
+   "endpoint": "backend.emby_server.api.system_ping_post",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Tags",
+   "name": "tags_list",
+   "endpoint": "backend.emby_server.compat_routes.tags_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Trailers/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/UnifiedSearch",
+   "name": "unified_search",
+   "endpoint": "backend.emby_server.search_api.unified_search",
+   "router": "search_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/UserViews",
+   "name": "user_views_alias",
+   "endpoint": "backend.emby_server.compat_routes.user_views_alias",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users",
+   "name": "users_list",
+   "endpoint": "backend.emby_server.api.users_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/AuthenticateByName",
+   "name": "authenticate_by_name",
+   "endpoint": "backend.emby_server.api.authenticate_by_name",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/Me",
+   "name": "users_me",
+   "endpoint": "backend.emby_server.api.users_me",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/Public",
+   "name": "users_public",
+   "endpoint": "backend.emby_server.api.users_public",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/authenticatebyname",
+   "name": "authenticate_by_name",
+   "endpoint": "backend.emby_server.api.authenticate_by_name",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}",
+   "name": "get_user",
+   "endpoint": "backend.emby_server.api.get_user",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/FavoriteItems",
+   "name": "get_favorites",
+   "endpoint": "backend.emby_server.api.get_favorites",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/Users/{user_id}/FavoriteItems/{item_id}",
+   "name": "remove_favorite",
+   "endpoint": "backend.emby_server.compat_routes.remove_favorite",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/{user_id}/FavoriteItems/{item_id}",
+   "name": "add_favorite",
+   "endpoint": "backend.emby_server.compat_routes.add_favorite",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items",
+   "name": "get_items",
+   "endpoint": "backend.emby_server.api.get_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items/Latest",
+   "name": "get_latest",
+   "endpoint": "backend.emby_server.api.get_latest",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items/Resume",
+   "name": "get_resume",
+   "endpoint": "backend.emby_server.api.get_resume",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}",
+   "name": "get_item_detail",
+   "endpoint": "backend.emby_server.api.get_item_detail",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}/HideFromResume",
+   "name": "hide_from_resume",
+   "endpoint": "backend.emby_server.compat_routes.hide_from_resume",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}/Intros",
+   "name": "item_intros",
+   "endpoint": "backend.emby_server.compat_routes.item_intros",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}/Rating",
+   "name": "rate_item",
+   "endpoint": "backend.emby_server.api.rate_item",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Items/{item_id}/SpecialFeatures",
+   "name": "special_features",
+   "endpoint": "backend.emby_server.compat_routes.special_features",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/PlayedItems",
+   "name": "get_played_items",
+   "endpoint": "backend.emby_server.api.get_played_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/Users/{user_id}/PlayedItems/{item_id}",
+   "name": "mark_unplayed",
+   "endpoint": "backend.emby_server.api.mark_unplayed",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/{user_id}/PlayedItems/{item_id}",
+   "name": "mark_played",
+   "endpoint": "backend.emby_server.api.mark_played",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Policy",
+   "name": "get_user_policy",
+   "endpoint": "backend.emby_server.compat_routes.get_user_policy",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Users/{user_id}/Policy",
+   "name": "set_user_policy",
+   "endpoint": "backend.emby_server.compat_routes.set_user_policy",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Shows/NextUp",
+   "name": "get_next_up",
+   "endpoint": "backend.emby_server.api.get_next_up",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Suggestions",
+   "name": "get_suggestions",
+   "endpoint": "backend.emby_server.api.get_suggestions",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Users/{user_id}/Views",
+   "name": "user_views",
+   "endpoint": "backend.emby_server.api.user_views",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/Videos/ActiveEncodings",
+   "name": "delete_active_encodings",
+   "endpoint": "backend.emby_server.compat_routes.delete_active_encodings",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/Videos/ActiveEncodings/Delete",
+   "name": "delete_active_encodings",
+   "endpoint": "backend.emby_server.compat_routes.delete_active_encodings",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/stream",
+   "name": "video_stream",
+   "endpoint": "backend.emby_server.api.video_stream",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/stream.{container}",
+   "name": "video_stream_container",
+   "endpoint": "backend.emby_server.stream_routes.video_stream_container",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/subtitles/{sub_index}/Stream.{fmt}",
+   "name": "video_subtitle",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/subtitles/{sub_index}/{start_ticks}/Stream.{fmt}",
+   "name": "video_subtitle_offset",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle_offset",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/{media_source_id}/Subtitles/{sub_index}/Stream.{fmt}",
+   "name": "video_subtitle",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/{media_source_id}/Subtitles/{sub_index}/{start_ticks}/Stream.{fmt}",
+   "name": "video_subtitle_offset",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle_offset",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Videos/{item_id}/{transcode_path:path}",
+   "name": "video_hls_upper",
+   "endpoint": "backend.emby_server.stream_routes.video_hls_upper",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Web/DefaultRoutingMap",
+   "name": "default_routing_map",
+   "endpoint": "backend.emby_server.compat_routes.default_routing_map",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/Years",
+   "name": "years_list",
+   "endpoint": "backend.emby_server.compat_routes.years_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/api/admin/mounts/health",
+   "name": "mounts_health_endpoint",
+   "endpoint": "backend.emby_server.mount_health.mounts_health_endpoint",
+   "router": "other"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/api/admin/nodes/libraries",
+   "name": "node_libraries",
+   "endpoint": "backend.emby_server.nodes.node_libraries",
+   "router": "other"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/api/admin/nodes/libraries/{library_id}/scan",
+   "name": "node_scan_library",
+   "endpoint": "backend.emby_server.nodes.node_scan_library",
+   "router": "other"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/api/admin/nodes/me",
+   "name": "node_me",
+   "endpoint": "backend.emby_server.nodes.node_me",
+   "router": "other"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/api/danmu/{item_id}",
+   "name": "danmu_empty",
+   "endpoint": "backend.emby_server.compat_routes.danmu_empty",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/api/danmu/{item_id}/raw",
+   "name": "danmu_empty",
+   "endpoint": "backend.emby_server.compat_routes.danmu_empty",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby",
+   "name": "emby_root",
+   "endpoint": "backend.emby_server.api.emby_root",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Activity/Log/Entries",
+   "name": "activity_log",
+   "endpoint": "backend.emby_server.compat_routes.activity_log",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Branding/Configuration",
+   "name": "branding_config",
+   "endpoint": "backend.emby_server.api.branding_config",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Branding/Logo",
+   "name": "branding_logo",
+   "endpoint": "backend.emby_server.compat_routes.branding_logo",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/DisplayPreferences/users",
+   "name": "display_prefs",
+   "endpoint": "backend.emby_server.compat_routes.display_prefs",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/DisplayPreferences/users",
+   "name": "save_display_prefs",
+   "endpoint": "backend.emby_server.compat_routes.save_display_prefs",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/DisplayPreferences/{pref_id}",
+   "name": "display_prefs_folder",
+   "endpoint": "backend.emby_server.compat_routes.display_prefs_folder",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/DisplayPreferences/{pref_id}",
+   "name": "save_display_prefs_folder",
+   "endpoint": "backend.emby_server.compat_routes.save_display_prefs_folder",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/EpisodeGroups/{group_id}",
+   "name": "episode_group_detail",
+   "endpoint": "backend.emby_server.media_routes.episode_group_detail",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Genres",
+   "name": "genres_list",
+   "endpoint": "backend.emby_server.compat_routes.genres_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Genres/{name}",
+   "name": "genre_by_name",
+   "endpoint": "backend.emby_server.compat_routes.genre_by_name",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items",
+   "name": "get_items",
+   "endpoint": "backend.emby_server.api.get_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/Counts",
+   "name": "items_counts",
+   "endpoint": "backend.emby_server.api.items_counts",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/Filters",
+   "name": "items_filters",
+   "endpoint": "backend.emby_server.api.items_filters",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/Filters2",
+   "name": "items_filters",
+   "endpoint": "backend.emby_server.api.items_filters",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/Intros",
+   "name": "items_intros",
+   "endpoint": "backend.emby_server.api.items_intros",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}",
+   "name": "get_item_detail",
+   "endpoint": "backend.emby_server.api.get_item_detail",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/AlternateVersions",
+   "name": "item_alternate_versions",
+   "endpoint": "backend.emby_server.media_routes.item_alternate_versions",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/Ancestors",
+   "name": "item_ancestors",
+   "endpoint": "backend.emby_server.compat_routes.item_ancestors",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/CriticReviews",
+   "name": "critic_reviews",
+   "endpoint": "backend.emby_server.compat_routes.critic_reviews",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/Download",
+   "name": "download_item",
+   "endpoint": "backend.emby_server.media_routes.download_item",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "PUT"
+   ],
+   "path": "/emby/Items/{item_id}/EpisodeGroupSelection",
+   "name": "item_episode_group_select",
+   "endpoint": "backend.emby_server.media_routes.item_episode_group_select",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/EpisodeGroups",
+   "name": "item_episode_groups",
+   "endpoint": "backend.emby_server.media_routes.item_episode_groups",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/File",
+   "name": "mounted_item_file",
+   "endpoint": "backend.emby_server.mount_routes.mounted_item_file",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/Images/{image_type}",
+   "name": "item_image_cached",
+   "endpoint": "backend.emby_server.image_routes.item_image_cached",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/Images/{image_type}/{index}",
+   "name": "item_image_index_cached",
+   "endpoint": "backend.emby_server.image_routes.item_image_index_cached",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/IntroMarkers",
+   "name": "get_intro_markers",
+   "endpoint": "backend.emby_server.api.get_intro_markers",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Items/{item_id}/IntroMarkers",
+   "name": "create_intro_marker",
+   "endpoint": "backend.emby_server.api.create_intro_marker",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/emby/Items/{item_id}/IntroMarkers/{segment_id}",
+   "name": "delete_intro_marker",
+   "endpoint": "backend.emby_server.api.delete_intro_marker",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Items/{item_id}/IntroMarkers/{segment_id}/suppress",
+   "name": "suppress_intro_marker",
+   "endpoint": "backend.emby_server.api.suppress_intro_marker",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/Intros",
+   "name": "item_intros",
+   "endpoint": "backend.emby_server.compat_routes.item_intros",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/LocalTrailers",
+   "name": "local_trailers",
+   "endpoint": "backend.emby_server.compat_routes.local_trailers",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/SpecialFeatures",
+   "name": "special_features",
+   "endpoint": "backend.emby_server.compat_routes.special_features",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/ThemeMedia",
+   "name": "theme_media",
+   "endpoint": "backend.emby_server.compat_routes.theme_media",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/ThemeSongs",
+   "name": "theme_items",
+   "endpoint": "backend.emby_server.compat_routes.theme_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/ThemeVideos",
+   "name": "theme_items",
+   "endpoint": "backend.emby_server.compat_routes.theme_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Items/{item_id}/ThumbnailSet",
+   "name": "item_thumbnail_set",
+   "endpoint": "backend.emby_server.media_routes.item_thumbnail_set",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Library/MediaFolders",
+   "name": "library_media_folders",
+   "endpoint": "backend.emby_server.compat_routes.library_media_folders",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Library/Refresh",
+   "name": "library_refresh",
+   "endpoint": "backend.emby_server.compat_routes.library_refresh",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/LiveTV/Channels",
+   "name": "livetv_channels",
+   "endpoint": "backend.emby_server.compat_routes.livetv_channels",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Localization/Culture",
+   "name": "localization_cultures",
+   "endpoint": "backend.emby_server.compat_routes.localization_cultures",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Localization/ParentalRatings",
+   "name": "parental_ratings",
+   "endpoint": "backend.emby_server.compat_routes.parental_ratings",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Localization/countries",
+   "name": "localization_countries",
+   "endpoint": "backend.emby_server.compat_routes.localization_countries",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/MediaBackup/Status",
+   "name": "media_backup_status",
+   "endpoint": "backend.emby_server.compat_routes.media_backup_status",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/MediaSegments/{item_id}",
+   "name": "get_media_segments",
+   "endpoint": "backend.emby_server.api.get_media_segments",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Movies/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/OfficialRatings",
+   "name": "official_ratings_list",
+   "endpoint": "backend.emby_server.compat_routes.official_ratings_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Persons",
+   "name": "persons_list",
+   "endpoint": "backend.emby_server.compat_routes.persons_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Persons/{name}/Images/Primary",
+   "name": "person_image",
+   "endpoint": "backend.emby_server.media_routes.person_image",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Plugins",
+   "name": "plugins",
+   "endpoint": "backend.emby_server.compat_routes.plugins",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/ScheduledTasks",
+   "name": "scheduled_tasks",
+   "endpoint": "backend.emby_server.compat_routes.scheduled_tasks",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Search/Hints",
+   "name": "search_hints",
+   "endpoint": "backend.emby_server.search_api.search_hints",
+   "router": "search_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Sessions",
+   "name": "get_sessions_scoped",
+   "endpoint": "backend.emby_server.session_routes.get_sessions_scoped",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Sessions/Capabilities",
+   "name": "session_capabilities",
+   "endpoint": "backend.emby_server.compat_routes.session_capabilities",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Sessions/Capabilities/Full",
+   "name": "session_capabilities",
+   "endpoint": "backend.emby_server.compat_routes.session_capabilities",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Sessions/Logout",
+   "name": "sessions_logout",
+   "endpoint": "backend.emby_server.compat_routes.sessions_logout",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Sessions/Playing",
+   "name": "report",
+   "endpoint": "backend.emby_server.session_routes._install_report_routes.<locals>.report",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Sessions/Playing/Progress",
+   "name": "report",
+   "endpoint": "backend.emby_server.session_routes._install_report_routes.<locals>.report",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Sessions/Playing/Stopped",
+   "name": "report",
+   "endpoint": "backend.emby_server.session_routes._install_report_routes.<locals>.report",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/emby/Sessions/{session_key}",
+   "name": "stop_session_checked",
+   "endpoint": "backend.emby_server.session_routes.stop_session_checked",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Shows/NextUp",
+   "name": "get_next_up",
+   "endpoint": "backend.emby_server.api.get_next_up",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Shows/{item_id}/Episodes",
+   "name": "get_episodes",
+   "endpoint": "backend.emby_server.api.get_episodes",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Shows/{item_id}/MissingEpisodes",
+   "name": "get_missing_episodes",
+   "endpoint": "backend.emby_server.api.get_missing_episodes",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Shows/{item_id}/Seasons",
+   "name": "get_seasons",
+   "endpoint": "backend.emby_server.api.get_seasons",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Shows/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Studios",
+   "name": "studios_list",
+   "endpoint": "backend.emby_server.compat_routes.studios_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/System/Endpoint",
+   "name": "system_endpoint",
+   "endpoint": "backend.emby_server.compat_routes.system_endpoint",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/System/Ext/ServerDomains",
+   "name": "system_ext_server_domains",
+   "endpoint": "backend.emby_server.api.system_ext_server_domains",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/System/Info",
+   "name": "system_info",
+   "endpoint": "backend.emby_server.api.system_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/System/Info/Public",
+   "name": "system_info",
+   "endpoint": "backend.emby_server.api.system_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/System/Ping",
+   "name": "system_ping",
+   "endpoint": "backend.emby_server.api.system_ping",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/System/Ping",
+   "name": "system_ping_post",
+   "endpoint": "backend.emby_server.api.system_ping_post",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Tags",
+   "name": "tags_list",
+   "endpoint": "backend.emby_server.compat_routes.tags_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Trailers/{item_id}/Similar",
+   "name": "similar_items",
+   "endpoint": "backend.emby_server.compat_routes.similar_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/UnifiedSearch",
+   "name": "unified_search",
+   "endpoint": "backend.emby_server.search_api.unified_search",
+   "router": "search_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/UserViews",
+   "name": "user_views_alias",
+   "endpoint": "backend.emby_server.compat_routes.user_views_alias",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users",
+   "name": "users_list",
+   "endpoint": "backend.emby_server.api.users_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/AuthenticateByName",
+   "name": "authenticate_by_name",
+   "endpoint": "backend.emby_server.api.authenticate_by_name",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/Me",
+   "name": "users_me",
+   "endpoint": "backend.emby_server.api.users_me",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/Public",
+   "name": "users_public",
+   "endpoint": "backend.emby_server.api.users_public",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/authenticatebyname",
+   "name": "authenticate_by_name",
+   "endpoint": "backend.emby_server.api.authenticate_by_name",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}",
+   "name": "get_user",
+   "endpoint": "backend.emby_server.api.get_user",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/FavoriteItems",
+   "name": "get_favorites",
+   "endpoint": "backend.emby_server.api.get_favorites",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/emby/Users/{user_id}/FavoriteItems/{item_id}",
+   "name": "remove_favorite",
+   "endpoint": "backend.emby_server.compat_routes.remove_favorite",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/{user_id}/FavoriteItems/{item_id}",
+   "name": "add_favorite",
+   "endpoint": "backend.emby_server.compat_routes.add_favorite",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items",
+   "name": "get_items",
+   "endpoint": "backend.emby_server.api.get_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items/Latest",
+   "name": "get_latest",
+   "endpoint": "backend.emby_server.api.get_latest",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items/Resume",
+   "name": "get_resume",
+   "endpoint": "backend.emby_server.api.get_resume",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}",
+   "name": "get_item_detail",
+   "endpoint": "backend.emby_server.api.get_item_detail",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}/HideFromResume",
+   "name": "hide_from_resume",
+   "endpoint": "backend.emby_server.compat_routes.hide_from_resume",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}/Intros",
+   "name": "item_intros",
+   "endpoint": "backend.emby_server.compat_routes.item_intros",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}/PlaybackInfo",
+   "name": "playback_info",
+   "endpoint": "backend.emby_server.api.playback_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}/Rating",
+   "name": "rate_item",
+   "endpoint": "backend.emby_server.api.rate_item",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Items/{item_id}/SpecialFeatures",
+   "name": "special_features",
+   "endpoint": "backend.emby_server.compat_routes.special_features",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/PlayedItems",
+   "name": "get_played_items",
+   "endpoint": "backend.emby_server.api.get_played_items",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/emby/Users/{user_id}/PlayedItems/{item_id}",
+   "name": "mark_unplayed",
+   "endpoint": "backend.emby_server.api.mark_unplayed",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/{user_id}/PlayedItems/{item_id}",
+   "name": "mark_played",
+   "endpoint": "backend.emby_server.api.mark_played",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Policy",
+   "name": "get_user_policy",
+   "endpoint": "backend.emby_server.compat_routes.get_user_policy",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Users/{user_id}/Policy",
+   "name": "set_user_policy",
+   "endpoint": "backend.emby_server.compat_routes.set_user_policy",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Shows/NextUp",
+   "name": "get_next_up",
+   "endpoint": "backend.emby_server.api.get_next_up",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Suggestions",
+   "name": "get_suggestions",
+   "endpoint": "backend.emby_server.api.get_suggestions",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Users/{user_id}/Views",
+   "name": "user_views",
+   "endpoint": "backend.emby_server.api.user_views",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "DELETE"
+   ],
+   "path": "/emby/Videos/ActiveEncodings",
+   "name": "delete_active_encodings",
+   "endpoint": "backend.emby_server.compat_routes.delete_active_encodings",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/Videos/ActiveEncodings/Delete",
+   "name": "delete_active_encodings",
+   "endpoint": "backend.emby_server.compat_routes.delete_active_encodings",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream",
+   "name": "video_stream",
+   "endpoint": "backend.emby_server.api.video_stream",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.avi",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.flv",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.m2ts",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.mkv",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.mov",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.mp4",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.mpeg",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.strm",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.ts",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.webm",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.wmv",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/stream.{container}",
+   "name": "video_stream_container",
+   "endpoint": "backend.emby_server.stream_routes.video_stream_container",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/subtitles/{sub_index}/Stream.{fmt}",
+   "name": "video_subtitle",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/subtitles/{sub_index}/{start_ticks}/Stream.{fmt}",
+   "name": "video_subtitle_offset",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle_offset",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/{media_source_id}/Subtitles/{sub_index}/Stream.{fmt}",
+   "name": "video_subtitle",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/{media_source_id}/Subtitles/{sub_index}/{start_ticks}/Stream.{fmt}",
+   "name": "video_subtitle_offset",
+   "endpoint": "backend.emby_server.stream_routes.video_subtitle_offset",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Videos/{item_id}/{transcode_path:path}",
+   "name": "video_hls_upper",
+   "endpoint": "backend.emby_server.stream_routes.video_hls_upper",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Web/DefaultRoutingMap",
+   "name": "default_routing_map",
+   "endpoint": "backend.emby_server.compat_routes.default_routing_map",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/Years",
+   "name": "years_list",
+   "endpoint": "backend.emby_server.compat_routes.years_list",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/api/danmu/{item_id}",
+   "name": "danmu_empty",
+   "endpoint": "backend.emby_server.compat_routes.danmu_empty",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/api/danmu/{item_id}/raw",
+   "name": "danmu_empty",
+   "endpoint": "backend.emby_server.compat_routes.danmu_empty",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/branding/config",
+   "name": "branding_config",
+   "endpoint": "backend.emby_server.api.branding_config",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/quickconnect/info",
+   "name": "quickconnect_info",
+   "endpoint": "backend.emby_server.compat_routes.quickconnect_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/swagger.json",
+   "name": "swagger_json",
+   "endpoint": "backend.emby_server.compat_routes.swagger_json",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/system/info",
+   "name": "system_info",
+   "endpoint": "backend.emby_server.api.system_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/system/info/public",
+   "name": "system_info",
+   "endpoint": "backend.emby_server.api.system_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/system/ping",
+   "name": "system_ping",
+   "endpoint": "backend.emby_server.api.system_ping",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "POST"
+   ],
+   "path": "/emby/system/ping",
+   "name": "system_ping_post",
+   "endpoint": "backend.emby_server.api.system_ping_post",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream",
+   "name": "video_stream_bare",
+   "endpoint": "backend.emby_server.api.video_stream_bare",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.avi",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.flv",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.m2ts",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.mkv",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.mov",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.mp4",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.mpeg",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.strm",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.ts",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.webm",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/stream.wmv",
+   "name": "video_stream_ext",
+   "endpoint": "backend.emby_server.api.video_stream_ext",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby/videos/{item_id}/{transcode_path:path}",
+   "name": "video_hls",
+   "endpoint": "backend.emby_server.api.video_hls",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/emby{scheme}://{embedded:path}",
+   "name": "mangled_playback_url_repair",
+   "endpoint": "backend.emby_server.api.mangled_playback_url_repair",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/quickconnect/info",
+   "name": "quickconnect_info",
+   "endpoint": "backend.emby_server.compat_routes.quickconnect_info",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/swagger.json",
+   "name": "swagger_json",
+   "endpoint": "backend.emby_server.compat_routes.swagger_json",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/videos/{item_id}/stream",
+   "name": "video_stream_bare",
+   "endpoint": "backend.emby_server.api.video_stream_bare",
+   "router": "emby_router"
+  },
+  {
+   "methods": [
+    "GET"
+   ],
+   "path": "/videos/{item_id}/{transcode_path:path}",
+   "name": "video_hls",
+   "endpoint": "backend.emby_server.api.video_hls",
+   "router": "emby_router"
+  }
+ ]
+}
