@@ -157,6 +157,118 @@ func pyReprScalar(v any) string {
 	}
 }
 
+// ---- Python float repr 与 psycopg2 文本适配 ----
+
+// pyFloatRepr 对齐 CPython repr(float)：最短往返数字串；
+// -4 <= 十进制指数 < 16 时用定点（整数形补 ".0"），
+// 否则用科学计数（指数带符号、至少两位）。
+// 与 strconv.FormatFloat 'g' 的区别只在指数阈值（Go 用 21，
+// Python 用 16），故不用 'g'，直接从最短 'e' 形拼。
+func pyFloatRepr(f float64) string {
+	if math.IsNaN(f) {
+		return "nan"
+	}
+	if math.IsInf(f, 1) {
+		return "inf"
+	}
+	if math.IsInf(f, -1) {
+		return "-inf"
+	}
+	if f == 0 {
+		if math.Signbit(f) {
+			return "-0.0"
+		}
+		return "0.0"
+	}
+	neg := f < 0
+	if neg {
+		f = -f
+	}
+	// 最短 'e' 形："d.ddddde±xx"。
+	s := strconv.FormatFloat(f, 'e', -1, 64)
+	ei := strings.IndexByte(s, 'e')
+	mant, expStr := s[:ei], s[ei+1:]
+	exp, _ := strconv.Atoi(expStr)
+	digits := strings.Replace(mant, ".", "", 1)
+	var out string
+	if exp >= -4 && exp < 16 {
+		// 定点。
+		if exp >= 0 {
+			if len(digits) > exp+1 {
+				out = digits[:exp+1] + "." + digits[exp+1:]
+			} else {
+				out = digits + strings.Repeat("0", exp+1-len(digits)) + ".0"
+			}
+		} else {
+			out = "0." + strings.Repeat("0", -exp-1) + digits
+		}
+	} else {
+		// 科学计数：d[.ddd]e±xx（指数至少两位）。
+		if len(digits) == 1 {
+			out = digits
+		} else {
+			out = digits[:1] + "." + digits[1:]
+		}
+		out += "e"
+		if exp >= 0 {
+			out += "+"
+		} else {
+			out += "-"
+		}
+		ae := exp
+		if ae < 0 {
+			ae = -ae
+		}
+		if ae < 10 {
+			out += "0"
+		}
+		out += strconv.Itoa(ae)
+	}
+	if neg {
+		out = "-" + out
+	}
+	return out
+}
+
+// pyPGTextValue 对齐 psycopg2 把 Python 值适配进 varchar 列的
+// 字面量（S4 的 PlayMethod 走这条：session.play_method =
+// body.get("PlayMethod") or 旧值，SQLAlchemy 不做类型校验，
+// 非字符串真值由驱动适配进文本列）。
+//
+// 返回 (文本, 是否适配失败)：
+//   - falsy → ("", false)，调用方保留旧值；
+//   - str → 原样；bool → "true"/"false"；
+//   - 整数形 JSON 数字 → 十进制原样；小数形 → Python float repr；
+//   - dict/list → ("", true)，psycopg2 报 can't adapt → 调用方 500。
+func pyPGTextValue(v any) (string, bool) {
+	if !pyBool(v) {
+		return "", false
+	}
+	switch t := v.(type) {
+	case string:
+		return t, false
+	case bool:
+		if t {
+			return "true", false
+		}
+		return "false", false
+	case json.Number:
+		s := t.String()
+		if strings.ContainsAny(s, ".eE") {
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return "", true
+			}
+			return pyFloatRepr(f), false
+		}
+		return s, false
+	case float64:
+		return pyFloatRepr(t), false
+	default:
+		return "", true
+	}
+}
+
 // errPyIntOverflow 是 int() 强制成功但值超 int64：Python 的
 // int 是无界的，超限值只有走到 PG bigint 写盘时才 500；比较
 // 层（片段 ticks 的 end<=start）仍按大整数比、可能先出 400，
