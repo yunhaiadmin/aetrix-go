@@ -101,8 +101,13 @@ def main():
             name="动态·空", is_enabled=True, is_virtual=False,
             kind="dynamic", sort_order=0, item_count=0,
             created_at=datetime(2023, 1, 5, 0, 0, 0))
+        lib_virtual = em.Library(
+            id=6, guid="paritylibvirtual00000000000006",
+            name="虚拟·平台", is_enabled=True, is_virtual=True,
+            platform="TestFlix", kind="virtual", sort_order=0,
+            created_at=datetime(2023, 1, 6, 0, 0, 0))
         db.add_all([lib_movie, lib_tv, lib_dyn_cover, lib_dyn_derive,
-                    lib_dyn_empty])
+                    lib_dyn_empty, lib_virtual])
         db.flush()
 
         base_time = datetime(2024, 1, 1, 12, 0, 0)
@@ -126,6 +131,7 @@ def main():
             overview="银行家安迪被冤入狱，在肖申克监狱中度过二十年。",
             genres="剧情,犯罪", studios="Castle Rock Entertainment",
             countries="美国", languages="英语", official_rating="R",
+            platforms="TestFlix",
             duration_ticks=8520 * 10_000_000, size=8_000_000_000,
             bitrate=7_500_000, width=1920, height=1080,
             video_codec="h264", audio_codec="aac", container="mkv",
@@ -144,7 +150,7 @@ def main():
             sort_name="肖申克的救赎", item_type="movie", library_id=1,
             file_path=m2_path, tmdb_id="278", production_year=1994,
             duration_ticks=8520 * 10_000_000, size=4_000_000_000,
-            width=1280, height=720, container="mkv",
+            width=1280, height=720, container="mkv", platforms="OtherFlix",
             date_added=base_time + timedelta(days=1),
             has_identity=True, is_hidden=False,
         )
@@ -164,7 +170,7 @@ def main():
             guid=guid_for(s1_path), name="测试剧集",
             sort_name="测试剧集", item_type="series", library_id=2,
             file_path=s1_path, tmdb_id="1001", production_year=2023,
-            overview="一部用于对拍的剧集。", genres="科幻",
+            overview="一部用于对拍的剧集。", genres="科幻", platforms="TestFlix",
             poster_path=series_poster,
             date_added=base_time, has_identity=True, is_hidden=False,
         )
@@ -273,7 +279,7 @@ def main():
             guid=guid_for(dn2_path), name="动态成员·借图",
             sort_name="动态成员·借图", item_type="movie", library_id=1,
             file_path=dn2_path, tmdb_id="9002", production_year=2024,
-            poster_path=dyn_borrow_poster,
+            poster_path=dyn_borrow_poster, platforms="TestFlix",
             primary_image_url="https://img.example.test/posters/dyn-borrow.jpg",
             date_added=base_time, has_identity=True, is_hidden=False,
         )
@@ -301,6 +307,31 @@ def main():
         dyn_member(4, dn1.id, 0, 2)
         dyn_member(4, dn2.id, 1, 2)
         dyn_member(4, dn3.id, 2, 2)
+        db.flush()
+
+        # ---------- 分类关联表（facets）+ 回填水位 ----------
+        # 水位 = 最大条目 id → facets 就绪，筛选/虚拟库走关联表口径。
+        # genre/studio 行与现行夹具库一致（保住 Genres 筛选用例的命中
+        # 路径）；platform 行 + 上面的虚拟库构成「facets 就绪 + 平台
+        # 非空 + 虚拟库有成员」场景，钉住虚拟库成员/计数/派生封面：
+        # facetCondition 的 EXISTS 子查询若把未限定的 id 绑到
+        # emby_item_facets.id，成员会恒空（Views 里 ChildCount=0、
+        # 封面退化为 SVG 占位），与 Python 对拍即现形。
+        def facet(item_id, kind, value):
+            db.add(em.ItemFacet(item_id=item_id, kind=kind, value=value))
+
+        facet(m1.id, "genre", "剧情")
+        facet(m1.id, "genre", "犯罪")
+        facet(m1.id, "studio", "Castle Rock Entertainment")
+        facet(s1.id, "genre", "科幻")
+        facet(m1.id, "platform", "TestFlix")
+        facet(s1.id, "platform", "TestFlix")
+        facet(dn2.id, "platform", "TestFlix")
+        facet(m2.id, "platform", "OtherFlix")
+        max_item_id = max(m1.id, m2.id, m3.id, s1.id, season.id,
+                          ep1.id, ep2.id, dn1.id, dn2.id, dn3.id)
+        db.add(bm.SystemConfig(key="item_facets_backfill_max_id",
+                               value=str(max_item_id)))
         db.flush()
 
         # ---------- 用户数据 ----------

@@ -124,7 +124,11 @@ func (s *Server) facetCondition(ctx context.Context, kind string, names []string
 	if len(hits) == 0 {
 		return "FALSE", true
 	}
-	col := "id"
+	// 列名必须带限定：EXISTS 子查询的内层表 emby_item_facets 自带
+	// id 列，未限定的 id 会被 PG 按最内层优先绑到 f.id，条件退化为
+	// f.item_id = f.id（与外层行无关的恒假/恒真）。alias 为空的两个
+	// 调用点外层都是无别名的 emby_items，故默认用表名限定。
+	col := "emby_items.id"
 	if alias != "" {
 		col = alias + ".id"
 	}
