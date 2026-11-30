@@ -697,6 +697,189 @@ env，本单不执行、待 parent 切换轮）：
    ENRICH_WORKER 恢复 1 重建）。队列状态全在 emby_items
    认领列上、双向兼容，回滚不丢水位。
 
+### 5.4 S4 实现回填（2026-11-30，草稿 PR 阶段，未切换）
+
+实现形态（internal/scan 扫描器本体＋internal/workers/scanqueue
+队列消费＋internal/workers/startupscan 启动三件套，cmd/worker
+注册，两名新 Runner 开关默认关）：
+
+- scanner 本体（internal/scan）：来源解析（新表 library_sources
+  优先、无行回落旧 paths/mount_ids 派生，含 presets 收窄）→
+  枚举（本机 filepath.WalkDir／挂载 provider WalkMedia，目录
+  扇出＋传输变体目录与原盘结构目录剪枝）→ prepareBatch（解析、
+  指纹/目录判定、IO 扇出 errgroup 有界并发：probe/侧图/NFO；
+  TMDB 预取决策）→ emitBatch（claimBatchGUIDs 原子占位 →
+  processOne → 目录状态/快照写回 → 整批一事务，唯一键冲突整批
+  重走一次、死锁抖动重试 3 次）→ 清理段（快速路径／删除预算／
+  可信度守卫／缺失宽限／软删＋到期回收或硬删）。分层模式
+  （SCAN_LAYERED 默认开）下 NFO/TMDB 决策与应用整段推迟给
+  enrich 工人，与 Python 的预取回收循环跳过 layered pending
+  逐字对齐（nfoForWrite 门）。
+- scan_queue 本体＋Redis 桥消费端（internal/workers/
+  scanqueue，开关 GO_WORKER_SCANQUEUE_ENABLED 默认关）：
+  BLMOVE(5s) 从 aetrix:scan:queue 消费到 processing，载荷坏/
+  库不存在直接 ACK 跳过；入队时拍快照（SnapshotOf，targeted
+  与 limit_prefixes 在此真正生效）；同库合并（QUEUED 并快照：
+  整库超集、定向前缀并集、force_full 只升不降；RUNNING 登记
+  pendingRescan 轮后补扫）；调度 FIFO＋全局并行
+  EMBY_SCAN_MAX_PARALLEL（默认 2、钳 1–8）＋同挂载串行
+  EMBY_SCAN_MOUNT_SERIAL（默认开）；ACK＝LREM processing 精确
+  一条＋SREM dedup；进度 flusher 按 EMBY_SCAN_PROGRESS_FLUSH
+  （默认 2s、下限 0.5s）写 Library.scan_progress（scan_progress
+  的 PHASE_LABELS 与列集逐字对齐）；历史 EMBY_SCAN_QUEUE_
+  HISTORY（默认 12、钳 0–50）。redismini 补 BLMove/LRem/
+  LRange/SRem/SIsMember/LLen/RPopLPush 最小命令集。
+- 启动维护三件套（internal/workers/startupscan，开关
+  GO_WORKER_STARTUP_SCAN_ENABLED 默认关，Runner 只跑一轮）：
+  reset_stale_scan_flags（无时间阈值全量复位 is_scanning，
+  running 的库置 interrupted＋固定文案，构成 forced 集）→
+  close_stale_scan_runs（SCAN_STALE_HOURS 默认 6h，forced 集
+  不受阈值）→ resume_interrupted_scans（先 state_json 再
+  stats 读 resume_scope，trigger="resume" 经 Redis 三键入
+  队）。只搬扫描三件，maintenance 其余项不搬。
+- A8 BYOS 定向扫描：只搬 targeted 模式本体（快照
+  limit_prefixes/targeted＋前缀覆盖判定 prefixesCovered 带
+  "/" 边界＋定向枚举根），绑盘选源层不搬（绑盘已下线）。
+
+前置细盘结论（§9 未知项就此结案两条）：
+
+- library_scan_presets：总开关 LIBRARY_SCAN_PRESETS_ENABLED
+  默认关；preset 合法值 {movies, tvshows, mixed}；extensions
+  与 VIDEO_EXTS 取交集只收窄；path_filters 先 JSON 数组解析、
+  失败再逗号切；异常/无行/非法 preset 一律原样返回快照只记
+  warning。Go 侧 presets.go 逐项对齐。
+- scan_instrument/进度：PHASE_LABELS={enumerating: 枚举文件,
+  processing: 处理条目, cleanup: 清理条目}；进度列集
+  PROGRESS_COLUMN_KEYS 逐字对齐；Scanner.OnProgress 钩子在
+  enumerating/首批后 processing/清理前 cleanup 三点触发，
+  scanqueue flusher 落 Library.scan_progress。
+- EA 与 scan 队列（逐行核实）：EA 不消费队列——全仓
+  start_redis_consumer 只有 backend/worker.py 一个调用点；
+  EA 启动维护写死 scan_owner=False。例外：EA 挂载的共享路由
+  有两条请求触发入队（compat_routes 的 POST /Library/Refresh
+  trigger="client"、nodes 的节点 scan trigger="node"），但
+  scan_queue.enqueue 的 Redis 分流只认 AETRIX_ROLE=="api"，
+  EA 角色下落进程内执行——Go 接管消费后 EA 仍是这两条路径
+  的潜在第二执行体，收口需 cedar 改分流口径（见 D-S4-1）。
+
+对拍（tools/workers-parity/scanner，pg-repro 双库＋双目录树，
+ffmpeg 真视频/NFO/外挂字幕/strm/多集文件/无季剧集）：
+
+- 三轮全过：首扫（条目 14/流 19/目录状态 4/scan_runs 2 逐项
+  全等，含字段终态、指纹重算验、people、库级统计）→ 二扫
+  （增量秒跳，unchanged 计数与目录 not_due 判定一致）→ 变异
+  轮（删一文件＋改名一文件：软删/新增两侧一致、removed=1）。
+- parse 对拍语料 118/118（gen_parse_corpus.py 同目录收存）。
+- 对拍中修掉的移植真差（均已回改并复验）：季 guid 公式
+  ItemGUID(series_guid+":S%02d")；目录指纹误用文件指纹（改
+  _dir_fingerprint v2 配方）；分层 NFO/TMDB 推迟门；ORM 插入
+  默认值（''/0）对 ClaimGUID/InsertItem 的影响；流
+  frame_rate/level 的 varchar 原始串、language '' 与
+  bit_rate 0 的落库口径；外挂字幕 stream_index 基准（Python
+  会话 autoflush 可见性语义）；字幕语言标签的环视正则改代码
+  边界检查（RE2 无环视）；emby_scan_runs 真实列名
+  trigger_kind；emby_items 无 file_size 列（删除幻影字段）；
+  目录状态双脏集（排期-only 写回不冲指纹）；SCAN_WORKERS
+  未配置回落对齐 cpu_budget 公式（核数/2、封顶 16）；
+  多集第二行 Parsed 用回填后的 p.Parsed（保年份）。
+
+基准（3000 文件单库，muse 8 核，测时 load 25+ 多线争抢，
+数字只作量级参考；整进程墙钟＋最大 RSS）：
+
+| 场景 | Python | Go |
+|---|---|---|
+| 首扫 3000 文件 | 2:27.8 / 147MB | 2:37.1 / 57MB |
+| 二扫（增量秒跳） | 2.41s / 123MB | 0.71s / 25MB |
+
+首扫墙钟在重争抢下基本持平（ffprobe 进程开销主导），内存
+约 2.6× 低；增量二扫 Go 快约 3.4×、内存约 1/5。红线（不低
+于 Python）在内存与增量轮达成，首扫墙钟待空闲复测确认。
+
+偏差清单：
+
+- D-S1-1/D-S1-2 结案：S4 消费端已接线——入队快照读
+  limit_prefixes/targeted 并真正限定枚举范围；同库合并做
+  前缀并集与 force_full 只升，D-S1-2 的「后续盘前缀不单独
+  成载荷」由消费侧合并覆盖。两条自本片起关闭。
+- D-S4-1：EA 两条请求触发入队路径在 EA 角色下仍进程内执行
+  （见细盘结论），Go 消费接管后存在双执行体窗口。处置：
+  挂账——cedar 侧需把 enqueue 的 Redis 分流放宽到 EA 角色
+  或给 EA 进程加同名闸，随 §7 闸门单处理；本片不改 cedar。
+- D-S4-2：通知类钩子未移植：new_media_notify、TG proactive
+  播报、_cover_autogen_after_scan 封面入队、scan feed、
+  drive_share.note_new_file、_evict_gone_drive_files 缓存
+  失效、merge_versions nudge。影响：Go 扫描不发入库通知、
+  不预热封面队列；功能面（EA 读口/通知工人）不受影响。
+  处置：接受为已知缺口，随第 5/6 步按需补齐。
+- D-S4-3：Python re 与 RE2 的语义差：epMark 的 EP 分支
+  (?!\\d) 用代码后检、resolution 用消费型边界近似（只取首
+  命中，结果等价面已由语料覆盖）；\\d/\\s 的 Unicode 语义
+  差异未逐项验。处置：接受＋语料兜底（118 条全过）。
+- D-S4-4：pinyin.Initials 对多音字短语的读音可能与 Python
+  pypinyin 不同（如「长津湖」的长），影响 sort_name 个别
+  条目。处置：接受（S0 既定，与 D-S2-13 同一偏差；变基后共用 initials.go 的实现），对拍夹具样本内一致。
+- D-S4-5：挂载行 load_mount 的 60s TTL 缓存 Go 侧未做，
+  直查 DB。影响：每批多若干小查询。处置：接受。
+- D-S4-6：explain_local_path_failure 的失败文案覆盖度与
+  Python 不完全一致（仅影响 failed_roots 的可读性）。
+  处置：接受。
+- D-S4-7：图片 prewarm 未实现（EMBY_IMAGE_PREWARM 默认
+  关；_set_image 只认已落盘文件）。处置：接受（默认关）。
+- D-S4-8：指纹改名层为重构实现（同 size＋同解析身份 1:1
+  匹配，版本签名回退为近似）。对拍变异轮两侧行为一致
+  （本夹具改名因解析名变化未触发改名层，两侧同为删+增）。
+  处置：接受，真实改名命中路径待生产灰度观察。
+- D-S4-9：series_merge 开关 Go 侧只读 system_configs 键
+  series_merge_enabled/series_merge_loose_enabled（键名与
+  默认值已与 merge_versions_worker 核对一致），未读
+  Python 的 env 覆盖层。处置：接受（生产未用 env 覆盖）。
+- D-S4-10：scan_queue 的 cancel 与 API 读面
+  （snapshot/live_payload）未移植，仍在 Python 进程（管理
+  端队列面板读面）。处置：挂账第 6 步业务核心时一并处理；
+  消费面已完整接管。
+- D-S4-11：补扫死信（5 次）以「上一任务失败」计数近似
+  Python 的派发失败计数。处置：接受。
+- D-S4-12：进度 remote_lists/remote_reused/remote_last_at
+  恒 0/null（挂载列举复用计数未埋点）；processed 以
+  added+updated+unchanged 近似。处置：接受（展示面）。
+- D-S4-13：快照 EntryCount 未知时写 0（Python 可为 NULL）；
+  快照 Decision 不落库（表无此列，两侧同）。处置：接受。
+- D-S4-14：定向枚举根 targetedLocalRoots 是对
+  _targeted_walk_plan/_local_targeted_roots 的近似（前缀
+  到目录边界的展开口径）。处置：接受，定向对拍待挂载侧
+  夹具补强（本片夹具为本机源）。
+- D-S4-15：_scan_has_metadata 的 NFO 判定 Go 侧按解析产物
+  的 Plot 字段；Python 查 dict 的 "overview" 键而其解析
+  产出键是 "plot"，疑似 Python 侧既有不一致。Go 按解析
+  产物行事（更符合意图）。处置：登记备查，不改 Python。
+- D-S4-16：stats 的 sources 多带 kind 字段（附加信息，
+  Python 来源统计无此键；JSON 消费方忽略未知键）。
+  处置：接受。
+- 未覆盖：flat＋TMDB 在线对拍（夹具 TMDB 未配置，顶层
+  TMDB/NFO 在线分支由单元测试代偿）；挂载源对拍（本机源
+  夹具，挂载路径靠 S1 夹具与单元测试代偿）。
+
+切换命令清单（§7 第 1/2/11 项；闸门本身是 cedar 改动，
+先有闸再切换）：
+
+1. 前置：cedar 闸门单落地（§7 表 #1 的
+   SCAN_QUEUE_CONSUMER_IN_SCHEDULER 与 #2 的
+   STARTUP_SCAN_TAKEOVER_IN_SCHEDULER，默认开）。
+2. 停 Python：生产 `.env` 加
+   `SCAN_QUEUE_CONSUMER_IN_SCHEDULER=0` 与
+   `STARTUP_SCAN_TAKEOVER_IN_SCHEDULER=0`，重建
+   aetrix-worker。API 侧 enqueue 桥不加闸、不改（三键契约
+   不变，管理端手动扫描照常入队）。
+3. 开 Go：`.env.go-worker` 加
+   `GO_WORKER_SCANQUEUE_ENABLED=1` 与
+   `GO_WORKER_STARTUP_SCAN_ENABLED=1`，用新镜像重建
+   aetrix-go-worker。前置核对：REDIS_URL 在位（前台闸已在
+   用）、go-worker 与 Python worker 连同一 DB/Redis。
+4. 回滚：反之（Go 两开关置 0 重建 go-worker；Python 删两
+   行闸 env 重建 aetrix-worker）。队列三键与 dedup 语义双
+   向兼容，回滚不丢在队任务（processing 中的任务由新消费
+   方的 recover_processing_queue 归队）。
+
 ## 6. 对拍判据与基准方法（逐片）
 
 对拍夹具统一放 `tools/workers-parity/` 下按片建目录（照第 3 步先例：

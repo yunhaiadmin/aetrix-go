@@ -23,6 +23,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
+	"github.com/yunhaiadmin/aetrix-go/internal/scan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/autoscan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/changewatcher"
@@ -41,6 +42,8 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/refreshperson"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/scanqueue"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/startupscan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/subtitlescan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/thumbbackfill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
@@ -482,6 +485,33 @@ func main() {
 		sup.Register(enrich.New(
 			enrich.NewEnv(pool, tmdbClient, doubanClient, msDeps, sharedSys, log),
 			log))
+	}
+
+	// 第 4 步 S4：扫描队列消费端 + 启动维护三件套（规格
+	// scan-scrape-spec §5.2）。scanner 本体归 scan 包；消费端接
+	// Redis 三键桥（D-S1-1/D-S1-2 在此结案）；三件套只跑一轮。
+	if taskEnabled(cfg, "SCANQUEUE") || taskEnabled(cfg, "STARTUP_SCAN") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "SCANQUEUE")
+		if err != nil {
+			log.Error("scanqueue pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		scanStore := &scan.Store{Pool: pool}
+		scanSys := workers.NewSysConfig(pool)
+		scanner := scan.NewScanner(scanStore, pool, scan.LoadConfig(),
+			&scan.TmdbRunner{Client: tmdb.New(cfg, scanSys, nil)},
+			probe.ConfigFromEnv(cfg))
+		if taskEnabled(cfg, "SCANQUEUE") {
+			sup.Register(scanqueue.New(
+				scanqueue.ConfigFromEnv(cfg),
+				scanStore, pool, redis, scanner, log))
+		}
+		if taskEnabled(cfg, "STARTUP_SCAN") {
+			sup.Register(startupscan.New(
+				startupscan.ConfigFromEnv(cfg),
+				scanStore, pool, redis, scanner, log))
+		}
 	}
 
 	if len(sup.Names()) == 0 {

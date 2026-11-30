@@ -1,4 +1,8 @@
-// Package scan 是定格清单【第 4 步：扫描与刮削】的占位包。
-// 将来承接：扫描入库、识别、补资料工人（现行 emby_server/scanner.py 等）。
-// 第 0 步只有占位，不含任何业务实现。
+// Package scan 是定格清单【第 4 步：扫描与刮削】的扫描器本体
+// （cedar-stack emby_server/scanner.py 的 Go 移植，S4 落地）。
+//
+// 流水线：来源解析 → 枚举 → prepareBatch（解析/指纹/IO 扇出）
+// → emitBatch（claim → processOne → 目录状态/快照写回 → 整批
+// 一事务）→ 清理段。行为口径、对拍与偏差清单见
+// docs/go-migration/scan-scrape-spec.md §5.2。
 package scan
