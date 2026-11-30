@@ -314,6 +314,113 @@ S0 偏差清单：
 - 冻结纪律：第 4 步开工即冻结上述 Python 文件的新功能（只修 P0/P1 且
   两边同步），冻结点清单 = inventory.md §6 第 4 步行。
 
+### 5.1 S1 实现回填（2026-11-30，草稿 PR 阶段，未切换）
+
+实现形态（internal/workers/drivechanges，独立 Runner＋开关
+GO_WORKER_DRIVE_CHANGES_ENABLED 默认关，cmd/worker 注册）：
+
+- 逐盘轮询与 poll_once 一一对应：page token 存 SystemConfig
+  （键 drive_changes_page_token_<drive_id>、新行描述与 Python 同
+  文案）；间隔 DRIVE_CHANGES_INTERVAL（默认 300s、下限 60s）＋
+  ±20% 抖动（DRIVE_CHANGES_JITTER_RATIO，钳 [0,0.5]）；dead 盘
+  退避 DRIVE_CHANGES_DEAD_RETRY_SEC（默认 86400、下限 3600，
+  进程内集合）；守护循环复刻 start() 的启动门（无 SA 文件或
+  无盘则不轮询）与首轮 60s 延时；轮末 chase_run 记录＋
+  drive_changes_heartbeat 心跳与 Python 同键同形。
+- 凭据只走 S0 的 driveauth 池（与 probe 共用同一池实例）：
+  TokenForDrive 取盘令牌、APIGet 调 changes/startPageToken 与
+  files/get；404/410 以 NotFoundError/PageTokenExpiredError
+  分型处理，与 Python 的 DriveNotFoundError /
+  PageTokenExpiredError 分支逐项对应；页护栏（1000 页 /
+  20000 条 / pageToken 卡住）同阈值同语义。
+- 映射口径逐项对齐 map_changes_to_libraries：库来源行（新表
+  library_sources 优先、无行回落 derive_source_rows 的旧派生，
+  含全角逗号与 subpath 挂载去重）→ drive 前缀（mount 的
+  rclone:/drive: 两种指向）与 FUSE 前缀（历史常量打底＋启用
+  挂载的 fuse_mount_point 派生、路径本身最长命中）；removed/
+  trashed 只走软删（可见条目、仅 movie/episode 标 deleted_at，
+  回数按「最后一次赋值」口径进 stats.removed_marked，与 Python
+  的赋值非累加一致）；chase_run.error 无错时存空串（非 NULL，
+  对拍实查对齐）。
+- 入队走 Redis 桥 scan_queue_redis 契约（三键逐字对齐：
+  aetrix:scan:queue / aetrix:scan:processing /
+  aetrix:scan:dedup；SADD 去重 → RPUSH 载荷 → EXPIRE 3600）。
+  说明：Python 侧 enqueue_targeted 是 worker 进程内入队、
+  不是 Redis 桥；桥是 API 进程 enqueue() 的现成跨进程契约，
+  Go 独立进程只能走桥。drive_changes 本体没有前台活跃/扫描中
+  让路逻辑（实查无），Go 侧同口径不让路；Python 的
+  DRIVE_CHANGES_ENABLED 总闸由框架开关替代（pollOnce 内不
+  再重复判）。
+- 强化（§6 S1 项）：parents walk 改 errgroup 并发（SetLimit
+  ＝DRIVE_CHANGES_PARENT_CONCURRENCY，默认 8、钳 [1,32]），
+  共享 parentCache（同祖先只查一次、只缓存成功，与 Python 的
+  每盘缓存语义一致），产出集合与串行全等（对拍钉死）。
+- driveauth 补了 DiscoverDrives（rclone.conf 的 drive 段 →
+  盘集合，team_drive 优先、否则 myDrive:<remote>；解析器复用
+  driveauth 既有 rclone.conf 解析，全仓只此一份）；
+  workers 框架 RedisMini 补 SADD/RPUSH/EXPIRE 三原语。
+
+对拍（tools/workers-parity/drivechanges，假 Drive＋假 Redis＋
+双夹具库，7 盘 2 轮：多页拉取、文件夹/视频/非视频/盘外文件、
+初始化、404 标 dead 次轮跳过、410 恢复、软删、FUSE 与 mount
+双来源、来源行停用剔除、派生回落）：PARITY OK——两轮 stats
+五键（轮 1：drives 7/changes 14/libraries 6/errors 1/
+removed_marked 0；轮 2：7/2/2/0/0）、page token 终态 7 盘、
+心跳、chase_run 两行、软删集 {101,103,104}、入队集合（按
+D-S1-2 口径）逐项全等。
+
+基准（单轮 1 万条变化集，100 目录 ×100 文件、10 页；同种子
+两侧各一轮，stats 全等）：
+
+| 口径 | Python | Go | 备注 |
+|---|---|---|---|
+| 默认 QPS 8/s | 14.55s / 140.4MB | 14.69s / 20.2MB | 112 个请求被两侧共享的同一限流器钉住，耗时打平；内存约 1/7 |
+| drive_api_qps=200 | 6.66s / 141.5MB | 5.26s / 20.6MB | 抬掉限流后 Go 快约 1.27×（并发 walk）；内存仍约 1/7 |
+
+耗时为整进程墙钟（含 Python 解释器与导入开销）；内存为
+/usr/bin/time -v 的最大 RSS。
+
+偏差清单：
+
+- D-S1-1：桥载荷在现行四键之外多带 limit_prefixes（排序后
+  的前缀集）与 targeted:true。现行 Python 消费者只读
+  library_id/trigger/force_full、未知键忽略，效果＝整库增量
+  扫（与 Python 侧 enqueue_targeted 不可用时的回落口径
+  相同）。结案条件：S4 消费者接线读 limit_prefixes 后恢复
+  定向。
+- D-S1-2：同轮内同一库被多个盘触发时，桥 dedup 只保首个
+  载荷，后续盘的前缀集不单独成载荷（现行消费者整库扫覆盖，
+  无实际漏扫；Python 进程内队列是逐次合并范围）。结案
+  条件：S4 消费侧做范围合并，或生产侧改轮末聚合后复核。
+- D-S1-3：入队失败口径——Python 进程内路径只有
+  enqueue_targeted 抛异常才回 False（其返回值被
+  _trigger_scan 忽略，实查）；Go 桥把 Redis 推送异常按入队
+  失败处理（回 false → 本轮不推进 token，下轮重拉）。差异
+  只发生在 Redis 故障时，Go 侧更保守（重试而非丢变化），
+  与 _trigger_scan 的文档口径一致。
+- D-S1-4：心跳 last_poll_at 用 RFC3339Nano（Python 为
+  isoformat），管理端按 ISO 时间解析，语义等价仅外观差。
+
+切换命令清单（§7 第 7 项实查结论：停法现成，不需要 cedar
+改动）：
+
+1. 停 Python：生产 `.env` 加 `DRIVE_CHANGES_ENABLED=0`，
+   重建 aetrix-worker（background_tasks.py 调
+   drive_changes.start()，ENABLED 在模块导入时读 env，
+   =0 即不起线程；轮询中的一轮跑完为止，无在途状态外泄）。
+2. 开 Go：`.env.go-worker` 加
+   `GO_WORKER_DRIVE_CHANGES_ENABLED=1`，用新镜像重建
+   aetrix-go-worker（docker build -f deploy/Dockerfile
+   .worker 口径）。前置核对：go-worker 容器内
+   /sa-accounts 与 /config/rclone/rclone.conf 与 Python
+   worker 同源可达（probe 已在生产用同一 driveauth 池取
+   令牌，属已验状态，切换时再抽查一次），且 REDIS_URL 在位
+   （前台闸已在用）。
+3. 回滚：反之（Go 开关置 0 重建 go-worker；Python 删
+   DRIVE_CHANGES_ENABLED 行或置 1 重建 aetrix-worker）。
+   page token 在同一 SystemConfig 键上双向兼容，回滚不丢
+   水位。
+
 ## 6. 对拍判据与基准方法（逐片）
 
 对拍夹具统一放 `tools/workers-parity/` 下按片建目录（照第 3 步先例：
