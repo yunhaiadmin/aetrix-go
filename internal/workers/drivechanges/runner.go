@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
@@ -27,6 +28,10 @@ type Runner struct {
 
 	deadMu sync.Mutex
 	dead   map[string]time.Time
+
+	// running 是守护循环存活标记（第 4 步 S3-A5 的 _drive_changes_
+	// active 同进程口径：change_watcher 据此跳过远程快照列举）。
+	running atomic.Bool
 }
 
 // New 建工人。enq 可为 nil（Redis 未配）：入队恒失败 → 按「入队失败
@@ -54,6 +59,10 @@ func New(cfg Config, store Store, drive DriveClient, enq Enqueuer, log *slog.Log
 }
 
 func (r *Runner) Name() string                { return "drive_changes" }
+
+// Running 报告守护循环是否在跑（change_watcher 的
+// _drive_changes_active 同进程等价）。
+func (r *Runner) Running() bool { return r.running.Load() }
 func (r *Runner) Counters() *workers.Counters { return r.counters }
 
 func (r *Runner) now() time.Time { return r.cfg.Now() }
@@ -80,6 +89,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
+	r.running.Store(true)
+	defer r.running.Store(false)
 	r.log.Info("Drive Changes: 增量发现守护线程启动",
 		"interval_sec", r.cfg.IntervalSec, "jitter_ratio", r.cfg.JitterRatio)
 	select {

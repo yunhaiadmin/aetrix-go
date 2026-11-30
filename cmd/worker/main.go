@@ -23,14 +23,19 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/autoscan"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/changewatcher"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/covermirror"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/coverrotation"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/dynamiclibrary"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/fswatcher"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/itemproj"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/janitor"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/listprojection"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/mergeversions"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/refreshperson"
@@ -124,7 +129,7 @@ func main() {
 	// 小连接池读 system_configs。
 	var driveAuth probe.DriveAuth
 	var driveAuthPool *driveauth.Pool
-	if taskEnabled(cfg, "PROBE") || taskEnabled(cfg, "VARIANT_PROBE") || taskEnabled(cfg, "EPISODE_STILL") || taskEnabled(cfg, "DRIVE_CHANGES") {
+	if taskEnabled(cfg, "PROBE") || taskEnabled(cfg, "VARIANT_PROBE") || taskEnabled(cfg, "EPISODE_STILL") || taskEnabled(cfg, "DRIVE_CHANGES") || taskEnabled(cfg, "CHANGE_WATCHER") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "DRIVEAUTH")
 		if err != nil {
 			log.Error("driveauth pool config failed", "error", err)
@@ -212,7 +217,7 @@ func main() {
 	var tmdbClient *tmdb.Client
 	var doubanClient *douban.Client
 	var sharedSys *workers.SysConfig
-	if taskEnabled(cfg, "MISSING_EPISODES") || taskEnabled(cfg, "REFRESH_PERSON") {
+	if taskEnabled(cfg, "MISSING_EPISODES") || taskEnabled(cfg, "REFRESH_PERSON") || taskEnabled(cfg, "DYNAMIC_LIBRARY") || taskEnabled(cfg, "MERGE_VERSIONS") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "SHARED_CLIENTS")
 		if err != nil {
 			log.Error("shared clients pool config failed", "error", err)
@@ -347,6 +352,7 @@ func main() {
 	// 扫描桥（与 Python scan_queue_redis.push_scan_request 同一跨
 	// 进程契约）；redis 未配时桥为 nil，入队恒失败、page token 不
 	// 推进（不静默丢变化）。
+	var dcRunner *drivechanges.Runner
 	if taskEnabled(cfg, "DRIVE_CHANGES") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "DRIVE_CHANGES")
 		if err != nil {
@@ -360,12 +366,95 @@ func main() {
 		}
 		dccfg := drivechanges.ConfigFromEnv(cfg,
 			driveauth.ConfigFromEnv(func(k string) string { return cfg.Get(k, "") }).RcloneConf)
-		sup.Register(drivechanges.New(
+		dcRunner = drivechanges.New(
 			dccfg,
 			drivechanges.NewPgStore(pool, log),
 			driveAuthPool,
 			enq,
-			log))
+			log)
+		sup.Register(dcRunner)
+	}
+
+	// 第 4 步 S3：触发与日级五件（规格 scan-scrape-spec S3）。
+	getenv := func(k string) string { return cfg.Get(k, "") }
+
+	// A3 定时自动扫描触发：到点把启用库整库入队（Redis 桥）。
+	if taskEnabled(cfg, "AUTO_SCAN") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "AUTO_SCAN")
+		if err != nil {
+			log.Error("auto_scan pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		var enq autoscan.Enqueuer
+		if redis != nil {
+			enq = drivechanges.NewRedisBridge(redis)
+		}
+		sup.Register(autoscan.New(
+			pool, workers.NewSysConfig(pool), enq, redis,
+			autoscan.ConfigFromEnv(getenv), log))
+	}
+
+	// A4 文件系统监听：inotify 事件防抖+限流后整库入队。
+	if taskEnabled(cfg, "FS_WATCHER") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "FS_WATCHER")
+		if err != nil {
+			log.Error("fs_watcher pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		var enq fswatcher.WholeEnqueuer
+		if redis != nil {
+			enq = drivechanges.NewRedisBridge(redis)
+		}
+		sup.Register(fswatcher.New(
+			pool, enq, fswatcher.ConfigFromEnv(getenv), log))
+	}
+
+	// A5 追新变更监听：快照 diff 发现新增/变更后定向入队。
+	if taskEnabled(cfg, "CHANGE_WATCHER") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "CHANGE_WATCHER")
+		if err != nil {
+			log.Error("change_watcher pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		var enq drivechanges.Enqueuer
+		if redis != nil {
+			enq = drivechanges.NewRedisBridge(redis)
+		}
+		dcActive := func() bool {
+			return dcRunner != nil && dcRunner.Running()
+		}
+		sup.Register(changewatcher.New(
+			pool, enq, driveAuthPool,
+			changewatcher.Config{Getenv: getenv}, log, dcActive))
+	}
+
+	// B1 版本合并（日级）：严格/宽松/按季折叠/单集版本五段。
+	if taskEnabled(cfg, "MERGE_VERSIONS") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "MERGE_VERSIONS")
+		if err != nil {
+			log.Error("merge_versions pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(mergeversions.New(
+			pool, tmdbClient, redis,
+			mergeversions.Config{Getenv: getenv}, log))
+	}
+
+	// D1 动态库刷新：到期动态库按规则重算成员并原子换代。
+	if taskEnabled(cfg, "DYNAMIC_LIBRARY") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "DYNAMIC_LIBRARY")
+		if err != nil {
+			log.Error("dynamic_library pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(dynamiclibrary.New(
+			pool, tmdbClient,
+			dynamiclibrary.ConfigFromEnv(getenv), log))
 	}
 
 	if len(sup.Names()) == 0 {
