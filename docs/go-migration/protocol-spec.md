@@ -1,0 +1,266 @@
+# 第 5 步规格：Emby 协议面与播放门禁（protocol-spec）
+
+> 立项：2026-11-30。盘点基线：cedar-stack main tip `faf17d78`（gate-shell-repo 实查）＋ aetrix-go main tip `33241277`。
+> 本文件是第 5 步的**盘点＋规格**：只定范围、切片、对拍判据与闸门清单，不含实现代码。实现按 §4 切片逐单开工，每单一节回填对拍与基准结果（体例同 workers-spec）。
+> 定格清单口径（GOAL.md）：第 5 步＝Emby 协议面与播放门禁（约 1 周）；第 4 步收口后自动接续，第 5 步完接第 6 步业务核心。
+
+## 1. 范围与总原则
+
+### 1.1 范围
+
+把 Python 侧（cedar-stack `backend/emby_server/` 及邻接模块）的 Emby 协议面与播放门禁搬到 Go：协议端点面、令牌签发与校验、播放签名（play_sign）与防盗链、播放门禁全部执法点、播放会话写路径。字节搬运（中继）已在第 1 步搬完挂载腿，本步只收口其编排层（见 §2 A8）。
+
+不在本步范围：
+
+- 只读高频面（Views/Items/详情/图片等 15 个端点名）——第 2 步已迁 Go 并已全量（`go_readapi_*`），本步不动。
+- 扫描与刮削——第 4 步。
+- 业务核心（钱包/订阅发放本体/账号注册与门户登录 JWT 签发本体/管理端）——第 6 步。本步只承接 JWT 与协议面的接触点（§2 B5）。
+- 插件面（工单/求片端点）——随第 6 步插件化批次。
+
+### 1.2 红线（现行定版，逐字承接，实现不许漂移）
+
+1. **播放门禁＝有有效订阅（或团队播放资格）即可播；管理员不豁免**（判定本体 `subscriptions.view_grant`，无 staff 豁免）；**已下发 play_sign 不追溯**（消费已下发链接不重复查门禁）。
+2. **绑盘已下线，不许复活**：门禁判定与绑定有无无关；`has_active_binding` 只作归属/分流原语，不是门禁判定。
+3. **第三方播放走中继，无 302 直链**（流端点口径；`/Items/{id}/File` 的 Drive 302 是既有独立项，见偏差 DV-1，不在本步改口径）。
+4. **播放签名按条目时长签发**（时长＋缓冲、下限/上限钳制、时长未知走默认；四个旋钮走 SystemConfig）。
+5. **播放器登录黑名单只拦新登录**：执法点在令牌签发入口一处；不拦已下发令牌、不拦网页端登录。现行规则在 SystemConfig `player_login_blacklist`（生产行 4 条：爆米花 / Infuse 媒体库模式 / Reflix / ai-player；行不存在时用代码默认 2 条，行存在且为空数组＝停用）。
+6. **防盗链保留**：播放签名校验＋Referer 白名单检查（白名单空＝不检查、无 Referer 放行、配置读失败 fail-open）。
+
+### 1.3 Go 最佳方案纪律（用户 2026-11-29 亲定，长期规矩）
+
+- 不平移 Python 结构与习惯：按 Go 社区惯用形态设计——`net/http`＋ServeMux 路由（对齐第 2 步对齐 E 的口径）、有界 goroutine 池＋channel 背压、每请求 context、扇出 errgroup＋SetLimit、重试指数退避＋抖动、限流用官方 `x/time/rate`、单请求 panic recover 隔离、slog 结构化日志＋原子计数器。
+- 横切能力只许一套：鉴权、门禁判定、签名、限流、配置读取在 Go 侧各只留一个实现；Python 过渡期与 Go 并存时以「同表同格式」互认（令牌表、签名算法、配置键均不另立第二套语义）。
+- 每片先对拍保行为一致，同片内加「强化」小阶段（§8），用基准数字验收（§7）。
+
+## 2. 全量盘点（cedar-stack 实查，2026-11-30）
+
+协议面路由的组织形态（先说清，后面各表在此基础上计数）：
+
+- 路由集中在一个 FastAPI `emby_router` 上，装饰器共 **248 处**：`api.py` 101、`compat_routes.py` 116、`media_routes.py` 16、`stream_routes.py` 15。每个逻辑端点双挂 `/emby/*` 与裸路径两套前缀，另有大小写别名（如 `authenticatebyname`、`videos` 小写流路径）。逻辑端点约 110 个。
+- **有效路由表 ≠ 装饰器清单**：`main.py` 在 `include_router` 之前用三个 installer 替换部分端点的实现——`session_routes.install_session_routes`（会话上报/列表/停播）、`image_routes.install_image_routes`（条目图片，带条件 GET 缓存）、`mount_routes.install_mount_routes`（`/Items/{id}/File` 挂载感知版）。迁移对拍基线必须是替换后的有效路由表（见 §11 未知项 1）。
+- **双进程同面**：同一 `emby_router` 被两个进程同时挂载——主应用（`backend/main.py`，aetrix-api）与 EA（仓库根 `emby_api/main.py`，646 行＋`asgi_middleware.py`，独立进程 :8001，另先注册 `search_router`）。第 1/2 步的灰度接线（`go_relay.py`/`go_readapi.py`）写在共享的 `backend/emby_server/` 里，两进程天然同享——本步灰度接线沿用同一形态，EA 不需单独接线（S1 开工时复核）。
+
+### 2A. 协议端点面
+
+| # | 端点组 | Python 入口（文件:函数/行） | 性质 | 归属 |
+|---|---|---|---|---|
+| A1 | 系统/品牌/兼容探活：`System/Info[/Public]`、`System/Ping`（GET/POST）、`System/Ext/ServerDomains`、`System/Endpoint`、`Branding/Configuration`、`Branding/Logo`、`Web/DefaultRoutingMap`、`swagger.json`、`quickconnect/info`（只探活、不签发令牌）、`Plugins`、`ScheduledTasks`、`Activity/Log/Entries`、`MediaBackup/Status`、`LiveTV/Channels`、`Localization/*` | `api.py`＋`compat_routes.py` 各 handler | 只读、多为常量/半常量响应 | **第 5 步 S1** |
+| A2 | 认证：`POST Users/AuthenticateByName`（＋全小写别名） | `api.py:2149 authenticate_by_name` → `auth.py:72 issue_token` | 写（签发令牌行＋设备登记＋登录日志） | **第 5 步 S6（核心）** |
+| A3 | 用户自读：`Users/Public`、`Users/Me`、`Users`、`Users/{id}`、`Users/{id}/Policy`（GET/POST） | `api.py`、`compat_routes.py` | 读＋Policy 写 | S1（读）/S3（Policy 写） |
+| A4 | 只读高频面：Views、Items 列表/详情、Seasons、Episodes、Resume、Latest、NextUp、FavoriteItems、PlayedItems、Filters、Filters2、Counts、Intros、条目图、人物图（端点名 15 个） | handler 在 `api.py`（拦截包装 `api.py:2725`）、`media_routes.py:584`（人物图）、`image_routes.py:126/156`（条目图） | 只读 | **已迁 Go（第 2 步，`cmd/readapi`，灰度已 100%）**，本步不动 |
+| A5 | 未迁只读面：`Items/{id}/Similar`（＋Movies/Shows/Trailers 变体）、`Ancestors`、`LocalTrailers`、`SpecialFeatures`、`ThemeVideos/Songs/Media`、`CriticReviews`、`Genres[/{name}]`、`Studios`、`Years`、`Tags`、`OfficialRatings`、`Persons`、`Library/MediaFolders`、`UserViews`、`Shows/{id}/MissingEpisodes`、`Users/{id}/Suggestions`、`Items/{id}/AlternateVersions`、`Items/{id}/EpisodeGroups`、`Items/{id}/ThumbnailSet`、`MediaSegments/{id}`（GET）、`Items/{id}/IntroMarkers`（GET） | `compat_routes.py`、`api.py`、`media_routes.py` | 只读 | **第 5 步 S2** |
+| A6 | 条目写面：`IntroMarkers` POST/DELETE/`{id}/suppress`、`PUT Items/{id}/EpisodeGroupSelection`、`POST Library/Refresh`、`Videos/ActiveEncodings` DELETE/POST | `api.py`、`media_routes.py`、`compat_routes.py` | 写 | S3；`Library/Refresh` 是扫描触发口，与第 4 步扫描本体衔接（本步只搬端点壳，触发语义对齐第 4 步规格） |
+| A7 | 用户数据写：`FavoriteItems/{id}` POST/DELETE、`PlayedItems/{id}` POST/DELETE、`Items/{id}/Rating` POST、`Items/{id}/HideFromResume` POST、`DisplayPreferences` GET/POST | `compat_routes.py`、`api.py` | 写（用户行级） | **第 5 步 S3** |
+| A8 | **PlaybackInfo**：`POST/GET Items/{id}/PlaybackInfo`、`POST/GET Users/{uid}/Items/{id}/PlaybackInfo` | `api.py:6693 playback_info`（编排：可见范围→付费墙→门禁→剧级落集→delivery_plan/变体→签名下发→转存门禁→一等会话预建） | 写（编排中枢） | **第 5 步 S5（核心）** |
+| A9 | 流面：`Videos/{id}/stream`、`Videos/{id}/stream.{container}`（多后缀别名）、`Videos/{id}/{transcode_path}`（转码已删：只转交 stream.*、余者 404） | `api.py:7609 video_stream`、`api.py:8879 video_stream_ext`、`api.py:8907 video_stream_bare`、`api.py:9041 video_hls`、`stream_routes.py:42 video_stream_container`；字节出口 `streaming.py`（2448 行） | 读（字节）＋全套执法 | **第 5 步 S7**；字节搬运挂载腿已迁 Go 中继（第 1 步，`api.py:8821` 处 `go_relay` 接线），Drive 腿与续段 fastpath 有意未接，本步收口时一并定夺 |
+| A10 | `Items/{id}/File` | `stream_routes.py:48 item_file` 被 `mount_routes.mounted_item_file` 替换（installer） | 读（字节） | **第 5 步 S7**（含 DV-1） |
+| A11 | `Items/{id}/Download` | `media_routes.py:67` | 读（字节） | **第 5 步 S7**；门槛是下载闸（§2D 注），不是播放门禁 |
+| A12 | 字幕投递：`Videos/{id}/[MediaSourceId/]Subtitles/{idx}/Stream.{fmt}`（＋带 `start_ticks` 变体，共 8 个路径形态） | `stream_routes.py:118-141` → `subtitles.render_subtitle` | 读 | **第 5 步 S7**（执法口径见 DV-2） |
+| A13 | 会话面：`POST Sessions/Playing[/Progress][/Stopped]`、`POST Sessions/Capabilities[/Full]`、`GET Sessions`、`DELETE Sessions/{key}`、`POST Sessions/Logout` | handler 本体 `compat_routes.py:472-560`，被 `session_routes.py` 的 `install_session_routes` 包装替换（键归一化＋权限收口） | 写（全站最热写路径）＋读/停播 | **第 5 步 S4** |
+| A14 | 弹幕：`api/danmu/{item_id}[/raw]` | `compat_routes.py` | 只读 | 邻接（站内特有、非 Emby 标准面）；归属建议随 S2 或留至第 6 步，开工前定 |
+| A15 | 搜索：`Search/Hints` 等（`search_router`，EA 先注册） | `emby_server/search_api.py`/`search.py` | 只读 | 未逐项核（§11 未知项 2）；Items 列表内搜索已在第 2 步迁走，本组是 Hints 类独立面 |
+
+### 2B. 鉴权与令牌
+
+状态载体：`emby_api_tokens` 表（`emby_server/models.py:2685 EmbyApiToken`：`token` 存 SHA256 hex、`user_id`、`device_id`、`app_name`、`app_version`、`last_ip`、`created_at`、`last_used_at`、`is_revoked`、`expires_at` 可空＝历史行永不过期）。
+
+| # | 项 | Python 入口 | 口径（实查） | 归属 |
+|---|---|---|---|---|
+| B1 | 令牌签发 | `auth.py:72 issue_token` | 签发顺序：黑名单执法（顶部）→设备登记 `devices.register_device`（含设备数上限，超限抛 `DeviceLimitExceeded`）→`secrets.token_hex(20)` 明文只回一次、库里存 SHA256→`expires_at`＝`play_sign.token_expiry_default()`（默认 30 天，env `EMBY_TOKEN_TTL_DAYS`）。每次登录签新行、旧行不顶掉 | S6 |
+| B2 | 登录端点 | `api.py:2149 authenticate_by_name` | 限流 10 次/分（IP＋账号桶，`ratelimit.check_rate_limit`）＋失败锁定（`login_lockout_*`，scope=`emby` 与门户分开计）；查名 `username` 或 `emby_username`（账号统一后的过渡别名，删列收口时去掉）；**只验网站密码** `password_hash`（`security.verify_password`，用户不存在时走 DUMMY 哈希抹时序）；失败 401 **空 body**（对齐官方，防 iOS 客户端解析错）；黑名单命中经 `issue_token` 抛 `PlayerLoginBlacklisted` → 403＋`BLOCK_MESSAGE`＋登录日志 `reason=player_blacklisted`；成功/失败均落 `authlog.record_event` | S6 |
+| B3 | 令牌校验（协议面） | `auth.py get_emby_user` / `resolve_token` / `_token_from_request` | 候选顺序与可用性判据已在 readapi-spec §4 逐字定版（Bearer 优先→X-Emby-Token→X-MediaBrowser-Token→Authorization 头 Token 字段→api_key 参数；SHA256 比对＋未吊销＋未过期＋用户 is_active）。**写副作用在校验内**：`last_used_at` 节流写（env `EMBY_TOKEN_TOUCH_SECONDS` 默认 60s）＋`devices.touch_device`。Go readapi 已按此口径复验（只读面）；本步 S6 收敛为 Go 侧唯一实现 | S6（校验先行片可随 S2 起以共享包形态收敛） |
+| B4 | 播放端点鉴权 | `auth.py get_play_user` | 签名优先：URL 带 `uid/exp/sign` 且路径有 `item_id`、防盗链开关开 → 验签，通过按 uid 取用户（不存在/禁用 401、签名无效/过期 403）；否则回落 `get_emby_user`。鉴权腿计数 Redis `aetrix:auth_legs:v1`（play_sign/emby_token/…，观测用） | S5/S7 消费，S6 收口 |
+| B5 | JWT 与协议面的接触点（仅 3 处） | ①`auth.py get_admin_or_emby_user`（JWT 优先、Emby token 回落，门户/EA 混合面用）②`api.py _api_key_for/_url_auth_qs`（拼播放 URL 时：请求是 Emby token 就回显 api_key，是 JWT 就改发 play_sign，**JWT 永不进 URL**）③门户账号卡下发 web 专用令牌（B6） | JWT 本体：`backend/security.py`（`create_access_token` 载荷 `sub`＋`tv=token_version`＋`fid`、`decode_token`、`enforce_token_freshness`＝jti 吊销表 `revoked_jwt`＋token_version 比对、改密/全登出 bump）；签发端点 `POST /api/user/auth/login`（`api/emby_portal.py:547`）、管理端登录（`api/admin_auth.py`）、免登录链接（`api/admin_magic.py`）。**JWT 不被 Emby 协议面接受**（`get_emby_user` 只认 Emby 令牌，JWT 回退 2026-10-25 已删） | JWT 签发/校验本体归 **第 6 步**收口；本步只搬三个接触点的行为 |
+| B6 | 门户网页专用令牌 | `auth.py rotate_web_portal_token`，调用方 `emby_server/portal.py:417` 账号卡 `GET /api/user/emby/server` | `device_id="aetrix-web-portal"` 专用行；调用方带回旧 key（`X-Web-Image-Key`）且仍可用、剩余 >24h 则原样复用，否则吊销该用户全部专用行重签。与客户端令牌同权（既定取舍，用户 2026-11-02 知情定夺）。不走 `issue_token`（不触发设备登记/黑名单） | S6 |
+| B7 | 令牌生命周期 | `play_sign.purge_expired_tokens`（过期行清理，janitor 调用——已随第 3 步 janitor 迁 Go）；吊销＝`is_revoked` 翻转（改密全量吊销、管理端/用户端设备管理） | 吊销调用点未逐项核（§11 未知项 3） | 清理已迁；吊销写点随 S6 盘 |
+
+### 2C. 播放签名与防盗链（`emby_server/play_sign.py`，378 行）
+
+| # | 项 | 口径（实查） | 归属 |
+|---|---|---|---|
+| C1 | 签名算法 | `HMAC-SHA256(SECRET_KEY, "{uid}:{item_guid}:{exp}")` 取 hex 前 32 字符；密钥复用 `backend/security.SECRET_KEY`（EM/EA 两进程同值）。`issue_play_sign` 纯计算不碰 DB；`verify_play_sign`：exp 须 > 当前时刻、sign 须 32 位 ASCII、常量时间比对 | S5（签发）/S6（校验收口） |
+| C2 | 有效期按时长发放 | `play_sign_ttl_for_runtime`：时长已知＝时长＋缓冲；未知＝未知默认；统一按下限/上限钳制。旋钮 SystemConfig 热读：`play_sign_ttl_buffer_seconds`（默认 900）、`play_sign_ttl_min_seconds`（1800）、`play_sign_ttl_max_seconds`（21600）、`play_sign_ttl_unknown_seconds`（3600），钳制域 60–86400。旧固定键 `play_sign_ttl_seconds`（900）不再驱动条目播放签发（保留兼容；转存 cloudpull 现铸路径以显式 `ttl_seconds` 参数覆盖，不走本口径） | S5 |
+| C3 | 签发点 | ①`api.py:1923` 媒体源 URL 拼装（`with_sign` 由 `playback_gate.sign_allowed_for_item` 把门：详情/清单面未过门禁者拿不到签名轨）②`api.py:2481 _url_auth_qs`（PlaybackInfo/字幕/HLS 地址的鉴权串：有 Emby token 用 api_key、无则现签）③PlaybackInfo 经媒体源组装下发 `DirectPlayUrl` 等 ④一起看 `watch_together.py:209`（成员各自账号签发，见 §2F） | S5 |
+| C4 | 消费判定 | `playback_gate._request_uses_issued_play_sign`：与 `get_play_user` 签名分支同谓词（sign/exp/uid 齐＋路径 item_id＋防盗链开关开＋验签通过）→ 门禁豁免（不追溯） | S5/S7 |
+| C5 | 防盗链总开关 | `hotlink_enabled`：读 `hotlink_protection_enabled`（store 热读，**env `HOTLINK_PROTECTION_ENABLED` 覆盖优先**，2026-10-21 摘面板后的 env 治理形态，见 `integrations/store.py:79` 映射表）；默认开；读失败回落「开」（不弱化验签） | S5 |
+| C6 | Referer 检查 | `check_referer`：SystemConfig `play_allowed_referers`（逗号分隔域名、归一化存）；空＝不检查；无 Referer 放行（原生客户端兼容）；命中不在白名单 403；配置读失败 fail-open。调用点：`video_stream`（路径授权之后） | S7 |
+| C7 | 管理面 | `config_payload/write_config`（TTL 写走 `config_service` schema=`hotlink`；开关已摘面板不经此写）、`write_allowed_referers` | 第 6 步（管理端本体）；本步只保证读口径不变 |
+
+### 2D. 播放门禁（两层，逐字承接，不许合并简化）
+
+门禁是**两层**、判定与执法点分开，实现必须原样保留两层语义：
+
+**第一层·付费墙**：`subscriptions.ensure_playback_allowed` → `can_play`。
+- 判定：staff 豁免（`is_staff` 直接放行）；开关 `subscription_required`（SystemConfig，默认开，关＝全放行）；资格＝`view_grant`，或子账号经主账号判定且主账号套餐 `sub_account_limit>0`。
+- 拒绝：403，文案＝`subscription_gate_message()`（SystemConfig `subscription_required_message` 可配，默认「需要有效的会员订阅才能播放，请先开通会员」）。
+
+**第二层·资格门（判定本体）**：`playback_gate.ensure_binding_playback_allowed[_for_item]` → `has_play_grant` → `subscriptions.view_grant`。
+- `view_grant`（`subscriptions.py:77`）：有效订阅（`end_date > now` 现算，含赠送/兑换等全部来源）**或**团队播放资格（`teams.play_eligible_team`）。**无 staff 豁免**（管理员不豁免的红线靠本层保证：流端点与 PlaybackInfo 两层都过，staff 在第一层豁免后仍被本层按订阅判）。
+- 执法前序：授权闸 `license_client.ensure_playback_allowed`（env `AETRIX_LICENSE_ENFORCE`，自家部署默认关＝放行）；已下发 play_sign 豁免（C4，不追溯）。
+- 拒绝：403，文案 `GATE_MESSAGE`＝「开通订阅后即可播放」（`playback_gate.py:54`）。
+- 子账号：经 `sub_accounts.effective_user_id` 解析到主账号后按主账号判。
+
+**执法点清单**（每个入口两层都过，顺序固定：先付费墙、后资格门）：
+
+| 入口 | 付费墙 | 资格门 | 备注 |
+|---|---|---|---|
+| PlaybackInfo（`api.py:6693`） | ✓ | ✓ | 403 时旁路记 `play_access_events`（`note_play_access(entry="playback_info", action="gate_reject")`） |
+| `video_stream`（`api.py:7609`） | ✓ | ✓ | 403 同样记 `note_play_access(entry="video_stream")`；fastpath 续段不重查（首播已查，见 A9） |
+| `Items/{id}/File`（`stream_routes`＋`mount_routes` 两实现） | ✓ | ✓ | 另有转存门禁（下行） |
+| 字幕 Stream（`stream_routes._serve_subtitle`） | ✓ | ✗ | **只有第一层**——见偏差 DV-2，原样保留 |
+
+**签发侧把门**：`playback_gate.sign_allowed_for_item`——详情/清单面拼播放 URL 时，未过资格门者不下发签名轨（`api.py:1923`）；无签裸打流端点由流端点现场过门禁 403。一起看成员取流同走此判定（§2F）。
+
+**相邻门（不是播放门禁，迁移时不许混同）**：
+
+| 门 | 入口 | 口径 |
+|---|---|---|
+| 路径授权 `_enforce_path_access` | `video_stream`、File | 三层（条目已探活可用/库可见/路径归属），与订阅无关 |
+| 并发租约 `_enforce_stream_limit` | `video_stream`（`stream_limits.py`） | 按挂载＋路径前缀限并发，超限 429；play_sign 消费免租约身份另算（`transfer_variant` 的 ses 身份） |
+| 转存门禁 `transfer_variant.raise_for_transfer_gate` | PlaybackInfo、File | 首播转存中 409 / 出错 503（fail-closed）；play_sign 消费请求豁免 |
+| 下载闸 `subscriptions.ensure_download_allowed` | `Download`（A11）＋`DownloadGuardMiddleware` | `allow_download` 配置＋服策略，staff 豁免；与播放两层门独立 |
+| 流量/线路计量 | 流端点（`traffic_meter` ContextVar） | 计量不是门，不许做成拦截 |
+
+### 2E. 会话与「正在看」（写路径）
+
+状态载体：`emby_playback_sessions` 表（`models.py:906 PlaybackSession`：`session_key` unique、`server_session_id` unique 可空、`variant`、`device_id`、`lease_identity`、`awaiting_first_report`、`user_id`、`item_id`（**数值 id**）、设备/客户端/版本/远端地址、`play_method`、`start_time`、`last_update_at`、`position_ticks`、`is_paused`、`ended_at`、`rewards_settled_at`；复合索引 `(ended_at, last_update_at)`）。观看进度本体在 `emby_user_media_data`（`UserMediaData`）。
+
+| # | 项 | Python 入口 | 口径（实查） | 归属 |
+|---|---|---|---|---|
+| E1 | 上报落行 | `compat_routes._upsert_session`（`:119`），经 `session_routes` 包装（键归一化 `resolve_session_key`：先 `server_session_id` 后 `session_key`，再调 compat 本体） | `session_key`＝请求 `PlaySessionId`，缺失则确定性键 `"{user.id}-{item.guid[:16]}"`；**新会话先过分享守卫**：`share_guard.note_session`（同播并发）＋`note_activity`（跨城市异地），任一 blocked → 不建行（一等预建行则置 ended 直接返回）；两守卫开关默认关（`share_guard.py` 配置节）；已结束行可复活（清 `ended_at`/`rewards_settled_at`、重置 `start_time`）；确定性键并发撞键走 savepoint＋`IntegrityError` 合并到 winner 行 | S4 |
+| E2 | 写入节流 | 同上 | 材质性变化（新会话/结束/暂停切换/拖动 ≥`PROGRESS_SEEK_TICKS`）立即写；其余进度按 `PROGRESS_WRITE_SECONDS` 节流跳过 DB 写（内存游标推进）。迁移必须保留节流语义（对拍以终态为准，见 §6） | S4 |
+| E3 | 进度与收尾 | `compat_routes._record_progress` / `_record_stopped` → `UserMediaData`（播放位置/已播标记）；Stopped 触发 `watch_settle` 奖励结算（幂等键 `rewards_settled_at`） | 结算本体（奖励入账）属第 6 步经济面；本步只搬「触发＋幂等标记」行为，金额对拍归第 6 步 | S4（触发） |
+| E4 | 一等会话预建 | `play_session.py`（105 行）：`create_session`（PlaybackInfo 时预建：`session_key=server_session_id=token_hex(16)`、`lease_identity="ses:<id>"`、`awaiting_first_report=True`）、`resolve_session`、`end_session` | **env `PLAY_SESSION_FIRST_CLASS_ENABLED` 默认关、进程启动读一次**；生产当前取值未核（§11 未知项 4）——若生产为关，本项在 S4 按「保留代码路径、对拍以关态为准」处理 | S5 预建 / S4 消费 |
+| E5 | 列表与停播 | `GET Sessions` → `session_routes.get_sessions_scoped`（staff 全量、普通用户仅自己）；`DELETE Sessions/{key}` → `stop_session_checked`（权限校验后停播） | 管理端「正在看」（仪表盘实时一节）读同表 `ended_at IS NULL` 行——读侧在管理端 API（第 6 步），表契约在本步锁定 | S4 |
+| E6 | 会话回收 | janitor（过期会话 settle＋保留期裁剪） | **已随第 3 步 janitor 迁 Go**（workers-spec §22），本步不动 | 已迁 |
+
+### 2F. 邻接面（记录归属，不在本步主体）
+
+| 项 | 入口 | 与本步的关系 |
+|---|---|---|
+| 一起看 | `watch_together.py`＋`websocket_router`（`main.py`） | 红线：房间只传控制信号（房主独控、服务端拒成员控制信号）、不传流地址/令牌；成员各自用自己账号经 `sign_allowed_for_item` 取签（`watch_together.py:209`）。WS 通道本体归第 6 步；**签发判定点随 S5 一并对拍** |
+| 播放编排簇 | `delivery_plan.py`、`playback_delivery.py`、`playback_strategy.py`、`playback_tune.py`、`playback_risk.py`、`playback_security.py`、`playback_source_health.py`、`first_play.py`、`stream_accel.py`、`edge_cache.py` | PlaybackInfo/流端点的内部编排（交付计划预计算、选路、预热、边缘地址推导）；随 S5/S7 以簇为粒度搬，未逐文件细盘（§11 未知项 5） |
+| 设备管理 | `devices.py`（登记/上限/touch/设备列表与踢除端点在门户 API） | 登记与 touch 被 B1/B3 消费，随 S6；设备管理端点本体归第 6 步 |
+| 登录限流/锁定/日志 | `ratelimit.py`、`login_lockout`（`security.py` 内）、`authlog.py` | 被 B2 消费，随 S6；横切收口在第 6 步完成（inventory 口径） |
+
+## 3. 与已迁面的边界（汇总）
+
+| 面 | 已在 Go | 还在 Python（本步搬） |
+|---|---|---|
+| 字节中继 | 挂载腿（`cmd/relay`，灰度 100%） | Drive 腿、续段 fastpath 的**接线定夺**（S7）；编排层全部（S5/S7） |
+| 只读高频面 | 15 个端点名（`cmd/readapi`，灰度 100%） | 其余只读端点（S1/S2） |
+| 令牌 | readapi 按 readapi-spec §4 **复验**（只读） | 签发（S6）、校验的写副作用与唯一实现收敛（S6）、门户专用令牌（S6） |
+| 工人类 | janitor 含过期令牌清理、过期会话回收 | —（协议面无其他工人） |
+| 播放门禁/签名 | 无 | 全部（S5 起） |
+
+## 4. 切片顺序（先稳妥后核心；每片独立上线、可单独回滚）
+
+| 片 | 内容 | 风险 | 理由与前置 |
+|---|---|---|---|
+| **S1** | 兼容静态面（A1＋A3 读＋A14 定夺后）：System/Branding/Localization/quickconnect/Plugins/ScheduledTasks/ActivityLog/MediaBackup/Web 路由表/LiveTV Channels 等 | 低 | 多为常量响应，对拍最易全等；先用它把 `cmd/proto` 进程、路由双挂（`/emby`＋裸路径）、大小写别名、EA/EM 双进程接线全链路打通，为后面各片铺路 |
+| **S2** | 未迁只读面（A5）：Similar/Ancestors/主题/创作者与facet 列表/MediaSegments GET/IntroMarkers GET/ThumbnailSet/AlternateVersions/EpisodeGroups GET/MissingEpisodes/Suggestions | 低 | 与 readapi 同形态（只读、无写副作用）；可复用 readapi 的 DTO/可见范围/去重代码（同仓共享包，不另起一套）。令牌校验在此片以**共享校验包**形态被 proto 进程正式采用（仍只读复验，写副作用留 Python，见 §5） |
+| **S3** | 用户数据写面（A7＋A3 Policy 写＋A6 条目写）：Favorite/Played/Rating/HideFromResume/DisplayPreferences/Policy/IntroMarkers 写/EpisodeGroupSelection/LibraryRefresh 壳 | 中 | 首批写路径：行级小写、幂等性好（收藏/已播为置位语义）、爆炸半径限于操作者本人数据；在此片立住「写面对拍＝请求响应＋DB 终态」的方法与灰度回落规则（§5） |
+| **S4** | 会话写面（A13＋E1–E5）：Playing/Progress/Stopped 上报、Capabilities、Logout、Sessions 列表/停播 | 中高 | 全站最热写路径且带节流与守卫副作用；放在小写面方法成熟之后。分享守卫默认关，开关开/关两态都要对拍；Stopped 的结算触发只对拍「触发与幂等标记」，金额归第 6 步 |
+| **S5** | PlaybackInfo（A8＋C1–C5 签发＋D 两层门禁判定） | 高 | 播放编排中枢：门禁判定本体在此片迁 Go（`view_grant`＋两层执法＋签发把门），签名签发同片迁。放在会话面之后是因为预建会话（E4）消费在 S4 已就位。门禁是红线项：判定矩阵对拍（§6.3）不过不许开灰度 |
+| **S6** | 认证与令牌（A2＋B1–B7）：AuthenticateByName、issue_token、黑名单执法、校验唯一实现收敛、门户专用令牌轮换 | 最高 | 锁全站的门：签发非幂等（每次调用新建令牌行），灰度回落规则最严（§5）；放最后是因为它依赖的校验口径已在 readapi 与 S2 两度验证、且前面各片已把 proto 进程的稳定性证完。黑名单执法随签发同片迁，执法点仍只在签发入口一处 |
+| **S7** | 流面收口（A9–A12＋C6）：video_stream 编排、File、Download、字幕投递；Drive 腿与 fastpath 接线定夺 | 高 | 字节出口最后收：编排（选路/门禁/计量/租约）迁 Go，字节继续走第 1 步中继（同进程内调用或内网转交，开工时定）；Referer 检查随本片迁。放最后是让 S5 的签名/门禁与 S6 的鉴权都已是 Go 实现，流面不再跨语言拼装 |
+
+顺序可调项：S2 与 S3 可对调；S7 若与 S6 对调，流面将长期跨语言拼装（Python 流编排调 Go 签发），不取。
+
+## 5. 灰度开关设计（复用第 1/2 步形态）
+
+键族 **`go_proto_*`**（SystemConfig 家族 `go_proto`，在 cedar-stack `config_schema.py` 注册，形态照 `GO_RELAY_CONFIG_SCHEMA`/`GO_READAPI` 键族），新进程 **`cmd/proto`**（内网 :18083，不对公网发布），cedar 侧接线模块 `backend/emby_server/go_proto.py`（照 `go_relay.py`/`go_readapi.py` 写）：
+
+| 键 | 语义 |
+|---|---|
+| `go_proto_enabled` | 总开关，默认关；关＝一键全量回滚点 |
+| `go_proto_<slice>_enabled` / `go_proto_<slice>_percent` | 分片开关与比例（slice ∈ static/reads/writes/session/playback/auth/stream）；分桶口径沿第 2 步：`md5("go_proto:<slice>:{user_id}")` 稳定分桶；无用户上下文的端点（静态面）用路径分桶或全量切换 |
+| `go_proto_allowlist_users` / `go_proto_allowlist_paths` | 双白名单（用户/路径），灰度次序：白名单 → 小比例 → 全量 |
+| `go_proto_base_url` | 默认 `http://aetrix-go-proto:18083` |
+
+**转发保真**（沿第 2 步）：`raw_path`＋query 逐字节转发、请求头除连接头外全量透传、请求体原样；响应状态码/头/体原样回传。
+
+**回落规则按片分级**（写面与读面不同，不许一刀切）：
+
+- 读片（S1/S2）：传输失败或 Go 5xx（响应头出前）→ 回落 Python；4xx 权威透传（同 readapi 口径）。
+- 小写面（S3）：仅「未派发」可回落；已派发结果未知 → 不重发、按 Go 返回的错误形状回 502 并记结构化日志待对账（收藏/置位类可由客户端重试自愈）。
+- 会话面（S4）：上报本身幂等（同键覆盖）且客户端会持续上报，允许传输失败回落 Python；但同一会话的 Playing/Stopped 不许跨实现混写造成节流游标错位——按 session_key 分桶黏住同一实现（分桶键含 session_key）。
+- PlaybackInfo（S5）：无写库副作用（预建会话除外）→ 可回落；预建开启时按 S4 同款黏性规则。
+- 认证（S6）：**不回落**。签发非幂等，结果未知时回落重签会多发令牌行；灰度只走白名单→全量两段（不设比例），Go 侧不可用即明确失败（客户端可重试登录，旧令牌不受影响）。
+- 流面（S7）：响应头出前可回落；出字节后不可回落（同中继口径）。
+
+**令牌校验的过渡形态**：S6 之前，proto 进程按 readapi-spec §4 口径只读复验（与 readapi 同一共享包），`last_used_at` touch 与设备 touch 的写仍由 Python 在鉴权依赖里先行完成（第 2 步既定形态：接线点在鉴权之后、handler 之前，副作用非承重）；S6 落地后 Go 侧接管 touch 写，Python 接线退场顺序在 S6 实施单里写明。
+
+## 6. 对拍判据（协议面从严：不一致即 bug，除 §9 登记项外零容忍）
+
+### 6.1 通则
+
+- **真客户端口径**：对拍语料从真实客户端请求形态构造（Rex / Reflix / SenPlayer / Infuse / 网页端），不许只用手写理想请求。语料构造法沿 readapi 第 2 步：夹具 DB＋种子语料＋同请求双发（Python 基线与 Go 各发一遍比对）。
+- **响应全等**：状态码全等；JSON 逐字段深比全等（字段集、值、类型）；已登记的序列化等价形（浮点 `25.0` vs `25`、URL 的 host:port 段）只许出现在 §9 登记项里，新增等价形必须先登记再放行。
+- **错误体逐字**：401 空 body（B2）、403 文案（付费墙可配文案与 `GATE_MESSAGE` 两条）、429 形状与 `Retry-After`、404 形状——逐字节比对。
+
+### 6.2 分片判据
+
+| 片 | 判据要点 |
+|---|---|
+| S1/S2 | §6.1 全等；静态面逐端点比对含大小写别名与双前缀四形态 |
+| S3 | 响应全等＋**DB 终态全等**（目标行逐字段比对，含时间戳的相对关系）；重复提交（连发两次）的终态与单次一致（幂等面） |
+| S4 | 脚本化上报序列（Playing→Progress×N→拖动→暂停→Progress→Stopped）双跑后：`emby_playback_sessions` 与 `emby_user_media_data` 终态逐字段全等（节流用冻结时钟夹具控制窗口）；守卫开/关两态各跑一遍；撞键并发序列终态一致 |
+| S5 | §6.3 门禁矩阵全过＋PlaybackInfo 响应全等（DirectPlayUrl 仅 host:port 段可差，签名值因同密钥同算法必须**逐字一致**——exp 同秒夹具下比对）＋MediaSources 逐字段全等 |
+| S6 | 登录矩阵：密码对/错、用户不存在、锁定中、限流中、黑名单命中（4 条生产规则＋代码默认 2 条＋空数组三态配置各一轮）、设备超限——状态码与响应体逐字全等；签发行格式与 Python 签发互认（Go 签发的令牌 Python 校验通过、反之亦然，用同一夹具 DB 双向验） |
+| S7 | 播放字节：Range 各形态（全量/首段/中段/尾段/超界）响应 SHA256 全等（同第 1 步中继判据）；字幕投递字节全等；File/Download 的头与字节全等（DV-1 的 302 目标 URL 逐字全等） |
+
+### 6.3 播放门禁判定矩阵（S5 硬门，不过不许开灰度）
+
+用户类 × 入口 × 签名态全组合夹具，逐格比对「放行/拒绝＋状态码＋文案」：
+
+- 用户类：无订阅、有效订阅、过期订阅、团队长（有资格）、团队成员、子账号（主账号有/无订阅两种）、staff 无订阅、staff 有订阅；开关维度：`subscription_required` 开/关、授权闸 env 开/关（关为生产态）。
+- 入口：PlaybackInfo、video_stream、File、字幕（字幕只有第一层，矩阵单独一列验证 DV-2）。
+- 签名态：无签名、有效已下发签名、过期签名、伪造签名、签名对应他人条目。
+- 预期基线以 Python 现行为准逐格生成，Go 结果与基线逐格全等才算过；矩阵同时充当红线 §1.2 第 1/2 条的回归测试，进 CI 常驻。
+
+## 7. 基准方法
+
+- 方法沿第 2 步 §20 与第 3 步各节：同机同夹具数据、顺序请求中位延迟（热身 20 次、采样 200 次）＋并发扫描（10/50/200）吞吐与错误率、进程 RSS 对比；生产灰度期用自然流量复测（生产同口径数字入本文件对应片小节）。
+- 分片关注点：S4 上报写路径吞吐（次/秒，含节流开销）；S5 PlaybackInfo 端到端延迟分解（门禁判定/签名/组装各段）；S6 登录延迟（含密码校验成本，两边同算法同参数比对）与令牌校验单次成本；S7 首字节时间（TTFB）与中继基线对比（不许劣于第 1 步生产基线）。
+- 诚实分解纪律（第 3 步教训）：基准差必须分解到来源（密码哈希、DB 往返、序列化各占多少），不许只报总账；机器被抢占时的数字不作数，空闲复测后入档。
+
+## 8. 强化小阶段（每片对拍过后、同片内完成；只做 Python 做不动的事）
+
+| 片 | 强化项 |
+|---|---|
+| S2 | 只读面进程内缓存扩面评估：把 readapi §20 已验证的缓存形态（快照类 TTL 缓存）扩到 facet 列表类端点，逐项写明串人风险判定，不收的写明理由 |
+| S4 | 进度上报合并写：同 session_key 的高频 Progress 在 Go 侧有界合并（bounded coalescing，材质性事件不合并、立即落行），DB 写次数以基准数字验收（目标：同等上报量下写次数显著低于 Python 节流口径且终态不变） |
+| S5 | 门禁判定缓存：`(user, 资格面)` 判定结果进程内缓存，失效上界取订阅 `end_date` 与短 TTL 两者更早者；团队资格变更的可见延迟写明上限。签名签发为纯计算，无 DB 往返（与 Python 同为纯计算，基准验证不回退） |
+| S6 | 令牌校验缓存：令牌行校验结果短 TTL 缓存＋吊销即时失效通道（吊销写点同进程直接失效；跨进程吊销的可见延迟写明上限并进 §9 登记）；登录限流用 `x/time/rate` 令牌桶替代固定窗口计数（行为对拍以「同等请求序列下放行集合一致」为准，边界差异登记） |
+| S7 | 流编排与中继同进程化评估：编排迁 Go 后，挂载腿字节可走进程内直调（省一跳内网转发），以 TTFB 基准决定是否落地；不落地也要把数字写回本节 |
+
+## 9. 偏差登记（预登记；实施中新增偏差逐条追加，格式：编号/现象/原因/处置）
+
+| 编号 | 偏差 | 处置 |
+|---|---|---|
+| DV-1 | `Items/{id}/File` 对 Drive 条目返回 302 到谷歌直链（台账 L-006，P3）——与「播放走中继」红线的边界：红线管流端点主路，File 端点此分支是既存例外且近 2h 生产日志 0 命中 | S7 对拍**原样保留**（302 目标逐字全等）；改不改是产品定夺，不在迁移内顺手改 |
+| DV-2 | 字幕投递只过付费墙（第一层）、不过资格门（第二层） | 原样保留；§6.3 矩阵单独验证此不对称 |
+| DV-3 | 两层门 staff 口径相反：付费墙豁免 staff、资格门不豁免 | 原样保留两层；净效果＝管理员不豁免（红线），靠执法点两层都过保证 |
+| DV-4 | 一等会话预建 env 默认关；若生产亦为关，该路径在生产是未启用代码 | S4/S5 对拍以关态为生产基线；开态只做夹具对拍，不在迁移中顺手开启 |
+| DV-5 | 防盗链总开关的写路径已摘面板走 env、读路径是 store 热读（env 覆盖优先） | Go 侧按同一读口径实现（env 优先＋SystemConfig 热读），不恢复面板写 |
+
+## 10. cedar-stack 配套闸门需求清单（实施期逐片开 cedar PR，形态照 #590/#593）
+
+1. `config_schema.py` 注册 `go_proto` 家族全键（§5），管理端可见可改（照 `GO_RELAY_CONFIG_SCHEMA`）。
+2. `backend/emby_server/go_proto.py` 接线模块（转发＋分桶＋回落，照 `go_readapi.py` 467 行形态），两进程（EM/EA）共用同一接线，不写第二份。
+3. 分片接线点：S1/S2 在各 handler 顶部（鉴权依赖之后，照 readapi 接线位）；S3 写面 handler；S4 在 `session_routes` 包装层（键归一化之后、compat 本体之前）；S5 在 `playback_info` 顶部；S6 在 `authenticate_by_name` 顶部且 Python 侧须有「Go 已签发则不重复签发」的互斥（按 §5 不回落规则，接线只做整端点切换）；S7 在 `video_stream`/`video_hls`/`item_file`/`download`/`_serve_subtitle` 五处。
+4. EA 进程复核：接线在共享包内则 EA 自动生效，S1 实施单里实测 EA :8001 同请求走 Go 并回填结果。
+5. 新键同步 `env.example` 与配置文档（r44 envdoc 门禁口径）；新进程部署产物照第 2 步 §19 形态补 compose 文件与 `.env.go-proto`（内网 :18083 不发布）。
+6. Python 侧冻结纪律：本步各片对应的 Python 面自该片开工起只修 P0/P1 且两边同步（GOAL.md 总纪律）。
+
+## 11. 未查 / 未知项
+
+1. **有效路由全清单未逐条生成**：装饰器 248 处经 installer 替换、双前缀、别名后的有效路由表未从运行期导出；inventory.md §7 已预告此项为第 5 步开工前置——S1 实施单第一步从运行中的 app 导出全表做对拍基线。
+2. 搜索面（A15）未逐项核：`Search/Hints` 等的入口与 EA 先注册顺序对 EM 进程的影响未查。
+3. 令牌吊销写点未逐项核：改密全量吊销、管理端踢除、用户自助登出的全部调用点只确认机制（`is_revoked` 翻转），未逐点列表。
+4. 生产开关现值未核：`PLAY_SESSION_FIRST_CLASS_ENABLED`、`PLAY_VARIANTS_ENABLED` 在生产 .env 的取值（本单不动生产，未查）；S4/S5 开工前只读核一次。
+5. 播放编排簇（§2F）未逐文件细盘：10 个文件的职责边界以簇为粒度，S5/S7 开工前补细盘（尤其 `delivery_plan` 的预计算失效口径）。
+6. EM 与 EA 的生产流量分工未核：两进程同挂协议面，真实客户端各走哪个进程、灰度接线是否两边都要验，未查（S1 复核项）。
+7. 字幕的「列表/搜索」端点未在路由 grep 中出现（只有 Stream 投递）——是否存在非装饰器注册的挂载，未查。
+8. `can_play` 中子账号附加判定（主账号套餐 `sub_account_limit>0`）与 `view_grant` 子账号回落的交互矩阵未逐格推演，留待 §6.3 矩阵夹具生成时以 Python 现行为准落实。
