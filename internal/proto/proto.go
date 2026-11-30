@@ -2,8 +2,10 @@
 // 实现。S1 落静态兼容面：无状态、无用户数据写的兼容性端点群 +
 // A3 用户面只读三件；S2 落未迁只读面（规格 A5）：相似/祖先/主题
 // 等条目附属只读端点、分类与分面列表、片段读口、缺集与建议、
-// 多版本与剧集组。响应形状逐字对齐 Python 现行实现（含错误体
-// 与状态码）。
+// 多版本与剧集组；S3 落用户数据小写面（规格 A7/A3 Policy 写/
+// A6 写面）：收藏/已看/评分/隐藏/偏好、Policy 写、片段写、剧集
+// 组选择、库刷新、转码空壳。响应形状逐字对齐 Python 现行实现
+// （含错误体与状态码）。
 //
 // 基础实现不另立第二套：令牌校验、SystemConfig 热读、clientBaseURL
 // 口径全部经 internal/readapi 的导出桥（bridge.go）复用第 2 步的
@@ -30,6 +32,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
 	wtmdb "github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
 
@@ -61,19 +64,31 @@ type Server struct {
 	// 300 秒、facets.kind_values 600 秒；载荷无用户维度，
 	// 串人风险判定见 s2_facets.go 文件头）。
 	facets *facetCache
+
+	// scanBridge 是 S3 Library/Refresh 的扫描入队桥（与第 4 步
+	// 工人侧同一 drivechanges.RedisBridge 实现）；REDIS_URL 未
+	// 配时 redis 为 nil，入队恒错、handler 回 500 纯文本（与
+	// Python 侧 Redis 不可用时 push_scan_request 抛错同口径）。
+	scanBridge *drivechanges.RedisBridge
 }
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
 func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	log := slog.Default().With("service", "proto")
+	redisMini, err := workers.RedisFromURL(cfg.Get("REDIS_URL", ""))
+	if err != nil {
+		log.Warn("redis url invalid, scan bridge disabled", "error", err)
+		redisMini = nil
+	}
 	return &Server{
-		pool:     pool,
-		cfg:      cfg,
-		shared:   readapi.New(pool, cfg),
-		log:      log,
-		logoFile: resolveLogoFile(cfg),
-		tmdb:     wtmdb.New(cfg, workers.NewSysConfig(pool), nil),
-		facets:   newFacetCache(cfg),
+		pool:       pool,
+		cfg:        cfg,
+		shared:     readapi.New(pool, cfg),
+		log:        log,
+		logoFile:   resolveLogoFile(cfg),
+		tmdb:       wtmdb.New(cfg, workers.NewSysConfig(pool), nil),
+		facets:     newFacetCache(cfg),
+		scanBridge: drivechanges.NewRedisBridge(redisMini),
 	}
 }
 
@@ -103,6 +118,17 @@ type route struct {
 	h       handlerFunc
 }
 
+// bodyParamMethods 是带 FastAPI Body(...) 参数的路由（裸 pattern
+// → 方法集）：这些方法的请求体须在鉴权之前做 JSON 语法预解析
+// （语法错 422 json_invalid 先于 401，见 pyvalue.go 的
+// parseBodyParam）。单独成表，避免给 route 加字段而改动全部既有
+// 字面量。
+var bodyParamMethods = map[string]map[string]bool{
+	"/Items/{item_id}/IntroMarkers":                       {http.MethodPost: true},
+	"/Items/{item_id}/IntroMarkers/{segment_id}/suppress": {http.MethodPost: true},
+	"/Items/{item_id}/EpisodeGroupSelection":              {http.MethodPut: true},
+}
+
 func getOnly() map[string]bool { return map[string]bool{http.MethodGet: true, http.MethodHead: true} }
 
 // routeHandler 还原 ServeMux 的 PathValue 参数，并保持 FastAPI 的
@@ -122,6 +148,16 @@ func (s *Server) routeHandler(rt route) http.HandlerFunc {
 		params := make(map[string]string, len(names))
 		for _, n := range names {
 			params[n] = r.PathValue(n)
+		}
+		// Body 预解析（先于鉴权）：只有带 Body(...) 参数的方法才
+		// 触发；语法错立即 422，不走到鉴权与 handler。
+		if m := bodyParamMethods[rt.pattern]; m != nil && m[r.Method] {
+			bp, verr := parseBodyParam(r)
+			if verr != nil {
+				writeValidation422(w, []validationError{*verr})
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), ctxBodyKey{}, bp))
 		}
 		if rt.auth {
 			user, status, detail := s.shared.Authenticate(r.Context(), r)
@@ -144,8 +180,8 @@ func authUser(r *http.Request) *readapi.User {
 	return u
 }
 
-// Handler 构建 S1 全部路由（/emby 前缀与裸路径双注册，与 Python
-// 一致；小写别名单独登记，与有效路由表逐条对齐）。
+// Handler 构建 S1–S3 全部路由（/emby 前缀与裸路径双注册，与
+// Python 一致；小写别名单独登记，与有效路由表逐条对齐）。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	both := func(rt route) {
@@ -193,7 +229,9 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Users/Me", getOnly(), true, s.handleUsersMe})
 	both(route{"/Users", getOnly(), true, s.handleUsersList})
 	both(route{"/Users/{user_id}", getOnly(), true, s.handleGetUser})
-	both(route{"/Users/{user_id}/Policy", getOnly(), true, s.handleGetUserPolicy})
+	// Policy：GET/HEAD 走 S1 读口，POST 走 S3 写口（消除 DV-6），
+	// 同 pattern 按方法分发（ServeMux 同 pattern 注册两次会 panic）。
+	both(route{"/Users/{user_id}/Policy", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleUserPolicy})
 
 	// ---- A5 未迁只读面（S2，需鉴权） ----
 	// 条目附属：相似（四前缀同 handler）、祖先、恒空集族、缩略图集。
@@ -216,9 +254,10 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Items/{item_id}/AlternateVersions", getOnly(), true, s.handleAlternateVersions})
 	both(route{"/Items/{item_id}/EpisodeGroups", getOnly(), true, s.handleEpisodeGroups})
 	both(route{"/EpisodeGroups/{group_id}", getOnly(), true, s.handleEpisodeGroupDetail})
-	// 片段读口（写口属 S3，本批不注册 → 405，见规格 DV-9）。
+	// 片段读口（S2）与写口（S3：POST 创建，按方法分发；DELETE /
+	// suppress 是独立 pattern，见下方 S3 区；DV-9 由此消除）。
 	both(route{"/MediaSegments/{item_id}", getOnly(), true, s.handleMediaSegments})
-	both(route{"/Items/{item_id}/IntroMarkers", getOnly(), true, s.handleIntroMarkers})
+	both(route{"/Items/{item_id}/IntroMarkers", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleIntroMarkers})
 	// 分类与分面列表、人物。
 	both(route{"/Genres", getOnly(), true, s.handleGenres})
 	both(route{"/Genres/{name}", getOnly(), true, s.handleGenreByName})
@@ -233,6 +272,25 @@ func (s *Server) Handler() http.Handler {
 	// 缺集与建议。
 	both(route{"/Shows/{item_id}/MissingEpisodes", getOnly(), true, s.handleMissingEpisodes})
 	both(route{"/Users/{user_id}/Suggestions", getOnly(), true, s.handleSuggestions})
+
+	// ---- A7/A3/A6 用户数据小写面（S3，需鉴权） ----
+	// 收藏与已看：POST 与 DELETE 同 pattern，按方法分发。
+	both(route{"/Users/{user_id}/FavoriteItems/{item_id}", map[string]bool{http.MethodPost: true, http.MethodDelete: true}, true, s.handleFavoriteItems})
+	both(route{"/Users/{user_id}/PlayedItems/{item_id}", map[string]bool{http.MethodPost: true, http.MethodDelete: true}, true, s.handlePlayedItems})
+	both(route{"/Users/{user_id}/Items/{item_id}/Rating", map[string]bool{http.MethodPost: true}, true, s.handleRating})
+	both(route{"/Users/{user_id}/Items/{item_id}/HideFromResume", map[string]bool{http.MethodPost: true}, true, s.handleHideFromResume})
+	// 偏好：不持久化，GET 与 POST 同形状分发。
+	both(route{"/DisplayPreferences/users", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleDisplayPrefsUsers})
+	both(route{"/DisplayPreferences/{pref_id}", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleDisplayPrefsByID})
+	// 片段写口：删除与禁用。
+	both(route{"/Items/{item_id}/IntroMarkers/{segment_id}", map[string]bool{http.MethodDelete: true}, true, s.handleIntroMarkerDelete})
+	both(route{"/Items/{item_id}/IntroMarkers/{segment_id}/suppress", map[string]bool{http.MethodPost: true}, true, s.handleIntroMarkerSuppress})
+	// 剧集组选择。
+	both(route{"/Items/{item_id}/EpisodeGroupSelection", map[string]bool{http.MethodPut: true}, true, s.handleEpisodeGroupSelection})
+	// 库刷新与转码空壳。
+	both(route{"/Library/Refresh", map[string]bool{http.MethodPost: true}, true, s.handleLibraryRefresh})
+	both(route{"/Videos/ActiveEncodings", map[string]bool{http.MethodDelete: true}, true, s.handleDeleteActiveEncodings})
+	both(route{"/Videos/ActiveEncodings/Delete", map[string]bool{http.MethodPost: true}, true, s.handleDeleteActiveEncodings})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")

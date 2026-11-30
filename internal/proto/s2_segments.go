@@ -211,7 +211,7 @@ type introMarkersResult struct {
 // 全部行（含 suppressed）按下发顺序排序——(SEGMENT_TYPES 序，
 // 未知 99；来源 rank，未知 99)，同键保持 id 序（Python 的
 // 稳定排序基序是 DB 默认序，这里以 id 序为确定性基序）。
-func (s *Server) handleIntroMarkers(w http.ResponseWriter, r *http.Request, params map[string]string) {
+func (s *Server) handleIntroMarkersRead(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	item := s.requireItem(w, r, params["item_id"])
 	if item == nil {
 		return
