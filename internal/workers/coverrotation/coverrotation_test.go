@@ -1,0 +1,227 @@
+package coverrotation
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+	"time"
+)
+
+func sp(s string) *string { return &s }
+func bp(b bool) *bool     { return &b }
+
+func TestCoverSourceOf(t *testing.T) {
+	cases := []struct {
+		name string
+		lib  Library
+		want string
+	}{
+		{"explicit upload", Library{CoverSource: sp("upload"), CoverPath: sp("library-covers/a.webp")}, SourceUpload},
+		{"explicit generated wins over no template", Library{CoverSource: sp("generated"), CoverPath: sp("x")}, SourceGenerated},
+		{"explicit trimmed", Library{CoverSource: sp(" upload "), CoverPath: sp("x")}, SourceUpload},
+		{"unknown explicit falls through to inference", Library{CoverSource: sp("weird"), CoverPath: sp("x"), CoverTemplate: sp("poster")}, SourceGenerated},
+		{"null + no cover", Library{}, ""},
+		{"null + cover + template", Library{CoverPath: sp("x"), CoverTemplate: sp("poster")}, SourceGenerated},
+		{"null + cover + no template", Library{CoverPath: sp("x")}, SourceUpload},
+		{"null + empty cover path + template", Library{CoverPath: sp(""), CoverTemplate: sp("poster")}, ""},
+	}
+	for _, c := range cases {
+		if got := CoverSourceOf(c.lib); got != c.want {
+			t.Errorf("%s: CoverSourceOf = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestHasManualCover(t *testing.T) {
+	if !HasManualCover(Library{CoverSource: sp("upload"), CoverPath: sp("x")}) {
+		t.Error("explicit upload with cover should be manual")
+	}
+	if HasManualCover(Library{CoverSource: sp("upload")}) {
+		t.Error("upload source but no cover file should not be manual")
+	}
+	if HasManualCover(Library{CoverPath: sp("x"), CoverTemplate: sp("poster")}) {
+		t.Error("inferred generated should not be manual")
+	}
+}
+
+func TestCoverRefreshModeOf(t *testing.T) {
+	cases := []struct {
+		name string
+		lib  Library
+		want string
+	}{
+		{"explicit daily", Library{CoverRefreshMode: sp("daily")}, ModeDaily},
+		{"explicit off beats auto_regen", Library{CoverRefreshMode: sp("off"), CoverAutoRegen: true}, ModeOff},
+		{"null + auto_regen", Library{CoverAutoRegen: true}, ModeOnNew},
+		{"null + no auto_regen", Library{}, ModeOff},
+		{"unknown + auto_regen", Library{CoverRefreshMode: sp("weekly"), CoverAutoRegen: true}, ModeOnNew},
+	}
+	for _, c := range cases {
+		if got := CoverRefreshModeOf(c.lib); got != c.want {
+			t.Errorf("%s: CoverRefreshModeOf = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRotationDue(t *testing.T) {
+	now := time.Date(2026, 12, 1, 6, 30, 0, 0, time.Local)
+	if !rotationDue("2026-11-30", now, 5) {
+		t.Error("after hour + yesterday marker should be due")
+	}
+	if rotationDue("2026-12-01", now, 5) {
+		t.Error("already ran today should not be due")
+	}
+	if rotationDue("", time.Date(2026, 12, 1, 4, 0, 0, 0, time.Local), 5) {
+		t.Error("before hour should not be due")
+	}
+	if !rotationDue("", now, 5) {
+		t.Error("no marker + after hour should be due")
+	}
+	if !rotationDue(" 2026-11-30 ", now, 5) {
+		t.Error("marker with spaces should be trimmed (Python .strip via _last_run_date)")
+	}
+}
+
+func TestSelectLibraries(t *testing.T) {
+	libs := []Library{
+		{ID: 1, CoverRefreshMode: sp("daily"), CoverTemplate: sp("poster")},
+		{ID: 2, CoverRefreshMode: sp("daily"), CoverTemplate: sp("poster"), CoverSource: sp("upload"), CoverPath: sp("x")},
+		{ID: 3, CoverRefreshMode: sp("daily")},
+		{ID: 4, CoverRefreshMode: sp("on_new"), CoverTemplate: sp("poster")},
+		{ID: 5, CoverRefreshMode: sp("daily"), CoverTemplate: sp("visual")},
+		{ID: 6, CoverRefreshMode: sp("daily"), CoverTemplate: sp("filmstrip")},
+	}
+	got := selectLibraries(libs, 200)
+	if len(got) != 3 || got[0].ID != 1 || got[1].ID != 5 || got[2].ID != 6 {
+		t.Fatalf("selected = %v, want ids [1 5 6]", got)
+	}
+	got = selectLibraries(libs, 2)
+	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 5 {
+		t.Fatalf("capped selected = %v, want ids [1 5]", got)
+	}
+}
+
+// fakeStore 是内存 Store：libs 按 id 升序返回，SaveCover 记录写回。
+type fakeStore struct {
+	lastRun  string
+	libs     []Library
+	saved    map[int64]string
+	posters  map[int64][]string
+	backdrop map[int64]string
+}
+
+func (f *fakeStore) LastRunDate(context.Context) (string, error) { return f.lastRun, nil }
+func (f *fakeStore) SetLastRunDate(_ context.Context, day string) error {
+	f.lastRun = day
+	return nil
+}
+func (f *fakeStore) ListLibraries(context.Context) ([]Library, error) { return f.libs, nil }
+func (f *fakeStore) GetLibrary(_ context.Context, id int64) (*Library, error) {
+	for _, lib := range f.libs {
+		if lib.ID == id {
+			l := lib
+			return &l, nil
+		}
+	}
+	return nil, nil
+}
+func (f *fakeStore) PickPosters(_ context.Context, lib Library, limit int) ([]string, error) {
+	p := f.posters[lib.ID]
+	if len(p) > limit {
+		p = p[:limit]
+	}
+	return p, nil
+}
+func (f *fakeStore) PickBackdrop(_ context.Context, lib Library) (string, error) {
+	return f.backdrop[lib.ID], nil
+}
+func (f *fakeStore) SaveCover(_ context.Context, id int64, rel string) (string, error) {
+	if f.saved == nil {
+		f.saved = map[int64]string{}
+	}
+	old := ""
+	for i, lib := range f.libs {
+		if lib.ID == id {
+			old = strVal(lib.CoverPath)
+			f.libs[i].CoverPath = sp(rel)
+			src := SourceGenerated
+			f.libs[i].CoverSource = &src
+		}
+	}
+	f.saved[id] = rel
+	return old, nil
+}
+
+type fakeRenderer struct{ nilFor map[int64]bool }
+
+func (f fakeRenderer) RenderCover(_ context.Context, _ Store, lib Library) ([]byte, error) {
+	if f.nilFor[lib.ID] {
+		return nil, nil
+	}
+	return []byte("webp-bytes"), nil
+}
+
+func testConfig(t *testing.T) Config {
+	t.Helper()
+	return Config{
+		CheckInterval:  time.Minute,
+		RotationHour:   5,
+		MaxLibsPerRun:  200,
+		MinIntervalSec: 0,
+		Concurrency:    1,
+		ImageDir:       t.TempDir(),
+	}
+}
+
+func TestRunBatchFlow(t *testing.T) {
+	store := &fakeStore{
+		lastRun: "2026-11-30",
+		libs: []Library{
+			{ID: 1, GUID: "g1", Name: "A", CoverRefreshMode: sp("daily"), CoverTemplate: sp("poster")},
+			{ID: 2, GUID: "g2", Name: "B", CoverRefreshMode: sp("daily"), CoverTemplate: sp("poster")},
+			{ID: 3, GUID: "g3", Name: "C", CoverRefreshMode: sp("daily"), CoverTemplate: sp("poster"), CoverSource: sp("upload"), CoverPath: sp("x")},
+			{ID: 4, GUID: "g4", Name: "D", CoverRefreshMode: sp("off"), CoverTemplate: sp("poster")},
+		},
+	}
+	r := New(testConfig(t), store, fakeRenderer{nilFor: map[int64]bool{2: true}}, slog.Default())
+	now := time.Date(2026, 12, 1, 6, 0, 0, 0, time.Local)
+	res, err := r.RunBatch(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Due || res.Selected != 2 || res.Rendered != 1 || res.Failed != 1 {
+		t.Fatalf("res = %+v, want due selected=2 rendered=1 failed=1", res)
+	}
+	if store.lastRun != "2026-12-01" {
+		t.Fatalf("marker = %q, want 2026-12-01 (marked even with a failed render)", store.lastRun)
+	}
+	if store.saved[1] == "" {
+		t.Error("library 1 should have been saved")
+	}
+	if store.saved[2] != "" {
+		t.Error("library 2 (render nil) must not be saved")
+	}
+	// 同一天第二轮：不再到期。
+	res, err = r.RunBatch(context.Background(), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Due {
+		t.Error("second run same day should not be due")
+	}
+}
+
+func TestRunBatchNotDueBeforeHour(t *testing.T) {
+	store := &fakeStore{lastRun: "2026-11-30"}
+	r := New(testConfig(t), store, fakeRenderer{}, slog.Default())
+	res, err := r.RunBatch(context.Background(), time.Date(2026, 12, 1, 4, 0, 0, 0, time.Local))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Due {
+		t.Error("before rotation hour should not be due")
+	}
+	if store.lastRun != "2026-11-30" {
+		t.Error("marker must not move when not due")
+	}
+}
