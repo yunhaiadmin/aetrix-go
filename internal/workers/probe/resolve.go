@@ -103,7 +103,7 @@ type rcloneConfig struct {
 func buildProvider(m *MountRow, cfg Config) (provider, error) {
 	switch m.MountType {
 	case "local":
-		return &localProvider{root: m.Path, ua: cfg.MountUA}, nil
+		return &localProvider{root: m.Path, ua: cfg.MountUA, cfg: cfg}, nil
 	case "rclone":
 		var rc rcloneConfig
 		if s := strings.TrimSpace(m.Config); s != "" {
@@ -140,9 +140,13 @@ func buildProvider(m *MountRow, cfg Config) (provider, error) {
 			rcUser:   user, rcPass: pass,
 			binPath: rc.BinPath, configPath: rc.ConfigPath,
 		}, nil
+	case "drive":
+		// D-1 结案（第 4 步 S0）：凭据层（internal/driveauth）已落地，
+		// Drive 挂载 provider 在 drive.go；无凭据层注入时仍 deferred。
+		return newDriveProvider(m, cfg)
 	default:
-		// 115 / drive / yun139：第 4 步供给侧子系统（凭据池/换链），
-		// 本步未移植（规格 §10.6 偏差 D-1）。
+		// 115 / yun139：第 4 步供给侧子系统（换链/凭据），本步未移植
+		// （规格 §10.6 偏差 D-1；115 已按 §3.3 改记不搬、代码保留）。
 		return nil, ErrProviderDeferred
 	}
 }
@@ -152,6 +156,7 @@ func buildProvider(m *MountRow, cfg Config) (provider, error) {
 type localProvider struct {
 	root string
 	ua   string
+	cfg  Config
 }
 
 func (p *localProvider) ResolvePlayTarget(_ context.Context, rel string) (*PlayTarget, error) {
@@ -178,7 +183,11 @@ func (p *localProvider) ResolveFinal(ctx context.Context, rel string) (*PlayTarg
 		if err != nil {
 			return nil, &MountError{Msg: fmt.Sprintf("读取 STRM 文件失败: %s (%v)", path, err)}
 		}
-		return StrmPlayTarget(string(content), path, p.ua)
+		target, err := StrmPlayTarget(string(content), path, p.ua)
+		if err != nil {
+			return nil, err
+		}
+		return attachDriveAuth(ctx, p.cfg, target), nil
 	}
 	return p.ResolvePlayTarget(ctx, rel)
 }
@@ -220,9 +229,9 @@ func StrmURL(content string) string {
 }
 
 // StrmPlayTarget 把 .strm 内容解析成播放目标（mounts._strm_play_target）：
-// 无可用直链 → MountError；有则校验后返回 url 目标（Drive 链接本应附
-// SA Bearer 头，Go 侧无 drive_auth 子系统，只附 UA——规格 §10.6
-// 偏差 D-3）。
+// 无可用直链 → MountError；有则校验后返回 url 目标。本函数只附 UA；
+// Drive 链接的 SA Bearer 头由调用方经 attachDriveAuth 补齐（规格
+// §10.6 偏差 D-3 已结案：第 4 步 S0 接线 internal/driveauth）。
 func StrmPlayTarget(content, pathHint, ua string) (*PlayTarget, error) {
 	raw := StrmURL(content)
 	if raw == "" {
@@ -313,7 +322,11 @@ func (p *rcloneProvider) ResolveFinal(ctx context.Context, rel string) (*PlayTar
 		if err != nil {
 			return nil, err
 		}
-		return StrmPlayTarget(text, p.target(rel), p.cfg.MountUA)
+		target, err := StrmPlayTarget(text, p.target(rel), p.cfg.MountUA)
+		if err != nil {
+			return nil, err
+		}
+		return attachDriveAuth(ctx, p.cfg, target), nil
 	}
 	return p.ResolvePlayTarget(ctx, rel)
 }
@@ -638,6 +651,7 @@ func (r *Resolver) ResolveProbeInput(ctx context.Context, item *ItemRow) (*Resol
 			// Python 口径：STRM 解析异常按 classify_resolve_error 归类。
 			return nil, ClassifyResolveError(err), nil
 		}
+		target = attachDriveAuth(ctx, r.cfg, target)
 		if target == nil || target.Kind != "url" {
 			return nil, "", nil
 		}
@@ -699,7 +713,7 @@ func (r *Resolver) ResolvePlayTarget(ctx context.Context, filePath string) (*Pla
 	if target == nil {
 		return nil, &MountError{Msg: "无法解析播放地址"}
 	}
-	return target, nil
+	return attachDriveAuth(ctx, r.cfg, target), nil
 }
 
 // IsRemoteKey 对应 probe_worker.is_remote_key（带进程内缓存）：

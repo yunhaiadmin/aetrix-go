@@ -453,7 +453,10 @@ episode_still 批次（第 3 步第三个工人）。
 
 - D-1 凭据型 provider 未移植：Pan115（Cookie/换链）、Drive
   （SA 池）、yun139 的 resolve 依赖第 4 步凭据子系统，本批未
-  搬。Go 侧处置：这类挂载的条目在解析期返回内部 kind=deferred，
+  搬。**【2026-11-30 第 4 步 S0 结案标注】Drive 部分已结案：
+  `internal/driveauth` 落地并给 probe 补上 Drive provider 接线
+  （见 scan-scrape-spec §3.4）；Pan115 按 §3.3 改记不搬（供给
+  下线）；yun139 按 §3.3 缩减继续挂账。** Go 侧处置：这类挂载的条目在解析期返回内部 kind=deferred，
   processItem 无损放回 pending（不计 attempts、不写
   probe_last_error），仅进程内计数。生产现行 storage_mounts
   只有 rclone 两条（MP/paul_emby），对当前生产队列无实际影响；
@@ -462,9 +465,14 @@ episode_still 批次（第 3 步第三个工人）。
   记账（Python 会取 SA token 探活、无 token 时记
   credential_error）。若按 Python 落账会把未移植凭据误报成
   变体不可用，故宁可不记；待 drive_auth 移植后对齐。
+  **【2026-11-30 第 4 步 S0 结案】drive_auth 已落地，
+  variantprobe 已注入 SA 池：drive 目标走 Bearer 头探活、
+  无 token 时按 Python 口径记 credential_error，本条结案。**
 - D-3 .strm 与 Drive 目标的 SA Bearer 头缺失：Go 只附
   User-Agent（MOUNT_UA env 链已对齐）；私有 Drive 文件经 .strm
   探测会拿到登录页/403 走长退避，不会误判死。
+  **【2026-11-30 第 4 步 S0 结案】StrmPlayTarget 三处调用点已
+  统一经 attachDriveAuth 附 SA Bearer 头，本条结案。**
 - D-4 validate_remote_url 不做 DNS pinning（Python 返回 pinning
   结果但探测链不消费），校验口径（scheme/内嵌凭据/私网拒绝）
   一致。

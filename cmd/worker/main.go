@@ -116,6 +116,22 @@ func main() {
 			redis, log))
 	}
 
+	// 第 4 步 S0 凭据地基（internal/driveauth）：PROBE / VARIANT_PROBE
+	// 任一点亮时建全进程共享的 SA 池（E1），并挂 premint 启动钩子
+	// （E2）。QPS 配置来源用一个独立小连接池读 system_configs。
+	var driveAuth probe.DriveAuth
+	if taskEnabled(cfg, "PROBE") || taskEnabled(cfg, "VARIANT_PROBE") || taskEnabled(cfg, "EPISODE_STILL") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "DRIVEAUTH")
+		if err != nil {
+			log.Error("driveauth pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		driveAuth = buildDriveAuth(ctx,
+			func(k string) string { return cfg.Get(k, "") },
+			workers.NewSysConfig(pool))
+	}
+
 	// 第二个工人：媒体信息探测（规格 §10），含变体可用性探活。
 	if taskEnabled(cfg, "PROBE") {
 		pool, err := runnerPool(ctx, dbURL, cfg, "PROBE")
@@ -125,6 +141,7 @@ func main() {
 		}
 		pools = append(pools, pool)
 		pcfg := probe.ConfigFromEnv(cfg)
+		pcfg.DriveAuth = driveAuth
 		sup.Register(probe.New(
 			pcfg,
 			probe.NewPgStore(pool, pcfg, log),
@@ -140,11 +157,13 @@ func main() {
 		pools = append(pools, pool)
 		vcfg := variantprobe.ConfigFromEnv(cfg)
 		pcfg := probe.ConfigFromEnv(cfg)
+		pcfg.DriveAuth = driveAuth
 		pstore := probe.NewPgStore(pool, pcfg, log)
 		sup.Register(variantprobe.New(
 			vcfg,
 			variantprobe.NewPgStore(pool, vcfg.FailureThreshold),
 			probe.NewResolver(pstore, pcfg),
+			driveAuth,
 			log))
 	}
 
@@ -157,6 +176,7 @@ func main() {
 		}
 		pools = append(pools, pool)
 		pcfg := probe.ConfigFromEnv(cfg)
+		pcfg.DriveAuth = driveAuth
 		pstore := probe.NewPgStore(pool, pcfg, log)
 		sup.Register(episodestill.New(
 			episodestill.ConfigFromEnv(cfg),
