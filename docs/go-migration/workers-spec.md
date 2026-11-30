@@ -59,13 +59,13 @@ worker 上下文子集；monolith 上下文是另一子集，搬迁以 worker �
 | 29 | cover_daily_rotation | `system_configs.library_cover_daily_rotation_last_date` | 每日调度 | **3** | 现行无启停开关 → 需配套 env 闸（§6 清单 4） |
 | 30 | （非注册表）scan_queue 消费者 | Redis 扫描队列 | worker.py 直挂消费 | 4 | — |
 | 31 | （非注册表）p115 sidecar 监督 | 进程守护 | worker.py 直挂 | 4 | — |
-| 32 | janitor 内钩子：缩略图补生成 | `system_configs.thumb_backfill_last_id` 水位＋`emby_items` | 每维护周期一批（条数/240s 双限），扫描中/前台活跃让路 | **3（后批）** | 钩子无独立开关 → 需配套闸（§6 清单 1） |
+| 32 | janitor 内钩子：缩略图补生成 | `system_configs.thumb_backfill_last_id` 水位＋`emby_items` | 每维护周期一批（条数/240s 双限），扫描中/前台活跃让路 | **3（第四个，§12）** | 独立闸已由 cedar-stack PR #589 落地（`EMBY_THUMB_BACKFILL_IN_JANITOR`） |
 | 33 | janitor 内钩子：WebP 存量转换 | `system_configs.webp_backfill_last_id` 水位＋`emby_items.poster_path/backdrop_path` | 同上，与 #32 共用让路时机 | **3（试点，本单）** | 同 #32（§6 清单 1）；切换前互斥靠该闸 |
 | 34 | janitor 内钩子：缩略图预热队列 | 进程内队列（image_store._THUMB_QUEUE），由落图路径入队 | 单线程消费 | 备注 | 进程内队列无法跨进程认领；Go 侧对应物是 readapi 进程内预热（第 2 步已接变体生成），不进 worker 进程搬迁范围 |
 
 第 3 步内部顺序（§5 详述）：WebP 存量转换（试点）→ probe（＋变体探活）→
-episode_still → 字幕扫描/缺集/人物刷新/封面镜像/封面轮换/投影重建 → 缩略图
-补生成 → janitor 本体。
+episode_still → 缩略图补生成 → 字幕扫描/缺集/人物刷新/封面镜像/封面轮换/
+投影重建 → janitor 本体。
 
 ## 3. Go 工人框架设计（cmd/worker ＋ internal/workers）
 
@@ -674,3 +674,130 @@ blurhash.go／pgstore.go／episodestill_test.go／testdata/），
   均在 /usr/bin）。镜像体积会涨，正确性优先。
 - 验收：新镜像 `docker run --rm <image> sh -c 'which ffmpeg ffprobe mediainfo'`
   三者均在位；切换后首轮 episode_still 有 landed 计数再算通。
+
+## 12. 缩略图补生成（thumb_backfill，第四个工人）
+
+实现：`internal/workers/thumbbackfill/`（thumbbackfill.go／
+thumb.go／pgstore.go＋单测 12 项）；`cmd/worker` 注册
+`GO_WORKER_THUMB_BACKFILL_ENABLED`（默认关）；对拍夹具
+`tools/workers-parity/thumbbackfill/`。
+
+### 12.1 语义对齐表
+
+Python 源：`backend/emby_server/image_store.py` 的
+`backfill_thumbnails(db, batch_size=200, max_seconds=240)`＋
+`backend/emby_server/maintenance.py` 约 690–745 行的 janitor
+钩子；测试钉死行为见 cedar-stack
+`tests/test_image_thumbnails.py`（分批续跑、远程 URL 跳过）。
+
+| # | 语义点 | Python 口径 | Go 口径 | 状态 |
+|---|--------|-------------|---------|------|
+| 1 | 调度 | janitor 每 600s 一轮调钩子 | Runner.Run 每 PollSeconds（默认 600s）一轮；ONCE 模式单轮 | 对齐 |
+| 2 | 总开关 | `EMBY_LOCALIZE_IMAGES`（默认关）或无引擎时返回空结果 | LocalizeEnabled（同键默认关）；无引擎概念（纯 Go 解码器常驻） | 对齐 |
+| 3 | 让路 | 扫描中跳过；前台活跃（`FOREGROUND_ACTIVE_SECONDS` 默认 60）跳过 | AnyScanning（`emby_libraries.is_scanning`）；ForegroundActive（同键） | 对齐 |
+| 4 | 水位 | `system_configs.thumb_backfill_last_id`，非法值按 0 | 同键；`workers.SysConfig` SetTx（upsert，description 只在插入时写） | 对齐 |
+| 5 | 认领 | `id > 水位 ORDER BY id LIMIT 500` 每块；每块后写水位＋commit；取空即 done | 同谓词同块大小；每块后 SaveWatermark；取空即 done | 对齐 |
+| 6 | 轮限 | batch_size 默认 200、max_seconds 默认 240 双限 | BatchSize 默认 200（钳 [1,2000]）、MaxSeconds 默认 240 | 对齐 |
+| 7 | 计数 | processed/generated/skipped/last_id/done；generated 以条目计（任一变体落盘/已存在即 generated） | 同口径 | 对齐 |
+| 8 | 档位 | `EMBY_THUMB_WIDTHS` 默认 "160,320,600,640,1280"，每档钳 1..`EMBY_THUMB_MAX_DIM`（默认 4096）、去重保序，全非法回落 [320] | thumbWidths 同口径 | 对齐 |
+| 9 | 宽度吸附 | `_snap_to_configured_width`：命中原值，否则不小于请求宽度的最小档，都没有取最大档；非法返回 None | snapWidth 同口径 | 对齐 |
+| 10 | 变体路径 | 图床内沿用文件名去后缀当 digest；图床外 sha1("绝对路径\|mtime\|大小")；`_w{宽}.jpg` 落图床根 | thumbVariantPath 同口径 | 对齐 |
+| 11 | 变体复用 | 已存在非空变体直接复用 | 同口径（锁内二次检查） | 对齐 |
+| 12 | 单飞锁 | 按目标路径单飞（`_LOCKS`） | sync.Map 按目标路径单飞 | 对齐 |
+| 13 | 策略检查 | 读头失败返回 ""；像素 >25MP（`EMBY_THUMB_MAX_MEGAPIXELS` 默认 25）拒绝；已够小（ow<=box_w 且 oh<=box_h）返回 "" | DecodeConfig 读头；MaxPixels 同阈值；已够小同判定 | 对齐 |
+| 14 | 编码 | JPEG 质量 82；tmp＋fsync＋os.replace 原子发布 | 标准库 JPEG 质量 82；tmp＋fsync＋rename | 对齐 |
+| 15 | 解码广度 | Pillow（JPEG/PNG/GIF/WebP/BMP/TIFF 等） | 标准库＋x/image 注册 JPEG/PNG/GIF/WebP/BMP/TIFF | 对齐 |
+| 16 | 尺寸取整 | Pillow `thumbnail` 四舍五入 | math.Round（见 D-7：初版截断已修） | 对齐 |
+| 17 | 适用对象 | poster+backdrop 两路；只处理 `is_cached_path`（非 http、绝对路径以图床根＋分隔符为前缀）且文件存在的路径 | 同谓词（isCachedPath＋os.Stat） | 对齐 |
+
+### 12.2 对拍结果
+
+- 夹具 `tools/workers-parity/thumbbackfill/`（seed.py／
+  run_python.py／run_go.sh／dump.py／compare.py／rerun.sh／
+  bench.sh／README.md），pg-repro 容器，16 条种子。
+- 结果 **PARITY OK**：水位 16=16；变体文件集 27=27；每文件
+  （格式，宽，高）全等；逐轮计数序列全等（单轮
+  processed=16 generated=10 skipped=6 done）。
+- 种子覆盖：共享图（两条目同一 poster）、backdrop、缺失文件、
+  WebP 源、远程 URL、图床外路径、坏字节文件、GIF 首帧、
+  poster+backdrop 双图、双 NULL、16x16 极小图、含 alpha 的 PNG、
+  2000x1500 大图、1920x1080 大背景、BMP。
+- 对拍中修掉的真差异：尺寸取整（Python Pillow 四舍五入 vs
+  Go 初版截断，6 处差 1px：480x320→w160 为 107 vs 106，
+  640x360→w600 为 338 vs 337）——已改 Go 侧四舍五入（D-7）。
+  另对拍首轮暴露夹具缺 `EMBY_LOCALIZE_IMAGES=1`（Python 侧
+  空跑 5 轮 0 条）——夹具已补，属夹具问题非生产 bug。
+- 300 条基准终态亦 PARITY OK（水位 300，变体 900 个，
+  两轮计数序列逐项一致）。
+
+### 12.3 基准
+
+同数据 300 条（640x424 JPEG，各 3 档 → 900 变体），muse
+（1.5 核共享 cell），`/usr/bin/time -v`：
+
+| 侧 | 耗时 | RSS（max） | 备注 |
+|----|------|-----------|------|
+| Python 串行 | 22.57s | 98.7MB | 其中约 15s 是条间 0.05s 小睡；纯工作约 7.6s |
+| Go 并发 1 | 15.47s | 55.6MB | 纯 Go CatmullRom 单张成本约 Pillow C 路径 2 倍 |
+| Go 并发 4（默认） | 10.01s | 126.5MB | 比 Python 墙钟快 2.25 倍 |
+
+- 结论：提速来自去掉条间小睡＋并发；单张编码 Go 不比
+  Pillow 快（纯 Go vs C），内存并发 4 时高于 Python
+  （99→127MB），并发 1 时低于 Python（56MB）。
+- 并发收益在 1.5 核 cell 上受限（并发 1→4 仅 1.55 倍）；
+  生产机多核上收益更大。生产默认值并发 4（`EMBY_THUMB_CONCURRENCY`）。
+
+### 12.4 已接受偏差清单
+
+- D-1 凭据型 provider 不适用：本工人只读本地图床文件，不调
+  任何远端凭据解析——无此偏差（probe §10.5 D-1 的 deferred
+  口径不涉及本路径）。
+- D-2 条间 0.05s 小睡不复刻：Go 用池并发＋可选
+  `GO_WORKER_THUMB_BACKFILL_RATE` 限速；终态与计数一致。
+- D-3 跨进程共享信号量的 busy 停批消失：Python 的
+  `_GEN_SEMAPHORE` 是进程内信号量（janitor 单进程内共享），
+  Go 的 FanOut 阻塞背压；busy 计数器恒 0。注：Python 的 busy
+  语义本就只在同进程多并发路径出现，backfill 串行调用时恒 0
+  ——生产行为一致。
+- D-4 编码字节不一致：CatmullRom＋标准库 JPEG 基线 vs
+  Lanczos＋Pillow 优化/隔行；判据＝变体文件集＋解码尺寸＋
+  计数一致，字节数不判。
+- D-5 尺寸取整已对齐（D-7 修掉，不再是遗留偏差）：见 12.2。
+- D-6 整块先转后记账 vs Python 逐条转换：Go 每块先并行转
+  全部唯一（原图，宽度）对、再按 id 顺序记账；Python 逐条
+  转逐条记账。终态（水位/文件集/计数）一致；中途崩溃时 Go
+  可能多转未记账的变体（下次复用，不重算），Python 可能多
+  记账少转——两者都在下一轮收敛。batch cap 200 时对拍种子
+  16 条不触发中途截断；300 条基准两轮计数序列逐项一致。
+- D-7 尺寸取整口径（已修，非遗留偏差）：Go 初版 scaleToFit
+  用截断（复刻 readapi），与 Pillow thumbnail 的四舍五入差
+  1px（480x320→w160：106 vs 107；640x360→w600：337 vs
+  338）。已改本工人 scaleToFit 为 math.Round；readapi 的
+  imageops 未动（readapi 图片端点另有自己的对拍口径，不在
+  此单改动范围）。
+- D-8 WebP 变体回退路不可达：Python resized_variant(fmt=webp)
+  时单引擎失败会回退同尺寸 JPG；backfill 只调 fmt=jpg，
+  此路不可达，Go 不实现。
+- D-9 信号量抢不到的返回 "" 口径：Python `_resized_variant`
+  在信号量抢不到时返回 ""（该条目记 skipped，下一轮重试）；
+  Go FanOut 阻塞等待，不存在此分支——终态一致，轮内计数在
+  极端并发下可能差一轮（下一轮收敛）。
+- D-10 vips 引擎差异：Python 在 vips 可用时优先 vips
+  （thumbnail size="down"、no_rotate=True）；Go 恒用纯 Go
+  CatmullRom。源图均为本地落盘图（已按 Pillow 口径处理过
+  方向），终态尺寸一致；像素值本就因编码器不同而不判。
+
+### 12.5 部署要求
+
+- 无新增系统依赖：纯 Go 解码/编码，不调 ffmpeg 子进程；
+  `deploy/Dockerfile.worker` 无需改动（§11.6 的 ffmpeg 要求
+  属 episode_still/probe，与本工人无关）。
+- 切换闸门已由 cedar-stack PR #589 备好：
+  `EMBY_THUMB_BACKFILL_IN_JANITOR`（默认开，关即停 Python
+  钩子）；Go 侧开关 `GO_WORKER_THUMB_BACKFILL_ENABLED`
+  （默认关）。切换＝两边 env 各改一键＋重建两容器，与
+  probe/episode_still 同形态。
+- 切换后验收：首轮 Go worker_stats 含 thumb_backfill，
+  processed/generated 计数推进，水位
+  `thumb_backfill_last_id` 前进；变体文件 `_w{宽}.jpg`
+  在图床根落盘。
