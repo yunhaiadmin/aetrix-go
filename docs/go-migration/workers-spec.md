@@ -1271,14 +1271,24 @@ GO_WORKER_ITEM_SORT_PROJECTION_ENABLED。
 
 §20.1 的结构性阻塞经用户 2026-11-30 亲令解开：**不做跨进程移植，
 调度＋渲染整套在 Go 侧从零重写**（用户定版：Go 功能按 Go 最佳方案
-做，不平移 Python 结构）。实现为 `internal/workers/coverrotation`：
-独立 Runner＋有界 goroutine 池（FanOut 并发默认 1＝与 Python 串行
-队列同序，钳 1–4）、每库一任务带 context、双层 panic recover、
-slog＋原子计数器、轮次内用 x/time/rate 按 COVER_MIN_INTERVAL_SEC
-限速；开关 `GO_WORKER_COVER_DAILY_ROTATION_ENABLED` 默认关，
-cmd/worker 注册。Python 的进程内队列（_COVER_PENDING/_COVER_WAKE/
-_COVER_STATUS）不复刻：Go 在一轮内同步处理选中库，状态只体现在
-worker_stats 轮次日志与 DB 终态。
+做，不平移 Python 结构；同日追加令：充分发挥 Go 的优势——可并行
+的活用有界 goroutine 池＋errgroup 扇出、可复用的东西进程内缓存、
+基准给同数据耗时＋RSS 对比并诚实分解）。实现为
+`internal/workers/coverrotation`：独立 Runner＋有界 goroutine 池
+（FanOut 并发默认 4，GO_WORKER_COVER_ROTATION_CONCURRENCY 钳
+1–4）、每库一任务带 context、双层 panic recover、slog＋原子计数
+器、轮次内用 x/time/rate 按 COVER_MIN_INTERVAL_SEC 限速；开关
+`GO_WORKER_COVER_DAILY_ROTATION_ENABLED` 默认关，cmd/worker 注册。
+渲染内部再并行（像素口径不变，见 21.4 分解）：底图与各卡片的
+取图＋cover-fit 用 errgroup 并发准备、合成仍按 Python 次序串行；
+全画布逐像素效果（暗角/底影/微光/渐隐/混合/去 alpha）按行分带
+并行（min(8, GOMAXPROCS)）。进程内缓存两处：字体 Face（fontLoader，
+与 Python 的 _font_cache 对应）＋本地来源图解码缓存（键＝路径＋
+大小＋mtime、上限 128MiB、超限整表清空；远程图不缓存）。处理
+次序与 Python 串行队列不同（并发交错），选库/计数/标记口径不变
+——日期标记在整轮 FanOut 完成后才写。Python 的进程内队列
+（_COVER_PENDING/_COVER_WAKE/_COVER_STATUS）不复刻：Go 在一轮内
+同步处理选中库，状态只体现在 worker_stats 轮次日志与 DB 终态。
 
 ### 21.2 语义对齐表（逐项对 Python 源码核实）
 
@@ -1360,19 +1370,48 @@ WebP 两侧一致；模板版式探针全过（poster 左上墨色面板＋标�
 区亮度）；对照图在 /tmp/cr-parity/compare/<相位>/（上 Python、
 下 Go）。
 
-### 21.4 基准（30 个 daily 库全渲染，poster 模板）
+### 21.4 基准（30 个 daily 库全渲染，poster 模板，同数据三方）
+
+夹具 bench.sh 三方同数据实测（每方独立库、种子相同；区间为
+多轮实测范围，中值取最近一轮）：
 
 | 侧 | wall | 峰值 RSS | 终态 |
 |---|---|---|---|
-| Python（串行队列，间隔 0） | 14.04s | 192,660 KB | 30 done |
-| Go（并发 1，ONCE 模式） | 28.37s | 187,332 KB | 30 rendered |
+| Python（串行队列，间隔 0） | 14.0–15.1s | 约 192,000 KB | 30 done |
+| Go 并发 1（ONCE 模式） | 27.2–30.0s | 约 200,000–210,000 KB | 30 rendered |
+| Go 并发 4（默认） | 14.2–17.2s | 约 458,000–507,000 KB | 30 rendered |
 
-终态对拍 PARITY OK（30 张新封面视觉差均 0.55–0.56）。Go 慢在
-纯 Go WebP 编码器（gen2brain/webp method 5，单张约 0.9s vs
-Pillow C 路径约 0.45s，与 §4 webp 工人的同栈结论一致）；日轮换
-每轮上限 200 个库、一天一轮，吞吐不构成约束，且 FanOut 并发
-可调到 4。RSS 两侧同量级（Python 含解释器＋应用导入，Go 含
-worker 启动开销，均为夹具口径）。
+终态对拍 PARITY OK（30 张新封面视觉差均 0.55–0.56；并行化后
+四相位对拍的视觉差与串行版逐项相同——只改调度、未动像素）。
+
+诚实分解（数字证明优势与短板各在哪）：
+
+- **单张延迟 Go 慢约 2 倍**（并发 1 折算约 0.93s/张 vs Python
+  约 0.48s/张）：差在 WebP 编码——Python 的 Pillow 用 C libwebp
+  （约 0.15s/张），Go 用纯 Go 编码器 gen2brain/webp method 5
+  （约 0.6s/张，与 §4 webp 工人的同栈结论一致）。这是图像库
+  生态差距，不是语言运行时差距；产物口径（q86/method 5）两侧
+  一致，不降 method 换速度。
+- **扩展性 Go 赢**：Python 队列架构上串行（并发无从谈起）；Go
+  库级 FanOut 并发 1→4 把整轮 27.2–30.0s 压到 14.2–17.2s
+  （约 1.8 倍），且渲染内部还有一层并行（底图/卡片并发准备＋
+  全画布效果行分带）。在 8 核夹具机上整轮与 Python 打平；在
+  核更多的生产机（40 核）上 Go 还能继续压、Python 不变。
+- **解码缓存 Go 赢**（含在本组数字内）：本组 30 个库共享同一
+  批来源图，Go 进程内解码缓存使每张来源图只解码一次，Python
+  每库重解码；真实负载里动态库成员跨库共享海报，同一效应
+  成立（量级随共享度变化，不单独夸大）。
+- **RSS Go 并发 4 约为 Python 的 2.5 倍**：4 张 1920×1080 流水
+  线同时在途（画布＋适配图＋编码工作集）＋Go GC 余量；并发 1
+  时与 Python 同量级（约 200,000 KB vs 192,000 KB，Python 侧
+  含解释器＋应用导入、Go 侧含 worker 启动开销，均为夹具口径）。
+  日轮换一天一轮、峰值短暂，生产 60G 内存下可接受；要压峰值
+  把 GO_WORKER_COVER_ROTATION_CONCURRENCY 调低即可（1 时回到
+  同量级、整轮约 2 倍时间）。
+- **生产节流口径下两侧打平**：生产 COVER_MIN_INTERVAL_SEC=2.0
+  时，两侧的任务启动都被 2 秒间隔钳住（Python 是任务间 gap、
+  Go 是 rate.Limiter），200 个上限的一轮都约 7–9 分钟，间隔
+  主导；把间隔调小才轮到上面的扩展性差异。
 
 ### 21.5 偏差清单
 
@@ -1405,6 +1444,26 @@ worker 启动开销，均为夹具口径）。
   展示在切换后需另行接线，不在本单范围）。
 - D-8 依赖新增：golang.org/x/image/vector 需要 golang.org/x/sys
   （v0.50.0，indirect）随字体光栅引入，已入 go.mod/go.sum。
+- D-9 并发次序差异（发挥 Go 优势的定版形态，非缺陷）：库级
+  FanOut 默认并发 4＋渲染内部并发准备/行分带，单轮内各库的
+  处理次序与 Python 串行队列不同；选库集合、上限计数、每库
+  的 DB/文件终态、轮次计数与日期标记（整轮完成后写）逐项
+  一致，对拍四相位＋基准终态已验。
+- D-10 解码缓存口径：本地来源图解码结果进程内缓存（键＝路径
+  ＋大小＋mtime，文件被替换即失效；上限 128MiB、超限整表清
+  空）；远程图不缓存、每次现拉（与 Python 一致）。Python 无
+  此缓存、每库重解码——终态无差，只影响耗时。
+- D-11 opentype.Face 并发缺陷（已修，有回归测试）：x/image 的
+  opentype.Face 内部字形掩膜缓存不支持并发使用——初版 FanOut
+  默认 1 时未暴露，并发压测（30 库×并发 4）偶发 panic
+  （drawGlyphOver index out of range），且 panic 被 FanOut 的
+  errs 吞掉、结果位落空表现为「少渲染一个库且无日志」。修法
+  三件：① 排字/量测全程串行化（faceDrawMu，排字占比小、无感）；
+  ② RunBatch 不再丢弃 FanOut 错误——结果位落空按 failed 计并
+  打出 panic 栈；③ 新增并发压力回归测试
+  TestRunnerConcurrentRenderStress（16 库×并发 4×3 轮、真实
+  渲染器）。修复后 30 库循环 6/6 轮全 rendered、压力测试与
+  -race 包测试通过。
 
 ### 21.6 Python 侧停法与切换清单（parent 落地用，本单不施工）
 
