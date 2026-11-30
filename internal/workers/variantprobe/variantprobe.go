@@ -4,9 +4,11 @@
 // 探活，连续失败达阈值把变体标 unavailable（播放选路据此避让）。
 //
 // 与 Python 的明示偏差（规格 §10.6）：
-//   - D-2：drive_relay/drive_direct 目标依赖 drive_auth SA 池（第 4
-//     步子系统），Go 侧跳过不记账（不按 credential_error 落状态，
-//     否则会把健康变体误翻 unavailable）；
+//   - D-2 已结案（第 4 步 S0）：drive_relay/drive_direct 目标经
+//     internal/driveauth 取 SA Bearer 实探（无 drive_file_id →
+//     unknown、无 token → credential_error，与 Python 逐项一致）；
+//     凭据层未注入时仍跳过不记账（保持旧保护口径，不把健康变体
+//     误翻 unavailable）；
 //   - D-5：mount_relay 目标解析不走 mounts 的解析缓存，每轮现解析
 //     （结果等价，探活周期 300s/≤20 目标，量级可忽略）。
 package variantprobe
@@ -176,19 +178,21 @@ type TargetOutcome struct {
 
 // Runner 是变体探活工人本体。
 type Runner struct {
-	cfg      Config
-	store    Store
-	resolver *probe.Resolver
-	counters *workers.Counters
-	log      *slog.Logger
+	cfg       Config
+	store     Store
+	resolver  *probe.Resolver
+	driveAuth probe.DriveAuth // 第 4 步 S0 凭据层（D-2 结案）；nil 时 drive 目标跳过
+	counters  *workers.Counters
+	log       *slog.Logger
 }
 
-// New 建 Runner。
-func New(cfg Config, store Store, resolver *probe.Resolver, log *slog.Logger) *Runner {
+// New 建 Runner。driveAuth 为凭据层（internal/driveauth 适配），
+// 可为 nil（drive 类目标保持跳过不记账）。
+func New(cfg Config, store Store, resolver *probe.Resolver, driveAuth probe.DriveAuth, log *slog.Logger) *Runner {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Runner{cfg: cfg, store: store, resolver: resolver,
+	return &Runner{cfg: cfg, store: store, resolver: resolver, driveAuth: driveAuth,
 		counters: workers.NewCounters(), log: log.With("runner", "variant_availability_probe")}
 }
 
@@ -256,8 +260,24 @@ func (r *Runner) fetchOne(ctx context.Context, t Target) Outcome {
 		}
 		return r.httpRangeProbe(ctx, target.Value, target.Headers)
 	case "drive_relay", "drive_direct":
-		// 偏差 D-2：依赖 drive_auth（第 4 步），跳过不记账。
-		return OutcomeDeferred
+		// D-2 结案（第 4 步 S0）：与 Python build_fetch_fn 的 drive
+		// 分支逐项一致——无 drive_file_id → unknown；凭据层未注入
+		// 时跳过不记账（保护口径）；无 token → credential_error；
+		// 其余带 Bearer 对 alt=media 地址做 1 字节 Range 探活。
+		if t.DriveFileID == "" {
+			return OutcomeUnknown
+		}
+		if r.driveAuth == nil {
+			return OutcomeDeferred
+		}
+		token := r.driveAuth.BearerToken(ctx, "")
+		if token == "" {
+			return OutcomeCredentialError
+		}
+		url := "https://www.googleapis.com/drive/v3/files/" + t.DriveFileID +
+			"?alt=media&supportsAllDrives=true"
+		return r.httpRangeProbe(ctx, url,
+			map[string]string{"Authorization": "Bearer " + token})
 	default:
 		return OutcomeUnknown
 	}

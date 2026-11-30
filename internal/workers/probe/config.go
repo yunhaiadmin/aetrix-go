@@ -71,6 +71,10 @@ type Config struct {
 	RcloneRCUser          string // MOUNT_RCLONE_RC_USER，默认 ""
 	RcloneRCPass          string // MOUNT_RCLONE_RC_PASS，默认 ""
 	BlockPrivateMediaURLs bool   // EMBY_BLOCK_PRIVATE_MEDIA_URLS（validate_remote_url）
+
+	// ---- 第 4 步 S0 凭据地基接线（规格 §10.6 偏差 D-1/D-3 结案）----
+	DriveAuth    DriveAuth // SA 凭据层（internal/driveauth 的适配）；nil 时 drive 挂载保持 deferred
+	DriveAPIBase string    // Drive API 基址覆盖（仅对拍/测试用；空 = https://www.googleapis.com）
 }
 
 // 常量（Python 写死值，不走 env）。

@@ -163,6 +163,108 @@ E3 已判不搬，第 6 步凭据面实际已近乎清空）。
 | Pan115 resolve | 改记**不搬（供给下线）**：生产无 115 挂载，deferred 分支永不触发；Go probe 的 deferred 代码保留无害（E4） |
 | yun139 resolve | **继续挂账但缩减**：生产 storage_mounts 只有 rclone 两条、无 yun139 直挂来源，deferred 无损放回口径不变；待真有 yun139 来源接入时另立小片，不阻塞第 4 步收口 |
 
+
+### 3.4 S0 实现回填（2026-11-30，草稿 PR 阶段）
+
+落地清单（包路径以 aetrix-go 仓库为准）：
+
+- E1 `internal/driveauth`：SA 发现兜底链、JWT RS256 铸币（标准库
+  手写，与 Python cryptography 产物互通）、单套令牌缓存（3300s/
+  余量 120s、per-SA 铸币锁）、亲和（90+U(0,30)s、4096 条满清、
+  亲和 SA 冷却中作废改选）、配额冷却（600+U(0,300)s、配额标记集
+  与 `_is_quota_failure` 逐项对齐）、个人盘 OAuth、Drive API 客户
+  端（`_api_get` 重试/退避/错误分类、x/time/rate 限流）。
+- E2 premint：`Pool.Premint`（errgroup 有界并发）＋
+  `StartPremintHook`（worker 启动钩子：延迟 60s、错峰 180s、
+  max_workers=2，env 口径同 Python 钩子）。
+- E6 `internal/fernet`＋`internal/mountcreds`：Fernet 按公开规范
+  自实现（与 Python cryptography 双向互通已验）；fernet-v1/kek-v1
+  双格式读、双格式写（key_id 给定走 KEK、否则 fernet），前缀严格
+  分发不回落；KEK 文件 lstat fail-closed（符号链接/非 0600 拒）。
+- C3 `internal/metasources`：七源适配＋按字段先到先得合并引擎
+  （跳过原因文案、MAX_SOURCES=7、40s 预算、熔断自喂口径、原名
+  接力与 IMDb 接力双桥、bangumi 演员附挂）＋KeyPool/RateGate。
+- C4 `internal/workers/tmdb` 补齐：归一化全管线（繁简映射表自
+  cedar zh_t2s/zh_s2t 机械生成）、搜索候选/Tier 打分、语言回退
+  链、BatchSearch/BatchDetails（errgroup SetLimit(8)）。
+- C5 `internal/workers/altmeta`：豆瓣网页腿（subject_suggest）＋
+  Bangumi 搜索/角色；豆瓣 Frodo 线按用户 2026-11-30 定版不移植
+  网络实现（D-S0-6）。
+- probe 结案接线：probe 工人新增 Drive provider（list/resolve/
+  play target + Bearer 头），StrmPlayTarget 三处调用点统一附
+  Drive 头（D-3），variantprobe 同步；cmd/worker 已注入共享池
+  与 premint 钩子（独立小连接池读配置）。只改 Go 侧，未动生产。
+
+生产核实两项（2026-11-30 只读实查）：
+
+- §9 未知 1（premint 落点）**已结案**：Python 现行三进程拓扑下
+  sa_premint 实际不在任何进程运行——background_tasks 只在
+  monolith 上下文注册它，生产 aetrix-api（ROLE=api）/aetrix-worker
+  （ROLE=worker，注册表不含 premint）/aetrix-ea（不走注册表）三
+  容器日志 grep「SA token 预铸」「sa_premint」均为 0 条。Go 侧以
+  worker 启动钩子落地＝恢复设计意图（偏差 D-S0-1）。切换时注意：
+  这会新增一轮启动后 60s 的 100 SA 预铸流量（此前实际为零）。
+- §9 未知 2（drive_cred 活行）**已结案**：生产 DB 实查
+  mount_credentials 总行数 0、user_storage_bindings 总行数 0。
+  E3「不搬」成立；E6 兼容层在生产零行可读，对拍靠合成样本
+  （双向互通已验），风险可控。
+
+对拍结果（tools/workers-parity/，2026-11-30 测试机 muse 实跑）：
+
+- s0driveauth：9 个事件（亲和命中/轮换/冷却登记/冷却避让/401
+  失效后亲和作废改选/过期重铸/premint 汇总）逐项全等。
+- s0metaengine：5 组多源 Hit 合并（中文优先/按序/external_ids
+  setdefault 跳空/本地化字段限定/空命中）逐字段全等。
+- s0mountcreds：3 明文 × 2 格式，两侧互开双向全等。
+
+基准（同机同数据，2026-11-30）：
+
+- 引擎合并 ×10000：Python 0.022s（2.2µs/次）；Go 1.29µs/次
+  （777B/次、11 allocs）——Go 约 1.7×。
+- premint 100 SA（并发 2、本机假端点）：Python 14.62s；Go
+  13.28s（瓶颈为 RSA-2048 签名本身，两侧同量级，Go 约快 9%）。
+- premint 30 SA 进程峰值 RSS：Python 52.0MB；Go 10.6MB（约 1/5）。
+
+强化小阶段（§6 S0）：铸币 singleflight 已随 per-SA 铸币锁落地
+（与 Python per-SA 锁同形态、粒度更细的写回复查已含）；affinity
+命中/新建以结构化日志计数代偿，指标导出挂 S2 接线时补，不在本
+片另造指标体系。
+
+S0 偏差清单：
+
+- D-S0-1 premint 生产无落点（口径差）：现象与证据见上「生产
+  核实两项」。影响面：Go worker 上线即恢复预铸（此前实际未跑）。
+  处置：接受（恢复设计意图）；结案条件：切换后首轮 premint 日志
+  计数与 SA 总数对上。
+- D-S0-2 SA 发现重扫口径：Go 发现结果在 Pool 生命周期内缓存
+  （与 Python drive_changes 首次成功后永久缓存同口径）；运行中
+  新增 SA 文件需重启进程才可见，两侧一致。处置：接受，无结案项。
+- D-S0-3 Drive API 限流形态：Go 用官方 x/time/rate 令牌桶，不
+  复刻 Python ApiRateLimiter 的 acquire 等待抖动。影响面：请求
+  间隔分布形态不同（总量口径一致）。处置：接受；结案条件：S4
+  扫描接线后以真实配额事件复核无异常突刺。
+- D-S0-4 `_api_get` 重试计数载体：Python 用线程本地计数器，Go
+  改为返回值传递。终态与重试次数一致，状态不跨调用泄漏。处置：
+  接受（结构差异、行为等价），无结案项。
+- D-S0-5 drive_error_events 观测行不移植：Python `_api_get` 对
+  403/429 写 DB 观测行，Go 侧只记结构化日志。影响面：该观测表
+  在 Go 接管 Drive API 流量后停增。处置：接受；结案条件：S2/S4
+  接线时如仍需该观测再补写口。
+- D-S0-6 豆瓣 Frodo 不移植网络实现：用户 2026-11-30 定版全量
+  换 TMDB。Go metasources 的 douban 源 Frodo 兜底为
+  DisabledFrodo（恒未命中、不发请求），FrodoSearcher 接口保留。
+  影响面：豆瓣源只剩网页腿命中能力（与 Frodo 钥匙已失效的现状
+  一致）。处置：接受；结案条件：无（定版口径）。
+- D-S0-7 list_dir 列举缓存口径：Python RemoteMount 列举缓存跨
+  实例 TTL 共享，Go DriveMount 只做实例内缓存（与 workers-spec
+  D-5 同类）。终态一致，仅上游列举请求数差异。处置：接受；
+  结案条件：S4 scanner 接线时统一评估跨实例缓存。
+- D-S0-8 metasources 细节口径两则：①引擎 RateGate 逐字保留
+  Python「每次新建、恒不等」形态（真实限速在各源请求层），不
+  「顺手修好」；②Go httpJSON 的 SourceError 文案与 Python 不逐
+  字一致——错误文案非契约，对拍只比结构化字段。处置：接受，
+  无结案项。
+
 ## 4. Go 侧设计要点（逐簇，只写与 Python 形态不同处）
 
 - **scanner（A1）**：遍历按来源分片扇出（errgroup＋SetLimit，Limit 按
@@ -264,13 +366,17 @@ Frodo fail-fast 形态原样搬（§2 C3）。不许把行为差异藏进实现�
 
 ## 9. 未覆盖/未知项
 
-- 生产进程拓扑里 monolith 上下文（`_M`）实际落点未核：sa_premint、
+- 生产进程拓扑里 monolith 上下文（`_M`）实际落点未核（**其中
+  sa_premint 已于 2026-11-30 实查结案：现行三进程均未运行，见
+  §3.4**）：sa_premint、
   auto_scan、dynamic_library、change_watcher、fs_watcher 均有
   (worker, monolith) 双上下文注册，生产三进程（api/worker/ea）里
   monolith 路径由哪个进程承载，影响 §7 闸门落点与切换顺序，派实现
   单前须以生产进程实查为准（本单只读代码、未查生产）。
 - E3 改判条件未核：drive_cred 用户凭据行在绑盘下线后是否还有活行，
   未查生产 DB；S0 派单前 parent 复核一次即可定 E3 生死。
+  （**2026-11-30 已实查结案：mount_credentials 与
+  user_storage_bindings 均为 0 行，E3 不搬成立，见 §3.4。**）
 - EA 进程与扫描的关系只核到「EA 不做启动三件套（scan_owner=False）」；
   EA 是否消费 scan 队列、是否入队，未逐行核。
 - metasources 的 `zh_aggregate.py`、`people_scrape.py` 未细读：前者是
