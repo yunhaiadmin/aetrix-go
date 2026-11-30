@@ -51,6 +51,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - aetrix_data:/data
+      - /opt/aetrix-backend-stage/portal/backend/assets/fonts:/usr/local/share/aetrix/fonts:ro
     networks:
       - default
     healthcheck:
