@@ -1,0 +1,233 @@
+package proto
+
+import (
+	"encoding/base64"
+	"net/http"
+	"os"
+	"strings"
+)
+
+// 本文件的每个 handler 逐个对齐 gate-shell-repo/backend/emby_server
+// 的现行 Python 实现（文件头注 Python 出处）；载荷字段顺序按 Python
+// dict 插入序用结构体钉死，保证逐字对拍。
+
+// emptyItems 对齐 api._empty_items / compat 的空集结构。
+type emptyItems struct {
+	Items            []any `json:"Items"`
+	TotalRecordCount int   `json:"TotalRecordCount"`
+	StartIndex       int   `json:"StartIndex"`
+}
+
+func newEmptyItems() emptyItems {
+	return emptyItems{Items: []any{}, TotalRecordCount: 0, StartIndex: 0}
+}
+
+// ---- A1 无鉴权 ----
+
+// systemInfo 对齐 api.system_info：ServerName 走
+// servers.server_display_name 口径（SystemConfig emby_server_name
+// 非空 > env EMBY_SERVER_NAME > "Aetrix Media Server"，DB 读失败
+// 回落不 500）；LocalAddress/WanAddress 同为 client_base_url。
+type systemInfo struct {
+	Id                       string `json:"Id"`
+	ServerName               string `json:"ServerName"`
+	Version                  string `json:"Version"`
+	ProductName              string `json:"ProductName"`
+	OperatingSystem          string `json:"OperatingSystem"`
+	TranscodingJobs          int    `json:"TranscodingJobs"`
+	LocalAddress             string `json:"LocalAddress"`
+	WanAddress               string `json:"WanAddress"`
+	SupportsLibraryMonitor   bool   `json:"SupportsLibraryMonitor"`
+	SupportsSynchronization  bool   `json:"SupportsSynchronization"`
+	StartupWizardCompleted   bool   `json:"StartupWizardCompleted"`
+	HasUpdateAvailable       bool   `json:"HasUpdateAvailable"`
+	CastReceiverApplications []any  `json:"CastReceiverApplications"`
+	CanSelfRestart           bool   `json:"CanSelfRestart"`
+	CanLaunchWebApp          bool   `json:"CanLaunchWebApp"`
+	HavePendingRestart       bool   `json:"HavePendingRestart"`
+	CompletedInstallations   []any  `json:"CompletedInstallations"`
+}
+
+func (s *Server) serverDisplayName(r *http.Request) string {
+	if v := s.shared.ConfigString(r.Context(), "emby_server_name", ""); strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if name := s.cfg.Get("EMBY_SERVER_NAME", ""); name != "" {
+		return name
+	}
+	return "Aetrix Media Server"
+}
+
+func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	base := s.shared.ClientBaseURL(r)
+	writeJSON(w, http.StatusOK, systemInfo{
+		Id:                       s.shared.ServerID(),
+		ServerName:               s.serverDisplayName(r),
+		Version:                  serverVersion,
+		ProductName:              "Emby Server",
+		OperatingSystem:          "Linux",
+		TranscodingJobs:          0,
+		LocalAddress:             base,
+		WanAddress:               base,
+		SupportsLibraryMonitor:   false,
+		SupportsSynchronization:  false,
+		StartupWizardCompleted:   true,
+		HasUpdateAvailable:       false,
+		CastReceiverApplications: []any{},
+		CanSelfRestart:           false,
+		CanLaunchWebApp:          true,
+		HavePendingRestart:       false,
+		CompletedInstallations:   []any{},
+	})
+}
+
+// handleEmbyRoot 对齐 api.emby_root（GET /emby）。
+func (s *Server) handleEmbyRoot(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		ProductName string `json:"ProductName"`
+		Version     string `json:"Version"`
+		Id          string `json:"Id"`
+	}{"Emby Server", serverVersion, s.shared.ServerID()})
+}
+
+// handlePing 对齐 api.system_ping / system_ping_post：纯文本。
+func (s *Server) handlePing(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeText(w, http.StatusOK, "Emby Server")
+}
+
+// handleServerDomains 对齐 api.system_ext_server_domains：恒空表。
+func (s *Server) handleServerDomains(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, []any{})
+}
+
+// handleBrandingConfig 对齐 api.branding_config。
+func (s *Server) handleBrandingConfig(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		LoginDisclaimer     string `json:"LoginDisclaimer"`
+		CustomCss           string `json:"CustomCss"`
+		SplashscreenEnabled bool   `json:"SplashscreenEnabled"`
+	}{"", "", false})
+}
+
+// handleLiveTVChannels 对齐 compat.livetv_channels：恒空集。
+func (s *Server) handleLiveTVChannels(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, newEmptyItems())
+}
+
+// handleCultures 对齐 compat.localization_cultures：两条写死条目。
+func (s *Server) handleCultures(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	type culture struct {
+		Name                       string `json:"Name"`
+		TwoLetterISOLanguageName   string `json:"TwoLetterISOLanguageName"`
+		ThreeLetterISOLanguageName string `json:"ThreeLetterISOLanguageName"`
+	}
+	writeJSON(w, http.StatusOK, []culture{
+		{"Chinese (Simplified)", "zh", "chi"},
+		{"English", "en", "eng"},
+	})
+}
+
+// handleCountries 对齐 compat.localization_countries：一条写死条目
+// （TwoLetter 原样小写 "cn"，与 Python 逐字一致，不做规范化）。
+func (s *Server) handleCountries(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, []struct {
+		Name                       string `json:"Name"`
+		TwoLetterISOLanguageName   string `json:"TwoLetterISOLanguageName"`
+		ThreeLetterISOLanguageName string `json:"ThreeLetterISOLanguageName"`
+	}{{"China", "cn", "CHN"}})
+}
+
+// handleRoutingMap 对齐 compat.default_routing_map。
+func (s *Server) handleRoutingMap(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		Routes []any `json:"Routes"`
+	}{[]any{}})
+}
+
+// handleMediaBackupStatus 对齐 compat.media_backup_status。
+func (s *Server) handleMediaBackupStatus(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		Status string `json:"Status"`
+	}{"Disabled"})
+}
+
+// handleSwagger 对齐 compat.swagger_json。
+func (s *Server) handleSwagger(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		Swagger string `json:"swagger"`
+		Info    struct {
+			Title   string `json:"title"`
+			Version string `json:"version"`
+		} `json:"info"`
+		Paths struct{} `json:"paths"`
+	}{Swagger: "2.0", Info: struct {
+		Title   string `json:"title"`
+		Version string `json:"version"`
+	}{"Emby", serverVersion}, Paths: struct{}{}})
+}
+
+// handleQuickConnect 对齐 compat.quickconnect_info。
+func (s *Server) handleQuickConnect(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		Available bool   `json:"Available"`
+		State     string `json:"State"`
+	}{false, "Unavailable"})
+}
+
+// handleUsersPublic 对齐 api.users_public：恒空表（隐私口径）。
+func (s *Server) handleUsersPublic(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, []any{})
+}
+
+// ---- A1 需鉴权 ----
+
+// handleSystemEndpoint 对齐 compat.system_endpoint。
+func (s *Server) handleSystemEndpoint(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, struct {
+		IsLocal     bool `json:"IsLocal"`
+		IsInNetwork bool `json:"IsInNetwork"`
+	}{true, true})
+}
+
+// handleEmptyList 对齐 compat 的 parental_ratings / plugins /
+// scheduled_tasks：恒空表。
+func (s *Server) handleEmptyList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, []any{})
+}
+
+// handleEmptyItems 对齐 compat.activity_log（_empty_items 形状）。
+func (s *Server) handleEmptyItems(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, newEmptyItems())
+}
+
+// logoFallbackPNG 是 compat.branding_logo 的 1x1 透明 PNG 兜底
+// （与 Python 的 _LOGO_FALLBACK_PNG_B64 逐字节一致）。
+var logoFallbackPNG, _ = base64.StdEncoding.DecodeString(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk" +
+		"+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+// handleBrandingLogo 对齐 compat.branding_logo：台标文件在位则发
+// 其字节（image/x-icon），否则 1x1 透明 PNG（image/png）。
+func (s *Server) handleBrandingLogo(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if s.logoFile != "" {
+		if data, err := os.ReadFile(s.logoFile); err == nil {
+			w.Header().Set("Content-Type", "image/x-icon")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(logoFallbackPNG)
+}
+
+// emptyDanmuXML 对齐 compat._EMPTY_DANMU_XML。
+const emptyDanmuXML = `<?xml version="1.0" encoding="utf-8"?><i></i>`
+
+// handleDanmu 对齐 compat.danmu_empty：合法空弹幕文档。
+func (s *Server) handleDanmu(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(emptyDanmuXML))
+}

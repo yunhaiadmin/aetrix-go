@@ -1,0 +1,229 @@
+// Package proto 是定格清单第 5 步（Emby 协议面与播放门禁）的 Go
+// 实现。本批（S1）只落静态兼容面：无状态、无用户数据写的兼容性
+// 端点群 + A3 用户面只读三件，响应形状逐字对齐 Python 现行实现
+// （含错误体与状态码）。
+//
+// 基础实现不另立第二套：令牌校验、SystemConfig 热读、clientBaseURL
+// 口径全部经 internal/readapi 的导出桥（bridge.go）复用第 2 步的
+// 同一实现；本包只做协议面自身的路由、DTO 与静态载荷。
+//
+// 路由口径与第 2 步对齐批 E 一致：标准库 ServeMux、/emby 前缀与裸
+// 路径双注册、入口统一去尾斜杠（Python 是 307 跳转，Go 现行口径
+// 直接命中，保持 Go 口径）、未知路径回 FastAPI 形状 404、方法不
+// 允许回 FastAPI 形状 405。
+package proto
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+)
+
+// serverVersion 对齐 backend/emby_server/api.py 的 SERVER_VERSION。
+const serverVersion = "4.8.0.0"
+
+// Server 是 proto 进程的服务面。
+type Server struct {
+	pool *pgxpool.Pool
+	cfg  *config.Config
+	// shared 是第 2 步 readapi 的同一实现（仅经导出桥取鉴权/配置/
+	// 基址口径，不挂它的 Handler）。
+	shared *readapi.Server
+	log    *slog.Logger
+
+	// logoFile 是 Branding/Logo 的台标文件（启动时解析一次）：
+	// BRANDING_LOGO_FILE 显式指定 > 工作目录下
+	// user_frontend/public/favicon.ico（全量部署形态）；都没有则
+	// handler 回 1x1 透明 PNG，与 Python 后端独立镜像形态一致。
+	logoFile string
+}
+
+// New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
+func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
+	log := slog.Default().With("service", "proto")
+	return &Server{
+		pool:     pool,
+		cfg:      cfg,
+		shared:   readapi.New(pool, cfg),
+		log:      log,
+		logoFile: resolveLogoFile(cfg),
+	}
+}
+
+func resolveLogoFile(cfg *config.Config) string {
+	if p := strings.TrimSpace(cfg.Get("BRANDING_LOGO_FILE", "")); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		return ""
+	}
+	candidate := filepath.Join("user_frontend", "public", "favicon.ico")
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+	return ""
+}
+
+// handlerFunc 是带路径参数的端点处理函数。
+type handlerFunc func(w http.ResponseWriter, r *http.Request, params map[string]string)
+
+// route 登记一条路由：methods 是允许的方法集（GET 路由自动含
+// HEAD，与 FastAPI 一致）；auth 表示是否先过令牌校验。
+type route struct {
+	pattern string
+	methods map[string]bool
+	auth    bool
+	h       handlerFunc
+}
+
+func getOnly() map[string]bool { return map[string]bool{http.MethodGet: true, http.MethodHead: true} }
+
+// routeHandler 还原 ServeMux 的 PathValue 参数，并保持 FastAPI 的
+// 方法口径：方法不在允许集 → 405 {"detail":"Method Not Allowed"}。
+func (s *Server) routeHandler(rt route) http.HandlerFunc {
+	var names []string
+	for _, seg := range strings.Split(strings.Trim(rt.pattern, "/"), "/") {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			names = append(names, seg[1:len(seg)-1])
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !rt.methods[r.Method] {
+			writeDetail(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		params := make(map[string]string, len(names))
+		for _, n := range names {
+			params[n] = r.PathValue(n)
+		}
+		if rt.auth {
+			user, status, detail := s.shared.Authenticate(r.Context(), r)
+			if user == nil {
+				writeDetail(w, status, detail)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), ctxUserKey{}, user))
+		}
+		rt.h(w, r, params)
+	}
+}
+
+type ctxUserKey struct{}
+
+// authUser 取 routeHandler 已校验通过的调用者（readapi 的 User 视图：
+// id/username/is_active/is_staff/parent_user_id）。
+func authUser(r *http.Request) *readapi.User {
+	u, _ := r.Context().Value(ctxUserKey{}).(*readapi.User)
+	return u
+}
+
+// Handler 构建 S1 全部路由（/emby 前缀与裸路径双注册，与 Python
+// 一致；小写别名单独登记，与有效路由表逐条对齐）。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	both := func(rt route) {
+		mux.HandleFunc("/emby"+rt.pattern, s.routeHandler(rt))
+		mux.HandleFunc(rt.pattern, s.routeHandler(rt))
+	}
+	embyOnly := func(rt route) {
+		mux.HandleFunc("/emby"+rt.pattern, s.routeHandler(rt))
+	}
+
+	// ---- A1 静态兼容面（无鉴权） ----
+	both(route{"/System/Info", getOnly(), false, s.handleSystemInfo})
+	both(route{"/System/Info/Public", getOnly(), false, s.handleSystemInfo})
+	embyOnly(route{"/system/info", getOnly(), false, s.handleSystemInfo})
+	embyOnly(route{"/system/info/public", getOnly(), false, s.handleSystemInfo})
+	both(route{"/System/Ping", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, false, s.handlePing})
+	embyOnly(route{"/system/ping", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, false, s.handlePing})
+	both(route{"/System/Ext/ServerDomains", getOnly(), false, s.handleServerDomains})
+	both(route{"/Branding/Configuration", getOnly(), false, s.handleBrandingConfig})
+	embyOnly(route{"/branding/config", getOnly(), false, s.handleBrandingConfig})
+	both(route{"/LiveTV/Channels", getOnly(), false, s.handleLiveTVChannels})
+	both(route{"/Localization/Culture", getOnly(), false, s.handleCultures})
+	both(route{"/Localization/countries", getOnly(), false, s.handleCountries})
+	both(route{"/Web/DefaultRoutingMap", getOnly(), false, s.handleRoutingMap})
+	both(route{"/MediaBackup/Status", getOnly(), false, s.handleMediaBackupStatus})
+	both(route{"/swagger.json", getOnly(), false, s.handleSwagger})
+	both(route{"/quickconnect/info", getOnly(), false, s.handleQuickConnect})
+	both(route{"/Users/Public", getOnly(), false, s.handleUsersPublic})
+	// GET /emby 本体（api.emby_root）：只有 /emby 一条，无裸路径。
+	mux.HandleFunc("/emby", s.routeHandler(route{"/emby", getOnly(), false, s.handleEmbyRoot}))
+
+	// ---- A1 静态兼容面（需鉴权） ----
+	both(route{"/System/Endpoint", getOnly(), true, s.handleSystemEndpoint})
+	both(route{"/Localization/ParentalRatings", getOnly(), true, s.handleEmptyList})
+	both(route{"/Plugins", getOnly(), true, s.handleEmptyList})
+	both(route{"/ScheduledTasks", getOnly(), true, s.handleEmptyList})
+	both(route{"/Activity/Log/Entries", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Branding/Logo", getOnly(), true, s.handleBrandingLogo})
+
+	// ---- A14 弹幕空兼容（需鉴权） ----
+	both(route{"/api/danmu/{item_id}", getOnly(), true, s.handleDanmu})
+	both(route{"/api/danmu/{item_id}/raw", getOnly(), true, s.handleDanmu})
+
+	// ---- A3 用户面只读（需鉴权） ----
+	both(route{"/Users/Me", getOnly(), true, s.handleUsersMe})
+	both(route{"/Users", getOnly(), true, s.handleUsersList})
+	both(route{"/Users/{user_id}", getOnly(), true, s.handleGetUser})
+	both(route{"/Users/{user_id}/Policy", getOnly(), true, s.handleGetUserPolicy})
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeDetail(w, http.StatusNotFound, "Not Found")
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 去尾斜杠口径与 readapi 一致（见包注释）。
+		if len(r.URL.Path) > 1 {
+			if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+				r.URL.Path = p
+				r.URL.RawPath = ""
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// ---- 响应写入（FastAPI 形状） ----
+
+// writeJSON 以 Starlette JSONResponse 的形状写出：紧凑分隔符、
+// 不转义 HTML、UTF-8 原样、无尾随换行。payload 用结构体保证字段
+// 顺序与 Python dict 插入序一致。
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"detail":"Internal Server Error"}`))
+		return
+	}
+	body := bytes.TrimRight(buf.Bytes(), "\n")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+// writeDetail 写 FastAPI 的 HTTPException 形状 {"detail": ...}。
+func writeDetail(w http.ResponseWriter, status int, detail string) {
+	writeJSON(w, status, struct {
+		Detail string `json:"detail"`
+	}{Detail: detail})
+}
+
+// writeText 写 PlainTextResponse 形状（text/plain; charset=utf-8）。
+func writeText(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(body))
+}
