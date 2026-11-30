@@ -52,6 +52,8 @@ services:
     volumes:
       - aetrix_data:/data
       - /opt/aetrix-backend-stage/portal/backend/assets/fonts:/usr/local/share/aetrix/fonts:ro
+      - /root/sa-accounts:/sa-accounts:ro
+      - /opt/aetrix-backend-stage/portal/rclone:/config/rclone:ro
     networks:
       - default
     healthcheck:
