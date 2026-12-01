@@ -11,16 +11,38 @@ import (
 // readapi 这一套实现，internal/proto 经下列方法复用，不另立第二套
 // 鉴权/配置语义。桥只做转发，不改变 readapi 自身任何行为。
 
-// Authenticate 复用 requireUser 的令牌校验口径（候选令牌顺序、
-// sha256 摘要查表、未吊销/未过期、用户须存在且 is_active，全败回
-// 401 "Invalid access token")。成功返回 (user, 0, "")，失败返回
-// (nil, status, detail)。
+// Authenticate 是 get_emby_user 的全保真校验（第 5 步 S6 收敛的
+// 唯一实现，见 auth_full.go）：HTTPBearer 腿 → resolve_token 回落
+// （_token_from_request 第一个候选定生死）、token_is_usable、
+// 用户须存在且 is_active，并带 Python 原有的写副作用
+// （last_used_at 节流写 + touch_device）与 5 秒正结论缓存
+// （DV-33）。成功返回 (user, 0, "")，失败返回 (nil, status,
+// detail)，全败 401 "Invalid access token"。
 func (s *Server) Authenticate(ctx context.Context, r *http.Request) (*User, int, string) {
-	u, herr := s.requireUser(ctx, r)
+	u, herr := s.authenticateFull(ctx, r)
 	if herr != nil {
 		return nil, herr.status, herr.detail
 	}
 	return u, 0, ""
+}
+
+// AuthenticateMixed 是 get_admin_or_emby_user（JWT 接触点①）：
+// JWT 优先（HS256 + 新鲜度 + 吊销 fail-closed）、Emby 令牌回落，
+// 全败 401 "未提供认证凭证"。供门户/EA 混合面在第 6 步收口时
+// 消费，协议面本身不接受 JWT（get_emby_user 口径不变）。
+func (s *Server) AuthenticateMixed(ctx context.Context, r *http.Request) (*User, int, string) {
+	u, herr := s.authenticateMixed(ctx, r)
+	if herr != nil {
+		return nil, herr.status, herr.detail
+	}
+	return u, 0, ""
+}
+
+// RotateWebPortalToken 是 rotate_web_portal_token（规格 B6）：
+// 门户网页专用令牌的复用/轮换，返回明文。currentKey 是调用方
+// 带回的旧 key（可为空）。
+func (s *Server) RotateWebPortalToken(ctx context.Context, userID int64, currentKey string) (string, error) {
+	return s.rotateWebPortalToken(ctx, userID, currentKey)
 }
 
 // ClientBaseURL 复用 _public_base_url 口径（EMBY_PUBLIC_URL 优先、

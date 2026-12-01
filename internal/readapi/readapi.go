@@ -2,9 +2,12 @@
 //
 // 行为规格见 docs/go-migration/readapi-spec.md：与 cedar-stack 现行
 // Python 实现（EA 面 Emby 协议只读端点 + 图片下发）逐项对齐，不一致
-// 即 bug。本包只读：不执行任何写 SQL、不带任何写路径；Python 侧的写
-// 副作用（令牌 touch、热搜计数、预热、图片落盘/修复入队）一律跳过，
-// 偏差清单见规格 §16。
+// 即 bug。本包自身的只读面 handler 不执行任何写 SQL；Python 侧的写
+// 副作用（热搜计数、预热、图片落盘/修复入队）一律跳过，偏差清单见
+// 规格 §16。第 5 步 S6 起，本包另承载全保真鉴权（auth_full.go：
+// get_emby_user 的唯一实现，含 Python 原有的 last_used_at 节流写与
+// touch_device 写副作用），经 bridge 供协议面使用——只读面 handler
+// 自身仍走 requireUser 的只读口径，两者不混。
 package readapi
 
 import (
@@ -84,11 +87,56 @@ type Server struct {
 	libCounts   *ttlMap[int64, int64]
 	libCovers   *ttlMap[int64, derivedCover]
 	libEarliest *ttlMap[int64, *time.Time]
+
+	// ---- 第 5 步 S6 全保真鉴权（auth_full.go） ----
+	// tokenTouchSeconds 是 EMBY_TOKEN_TOUCH_SECONDS（env_float，
+	// 默认 60）：last_used_at 节流写间隔，进程启动时定格（对齐
+	// Python 模块导入期读 env）。
+	tokenTouchSeconds float64
+	// tokenTTLdays 是 EMBY_TOKEN_TTL_DAYS（默认 30，<1 钳 1）：
+	// 新签发令牌的默认有效期天数，同样启动定格。
+	tokenTTLdays int
+	// authCache 是令牌校验 5 秒正结论缓存（强化，DV-33）。
+	authCache *authPosCache
+	// revokedJTI / revokedFam 是 JWT 吊销肯定结论缓存
+	// （security.py 的进程内缓存同口径）。
+	revokedJTI *revokedSet
+	revokedFam *revokedSet
 }
 
 // phase2On / phase3On 对齐 identity_gate 的组合判定。
 func (s *Server) phase2On() bool { return s.gateShelf && s.gatePhase2 }
 func (s *Server) phase3On() bool { return s.gateShelf && s.gatePhase3 }
+
+// envFloat 对齐 emby_server/env_util.env_float：去空白后按
+// float 解析，空/非法回默认（nan/inf 按 Python float() 原样接受）。
+func envFloat(cfg *config.Config, name string, def float64) float64 {
+	raw := strings.TrimSpace(cfg.Get(name, ""))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+// envIntLoose 对齐 play_sign 的 TOKEN_TTL_DAYS 读法：int(os.getenv)
+// 解析失败回默认（Python int() 允许数字间下划线，先剥下划线重试）。
+func envIntLoose(cfg *config.Config, name string, def int) int {
+	raw := strings.TrimSpace(cfg.Get(name, ""))
+	if raw == "" {
+		return def
+	}
+	if v, err := strconv.Atoi(raw); err == nil {
+		return v
+	}
+	if v, err := strconv.Atoi(strings.ReplaceAll(raw, "_", "")); err == nil {
+		return v
+	}
+	return def
+}
 
 // envInt 对齐 identity_gate 的 env 钳制读法：解析失败回默认，钳 [lo,hi]。
 func envInt(cfg *config.Config, name string, def, lo, hi int) int {
@@ -156,6 +204,10 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	if sid == "" {
 		sid = "aetrix-emby-server"
 	}
+	tokenTTLdays := envIntLoose(cfg, "EMBY_TOKEN_TTL_DAYS", 30)
+	if tokenTTLdays < 1 {
+		tokenTTLdays = 1
+	}
 	return &Server{
 		log:           slog.Default().With("service", "readapi"),
 		store:         newStore(pool, softDelete),
@@ -181,6 +233,12 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		libCounts:   newTTLMap[int64, int64](libCountTTL),
 		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
 		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
+
+		tokenTouchSeconds: envFloat(cfg, "EMBY_TOKEN_TOUCH_SECONDS", 60),
+		tokenTTLdays:      tokenTTLdays,
+		authCache:         newAuthPosCache(),
+		revokedJTI:        newRevokedSet(),
+		revokedFam:        newRevokedSet(),
 	}
 }
 

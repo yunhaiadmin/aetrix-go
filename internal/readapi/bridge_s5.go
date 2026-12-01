@@ -27,6 +27,25 @@ func (s *Server) APIKeyFor(r *http.Request) string { return s.apiKeyFor(r) }
 var panelRemovedEnv = map[string]string{
 	"hotlink_protection_enabled": "HOTLINK_PROTECTION_ENABLED",
 	"drive_direct_play_enabled":  "DRIVE_DIRECT_PLAY_ENABLED",
+	// S6：失败锁定的 enabled 开关（ratelimit.login_lockout_config
+	// 经 store.switch_env_value 读同一映射）。
+	"login_lockout_enabled": "LOGIN_LOCKOUT_ENABLED",
+}
+
+// PanelRemovedEnvValue 对齐 store.switch_env_value：键在已摘面板
+// 映射内且 env 显式设置（去空白后非空）→ 返回 env 原文；否则
+// ok=false（消费方回落 DB 行值）。供直查 DB 的消费方（S6 锁定
+// 配置 5 键直查、不走热读缓存）补 env 接管这一层。
+func (s *Server) PanelRemovedEnvValue(key string) (string, bool) {
+	envName, ok := panelRemovedEnv[key]
+	if !ok {
+		return "", false
+	}
+	v := os.Getenv(envName)
+	if strings.TrimSpace(v) == "" {
+		return "", false
+	}
+	return v, true
 }
 
 // ExactConfigValue 对齐 store.get_value 的完整读口径：已摘面板键先
