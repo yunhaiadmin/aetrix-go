@@ -46,6 +46,11 @@ type Config struct {
 	MountSerial   bool          // EMBY_SCAN_MOUNT_SERIAL（默认开）
 	HistorySize   int           // EMBY_SCAN_QUEUE_HISTORY（默认 12，钳 0–50）
 	ProgressFlush time.Duration // EMBY_SCAN_PROGRESS_FLUSH（默认 2s，下限 0.5s）
+	// StallTimeout 无进展看门狗（EMBY_SCAN_STALL_TIMEOUT_SEC，
+	// 默认 1800 秒；0=关，正值钳 60–86400）。枚举/处理阶段进度
+	// 长时间不动就取消本轮 ctx——旧实现没有任何看门狗，一轮
+	// walk 僵死能挂 307 分钟直到人工重启 worker（run 1598）。
+	StallTimeout time.Duration
 }
 
 // ConfigFromEnv 读配置。
@@ -73,12 +78,23 @@ func ConfigFromEnv(cfg *config.Config) Config {
 	if flush < 500*time.Millisecond {
 		flush = 500 * time.Millisecond
 	}
+	stallSec := cfg.GetInt("EMBY_SCAN_STALL_TIMEOUT_SEC", 1800)
+	if stallSec < 0 {
+		stallSec = 0
+	}
+	if stallSec > 0 && stallSec < 60 {
+		stallSec = 60
+	}
+	if stallSec > 86400 {
+		stallSec = 86400
+	}
 	return Config{
 		QueueEnabled:  flag(cfg.Get("EMBY_SCAN_QUEUE", ""), true),
 		MaxParallel:   maxP,
 		MountSerial:   flag(cfg.Get("EMBY_SCAN_MOUNT_SERIAL", ""), true),
 		HistorySize:   hist,
 		ProgressFlush: flush,
+		StallTimeout:  time.Duration(stallSec) * time.Second,
 	}
 }
 
@@ -128,15 +144,26 @@ type progressState struct {
 	enumerated     int64
 	processed      int64
 	current        string
+	// lastProgressAt 最近一次「计数或阶段发生变化」的时刻，
+	// 无进展看门狗的判定基准。
+	lastProgressAt time.Time
 }
 
 func (p *progressState) update(phase string, stats *scan.ScanStats) {
 	en, pr, cur := stats.ProgressSnapshot()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	changed := false
 	if phase != "" && phase != p.phase {
 		p.phase = phase
 		p.phaseChangedAt = time.Now()
+		changed = true
+	}
+	if en != p.enumerated || pr != p.processed {
+		changed = true
+	}
+	if changed {
+		p.lastProgressAt = time.Now()
 	}
 	p.enumerated = en
 	p.processed = pr
@@ -316,7 +343,7 @@ func (r *Runner) taskFromPayload(ctx context.Context, raw string) (*task, error)
 		libID: p.LibraryID, snap: snap,
 		trigger: scan.NormalizeTrigger(p.Trigger),
 		raws:    []string{raw}, state: "queued",
-		prog: &progressState{phase: "enumerating", phaseChangedAt: time.Now()},
+		prog: &progressState{phase: "enumerating", phaseChangedAt: time.Now(), lastProgressAt: time.Now()},
 	}, nil
 }
 
@@ -411,6 +438,7 @@ func (r *Runner) dispatch() {
 		t.started = time.Now()
 		t.prog.startedAt = t.started
 		t.prog.phaseChangedAt = t.started
+		t.prog.lastProgressAt = t.started
 		r.running[t.libID] = t
 		r.counters.Inc("dispatched")
 		go r.runTask(t)
@@ -451,6 +479,13 @@ func (r *Runner) runTask(t *task) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 每任务派生可取消 ctx：无进展看门狗靠它把僵死的一轮拉回来
+	// （取消后 walk 的 ctx 化列举/流式发送都会有界收束）。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if r.cfg.StallTimeout > 0 {
+		go r.stallWatchdog(ctx, t, cancel)
+	}
 	_, err := r.scanner.ScanLibrarySync(ctx, t.libID, t.snap, t.trigger, nil)
 	tErr := ""
 	status := "success"
@@ -473,6 +508,46 @@ func (r *Runner) runTask(t *task) {
 		r.counters.Inc("failed")
 	} else {
 		r.counters.Inc("succeeded")
+	}
+}
+
+// stallExceeded 无进展判定（纯函数，供看门狗与测试共用）：
+// 只看枚举/处理阶段——清理阶段的耗时由 DB 与 media_exists 的
+// 单次超时兜底，不在此列。timeout<=0 表示看门狗关闭。
+func stallExceeded(phase string, lastProgress, now time.Time, timeout time.Duration) bool {
+	if timeout <= 0 {
+		return false
+	}
+	if phase != "enumerating" && phase != "processing" {
+		return false
+	}
+	return now.Sub(lastProgress) > timeout
+}
+
+// stallWatchdog 无进展看门狗：每 15 秒看一眼任务进度，枚举/处理
+// 阶段超过 StallTimeout 没有任何计数/阶段变化就取消本轮 ctx。
+// 正常慢扫靠枚举心跳与批次 flush 持续刷新进度，不会误杀。
+func (r *Runner) stallWatchdog(ctx context.Context, t *task, cancel context.CancelFunc) {
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			t.prog.mu.Lock()
+			phase, last := t.prog.phase, t.prog.lastProgressAt
+			t.prog.mu.Unlock()
+			if stallExceeded(phase, last, now, r.cfg.StallTimeout) {
+				r.log.Error("scanqueue: 扫描无进展超时，取消本轮",
+					"library_id", t.libID, "phase", phase,
+					"stall_for", now.Sub(last).Round(time.Second).String(),
+					"timeout", r.cfg.StallTimeout.String())
+				r.counters.Inc("stall_cancelled")
+				cancel()
+				return
+			}
+		}
 	}
 }
 
@@ -528,7 +603,7 @@ func (r *Runner) finishTask(t *task) {
 		}
 		nt := &task{libID: t.libID, snap: rescan.snap, trigger: rescan.trigger,
 			raws: rescan.raws, state: "queued",
-			prog: &progressState{phase: "enumerating", phaseChangedAt: time.Now()}}
+			prog: &progressState{phase: "enumerating", phaseChangedAt: time.Now(), lastProgressAt: time.Now()}}
 		r.mu.Lock()
 		r.byLibrary[t.libID] = nt
 		r.queued = append(r.queued, nt)

@@ -466,7 +466,7 @@ func (c *ScanContext) locateSeriesDir(sf *ScanFile, dirpath string) string {
 // nfoLocalFingerprint 本机 NFO 指纹 "<size>|<mtime_ns>"。
 func nfoLocalFingerprint(localPath string) string {
 	prov := &LocalProvider{Root: "/"}
-	entries, err := prov.ListDir(path.Dir(localPath))
+	entries, err := prov.ListDir(context.Background(), path.Dir(localPath))
 	if err != nil {
 		return ""
 	}
