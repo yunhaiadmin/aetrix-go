@@ -84,6 +84,7 @@ seed() {
   # 不清则 s2_seed 的 DELETE FROM emby_items 撞
   # emby_playback_sessions_item_id_fkey（2026-12-01 实测）。
   # 只清夹具态，不动 S3 端点行为。
+  (cd "$CEDAR_REF" && S5_PRECLEAN=1 $PY "$REPO/tools/proto-parity/harness/s5_seed.py") || exit 1
   $PY "$REPO/tools/proto-parity/harness/s4_preclean.py" || exit 1
   (cd "$CEDAR_REF" && S2_CLEAN_ONLY=1 $PY "$REPO/tools/proto-parity/harness/s2_seed.py" && \
    $PY "$REPO/tools/proto-parity/harness/proto_seed.py" && \

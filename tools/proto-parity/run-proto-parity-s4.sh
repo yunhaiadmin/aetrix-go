@@ -89,6 +89,7 @@ seed() {
   unset S2_SEGMENTS_OFF
   # 先清 S4 行：上一轮残留的会话行引用 emby_items，会挡住
   # s2_seed 的清理（外键 emby_playback_sessions_item_id_fkey）。
+  (cd "$CEDAR_REF" && S5_PRECLEAN=1 $PY "$REPO/tools/proto-parity/harness/s5_seed.py") || exit 1
   $PY "$REPO/tools/proto-parity/harness/s4_preclean.py" || exit 1
   (cd "$CEDAR_REF" && S2_CLEAN_ONLY=1 $PY "$REPO/tools/proto-parity/harness/s2_seed.py" && \
    $PY "$REPO/tools/proto-parity/harness/proto_seed.py" && \
