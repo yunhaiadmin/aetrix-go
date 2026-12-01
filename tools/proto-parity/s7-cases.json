@@ -354,5 +354,27 @@
     "path": "/emby/Videos/s7-701/stream?api_key=<redacted>"
    }
   ]
+ },
+ {
+  "name": "A34-hls-multiseg-catchall",
+  "steps": [
+   {
+    "path": "/emby/Videos/s7-701/foo/bar",
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    }
+   }
+  ]
+ },
+ {
+  "name": "A35-hls-lowercase-bare",
+  "steps": [
+   {
+    "path": "/videos/s7-701/master.m3u8",
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    }
+   }
+  ]
  }
 ]

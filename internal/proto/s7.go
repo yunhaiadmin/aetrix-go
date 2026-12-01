@@ -221,9 +221,12 @@ func (s *Server) registerS7Routes(both, embyOnly func(route)) {
 	// 裸流小写（api.video_stream_bare：仅 /emby 系 + 裸小写；
 	// both 一次注册两条，不再另加 embyOnly 防重复注册 panic）。
 	both(route{"/videos/{item_id}/stream", getOnly(), false, s.handleVideoStreamBare})
-	// HLS 通配（转码已移除）：大写系 stream_routes + 小写 /emby api。
-	both(route{"/Videos/{item_id}/{transcode_path}", getOnly(), false, s.handleVideoHLS})
-	embyOnly(route{"/videos/{item_id}/{transcode_path}", getOnly(), false, s.handleVideoHLS})
+	// HLS 通配（转码已移除）：Python 是 {transcode_path:path} 全
+	// 捕获（大小写 × 前缀共四条），未命中其他路由的 /Videos/{id}/
+	// 任意余段都落这里。用 Go 的 {transcode_path...} 多段通配
+	// 等价实现；字幕等更具体模式优先命中、不受影响。
+	both(route{"/Videos/{item_id}/{transcode_path...}", getOnly(), false, s.handleVideoHLS})
+	both(route{"/videos/{item_id}/{transcode_path...}", getOnly(), false, s.handleVideoHLS})
 
 	// 字幕 8 形态。
 	// 字幕四形态（大写 Subtitles 四/五段 + 小写 subtitles 三/四段）在
@@ -369,11 +372,19 @@ func (s *Server) handleVideoStreamMain(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleSubtitle(w http.ResponseWriter, r *http.Request,
 	params map[string]string) {
 	// Go ServeMux 不支持 Stream.{fmt} 混合段：用 {streamfile} 通配
-	// 后在此还原 FastAPI 的段内匹配（不合形态在鉴权前 404）。
+	// 后在此还原 FastAPI 的段内匹配。形态不合时 FastAPI 是「路由
+	// 未命中」→ 落 HLS 全捕获路由（先鉴权、后转码 404），此处
+	// 同口径回落，不自造 404 文案。
+	fallback := func() {
+		if _, _, ok := s.s7AuthItem(w, r, params["item_id"]); !ok {
+			return
+		}
+		writeDetail(w, http.StatusNotFound, "服务端转码已移除，请使用直连播放")
+	}
 	streamfile := params["streamfile"]
 	if !strings.HasPrefix(streamfile, "Stream.") ||
 		len(streamfile) <= len("Stream.") {
-		writeDetail(w, http.StatusNotFound, "Not Found")
+		fallback()
 		return
 	}
 	// 四形态分发（sa/sb/sc/sd 为段位占位）：五段=大写带 ticks；
@@ -383,7 +394,7 @@ func (s *Server) handleSubtitle(w http.ResponseWriter, r *http.Request,
 	switch {
 	case params["sd"] != "":
 		if params["sb"] != "Subtitles" {
-			writeDetail(w, http.StatusNotFound, "Not Found")
+			fallback()
 			return
 		}
 		subIndex = params["sc"]
@@ -393,12 +404,12 @@ func (s *Server) handleSubtitle(w http.ResponseWriter, r *http.Request,
 		} else if params["sa"] == "subtitles" {
 			subIndex = params["sb"]
 		} else {
-			writeDetail(w, http.StatusNotFound, "Not Found")
+			fallback()
 			return
 		}
 	default:
 		if params["sa"] != "subtitles" {
-			writeDetail(w, http.StatusNotFound, "Not Found")
+			fallback()
 			return
 		}
 		subIndex = params["sb"]
