@@ -182,7 +182,9 @@ func (s *Server) routeHandler(rt route) http.HandlerFunc {
 	var names []string
 	for _, seg := range strings.Split(strings.Trim(rt.pattern, "/"), "/") {
 		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			names = append(names, seg[1:len(seg)-1])
+			// 多段通配 {name...} 的 PathValue 名不带省略号。
+			names = append(names,
+				strings.TrimSuffix(seg[1:len(seg)-1], "..."))
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
