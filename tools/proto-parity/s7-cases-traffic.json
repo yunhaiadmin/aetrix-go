@@ -1,0 +1,15 @@
+[
+ {
+  "name": "A31-erin-nonstart-allowed",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=100-199",
+     "X-Emby-Token": "s7-token-erin"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ],
+  "snap_traffic": true
+ }
+]

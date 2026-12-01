@@ -106,6 +106,10 @@ type Server struct {
 	// s6Lockout 是登录失败锁定守卫（ratelimit.py 的模块级单例
 	// LoginLockoutGuard 的进程内对应物）。
 	s6Lockout *lockoutGuard
+
+	// s7 是 S7 流面的进程级状态（中继进程内实例/解析缓存/事件
+	// 队列/流量计量），initS7Fields 填充。
+	s7 *s7Fields
 }
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
@@ -129,6 +133,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	srv.initS4Fields()
 	srv.initS5Fields()
 	srv.initS6Fields()
+	srv.initS7Fields()
 	return srv
 }
 
@@ -177,7 +182,9 @@ func (s *Server) routeHandler(rt route) http.HandlerFunc {
 	var names []string
 	for _, seg := range strings.Split(strings.Trim(rt.pattern, "/"), "/") {
 		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			names = append(names, seg[1:len(seg)-1])
+			// 多段通配 {name...} 的 PathValue 名不带省略号。
+			names = append(names,
+				strings.TrimSuffix(seg[1:len(seg)-1], "..."))
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -359,10 +366,13 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Items/{item_id}/PlaybackInfo", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handlePlaybackInfo})
 	both(route{"/Users/{user_id}/Items/{item_id}/PlaybackInfo", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handlePlaybackInfo})
 
+	// ---- A9–A12 流面（S7，handler 内 get_play_user 自鉴权） ----
+	s.registerS7Routes(both, embyOnly)
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 去尾斜杠口径与 readapi 一致（见包注释）。
 		if len(r.URL.Path) > 1 {
 			if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
@@ -371,7 +381,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // ---- 响应写入（FastAPI 形状） ----
