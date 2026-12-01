@@ -745,16 +745,57 @@ func (s *Server) hLoginLockoutPut(w http.ResponseWriter, r *http.Request, _ map[
 		{"login_lockout_window_sec", itoa64(windowSec)},
 		{"login_lockout_lock_sec", itoa64(lockSec)},
 	}
+	// Python 读回口径复刻（DV-53）：cedar 的 SessionLocal 是
+	// autoflush=False，save_config 新增的行在 _payload 查询时
+	// 仍是 pending、查不到，于是「写前不存在的键」在 PUT 响应
+	// 里回的是写前生效值（缺行即默认值）；已存键走 identity
+	// map 才回新值。写已落库、后续 GET 与守卫读到的都是新值，
+	// 仅此响应的读回带这一偏差——Go 逐形对齐：先记写前存在
+	// 性与写前生效值，响应按存在性拼。
+	preCfg := s.lockoutConfig(ctx)
+	existed := map[string]bool{}
+	if rows, err := s.pool.Query(ctx,
+		`SELECT key FROM system_configs WHERE key = ANY($1)`,
+		[]string{"login_lockout_enabled", "login_lockout_account_max_failures",
+			"login_lockout_ip_max_failures", "login_lockout_window_sec",
+			"login_lockout_lock_sec"}); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err == nil {
+				existed[k] = true
+			}
+		}
+	}
 	if err := s.saveConfigValues(ctx, values); err != nil {
 		s.acctSecDetail(w, err)
 		return
 	}
-	payload := lockoutPayload(s.lockoutConfig(ctx))
+	respCfg := webauth.LockoutConfig{
+		Enabled: enabled, AccountMax: int(accountMax), IPMax: int(ipMax),
+		WindowSec: int(windowSec), LockSec: int(lockSec),
+	}
+	if !existed["login_lockout_enabled"] {
+		respCfg.Enabled = preCfg.Enabled
+	}
+	if !existed["login_lockout_account_max_failures"] {
+		respCfg.AccountMax = preCfg.AccountMax
+	}
+	if !existed["login_lockout_ip_max_failures"] {
+		respCfg.IPMax = preCfg.IPMax
+	}
+	if !existed["login_lockout_window_sec"] {
+		respCfg.WindowSec = preCfg.WindowSec
+	}
+	if !existed["login_lockout_lock_sec"] {
+		respCfg.LockSec = preCfg.LockSec
+	}
+	payload := lockoutPayload(respCfg)
 	saved := []any{"login_lockout_enabled", "login_lockout_account_max_failures",
 		"login_lockout_ip_max_failures", "login_lockout_window_sec", "login_lockout_lock_sec"}
 	details := newPyObj()
 	details.Set("keys", saved)
-	details.Set("enabled", enabled)
+	details.Set("enabled", respCfg.Enabled)
 	rawHost := clientIP(r)
 	targetType := "system"
 	if err := func() error {
