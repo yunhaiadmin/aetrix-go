@@ -130,7 +130,7 @@ func (s *Server) tryFastpathRelay(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	mediaType := "video/mp4"
-	if c := containerOf(it); c != "" {
+	if c := derefStr(it.Container); c != "" {
 		mediaType = "video/" + c
 	}
 	segStart := time.Now()
@@ -267,9 +267,10 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 		}
 		vs.requestedVariant = resolved
 	}
-	// 媒体类型。
+	// 媒体类型：只认原始 container 列（api.py:7740），不做
+	// 扩展名推导（推导只用于裸流后缀判定）。
 	vs.mediaType = "video/mp4"
-	if c := containerOf(it); c != "" {
+	if c := derefStr(it.Container); c != "" {
 		vs.mediaType = "video/" + c
 	}
 	vs.fid = strings.TrimSpace(derefStr(it.DriveFileID))

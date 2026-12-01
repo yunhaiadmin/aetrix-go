@@ -455,7 +455,10 @@ func (s *Server) fileDownloadCommon(w http.ResponseWriter, r *http.Request,
 	if target.Kind == "url" {
 		if fid := strings.TrimSpace(derefStr(it.DriveFileID)); fid != "" {
 			// DV-1：Drive 条目 File/Download 302 谷歌直链，原样保留。
-			directRedirect(w, driveUsercontentDownloadURL(fid))
+			// Python 侧是裸 RedirectResponse：不带 video_stream
+			// 直链出口的 DIRECT_REDIRECT_HEADERS（夹具实测）。
+			w.Header().Set("Location", driveUsercontentDownloadURL(fid))
+			w.WriteHeader(http.StatusFound)
 			return
 		}
 		writeDetail(w, http.StatusGone, "relay removed")

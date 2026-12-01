@@ -59,9 +59,16 @@ def _write_media():
     os.makedirs(os.path.join(MEDIA_DIR, "mntroot", "movies"),
                 exist_ok=True)
     os.makedirs(os.path.join(MEDIA_DIR, "subs"), exist_ok=True)
-    write_media_file(os.path.join(MEDIA_DIR, "local1.mkv"), LOCAL_SIZE)
-    write_media_file(os.path.join(MEDIA_DIR, "mntroot", "movies",
-                                  "loc1.mkv"), MNT_SIZE)
+    # 媒体文件只写一次：FileResponse/serve_file 的 ETag 与
+    # Last-Modified 都由 mtime 派生，每轮重写会让两边快照时刻的
+    # mtime 不同、头比对假阳性（A 轮实测教训）。
+    for path, size in (
+            (os.path.join(MEDIA_DIR, "local1.mkv"), LOCAL_SIZE),
+            (os.path.join(MEDIA_DIR, "mntroot", "movies",
+                          "loc1.mkv"), MNT_SIZE)):
+        if not (os.path.exists(path) and
+                os.path.getsize(path) == size):
+            write_media_file(path, size)
     # 外挂字幕：srt（GBK 编码 + CRLF）/ ass / vtt。
     srt_text = (
         "1\r\n00:00:01,000 --> 00:00:02,500\r\n你好，世界\r\n\r\n"

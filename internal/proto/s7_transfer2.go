@@ -753,7 +753,16 @@ func relayDriveAPIMediaURL(usercontentURL string) string {
 // downloadAllowed 对齐 download_allowed：全局 allow_download 配置
 // （缺省允许）+ 该服策略（server_realms.allow_download，非空为准）。
 func (s *Server) downloadAllowed(ctx context.Context) bool {
-	raw := s.shared.ConfigString(ctx, "allow_download", "")
+	// Python _config_value 直查 DB（无缓存层）：此处同口径直查，
+	// 不走 readapi 的 60 秒配置缓存。
+	var rawPtr *string
+	_ = s.pool.QueryRow(ctx,
+		`SELECT value FROM system_configs WHERE key='allow_download'`).
+		Scan(&rawPtr)
+	raw := ""
+	if rawPtr != nil {
+		raw = *rawPtr
+	}
 	global := true
 	if strings.TrimSpace(raw) != "" {
 		global = strings.ToLower(strings.TrimSpace(raw)) == "true"

@@ -465,18 +465,22 @@ func starletteFileResponse(w http.ResponseWriter, r *http.Request,
 	}
 	ranges, perr := parseStarletteRanges(rangeHeader, size)
 	if perr != nil {
+		// Starlette 的 400/416 是独立 PlainTextResponse：不带
+		// FileResponse 的 stat 头与 disposition（夹具实测）。
+		h2 := w.Header()
+		for _, k := range []string{
+			"Accept-Ranges", "Content-Disposition", "ETag", "Last-Modified",
+		} {
+			h2.Del(k)
+		}
+		h2.Set("Content-Type", "text/plain; charset=utf-8")
 		switch e := perr.(type) {
 		case *malformedRange:
-			h2 := w.Header()
-			h2.Set("Content-Type", "text/plain; charset=utf-8")
-			h2.Del("Content-Length")
 			h2.Set("Content-Length", strconv.Itoa(len(e.content)))
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(e.content))
 			return http.StatusBadRequest
 		case *rangeNotSatisfiable:
-			h2 := w.Header()
-			h2.Set("Content-Type", "text/plain; charset=utf-8")
 			h2.Set("Content-Range", fmt.Sprintf("bytes */%d", e.maxSize))
 			h2.Set("Content-Length", "0")
 			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
