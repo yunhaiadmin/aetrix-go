@@ -98,6 +98,14 @@ type Server struct {
 	s4Notify *guardNotifier
 	// s4Coalescer 是 Progress in-flight 有界合并器（规格 §8 强化）。
 	s4Coalescer *progressCoalescer
+
+	// ---- S6 登录面进程级字段（initS6Fields 在 New 内初始化） ----
+	// s6Limiter 是登录滑动窗口限流器（ratelimit.py 的模块级
+	// 单例 SlidingWindowLimiter 的进程内对应物）。
+	s6Limiter *slidingLimiter
+	// s6Lockout 是登录失败锁定守卫（ratelimit.py 的模块级单例
+	// LoginLockoutGuard 的进程内对应物）。
+	s6Lockout *lockoutGuard
 }
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
@@ -120,6 +128,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	}
 	srv.initS4Fields()
 	srv.initS5Fields()
+	srv.initS6Fields()
 	return srv
 }
 
@@ -255,6 +264,12 @@ func (s *Server) Handler() http.Handler {
 	// ---- A14 弹幕空兼容（需鉴权） ----
 	both(route{"/api/danmu/{item_id}", getOnly(), true, s.handleDanmu})
 	both(route{"/api/danmu/{item_id}/raw", getOnly(), true, s.handleDanmu})
+
+	// ---- S6 登录面（无鉴权；GET/HEAD 在 handler 内自鉴权后
+	// 委托 get_user——Python 侧登录路径只注册 POST，GET 按路径
+	// 匹配落到 /Users/{user_id}） ----
+	both(route{"/Users/AuthenticateByName", map[string]bool{http.MethodPost: true, http.MethodGet: true, http.MethodHead: true}, false, s.handleAuthenticateByName})
+	both(route{"/Users/authenticatebyname", map[string]bool{http.MethodPost: true, http.MethodGet: true, http.MethodHead: true}, false, s.handleAuthenticateByName})
 
 	// ---- A3 用户面只读（需鉴权） ----
 	both(route{"/Users/Me", getOnly(), true, s.handleUsersMe})
