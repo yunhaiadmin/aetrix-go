@@ -311,3 +311,59 @@
 8. 管理端主装配文件（`admin.py` 等标「主装配」者）的逐条有效路由未从运行期导出——S1/S5 首片照第 5 步 S1 法导出全表做基线后回写本规格。
 9. `movie_request_votes.weight_snapshot` 的全部读写点未逐行核（删列收口教训：动它前先对实施清单）；本步只确认 C1 在读。
 10. 汇率服务的缓存价落点与手填覆盖键名未逐行核（S6 前核）。
+
+## 13. S1 实现记录（插件体系试点片，2026-12-01）
+
+### 13.1 落地范围与包结构
+
+- `internal/biz`：biz HTTP 框架（标准库 net/http＋显式路由表，后续 S2–S7 共用）。方法语义按 parent 裁定对齐 Python 实测：只登记 GET 的路由收到 HEAD 回 405（DV-37 的 biz 侧落地；proto 侧同口径另开小 PR，不在本片）。含门户 JWT 鉴权（HS256＋freshness，S2 收敛三接触点按既定安排）、D2 常驻分发路由（用户侧 ALL `/api/plugins/{plugin_id}/{path}`、管理侧 ALL `/api/admin/plugins/{plugin_id}/ext/{path}`，管理侧分发写审计 `plugin_admin_dispatch`）、D3 插件管理端 10 条、Body 端点 422 三形状（CPython 兼容 JSON 解析器复刻错误位置/消息）。
+- `internal/plugins`：宿主框架全量（manifest 校验、registry 生命周期状态机含墓碑、host 四类契约＋dispatch、events 进程内总线、scheduler、packages Ed25519 验签安装）。
+- `internal/bizcore`：ctx.core 门面。S1 实际消费面（users.brief、notify.staff、notify.user_event、audit.write）做实；其余子门面为占位，调用响亮报 CoreCapabilityUnavailable，随消费片落地。红线保持：插件只走门面，框架对核心表无直接 import（工单等内置插件经门面/自有表读写）。
+- `internal/bizcfg`：system_configs 单一带缓存 reader（R-18 地基最小形态：TTL 60s 进程内缓存读＋直查读两口径），biz/tgbot/builtin 共用，不许各包直查表。
+- `internal/tgbot`：sender（Bot API 出站口径）＋proactive 本体（入队 claim/合并窗口/冲刷退避/失败分级）移植；`internal/plugins/builtin`：五内置插件——tickets 全 11 端点经分发、proactive_notify 适配（事件订阅＋flush 调度＋管理路由）、tg_rankpush/tg_updatedigest 适配（见 DV-44）、meta_bangumi 接第 4 步 `workers/altmeta`。
+- `cmd/biz`：装配与启动（bootstrap 按角色 start_tasks，对齐 main.py API 角色口径）。
+
+### 13.2 对拍结果（tools/biz-parity）
+
+同构种子双库＋Python 基准 harness（cedar-ref 本机进程，只挂分发与管理端路由）与 Go 双跑，状态码＋响应体＋终态 DB 快照深比：
+
+- 用例 74 个全等：A 鉴权/分发基础 16、B 工单写路径 11（含分发审计落行轮询）、C 插件管理端 21、D 验签安装 14（正样本/篡改/错钥/非 zip/装后篡改再启用/卸载＋DV-43 活插件三格）、E 事件与 proactive 8（TG 桩录制请求比对）、F 墓碑跨重启 4（卸载→双侧重启→不复活→重装）。
+- 终态快照 7 表全等：plugin_registry、plugin_kv、tickets、ticket_messages、station_messages、admin_logs、tg_proactive_notices。
+- §6.3 S1 判据逐项落格：分发 404 三口径（未启用/墓碑/无路由）、registry 状态机终态、工单全端点经分发、验签正/负样本、管理端 10 条＋审计行、HEAD 405 用例（A15）。
+
+### 13.3 基准（§7 插件分发 D2）
+
+同机同夹具，GET `/api/plugins/aetrix.tickets/tickets`（用户列表），预热 20 后 n=300 串行：
+
+| | mean | p50 | p95 | 吞吐 |
+|---|---|---|---|---|
+| Python | 9.868 ms | 9.046 ms | 14.127 ms | 101.3 req/s |
+| Go | 1.273 ms | 1.076 ms | 1.852 ms | 785.3 req/s |
+
+Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
+
+### 13.4 强化（§8 S1 两项，已落地）
+
+- dispatch 进程内直调：宿主 Dispatch 为进程内函数调用，分发路由不经二次 HTTP；事件发布方透传会话时顺序投递、无透传时扇出。
+- 事件扇出 errgroup 限并发（上限 8）：无会话透传的 publish 走 errgroup.SetLimit(8) 并发投递，单 handler panic/error 隔离走 error_hook 记插件错误计数。
+
+### 13.5 偏差登记（DV-43 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-43 | 包插件的 Python 代码在 Go 宿主不可执行：验签/安装/启停/卸载状态机全等，但装载时以「装载失败」记 error_count/last_error，其路由 dispatch 回 404「插件路由不存在」（Python 侧可装载执行并正常服务）。内置插件全部原生移植、不受影响。对拍 D9–D12 钉住两侧各自形态 | 接受（Go 宿主不嵌 Python 解释器为既定形态）；包插件生态若恢复，另行评估 subprocess runtime |
+| DV-44 | tg_rankpush / tg_updatedigest 的 tick 本体（tg_bot.rankpush/playrank/updatedigest）未随 S1 移植：适配层（every 60s 登记＋status 管理路由）已落，tick 被触发时响亮报错走宿主 error_hook 记账，不静默假装执行 | 本体归 S4（与 R-9 tg_bot 本体去留判定一并处置） |
+| DV-45 | **Python 现行真 bug**：registry.purge_data 按 data_scope 声明序删表，tickets 先于 ticket_messages 撞 FK（ticket_messages.ticket_id），有消息存在时必 500（对拍实证，生产同路径同 FK）。Go 同序同失败（回干净 JSON 500；Python 为未捕获异常 500，响应体形态不同） | 不在 S1 改口径；建议 parent 排 Python 侧修（按依赖倒序删或先子表）＋Go 同步，修后 C20 用例改回全等比对 |
+| DV-46 | 405 响应的 Allow 头顺序不同：Starlette 为其内部序（如 `PATCH, GET, DELETE, POST, PUT`），Go biz 路由回字母序。集合相同、语义等价 | 接受，不逐字对齐 |
+| DV-47 | 事件订阅去重形态不同：Python 按 handler 对象身份去重；Go 函数无身份可比，subscribe 不去重，靠宿主「重登记前先全清该插件订阅」（clearPlugin→UnsubscribePlugin）保同一不变量。对拍订阅表快照全等 | 接受 |
+
+### 13.6 对拍抓到的 Go 侧真分歧（已修，不入 DV）
+
+工单用户回复的事务序：Go 初版先插消息、后做条件 UPDATE reopen，关单回复回滚时白烧 ticket_messages 序列号（快照 id 漂移实证）。Python 为先 UPDATE 抢行再插消息。已按 Python 序修正并由对拍钉住。
+
+### 13.7 未决 / 移交
+
+- DV-44 的 tick 本体与 R-9（tg_bot 生产运行态）归 S4 前处置。
+- DV-45 的 Python 侧修法待 parent 排期；修后两侧同步并把对拍 C20 改回全等。
+- proto 侧 HEAD 口径（DV-37 另一半）不在本片，仍挂 parent 灰度清单。
+- 元数据 bangumi 真实出站未进对拍（DV-38 口径：录制桩/生产复验归灰度期）；本片只对拍未登记来源与门禁关断两格。
