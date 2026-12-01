@@ -55,6 +55,20 @@ type ScanStats struct {
 
 	Enumerated int64
 	Current    string
+
+	// CleanupError 清理段失败摘要（L-049）：RemoveMissingItems
+	// 返回非 ctx 错误时由 scanBody 记录，非空 → 终态 partial。
+	// 不进 Encode 白名单（Python stats 键面无此键），只影响终态
+	// 推导与 error 列——旧实现把清理错误只打一条 Warn 日志、
+	// 终态照样 success，缺陷被状态藏住。
+	CleanupError string
+
+	// FinalStatus / FinalError 是 finishScan 落定的整轮终态与
+	// 原因摘要（L-049），供 scanqueue 的任务 history 同口径
+	// 展示。失败/中断路径不经 finishScan，两字段留空，调用方
+	// 按 err 判定。
+	FinalStatus string
+	FinalError  string
 }
 
 // PhaseLabels PHASE_LABELS（scan_progress.py）。
@@ -143,6 +157,26 @@ func (s *ScanStats) AddFailedRoot(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.FailedRoots = append(s.FailedRoots, msg)
+}
+
+// NoteCleanupError 记录清理段失败（首个为准）。
+func (s *ScanStats) NoteCleanupError(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.CleanupError == "" {
+		s.CleanupError = err.Error()
+	}
+}
+
+// SetFinalOutcome 回填整轮终态（finishScan 落库时调用）。
+func (s *ScanStats) SetFinalOutcome(status, summary string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.FinalStatus = status
+	s.FinalError = summary
 }
 
 // AddSourceEntry 追加来源统计条目。

@@ -278,6 +278,13 @@ func (s *Scanner) scanBody(ctx context.Context, lib *Library, snap *Snapshot, ov
 			})
 		if err != nil {
 			slog.Warn("scan: 缺失清理失败", "library_id", lib.ID, "err", err)
+			// L-049：清理失败不许只进日志——记进 stats 让终态
+			// 落 partial 并把原因写进 error 列。ctx 已取消时
+			// 不记：下面按 ctx.Err() 上抛走 interrupted/failed
+			// 收尾，不让取消在清理段被洗成 partial。
+			if ctx.Err() == nil {
+				stats.NoteCleanupError(err)
+			}
 		} else {
 			stats.AddRemoved(res.Removed)
 			if res.Skipped != "" {
@@ -656,13 +663,58 @@ func (s *Scanner) NoteFullWalk(ctx context.Context, libID int64) {
 	_ = s.Store.ConfigWrite(ctx, s.Pool, key, time.Now().UTC().Format(time.RFC3339), "")
 }
 
+// deriveScanOutcome 整轮终态推导（finish_scan 口径，L-049）：
+// 只有「来源全部可用、清理未失败且未被非预期拦截」才算 success。
+//
+//   - 任一来源中途中止（FailedRoots 非空：批次写入/flush/walk/
+//     尾批失败、来源不可用、列出 0 文件但库里有记录）→ partial。
+//     定向/降频豁免对真实来源失败不成立（与 Python
+//     _is_expected_skip 要求 failed_roots 为空一致）。
+//   - 清理段失败（CleanupError 非空）→ partial。
+//   - 清理被守卫拦截（RemovalSkipped）且非预期跳过 → partial
+//     （旧行为保持：定向/降频＋无真实失败＋无守卫原因时不判）。
+//
+// 旧推导只有第三条：来源断了但清理没被拦截的轮次（如 run
+// 1607 两来源中止）照样落 success、error 列为空，缺陷被状态
+// 藏住；run 1608 的 partial 又纯粹来自清理守卫，与来源健康
+// 脱钩——同一词表两套口径。partial 时返回原因摘要（写 run 与
+// 库行的 error 列，admin 可见）：failed_roots 以「；」连接 →
+// 清理失败 → 守卫原因 → Python 兜底文案，整体按字符截 500
+// （emby_scan_runs.error 列宽口径）。
+func deriveScanOutcome(stats *ScanStats, snap *Snapshot) (string, string) {
+	sourceFailed := len(stats.FailedRoots) > 0
+	expectedSkip := (snap.Targeted || stats.WalkDeferred) &&
+		!sourceFailed && stats.RemovalGuard == ""
+	partial := sourceFailed || stats.CleanupError != "" ||
+		(stats.RemovalSkipped && !expectedSkip)
+	if !partial {
+		return "success", ""
+	}
+	var parts []string
+	if sourceFailed {
+		parts = append(parts, strings.Join(stats.FailedRoots, "；"))
+	}
+	if stats.CleanupError != "" {
+		parts = append(parts, "清理失败："+stats.CleanupError)
+	}
+	if stats.RemovalGuard != "" {
+		parts = append(parts, stats.RemovalGuard)
+	}
+	summary := strings.Join(parts, "；")
+	if summary == "" {
+		summary = "媒体库没有可用来源，本轮已跳过清理"
+	}
+	return "partial", truncStr(summary, 500)
+}
+
 // finishScan finish_scan：写状态 + 流水 + 条目数（同事务）。
 func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, runID *int64, started time.Time, stats *ScanStats) error {
 	stats.DurationMs = time.Since(started).Milliseconds()
-	partial := stats.RemovalSkipped && !((snap.Targeted || stats.WalkDeferred) && len(stats.FailedRoots) == 0 && stats.RemovalGuard == "")
-	status := "success"
-	if partial {
-		status = "partial"
+	status, summary := deriveScanOutcome(stats, snap)
+	stats.SetFinalOutcome(status, summary)
+	var errText *string
+	if summary != "" {
+		errText = &summary
 	}
 	statsJSON := stats.Encode()
 	tx, err := s.Pool.Begin(ctx)
@@ -673,7 +725,7 @@ func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, 
 	if snap.Targeted {
 		statsJSON = mergeTargetedSources(lib.ScanStats, statsJSON)
 	}
-	if err := s.Store.WriteLibraryScanState(ctx, tx, lib.ID, status, &statsJSON, nil); err != nil {
+	if err := s.Store.WriteLibraryScanState(ctx, tx, lib.ID, status, &statsJSON, errText); err != nil {
 		return err
 	}
 	if n, err := s.Store.CountVisible(ctx, tx, lib.ID); err == nil {
@@ -681,7 +733,7 @@ func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, 
 	}
 	if runID != nil {
 		dur := stats.DurationMs
-		if err := s.Store.FinishScanRun(ctx, tx, *runID, status, &dur, &statsJSON, nil); err != nil {
+		if err := s.Store.FinishScanRun(ctx, tx, *runID, status, &dur, &statsJSON, errText); err != nil {
 			return err
 		}
 		_ = s.Store.PruneScanRuns(ctx, tx, lib.ID, s.Cfg.RunKeep)
