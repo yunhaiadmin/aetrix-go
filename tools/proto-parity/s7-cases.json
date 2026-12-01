@@ -1,0 +1,380 @@
+[
+ {
+  "name": "A01-local-full",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A02-local-range-first",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-1023",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A03-local-range-mid",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=500000-500999",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A04-local-range-suffix",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=-2000",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A05-local-range-open",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=1000-",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A06-local-range-beyond",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=1500000-",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A07-local-range-invalid",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=abc",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A08-local-range-multi-first-only",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99,200-299",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A10-bare-715-derived-container",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/videos/s7-715/stream"
+   }
+  ]
+ },
+ {
+  "name": "A11-bare-716-unknown-container",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/videos/s7-716/stream"
+   }
+  ]
+ },
+ {
+  "name": "A12-ext-suffix-mkv",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/stream.mkv"
+   }
+  ]
+ },
+ {
+  "name": "A13-generic-stream-mkv-noemby",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/Videos/s7-701/stream.mkv"
+   }
+  ]
+ },
+ {
+  "name": "A14-hls-404-transcode-removed",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-701/master.m3u8"
+   }
+  ]
+ },
+ {
+  "name": "A15-hls-404-noauth-first",
+  "steps": [
+   {
+    "path": "/emby/Videos/s7-701/master.m3u8"
+   }
+  ]
+ },
+ {
+  "name": "A16-no-token-401",
+  "steps": [
+   {
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A17-bob-paywall-403",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-bob"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A18-unknown-item-404",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-999/stream"
+   }
+  ]
+ },
+ {
+  "name": "A19-item-709-no-path",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-709/stream"
+   }
+  ]
+ },
+ {
+  "name": "A20-file-701-full",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/File"
+   }
+  ]
+ },
+ {
+  "name": "A21-file-701-range",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/File"
+   }
+  ]
+ },
+ {
+  "name": "A22-file-701-multirange",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99,200-299",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/File"
+   }
+  ]
+ },
+ {
+  "name": "A23-file-701-range-beyond-416",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=2000000-",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/File"
+   }
+  ]
+ },
+ {
+  "name": "A24-file-701-ifrange-mismatch",
+  "steps": [
+   {
+    "headers": {
+     "If-Range": "\"bogus-etag\"",
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/File"
+   }
+  ]
+ },
+ {
+  "name": "A25-download-701",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/Download"
+   }
+  ]
+ },
+ {
+  "config": {
+   "allow_download": "false"
+  },
+  "name": "A26-download-disabled-403",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-701/Download"
+   }
+  ]
+ },
+ {
+  "name": "A27-file-709-no-path",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-709/File"
+   }
+  ]
+ },
+ {
+  "name": "A28-file-702-dv1-302",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-702/File"
+   }
+  ]
+ },
+ {
+  "name": "A29-download-705-drive-auth-503",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Items/s7-705/Download"
+   }
+  ]
+ },
+ {
+  "name": "A30-erin-start-blocked",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-",
+     "X-Emby-Token": "s7-token-erin"
+    },
+    "path": "/emby/Videos/s7-701/stream"
+   }
+  ]
+ },
+ {
+  "name": "A32-erin-file-no-traffic-gate",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99",
+     "X-Emby-Token": "s7-token-erin"
+    },
+    "path": "/emby/Items/s7-701/File"
+   }
+  ]
+ },
+ {
+  "name": "A33-apikey-query-auth",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-99"
+    },
+    "path": "/emby/Videos/s7-701/stream?api_key=<redacted>"
+   }
+  ]
+ },
+ {
+  "name": "A34-hls-multiseg-catchall",
+  "steps": [
+   {
+    "path": "/emby/Videos/s7-701/foo/bar",
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    }
+   }
+  ]
+ },
+ {
+  "name": "A35-hls-lowercase-bare",
+  "steps": [
+   {
+    "path": "/videos/s7-701/master.m3u8",
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    }
+   }
+  ]
+ }
+]

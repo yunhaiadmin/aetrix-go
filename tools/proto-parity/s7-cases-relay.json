@@ -1,0 +1,137 @@
+[
+ {
+  "name": "D01-relay-702-full-twice-hotcache",
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-702/stream"
+   },
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-702/stream"
+   }
+  ],
+  "snap_traffic": true
+ },
+ {
+  "name": "D02-relay-702-range",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=1000-1999",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-702/stream"
+   }
+  ]
+ },
+ {
+  "name": "D03-relay-702-suffix",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=-500",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-702/stream"
+   }
+  ]
+ },
+ {
+  "name": "D04-relay-703-nofid",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-199",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-703/stream"
+   }
+  ]
+ },
+ {
+  "name": "D05-relay-upstream-404",
+  "sql": [
+   "UPDATE emby_items SET file_path='mount://61/status/500' WHERE id=703"
+  ],
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-703/stream"
+   }
+  ]
+ },
+ {
+  "name": "D06-strm-706",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-199",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-706/stream"
+   }
+  ]
+ },
+ {
+  "name": "D07-mount-local-704",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-199",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-704/stream"
+   }
+  ]
+ },
+ {
+  "config": {
+   "mount_serving_enabled": "true",
+   "mount_serving_local_roots": "63={MEDIA_DIR}/mntroot",
+   "mount_serving_mount_ids": "63"
+  },
+  "name": "D08-mount-serving-direct-read",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=0-199",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-704/stream"
+   }
+  ]
+ },
+ {
+  "name": "D09-mount-disabled-404",
+  "sql": [
+   "UPDATE emby_items SET file_path='mount://64/movies/m2.mkv' WHERE id=703"
+  ],
+  "steps": [
+   {
+    "headers": {
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-703/stream"
+   }
+  ]
+ },
+ {
+  "name": "D10-relay-range-beyond-416",
+  "steps": [
+   {
+    "headers": {
+     "Range": "bytes=2000000-",
+     "X-Emby-Token": "s7-token-alice"
+    },
+    "path": "/emby/Videos/s7-702/stream"
+   }
+  ]
+ }
+]

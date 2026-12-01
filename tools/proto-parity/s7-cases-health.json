@@ -1,0 +1,1 @@
+[{"name":"H01-source-hidden-717-503","steps":[{"headers":{"X-Emby-Token":"s7-token-alice"},"path":"/emby/Videos/s7-717/stream"}]},{"name":"H02-source-normal-701-200","steps":[{"headers":{"Range":"bytes=0-99","X-Emby-Token":"s7-token-alice"},"path":"/emby/Videos/s7-701/stream"}]}]
