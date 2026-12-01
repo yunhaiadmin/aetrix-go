@@ -195,13 +195,12 @@ class Driver:
                   ADMIN, json_body={})
         self.call("C19-disable-again", "POST",
                   "/api/admin/plugins/aetrix.tickets/disable", ADMIN, json_body={})
-        # Python 现行实现按 data_scope 声明序删表（tickets 先于
-        # ticket_messages）撞 FK → 500（真 bug，见 DV-45）；Go 同序
-        # 同失败。只比状态码。
+        # DV-45 已修：两侧均按 FK 依赖序删表（子表 ticket_messages
+        # 先于父表 tickets），purge 成功且逐表行数全等比对。
         self.call("C20-purge-data", "POST",
                   "/api/admin/plugins/aetrix.tickets/purge-data", ADMIN,
                   json_body={"confirm_id": "aetrix.tickets"},
-                  compare="status_only")
+                  compare="full")
         self.call("C21-enable-again", "POST", "/api/admin/plugins/aetrix.tickets/enable",
                   ADMIN, json_body={})
 
