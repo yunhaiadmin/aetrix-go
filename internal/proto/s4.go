@@ -71,6 +71,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // ---- S4 进程级配置（启动时读一次，与 Python 的模块级常量同口径） ----
@@ -243,49 +244,14 @@ func directPeerIP(r *http.Request) string {
 // 注意与 realClientIP 的区别：后者还认 X-Real-IP 且要求
 // XFF 首项合法，那是 ratelimit.get_client_ip 的口径，只用于守卫。
 func proxyClientHost(r *http.Request) string {
-	peer := directPeerIP(r)
-	if peer != "127.0.0.1" {
-		return peer
-	}
-	if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
-		if host := uvicornTrustedClient(strings.Join(vals, ", ")); host != "" {
-			return host
-		}
-	}
-	return peer
+	return webauth.ProxyClientHost(r)
 }
 
-// uvicornTrustedClient 与 uvicornParseHostPort 与 readapi 的同名
-// 实现逐字同口径（Python 只有一个 request.client.host，Go 侧
-// 两包各持一份 uvicorn 改写模型，改一处必须同步另一处）。
-func uvicornTrustedClient(xff string) string {
-	hosts := strings.Split(xff, ",")
-	for i := range hosts {
-		hosts[i] = strings.TrimSpace(hosts[i])
-	}
-	for i := len(hosts) - 1; i >= 0; i-- {
-		if host := uvicornParseHostPort(hosts[i]); host != "127.0.0.1" {
-			return host
-		}
-	}
-	return uvicornParseHostPort(hosts[0])
-}
+// uvicornTrustedClient 与 uvicornParseHostPort 已收敛到
+// internal/webauth（S2 横切收口，唯一实现）；此处只留薄包装。
+func uvicornTrustedClient(xff string) string { return webauth.UvicornTrustedClient(xff) }
 
-func uvicornParseHostPort(v string) string {
-	if strings.HasPrefix(v, "[") {
-		if end := strings.Index(v, "]"); end >= 0 {
-			return v[1:end]
-		}
-		return v
-	}
-	if strings.Count(v, ":") == 1 {
-		host, port, _ := strings.Cut(v, ":")
-		if _, err := strconv.Atoi(port); err == nil {
-			return host
-		}
-	}
-	return v
-}
+func uvicornParseHostPort(v string) string { return webauth.UvicornParseHostPort(v) }
 
 // infraPeerNets 对齐 ratelimit._INFRA_PEER_NETS（回环/RFC1918/链路本地）。
 var infraPeerNets = func() []*net.IPNet {

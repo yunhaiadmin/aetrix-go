@@ -22,6 +22,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // Server 是 biz 进程的装配根：连接池、门户密钥、配置 reader、
@@ -40,6 +41,14 @@ type Server struct {
 	revokedJTI *revokedSet
 	revokedFam *revokedSet
 
+	// validator 是 JWT 校验的唯一实现（internal/webauth，与
+	// readapi/proto 收敛共用）；吊销集与上面两字段同体。
+	validator *webauth.Validator
+	// limiter / lockout 是登录横切的唯一实现（webauth，与 proto
+	// S6 收敛共用）。
+	limiter *webauth.SlidingLimiter
+	lockout *webauth.LockoutGuard
+
 	parity bool // 对拍内省端点开关（env BIZ_PARITY=1，缺省关）
 }
 
@@ -54,7 +63,16 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 		secret:     []byte(secret),
 		revokedJTI: newRevokedSet(),
 		revokedFam: newRevokedSet(),
+		limiter:    webauth.NewSlidingLimiter(),
+		lockout:    webauth.NewLockoutGuard(),
 		parity:     os.Getenv("BIZ_PARITY") == "1",
+	}
+	s.validator = &webauth.Validator{
+		Secret:     s.secret,
+		Pool:       pool,
+		Log:        log,
+		RevokedJTI: s.revokedJTI,
+		RevokedFam: s.revokedFam,
 	}
 	s.cfg = bizcfg.New(pool)
 	s.core = bizcore.New(pool, log, "")
@@ -86,8 +104,10 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 }
 
 // Bootstrap 对齐 main.py 的插件装配：API 角色 startTasks=false
-// （任务执行归 worker 角色），失败只记日志不拦启动。
+// （任务执行归 worker 角色），失败只记日志不拦启动。同时启动
+// JWT 吊销增量同步（S2 强化，见 webauth.Validator）。
 func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
+	s.validator.StartRevocationSync(ctx)
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("biz bootstrap panic", "panic", r)

@@ -100,7 +100,8 @@ type Validator struct {
 	RevokedJTI *RevokedSet
 	RevokedFam *RevokedSet
 
-	cache *decodeCache
+	cache     *decodeCache
+	cacheOnce sync.Once
 
 	syncMu      sync.Mutex
 	syncStarted bool
@@ -125,6 +126,11 @@ func NewValidator(secret []byte, pool *pgxpool.Pool, log *slog.Logger) *Validato
 
 // Decode 与包级 Decode 同语义，走进程内解码缓存。
 func (v *Validator) Decode(token, expectedType string) map[string]any {
+	v.cacheOnce.Do(func() {
+		if v.cache == nil {
+			v.cache = newDecodeCache()
+		}
+	})
 	payload, ok := v.cache.get(token)
 	if !ok {
 		p, valid := verifyAndParse(v.Secret, token)

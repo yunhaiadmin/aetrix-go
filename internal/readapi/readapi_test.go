@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 )
@@ -232,14 +231,14 @@ func TestNotModified(t *testing.T) {
 func TestIPLimiter(t *testing.T) {
 	l := newIPLimiter()
 	for i := 0; i < 3; i++ {
-		if !l.check("k", 3, time.Minute) {
+		if ok, _ := l.Check("k", 3, 60); !ok {
 			t.Fatalf("hit %d should pass", i)
 		}
 	}
-	if l.check("k", 3, time.Minute) {
+	if ok, _ := l.Check("k", 3, 60); ok {
 		t.Error("4th hit should be limited")
 	}
-	if !l.check("other", 3, time.Minute) {
+	if ok, _ := l.Check("other", 3, 60); !ok {
 		t.Error("different key should pass")
 	}
 }

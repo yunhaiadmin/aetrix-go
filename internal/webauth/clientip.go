@@ -9,6 +9,11 @@ import (
 
 // ---- client_ip（ratelimit.get_client_ip 全口径） ----
 
+// UvicornTrustedClient / UvicornParseHostPort 是上面两个内部
+// 助手的导出形态（proto 的 proxyClientHost 与 readapi 共用）。
+func UvicornTrustedClient(xff string) string { return uvicornTrustedClient(xff) }
+func UvicornParseHostPort(v string) string   { return uvicornParseHostPort(v) }
+
 // ProxyClientHost 对齐 uvicorn ProxyHeadersMiddleware 改写后的
 // request.client.host：直连对端在信任集（CLI 默认
 // forwarded-allow-ips = "127.0.0.1"）内且带 XFF 时，按

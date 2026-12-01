@@ -13,12 +13,12 @@ import (
 func TestSlidingLimiterWindow(t *testing.T) {
 	l := newSlidingLimiter()
 	for i := 0; i < 10; i++ {
-		ok, _ := l.check("k", 10, 60)
+		ok, _ := l.Check("k", 10, 60)
 		if !ok {
 			t.Fatalf("attempt %d should pass", i+1)
 		}
 	}
-	ok, retry := l.check("k", 10, 60)
+	ok, retry := l.Check("k", 10, 60)
 	if ok {
 		t.Fatal("11th attempt must be limited")
 	}
@@ -26,21 +26,21 @@ func TestSlidingLimiterWindow(t *testing.T) {
 		t.Fatalf("retry_after = %d, want ~60 (oldest-entry based)", retry)
 	}
 	// 桶隔离：别的 key 不受影响。
-	if ok, _ := l.check("other", 10, 60); !ok {
+	if ok, _ := l.Check("other", 10, 60); !ok {
 		t.Fatal("other key must pass")
 	}
 }
 
 func TestSlidingLimiterExpiry(t *testing.T) {
 	l := newSlidingLimiter()
-	if ok, _ := l.check("k", 1, 0.05); !ok {
+	if ok, _ := l.Check("k", 1, 0.05); !ok {
 		t.Fatal("first must pass")
 	}
-	if ok, _ := l.check("k", 1, 0.05); ok {
+	if ok, _ := l.Check("k", 1, 0.05); ok {
 		t.Fatal("second within window must be limited")
 	}
 	time.Sleep(70 * time.Millisecond)
-	if ok, _ := l.check("k", 1, 0.05); !ok {
+	if ok, _ := l.Check("k", 1, 0.05); !ok {
 		t.Fatal("after window expiry must pass again")
 	}
 }
@@ -48,53 +48,53 @@ func TestSlidingLimiterExpiry(t *testing.T) {
 // ---- 失败锁定 ----
 
 func lockCfg() lockoutConfig {
-	return lockoutConfig{enabled: true, accountMax: 3, ipMax: 2, windowSec: 900, lockSec: 900}
+	return lockoutConfig{Enabled: true, AccountMax: 3, IPMax: 2, WindowSec: 900, LockSec: 900}
 }
 
 func TestLockoutAccountAndIP(t *testing.T) {
 	g := newLockoutGuard()
 	cfg := lockCfg()
 	// IP 维度先达阈值（2）：第二次失败后 IP 锁定，换账号也锁。
-	g.recordFailure("emby", "alice", "1.2.3.4", cfg)
-	if blocked, _ := g.check("emby", "alice", "1.2.3.4", cfg); blocked {
+	g.RecordFailure("emby", "alice", "1.2.3.4", cfg)
+	if blocked, _ := g.Check("emby", "alice", "1.2.3.4", cfg); blocked {
 		t.Fatal("one failure must not lock")
 	}
-	g.recordFailure("emby", "alice", "1.2.3.4", cfg)
-	blocked, retry := g.check("emby", "bob", "1.2.3.4", cfg)
+	g.RecordFailure("emby", "alice", "1.2.3.4", cfg)
+	blocked, retry := g.Check("emby", "bob", "1.2.3.4", cfg)
 	if !blocked || retry < 899 || retry > 901 {
 		t.Fatalf("ip lock expected, blocked=%v retry=%d", blocked, retry)
 	}
 	// 换 IP 不锁（账号才 2 次 < 3）。
-	if blocked, _ := g.check("emby", "alice", "5.6.7.8", cfg); blocked {
+	if blocked, _ := g.Check("emby", "alice", "5.6.7.8", cfg); blocked {
 		t.Fatal("account not yet at threshold from another ip")
 	}
-	g.recordFailure("emby", "alice", "5.6.7.8", cfg)
-	if blocked, _ := g.check("emby", "alice", "9.9.9.9", cfg); !blocked {
+	g.RecordFailure("emby", "alice", "5.6.7.8", cfg)
+	if blocked, _ := g.Check("emby", "alice", "9.9.9.9", cfg); !blocked {
 		t.Fatal("account lock expected after 3rd failure")
 	}
 	// 成功只清账号维度：IP 锁仍在。
-	g.recordSuccess("emby", "alice")
-	if blocked, _ := g.check("emby", "alice", "9.9.9.9", cfg); blocked {
+	g.RecordSuccess("emby", "alice")
+	if blocked, _ := g.Check("emby", "alice", "9.9.9.9", cfg); blocked {
 		t.Fatal("recordSuccess must clear the account dimension")
 	}
-	if blocked, _ := g.check("emby", "alice", "1.2.3.4", cfg); !blocked {
+	if blocked, _ := g.Check("emby", "alice", "1.2.3.4", cfg); !blocked {
 		t.Fatal("recordSuccess must not clear the ip dimension")
 	}
 }
 
 func TestLockoutDisabledAndKeyNormalization(t *testing.T) {
 	g := newLockoutGuard()
-	off := lockoutConfig{enabled: false, accountMax: 1, ipMax: 1, windowSec: 900, lockSec: 900}
-	g.recordFailure("emby", "alice", "1.2.3.4", off)
-	if blocked, _ := g.check("emby", "alice", "1.2.3.4", off); blocked {
+	off := lockoutConfig{Enabled: false, AccountMax: 1, IPMax: 1, WindowSec: 900, LockSec: 900}
+	g.RecordFailure("emby", "alice", "1.2.3.4", off)
+	if blocked, _ := g.Check("emby", "alice", "1.2.3.4", off); blocked {
 		t.Fatal("disabled guard must never lock")
 	}
-	on := lockoutConfig{enabled: true, accountMax: 1, ipMax: 100, windowSec: 900, lockSec: 900}
-	g.recordFailure("emby", "  Alice ", "", on)
-	if blocked, _ := g.check("emby", "alice", "", on); !blocked {
+	on := lockoutConfig{Enabled: true, AccountMax: 1, IPMax: 100, WindowSec: 900, LockSec: 900}
+	g.RecordFailure("emby", "  Alice ", "", on)
+	if blocked, _ := g.Check("emby", "alice", "", on); !blocked {
 		t.Fatal("account key must be strip+lower normalized")
 	}
-	if blocked, _ := g.check("emby", "", "  ", on); blocked {
+	if blocked, _ := g.Check("emby", "", "  ", on); blocked {
 		t.Fatal("blank account maps to '-' bucket, separate from alice")
 	}
 }
