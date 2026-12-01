@@ -216,6 +216,14 @@ type Runner struct {
 	// 由装配侧注入，钩子自己负责异步与异常隔离。
 	OnScanSuccess func(ctx context.Context)
 
+	// OnLibraryScanned 是新片入库播报钩子（可空，S4 接线）：
+	// 对齐 Python scan_queue 在 result∈(success, partial) 时调
+	// new_media_notify.maybe_notify_new_media(library_id,
+	// library_name, started_at, added_count)。result 与库名在
+	// 扫描收尾后回读 emby_libraries（与 Python 读 library 行同
+	// 口径）；钩子内部起 goroutine，异常不拖扫描收尾。
+	OnLibraryScanned func(ctx context.Context, libraryID int64, libraryName string, startedAt time.Time, addedCount int64)
+
 	// stallTick 看门狗巡检间隔（0 = 默认 15 秒；测试注入小值）。
 	stallTick time.Duration
 }
@@ -513,7 +521,7 @@ func (r *Runner) runTask(t *task) {
 	if r.cfg.StallTimeout > 0 {
 		go r.stallWatchdog(ctx, t, cancel, stallTok)
 	}
-	_, err := r.scanner.ScanLibrarySync(ctx, t.libID, t.snap, t.trigger, nil)
+	scanStats, err := r.scanner.ScanLibrarySync(ctx, t.libID, t.snap, t.trigger, nil)
 	tErr := ""
 	status := "success"
 	if err != nil {
@@ -541,6 +549,25 @@ func (r *Runner) runTask(t *task) {
 			func() {
 				defer func() { _ = recover() }()
 				r.OnScanSuccess(ctx)
+			}()
+		}
+		// 新片入库播报（S4）：result 回读库行（success/partial
+		// 才触发，与 Python task.result 口径一致）。
+		if r.OnLibraryScanned != nil && scanStats != nil {
+			func() {
+				defer func() { _ = recover() }()
+				var libName, libStatus string
+				qerr := r.pool.QueryRow(ctx,
+					`SELECT name, scan_status FROM emby_libraries WHERE id = $1`,
+					t.libID).Scan(&libName, &libStatus)
+				if qerr != nil {
+					r.log.Debug("scanqueue: 入库播报库行回读失败", "library_id", t.libID, "err", qerr)
+					return
+				}
+				if libStatus == "success" || libStatus == "partial" {
+					r.OnLibraryScanned(ctx, t.libID, libName, t.started,
+						scanStats.Get("added"))
+				}
 			}()
 		}
 	}

@@ -470,3 +470,52 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - DV-55 的生产口径复验（worker 在跑＋真实扫描成功后 chase 行翻转）随 S3 灰度一并做。
 - bench 延迟口径未单独跑（biz-parity-s3 未带 bench 脚本）；如需数字随灰度期补（同 §13.3 口径）。
 - fill-config 审计 details.keys 的顺序源于 pydantic model_fields_set（集合迭代序、Python 进程级不确定），对拍在 driver 快照层归一化排序后比对——非 Go 侧偏差，不入 DV。
+
+## 16. S4 实现记录（TG 与通知，2026-12-01）
+
+### 16.1 落地范围与包结构
+
+- E1 通知中枢：`internal/notify`——NotificationService 聚合发送面（channels 缺省 ["in_app"]、未知渠道 warning＋false、渠道内顺序执行保 notification_history 落库序）＋五渠道：InApp（station_messages 落行＋WS 推 station.{message_type}）、Email（SMTP，MIMEText 字节口径逐字对齐 Python）、SeekLiMail（**日限 100 以 DB 当日 sent 计数硬闸**，超限记 failed 历史且零出站；to 恒单个字符串；非 200 回 `HTTP {code}: {text 前 200 码点}` 诚实报错）、Telegram（sendMessage Markdown 口径＋SendRich：sendPhoto/sendMediaGroup、caption 1024 码点截断含未闭合标签修补、发图失败降级文本）、Webhook（SSRF 守卫含 Python ipaddress 的保留段全集、HMAC-SHA256 签名头、2xx 才成功）。另含 admin.go（AdminEvent 常量全集＋NotifyAdminEvent/Quiet/StaffUsers/PersistBroadcastMessages）与 fanout.go（有界 goroutine 池＋channel 背压＋单任务 panic recover 隔离，规格 §8 S4 强化行）。
+- E2 TelegramChannel：token 构造入参、enabled＝bool(token)；调用方从 system_configs 读 telegram_bot_token 的口径照搬（bizcfg 直读）。
+- E3 入库播报：`internal/notify/newmedia.go`（MaybeNotifyNewMedia 异步面＋同步对拍面）；接线经 `internal/workers/scanqueue` 新增可选钩子 `OnLibraryScanned`——扫描成功收尾回读 emby_libraries 行、status∈(success, partial) 才触发，`cmd/worker` 装配 notify.Service 挂钩。消息 4000 码点上限逐行丢尾口径（2026-11-27 超长集号堵批事故口径）逐字承接；投递按 staff 顺序逐个发（与 Python `_send_to_staff` 同形）。
+- E4 管理端人工公告：发送面落 `internal/tgbot/announce.go`（目标＝rankpush.target_group_id、3500 字符截断＋尾 "…"、parse_mode=None、失败只记日志回 false）；管理端端点本体归 S5b（见 DV-61）。
+- E5 tg_bot 本体：`internal/tgbot` 全量——poller（getUpdates 长轮询、offset 水位、4 worker 有界队列、心跳/错误键、命令域注册）、router 分发全序、handlers/callbacks/inline/features 插件状态门、rankpush（海报/文本双路＋pin）、playrank、updatedigest（水位＋已播表＋分片发送）、login_token（Redis 优先＋内存兜底、一次性消费、限流）、proactive（S1 既有）、海报绘制（posterkit/poster_rank/poster_play）。**DV-44 就此消项**：builtin 的 tg_rankpush/tg_updatedigest tick 已接 Bot 真本体（同 tick 内 rankpush→playrank 串行、异常只记日志不外抛，镜像 cedar 插件适配层）。
+- E6 邮件：见 E1 两邮件渠道；验证码/找回/订阅提醒共用此面（biz/mail.go 是 S2 既有面，本片不动）。
+- E7 站内信：按 R-10 保留 InAppChannel 与 station_messages 表，不恢复页面。
+- 横切件：`internal/pathalias`（path_alias 规则构建＋文本改写，notify 与 tgbot 共用）、`internal/bizcfg`（Reader 直读/批量读/写后失效＋摘面板开关 env 表）。接线：biz.New 组装 Bot（PluginFaceEnabled/SeekEnabled/SeekCreate/LocalizeImage 四注入面，其中 SeekCreate 直连 seeksvc）与 notify.Service（Push＝WS 推送面）；Bootstrap 在 startTasks 时才拉 poller（API 角色不拉，防双进程双拉 getUpdates）。
+
+### 16.2 对拍结果（tools/biz-parity-s4）
+
+- 同构种子双库＋Python 基准 harness（内挂假 TG API/假 seek.li/假 webhook/假 SMTP 四面拦截，httpx 三形态改道；冻结时刻＋脚本化 getUpdates 序列双侧同胶水）与 Go cmd/biz 双跑同一 41 例：**41/41 逐形全等**。覆盖：通知 n01–n15（in_app 缺省、telegram 成功/未绑定、seek.li 成功/to 单字符串/500 诚实失败/日限硬闸零出站、聚合多渠道＋未知渠道、send_rich 纯文本/单图/组图/长 caption 截断、webhook＋签名、SMTP 成功/拒收、seek.li mailbox 回退解析）；分发 t01–t12（start 已绑/未绑、绑定码成功/错码 5 次锁定、群 start、非白名单群静默、未知命令、/me、callback、群绑定码作废、匿名身份命令、私聊限定回卡）；poller p01/p02（offset 推进、绑定码落行、心跳键、getUpdates HTTP 500 错误落键）；rankpush/playrank r01–r04（日榜海报/文本双路＋重复 tick 幂等）；digest d01–d03（推送＋水位推进、重复 tick 间隔门、**4096 恰满 1 条 / 4097 切 2 条分片边界**）；入库播报 m01/m02（电影库/剧集库）；公告 a01/a02（短文、3500 截断）；登录令牌 l01（创建＋一次性消费＋二次消费为空）。
+- 回归：S3 对拍 127/132＋5 例 DV-55 既有基线（无新增差异）；S2 对拍 165/165 全等；第 5 步 proto-parity S6 片 77/77 全轮通过。`go build./...`、`go vet./...`、`go test -count=1`（notify/biz 等相关包）全绿、本片文件 gofmt 干净。notify 包另有单测 5 例（caption 截断、webhook SSRF、orderedJSON 键序、HTML 转义、码点截断）。
+
+### 16.3 对拍抓到的真分歧（已修，不入 DV）
+
+1. 入库播报汇总查错表名（media_items，实为 emby_items）→ 整面静默无出站（panic 兜底吞掉只剩 WARN 日志）。改对表名；教训：recover 兜底的路径必须有对拍覆盖，否则失败不可见。
+2. notify.Service 字面构造时 fanout 池为 nil → 投递 panic。改懒初始化（fanoutPool()）。
+3. sender payload 的 typed-nil map 装进 any 使 `reply_markup: null` 出站（Python None 时不带键）。setMarkup 统一守卫 7 处构造点。
+4. GROUP_BIND_CODE_TEXT 漏「」三字。逐字对正。
+5. getUpdates 的 allowed_updates 初版发 JSON 串；Python httpx 的 list 参数是重复 query 参数。改重复参数逐个带。
+6. 入库播报初版 fanout 并发投递，出站序与 Python 顺序投递不一致。改顺序投递（fanout 池保留在批量站内信推送面，那里 Python 本就无出站序）。
+7. 对拍 harness 侧三件（非产品代码）：冻结时刻须 ParseInLocation 本地时区（UTC 解析使 tick 时间帧错位 8 小时）；cedar 模块以 `backend.` 别名重复加载，冻结须两份都打；同步 httpx 调用必须下放线程池，否则与同进程假服务死锁。
+
+### 16.4 偏差登记（DV-57 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-57 | 摘面板开关 env 名表单一事实源在 Python integrations/store；Go 侧现有三份副本（bizcfg.PanelRemovedSwitches、biz、seeksvc 各一份，内容逐字一致） | 接受现状（各切片独立落地惯例）；收敛到 bizcfg 一份留 S6/S7 顺手做，改表时三处同改并以本条为索引 |
+| DV-58 | biz/tg.go 的 buildLoginURL 产 `/api/user/auth/tg-login?token=`，与 Python login_token 的 `{site_url}/tg-login?token=` 不一致；全仓无消费方（死代码）。S4 按 Python 形态在 tgbot/logintoken 落地（site_url 口径） | 建议 S5/S6 顺手删 biz 侧死代码或对齐；bot 登录链以 tgbot 实现为准 |
+| DV-59 | 海报 PNG 字节跨渲染器不可比（Go 标准库绘制 vs PIL）：对拍只比尺寸/caption/调用序列；playrank 辉光 PIL GaussianBlur(130) 以 box blur 近似、rank 印章旋转以双线性近似 BICUBIC | 接受；生产灰度时以真图目检一次为准，视觉差不回滚代码 |
+| DV-60 | 海报字体与品牌图不 vendor 进仓：经 AETRIX_TG_FONT_DIR / AETRIX_TG_ASSETS_DIR 环境指定（coverrotation 先例同型），缺失时回落系统默认（Python 缺字体回落 PIL load_default，同型降级） | 接受；生产部署 env 须带两键，S7 收口前决定是否把 assets 落仓 |
+| DV-61 | E4 管理端公告端点本体（POST/PUT /api/admin/announcements 等，§2F）归 S5b；本片只落发送面（tgbot.SendAnnouncementToTGGroup，3500 截断口径已对拍 a01/a02） | S5b 落端点时直接接此发送面，不另写 |
+| DV-62 | Bot.ReadCfg/GetCfg 走 bizcfg 直读，无 Python store.get_value 的 60 秒 TTL 缓存：配置变更在 Go 侧即时可见（Python 最长延迟 60 秒）。tg_bot 的 Python 消费方本身多走 read_value 直读，两面实际口径接近 | 接受（更新鲜无害）；若灰度期发现配置抖动类问题再议加缓存 |
+| DV-63 | governance 最小面（封禁/解封/审计）在 tgbot/gov.go 内建；bizcore.Governance 仍是占位（属 S5 管理面） | S5 落管理面时收敛到 bizcore，tgbot 改调同一实现 |
+| DV-64 | poller 对拍胶水的 error_recorded 是单次调用内局部量：生产 poll_forever 的「出错下一轮清旧错」在胶水口径下不复现（双侧同胶水、行为一致） | harness 工件，接受；生产清错路径靠灰度期日志复核 |
+| DV-65 | SMTP 失败的 error_message 落字形态不同：Go 为 `*net.OpError: …` 式、Python 为异常类名式（`ConnectionRefusedError: …`）；notification_history.error_message 因此不等。对拍以 ok＋has_error 归一 | 接受现状；若 S5 管理面要展示错误原文给管理员，再议逐字复刻 Python 异常类名映射 |
+| DV-66 | webhook 渠道 _config_loaded 标志边角：配置含 NULL 值时 Python 与 Go 的内部标志可能不同，仅影响内部状态、无出站行为差异 | 接受，不处理 |
+
+### 16.5 未决 / 移交
+
+- S4 强化项已随片落地（fanout 有界池、seek.li 日限 DB 计数硬闸、TG 分片队列化走 tick 串行、panic recover 隔离、context 贯通、slog）；基准延迟未单独跑（biz-parity-s4 未带 bench 脚本），随灰度期补（同 §15.5 口径）。
+- 生产灰度前须确认：worker/biz 进程 env 带 AETRIX_TG_FONT_DIR 与 AETRIX_TG_ASSETS_DIR（DV-60）；poller 只许单进程拉起（biz Bootstrap 已按 startTasks 门控，扩容多副本时须另加选举，留 S7 收口清单）。
+- notify_prefs 的 TG 私聊偏好（tg_notify_seek/tg_notify_expiry）由 proactive 面消费（S2 对拍已覆盖），NotificationService.send 本身不查偏好——与 Python 同口径，§2E 的「偏好过滤」以此为准。

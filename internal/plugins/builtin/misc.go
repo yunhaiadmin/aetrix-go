@@ -3,7 +3,9 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/altmeta"
@@ -13,9 +15,10 @@ import (
 // 插件的契约适配层（移植 cedar backend/plugins/builtin 对应模块）。
 //
 // rankpush / updatedigest 的推送本体（tg_bot.rankpush / playrank /
-// updatedigest）属 TG 机器人本体，随第 6 步 S4 收编——S1 只落适配
-// 层与状态面：tick 被调度器触发时响亮报错（走宿主 error_hook 记
-// 本插件的错误计数），不静默假装执行（偏差登记 DV-44）。
+// updatedigest）已随第 6 步 S4 收编（internal/tgbot），tick 经
+// Deps.Bot 执行真本体，DV-44 就此消项。错误口径对齐 cedar 适配
+// 层：tick 内部异常只记日志、不外抛（与旧调度器同口径）；Bot
+// 未注入属装配错误，响亮报错走宿主 error_hook。
 
 // switchEnabled 对齐 rankpush/digest 的 _cfg + enabled 口径：
 // store.read_value 直查（缺行回缺省 "true"、读失败回缺省），
@@ -43,7 +46,25 @@ func (m *rankpushModule) Register(c *plugins.Context) error {
 }
 
 func (m *rankpushModule) tick(ctx context.Context) error {
-	return fmt.Errorf("tg_bot 本体（rankpush/playrank）未随 S1 移植，随 S4 收编")
+	if m.deps.Bot == nil {
+		return fmt.Errorf("tg_bot 本体未注入（Deps.Bot 为空）")
+	}
+	// 对齐 cedar tg_rankpush._tick：rankpush 与 playrank 同 tick
+	// 串行、各异常只记日志（Go 侧 tick 本体内部已按发版口径记
+	// 错，此处再兜一层 panic 隔离）。
+	func() {
+		defer func() { _ = recover() }()
+		if actions := m.deps.Bot.RankpushTick(ctx, time.Now()); len(actions) > 0 {
+			slog.Info("rankpush 调度动作", "actions", actions)
+		}
+	}()
+	func() {
+		defer func() { _ = recover() }()
+		if actions := m.deps.Bot.PlayrankTick(ctx, time.Now()); len(actions) > 0 {
+			slog.Info("playrank 调度动作", "actions", actions)
+		}
+	}()
+	return nil
 }
 
 func (m *rankpushModule) hStatus(ctx context.Context, req *plugins.Request) (int, any, error) {
@@ -63,7 +84,16 @@ func (m *digestModule) Register(c *plugins.Context) error {
 }
 
 func (m *digestModule) tick(ctx context.Context) error {
-	return fmt.Errorf("tg_bot 本体（updatedigest）未随 S1 移植，随 S4 收编")
+	if m.deps.Bot == nil {
+		return fmt.Errorf("tg_bot 本体未注入（Deps.Bot 为空）")
+	}
+	func() {
+		defer func() { _ = recover() }()
+		if actions := m.deps.Bot.DigestTick(ctx, time.Now()); len(actions) > 0 {
+			slog.Info("updatedigest 调度动作", "actions", actions)
+		}
+	}()
+	return nil
 }
 
 func (m *digestModule) hStatus(ctx context.Context, req *plugins.Request) (int, any, error) {
