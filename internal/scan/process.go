@@ -9,6 +9,7 @@ package scan
 
 import (
 	"fmt"
+	"log/slog"
 	"path"
 	"strings"
 	"time"
@@ -299,10 +300,23 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 			EnrichStatus:   strPtr(EnrichPending),
 		}
 		if _, err := c.Store.InsertItem(c.Ctx, tx, series); err != nil {
-			return nil, err
+			if IsUniqueViolation(err) {
+				// 并发先建（L-048）：另一路扫描已插入同 guid 剧集行，
+				// 按 guid 重查复用，不中止本来源枚举（季行同款兜底）。
+				slog.Info("scan: 剧集父行撞唯一键，复用并发先建行",
+					"guid", p.SeriesGUID, "library_id", c.LibID)
+				row, lerr := c.Store.LoadItemByGUID(c.Ctx, tx, p.SeriesGUID)
+				if lerr != nil || row == nil {
+					return nil, err
+				}
+				series = row
+			} else {
+				return nil, err
+			}
+		} else {
+			c.NewSeriesIDs[series.ID] = true
 		}
 		c.SeriesItems[p.SeriesGUID] = series
-		c.NewSeriesIDs[series.ID] = true
 		c.rememberSeriesOrig(series)
 	}
 	if series.MergedIntoID != nil {
