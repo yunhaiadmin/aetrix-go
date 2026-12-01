@@ -53,6 +53,10 @@ type MountArgs struct {
 	// 本次令牌注入）；挂载腿不用（中继按 UpstreamURL＋Headers
 	// 自建）。nil = Drive 腿不起播取数（行为同既往）。
 	StartupStream SegmentStreamFetcher
+	// OnFinalURL 在重定向跟随完成时回报最终 URL（S7 流编排的
+	// stream-resolve 描述符落存用，对齐 Python
+	// streaming.capture_relay_final_url）；nil 不回报。
+	OnFinalURL func(string)
 	// OnPickcodeDead 在上游回 403/404/410 且带 X-Pickcode 时调用
 	// （115 直链缓存 + 解析缓存连带失效的挂载侧钩子）；可为 nil。
 	OnPickcodeDead func(pickcode string)
@@ -425,6 +429,9 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 
 	resp, finalURL, _, ferr := rl.followRedirects(ctx, p, startURL, forward, false)
+	if ferr == nil && args.OnFinalURL != nil {
+		args.OnFinalURL(finalURL)
+	}
 	if ferr != nil {
 		var te *transportError
 		if errors.As(ferr, &te) {

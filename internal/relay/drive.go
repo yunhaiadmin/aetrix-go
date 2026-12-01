@@ -20,6 +20,8 @@ type DriveArgs struct {
 	RotateOnQuota bool
 	// MaxAttempts 是总尝试次数（含首次）；<=0 用配置值（默认 3）。
 	MaxAttempts int
+	// OnFinalURL 透传给 ServeMount 的同名钩子（S7 描述符落存）。
+	OnFinalURL func(string)
 }
 
 // failoverStatuses 对齐 _RELAY_SA_FAILOVER_STATUSES。
@@ -40,6 +42,7 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			UpstreamURL: startURL,
 			Headers:     hdr,
 			MediaType:   args.MediaType,
+			OnFinalURL:  args.OnFinalURL,
 			Drive:       &DriveLeg{CacheKey: "", HotIdentity: identity},
 			StartupStream: func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
 				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, args.AccessToken, start, end, emit)
@@ -82,6 +85,7 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			UpstreamURL:    startURL,
 			Headers:        hdr,
 			MediaType:      args.MediaType,
+			OnFinalURL:     args.OnFinalURL,
 			SniffQuotaPage: true,
 			Drive:          &DriveLeg{CacheKey: "relay:" + args.DriveID + ":" + args.FileID, HotIdentity: identity},
 			StartupStream: func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
