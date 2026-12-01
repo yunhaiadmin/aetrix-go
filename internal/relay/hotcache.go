@@ -112,6 +112,11 @@ type HotCache struct {
 	pfMu       sync.Mutex
 	pfInflight map[string]*prefetchTask
 	pfSem      chan struct{}
+
+	// 在途分段登记（inflight.go；起播加速新增）：segClaims 按身份
+	// 挂当前在途取数的覆盖区间，供请求路径判定合并等待。
+	segMu     sync.Mutex
+	segClaims map[string][]*segClaim
 }
 
 // NewHotCache 建池。store 为 nil 时 max_bytes 恒回默认 20GiB。
@@ -122,6 +127,7 @@ func NewHotCache(cfg Config, store MaxBytesStore) *HotCache {
 		gens:       make(map[string]genEntry),
 		pfInflight: make(map[string]*prefetchTask),
 		pfSem:      make(chan struct{}, cfg.PrefetchConcurrency),
+		segClaims:  make(map[string][]*segClaim),
 	}
 }
 

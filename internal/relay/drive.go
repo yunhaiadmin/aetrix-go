@@ -41,6 +41,9 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			Headers:     hdr,
 			MediaType:   args.MediaType,
 			Drive:       &DriveLeg{CacheKey: "", HotIdentity: identity},
+			StartupStream: func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, args.AccessToken, start, end, emit)
+			},
 		})
 		if err == nil {
 			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, args.AccessToken, r)
@@ -81,6 +84,9 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			MediaType:      args.MediaType,
 			SniffQuotaPage: true,
 			Drive:          &DriveLeg{CacheKey: "relay:" + args.DriveID + ":" + args.FileID, HotIdentity: identity},
+			StartupStream: func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, token, start, end, emit)
+			},
 		})
 		if err == nil {
 			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, "", r)
