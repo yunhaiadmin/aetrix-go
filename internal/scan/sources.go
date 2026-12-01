@@ -158,7 +158,7 @@ func explainLocalPathFailure(p string) string {
 
 // mountSource 构造一条挂载来源（_mount_source）：校验存在/启用/能力/
 // 子目录可读，失败回 (nil, *FailedSource)。
-func mountSource(mounts map[int64]*StorageMount, mountID int64, subpath string, enforceCanList bool) (*Source, *FailedSource) {
+func mountSource(ctx context.Context, mounts map[int64]*StorageMount, mountID int64, subpath string, enforceCanList bool) (*Source, *FailedSource) {
 	label := fmt.Sprintf("挂载 #%d", mountID)
 	m := mounts[mountID]
 	if m == nil {
@@ -190,7 +190,7 @@ func mountSource(mounts map[int64]*StorageMount, mountID int64, subpath string, 
 		}
 	}
 	if isSub {
-		if _, err := prov.ListDir(strings.Trim(subpath, "/")); err != nil {
+		if _, err := prov.ListDir(ctx, strings.Trim(subpath, "/")); err != nil {
 			return fail(err.Error())
 		}
 	}
@@ -202,7 +202,7 @@ func mountSource(mounts map[int64]*StorageMount, mountID int64, subpath string, 
 }
 
 // buildLibrarySources build_library_sources 的移植。
-func buildLibrarySources(localPaths []string, mountSubpaths map[int64][]string, mountIDs []int64,
+func buildLibrarySources(ctx context.Context, localPaths []string, mountSubpaths map[int64][]string, mountIDs []int64,
 	mounts map[int64]*StorageMount, enforceCanList bool) ([]Source, []FailedSource) {
 	var sources []Source
 	var failed []FailedSource
@@ -222,7 +222,7 @@ func buildLibrarySources(localPaths []string, mountSubpaths map[int64][]string, 
 		if subMounts[mid] {
 			continue
 		}
-		src, f := mountSource(mounts, mid, "/", enforceCanList)
+		src, f := mountSource(ctx, mounts, mid, "/", enforceCanList)
 		if f != nil {
 			failed = append(failed, *f)
 			continue
@@ -239,7 +239,7 @@ func buildLibrarySources(localPaths []string, mountSubpaths map[int64][]string, 
 	sortInt64s(subIDs)
 	for _, mid := range subIDs {
 		for _, sub := range mountSubpaths[mid] {
-			src, f := mountSource(mounts, mid, sub, enforceCanList)
+			src, f := mountSource(ctx, mounts, mid, sub, enforceCanList)
 			if f != nil {
 				failed = append(failed, *f)
 				continue
@@ -355,7 +355,7 @@ func buildFromRows(ctx context.Context, st *Store, q pgxQuerier, lib *Library, r
 		needIDs = append(needIDs, id)
 	}
 	mounts, _ := st.LoadMountsByIDs(ctx, q, needIDs)
-	sources, f2 := buildLibrarySources(localPaths, mountSubpaths, mountIDs, mounts, true)
+	sources, f2 := buildLibrarySources(ctx, localPaths, mountSubpaths, mountIDs, mounts, true)
 	failed = append(failed, f2...)
 	// 挂 source_row_id（先到先得，与 Python setdefault 同口径）。
 	for i := range sources {
@@ -408,7 +408,7 @@ func buildLegacy(ctx context.Context, st *Store, q pgxQuerier, lib *Library) ([]
 		needIDs = append(needIDs, id)
 	}
 	mounts, _ := st.LoadMountsByIDs(ctx, q, needIDs)
-	return buildLibrarySources(localPaths, mountSubpaths, mountIDs, mounts, false)
+	return buildLibrarySources(ctx, localPaths, mountSubpaths, mountIDs, mounts, false)
 }
 
 // SourceLabel 来源标签（_source_entry 的 label 口径）：

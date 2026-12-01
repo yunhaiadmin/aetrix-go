@@ -11,6 +11,8 @@ package scan
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -213,7 +215,7 @@ func (c *ScanContext) localNames(dir string) ([]MountEntry, error) {
 		return ents, nil
 	}
 	c.mu.Unlock()
-	ents, err := (&LocalProvider{Root: "/"}).ListDir(dir)
+	ents, err := (&LocalProvider{Root: "/"}).ListDir(c.Ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +239,7 @@ func (c *ScanContext) mountDirEntries(sf *ScanFile, dirRel string) []MountEntry 
 	c.mu.Unlock()
 	var entries []MountEntry
 	if sf.prov != nil {
-		ents, err := sf.prov.ListDir(dirRel)
+		ents, err := sf.prov.ListDir(c.Ctx, dirRel)
 		if err != nil {
 			slog.Warn("scan: 读取挂载目录失败", "dir", dirRel, "err", err)
 			c.DirListFailed[dirKeyOf(sf)] = true
@@ -255,6 +257,18 @@ func (c *ScanContext) mountDirEntries(sf *ScanFile, dirRel string) []MountEntry 
 // mountNames 文件所在目录的远程列举。
 func (c *ScanContext) mountNames(sf *ScanFile) []MountEntry {
 	return c.mountDirEntries(sf, sf.DirRel)
+}
+
+// CacheMountDir 把 walk 阶段已列出的目录清单回填 ctx 缓存（键与
+// mountDirEntries 同口径）。已有缓存不覆盖：prepare 自己列的与
+// walk 列的是同一目录同一时刻口径，先到为准即可。
+func (c *ScanContext) CacheMountDir(mountID int64, dirRel string, entries []MountEntry) {
+	key := fmt.Sprintf("%d|%s", mountID, dirRel)
+	c.mu.Lock()
+	if _, ok := c.mountDirCache[key]; !ok {
+		c.mountDirCache[key] = entries
+	}
+	c.mu.Unlock()
 }
 
 // dirFingerprint _dir_fingerprint：目录清单指纹 v2（ctx 缓存）。
@@ -312,6 +326,30 @@ func (c *ScanContext) dirListingCount(sf *ScanFile) *int {
 	return &n
 }
 
+// nextDueAt 目录下次复查时刻：基准间隔 + 按 dirKey 派生的确定性
+// 抖动。旧实现是 c.Now（整轮同一个起始时刻）+ 固定间隔，同一轮
+// 写回的全库目录 next_due_at 分毫不差地相等，间隔一到全库同时
+// 到期、全量复查同刻压来（生产实证 due_now=total≈3.8 万）。
+// 抖动窗口 = 间隔的 1/4（封顶 24h），同 key 恒同偏移、跨轮稳定。
+func (c *ScanContext) nextDueAt(dirKey string) time.Time {
+	interval := c.Cfg.DirRecheckAfter()
+	return c.Now.Add(interval).Add(dirJitter(dirKey, interval))
+}
+
+// dirJitter 由 dirKey 的 md5 派生 [0, window) 的固定偏移。
+func dirJitter(dirKey string, interval time.Duration) time.Duration {
+	window := interval / 4
+	if window > 24*time.Hour {
+		window = 24 * time.Hour
+	}
+	if window <= 0 {
+		return 0
+	}
+	sum := md5.Sum([]byte(dirKey))
+	v := binary.BigEndian.Uint64(sum[:8])
+	return time.Duration(v % uint64(window))
+}
+
 // scheduleDir _schedule_dir：把目录判定记进脏集（批次提交写回）。
 func (c *ScanContext) scheduleDir(dirKey, decision string, dueAt *time.Time) {
 	if decision == "" {
@@ -331,7 +369,7 @@ func (c *ScanContext) scheduleDir(dirKey, decision string, dueAt *time.Time) {
 		}
 	}
 	if dueAt == nil {
-		t := c.Now.Add(c.Cfg.DirRecheckAfter())
+		t := c.nextDueAt(dirKey)
 		dueAt = &t
 	}
 	c.DirtySchedule[dirKey] = DirStateWrite{Key: dirKey, NextDueAt: dueAt, Decision: decision}
@@ -351,7 +389,7 @@ func (c *ScanContext) recordSnapshot(dirKey, decision string, dueAt *time.Time) 
 		return
 	}
 	if dueAt == nil {
-		t := c.Now.Add(c.Cfg.DirRecheckAfter())
+		t := c.nextDueAt(dirKey)
 		dueAt = &t
 	}
 	var count *int

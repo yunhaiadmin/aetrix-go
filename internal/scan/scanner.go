@@ -329,6 +329,11 @@ func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (
 	for sf := range filesCh {
 		count++
 		sc.Stats.NoteEnumerated(int64(count), sf.Path)
+		// 枚举心跳：批量未满时也定期上报进度，scanqueue 的无进展
+		// 看门狗靠它区分「慢但在动」与「真僵死」。
+		if count%200 == 0 {
+			s.progress(sc.LibID, "enumerating", sc.Stats)
+		}
 		batch = append(batch, sf)
 		if len(batch) >= s.Cfg.BatchSize {
 			if err := flush(); err != nil {
@@ -336,10 +341,13 @@ func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (
 			}
 		}
 	}
-	if err := <-errCh; err != nil {
+	// 先把尾批写掉再看枚举错误：流式枚举下错误只代表某个子目录
+	// 失败，此前已发现的文件必须照常入库（旧顺序先看错误、尾批
+	// 直接丢弃，与「已写不因中断丢失」的口径冲突）。
+	if err := flush(); err != nil {
 		return count, err
 	}
-	if err := flush(); err != nil {
+	if err := <-errCh; err != nil {
 		return count, err
 	}
 	return count, nil
@@ -486,6 +494,35 @@ func (s *Scanner) enumMount(ctx context.Context, sc *ScanContext, src Source, ou
 			walkRels = append(walkRels, strings.Trim(r, "/"))
 		}
 	}
+	// 流式优先：发现文件即送消费端分批写库，不等整源枚举结束。
+	// walk 期间把已列目录回填 ctx 目录缓存（OnList），prepare 的
+	// 指纹/计数直接命中，同一目录一轮内不二次列举。
+	if streamer, ok := src.Provider.(WalkStreamer); ok {
+		if rp, isRC := src.Provider.(*RcloneProvider); isRC {
+			rp.OnList = func(rel string, ents []MountEntry) {
+				sc.CacheMountDir(mountID, rel, ents)
+			}
+			defer func() { rp.OnList = nil }()
+		}
+		for _, walkRel := range walkRels {
+			err := streamer.WalkMediaStream(ctx, walkRel, func(e MountFile) error {
+				if IsTransferDirRel(e.Rel) {
+					return nil
+				}
+				sf := s.mountScanFile(ctx, src, mountID, e)
+				select {
+				case out <- sf:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for _, walkRel := range walkRels {
 		entries, err := src.Provider.WalkMedia(walkRel)
 		if err != nil {
@@ -495,20 +532,7 @@ func (s *Scanner) enumMount(ctx context.Context, sc *ScanContext, src Source, ou
 			if IsTransferDirRel(e.Rel) {
 				continue
 			}
-			stored := MountPathStr(mountID, e.Rel)
-			sf := &ScanFile{
-				Path: stored, Name: e.Name, Size: e.Entry.Size,
-				DirRel:      path.Dir(e.Rel),
-				RemoteModTS: e.Entry.ModTS,
-				MountID:     &mountID, Rel: e.Rel, SourceRowID: src.RowID,
-				DriveFileID: e.Entry.FileID,
-				ContentHash: e.Entry.ContentHash, HashAlgo: e.Entry.HashAlgo,
-				ETag: e.Entry.ETag, Revision: e.Entry.Revision,
-			}
-			sf.prov = src.Provider
-			if strings.ToLower(path.Ext(e.Name)) == ".strm" {
-				sf.Container = s.remoteStrmContainer(ctx, src, e.Rel)
-			}
+			sf := s.mountScanFile(ctx, src, mountID, e)
 			select {
 			case out <- sf:
 			case <-ctx.Done():
@@ -517,6 +541,25 @@ func (s *Scanner) enumMount(ctx context.Context, sc *ScanContext, src Source, ou
 		}
 	}
 	return nil
+}
+
+// mountScanFile 由 walk 产出构造 ScanFile（流式/收集两路共用）。
+func (s *Scanner) mountScanFile(ctx context.Context, src Source, mountID int64, e MountFile) *ScanFile {
+	stored := MountPathStr(mountID, e.Rel)
+	sf := &ScanFile{
+		Path: stored, Name: e.Name, Size: e.Entry.Size,
+		DirRel:      path.Dir(e.Rel),
+		RemoteModTS: e.Entry.ModTS,
+		MountID:     &mountID, Rel: e.Rel, SourceRowID: src.RowID,
+		DriveFileID: e.Entry.FileID,
+		ContentHash: e.Entry.ContentHash, HashAlgo: e.Entry.HashAlgo,
+		ETag: e.Entry.ETag, Revision: e.Entry.Revision,
+	}
+	sf.prov = src.Provider
+	if strings.ToLower(path.Ext(e.Name)) == ".strm" {
+		sf.Container = s.remoteStrmContainer(ctx, src, e.Rel)
+	}
+	return sf
 }
 
 // remoteStrmContainer _remote_strm_container。
