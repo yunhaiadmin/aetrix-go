@@ -1,0 +1,313 @@
+# 第 6 步规格：业务核心（business-spec）
+
+> 定格清单口径（GOAL.md）：第 6 步＝业务核心（订阅/钱包账本、求片与 MP 对接、插件体系、TG 通道、管理端接口，约 1–2 周，最后动）；第 5 步收口后按全链贯通亲令自动接续，第 6 步完接第 7 步收口。
+> 本单只出盘点＋规格＋切片计划，不写业务实现代码。盘点基准：cedar-stack GitHub main 克隆 `~/workspace/tmp/cedar-ref`（2026-12-01 实查）；Go 侧现状以 aetrix-go main tip `db1ce750` 为准。
+> **验收总门（用户亲定，硬门）：账目对拍分毫不差——同一批操作在新旧两边跑出同一余额、同一到期时间、同一流水，才许切换。** 任一片账目对拍不过，该片不许开灰度。
+
+## 1. 范围与总原则
+
+### 1.1 范围
+
+本步搬 cedar-ref/backend 中尚未被 Go 接管的全部业务面：
+
+- 账号与门户会话：注册/登录 JWT 签发本体、web 会话、改密/找回、安全面（TOTP/passkey/设备/登录日志）、管理端登录与免登录链接；
+- 经济簇：订阅套餐与发放、钱包账本与充值（易支付）、兑换码、优惠券、邀请（返利/福利码/体验码三套分清）、代理分销、团队、流量购买/兑换、自动续订、观看结算入账；
+- 求片与 MP 对接：求片反馈（media_seek 本体）、外部服务（remote_servers）、MoviePilot 客户端与手动触发、到货衔接；
+- 插件体系：宿主框架（registry/host/core_api/验签安装/调度器）、常驻分发路由、内置插件（工单/主动通知/TG 榜单与更新摘要/Bangumi 元数据）、插件管理端；
+- TG 与通知：notifications 全渠道（站内/邮件/SeekLi/TG/Webhook）、TelegramChannel 最小发送通道、tg_bind、tg_bot 包本体、管理端人工公告；
+- 管理端接口全量：/api/admin/* 剩余全部（配置、用户、媒体治理、扫描治理、审计、仪表盘、站点与内容、许可证等）；
+- 业务背景作业：auto_renew、订阅提醒、求片到货盯梢等仍在 Python `background_tasks.py` 的业务类任务（扫描/刮削类已在第 3/4 步接管，不重盘）。
+
+不属于本步：Emby 协议面（第 5 步已收口，含 play_sign/门禁/令牌校验）、只读媒体面（第 2 步 readapi）、中继字节面（第 1 步）、工人执行面（第 3/4 步）——本步只收它们在业务侧的接触点（§3 边界表）。
+
+### 1.2 红线（现行定版，逐字承接，实现不许漂移）
+
+1. **货币口径**：全站美元、美分计价（`*_fen` 键名不变、语义＝美分）；只用现金余额一种货币，无积分/能量第二货币；充值走易支付收人民币，按下单时快照汇率（市场价＋2% 缓冲、可配）入账美元，手续费 5%（管理端可配）；购流量 $0.30/100GB 起、最低 100GB（价格可配）；订阅购买走余额。
+2. **订阅目录**：只开国际线路 2 档（id1 Global 国际版 $1.20/30 天/500GiB；id2 Global 家庭版 $3.60/1.5TiB/子账号 2/同时播放 2 路）；时长档 1/3/6/12 个月、仅年付折扣（11 个月价）；发放统一走 `_grant_subscription`（已有 active 顺延；站内 365 天＝12 个月）。
+3. **兑换码一人一批一码**：同批再兑拒绝、并发同批只成一单，余额码与订阅码都管；存量不追溯。
+4. **邀请三套分清**：普通邀请返利（`invite_rebate.py`，按每位好友累计付费计、前 $50 按 5%、超出 1%）保留；福利邀请码（累计成功充值满 $10 可发）保留；推广奖励（promotion.py）已于 2026-11-29 整套删除、**不许复活**；`invite_promoter_profiles` 是返利档案不许删。
+5. **播放门禁已定版**（第 5 步承接）：有有效订阅或团队播放资格即可播、管理员不豁免、绑盘已下线——本步的订阅/团队发放是门禁的**数据来源**，发放口径变＝门禁变，不许顺手改。
+6. **插件生命周期口径**（2026-11-29 定版）：启停/卸载热生效、不重启容器；内置插件卸载落墓碑态、重启不复活；插件只许走 `ctx.core` 门面，不许直碰核心表（框架现状对 emby_server 直接 import 为 0，此隔离不许破）。
+7. **MP 对接口径**（2026-11-29 定版）：站内对接 MoviePilot 只用 API 密钥（`X-API-Key`），不许恢复用户名/密码换 JWT 的路径；管理端添加外部服务只填地址＋密钥。
+8. **TG 公告口径**：站内广播已取消，公告只走 TG 正式群；公开公告不写具体原因、不点名账号；机器人令牌只存 `system_configs.telegram_bot_token`，不进日志/仓库。
+9. **生产特意关着的键保持关**：`chat_points_enabled`、`altmeta_enabled`、`system_alerts_enabled` 写进文件配置当默认值、保持关；摘面板键前先保值（`enrich_batch` 生产 200、`db_pool_size` 生产 25 是 env 侧既有保值例）。
+10. **服务器地址不公开**：客户端服务器地址只许登录后经后端端点下发给订阅用户，公开面（安装页/落地页）不许出现。
+11. **账号体系**：只用网站账号（WebUser）一套；删号清单含 `revoked_jwt` 等 10 表（第 5 步已记），本步用户管理写路径逐字承接。
+
+### 1.3 Go 最佳方案纪律（用户 2026-11-29 亲定，长期规矩）
+
+同前步：有界 goroutine 池＋channel 派活、PG `FOR UPDATE SKIP LOCKED` 认领、每任务带 context、errgroup＋SetLimit、指数退避＋抖动、官方 rate 限流、单任务 panic recover 隔离、slog 结构化日志；标准库＋pgx 手搓，不用重型队列框架。账本类额外一条：**写路径串行化靠 PG 行锁＋幂等键，不靠进程内锁**（多进程/灰度期双进程并存，进程内锁无效）。
+
+## 2. 全量盘点（cedar-stack 实查，2026-12-01）
+
+路由计数口径：对 `backend/api/*.py` 装饰器静态提取（`@router.get/post/put/patch/delete`），共 **554 条**；另有 `api/plugin_dispatch.py` 用 `api_route` 全方法全捕获 2 条（§2D），合计 **556 条**。前缀以文件内 `APIRouter(prefix=...)` 为准；标「主装配」的表示前缀在 `main.py` include 时或同文件多段定义、逐条以运行期路由表为准（实施首片照第 5 步 S1 法从运行 app 导出全表做基线）。`main.py` 本体另有 `/api/health`、`/api/health/detailed`、`/speedtest/bin` 与前端兜底路由（非业务面，第 7 步部署收口时处置，本步只登记）。
+
+### 2A. 账号与门户会话（JWT 本体在此收口）
+
+| 编号 | 面 | 现行实现 | 路由 | 数据表 | 外部依赖 | 钱相关 |
+|---|---|---|---|---|---|---|
+| A1 | 门户登录/注册/登出 | `api/emby_portal.py`（auth_router `/api/user/auth`＋password_reset_router `/api/auth`，18 条）＋`security.py`（335 行：`create_access_token` 载荷 `sub`＋`tv=token_version`＋`fid`、`decode_token`、`enforce_token_freshness`、jti 吊销） | POST 为主 14 | `web_users`、`revoked_jwt`、`user_web_sessions`、`revoked_token_families`、`password_reset_tokens`、`email_verification_codes` | SeekLiMailChannel 发码（§2E） | 否 |
+| A2 | 用户自助面 | `api/user.py`（`/api/user`，30 条：资料/改密/头像/设备/删除账号等） | GET 17/POST 11/DELETE 2 | `web_users`、`user_devices`、`login_logs` | — | 改密触发令牌全量吊销（安全写） |
+| A3 | 账号安全面 | `api/account_security.py`（`/api/user/security`＋`/api/platform`，15 条）＋`account_security.py`、`devices.py`、`usernames.py` | 混合 | `user_totp`、`user_passkeys`、`user_devices`、`login_logs`、`user_platform_api_keys` | WebAuthn/TOTP 本地算法 | 否 |
+| A4 | 管理端登录 | `api/admin_auth.py`（4 条）＋`admin_accounts.py`、`admin_roles.py`、`api/admins_admin.py`（`/api/admin/admins`，4 条） | POST 3＋CRUD | `admin_users`、`admin_roles`、`admin_logs` | — | 否 |
+| A5 | 免登录链接 | `api/admin_magic.py`（5 条）：密钥只存 SHA-256 哈希、60 秒一次性交换码、每次使用写 AdminLog 审计 | GET 2/POST 3 | `admin_magic_links`、`admin_magic_exchange_codes`、`admin_logs` | — | 否（高敏面） |
+| A6 | 登录锁定/限流横切 | `ratelimit.py`、`security.py` 内 login_lockout、`authlog.py`、`api/admin_login_lockout.py`（2 条） | — | `login_logs`＋Redis 窗口 | Redis | 否；第 5 步 S6 已在协议面复刻滑动窗口，本步收口为全仓一套（inventory 横切口径） |
+| A7 | TG 绑定 | `api/tg_bind.py`（`/api/user/telegram`，4 条）＋`tg_bind.py` | POST 2/GET 1/DELETE 1 | `tg_bind_codes`、`web_users`（tg 字段） | TG Bot API 校验 | 否 |
+| A8 | 子账号管理 | `api/sub_accounts.py`（`/api/user`，3 条）＋`sub_accounts.py`：独立 WebUser、上限＝套餐 `sub_account_limit`、子账号禁经济动作（后端 403） | POST/DELETE/GET | `web_users`（parent 关联）、`user_subscriptions`（按主账号算） | — | **是**（权益边界写） |
+| A9 | 用户授权/发放（管理端） | `api/admin_user_grants.py`（1 条）＋`user_grants.py`、`user_lifecycle.py` | GET 1＋服务层 | `user_subscriptions`、`wallet_ledger` | — | **是**（管理员直发订阅/余额） |
+| A10 | 找回密码 | A1 内 password_reset_router：令牌哈希存库＋30 分钟有效＋双端点＋限流/防枚举（账号不存在统一应答） | POST | `password_reset_tokens` | EmailChannel（seek.li） | 否 |
+
+第 5 步接触点回收：第 5 步 §2 B5 记的三个 JWT 接触点（`get_admin_or_emby_user` 的 JWT 优先回落、拼播放 URL 时 JWT 改发 play_sign、门户账号卡下发 web 专用令牌）已在 Go proto 侧按 Python 现行行为落地；本步搬 JWT **签发/校验本体**后，三处接触点的校验实现须收敛到同一 Go 实现，不许留两套 freshness 判定。
+
+### 2B. 经济簇（钱面全集；写路径单独成列见 §2B-2）
+
+#### 2B-1 面盘点
+
+| 编号 | 面 | 现行实现 | 路由 | 数据表 | 外部依赖 |
+|---|---|---|---|---|---|
+| B1 | 套餐与订阅（用户端） | `api/economy.py`（`/api/user/economy`，7 条）＋`subscriptions.py`（266 行：`_grant_subscription` 发放本体）、`entitlements.py` | GET 5/POST 2 | `subscription_plans`、`user_subscriptions`、`subscription_orders` | — |
+| B2 | 钱包（用户端） | `api/wallet.py`（`/api/user` 下 wallet 段，8 条）＋`wallet.py`（373 行：余额/流水唯一写口） | GET 4/POST 4 | `user_wallet_balances`、`wallet_ledger` | — |
+| B3 | 充值（易支付） | `api/wallet.py` topup 段＋`wallet_topup.py`、`payment_gateway.py`（商户三键管理端自填）、汇率服务（Frankfurter 主源＋open.er-api 兜底＋缓存价再兜底＋手填覆盖，生效价＝市场价＋2%） | POST orders＋网关回调（notify） | `wallet_topup_orders`、`wallet_ledger` | 易支付网关、Frankfurter/open.er-api 汇率 |
+| B4 | 兑换码 | `codes.py`（1230 行）＋`api/admin.py` 内码管理段＋B2 redeem 端点：格式 `REN-<base32-20>`、整批共用 `new_batch_id()`、`reward_type="balance"`/订阅码、生成入口 `POST /api/admin/registration-codes/generate` | 兑现 POST 1＋管理生成/列表 | `registration_codes`、`code_redemptions`、`code_batch_claims`（一人一批一码的并发闸） | — |
+| B5 | 优惠券 | `api/coupons_admin.py`（`/api/admin/economy/coupons`，8 条）＋`coupons.py`＋B1 quote 端点 | 管理 CRUD＋quote POST | `coupon_codes`、`coupon_usages` | — |
+| B6 | 邀请返利 | `api/invitation.py`（`/api/user/invite`，8 条）＋`invite_rebate.py`（计提/冲正）、`invite_promoter.py`（档案） | GET 5/POST 3 | `invitation_codes`、`invitation_records`、`invite_rebate_accruals`、`invite_promoter_profiles` | — |
+| B7 | 福利码/体验码 | `api/invitation.py` trial 段＋`invite_trial.py`；`api/welfare_admin.py`（2 条，福利门槛配置：累计成功充值满 $10） | POST claim 等 | `invite_trial_codes`、`invite_trial_grants`、`wallet_topup_orders`（累计口径来源） | — |
+| B8 | 代理分销 | `api/agent_center.py`（`/api/user/agent`，8 条）＋`api/agents_admin.py`（`/api/admin/agents`，13 条）＋`agents.py`（327 行）：等级/折扣全可配、代理身份管理员指定、进货花代理余额生成订阅码、核销归属出码代理、账目全程留痕 | 用户 GET 7/POST 1；管理 13 | `agent_levels`、`agents`、`agent_balance_logs`、`agent_purchases`、`agent_sales` | — |
+| B9 | 团队 | `api/teams.py`（`/api/user/teams`，7 条）＋`api/admin_teams.py`（5 条）＋`teams.py`（790 行）：购买制（Global 起订 10TB $10/月、Premium 起订 5TB $20/月，单价/起订管理端可配）、子账户数＝流量 GB/100、成员＝团长建的子账户、无邀请码入团 | 用户 7＋管理 5 | `teams`、`team_members`、`team_orders` | — |
+| B10 | 流量购买/兑换 | `api/traffic.py`（`/api/user`，3 条）＋`traffic_quota.py`、`traffic_gate.py`、`line_quota.py`：时间换流量是**包型**（半月包扣 15 天抵 50% 当月配额、整月包扣 30 天抵 100%，从已用记录扣除让剩余恢复）；余额购流量自由输入 GB＋预览＋快捷 chips | POST 2/GET 1 | `user_subscriptions`（配额字段）、`wallet_ledger`、用量记录（第 5 步流量面已对齐读口径） | — |
+| B11 | 自动续订 | `auto_renew.py`＋`background_tasks.py` 调度：余额自动续订**不开**（定版）——现行只有到期提醒与扣款前通知类任务，实施时以代码实查为准，不许把「续订」做成自动扣款 | 后台 | `user_subscriptions`、`subscription_reminders` | 通知渠道（§2E） |
+| B12 | 观看结算 | `emby_server/watch_settle.py`：Stopped 触发奖励结算（幂等键 `rewards_settled_at`）；第 5 步只搬了触发＋幂等标记，**入账本体在此** | 后台（协议面触发） | `wallet_ledger`、`emby_playback_sessions`（结算标记列） | — |
+| B13 | 经济管理端 | `api/admin_economy.py`（19 条，GET 12/PUT 7：套餐/费率/汇率/门槛等配置）＋`api/admin_wallet.py`（8 条）＋`api/orders_admin.py`（3 条：关单/退款）＋`api/admin.py` 经济段 | 管理 30 | 全部经济表＋`system_configs` | — |
+| B14 | 订阅提醒 | `reminders.py`＋`api/reminders_admin.py`（3 条） | 管理 3＋后台 | `subscription_reminders` | 通知渠道 |
+
+#### 2B-2 钱相关写路径全列（账目对拍的操作样本来源）
+
+用户侧写（动余额/订阅/配额）：
+`POST /api/user/wallet/redeem`（兑换码兑现）、`POST /api/user/wallet/pay-subscription`（余额购订阅）、`POST /api/user/wallet/gift-codes`（礼品码生成，花余额）、`POST /api/user/wallet/topup/orders`（建充值单）、易支付 **notify 回调**（充值到账入账）、`POST /api/user/economy/payment/order`（订阅支付单）、`POST /api/user/economy/payment/coupon/quote`（券核价，写 `coupon_usages` 预占以代码实查为准）、`POST /api/user/traffic/exchange`（时间换流量包型抵扣）、`POST /api/user/traffic/buy-balance`（余额购流量）、`POST /api/user/teams/purchase`（团队购买）、`POST /api/user/teams/members`（建成员子账户）、`POST /api/user/agent/purchase`（代理进货）、`POST /api/user/invite/trial-codes/claim`（体验码领取发放）、`POST /api/user/sub-accounts`（家庭子账号建号，权益写）。
+
+管理侧写（动账/动配置）：`POST /api/admin/economy/wallet/adjust`（人工调账）、`POST /api/admin/economy/orders/{id}/refund`（退款回钱包）、`POST /api/admin/economy/orders/{id}/close`、`POST /api/admin/agents/{id}/balance`（代理余额调整）、`POST /api/admin/agents` 及等级 CRUD、`POST /api/admin/registration-codes/generate`（批量生码）、`POST /api/admin/economy/coupons` 及 CRUD、`PUT /api/admin/economy/*` 配置族（费率/手续费/汇率缓冲/福利门槛/流量单价）、`PUT /api/admin/teams/config`＋`POST /api/admin/teams/{id}/activate`、返利冲正 `POST /api/admin/economy/wallet/rebate-reversals/{id}/retry|waive`、A9 管理员直发订阅。
+
+后台写：`_grant_subscription` 全部调用点（购买/兑换/代理核销/团队开通/管理员直发/体验码）、`watch_settle` 结算入账、返利计提（充值/订阅付费触发）、自动到期处理（订阅过期状态推进）。
+
+### 2C. 求片与 MP 对接
+
+| 编号 | 面 | 现行实现 | 路由 | 数据表 | 外部依赖 |
+|---|---|---|---|---|---|
+| C1 | 求片反馈（用户端＋管理端） | `api/store_requests.py`（user `/api/user/store`＋admin `/api/admin/store`，4 条）＋`media_seek.py`（1246 行：按作品组织、5 种类型、先搜 TMDB 再发、同片汇聚、加权附议 `weighted_votes_for`（`weight_snapshot` 列在读）、管理员回复保留） | POST 1/GET 3 | `movie_requests`、`movie_request_supplements`、`movie_request_votes` | TMDB 搜索 |
+| C2 | 求片推送 MP | `servers.py:705 push_media_seek`（本体不写求片行、管理端端点才写 push 字段）＋`api/servers.py`（`/api/admin/servers`，15 条） | 管理 15 | `remote_servers`、`movie_requests`（push 字段） | MoviePilot API（X-API-Key） |
+| C3 | 外部服务管理 | `api/servers.py`＋`servers.py`（822 行）：remote_servers id 2＝MP（api_token 32 字符、is_active/is_enabled/last_check_ok）；添加只填地址＋密钥（key-only 已落地） | 同 C2 | `remote_servers` | MP 健康检查 |
+| C4 | MP 客户端与手动面 | `moviepilot.py`（233 行）＋`mp_manual.py`（管理端手动搜索/订阅干预） | 随 C2 管理面 | — | MoviePilot API |
+| C5 | 到货盯梢衔接 | `media_seek.sync_seek_library_row`（到货工人共用同一条同步行）；站内求片状态随入库推进 | 后台衔接点 | `movie_requests` | 第 4 步扫描工人（已 Go） |
+| C6 | 缺集面（邻接） | `missing_episodes.py`＋`api/admin_missing_episodes.py`（4 条）；用户端缺集展示随媒体面（第 2/5 步已覆盖读面） | 管理 4 | 缺集表（第 4 步工人写） | MP 补集（C4） |
+
+注：`media_requests` 表也在 models 清单中（与 `movie_requests` 并存）——两表关系（历史遗留/别名/另一功能）本单未逐行核，列入 §11 未知项，S3 开工前查清，不许盘错表。
+
+### 2D. 插件体系
+
+| 编号 | 面 | 现行实现 | 路由/形态 | 数据表 |
+|---|---|---|---|---|
+| D1 | 宿主框架 | `plugins/`：`manifest.py`（清单校验）、`registry.py`（467 行，注册与生命周期状态机含墓碑）、`host.py`（403 行，宿主契约＋dispatch）、`events.py`（进程内事件总线）、`scheduler.py`、`packages.py`（Ed25519 验签安装）、`core_api.py`（348 行，`ctx.core` 门面） | 进程内 | `plugin_registry`、`plugin_kv` |
+| D2 | 常驻分发路由 | `api/plugin_dispatch.py`：插件路由不进 FastAPI 路由表；用户侧 `ALL /api/plugins/{plugin_id}/{path:path}`、管理侧 `ALL /api/admin/plugins/{plugin_id}/ext/{path:path}`；宿主先鉴权、未启用/未登记/无路由一律 404；管理侧分发写审计 | 全捕获 2 条 | `admin_logs`（审计） |
+| D3 | 插件管理端 | `api/admin_plugins.py`（`/api/admin/plugins`，10 条：列表/安装/启停/卸载/配置） | GET 3/POST 5/PUT 1/DELETE 1 | `plugin_registry` |
+| D4 | 内置插件·工单 | `plugins/builtin/tickets.py`（批 1 已从核心搬入） | 经 D2 分发 | `tickets`、`ticket_messages`（表仍在核心 models） |
+| D5 | 内置插件·求片 | **未搬**：批 2 只做解耦（`#583`），批 3 搬家未派工；现行求片本体仍在 C1 核心面 | — | 同 C1 |
+| D6 | 内置插件·其余 | `proactive_notify.py`（主动通知）、`tg_rankpush.py`、`tg_updatedigest.py`（与 §2E 的 tg_bot 同名功能双落点，见风险 R-9）、`meta_bangumi.py` | 经 D2/事件总线 | `plugin_kv`、`tg_update_digest_sent`、`tg_proactive_notices` |
+| D7 | 插件调度/事件消费 | `plugins/scheduler.py`＋`events.py`：入库通知、订阅到期等事件的插件侧消费 | 后台 | — |
+
+### 2E. TG 与通知
+
+| 编号 | 面 | 现行实现 | 形态 | 数据表/配置 |
+|---|---|---|---|---|
+| E1 | 通知中枢 | `notifications.py`（1291 行）：NotificationChannel 基类＋InApp/Email/SeekLiMail/Telegram/Webhook 五渠道＋第 773 行起的聚合发送面；`notify_prefs.py`（用户偏好） | 服务层 | `notification_history`、`station_messages`、`web_users` 偏好列 |
+| E2 | TelegramChannel | `notifications.py:383`：Bot API sendMessage/sendPhoto/sendMediaGroup、send_rich；token 构造入参、enabled＝bool(token)；调用方从 `system_configs` 读 `telegram_bot_token`（notifications.py:743） | 出站 HTTPS | `system_configs.telegram_bot_token` |
+| E3 | 入库播报 | 入库事件→TG 频道（-1004367449992 口径在配置）：消息 4096 字符上限分片（2026-11-27 事故口径：超长集号堵批，分片/截断口径逐字承接） | 事件驱动 | 同 E2 |
+| E4 | 管理端人工公告 | 管理端写公告→TelegramChannel 发正式群（-1003659079847）；机器人本体玩法已删、只保留最小发送通道（2026-11-13 定版 A） | 管理端端点（随 §2F 通告/站点组） | 同 E2 |
+| E5 | tg_bot 包本体 | `tg_bot/`（27 文件/9372 行，inventory §2.5）：poller 长轮询经 `background_tasks.py` TaskSpec `tg_bot_poller` 启动；handlers/callbacks/features（带插件状态门）/rankpush/updatedigest/login_token 等 | 后台进程内 | `tg_bind_codes` 等 |
+| E6 | 邮件通道 | EmailChannel＋SeekLiMailChannel（seek.li 开放 API、日限 100 封、send 的 to 必须单个字符串——2026-11-25 事故口径）；验证码/找回/订阅提醒共用 | 出站 HTTPS | seek.li 凭据在配置 |
+| E7 | 站内信 | InAppChannel＋`station_messages`；站内信页面已删（2026-11-18），通道与历史表仍在——去留随 S4 定（见 R-10） | 服务层 | `station_messages` |
+
+### 2F. 管理端接口（/api/admin/* 全量，按组）
+
+装饰器口径管理端约 380 条（含主装配前缀）。按组盘点（组内逐条路由在实施首片导出基线）：
+
+| 编号 | 组 | 实现文件 | 条数 | 说明 |
+|---|---|---|---|---|
+| F1 | 仪表盘/概览 | `admin_dashboard.py`、`panel_stats.py`、`panel_feed.py`（服务层） | 1＋服务层 | 含「正在看」实时节（读 `emby_playback_sessions` 未结束行，表契约第 5 步已锁） |
+| F2 | 用户与账号 | `admin.py`（2230 行，主装配）用户段、`admin_passkeys.py`、`admin_totp.py`、`admin_user_favorites.py`、`admin_people.py` | ~45 | 含删号（10 表清单）、改密、封禁 |
+| F3 | 经济管理 | §2B B13 | 30 | 钱面，随账本片 |
+| F4 | 媒体治理 | `admin_media_governance.py`、`admin_identify_review.py`（人工认亲任务处理端——第 4 步只保证写入形态，处理端在此）、`admin_artwork.py`、`admin_segments.py`、`admin_subtitles.py`、`library_cover.py`、`library_order.py` | ~30 | 与第 4 步工人写面衔接 |
+| F5 | 扫描/刮削治理 | `admin_scrape.py`（55 条，本组最大）、`admin_search.py`、`admin_tasks.py`、`admin_services.py` | ~68 | 含 D-S4-10 挂账：`scan_queue` 的 cancel 与 snapshot/live_payload API 读面仍在 Python（第 4 步规格挂账第 6 步） |
+| F6 | 播放治理 | `playback_admin.py`（11 条）、`admin_player_blacklist.py`（黑名单配置写面，执法在第 5 步 S6/S7）、`admin_probe_4k.py`、`admin_watch_together.py` | ~18 | 黑名单写面与第 5 步执法点口径必须同源 |
+| F7 | 配置与站点 | `admin.py` 配置段、`capabilities_admin.py`、`admin_landing.py`、`admin_site_drawer.py`、`admin_privacy.py`、`homepage_sections.py`、`admin_softdecode.py`、`admin_login_lockout.py`、`admin_alerts.py`（`system_alerts_enabled` 关着保值） | ~30 | 配置写走 `config_service`＋schema 校验＋自愈补种，三件套整体搬 |
+| F8 | 订阅外围 | `admin_invitation.py`（9 条）、`welfare_admin.py`、`reminders_admin.py`、`admin_series_follows.py` | ~16 | 随经济簇 |
+| F9 | 团队/代理管理 | `admin_teams.py`、`agents_admin.py` | 18 | 随经济簇 |
+| F10 | 外部服务/节点 | `servers.py`（C2/C3）、`emby_servers.py`、`realms.py`（13 条）、`admin_license.py`（授权站对接） | ~36 | realms 与第 5 步 DV-23 口径衔接 |
+| F11 | 插件管理 | `admin_plugins.py`＋`plugin_dispatch.py` 管理侧 | 10＋全捕获 | 随插件片 |
+| F12 | 审计与治理 | `admin_audit.py`、`admin_ops.py`（32 条）、`governance_admin.py`、`governance_report.py` 管理侧、`admin_readonly.py` | ~48 | governance（举报/治理）归属见 R-11 |
+| F13 | 杂项 | `setup.py`（初始化）、`admin_danmaku.py`、`admin_danmu_api.py`、`install_app.py` 管理侧、`guide` 管理面 | ~15 | 弹幕归属见 R-12 |
+| F14 | 告警 | `admin_alerts.py`＋`system_alerts.py`、`health_report.py`、`governance_report.py` 服务层 | ~7 | 巡检/审计口径第 7 步更新，本步只搬面 |
+
+### 2G. 邻接面与业务背景作业
+
+| 编号 | 面 | 现行实现 | 归属口径 |
+|---|---|---|---|
+| G1 | 一起看 WS 本体 | `watch_together.py`＋`websocket.py`（`websocket_router` 在 main.py 装配）：房间只传控制信号、房主独控、服务端拒成员信号（第 5 步已对拍签发判定点，WS 通道本体在此） | 本步（S2 或 S5 附带，见切片） |
+| G2 | 设备管理端点本体 | `devices.py` 端点段（登记/touch 已随第 5 步 S6 消费，列表/踢除端点在此） | 随 A3 |
+| G3 | 站点公开面 | `api/site.py`（`/api/site`，10 条全 GET）、`api/guide.py`、`integrations/`（branding/landing_content/privacy_policy/store/site_drawer/geoip/mail/proxy/community） | 随 F7；geoip 与 DV-17/DV-35 同源（登录日志 region），一并核 |
+| G4 | 面板 v4（探险家日志） | `api/panel.py`（`/api/panel`，9 条，`PANEL_V4_ENABLED` 默认开） | 存疑：前端探险游戏壳已删（2026-11-18），API 仍在——见 R-13 |
+| G5 | 治理/举报（用户侧） | `api/governance_report.py`（user＋admin 双侧 10 条）＋`governance.py` | 见 R-11 |
+| G6 | 弹幕 | `api/danmaku.py`（用户 2 条）、`api/danmu_api.py`（9 条，含公开 token 面）、协议面 A14（第 5 步挂账） | 见 R-12 |
+| G7 | 业务背景作业 | `background_tasks.py` 内业务类 TaskSpec：auto_renew 链、订阅提醒、tg_bot_poller（E5）、求片到货盯梢衔接（C5）等；扫描/刮削类已 Go 化不重盘 | 随各所属片 |
+| G8 | 健康/自检面 | `main.py` `/api/health(/detailed)`、`health_report.py` | 第 7 步部署收口，本步只登记 |
+| G9 | 许可/授权站对接 | `license_client.py`、`api/admin_license.py`、capabilities（`capabilities_admin.py`＋`realms.py` 邻接） | 随 F10；DV-31（license 畸形令牌边角）在此收口 |
+| G10 | 播放状态/偏好小面 | `api/play_status.py`（1 条）、`api/player_prefs.py`（2 条）、`player_prefs.py` | 随 S2 附带 |
+
+### 2H. 数据表清单（本步相关，models.py 实查）
+
+账号：`web_users`、`admin_users`、`admin_roles`、`admin_logs`、`user_web_sessions`、`revoked_jwt`、`revoked_token_families`、`password_reset_tokens`、`email_verification_codes`、`admin_magic_links`、`admin_magic_exchange_codes`、`user_devices`、`login_logs`、`user_totp`、`user_passkeys`、`user_platform_api_keys`、`api_keys`、`tg_bind_codes`。
+经济：`subscription_plans`、`user_subscriptions`、`subscription_orders`、`subscription_reminders`、`user_wallet_balances`、`wallet_ledger`、`wallet_topup_orders`、`registration_codes`、`code_redemptions`、`code_batch_claims`、`exchange_discount_credits`、`coupon_codes`、`coupon_usages`、`invitation_codes`、`invitation_records`、`invite_rebate_accruals`、`invite_promoter_profiles`、`invite_trial_codes`、`invite_trial_grants`、`agent_levels`、`agents`、`agent_balance_logs`、`agent_purchases`、`agent_sales`、`teams`、`team_members`、`team_orders`、`user_play_lines`（线路/配额邻接）。
+求片：`movie_requests`、`movie_request_supplements`、`movie_request_votes`、`media_requests`（关系未核，§11）、`remote_servers`。
+插件/通知/TG：`plugin_registry`、`plugin_kv`、`tickets`、`ticket_messages`、`notification_history`、`station_messages`、`announcements`、`tg_update_digest_sent`、`tg_proactive_notices`。
+治理/杂项：`governance_reports`、`governance_review_votes`、`governance_suspensions`、`governance_audit_logs`、`governance_freezes`、`alert_rules`、`alerts`、`system_metrics`、`danmu_api_tokens`、`panel_activity`、`probe_4k_results`、`share_guard_events`、`ai_usage`、`whitelist_serials`、`server_realms`、`server_realm_lines`、`emby_servers`、`plan_server_relations`、`user_emby_accounts`、`emby_sessions`、`movie_bookmarks`、`reviews`。
+配置：`system_configs`（全步共用，§5 灰度键亦走此表＋config_schema 注册）。
+
+## 3. 与已迁面的边界（汇总）
+
+| 已迁面 | 本步接触点 | 口径 |
+|---|---|---|
+| 第 1 步 relay | 无业务接触（字节面独立） | — |
+| 第 2 步 readapi | DV-22：详情面 `playEligibleTeam` SQL 列名 bug（`t.owner_user_id` 应为 `owner_id`）恒 False——S6 团队资格实现落地时**统一资格实现**一并修，修法走 cedar 小 PR＋Go 同步，不在本步大片里顺手改 | 见 R-4 |
+| 第 3/4 步 workers/scan | F5 的 scan_queue API 读面（D-S4-10 挂账）；C5 到货同步行共用函数；F4 人工认亲处理端 | 随 S5/S3 |
+| 第 5 步 proto | JWT 三接触点收敛（§2A）；B12 结算入账本体；E3 触发点；DV-25 inline 执行接线、DV-26 transfer 深格对拍、DV-39 凭据面、DV-40 oauth 收回钩子（§10 逐条） | 随 S7/S4 |
+| 插件批 0/1/2（Python 侧） | 框架＋工单已插件化、求片已解耦未搬家（批 3） | 与 S1/S3 合流，见 R-2 |
+
+## 4. 切片顺序（先稳妥后核心、管钱压轴；每片独立上线、可单独回滚）
+
+| 片 | 范围（盘点编号） | 风险 | 一句话 |
+|---|---|---|---|
+| **S1** | 插件体系：D1–D4、D6、D7、F11 | 低 | 隔离最干净的一块（inventory 评价：对 emby_server 直接 import 为 0），作本步试点；工单随插件走 |
+| **S2** | 账号与门户会话：A1–A10、G1、G2、G10、DV-40 附带 | 中高 | JWT 签发/校验本体收口，第 5 步三接触点收敛到同一实现；一起看 WS 本体随此片 |
+| **S3** | 求片与 MP 对接：C1–C6、D5（插件批 3 合流） | 中 | 求片本体＋外部服务＋MP 客户端；D5 的搬家形态见 R-2 |
+| **S4** | TG 与通知：E1–E7 | 中 | 全渠道＋TelegramChannel＋入库播报；tg_bot 本体去留先定（R-9）再动 |
+| **S5** | 管理端非经济面：F1、F2、F4、F5、F6、F7、F10、F12、F13、F14、G3（含 D-S4-10 挂账、配置三件套地基） | 中（量大） | 约 300 条 CRUD 为主，分 S5a（媒体/扫描/播放治理）与 S5b（用户/配置/站点/审计）两批交 |
+| **S6** | 经济读面＋配置写：B1–B10 全部读面、B13 配置 PUT 族、F8/F9 读面 | 中 | 只读与「改数字不落账」的配置写先行，为账本片探路并冻结口径 |
+| **S7** | 账本核心写面：§2B-2 全列＋B11、B12、DV-26 深格 | **最高** | 管钱压轴；账目对拍硬门（§6.2），不过不许切换 |
+
+顺序理由：S1 试点验证本步的对拍/灰度/接线全套打法且零钱风险；S2 收口鉴权横切（后面每片都依赖同一 JWT 校验）；S3/S4 是外部依赖面（MP/TG/邮件），出站夹具先行；S5 量大但多为 CRUD，放在方法成熟后；经济面拆 S6（读＋配置）/S7（写账）两片，写账最后且单独灰度族（§5）。
+
+## 5. 灰度开关设计（与既有键族同构）
+
+既有形态（`config_schema.py` 实查）：`go_relay_*`、`go_readapi_*` 两族均为 `enabled(bool) / percent(int 0–100) / allowlist_users(raw) / allowlist_paths(raw, readapi) 或 allowlist_items(raw, relay) / base_url(raw)`，读取唯一实现在 cedar 侧接线模块（热读）。`go_proto_*` 族由第 5 步 §12.3 在 Go 侧定义读取口径、cedar 闸门照其 §10 清单。本步照此办理：
+
+- 通用族 `go_biz_*`：`go_biz_enabled`、`go_biz_percent`、`go_biz_allowlist_users`、`go_biz_allowlist_paths`、`go_biz_base_url`，外加**分面启用键**（bool，默认关）：`go_biz_plugins_enabled`、`go_biz_account_enabled`、`go_biz_seek_enabled`、`go_biz_notify_enabled`、`go_biz_admin_enabled`、`go_biz_econ_enabled`。分面键与 percent 叠加口径：面未启用→全走 Python；启用后按 percent＋白名单分桶（分桶键与 readapi 同法，用户 id 稳定哈希）。
+- 账本族 `go_ledger_*`（S7 专用，**不设 percent**）：只有 `go_ledger_enabled`（bool）＋`go_ledger_allowlist_users`（灰度期只许白名单用户整面切换）。理由：账目写路径不许同一用户双边混写（两边各写一半流水必然对不上账），切换粒度＝用户整面；全量切换后 percent 概念作废、只留 enabled 做总回滚。
+- 影子模式（S7 前置）：`go_ledger_shadow`（bool）——开启时写请求仍由 Python 落账，Go 侧对同一请求在隔离库（或同库影子 schema）演算并产出对拍差异报告；连续无差异才许翻 `go_ledger_enabled`。影子演算不许碰生产账本表。
+- 回滚口径（全片通用）：关对应面键即整面回 Python（≤60 秒热生效，store 热读 TTL 口径）；S7 回滚额外要求：切换后产生的 Go 侧流水不删不改，回滚只改路由，账本以流水为准对账（两边同表同写口本是同构移植，流水格式逐字一致是对拍内容之一）。
+- cedar 侧配套：`config_schema.py` 注册两族全键（照 `GO_RELAY_CONFIG_SCHEMA` 形态、管理端可见可改）、接线模块 `backend/go_biz.py`（照 `emby_server/go_readapi.py` 形态，转发＋分桶＋回落）、新键同步 `env.example` 与配置文档。Go 进程形态照 proto/readapi 先例（独立进程内网端口不发布），S1 实施时定。
+
+## 6. 对拍判据
+
+### 6.1 通则（非账面）
+
+照第 5 步 §6.1：同种子夹具库＋同请求脚本双跑，比对状态码＋响应体（JSON 深比，时间/随机字段按归一化清单处理）＋终态 DB 快照（涉及表全行比对）。出站依赖（MP/TG/seek.li/易支付/汇率）一律以本地录制桩（recorded stub）应答，两边喂同一份录制响应；真实出站只在接灰度时以生产同口径小流量复验（DV-38 同源处置）。不一致即 bug，除 §9/§10 登记项外零容忍。
+
+### 6.2 账目对拍（S7 硬门，本步验收总门的落地形态）
+
+夹具设计（`tools/biz-parity/`，S6 先行搭骨架、S7 补全操作集）：
+
+1. **双库同种子**：两套独立 PG（Python 侧、Go 侧各一），同一份种子 SQL 建：用户（含主/子账号、代理、团长/成员）、套餐 2 档、兑换码 3 批（余额/订阅/已部分兑换）、券、团队配置、代理等级、配置键全集（含关着的键按生产口径置关）。时间为**冻结时钟**（两边注入同一 now，续期/到期计算逐秒可比）；自增 id 两边同序；UUID/码值由种子预置或以计数器生成，比对时按映射表归一（码值本身即种子给定，不归一）。
+2. **操作脚本**（有序、对 §2B-2 逐条覆盖，约 45 个操作）：注册→充值建单→易支付回调重放（同 payload 重放两次验幂等，只入账一次）→余额购订阅（新购/顺延两格）→兑换码兑现（余额码/订阅码/同批二次拒绝/并发同批 ×10 只成一单）→礼品码生成与兑现→券 quote＋用券购订阅→流量包型抵扣（半月/整月两格）＋余额购流量→团队 preview/purchase/建成员/开通→代理进货/核销归属/余额调整→邀请返利计提（$50 分界两侧各一格）＋冲正 retry/waive→体验码发放/领取→管理员直发订阅/人工调账/退款回钱包/关单→`watch_settle` 结算触发入账（同 session 重放验幂等）→订阅到期推进→transfer 深格组（DV-26：failed 重触发预算/waiver 用尽/done 重建/CROSS_PROVIDER_DISABLED 穿透）。
+3. **终态逐字段比对**（任一格 diff＝整片不过）：`user_wallet_balances`（余额逐分）；`wallet_ledger` 全行（用户/增减额/事后余额/类型/引用类型与引用 id/备注，逐行逐列）；`user_subscriptions`（用户/套餐/起止逐秒/状态/配额与已用）；`subscription_orders`、`wallet_topup_orders`（状态/金额分/汇率快照/手续费）；`code_redemptions`＋`code_batch_claims`；`invite_rebate_accruals`（金额/状态/分界口径）；`agent_balance_logs`＋`agent_purchases`＋`agent_sales`；`teams`＋`team_members`＋`team_orders`；`coupon_usages`；`invite_trial_grants`。
+4. **并发格**：同批兑换并发、双击购买、回调与购买并发——两边终态一致且余额不为负、流水不重不漏。
+5. 影子期判据（§5）：生产影子演算连续 7 天或满 500 笔差异为 0（取先到者由 parent 定），才许翻 `go_ledger_enabled`。
+
+### 6.3 分片判据（要点）
+
+- S1：分发路由状态/体全等（未启用/墓碑/无路由 404 口径）、registry 状态机终态、工单全端点经分发对拍、验签安装正/负样本。
+- S2：JWT 向量对拍（签发载荷逐字段＋校验正/负/吊销/过期/token_version bump 全格）、web 会话终态、改密全量吊销格、免登录链接一次性与审计行。
+- S3：求片行终态（汇聚/附议权重/状态推进）、MP 出站请求逐字比对（方法/路径/X-API-Key 头/体）喂录制桩、推送字段写点口径（本体不写、管理端写）。
+- S4：出站请求拦截对拍（TG 方法与体、4096 分片边界、seek.li to 单字符串口径）、发送失败口径（诚实报错不假装成功）。
+- S5：管理端逐组 CRUD 对拍＋审计行（`admin_logs`）逐行比对；配置写后热读生效口径。
+- S6：读面全量对拍（分页/排序/筛选逐格）＋配置 PUT 后 S7 影子演算口径不变。
+
+## 7. 基准方法
+
+照前步：同夹具同请求，Python 与 Go 比 p50/p95 与 RSS。必测：门户登录（A1）、JWT 校验热路径、钱包余额＋流水读（B2）、购订阅操作（S7 影子期测演算耗时）、管理端列表页（F2/F5 各一）、插件分发（D2）、求片列表（C1）。账本写基准只比演算段，不比外部回调段（易支付/汇率出站以录制桩归一）。
+
+## 8. 强化小阶段（每片对拍过后、同片内完成；只做 Python 做不动的事）
+
+- S1：插件 dispatch 进程内直调（省 HTTP 跳）＋事件总线扇出用 errgroup 限并发。
+- S2：JWT 校验进程内 JWKS 式缓存＋吊销表增量同步（DV-33 的 5 秒上界在收敛时以增量同步压到亚秒，口径变更须登记）。
+- S3：MP 搜索触发防抖合并（同订阅短时多次触发合一，口径与 MP 巡检 6 小时防抖不冲突）、求片列表投影缓存（照第 3 步 list 投影工人形态）。
+- S4：通知扇出有界 goroutine 池＋渠道级限流（seek.li 日限 100 以计数器硬闸）、TG 分片发送队列化。
+- S5：管理端列表统一服务端分页＋进程内配置缓存（单一带缓存 reader，R-18）。
+- S7：账本写以 PG 行锁＋幂等键串行化（替代 Python 事务侥幸）、返利计提批量扇出、影子演算本身即 Go 侧独有能力。
+
+## 9. 风险与未决清单（R-6-*）
+
+| 编号 | 事项 | 处置建议 | 谁定 |
+|---|---|---|---|
+| R-1 | DV-37（HEAD 全片 405/200）未定：本步新面（/api/*）的 HEAD 口径会被同一问题放大 | 建议随 S1 开工前一次定清，全仓一套口径 | **parent 定**（第 5 步挂账） |
+| R-2 | 插件批 3（求片搬家）与 S3 合流形态：①先平移核心本体再插件化 ②直接以 Go 插件形态落地求片 | 建议 ②（少搬一次）；但工单批 1 的 Python 侧经验是先核心后搬家，② 需 S1 框架先行——切片顺序已满足（S1 在 S3 前） | **parent 定** |
+| R-3 | MP key-only 口径 | 已定版，照办即可 | 施工自决 |
+| R-4 | DV-22（readapi 团队资格列名 bug）修法路径 | 建议独立 cedar 小修＋Go 同步，不等 S6；S6 的团队资格实现与门禁统一走同一份 | parent 排期 |
+| R-5 | TG token 在 `system_configs`、Go 侧读取 | 走 core 单一带缓存 reader（inventory 口径），不许各包直查表 | 施工自决 |
+| R-6 | 生产关着的键（`chat_points_enabled`/`altmeta_enabled`/`system_alerts_enabled`）在 schema 默认值迁移时被误开的风险 | 种子与 schema 移植时逐键核默认值，夹具含「关态断言」用例 | 施工自决（定版照办） |
+| R-7 | 180 天令牌去向（用户已问两次未裁定、本单不重问）：若其口径涉及门户 JWT 有效期，S2 的 TTL 口径会受影响 | S2 开工前由 parent 一次确认与 JWT 无关/有关 | **需用户拍板**（parent 择时） |
+| R-8 | 易支付商户三键与回调验签细节未逐行核（§12） | S7 开工前逐行核 `payment_gateway.py`＋回调路由，夹具用测试商户键 | 施工自决 |
+| R-9 | tg_bot 本体去留：2026-11-13 定版「机器人本体删除、只保留 TelegramChannel 最小通道」，但现行代码 `tg_bot/` 27 文件仍在且 `background_tasks` 起 `tg_bot_poller`（生产实际是否在跑未核）；且榜单/摘要功能在 tg_bot 与内置插件（D6）双落点 | S4 开工前只读核生产运行态；若本体实际未跑→判不搬、第 7 步删码；若在跑→按现状盘点补全再定 | **parent 定**（可能需用户确认） |
+| R-10 | 站内信（E7）：页面已删、通道与表仍在 | 建议保留通道（通知中枢一环、他渠道失败时的落点），不恢复页面 | parent 确认 |
+| R-11 | governance 治理面（G5/F12）归属与冻结写口径 | 建议随 S5 搬，冻结/暂停类写按账面同级做终态对拍 | parent 定归属 |
+| R-12 | 弹幕面（G6＋协议面 A14）归属 | 建议随 S5 杂项组搬；公开 token 面（danmu_api）加安全对拍格 | parent 定归属 |
+| R-13 | panel v4（G4）：前端壳已删、API 默认开仍在 | 先只读核生产调用量，无量→判不搬、第 7 步删；有量→随 S5 搬 | **parent 定**（与删壳定版同源，可能需用户确认） |
+| R-14 | `media_requests` 与 `movie_requests` 双表关系未核 | S3 开工前查清（§12），不许盘错表 | 施工自决 |
+| R-15 | EA 进程是否挂 /api 面（第 5 步 §11 未知 6 同源） | S2 接线前只读核两进程路由表 | 施工自决 |
+| R-16 | 支付回调公网入口切换（S7）：切换期 notify 由谁接 | 必须单边接收＋幂等（夹具已含重放格）；切换窗口选低峰、回调 URL 不变（同域同径由接线层分发） | parent 审 |
+| R-17 | DV-25/26/39/40 承接 | 见 §10 逐条 | 按 §10 |
+| R-18 | 配置三件套（`config_service`/`config_schema`/`config_self_heal`）整体搬＋Go 侧只许一个带缓存的 reader | 作 S5 前置地基（S1 若先用可提前抽） | 施工自决 |
+| R-19 | 一起看 WS 本体（G1）归属片 | 已定随 S2（同属连接/会话面）；若 S2 超载可移 S5，parent 调度 | parent 调度 |
+| R-20 | 自动续订边界（B11）：定版为不开自动扣款 | 现行 `auto_renew.py` 真实行为以代码实查为准（§12），只搬提醒/通知类，不许搬出自动扣款 | 施工自决（定版照办） |
+| R-21 | 第 5 步灰度未接（go_proto 只入仓）：本步各片接线不得假设 proto 已在生产承接 JWT 校验 | S2 收敛以「两边各自实现、行为对拍全等」为准，生产切换顺序由 parent 按步序排 | parent 排期 |
+
+## 10. 第 5 步 DV 承接核查（§16/§17/§18 标注留第 6 步者，逐条）
+
+| DV | 内容（原登记） | 状态核查（2026-12-01） | 本步处置建议 |
+|---|---|---|---|
+| DV-24 | ensure_user_copy_public 未移植（S5 登记） | **已关闭**：S7（第 5 步）§18.5 收口——已落地 mountcreds 解封＋Drive permissions 直调，失败路 F04 已对拍；成功路夹具不可达（DV-38） | 无第 6 步动作；成功路随生产同口径复验（parent 灰度清单） |
+| DV-25 | maybe_run_play_inline 当场执行核心（claim_and_execute_inline）未移植，Go 侧 preparing 保持至工人处理 | 仍开口；工人执行本体已在 Go（第 3/4 步转存工人） | 归 **S3 与 S7 之间的独立小片**（parent 排期）：接线当场执行＋终态对拍，不塞进账本片 |
+| DV-26 | transfer 门禁深格未逐格对拍（failed 重触发预算/waiver 用尽/done 重建/CROSS_PROVIDER_DISABLED） | 仍开口；第 5 步 §18.5 明示「留第 6 步账目对拍」 | 归 **S7**：深格组已写入 §6.2 操作脚本第 2 条末项 |
+| DV-39 | 115/139 活解析未移植（Go 侧响亮 MountError）＋115 绑定账号一档与明文行顺带密封写副作用未移植 | 仍开口；生产现行无 115/139 挂载（已下线） | 建议**判不搬**：保留响亮报错，Python 活路随第 7 步下线删；**parent 定** |
+| DV-40 | drive_oauth 刷新失败的收回分享两钩子（revoke_user_copy_sharing/mark_share_revoke_pending）未移植 | 仍开口；第 5 步 §18.5 明示「第 6 步补」 | 归 **S2 附带**（用户绑定/凭据面）：补两钩子＋失败路对拍 |
+| DV-18 | stream_limits.release（Stopped 提前释放）未移植，租约靠 TTL 收敛（第 5 步 §18.5 复核） | 仍开口；释放点在会话/Stopped 链，与 B12 结算同链 | 归 **S7 附带复核**：与结算同批对拍 Stopped 链终态（租约释放＋结算入账一起验） |
+| DV-22 | readapi 详情面团队资格 SQL 列名 bug | 见 R-4 | 独立小修（parent 排期） |
+| DV-17/35 | geoip 未移植、登录日志 region 恒 NULL；接灰度前须核生产 geoip 配置 | 仍开口（parent 挂账） | 随 **S4/S5**：G3 geoip 面在本步范围内，核生产配置后决定移植或接受 NULL 口径 |
+| DV-23 | realms 无服时 Go 只读近似、Python 建默认服行兜底 | 生产恒有服行未触发 | 归 **S5（F10）**：补齐 ensure_default_realm 建行行为 |
+| DV-31 | license 畸形令牌边角 reason 可能不同 | 正常令牌不触发 | 归 **S5（F10/G9）**顺手收口 |
+| DV-33 | 令牌校验 5 秒正结论缓存（吊销可见延迟上界） | 第 5 步登记「灰度观察后定」 | 归 **S2**：收敛校验实现时按 §8 强化处置，结果回写登记 |
+| DV-37 | HEAD 框架级偏差 | 见 R-1 | parent 定 |
+| DV-38 | 活路径夹具不可达（Drive/fast302/exists） | 本步同类问题（MP/TG/支付出站） | 全步统一：录制桩对拍＋接灰度生产同口径复验 |
+| DV-41 | playback_risk redirect_302 计数器未移植（仅风险统计、无响应面） | 仍开口 | 建议接受不搬、随 **S5** 登记关闭 |
+| DV-27/28/29/30/32/34/36/42 | 已接受/文档性/边角类 | 第 5 步已处置 | 本步不重开；S2 不复议 DV-32（限流逐字复刻为准） |
+
+另：第 4 步规格挂账 **D-S4-10**（scan_queue cancel 与 snapshot/live_payload API 读面未移植）已入 F5，随 S5 处理。
+
+## 11. cedar-stack 配套闸门需求清单（实施期逐片开 cedar PR，形态照第 5 步 §10）
+
+1. `config_schema.py` 注册 `go_biz` 通用族＋分面键＋`go_ledger` 族全键（§5），管理端可见可改。
+2. `backend/go_biz.py` 接线模块（转发＋分桶＋回落，照 `emby_server/go_readapi.py` 形态）；/api 面只在主 app 进程，接线点逐片在各 handler 顶部（鉴权依赖之后）。
+3. S7 专用：支付回调接线点单独评审（R-16），回调分发不许带 percent 分桶。
+4. 新键同步 `env.example` 与配置文档（r44 envdoc 门禁口径）；Go 业务进程部署产物照第 2 步 §19 形态补 compose 与 env 文件（内网端口不发布）。
+5. Python 侧冻结纪律：本步各片对应的 Python 面自该片开工起只修 P0/P1 且两边同步（GOAL.md 总纪律）；经济面自 S6 开工起全冻（只修保命级且 parent 点头）。
+
+## 12. 未查 / 未知项
+
+1. `media_requests` 与 `movie_requests` 两表的关系与各自读写点未逐行核（R-14）。
+2. `auto_renew.py` 现行真实行为（是否含任何自动扣款路径）未逐行核（R-20）。
+3. 支付回调现行公网路径、验签算法与订单状态机未逐行核（R-8，S7 前必核）。
+4. 优惠券 quote 端点是否产生预占写（`coupon_usages` 写入时点）未核。
+5. tg_bot 在生产的实际运行态（poller 是否真在跑、功能开关现值）未核（R-9，本单不接生产）。
+6. panel v4 生产调用量未核（R-13）。
+7. EA 进程是否挂载 /api 路由未核（R-15）。
+8. 管理端主装配文件（`admin.py` 等标「主装配」者）的逐条有效路由未从运行期导出——S1/S5 首片照第 5 步 S1 法导出全表做基线后回写本规格。
+9. `movie_request_votes.weight_snapshot` 的全部读写点未逐行核（删列收口教训：动它前先对实施清单）；本步只确认 C1 在读。
+10. 汇率服务的缓存价落点与手填覆盖键名未逐行核（S6 前核）。
