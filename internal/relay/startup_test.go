@@ -182,7 +182,7 @@ func TestScheduleStartupSingleFlight(t *testing.T) {
 	}
 	var calls atomic.Int64
 	release := make(chan struct{})
-	stream := func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+	stream := func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 		calls.Add(1)
 		<-release
 		data := make([]byte, SegmentSize)
@@ -268,8 +268,9 @@ func newSlowRangeStub(t *testing.T, total int, delay time.Duration) *slowRangeSt
 }
 
 // TestServeMountStartupCoalesces 集成：冷 identity 上先发 1 字节
-// 探测（透传＋触发起播大窗），随后并发的头部相邻段 Range 应合并
-// 等待起播取数落盘后本地命中——上游总开流 = 探测 1 + 起播 1 = 2。
+// 探测——relay-startup-converge 后探测本身即由冷启起播流回填
+// meta 并命中出流，随后并发的头部相邻段 Range 合并等待起播取数
+// 落盘后本地命中——上游总开流 = 1（收敛前为探测 1 + 起播 1 = 2）。
 func TestServeMountStartupCoalesces(t *testing.T) {
 	const total = 6 * SegmentSize
 	stub := newSlowRangeStub(t, total, 100*time.Millisecond)
@@ -315,7 +316,7 @@ func TestServeMountStartupCoalesces(t *testing.T) {
 			t.Fatalf("R%d body mismatch", i+2)
 		}
 	}
-	if got := stub.hits.Load(); got != 2 {
-		t.Fatalf("upstream hits=%d, want 2 (probe + startup stream)", got)
+	if got := stub.hits.Load(); got != 1 {
+		t.Fatalf("upstream hits=%d, want 1 (cold-start stream only)", got)
 	}
 }

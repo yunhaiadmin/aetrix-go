@@ -378,8 +378,8 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 		switch {
 		case args.Drive == nil:
 			rawurl, fwd := args.UpstreamURL, forward
-			startupStream = func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
-				return rl.fetchMountRangeStream(ctx, rawurl, fwd, start, end, emit)
+			startupStream = func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
+				return rl.fetchMountRangeStream(ctx, rawurl, fwd, start, end, onMeta, emit)
 			}
 		case args.StartupStream != nil:
 			startupStream = args.StartupStream
@@ -387,6 +387,16 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 
 	if identity != "" {
+		// 冷启双开流收敛：meta 尚不存在时先由起播流回填 meta 并
+		// 合并等待命中出流，首请求不再自付一次冷开；任一步失败
+		// 回落下面的既有路径（relay-startup-converge）。
+		if rl.coldStartServe(ctx, w, args, identity, rangeHeader, startupStream) {
+			if mountPrefetch {
+				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+			}
+			rl.maybeStartupFetch(identity, startupStream)
+			return nil
+		}
 		// 起播合并等待：所需分段正在被渐进取数取回途中时有界等待
 		// 落盘，避免并发 Range 各开一条上游流（relay-startup-boost）。
 		rl.awaitInflightSegments(ctx, identity, rangeHeader)
