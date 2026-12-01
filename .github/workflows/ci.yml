@@ -8,13 +8,13 @@ on:
 
 jobs:
   build-test:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
-      # Go 链接临时文件默认走 /tmp；muse 的 /tmp 是 4G tmpfs，曾满盘导致
+      # Go 链接临时文件默认走 /tmp；自托管机 muse 的 /tmp 是 4G tmpfs，曾满盘导致
       # go build 链接失败（PR #22）。runner 上下文在 env 表达式里不可用
       # （Unrecognized named-value: 'runner'），改用 runner 自带的
       # RUNNER_TEMP 环境变量（即 _work/_temp，/data 下磁盘-backed），
