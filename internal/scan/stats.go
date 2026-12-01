@@ -89,6 +89,19 @@ func (s *ScanStats) ProgressSnapshot() (enumerated, processed int64, current str
 	return s.Enumerated, s.counts["added"] + s.counts["updated"] + s.counts["unchanged"], s.Current
 }
 
+// ActivityCount 真实产出总量（无进展看门狗的唯一锚点）：枚举
+// 消费数 + 条目处理数（added/updated/unchanged）+ 清理查行数
+// （cleanup_walked）+ 清理删除数。阶段切换、当前路径变化都不
+// 算产出——看门狗只认这个数在动（旧口径阶段切换也算进展、
+// 且 cleanup 阶段整体豁免，清理僵死无人管，见 run 1604）。
+func (s *ScanStats) ActivityCount() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Enumerated +
+		s.counts["added"] + s.counts["updated"] + s.counts["unchanged"] +
+		s.counts["cleanup_walked"] + s.counts["removed"]
+}
+
 // NewScanStats 构造。
 func NewScanStats() *ScanStats {
 	return &ScanStats{counts: map[string]int64{}}
