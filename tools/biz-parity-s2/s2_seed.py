@@ -110,18 +110,21 @@ for uid in (2, 7):
 
 # ---- TOTP（totpuser，固定 secret 密封） ----
 ins("user_totp", id=1, user_id=9,
-    secret_sealed=seal_secret("JBSWY3DPEHPK3PXP"), enabled=True,
+    secret_sealed=seal_secret("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"), enabled=True,
     last_used_counter=None, confirmed_at=T0, created_at=T0,
     updated_at=T0)
 
 # ---- 媒体条目（play status / WT） ----
-ins("emby_items", id=1, guid="itemmovie1", library_id=None,
+# library_id 在现行模型为 NOT NULL + FK，须先种一个库再挂条目。
+ins("emby_libraries", id=1, guid="libmovie1", name="电影",
+    created_at=T0, updated_at=T0)
+ins("emby_items", id=1, guid="itemmovie1", library_id=1, name="Movie 1",
     item_type="movie", series_id=None, file_path="mount://1/movie.mkv",
     deleted_at=None, merged_into_id=None)
-ins("emby_items", id=2, guid="itemseries1", library_id=None,
+ins("emby_items", id=2, guid="itemseries1", library_id=1, name="Series 1",
     item_type="series", series_id=None, file_path=None,
     deleted_at=None, merged_into_id=None)
-ins("emby_items", id=3, guid="itemep001", library_id=None,
+ins("emby_items", id=3, guid="itemep001", library_id=1, name="Episode 1",
     item_type="episode", series_id=2, file_path="mount://1/ep1.mkv",
     deleted_at=None, merged_into_id=None)
 
@@ -139,12 +142,12 @@ ins("emby_transfer_variants", id=2, item_id=3, source_file_id="src2",
 
 # bob 在 movie 上有 pending 转存单（交付 50%）；lonely 有 failed 单
 ins("emby_transfer_jobs", id=1, item_id=1, owner_scope="user",
-    owner_ref="3", status="pending", error_kind=None,
+    owner_ref="3", status="pending", error_kind=None, trigger="playback",
     created_at=T0, updated_at=T0)
 ins("transfer_deliveries", id=1, job_id=1, size=2000,
-    committed_offset=1000)
+    committed_offset=1000, content_key="contentkey1")
 ins("emby_transfer_jobs", id=2, item_id=1, owner_scope="user",
-    owner_ref="10", status="failed", error_kind="auth_error",
+    owner_ref="10", status="failed", error_kind="auth_error", trigger="playback",
     created_at=T0, updated_at=T0)
 
 # ---- 设备 / emby 令牌（bob 一枚，改密时应被吊销） ----
@@ -155,5 +158,22 @@ ins("emby_api_tokens", id=1, token="f" * 64, user_id=3,
     device_id="dev-bob", app_name="Rex", app_version="1.0",
     last_ip="10.0.0.2", created_at=T0, last_used_at=T0,
     is_revoked=False, expires_at=None)
+
+# ---- 序列对齐：显式 id 种入后把各表 serial 序列推到 max(id)，
+# 否则运行时 ORM 自增插入必撞主键（注册首撞点）。 ----
+from sqlalchemy import text  # noqa: E402
+
+with engine.begin() as conn:
+    for t in Base.metadata.sorted_tables:
+        pks = [c for c in t.columns if c.primary_key]
+        if len(pks) != 1 or not str(pks[0].type).startswith("INTEGER"):
+            continue
+        seq = conn.execute(text(
+            "SELECT pg_get_serial_sequence(:t, :c)"),
+            {"t": t.name, "c": pks[0].name}).scalar()
+        if seq:
+            conn.execute(text(
+                f"SELECT setval(:seq, COALESCE((SELECT MAX({pks[0].name}) "
+                f"FROM {t.name}), 1))"), {"seq": seq})
 
 print("s2 seed done")

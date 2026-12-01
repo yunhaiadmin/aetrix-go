@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac as hmac_mod
 import json
+import os
 import re
 import sys
 import time
@@ -79,6 +80,12 @@ def rec(name, status, body, derived=None):
         "body": scrub(body),
         "derived": scrub(derived or {}),
     })
+    # 调试开关：DRIVER_DEBUG_OUT 指向文件时每条用例增量落盘，
+    # driver 中途崩溃也能看到已跑用例的两侧原始结果。
+    dbg = os.environ.get("DRIVER_DEBUG_OUT")
+    if dbg:
+        with open(dbg, "w") as f:
+            json.dump({"cases": cases}, f, ensure_ascii=False, default=str)
 
 
 class Ctx:
@@ -134,6 +141,11 @@ class Ctx:
 
 def jwt_derived(token):
     payload = jose_jwt.get_unverified_claims(token)
+    # 现行 Python/Go 签发均不带 iat（_create_token 只写 exp/type/
+    # jti），ttl 无法精确派生；用 300 秒粗桶表达剩余寿命量级，
+    # 吸收两侧 driver 运行的秒级时差，仍能抓 TTL 常量级错误。
+    import time as _time
+    ttl_bucket = round((int(payload["exp"]) - int(_time.time())) / 300)
     return {
         "keys": sorted(payload.keys()),
         "sub": payload.get("sub"),
@@ -141,7 +153,7 @@ def jwt_derived(token):
         "tv": payload.get("tv"),
         "has_fid": bool(payload.get("fid")),
         "has_jti": bool(payload.get("jti")),
-        "ttl": int(payload["exp"]) - int(payload["iat"]),
+        "ttl_bucket": ttl_bucket,
     }
 
 
@@ -173,7 +185,7 @@ def snapshot(c):
                       "GROUP BY user_id ORDER BY user_id")
     q("login_logs", "SELECT user_id, username, success, reason "
                     "FROM login_logs ORDER BY id")
-    q("admin_logs", "SELECT admin_id, action, target_type "
+    q("admin_logs", "SELECT admin_user_id, action, target_type "
                     "FROM admin_logs ORDER BY id")
     q("magic_links", "SELECT admin_user_id, is_active, "
                      "last_used_at IS NOT NULL FROM admin_magic_links "
@@ -196,7 +208,7 @@ def snapshot(c):
     q("emby_tokens", "SELECT user_id, is_revoked FROM emby_api_tokens "
                      "ORDER BY id")
     q("lockout_cfg", "SELECT key, value FROM system_configs "
-                     "WHERE key LIKE 'login_lockout%' ORDER BY key")
+                     "WHERE key LIKE 'login_lockout%%' ORDER BY key")
     return out
 
 
@@ -532,7 +544,7 @@ def main():
     st, body2 = c.login("totpuser", "totp-pass-12", "10.1.7.2",
                         totp_code="000000")
     rec("totp_login_wrong_code", st, body2)
-    code = pyotp.TOTP("JBSWY3DPEHPK3PXP").now()
+    code = pyotp.TOTP("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP").now()
     st, body2 = c.login("totpuser", "totp-pass-12", "10.1.7.3",
                         totp_code=code)
     rec("totp_login_ok", st, body2,
@@ -694,7 +706,7 @@ def main():
     rec("magic_login_after_disable", st, body2)
 
     # ---------- 子账号 ----------
-    body = c.must_login("parent", "parent-pass-1", "10.1.13.1")
+    body = c.must_login("parent", "parent-pass1", "10.1.13.1")
     parent = body["access_token"]
     c.tokens["parent"] = parent
     st, body2, _ = c.req("GET", "/api/user/sub-accounts",

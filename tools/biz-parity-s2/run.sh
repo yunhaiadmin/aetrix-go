@@ -73,12 +73,19 @@ for name in ("biz_parity2_py", "biz_parity2_go"):
     if not cur.fetchone():
         cur.execute(f'CREATE DATABASE "{name}"')
 conn.close()
+# cedar ORM 含 gin_trgm_ops 索引，create_all 前须先装 pg_trgm
+# （生产由 backend.database 自举装，种子走裸 create_all 须自备）。
+for name in ("biz_parity2_py", "biz_parity2_go"):
+    c2 = psycopg2.connect(os.environ["PLAIN"] + "/" + name)
+    c2.autocommit = True
+    c2.cursor().execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+    c2.close()
 print("parity2 dbs ready")
 EOF
 
 # ---- 种子（双库同构） ----
-DATABASE_URL="$BASE/biz_parity2_py"
-DATABASE_URL="$BASE/biz_parity2_go"
+DATABASE_URL="$BASE/biz_parity2_py" $PY "$REPO/tools/biz-parity-s2/s2_seed.py" || exit 1
+DATABASE_URL="$BASE/biz_parity2_go" $PY "$REPO/tools/biz-parity-s2/s2_seed.py" || exit 1
 
 # ---- 构建 Go 侧 ----
 (cd "$REPO" && $GO build -o "$FIX/biz-bin" ./cmd/biz) || exit 1
@@ -91,7 +98,7 @@ DATABASE_URL="$BASE/biz_parity2_py"
   PORT=18101 $PY "$REPO/tools/biz-parity-s2/py_s2_harness.py" \
   > "$FIX/py.log" 2>&1 &
 PIDS="$PIDS $!"
-DATABASE_URL="$BASE/biz_parity2_go"
+DATABASE_URL="$PLAIN/biz_parity2_go"
   BIZ_PARITY=1 BIZ_GO_ADDR=:18102 \
   "$FIX/biz-bin" > "$FIX/go.log" 2>&1 &
 PIDS="$PIDS $!"
@@ -106,9 +113,16 @@ wait_up() {
 wait_up http://127.0.0.1:18101/__parity/state || { tail -30 "$FIX/py.log"; exit 1; }
 wait_up http://127.0.0.1:18102/__parity/state || { tail -30 "$FIX/go.log"; exit 1; }
 
+DRIVER_DEBUG_OUT="$FIX/debug-py.json" \
 $PY "$REPO/tools/biz-parity-s2/driver.py" --base http://127.0.0.1:18101 \
   --peer http://127.0.0.1:18102 --db "$PLAIN/biz_parity2_py" \
   --out "$FIX/result-py.json" || { echo "py driver failed"; tail -20 "$FIX/py.log"; exit 1; }
+# 跨侧互认用例拿本侧 token 去 peer 验，peer 读的是 peer 库：
+# py 轮跑完后 py 库已被推进（token_version 等），go 轮的跨侧
+# 校验会撞版本不一致假阳性。故 go 轮前把 py 库重种子回初态，
+# 与 py 轮时 go 库的初态对称。
+DATABASE_URL="$BASE/biz_parity2_py" $PY "$REPO/tools/biz-parity-s2/s2_seed.py" || exit 1
+DRIVER_DEBUG_OUT="$FIX/debug-go.json" \
 $PY "$REPO/tools/biz-parity-s2/driver.py" --base http://127.0.0.1:18102 \
   --peer http://127.0.0.1:18101 --db "$PLAIN/biz_parity2_go" \
   --out "$FIX/result-go.json" || { echo "go driver failed"; tail -20 "$FIX/go.log"; exit 1; }

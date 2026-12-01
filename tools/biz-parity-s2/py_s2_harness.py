@@ -33,21 +33,21 @@ from backend.api import (  # noqa: E402
     sub_accounts as sub_accounts_api,
     tg_bind as tg_bind_api,
     user as user_api,
-    websocket as websocket_api,
 )
+from backend import websocket as websocket_api  # noqa: E402
 from backend.database import SessionLocal  # noqa: E402
 
 app = FastAPI()
 app.include_router(emby_portal.auth_router)
 app.include_router(emby_portal.password_reset_router)
-app.include_router(acctsec_api.router)
+app.include_router(acctsec_api.security_router)
 app.include_router(acctsec_api.platform_router)
 app.include_router(admin_auth.admin_router)
 app.include_router(admin_magic.admin_router)
 app.include_router(admins_admin.router)
-app.include_router(admin_login_lockout.router)
+app.include_router(admin_login_lockout.admin_login_lockout_router)
 app.include_router(admin_user_grants.admin_router)
-app.include_router(sub_accounts_api.router)
+app.include_router(sub_accounts_api.sub_accounts_router)
 app.include_router(tg_bind_api.router)
 app.include_router(user_api.user_router)
 app.include_router(play_status.router)
