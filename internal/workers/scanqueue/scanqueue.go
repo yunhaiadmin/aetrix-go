@@ -495,6 +495,21 @@ func (r *Runner) mountBlockedLocked(t *task) bool {
 	return false
 }
 
+// taskOutcome 任务 history 终态推导（L-049）：与 runs 表同
+// 口径——err 非空 failed；Scanner 已落 partial 的轮次透传
+// partial＋摘要，不再被二值判定洗成 success。partial 仍走
+// succeeded 计数与收尾钩子（对齐 Python scan_queue
+// result∈(success, partial) 的口径，见 runTask 的钩子分支）。
+func taskOutcome(scanStats *scan.ScanStats, err error) (string, string) {
+	if err != nil {
+		return "failed", err.Error()
+	}
+	if scanStats != nil && scanStats.FinalStatus == "partial" {
+		return "partial", scanStats.FinalError
+	}
+	return "success", ""
+}
+
 // runTask 执行一条任务（_run_task 口径）。
 func (r *Runner) runTask(t *task) {
 	defer func() {
@@ -522,12 +537,7 @@ func (r *Runner) runTask(t *task) {
 		go r.stallWatchdog(ctx, t, cancel, stallTok)
 	}
 	scanStats, err := r.scanner.ScanLibrarySync(ctx, t.libID, t.snap, t.trigger, nil)
-	tErr := ""
-	status := "success"
-	if err != nil {
-		status = "failed"
-		tErr = err.Error()
-	}
+	status, tErr := taskOutcome(scanStats, err)
 	r.mu.Lock()
 	t.state = "done"
 	hist := historyEntry{LibraryID: t.libID, Trigger: t.trigger, Status: status,
