@@ -214,6 +214,16 @@ func (c *authPosCache) get(digest string) (*User, *tokenRowFull, bool) {
 	return e.user, &row, true
 }
 
+// evict 删一条正结论（写路径吊销后的同进程一致性：DV-33 的
+// 「写路径成功后按 digest 刷新快照」在吊销腿的形态——吊销方
+// 进程若不淘汰自己刚写库的吊销，5 秒窗口内会继续放行已吊销
+// 令牌，S4 logout-twice 对拍实证）。
+func (c *authPosCache) evict(digest string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, digest)
+}
+
 func (c *authPosCache) put(digest string, u *User, row *tokenRowFull) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

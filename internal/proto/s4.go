@@ -1665,6 +1665,11 @@ func (s *Server) handleSessionLogout(w http.ResponseWriter, r *http.Request, _ m
 			writeText(w, http.StatusInternalServerError, "Internal Server Error")
 			return
 		}
+		// 本进程刚吊销的令牌须立即对校验生效：淘汰 readapi
+		// 正结论缓存里的同摘要，否则 5 秒窗口内二次登出（及
+		// 一切同令牌请求）会被缓存放行（Python 每请求查库、
+		// 吊销即时可见；S4 logout-twice 对拍钉住）。
+		s.shared.EvictAuthTokenDigest(digest)
 	}
 	writeJSON(w, http.StatusOK, successDTO{Success: true})
 }
