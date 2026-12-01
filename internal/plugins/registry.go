@@ -770,7 +770,6 @@ func (r *Registry) PurgeData(ctx context.Context, q Querier, pluginID, confirmID
 	if confirmID != pluginID {
 		return nil, &PluginStateError{Msg: "复核 id 不一致，已取消清理"}
 	}
-	deleted := map[string]int64{}
 	for _, name := range scope {
 		exists, err := r.tableExists(ctx, q, name)
 		if err != nil {
@@ -779,6 +778,13 @@ func (r *Registry) PurgeData(ctx context.Context, q Querier, pluginID, confirmID
 		if !exists {
 			return nil, &PluginStateError{Msg: fmt.Sprintf("业务数据表不存在：%s", name)}
 		}
+	}
+	children, err := r.purgeFKChildren(ctx, q, scope)
+	if err != nil {
+		return nil, err
+	}
+	deleted := map[string]int64{}
+	for _, name := range purgeDeleteOrder(scope, children) {
 		tag, err := q.Exec(ctx, `DELETE FROM "`+name+`"`)
 		if err != nil {
 			return nil, err
@@ -786,6 +792,78 @@ func (r *Registry) PurgeData(ctx context.Context, q Querier, pluginID, confirmID
 		deleted[name] = tag.RowsAffected()
 	}
 	return deleted, nil
+}
+
+// purgeFKChildren 查 scope 内表之间的 FK 依赖，返回父表 → 子表集合
+// （子表＝持有外键的表，自引用边不计）。
+func (r *Registry) purgeFKChildren(ctx context.Context, q Querier,
+	scope []string) (map[string]map[string]bool, error) {
+	rows, err := q.Query(ctx, `
+		SELECT tc.table_name, ccu.table_name
+		FROM information_schema.table_constraints AS tc
+		JOIN information_schema.constraint_column_usage AS ccu
+		  ON ccu.constraint_name = tc.constraint_name
+		 AND ccu.constraint_schema = tc.constraint_schema
+		WHERE tc.constraint_type = 'FOREIGN KEY'
+		  AND tc.table_schema = 'public'
+		  AND tc.table_name = ANY($1)
+		  AND ccu.table_name = ANY($1)`, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := map[string]map[string]bool{}
+	for rows.Next() {
+		var child, parent string
+		if err := rows.Scan(&child, &parent); err != nil {
+			return nil, err
+		}
+		if child == parent {
+			continue
+		}
+		if children[parent] == nil {
+			children[parent] = map[string]bool{}
+		}
+		children[parent][child] = true
+	}
+	return children, rows.Err()
+}
+
+// purgeDeleteOrder 按 FK 依赖推导删除序（DV-45，与 Python
+// registry._purge_delete_order 同规则）：持有外键的子表先于其
+// 引用的父表删除；无依赖关系的表保持声明序；FK 成环时环内
+// 不存在安全序，退回声明序。children 为父表 → 子表集合。
+func purgeDeleteOrder(scope []string,
+	children map[string]map[string]bool) []string {
+	order := make([]string, 0, len(scope))
+	pending := append([]string(nil), scope...)
+	for len(pending) > 0 {
+		pendingSet := make(map[string]bool, len(pending))
+		for _, n := range pending {
+			pendingSet[n] = true
+		}
+		advanced := false
+		for i, name := range pending {
+			blocked := false
+			for child := range children[name] {
+				if pendingSet[child] {
+					blocked = true
+					break
+				}
+			}
+			if !blocked {
+				order = append(order, name)
+				pending = append(pending[:i], pending[i+1:]...)
+				advanced = true
+				break
+			}
+		}
+		if !advanced {
+			order = append(order, pending...)
+			break
+		}
+	}
+	return order
 }
 
 // PendingCounts 内置插件的待办计数（钩子未提供/无此插件回空）。
