@@ -231,9 +231,10 @@ func (c *authPosCache) put(digest string, u *User, row *tokenRowFull) {
 // ---- client_ip（ratelimit.get_client_ip 全口径） ----
 
 // proxyClientHostFull 对齐 uvicorn ProxyHeadersMiddleware 改写后的
-// request.client.host：直连对端是 127.0.0.1 且带 XFF 时取 XFF 首项
-// （不校验合法性），否则直连对端（与 proto 的 proxyClientHost 同
-// 口径——Python 只有一个 request.client.host）。
+// request.client.host（与 proto 的 proxyClientHost 同口径——Python
+// 只有一个 request.client.host）：直连对端在信任集（CLI 默认
+// forwarded-allow-ips = "127.0.0.1"）内且带 XFF 时，按
+// get_trusted_client_address 改写；否则直连对端。
 func proxyClientHostFull(r *http.Request) string {
 	peer := r.RemoteAddr
 	if h, _, err := net.SplitHostPort(peer); err == nil {
@@ -243,12 +244,50 @@ func proxyClientHostFull(r *http.Request) string {
 	if peer != "127.0.0.1" {
 		return peer
 	}
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		if first := strings.TrimSpace(strings.SplitN(fwd, ",", 2)[0]); first != "" {
-			return first
+	if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+		if host := uvicornTrustedClient(strings.Join(vals, ", ")); host != "" {
+			return host
 		}
 	}
 	return peer
+}
+
+// uvicornTrustedClient 对齐 uvicorn 的
+// _TrustedHosts.get_trusted_client_address（信任集 {"127.0.0.1"}）：
+// XFF 自右向左取首个不在信任集的主机（条目先剥端口）；全部可信
+// 时取首项。S6 对拍实证：XFF "203.0.113.9, 70.0.0.1" 在对端
+// 127.0.0.1 时改写结果是 70.0.0.1（最右未信任项），不是首项——
+// 单项 XFF 时两口径恰好等价，S1–S5 用例未覆盖多段才未暴露。
+func uvicornTrustedClient(xff string) string {
+	hosts := strings.Split(xff, ",")
+	for i := range hosts {
+		hosts[i] = strings.TrimSpace(hosts[i])
+	}
+	for i := len(hosts) - 1; i >= 0; i-- {
+		if host := uvicornParseHostPort(hosts[i]); host != "127.0.0.1" {
+			return host
+		}
+	}
+	return uvicornParseHostPort(hosts[0])
+}
+
+// uvicornParseHostPort 对齐 uvicorn _parse_host_port：方括号 IPv6
+// 取括号内（可带 :port）；恰一个冒号且尾随为整数端口时剥端口；
+// 其余原样（不校验 IP 合法性）。
+func uvicornParseHostPort(v string) string {
+	if strings.HasPrefix(v, "[") {
+		if end := strings.Index(v, "]"); end >= 0 {
+			return v[1:end]
+		}
+		return v
+	}
+	if strings.Count(v, ":") == 1 {
+		host, port, _ := strings.Cut(v, ":")
+		if _, err := strconv.Atoi(port); err == nil {
+			return host
+		}
+	}
+	return v
 }
 
 var infraPeerNetsFull = func() []*net.IPNet {

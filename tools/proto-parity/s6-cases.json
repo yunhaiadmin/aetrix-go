@@ -1,0 +1,857 @@
+[
+ {
+  "name": "a-login-username",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-embyname",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice-emby",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-lower-alias",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/emby/Users/authenticatebyname",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6bob",
+     "Pw": "bob-pw-2"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-noembyname",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6erin",
+     "Pw": "erin-pw-5"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-sub",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.5",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6sub",
+     "Pw": "sub-pw-6"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-staff",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.6",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "carol-pw-3"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-pw-field",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.7",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "password": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-pw-fallback",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.8",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "",
+     "password": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-pw-priority",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.1.9",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "wrong",
+     "password": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-wrongpw",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.2.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "nope"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-disabled",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.2.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6dave",
+     "Pw": "dave-pw-4"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-unknown",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.2.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "ghost",
+     "Pw": "whatever"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-login-emptypw",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.2.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": ""
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-bl-popcorn-client",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.3.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Popcorn\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-bl-filmly-ua",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.3.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\"",
+     "User-Agent": "filmly/1.2"
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-bl-infuse",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.3.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Infuse\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-bl-infuse-direct-exempt",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.3.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Infuse-Direct\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-bl-header-only",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.3.6",
+     "X-Emby-Client": "popcorn"
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-bl-wrongpw-first",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.3.7",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Popcorn\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "nope"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-empty",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.1"
+    },
+    "body_raw": "",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-blank",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.2"
+    },
+    "body_raw": " ",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-lbrace",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.3"
+    },
+    "body_raw": "{",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-badvalue",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.4"
+    },
+    "body_raw": "x",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-array",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.5"
+    },
+    "body_raw": "[1,2]",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-null",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.6"
+    },
+    "body_raw": "null",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-string",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.7"
+    },
+    "body_raw": "\"hi\"",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-badutf8-jsonct",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.8"
+    },
+    "body_raw": "{ÿ}",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-badutf8-textct",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.9"
+    },
+    "body_raw": "ÿþ",
+    "content_type": "text/plain"
+   }
+  ]
+ },
+ {
+  "name": "a-body-textct-json",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.10"
+    },
+    "body_raw": "{\"Username\":\"s6alice\",\"Pw\":\"alice-pw-1\"}",
+    "content_type": "text/plain"
+   }
+  ]
+ },
+ {
+  "name": "a-body-noct",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.11"
+    },
+    "body_raw": "{\"Username\":\"s6alice\",\"Pw\":\"alice-pw-1\"}"
+   }
+  ]
+ },
+ {
+  "name": "a-body-bom",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.12"
+    },
+    "body_raw": "ï»¿{\"Username\":\"s6alice\",\"Pw\":\"alice-pw-1\"}",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-extra-data",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.13"
+    },
+    "body_raw": "{} {}",
+    "content_type": "application/json"
+   }
+  ]
+ },
+ {
+  "name": "a-body-username-num",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.14",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": 3,
+     "Pw": "x"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-username-zero",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.16",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": 0,
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-username-list",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.17",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": [],
+     "Pw": "x"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-pw-num-known",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.18",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": 5
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-pw-num-unknown",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.19",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": "ghost",
+     "Pw": 5
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-pw-num-disabled",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.20",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": "s6dave",
+     "Pw": 5
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-body-pw-list",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.4.21",
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": [
+      "x"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-xemby",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1",
+     "X-Emby-Token": "s6-token-valid"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-expired",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1",
+     "X-Emby-Token": "s6-token-expired"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-revoked",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1",
+     "X-Emby-Token": "s6-token-revoked"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-apikey",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me?api_key=s6-token-valid",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-jwt",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1",
+     "Authorization": "Bearer {JWT:11}"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-mediabrowser-fallback",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1",
+     "X-Emby-Token": "",
+     "X-MediaBrowser-Token": "s6-token-valid"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-tok-wrong",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Forwarded-For": "10.6.5.1",
+     "X-Emby-Token": "nope"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-relogin-keeps-old",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.6.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    },
+    "capture": "t1"
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.6.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a2\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   },
+   {
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Emby-Token": "{t1}"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-get-loginpath-token",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Emby-Token": "s6-token-valid"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-get-loginpath-anon",
+  "steps": [
+   {
+    "method": "GET",
+    "path": "/Users/AuthenticateByName",
+    "headers": {}
+   }
+  ]
+ },
+ {
+  "name": "a-xff-logip",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "203.0.113.9, 70.0.0.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6bob",
+     "Pw": "bob-pw-2"
+    }
+   }
+  ]
+ },
+ {
+  "name": "a-xverify-old-to-new",
+  "type": "xverify",
+  "steps": [
+   {
+    "base": "old",
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.7.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    },
+    "capture": "token",
+    "want_status": 200
+   },
+   {
+    "base": "new",
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Emby-Token": "{token}"
+    },
+    "want_status": 200
+   }
+  ]
+ },
+ {
+  "name": "a-xverify-new-to-old",
+  "type": "xverify",
+  "steps": [
+   {
+    "base": "new",
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.7.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    },
+    "capture": "token",
+    "want_status": 200
+   },
+   {
+    "base": "old",
+    "method": "GET",
+    "path": "/emby/Users/Me",
+    "headers": {
+     "X-Emby-Token": "{token}"
+    },
+    "want_status": 200
+   }
+  ]
+ }
+]
