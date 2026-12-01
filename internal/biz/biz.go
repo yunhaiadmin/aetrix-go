@@ -232,6 +232,8 @@ func (s *Server) Handler() http.Handler {
 		r.Handle([]string{"POST"}, "/__parity/flush-proactive", s.parityFlushProactive)
 		r.Handle([]string{"POST"}, "/__parity/metadata", s.parityMetadata)
 		r.Handle([]string{"GET"}, "/__parity/state", s.parityState)
+		r.Handle([]string{"GET"}, "/__parity/sub-forbid", s.paritySubForbid)
+		r.Handle([]string{"GET"}, "/__parity/tg-login-token", s.parityTgLoginToken)
 	}
 	return r
 }
