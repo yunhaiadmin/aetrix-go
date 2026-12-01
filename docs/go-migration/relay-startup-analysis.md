@@ -91,3 +91,54 @@ single-flight 接管语义、全部线形行为（状态码/响应头/错误形�
 - U3 Drive 腿在 ServeMount 内拿不到 drive_id/file_id/令牌，
   起播取数的 fetcher 需由 ServeDrive 经 MountArgs 注入（本 PR
   以可选函数字段承接，nil 时 Drive 腿不起播取数、行为同现状）。
+
+## 实现与验证结果（2026-12-01 落地后回填）
+
+实现（internal/relay，只动 Go 中继）：
+- config.go：新增 StartupBytes（env RELAY_HOT_CACHE_STARTUP_BYTES，
+  默认 16MiB，钳 [0,128MiB]、整段对齐）与 StartupWait（env
+  RELAY_HOT_CACHE_STARTUP_WAIT_MS，默认 4000ms，钳 [0,30000]）。
+- inflight.go（新）：在途分段登记 segClaim（渐进/整块两类、渐进
+  前沿 Advance、segmentCovered/segmentSoon）＋ AwaitSegments
+  合并等待（准入判定、400ms 缺口宽限、总超时，全 fail-open）。
+- prefetch.go：SegmentStreamFetcher 流式取数（streamRangeBytes /
+  fetchMountRangeStream / fetchDriveRangeStream）；scheduleStartup
+  起播大窗（段 0 single-flight、与预读共享 pfSem、60s 上限、逐段
+  投递＋前沿推进、统计并入 prefetch_*）；fetchBlock 在途登记＋
+  整块全落盘跳过；runPrefetch 组块 subtractClaimed 避让在途段。
+- relay.go：ServeMount 命中判定前合并等待；命中后触发起播；
+  透传路径在 planTee 后触发起播大窗＋提前调度常规预读（原「出流
+  完成后」调度取消）＋写穿流在途登记（tee.onSeg 接前沿推进）；
+  MountArgs.StartupStream 注入位（U3 以此承接，已落地）。
+- drive.go：ServeDrive 两腿（BYOS/SA）按本次令牌注入
+  StartupStream。
+
+验证（muse 上假上游，未打生产 Drive）：
+- 新增单元/集成测试全绿：配置默认值与钳制、登记 soon/covered、
+  等待准入/逐段落盘/缺口放弃、起播 single-flight、块切分避让、
+  ServeMount 集成（1 字节探测后并发头部 Range 合并等待、上游
+  开流恰 2 次、响应字节逐字对）。
+- 起播序列 harness（开流延迟 170ms＋传输约 64MB/s、48MB 文件、
+  顺序起播 5 步：探测→seg0→seg1→seg2-3→seg4-7；生产口径的
+  1/10 缩放；常规预读在各组都关以隔离变量），3 跑中位：
+  - 改前代码（基线 4a615099＋同一 harness）：上游开流 5 次、
+    序列总时长 1005ms（分步 172/191/189/207/246ms）；
+  - 新代码、起播关（StartupBytes=0/StartupWait=0）：开流 5 次、
+    1003ms——与基线一致，关开关零回退；
+  - 新代码、起播开（16MiB/5s）：开流 2 次、514ms（分步
+    176/203/26/28/81ms）——开流 −60%、总时长 −49%。按 ×10
+    换算生产量级约 10.0s → 5.1s；绝对值受缩放模型限制、仅供
+    量级参考（生产首字节另含 PlaybackInfo 与客户端缓冲，不在
+    本测内），生产真实文件复测由 parent 部署后做。
+- go build ./...、go vet ./... 全绿；go test -race
+  ./internal/relay/ 全绿；原有中继对拍/测试无回退。全仓
+  go test -race 结果见 PR 说明。
+
+未决补充：
+- U4 首段串行两次开流：冷 identity 首请求自付一次冷开、起播窗
+  在其响应头到达后才触发，「探测＋紧随 seg0」型播放器的第一段
+  仍串行付两次开流（harness 分步第 2 步 203ms 即此故；后续段
+  已全部收敛）。后续可改造为「请求到达即触发起播流、由起播流
+  回填 meta」，再省一次。已登记 relay-spec 第 15 节第 11 项。
+- Drive 腿常规预读调度点未提前（仍 ServeDrive 成功返回后）；
+  Drive 腿起播大窗不受影响、已生效。
