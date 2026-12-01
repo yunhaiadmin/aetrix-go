@@ -330,6 +330,38 @@ Range）。上游 403/404/410 的连带动作见第 6 节。
   给 400ms 写队列宽限后放弃。等待全程 fail-open：超时/失败照
   旧透传，绝不改变线形行为（状态码/响应头/错误形状不变）。
 
+### 冷启双开流收敛（2026-12-01，relay-startup-converge；Go 侧强化，Python 无对应行为，不进第 14 节判定清单）
+
+背景：第 15 节第 11 项①——冷 identity 的首请求自身仍须冷开
+一次、起播大窗在其响应头到达后才触发，起播第一段要串行付两次
+开流（生产实测冷启五段 5.03s 中探测段 2.87s＋seg0 段 1.76s）。
+本节机制把首请求并入起播流，冷启只开一次流。
+
+- 取数器 onMeta 钩子：SegmentStreamFetcher 在拿到 206 响应后、
+  读体前回传 Content-Range 解析出的总长＋校验器（ETag/
+  Last-Modified/Content-Type），钩子回 false 即中止本流；读取
+  区间尾按 Content-Range 的实际尾钳制（请求窗大于文件时末段
+  按真实长度读满，小文件不再因末段读不满而整流失败）。onMeta
+  为 nil 的既有路径钩子不触发、钳制照样生效；Content-Range
+  无从解析时，带钩子的调用方视为本流失败。
+- 冷启触发（scheduleStartupCold）：meta 尚不存在时同步登记
+  [0, 起播窗末段] 渐进在途（single-flight：并发冷请求共用同一
+  条流），goroutine 内以流式取数拉整窗，onMeta 回填 meta 走与
+  planTee 相同的登记口径（NoteValidators；text/html 拒绝；回
+  填后以新代际为准）；本流在回填前失败即中止（回填先于任何
+  分段投递，不落半截缓存）。
+- 请求路径收敛（coldStartServe）：准入＝identity 在位、起播
+  取数器非 nil、StartupWait>0、带非后缀 Range、起点 < 起播
+  窗、GetMeta==nil；整文件请求（无 Range）不进此路。流程＝
+  触发冷流 → 在 StartupWait 总预算内等 meta → AwaitSegments
+  等所需分段 → tryHotCache 命中出流；任一步失败/超时一律回
+  落既有等待/命中/透传（fail-open）。Drive 腿经
+  MountArgs.StartupStream 同一取数器自动受益，不另写一份。
+- 实测（假上游 harness，1/10 缩放，与上一小节同口径）：起播
+  序列上游开流 2→1、总时长 512ms→343ms；起播关闭时 1005ms/
+  5 开流，与 relay-startup-boost 前后两轮一致（零回退）。生产
+  口径预期再省约 1.8s，待部署后实测复核。
+
 ## 11. 流内预读（Drive 腿）
 
 - 只对 Drive 腿生效：env `STREAM_RELAY_PREFETCH_CHUNKS` 默认 3
@@ -443,7 +475,11 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
     大窗在其响应头到达后才触发——「1 字节探测＋紧随其后要 seg0」
     的播放器，第一段字节仍要串行付两次开流（探测一次＋起播窗
     一次）；后续段全部收敛。把首请求本身并入起播流（请求到达
-    即触发、由起播流回填 meta）可再省一次，属后续改造。②尾部
+    即触发、由起播流回填 meta）可再省一次，属后续改造。——
+    **已于 2026-12-01 由 relay-startup-converge 落地**（见第
+    10 节「冷启双开流收敛」）：首请求到达即触发冷启流回填
+    meta 并合并等待命中，harness 开流 2→1、起播序列 512ms→
+    343ms；生产复核待部署后实测。②尾部
     索引（MKV cues/尾置 moov）不做尾部窗口：尾部 Range 照旧透
     传冷开一次（其锚点预读随后接续）。③Drive 腿的常规预读调度
     点仍在 ServeDrive 成功返回后（未随挂载腿提前）；Drive 腿

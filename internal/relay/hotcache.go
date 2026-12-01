@@ -117,6 +117,11 @@ type HotCache struct {
 	// 挂当前在途取数的覆盖区间，供请求路径判定合并等待。
 	segMu     sync.Mutex
 	segClaims map[string][]*segClaim
+
+	// 冷启起播登记（prefetch.go scheduleStartupCold）：按身份挂
+	// 在飞的冷启句柄，并发冷请求共用同一条流（single-flight）。
+	coldMu     sync.Mutex
+	coldStarts map[string]*coldStart
 }
 
 // NewHotCache 建池。store 为 nil 时 max_bytes 恒回默认 20GiB。
@@ -128,6 +133,7 @@ func NewHotCache(cfg Config, store MaxBytesStore) *HotCache {
 		pfInflight: make(map[string]*prefetchTask),
 		pfSem:      make(chan struct{}, cfg.PrefetchConcurrency),
 		segClaims:  make(map[string][]*segClaim),
+		coldStarts: make(map[string]*coldStart),
 	}
 }
 
@@ -724,6 +730,26 @@ func ParseRange(rangeHeader string, totalSize int64) (int64, int64, bool) {
 		return 0, 0, false
 	}
 	return start, end, true
+}
+
+// rangeStartLoose 在总长未知时宽松解析 Range 的起点（冷启准入
+// 判定用）：只认单段 bytes=A-… 形态；后缀（A 为空）/多段/畸形回
+// ok=false。完整合法性仍由 ParseRange 在 meta 到手后判定。
+func rangeStartLoose(rangeHeader string) (int64, bool) {
+	spec := strings.TrimSpace(rangeHeader)
+	if !strings.HasPrefix(strings.ToLower(spec), "bytes=") {
+		return 0, false
+	}
+	spec = strings.TrimSpace(spec[len("bytes="):])
+	if strings.Contains(spec, ",") || strings.Count(spec, "-") != 1 {
+		return 0, false
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	a := strings.TrimSpace(parts[0])
+	if a == "" {
+		return 0, false
+	}
+	return parsePyIntLoose(a)
 }
 
 // RangeIsSuffix 对齐 range_is_suffix()：bytes=-N 形态判定。
