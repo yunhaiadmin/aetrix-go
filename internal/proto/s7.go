@@ -323,6 +323,11 @@ func (s *Server) handleVideoHLS(w http.ResponseWriter, r *http.Request,
 		s.handleVideoStreamMain(w, r, params)
 		return
 	}
+	// Python video_hls 的鉴权/可见性依赖在分支之前：未过先回
+	// 401/403/条目 404，过了才回转码文案。
+	if _, _, ok := s.s7AuthItem(w, r, params["item_id"]); !ok {
+		return
+	}
 	writeDetail(w, http.StatusNotFound, "服务端转码已移除，请使用直连播放")
 }
 

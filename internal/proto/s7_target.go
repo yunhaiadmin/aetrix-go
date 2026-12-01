@@ -1057,7 +1057,8 @@ func (s *Server) resolveLocalFile(ctx context.Context, it *readapi.Item) (string
 // ---- cdn.cache_control_for -------------------------------------------------------
 
 const (
-	segmentCacheHeader = "public, max-age=31536000, immutable"
+	// cdn.py: SEGMENT_CACHE_SECONDS = 6*3600，浏览器与边缘同长。
+	segmentCacheHeader = "public, max-age=21600, s-maxage=21600, immutable"
 	noStoreHeader      = "no-store"
 )
 

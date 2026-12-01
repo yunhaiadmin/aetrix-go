@@ -568,7 +568,7 @@ func (vs *vsCtx) usercopyQuotaRelayAttempt() bool {
 
 // byosBindingCheck 是 BYOS 三分支共同的绑定行校验：回 (id, row,
 // err)；err 非 nil 表示已可直接写出。
-func (vs *vsCtx) byosBindingCheck(suffix string) (int64, *byosBinding, *s7HTTPError) {
+func (vs *vsCtx) byosBindingCheck(suffix, suffix403 string) (int64, *byosBinding, *s7HTTPError) {
 	bid, row := vs.s.byosBindingRow(vs.ctx, derefStr(vs.it.FilePath))
 	if bid == nil {
 		return 0, nil, s7Err(409, "BYOS 路径无法解析绑定：byos://<绑定 id> 格式错误")
@@ -577,7 +577,7 @@ func (vs *vsCtx) byosBindingCheck(suffix string) (int64, *byosBinding, *s7HTTPEr
 		return *bid, nil, s7Err(409, "BYOS Drive 绑定不存在，无法"+suffix)
 	}
 	if row.UserID != vs.user.ID {
-		return *bid, row, s7Err(403, "BYOS 绑定不属于当前用户，无法"+suffix)
+		return *bid, row, s7Err(403, "BYOS 绑定不属于当前用户，无法"+suffix403)
 	}
 	return *bid, row, nil
 }
@@ -604,7 +604,7 @@ func (vs *vsCtx) byosDriveDirect() {
 		vs.fail(s7Err(409, "播放变体当前不可用：byos_drive_direct（灰度开关关着）"))
 		return
 	}
-	_, row, herr := vs.byosBindingCheck("下发直链")
+	_, row, herr := vs.byosBindingCheck("下发直链", "下发直链")
 	if herr != nil {
 		vs.fail(herr)
 		return
@@ -650,7 +650,7 @@ func (vs *vsCtx) byosDriveRelay() {
 	s := vs.s
 	ctx := vs.ctx
 	segStart := time.Now()
-	bid, row, herr := vs.byosBindingCheck("用用户令牌中继")
+	bid, row, herr := vs.byosBindingCheck("用用户令牌中继", "用他人令牌中继")
 	if herr != nil {
 		vs.fail(herr)
 		return
@@ -751,7 +751,7 @@ func (vs *vsCtx) byosPathRelay() {
 	s := vs.s
 	ctx := vs.ctx
 	segStart := time.Now()
-	bid, row, herr := vs.byosBindingCheck("用用户令牌中继")
+	bid, row, herr := vs.byosBindingCheck("用用户令牌中继", "用他人令牌中继")
 	if herr != nil {
 		vs.fail(herr)
 		return
