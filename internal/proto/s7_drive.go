@@ -33,8 +33,8 @@ type s7StaticTokenSource struct{ token string }
 func (t *s7StaticTokenSource) Token(driveID string, rotate bool) (string, error) {
 	return t.token, nil
 }
-func (t *s7StaticTokenSource) EmailForToken(token string) string { return "" }
-func (t *s7StaticTokenSource) NoteUnauthorized(relayURL, token string) {}
+func (t *s7StaticTokenSource) EmailForToken(token string) string            { return "" }
+func (t *s7StaticTokenSource) NoteUnauthorized(relayURL, token string)      {}
 func (t *s7StaticTokenSource) NoteCooldown(token, email string, status int) {}
 
 // s7Tokens 返回 Server 的 Drive 令牌源（initS7Fields 注入静态源；
@@ -426,7 +426,6 @@ func streamClientIdentity(r *http.Request, user *readapi.User) string {
 	}
 	return "anon"
 }
-
 
 func openingBurst(tok rangeToken, age time.Duration) bool {
 	return tok.kind == "start" && tok.n == 0 && age >= 0 &&

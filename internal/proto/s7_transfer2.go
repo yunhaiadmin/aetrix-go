@@ -21,13 +21,13 @@ import (
 )
 
 const (
-	sharedBlockedDetail       = "转存未就绪，不走共享播放"
-	quotaCopyPendingDetail    = "请稍候，正在拷到你的盘"
-	quotaAutoOffDetail        = "共享盘额度已满，应急自动入队关着，本次不入队、不改播共享原件"
-	quotaReadyRetryDetail     = "额度页已命中，不改播共享原件。你的盘里已有副本，请重试播放"
-	quotaUnavailableDetail    = "共享盘额度已满，未能入队转存，不改播共享原件"
-	quotaNoSharedDetail       = "共享盘额度已满，不改播共享原件"
-	downloadGateMessage       = "当前站点已关闭下载，仅支持在线观看"
+	sharedBlockedDetail    = "转存未就绪，不走共享播放"
+	quotaCopyPendingDetail = "请稍候，正在拷到你的盘"
+	quotaAutoOffDetail     = "共享盘额度已满，应急自动入队关着，本次不入队、不改播共享原件"
+	quotaReadyRetryDetail  = "额度页已命中，不改播共享原件。你的盘里已有副本，请重试播放"
+	quotaUnavailableDetail = "共享盘额度已满，未能入队转存，不改播共享原件"
+	quotaNoSharedDetail    = "共享盘额度已满，不改播共享原件"
+	downloadGateMessage    = "当前站点已关闭下载，仅支持在线观看"
 )
 
 var sharedProceedReasons = map[string]bool{
@@ -513,12 +513,12 @@ func (s *Server) ensureUserCopyPublic(ctx context.Context, userID int64, fileID 
 // ---- BYOS 绑定行 -----------------------------------------------------------------
 
 type byosBinding struct {
-	ID          int64
-	UserID      int64
-	Provider    string
-	Status      string
+	ID           int64
+	UserID       int64
+	Provider     string
+	Status       string
 	CredentialID *int64
-	OAuthClient string
+	OAuthClient  string
 }
 
 // byosBindingRow 对齐 _byos_binding_row：回 (id 解析成功否, 行或 nil)。
@@ -600,13 +600,13 @@ func (s *Server) driveRouteChoice(ctx context.Context) (string, []string) {
 // ---- 续段描述符（streaming.stream_resolve_cache） -----------------------------------
 
 type streamResolveDesc struct {
-	Kind          string `json:"kind"`
-	FinalURL      string `json:"final_url,omitempty"`
-	DriveID       string `json:"drive_id,omitempty"`
-	FileID        string `json:"file_id,omitempty"`
-	AccessToken   string `json:"access_token,omitempty"`
-	RotateOnQuota *bool  `json:"rotate_on_quota,omitempty"`
-	MaxAttempts   *int   `json:"max_attempts,omitempty"`
+	Kind          string  `json:"kind"`
+	FinalURL      string  `json:"final_url,omitempty"`
+	DriveID       string  `json:"drive_id,omitempty"`
+	FileID        string  `json:"file_id,omitempty"`
+	AccessToken   string  `json:"access_token,omitempty"`
+	RotateOnQuota *bool   `json:"rotate_on_quota,omitempty"`
+	MaxAttempts   *int    `json:"max_attempts,omitempty"`
 	Exp           float64 `json:"exp,omitempty"`
 }
 

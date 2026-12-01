@@ -54,9 +54,9 @@ func subMIMEFor(fmt string) string {
 }
 
 var (
-	srtTSRe  = regexp.MustCompile(`(\d{2}:\d{2}:\d{2}),(\d{3})`)
-	vttTSRe  = regexp.MustCompile(`(\d{2}:\d{2}:\d{2})\.(\d{3})`)
-	assTagRe = regexp.MustCompile(`\{[^}]*\}`)
+	srtTSRe   = regexp.MustCompile(`(\d{2}:\d{2}:\d{2}),(\d{3})`)
+	vttTSRe   = regexp.MustCompile(`(\d{2}:\d{2}:\d{2})\.(\d{3})`)
+	assTagRe  = regexp.MustCompile(`\{[^}]*\}`)
 	assTimeRe = regexp.MustCompile(`(\d+):(\d{2}):(\d{2})[.:](\d{1,3})`)
 )
 

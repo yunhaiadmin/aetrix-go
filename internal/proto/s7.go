@@ -24,15 +24,15 @@ import (
 // ---- 播放变体名（play_variants 常量） -------------------------------------
 
 const (
-	variantDriveRelay     = "drive_relay"
-	variantDriveDirect    = "drive_direct"
-	variantMountRelay     = "mount_relay"
-	variantLocalFile      = "local_file"
-	variantByos115Direct  = "byos115_direct"
-	variantByosDriveRelay = "byos_drive_relay"
+	variantDriveRelay      = "drive_relay"
+	variantDriveDirect     = "drive_direct"
+	variantMountRelay      = "mount_relay"
+	variantLocalFile       = "local_file"
+	variantByos115Direct   = "byos115_direct"
+	variantByosDriveRelay  = "byos_drive_relay"
 	variantByosDriveDirect = "byos_drive_direct"
-	variantByosQuarkRelay = "byos_quark_relay"
-	variantUsercopyRelay  = "usercopy_relay"
+	variantByosQuarkRelay  = "byos_quark_relay"
+	variantUsercopyRelay   = "usercopy_relay"
 )
 
 var directRedirectHeaders = map[string]string{
@@ -43,11 +43,11 @@ var directRedirectHeaders = map[string]string{
 // ---- 进程级状态 -------------------------------------------------------------
 
 type s7Fields struct {
-	tokens   relay.TokenSource
-	creds    *mountcreds.Creds
+	tokens    relay.TokenSource
+	creds     *mountcreds.Creds
 	relayInst *relay.Relay
 
-	exists   *s7ExistsState
+	exists       *s7ExistsState
 	resolveCache *s7ResolveCache
 	statCache    *mountServingStatCache
 	rangeLimiter *rangeLimiter
@@ -59,12 +59,12 @@ type s7Fields struct {
 	}
 	paceMem *paceMemoryStore
 
-	playEvents   chan playStartEvent
-	playEventsOn bool
-	watchEvents  chan watchEvent
+	playEvents    chan playStartEvent
+	playEventsOn  bool
+	watchEvents   chan watchEvent
 	watchEventsOn bool
-	watchMu      sync.Mutex
-	watchLast    map[string]time.Time
+	watchMu       sync.Mutex
+	watchLast     map[string]time.Time
 
 	trafficOn          bool
 	trafficMu          sync.Mutex
@@ -75,14 +75,14 @@ type s7Fields struct {
 
 func (s *Server) initS7Fields() {
 	f := &s7Fields{
-		exists:       newS7ExistsState(),
-		resolveCache: &s7ResolveCache{entries: map[resolveCacheKey]resolveCacheEntry{}},
-		statCache:    &mountServingStatCache{entries: map[string]mountServingStatEntry{}},
-		rangeLimiter: newRangeLimiter(),
-		paceMem:      newPaceMemoryStore(),
-		playEvents:   make(chan playStartEvent, 2048),
-		watchEvents:  make(chan watchEvent, 1024),
-		watchLast:    map[string]time.Time{},
+		exists:             newS7ExistsState(),
+		resolveCache:       &s7ResolveCache{entries: map[resolveCacheKey]resolveCacheEntry{}},
+		statCache:          &mountServingStatCache{entries: map[string]mountServingStatEntry{}},
+		rangeLimiter:       newRangeLimiter(),
+		paceMem:            newPaceMemoryStore(),
+		playEvents:         make(chan playStartEvent, 2048),
+		watchEvents:        make(chan watchEvent, 1024),
+		watchLast:          map[string]time.Time{},
 		trafficPending:     map[trafficKey]*trafficCell{},
 		trafficLinePending: map[lineTrafficKey]*trafficCell{},
 	}

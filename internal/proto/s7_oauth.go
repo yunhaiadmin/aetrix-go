@@ -35,12 +35,12 @@ type bindingPlainError struct {
 func (e *bindingPlainError) Error() string { return e.Message }
 
 var bindingErrorMessages = map[string]string{
-	"auth_error":           "账号凭据不对，请重新绑定。",
-	"expired":              "登录已过期，请重新绑定。",
-	"throttled":            "账号被限制，请稍后再试或更换账号绑定。",
-	"pan115_vip_required":  "该 115 账号不是 VIP，115 绑定需要 VIP 账号，请开通后重新绑定。",
-	"quark_vip_required":   "该夸克账号不是会员，夸克绑定需要会员账号（免费账号下载限速、容量有限，无法正常使用），请开通会员后重新绑定。",
-	"provider_removed":     "该网盘绑定已下线，无法继续使用。",
+	"auth_error":          "账号凭据不对，请重新绑定。",
+	"expired":             "登录已过期，请重新绑定。",
+	"throttled":           "账号被限制，请稍后再试或更换账号绑定。",
+	"pan115_vip_required": "该 115 账号不是 VIP，115 绑定需要 VIP 账号，请开通后重新绑定。",
+	"quark_vip_required":  "该夸克账号不是会员，夸克绑定需要会员账号（免费账号下载限速、容量有限，无法正常使用），请开通会员后重新绑定。",
+	"provider_removed":    "该网盘绑定已下线，无法继续使用。",
 }
 
 func bindingErrorMessage(kind string) string {
@@ -57,11 +57,11 @@ var errorKindToStatus = map[string]string{
 }
 
 type driveToken struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresAt    int64  `json:"expires_at"`
+	AccessToken  string  `json:"access_token"`
+	RefreshToken string  `json:"refresh_token"`
+	ExpiresAt    int64   `json:"expires_at"`
 	Scope        *string `json:"scope"`
-	TokenType    string `json:"token_type"`
+	TokenType    string  `json:"token_type"`
 }
 
 func encodeDriveToken(access, refresh string, expiresAt int64, scope *string) string {

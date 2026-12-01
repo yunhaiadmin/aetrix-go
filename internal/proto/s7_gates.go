@@ -412,11 +412,11 @@ type paceConfig struct {
 var paceDefaults = paceConfig{Enabled: false, GlobalCap: 8, CooldownSec: 3, PerFileCap: 2, LeaseSec: 120}
 
 var paceEnvByKey = map[string]string{
-	"shared_quota_pace_enabled":            "SHARED_QUOTA_PACE_ENABLED",
-	"shared_quota_pace_global_concurrency": "SHARED_QUOTA_PACE_GLOBAL_CONCURRENCY",
-	"shared_quota_pace_user_cooldown_sec":  "SHARED_QUOTA_PACE_USER_COOLDOWN_SEC",
+	"shared_quota_pace_enabled":              "SHARED_QUOTA_PACE_ENABLED",
+	"shared_quota_pace_global_concurrency":   "SHARED_QUOTA_PACE_GLOBAL_CONCURRENCY",
+	"shared_quota_pace_user_cooldown_sec":    "SHARED_QUOTA_PACE_USER_COOLDOWN_SEC",
 	"shared_quota_pace_per_file_concurrency": "SHARED_QUOTA_PACE_PER_FILE_CONCURRENCY",
-	"shared_quota_pace_lease_sec":          "SHARED_QUOTA_PACE_LEASE_SEC",
+	"shared_quota_pace_lease_sec":            "SHARED_QUOTA_PACE_LEASE_SEC",
 }
 
 var paceDefaultStr = map[string]string{
@@ -788,13 +788,13 @@ func isSharedDriveStart(it *readapi.Item, requestedVariant string, playVariant *
 // ---- 起播事件（play_events.note_play_start + api._note_play_start_safe） ------
 
 type playStartEvent struct {
-	Provider string
-	MountID  *int64
-	UserID   *int64
-	ItemID   *int64
-	Method   string
-	Variant  string
-	Result   string
+	Provider  string
+	MountID   *int64
+	UserID    *int64
+	ItemID    *int64
+	Method    string
+	Variant   string
+	Result    string
 	ErrorKind string
 	ResolveMs *int
 	TotalMs   *int
