@@ -2,6 +2,7 @@ package scanqueue
 
 import (
 	"testing"
+	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/scan"
@@ -45,6 +46,52 @@ func TestPrefixesCoveredBoundary(t *testing.T) {
 	whole := &scan.Snapshot{Targeted: false}
 	if !prefixesCovered(whole, []string{"mount://1/anything"}) {
 		t.Fatal("整库 scope 覆盖一切")
+	}
+}
+
+func TestStallExceeded(t *testing.T) {
+	now := time.Now()
+	last := now.Add(-31 * time.Minute)
+	if !stallExceeded("enumerating", last, now, 30*time.Minute) {
+		t.Fatal("枚举阶段 31 分钟无进展应判僵死")
+	}
+	if !stallExceeded("processing", last, now, 30*time.Minute) {
+		t.Fatal("处理阶段无进展应判僵死")
+	}
+	if stallExceeded("cleanup", last, now, 30*time.Minute) {
+		t.Fatal("清理阶段不归看门狗管")
+	}
+	if stallExceeded("enumerating", now.Add(-time.Minute), now, 30*time.Minute) {
+		t.Fatal("刚有进展不应判僵死")
+	}
+	if stallExceeded("enumerating", last, now, 0) {
+		t.Fatal("timeout=0 看门狗关闭")
+	}
+}
+
+func TestConfigStallTimeout(t *testing.T) {
+	cc, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfigFromEnv(cc).StallTimeout; got != 30*time.Minute {
+		t.Fatalf("看门狗默认应为 30 分钟, got %v", got)
+	}
+	t.Setenv("EMBY_SCAN_STALL_TIMEOUT_SEC", "10")
+	cc2, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfigFromEnv(cc2).StallTimeout; got != time.Minute {
+		t.Fatalf("看门狗下限钳 60 秒, got %v", got)
+	}
+	t.Setenv("EMBY_SCAN_STALL_TIMEOUT_SEC", "0")
+	cc3, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfigFromEnv(cc3).StallTimeout; got != 0 {
+		t.Fatalf("看门狗 0=关, got %v", got)
 	}
 }
 

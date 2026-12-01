@@ -6,6 +6,7 @@
 package scan
 
 import (
+	"context"
 	"os"
 	"runtime"
 	"strconv"
@@ -234,13 +235,21 @@ type PlayTarget struct {
 type Provider interface {
 	LocalRoot() string
 	// ListDir 列一层目录（挂载走 RC operations/list；本机走 os.ReadDir）。
-	ListDir(rel string) ([]MountEntry, error)
+	// ctx 贯穿扫描上下文：取消/超时必须能打断单次列举。
+	ListDir(ctx context.Context, rel string) ([]MountEntry, error)
 	// WalkMedia 递归产出媒体文件（rel 前缀内）。
 	WalkMedia(rel string) ([]MountFile, error)
 	// ResolveFinal 解析播放目标（strm 先读内容当直链）。
 	ResolveFinal(rel string) (PlayTarget, error)
 	// ReadText 读小文件全文（strm / NFO 用），超限报错。
 	ReadText(rel string) (string, error)
+}
+
+// WalkStreamer 是可选的流式 walk 能力（远程挂载实现）：发现文件
+// 即回调 emit、不整树收集，扫描得以边扫边写。emit 可能被并发
+// 调用，回调方须保证并发安全；emit 返回 error 中止 walk。
+type WalkStreamer interface {
+	WalkMediaStream(ctx context.Context, rel string, emit func(MountFile) error) error
 }
 
 // ---------------------------------------------------------------- 扫描文件

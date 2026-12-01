@@ -105,7 +105,7 @@ func credibilityGuardedDirs(ctx context.Context, st *Store, pool *pgxpool.Pool, 
 			}
 			totals[dir]++
 			if !seen[r.GUID] {
-				exists := MediaExists(fp, providers)
+				exists := MediaExists(ctx, fp, providers)
 				existsCache[fp] = exists
 				if !exists {
 					gones[dir]++
@@ -219,7 +219,7 @@ func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib 
 					if v, ok := existsCache[fp]; ok {
 						alive = v
 					} else {
-						alive = MediaExists(fp, providers)
+						alive = MediaExists(ctx, fp, providers)
 					}
 				}
 				if alive {

@@ -29,8 +29,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 )
 
 // VideoExts 是 scanner.VIDEO_EXTS（媒体扩展名集合，小写带点）。
@@ -172,7 +170,11 @@ type LocalProvider struct {
 func (p *LocalProvider) LocalRoot() string { return p.Root }
 
 // ListDir 列一层目录。rel 相对 Root（"" 或 "/" = 根）。
-func (p *LocalProvider) ListDir(rel string) ([]MountEntry, error) {
+// 本机列举是快速系统调用，ctx 只做入口检查。
+func (p *LocalProvider) ListDir(ctx context.Context, rel string) ([]MountEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dir := p.Root
 	if rel != "" && rel != "/" {
 		dir = filepath.Join(p.Root, filepath.FromSlash(strings.TrimPrefix(rel, "/")))
@@ -311,6 +313,19 @@ type RcloneProvider struct {
 	cfg   rcloneCfg
 	http  *http.Client
 	lists atomic.Int64
+
+	// OnList 单次列举成功回调（rel 为挂载根相对路径、已 trim）。
+	// 扫描主流程在 walk 期间挂上它，把已列目录回填 ScanContext 的
+	// 目录缓存，免 prepare 阶段对同一目录二次列举；可空。
+	OnList func(rel string, entries []MountEntry)
+}
+
+// ListTimeout 单次列目录调用的超时（SCAN_LIST_TIMEOUT_SEC，
+// 默认 60 秒，钳 5–600）。生产实测 rcd 列举大目录 3–5 秒，60 秒是
+// 12 倍以上的余量；单个目录卡死时靠它把「无限拖住整轮」变成
+// 「一条子目录错误」，不再重演 run 1598 式僵死。
+func ListTimeout() time.Duration {
+	return time.Duration(envInt("SCAN_LIST_TIMEOUT_SEC", 60, 5, 600)) * time.Second
 }
 
 // NewRcloneProvider 构造。
@@ -374,7 +389,10 @@ func (p *RcloneProvider) rcPost(ctx context.Context, endpoint string, body any, 
 }
 
 // ListDir 列一层远程目录。rel 相对挂载根（"" 或 "/" = 根）。
-func (p *RcloneProvider) ListDir(rel string) ([]MountEntry, error) {
+// 每次调用套 ListTimeout 的派生 ctx：调用方取消或单次超时都会
+// 让本次 RC 请求有界收束（旧实现用 context.Background + 仅 HTTP
+// 层 120 秒兜底，扫描取消传不进来）。
+func (p *RcloneProvider) ListDir(ctx context.Context, rel string) ([]MountEntry, error) {
 	rel = strings.Trim(rel, "/")
 	remote := rel
 	if p.cfg.Remote != "" && p.cfg.FS != "" && p.cfg.Remote != p.cfg.FS {
@@ -387,7 +405,9 @@ func (p *RcloneProvider) ListDir(rel string) ([]MountEntry, error) {
 		List []rcListEntry `json:"list"`
 	}
 	p.lists.Add(1)
-	if err := p.rcPost(context.Background(), "/operations/list", map[string]any{
+	lctx, cancel := context.WithTimeout(ctx, ListTimeout())
+	defer cancel()
+	if err := p.rcPost(lctx, "/operations/list", map[string]any{
 		"fs": p.cfg.FS, "remote": remote,
 	}, &resp); err != nil {
 		return nil, err
@@ -411,6 +431,9 @@ func (p *RcloneProvider) ListDir(rel string) ([]MountEntry, error) {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	if p.OnList != nil {
+		p.OnList(rel, out)
+	}
 	return out, nil
 }
 
@@ -430,62 +453,152 @@ func pickHash(hashes map[string]string) (string, string) {
 	return "", ""
 }
 
-// WalkMedia 递归收集媒体文件（并发列目录；子目录失败收集后统一报错，
-// 根目录失败直接体现在错误里）。
+// WalkMedia 递归收集媒体文件（WalkMediaStream 的收集形态，兼容
+// 旧接口；子目录失败收集后统一报错、根目录失败体现在错误里，
+// 结果按 Rel 排序，与旧实现一致）。
 func (p *RcloneProvider) WalkMedia(subpath string) ([]MountFile, error) {
-	root := strings.Trim(subpath, "/")
 	var mu sync.Mutex
 	var files []MountFile
-	var subErrs []string
-	g, _ := errgroup.WithContext(context.Background())
-	g.SetLimit(walkWorkers())
-	var walk func(rel string, isRoot bool)
-	walk = func(rel string, isRoot bool) {
-		entries, err := p.ListDir(rel)
-		if err != nil {
-			mu.Lock()
-			subErrs = append(subErrs, fmt.Sprintf("%s: %v", rel, err))
-			mu.Unlock()
-			return
-		}
-		for _, e := range entries {
-			entryRel := e.Name
-			if rel != "" {
-				entryRel = rel + "/" + e.Name
-			}
-			if e.IsDir {
-				if IsDiscSubtreeDir(e.Name) {
-					continue
-				}
-				r := entryRel
-				g.Go(func() error { walk(r, false); return nil })
-				continue
-			}
-			if !IsVideoExt(path.Ext(e.Name)) {
-				continue
-			}
-			ent := e
-			mu.Lock()
-			files = append(files, MountFile{Rel: entryRel, Name: e.Name, Entry: ent})
-			mu.Unlock()
-		}
-	}
-	walk(root, true)
-	_ = g.Wait()
-	if len(subErrs) > 0 {
-		return files, fmt.Errorf("挂载列举失败: %s", strings.Join(subErrs, "; "))
-	}
+	err := p.WalkMediaStream(context.Background(), subpath, func(f MountFile) error {
+		mu.Lock()
+		files = append(files, f)
+		mu.Unlock()
+		return nil
+	})
 	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
-	return files, nil
+	return files, err
 }
 
+// WalkMediaStream 流式递归 walk（剪原盘子树）：目录队列 + 每挂载
+// 有界 worker 池，发现文件即回调 emit，不整树收集——上层边扫边
+// 分批写库，run 中断时已写批次不丢（旧实现整源枚举完才回数据，
+// 一轮全量 walk 数小时内写库恒 0，见 run 1598）。
+//
+// 并发模型：固定 worker 数从队列取目录，worker 不在列举中途派生
+// 新 goroutine。旧实现是 errgroup 递归 g.Go：SetLimit 后 Go() 先
+// 抢额度再派生，父目录 walk 占着额度阻塞在派生子目录上、子目录
+// 永远等不到额度——当在途的全是内部节点时构成真死锁（基线在
+// 40 剧×5 季夹具树上实证永久挂死、零 CPU 零产出；生产 run 1598
+// 五小时写库 0 即此机制）。本实现队列进出只经 mutex+cond，
+// worker 阻塞点只有 ListDir（带 ctx + 单次超时）与 emit（由消费
+// 方驱动、可经 ctx 中止），不存在无界等待。
+//
+// 失败隔离：单个子目录列举失败只记一条 subErr、该子树跳过，其余
+// 目录照常；全部走完后若有 subErr 统一以「挂载列举失败: …」报错
+// （与旧口径同文案），已 emit 的文件不撤回。ctx 取消时立即收束
+// 并返回 ctx 错误。
+//
+// emit 可能被多个 worker 并发调用，回调方须自行保证并发安全。
+func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, emit func(MountFile) error) error {
+	root := strings.Trim(subpath, "/")
+	workers := walkWorkers()
+
+	var mu sync.Mutex
+	cond := sync.NewCond(&mu)
+	pending := []string{root}
+	inFlight := 0
+	stopped := false
+	var subErrs []string
+	var emitErr error
+
+	stop := func(err error) {
+		mu.Lock()
+		if emitErr == nil {
+			emitErr = err
+		}
+		stopped = true
+		cond.Broadcast()
+		mu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				for !stopped && len(pending) == 0 && inFlight > 0 {
+					cond.Wait()
+				}
+				if stopped || len(pending) == 0 {
+					mu.Unlock()
+					return
+				}
+				rel := pending[len(pending)-1]
+				pending = pending[:len(pending)-1]
+				inFlight++
+				mu.Unlock()
+
+				entries, err := p.ListDir(ctx, rel)
+
+				mu.Lock()
+				inFlight--
+				if err != nil {
+					subErrs = append(subErrs, fmt.Sprintf("%s: %v", rel, err))
+				} else {
+					for _, e := range entries {
+						if e.IsDir && !IsDiscSubtreeDir(e.Name) {
+							child := e.Name
+							if rel != "" {
+								child = rel + "/" + e.Name
+							}
+							pending = append(pending, child)
+						}
+					}
+				}
+				cond.Broadcast()
+				mu.Unlock()
+				if err != nil {
+					if ctx.Err() != nil {
+						stop(ctx.Err())
+						return
+					}
+					continue
+				}
+				for _, e := range entries {
+					if e.IsDir || !IsVideoExt(path.Ext(e.Name)) {
+						continue
+					}
+					entryRel := e.Name
+					if rel != "" {
+						entryRel = rel + "/" + e.Name
+					}
+					if ferr := emit(MountFile{Rel: entryRel, Name: e.Name, Entry: e}); ferr != nil {
+						stop(ferr)
+						return
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if emitErr != nil {
+		return emitErr
+	}
+	if len(subErrs) > 0 {
+		return fmt.Errorf("挂载列举失败: %s", strings.Join(subErrs, "; "))
+	}
+	return nil
+}
+
+// walkWorkers 每挂载 walk 的列目录并发（SCAN_WALK_WORKERS，
+// 默认 6，钳 1–16）。依据：单个 rcd 是单进程代理一个 Drive 远端，
+// 生产实测单次列举 3–5 秒；6 路在途 ≈ 每挂载 1.2–2 目录/秒，
+// scanqueue 全局并行 2 且同挂载任务串行，最坏全进程 12 路在途，
+// 远低于 rcd/Drive 的承受面（旧实现名义 8 路、实际会在宽树上
+// 死锁成 0）。调大前先想主链路红线：walk 是后台任务，列举走
+// 的是与播放取流同一个 rcd。
 func walkWorkers() int {
 	if v := strings.TrimSpace(os.Getenv("SCAN_WALK_WORKERS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			if n > 16 {
+				n = 16
+			}
 			return n
 		}
 	}
-	return 8
+	return 6
 }
 
 // ResolveFinal rc-serve 直链（无 serve 配置时回存储路径形态）。
@@ -549,7 +662,7 @@ func (p *RcloneProvider) ReadText(rel string) (string, error) {
 
 // MediaExists 文件是否还存在（mounts.media_exists 的清理口径）：
 // 本机 stat；挂载列父目录对名；拿不准回 true（保守不删）。
-func MediaExists(storedPath string, providers map[int64]Provider) bool {
+func MediaExists(ctx context.Context, storedPath string, providers map[int64]Provider) bool {
 	if storedPath == "" {
 		return false
 	}
@@ -567,7 +680,7 @@ func MediaExists(storedPath string, providers map[int64]Provider) bool {
 		if dir == "." {
 			dir = ""
 		}
-		entries, err := prov.ListDir(dir)
+		entries, err := prov.ListDir(ctx, dir)
 		if err != nil {
 			return true
 		}
