@@ -69,8 +69,15 @@ func (s *Server) jwtDecode(token, expectedType string) map[string]any {
 
 // pyIntLoose 是 webauth.PyIntLoose 的包内别名（对齐 Python int()
 // 对 JSON 值的宽松转换：字符串去空白、数字间下划线、浮点截断、
-// bool 取 1/0）。
-func pyIntLoose(v any) (int64, bool) { return webauth.PyIntLoose(v) }
+// bool 取 1/0）。biz 的 JSON 层数字统一为 PyNum 形态，webauth
+// 不认该类型，须先在此解开（否则凡经 ParsePyJSON / 内存 payload
+// 拿到的数字都会被判非法——tg-login 的 user_id 即栽在此处）。
+func pyIntLoose(v any) (int64, bool) {
+	if n, ok := v.(PyNum); ok {
+		return n.Int64()
+	}
+	return webauth.PyIntLoose(v)
+}
 
 // pyIntStrict 是 webauth.PyIntFromString 的包内别名（Python
 // int(str) 口径）。

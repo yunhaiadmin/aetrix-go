@@ -79,6 +79,22 @@ func newCborMap() *cborMap {
 
 func (m *cborMap) get(key any) (any, bool) {
 	v, ok := m.vals[key]
+	if ok {
+		return v, true
+	}
+	// CBOR 整数键的 Go 形态随符号分家：非负数解码为 uint64、
+	// 负数为 int64；查找时跨形态归一（py 侧 cbor2 统一为 int
+	// 无此问题），否则正数键（如 COSE 的 1/3）永远查不到。
+	switch k := key.(type) {
+	case int64:
+		if k >= 0 {
+			v, ok = m.vals[uint64(k)]
+		}
+	case uint64:
+		if k <= math.MaxInt64 {
+			v, ok = m.vals[int64(k)]
+		}
+	}
 	return v, ok
 }
 

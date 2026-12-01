@@ -254,9 +254,9 @@ func (s *Server) createSubAccount(ctx context.Context, parent *fullUser, usernam
 		defer tx.Rollback(ctx)
 		now := webauth.NowWall()
 		child, err = scanFullUser(tx.QueryRow(ctx,
-			`INSERT INTO web_users (username, password_hash, is_active, parent_user_id,
-				public_id, token_version, created_at, updated_at)
-			 VALUES ($1, $2, true, $3, $4, 0, $5, $5)
+			`INSERT INTO web_users (username, password_hash, is_active, is_staff,
+				parent_user_id, public_id, token_version, created_at, updated_at)
+			 VALUES ($1, $2, true, false, $3, $4, 0, $5, $5)
 			 RETURNING `+fullUserCols,
 			name, hash, parent.ID, generatePublicID(), now))
 		if err != nil {
