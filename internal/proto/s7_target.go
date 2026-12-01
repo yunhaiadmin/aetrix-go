@@ -854,22 +854,39 @@ func (s *Server) itemAnchorOf(ctx context.Context, itemID int64) s7ItemAnchor {
 // ---- _play_target（api._play_target + mounts.resolve_play_target） -------------
 
 // playTargetFor 对齐 api._play_target：MountError → 404、MountAuthError → 503。
-func (s *Server) playTargetFor(ctx context.Context, it *readapi.Item) (playTarget, *gateError) {
+func (s *Server) playTargetFor(ctx context.Context, it *readapi.Item, variant string) (playTarget, *gateError) {
+	// _play_target 的起播打点在此收口：事件不带 user_id；错误一律
+	// method=resolve + error_kind 三分（auth / mount_unavailable /
+	// resolve_error）；成功时 mount_relay/local_file 变体按变体名记。
+	t0 := time.Now()
 	anchor := s.itemAnchorOf(ctx, it.ID)
 	anchorMount, _ := s.resolveAnchorMount(ctx, it, anchor)
 	t, err := s.resolvePlayTarget(ctx, derefStr(it.FilePath), anchorMount)
 	if err != nil {
 		var ae *mountAuthError
-		if errors.As(err, &ae) {
-			return playTarget{}, &gateError{Status: 503, Detail: "媒体来源凭据失效：" + ae.msg}
-		}
 		var pe *pan115PlainError
-		if errors.As(err, &pe) {
+		kind := "mount_unavailable"
+		ge := &gateError{Status: 404, Detail: "媒体来源不可用：" + err.Error()}
+		if errors.As(err, &ae) {
+			kind = "auth"
+			ge = &gateError{Status: 503, Detail: "媒体来源凭据失效：" + ae.msg}
+		} else if errors.As(err, &pe) {
 			// Pan115Error 不属 MountError 家族：Python 侧穿透 500。
-			return playTarget{}, &gateError{Status: 500, Detail: "Internal Server Error"}
+			kind = "resolve_error"
+			ge = &gateError{Status: 500, Detail: "Internal Server Error"}
 		}
-		return playTarget{}, &gateError{Status: 404, Detail: "媒体来源不可用：" + err.Error()}
+		s.notePlayStartSafe(it, playStartEvent{
+			Method: "resolve", Variant: variant, Result: "error",
+			ErrorKind: kind, ResolveMs: msPtr(t0)})
+		return playTarget{}, ge
 	}
+	method := "resolve"
+	if variant == variantMountRelay || variant == variantLocalFile {
+		method = variant
+	}
+	s.notePlayStartSafe(it, playStartEvent{
+		Method: method, Variant: variant, Result: "ok",
+		ResolveMs: msPtr(t0)})
 	return t, nil
 }
 

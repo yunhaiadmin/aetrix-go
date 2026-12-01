@@ -447,7 +447,7 @@ func (s *Server) fileDownloadCommon(w http.ResponseWriter, r *http.Request,
 		writeS7Error(w, gateToS7(ge))
 		return
 	}
-	target, ge := s.playTargetFor(ctx, it)
+	target, ge := s.playTargetFor(ctx, it, "")
 	if ge != nil {
 		writeS7Error(w, gateToS7(ge))
 		return
