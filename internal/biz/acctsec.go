@@ -1,0 +1,934 @@
+package biz
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/fernet"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+)
+
+// 本文件是 services/account_security.py 的服务层移植：TOTP
+// （Fernet 密封）、WebAuthn challenge 令牌、rp_context、
+// passkey 注册/认证服务、平台 API Key。端点在 security_api.go。
+
+// acctSecError 是服务层 ValueError 的等价物：Error() 即
+// Python str(exc) 原文，端点层直接作 detail。
+type acctSecError struct{ msg string }
+
+func (e *acctSecError) Error() string { return e.msg }
+
+func acctSecErr(format string, args ...any) error {
+	return &acctSecError{msg: fmt.Sprintf(format, args...)}
+}
+
+// secretTrimmed 是 SECRET_KEY 的 os.environ 原文 strip 后形态
+// （challenge key 与 platform pepper 的共同口径；与 JWT 的
+// SECRET_KEY 同源）。
+func (s *Server) secretTrimmed() string {
+	return strings.TrimSpace(string(s.secret))
+}
+
+// ---- 密封（secret_sealing：fernet-v1: 前缀） ----
+
+func sealSecret(plaintext, secretKey string) (string, error) {
+	digest := sha256.Sum256([]byte(secretKey))
+	token, err := fernet.Encrypt(digest[:], []byte(plaintext))
+	if err != nil {
+		return "", err
+	}
+	return "fernet-v1:" + token, nil
+}
+
+func unsealSecret(stored, secretKey string) (string, error) {
+	if !strings.HasPrefix(stored, "fernet-v1:") {
+		return "", acctSecErr("不支持的密钥密封格式")
+	}
+	digest := sha256.Sum256([]byte(secretKey))
+	plain, err := fernet.Decrypt(digest[:], strings.TrimPrefix(stored, "fernet-v1:"))
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// ---- account_security 版 _config_int（行不存在/value 为
+// None → 默认；否则 int(str(value).strip())，失败回默认——
+// 与 devices 版不同：空串走 int() 失败回默认，同结局） ----
+
+func (s *Server) configIntAcctSec(ctx context.Context, key string, def int64) int64 {
+	var raw *string
+	err := s.pool.QueryRow(ctx,
+		`SELECT value FROM system_configs WHERE key = $1`, key).Scan(&raw)
+	if err != nil || raw == nil {
+		return def
+	}
+	n, ok := pyIntStrict(strings.TrimSpace(*raw))
+	if !ok {
+		return def
+	}
+	return n
+}
+
+func (s *Server) passkeyMaxPerUser(ctx context.Context) int64 {
+	n := s.configIntAcctSec(ctx, "passkey_max_per_user", 5)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func (s *Server) platformAPIKeyValidityDays(ctx context.Context) int64 {
+	n := s.configIntAcctSec(ctx, "platform_api_key_validity_days", 365)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+// ---- TOTP ----
+
+type totpRow struct {
+	id              int64
+	userID          int64
+	secretSealed    string
+	enabled         bool
+	lastUsedCounter *int64
+	confirmedAt     *time.Time
+}
+
+const totpCols = `id, user_id, secret_sealed, enabled, last_used_counter, confirmed_at`
+
+func scanTOTP(row pgx.Row) (*totpRow, error) {
+	var t totpRow
+	err := row.Scan(&t.id, &t.userID, &t.secretSealed, &t.enabled,
+		&t.lastUsedCounter, &t.confirmedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (s *Server) totpRowFor(ctx context.Context, userID int64) (*totpRow, error) {
+	t, err := scanTOTP(s.pool.QueryRow(ctx,
+		`SELECT `+totpCols+` FROM user_totp WHERE user_id = $1`, userID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return t, err
+}
+
+// hotpCode 计算 HOTP（HMAC-SHA1 动态截断，%10^6 补零 6 位）。
+func hotpCode(secretBytes []byte, counter uint64) string {
+	mac := hmac.New(sha1.New, secretBytes)
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], counter)
+	mac.Write(msg[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 0x0f
+	binCode := (uint32(sum[offset])&0x7f)<<24 |
+		(uint32(sum[offset+1])&0xff)<<16 |
+		(uint32(sum[offset+2])&0xff)<<8 |
+		(uint32(sum[offset+3]) & 0xff)
+	return fmt.Sprintf("%06d", binCode%1000000)
+}
+
+// matchTOTPCounter 对齐 _match_totp_counter：码 strip 后须
+// len==6 且全数字（Unicode 数字对 ASCII 码恒失配，结局等价
+// 于 ASCII 检查）；候选 (now-1, now, now+1)，跳过 <=
+// last_used_counter（None 与 0 都按 -1）。
+func matchTOTPCounter(secret, code string, lastUsed *int64) (int64, bool) {
+	code = strings.TrimSpace(code)
+	if len([]rune(code)) != 6 {
+		return 0, false
+	}
+	secretBytes, err := base32.StdEncoding.WithPadding(base32.NoPadding).
+		DecodeString(strings.ToUpper(secret))
+	if err != nil {
+		// pyotp 的 base32 解码失败在 totp 构造时不抛、比较恒
+		// 不命中（实际 secret 由 random_base32 生成恒合法）。
+		return 0, false
+	}
+	after := int64(-1)
+	if lastUsed != nil && *lastUsed != 0 {
+		after = *lastUsed
+	}
+	nowCounter := time.Now().Unix() / 30
+	for _, delta := range []int64{-1, 0, 1} {
+		counter := nowCounter + delta
+		if counter <= after {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(hotpCode(secretBytes, uint64(counter))), []byte(code)) == 1 {
+			return counter, true
+		}
+	}
+	return 0, false
+}
+
+// totpEnabledFor 对齐 totp_enabled_for（读密封失败响亮抛错 →
+// 上层 500，忠实移植）。
+func (s *Server) totpEnabledFor(ctx context.Context, userID int64) (bool, error) {
+	row, err := s.totpRowFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return row != nil && row.enabled, nil
+}
+
+func (s *Server) totpStartSetup(ctx context.Context, user *fullUser) (string, string, error) {
+	row, err := s.totpRowFor(ctx, user.ID)
+	if err != nil {
+		return "", "", err
+	}
+	if row != nil && row.enabled {
+		return "", "", acctSecErr("动态验证码已启用，请先关闭再重新设置")
+	}
+	// pyotp random_base32：32 字符 A-Z2-7。
+	raw := make([]byte, 20)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
+	sealed, err := sealSecret(secret, s.secretTrimmed())
+	if err != nil {
+		return "", "", err
+	}
+	now := nowNaive()
+	if row == nil {
+		_, err = s.pool.Exec(ctx,
+			`INSERT INTO user_totp (user_id, secret_sealed, enabled, last_used_counter,
+				confirmed_at, created_at, updated_at)
+			 VALUES ($1, $2, false, NULL, NULL, $3, $3)`,
+			user.ID, sealed, now)
+	} else {
+		_, err = s.pool.Exec(ctx,
+			`UPDATE user_totp SET secret_sealed = $2, enabled = false,
+				last_used_counter = NULL, confirmed_at = NULL, updated_at = $3
+			 WHERE id = $1`, row.id, sealed, now)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	uri := "otpauth://totp/Aetrix:" + user.Username +
+		"?secret=" + secret + "&issuer=Aetrix"
+	return secret, uri, nil
+}
+
+func (s *Server) totpConfirmEnable(ctx context.Context, userID int64, code string) (bool, error) {
+	row, err := s.totpRowFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if row == nil || row.enabled {
+		return false, nil
+	}
+	secret, err := unsealSecret(row.secretSealed, s.secretTrimmed())
+	if err != nil {
+		return false, err
+	}
+	counter, ok := matchTOTPCounter(secret, code, row.lastUsedCounter)
+	if !ok {
+		return false, nil
+	}
+	now := nowNaive()
+	_, err = s.pool.Exec(ctx,
+		`UPDATE user_totp SET enabled = true, confirmed_at = $2,
+			last_used_counter = $3, updated_at = $2 WHERE id = $1`,
+		row.id, now, counter)
+	return err == nil, err
+}
+
+func (s *Server) totpVerifyLogin(ctx context.Context, userID int64, code string) (bool, error) {
+	row, err := s.totpRowFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if row == nil || !row.enabled {
+		return false, nil
+	}
+	secret, err := unsealSecret(row.secretSealed, s.secretTrimmed())
+	if err != nil {
+		return false, err
+	}
+	counter, ok := matchTOTPCounter(secret, code, row.lastUsedCounter)
+	if !ok {
+		return false, nil
+	}
+	_, err = s.pool.Exec(ctx,
+		`UPDATE user_totp SET last_used_counter = $2, updated_at = $3 WHERE id = $1`,
+		row.id, counter, nowNaive())
+	return err == nil, err
+}
+
+func (s *Server) totpDisable(ctx context.Context, userID int64) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM user_totp WHERE user_id = $1`, userID)
+	return err
+}
+
+// ---- WebAuthn challenge 令牌 ----
+
+const challengeTTLSeconds = 300
+
+func (s *Server) challengeKey() []byte {
+	mac := hmac.New(sha256.New, []byte(s.secretTrimmed()))
+	mac.Write([]byte("aetrix-webauthn-challenge"))
+	return mac.Sum(nil)
+}
+
+func (s *Server) issueChallenge(purpose string, userID int64, challenge []byte) string {
+	payload := newPyObj()
+	payload.Set("p", purpose)
+	payload.Set("u", PyNum{Raw: fmt.Sprintf("%d", userID)})
+	payload.Set("c", b64urlEncode(challenge))
+	payload.Set("exp", PyNum{Raw: fmt.Sprintf("%d", time.Now().Unix()+challengeTTLSeconds)})
+	body, _ := payload.MarshalJSON()
+	mac := hmac.New(sha256.New, s.challengeKey())
+	mac.Write(body)
+	return b64urlEncode(body) + "." + b64urlEncode(mac.Sum(nil))
+}
+
+// parseChallenge 对齐 _parse_challenge：错误文案逐条复刻
+// （binascii/JSON 底层细节文案不逐字，统一归「格式不对」，
+// 见 §14）。
+func (s *Server) parseChallenge(token, purpose string, userID int64) ([]byte, error) {
+	parts := strings.SplitN(token, ".", 2)
+	if len(parts) != 2 {
+		return nil, acctSecErr("not enough values to unpack (expected 2, got 1)")
+	}
+	body, err := b64urlDecode(parts[0])
+	if err != nil {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	sig, err := b64urlDecode(parts[1])
+	if err != nil {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	mac := hmac.New(sha256.New, s.challengeKey())
+	mac.Write(body)
+	if subtle.ConstantTimeCompare(sig, mac.Sum(nil)) != 1 {
+		return nil, acctSecErr("challenge 令牌签名不对")
+	}
+	v, jerr := ParsePyJSON(body)
+	if jerr != nil {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	payload, ok := v.(*PyObj)
+	if !ok {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	pRaw, _ := payload.Vals["p"].(string)
+	uRaw := payload.Vals["u"]
+	var uVal int64 = -1
+	if uRaw != nil {
+		if n, ok := pyNumToInt64Loose(uRaw); ok {
+			uVal = n
+		} else {
+			// int(payload.get("u")) 不可转 → ValueError 冒泡。
+			return nil, acctSecErr("challenge 令牌格式不对")
+		}
+	}
+	if pRaw != purpose || uVal != userID {
+		return nil, acctSecErr("challenge 令牌用途或用户不匹配")
+	}
+	expRaw := payload.Vals["exp"]
+	expVal, expOK := pyNumToInt64Loose(expRaw)
+	if expRaw == nil {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	if !expOK {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	if expVal < time.Now().Unix() {
+		return nil, acctSecErr("challenge 已过期，请重试")
+	}
+	cRaw, _ := payload.Vals["c"].(string)
+	challenge, derr := b64urlDecode(cRaw)
+	if derr != nil {
+		return nil, acctSecErr("challenge 令牌格式不对")
+	}
+	return challenge, nil
+}
+
+// pyNumToInt64Loose 模拟 int(x) 的宽松转换（PyNum 取 Raw 做
+// int() 口径、字符串走 int()、bool 走 1/0）。
+func pyNumToInt64Loose(v any) (int64, bool) {
+	switch t := v.(type) {
+	case PyNum:
+		if n, ok := pyIntStrict(strings.TrimSpace(t.Raw)); ok {
+			return n, true
+		}
+		// int(1.5) 截断口径：Raw 含小数点时按 float 截断。
+		if f, ferr := parsePyFloat(t.Raw); ferr == nil {
+			return int64(f), true
+		}
+		return 0, false
+	case string:
+		n, ok := pyIntStrict(strings.TrimSpace(t))
+		if !ok {
+			return 0, false
+		}
+		return n, true
+	case bool:
+		if t {
+			return 1, true
+		}
+		return 0, true
+	case nil:
+		return 0, false
+	}
+	return 0, false
+}
+
+func parsePyFloat(raw string) (float64, error) {
+	return strconv.ParseFloat(strings.TrimSpace(raw), 64)
+}
+
+// nowNaive 是本包的 naive now（与 webauth.NowWall 同实现：
+// 本地墙钟分量按 UTC 标记，对齐 Python datetime.now() 落库
+// 口径）。
+func nowNaive() time.Time { return webauth.NowWall() }
+
+// ---- rp_context ----
+
+// rpContext 对齐 rp_context：Origin 头优先（urlsplit 的
+// hostname 小写），否则请求 URL。
+func rpContext(r *http.Request) (string, string) {
+	origin := r.Header.Get("Origin")
+	if origin != "" {
+		if u, err := url.Parse(origin); err == nil && u.Hostname() != "" {
+			return strings.ToLower(u.Hostname()), origin
+		}
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	hostname := host
+	if h, _, err := splitHostPortLoose(host); err == nil {
+		hostname = h
+	}
+	if hostname == "" {
+		hostname = "localhost"
+	}
+	return hostname, scheme + "://" + host
+}
+
+func splitHostPortLoose(hostport string) (string, string, error) {
+	if i := strings.LastIndex(hostport, ":"); i >= 0 {
+		return hostport[:i], hostport[i+1:], nil
+	}
+	return hostport, "", nil
+}
+
+// ---- passkey ----
+
+type passkeyRow struct {
+	id           int64
+	userID       int64
+	credentialID string
+	publicKey    string
+	signCount    int64
+	transports   *string
+	deviceName   *string
+	createdAt    *time.Time
+	lastUsedAt   *time.Time
+}
+
+const passkeyCols = `id, user_id, credential_id, public_key, sign_count, transports, device_name, created_at, last_used_at`
+
+func scanPasskey(row pgx.Row) (*passkeyRow, error) {
+	var p passkeyRow
+	err := row.Scan(&p.id, &p.userID, &p.credentialID, &p.publicKey,
+		&p.signCount, &p.transports, &p.deviceName, &p.createdAt, &p.lastUsedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *Server) listPasskeys(ctx context.Context, userID int64) ([]*passkeyRow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+passkeyCols+` FROM user_passkeys WHERE user_id = $1 ORDER BY id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*passkeyRow
+	for rows.Next() {
+		p, err := scanPasskey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Server) passkeyByCredentialID(ctx context.Context, credentialID string) (*passkeyRow, error) {
+	p, err := scanPasskey(s.pool.QueryRow(ctx,
+		`SELECT `+passkeyCols+` FROM user_passkeys WHERE credential_id = $1`, credentialID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return p, err
+}
+
+func passkeyOut(p *passkeyRow) *PyObj {
+	o := newPyObj()
+	o.Set("id", PyNum{Raw: itoa64(p.id)})
+	o.Set("device_name", strOrNil(p.deviceName))
+	o.Set("transports", strOrNil(p.transports))
+	o.Set("created_at", isoOrNil(p.createdAt))
+	o.Set("last_used_at", isoOrNil(p.lastUsedAt))
+	return o
+}
+
+func strOrNil(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func isoOrNil(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return pyISO(*t)
+}
+
+func itoa64(n int64) string {
+	return fmt.Sprintf("%d", n)
+}
+
+// randomChallenge 对齐 generate_challenge：64 字节随机。
+func randomChallenge() ([]byte, error) {
+	b := make([]byte, 64)
+	_, err := rand.Read(b)
+	return b, err
+}
+
+// registrationOptions 对齐 generate_registration_options 的
+// options_to_json_dict 输出键序。
+func registrationOptionsObj(rpID string, user *fullUser, challenge []byte, existing []*passkeyRow) *PyObj {
+	rp := newPyObj()
+	rp.Set("name", "Aetrix")
+	rp.Set("id", rpID)
+	userObj := newPyObj()
+	userObj.Set("id", b64urlEncode([]byte(fmt.Sprintf("%d", user.ID))))
+	userObj.Set("name", user.Username)
+	userObj.Set("displayName", user.Username)
+	params := []any{}
+	for _, alg := range []int64{-8, -7, -257} {
+		p := newPyObj()
+		p.Set("type", "public-key")
+		p.Set("alg", PyNum{Raw: itoa64(alg)})
+		params = append(params, p)
+	}
+	exclude := []any{}
+	for _, pk := range existing {
+		e := newPyObj()
+		e.Set("id", pk.credentialID)
+		e.Set("type", "public-key")
+		exclude = append(exclude, e)
+	}
+	authSel := newPyObj()
+	authSel.Set("residentKey", "preferred")
+	authSel.Set("requireResidentKey", false)
+	authSel.Set("userVerification", "preferred")
+	o := newPyObj()
+	o.Set("rp", rp)
+	o.Set("user", userObj)
+	o.Set("challenge", b64urlEncode(challenge))
+	o.Set("pubKeyCredParams", params)
+	o.Set("timeout", PyNum{Raw: "60000"})
+	o.Set("excludeCredentials", exclude)
+	o.Set("authenticatorSelection", authSel)
+	o.Set("attestation", "none")
+	return o
+}
+
+func authenticationOptionsObj(rpID string, challenge []byte, passkeys []*passkeyRow) *PyObj {
+	allow := []any{}
+	for _, pk := range passkeys {
+		e := newPyObj()
+		e.Set("id", pk.credentialID)
+		e.Set("type", "public-key")
+		allow = append(allow, e)
+	}
+	o := newPyObj()
+	o.Set("challenge", b64urlEncode(challenge))
+	o.Set("timeout", PyNum{Raw: "60000"})
+	o.Set("rpId", rpID)
+	o.Set("allowCredentials", allow)
+	o.Set("userVerification", "preferred")
+	return o
+}
+
+// passkeyRegistrationOptions 是服务层 registration_options。
+func (s *Server) passkeyRegistrationOptions(ctx context.Context, r *http.Request, user *fullUser) (*PyObj, string, error) {
+	existing, err := s.listPasskeys(ctx, user.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	rpID, origin := rpContext(r)
+	_ = origin
+	challenge, err := randomChallenge()
+	if err != nil {
+		return nil, "", err
+	}
+	options := registrationOptionsObj(rpID, user, challenge, existing)
+	return options, s.issueChallenge("register", user.ID, challenge), nil
+}
+
+// passkeyVerifyAndStore 对齐 verify_and_store_registration。
+func (s *Server) passkeyVerifyAndStore(ctx context.Context, r *http.Request, user *fullUser, credential *PyObj, challengeToken string, deviceName *string) (*passkeyRow, error) {
+	maxCount := s.passkeyMaxPerUser(ctx)
+	existing, err := s.listPasskeys(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(existing)) >= maxCount {
+		return nil, acctSecErr("Passkey 数量已达上限（%d 枚）", maxCount)
+	}
+	expectedChallenge, err := s.parseChallenge(challengeToken, "register", user.ID)
+	if err != nil {
+		return nil, err
+	}
+	rpID, origin := rpContext(r)
+	verified, err := verifyRegistration(credential, expectedChallenge, rpID, origin)
+	if err != nil {
+		return nil, acctSecErr("Passkey 注册校验未通过，请重试")
+	}
+	credentialIDB64 := b64urlEncode(verified.credentialID)
+	if dup, err := s.passkeyByCredentialID(ctx, credentialIDB64); err != nil {
+		return nil, err
+	} else if dup != nil {
+		return nil, acctSecErr("这枚 Passkey 已经绑定过了")
+	}
+	// transports 从原始 credential 的 response.transports 取。
+	var transports *string
+	if credParsed, perr := parseCredentialJSON(credential, true); perr == nil && credParsed.hasTransports && len(credParsed.transports) > 0 {
+		joined := truncRunes(strings.Join(credParsed.transports, ","), 255)
+		transports = &joined
+	}
+	var deviceNameVal *string
+	if deviceName != nil {
+		name := truncRunes(strings.TrimSpace(*deviceName), 100)
+		if name != "" {
+			deviceNameVal = &name
+		}
+	}
+	now := nowNaive()
+	var id int64
+	err = s.pool.QueryRow(ctx,
+		`INSERT INTO user_passkeys (user_id, credential_id, public_key, sign_count,
+			transports, device_name, created_at, last_used_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULL) RETURNING id`,
+		user.ID, credentialIDB64, b64urlEncode(verified.publicKeyBytes),
+		int64(verified.signCount), transports, deviceNameVal, now).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	return s.passkeyByID(ctx, id)
+}
+
+func (s *Server) passkeyByID(ctx context.Context, id int64) (*passkeyRow, error) {
+	p, err := scanPasskey(s.pool.QueryRow(ctx,
+		`SELECT `+passkeyCols+` FROM user_passkeys WHERE id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return p, err
+}
+
+// passkeyAuthenticationOptions 是服务层 authentication_options。
+func (s *Server) passkeyAuthenticationOptions(ctx context.Context, r *http.Request, user *fullUser) (*PyObj, string, error) {
+	passkeys, err := s.listPasskeys(ctx, user.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(passkeys) == 0 {
+		return nil, "", acctSecErr("该账号尚未绑定 Passkey")
+	}
+	rpID, _ := rpContext(r)
+	challenge, err := randomChallenge()
+	if err != nil {
+		return nil, "", err
+	}
+	options := authenticationOptionsObj(rpID, challenge, passkeys)
+	return options, s.issueChallenge("auth", user.ID, challenge), nil
+}
+
+// passkeyVerifyLoginAssertion 对齐 verify_login_assertion。
+func (s *Server) passkeyVerifyLoginAssertion(ctx context.Context, r *http.Request, user *fullUser, credential *PyObj, challengeToken string) error {
+	credIDRaw, _ := credential.Vals["id"].(string)
+	row, err := s.passkeyByCredentialID(ctx, credIDRaw)
+	if err != nil {
+		return err
+	}
+	if row == nil || row.userID != user.ID {
+		return acctSecErr("这枚 Passkey 不属于该账号")
+	}
+	expectedChallenge, err := s.parseChallenge(challengeToken, "auth", user.ID)
+	if err != nil {
+		return err
+	}
+	rpID, origin := rpContext(r)
+	pubKeyBytes, err := b64urlDecode(row.publicKey)
+	if err != nil {
+		return acctSecErr("Passkey 校验未通过，请重试")
+	}
+	newCount, err := verifyAuthentication(credential, expectedChallenge, rpID, origin, pubKeyBytes, row.signCount)
+	if err != nil {
+		return acctSecErr("Passkey 校验未通过，请重试")
+	}
+	now := nowNaive()
+	_, err = s.pool.Exec(ctx,
+		`UPDATE user_passkeys SET sign_count = $2, last_used_at = $3 WHERE id = $1`,
+		row.id, int64(newCount), now)
+	return err
+}
+
+// ---- 平台 API Key ----
+
+type platformKeyRow struct {
+	ID         int64
+	UserID     int64
+	KeyID      string
+	KeyHash    string
+	Name       string
+	ExpiresAt  *time.Time
+	IsActive   bool
+	LastUsedAt *time.Time
+	CreatedAt  *time.Time
+}
+
+const platformKeyCols = `id, user_id, key_id, key_hash, name, expires_at, is_active, last_used_at, created_at`
+
+func scanPlatformKey(row pgx.Row) (*platformKeyRow, error) {
+	var k platformKeyRow
+	err := row.Scan(&k.ID, &k.UserID, &k.KeyID, &k.KeyHash, &k.Name,
+		&k.ExpiresAt, &k.IsActive, &k.LastUsedAt, &k.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
+func (s *Server) platformPepper() string {
+	if env := strings.TrimSpace(os.Getenv("PLATFORM_API_KEY_PEPPER")); env != "" {
+		return env
+	}
+	secret := s.secretTrimmed()
+	if secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("aetrix-platform-api-key"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func platformKeyHash(plaintext, pepper string) string {
+	sum := sha256.Sum256([]byte(plaintext + pepper))
+	return hex.EncodeToString(sum[:])
+}
+
+// tokenURLSafe 对齐 secrets.token_urlsafe(n)：n 字节随机 →
+// base64url 无填充文本。
+func tokenURLSafe(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func (s *Server) hasStrongFactor(ctx context.Context, userID int64) (bool, error) {
+	if ok, err := s.totpEnabledFor(ctx, userID); err != nil {
+		return false, err
+	} else if ok {
+		return true, nil
+	}
+	keys, err := s.listPasskeys(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return len(keys) > 0, nil
+}
+
+var errNoStrongFactor = acctSecErr("请先启用动态验证码或绑定 Passkey，再创建 API Key")
+
+// createPlatformAPIKey 对齐 create_platform_api_key：返回
+// (行, 明文)；无强因子回 errNoStrongFactor（端点转 403 的
+// PermissionError 形态）。
+func (s *Server) createPlatformAPIKey(ctx context.Context, userID int64, name string) (*platformKeyRow, string, error) {
+	strong, err := s.hasStrongFactor(ctx, userID)
+	if err != nil {
+		return nil, "", err
+	}
+	if !strong {
+		return nil, "", errNoStrongFactor
+	}
+	pepper := s.platformPepper()
+	var plaintext string
+	for attempt := 0; attempt < 5; attempt++ {
+		tok, err := tokenURLSafe(36)
+		if err != nil {
+			return nil, "", err
+		}
+		plaintext = "pak_" + tok
+		keyID := plaintext[:12]
+		var exists bool
+		err = s.pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM user_platform_api_keys WHERE key_id = $1)`,
+			keyID).Scan(&exists)
+		if err != nil {
+			return nil, "", err
+		}
+		if !exists {
+			break
+		}
+	}
+	name = truncRunes(strings.TrimSpace(name), 100)
+	if name == "" {
+		name = "未命名"
+	}
+	now := nowNaive()
+	expires := now.AddDate(0, 0, int(s.platformAPIKeyValidityDays(ctx)))
+	var id int64
+	err = s.pool.QueryRow(ctx,
+		`INSERT INTO user_platform_api_keys (user_id, key_id, key_hash, name,
+			expires_at, is_active, last_used_at, created_at)
+		 VALUES ($1, $2, $3, $4, $5, true, NULL, $6) RETURNING id`,
+		userID, plaintext[:12], platformKeyHash(plaintext, pepper), name,
+		expires, now).Scan(&id)
+	if err != nil {
+		return nil, "", err
+	}
+	row, err := scanPlatformKey(s.pool.QueryRow(ctx,
+		`SELECT `+platformKeyCols+` FROM user_platform_api_keys WHERE id = $1`, id))
+	if err != nil {
+		return nil, "", err
+	}
+	return row, plaintext, nil
+}
+
+func (s *Server) listPlatformAPIKeys(ctx context.Context, userID int64) ([]*platformKeyRow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+platformKeyCols+` FROM user_platform_api_keys
+		 WHERE user_id = $1 ORDER BY id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*platformKeyRow
+	for rows.Next() {
+		k, err := scanPlatformKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// revokePlatformAPIKey 对齐 revoke_platform_api_key（软删）。
+func (s *Server) revokePlatformAPIKey(ctx context.Context, userID, keyRowID int64) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE user_platform_api_keys SET is_active = false
+		 WHERE id = $1 AND user_id = $2`, keyRowID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// verifyPlatformAPIKey 对齐 verify_platform_api_key。
+func (s *Server) verifyPlatformAPIKey(ctx context.Context, plaintext string) (*platformKeyRow, error) {
+	plaintext = strings.TrimSpace(plaintext)
+	if !strings.HasPrefix(plaintext, "pak_") {
+		return nil, nil
+	}
+	keyID := plaintext
+	if len(plaintext) > 12 {
+		keyID = plaintext[:12]
+	} else {
+		// Python: plaintext[:12] 对短串安全（切片不报错），
+		// key_id 即全文。
+		keyID = plaintext
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+platformKeyCols+` FROM user_platform_api_keys
+		 WHERE key_id = $1 AND is_active = true`, keyID)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []*platformKeyRow
+	for rows.Next() {
+		k, err := scanPlatformKey(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, k)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	want := platformKeyHash(plaintext, s.platformPepper())
+	var matched *platformKeyRow
+	for _, k := range candidates {
+		if subtle.ConstantTimeCompare([]byte(k.KeyHash), []byte(want)) == 1 {
+			matched = k
+			break
+		}
+	}
+	if matched == nil {
+		return nil, nil
+	}
+	now := nowNaive()
+	if matched.ExpiresAt != nil && matched.ExpiresAt.Before(now) {
+		return nil, nil
+	}
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE user_platform_api_keys SET last_used_at = $2 WHERE id = $1`,
+		matched.ID, now); err != nil {
+		s.log.Error("biz: platform api key touch failed", "err", err)
+	}
+	matched.LastUsedAt = &now
+	return matched, nil
+}
+
+func platformKeyOut(k *platformKeyRow) *PyObj {
+	o := newPyObj()
+	o.Set("id", PyNum{Raw: itoa64(k.ID)})
+	o.Set("key_id", k.KeyID)
+	o.Set("name", k.Name)
+	o.Set("is_active", k.IsActive)
+	o.Set("created_at", isoOrNil(k.CreatedAt))
+	o.Set("expires_at", isoOrNil(k.ExpiresAt))
+	o.Set("last_used_at", isoOrNil(k.LastUsedAt))
+	return o
+}
