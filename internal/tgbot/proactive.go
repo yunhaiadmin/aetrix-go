@@ -21,7 +21,8 @@ import (
 // 私聊提醒（求片到货 / 转存终态）。两件事分开开关、缺行默认开；
 // 合并窗口内按用户合并发送；失败有限次退避、永久失败标 blocked；
 // 用户偏好关了的整批标 muted。核心侧 sync/maybe_sync（扫描侧到货
-// 联动）不在本文件——那是核心直调面，随 S3/S4 落地。
+// 联动）已随 S3 落在本文件（SyncArrivedRequests /
+// MaybeSyncStoreArrivals），触发点在 scanqueue 扫描成功收尾。
 
 // PluginID 本功能对应的内置插件 id。
 const PluginID = "aetrix.proactive-notify"
@@ -355,6 +356,128 @@ func (p *Proactive) NoteStoreRequestCompleted(ctx context.Context, tx pgx.Tx, re
 		}
 	}
 	return claimed, nil
+}
+
+// seekFaceActive 对齐 _seek_face_active（异常放行，与 pluginActive
+// 同口径的双保险）。
+func (p *Proactive) seekFaceActive(ctx context.Context, q Querier) bool {
+	if p.SeekFaceActive == nil {
+		return true
+	}
+	defer func() { _ = recover() }()
+	return p.SeekFaceActive(ctx, q)
+}
+
+// SyncArrivedRequests 对齐 tg_bot.proactive.sync_arrived_requests
+// （扫描侧到货联动，S1 移植时预告「随 S3/S4 落地」）：处理中的
+// 求片（补缺集行除外，它的完成只认缺集核算）若 tmdb 已对上库内
+// 可见条目，当场标 completed 并给求片人/附议人入队到货私聊。
+// 整轮一个事务；任一行异常整轮回滚并回 0（Python 侧 _work 捕获
+// 异常只记账的口径）。返回翻转行数。
+func (p *Proactive) SyncArrivedRequests(ctx context.Context) int {
+	if !p.pluginActive(ctx, p.Pool) {
+		return 0
+	}
+	if !p.seekFaceActive(ctx, p.Pool) {
+		return 0
+	}
+	if !p.StoreArrivalEnabled(ctx, p.Pool) {
+		return 0
+	}
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		p.log().Warn("求片到货联动开事务失败", "err", err)
+		return 0
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx,
+		`SELECT id, user_id, movie_name, tmdb_id FROM movie_requests
+		 WHERE status IN ('pending', 'approved')
+		   AND tmdb_id IS NOT NULL AND tmdb_id <> ''
+		   AND coalesce(request_kind, 'seek') <> 'missing_episodes'`)
+	if err != nil {
+		p.log().Warn("求片到货联动查询失败", "err", err)
+		return 0
+	}
+	type arrivedRow struct {
+		id     int64
+		userID *int64
+		name   string
+		tmdb   string
+	}
+	var list []arrivedRow
+	for rows.Next() {
+		var r arrivedRow
+		var name, tmdb *string
+		if err := rows.Scan(&r.id, &r.userID, &name, &tmdb); err != nil {
+			rows.Close()
+			p.log().Warn("求片到货联动读行失败", "err", err)
+			return 0
+		}
+		if name != nil {
+			r.name = *name
+		}
+		if tmdb != nil {
+			r.tmdb = *tmdb
+		}
+		list = append(list, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		p.log().Warn("求片到货联动读行失败", "err", err)
+		return 0
+	}
+	changed := 0
+	for _, r := range list {
+		// emby_items.tmdb_id 是 text 列：Python 侧 find_library_item
+		// 也是拿字符串比对，这里绑 strip 后的字符串原形（非数字的
+		// tmdb 串在 Python 侧同样对不上任何条目，自然跳过）。
+		tmdbStr := strings.TrimSpace(r.tmdb)
+		var found bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM emby_items
+			 WHERE tmdb_id = $1 AND deleted_at IS NULL AND is_hidden = false)`,
+			tmdbStr).Scan(&found); err != nil {
+			p.log().Warn("求片到货联动在库判定失败", "err", err, "request_id", r.id)
+			return 0
+		}
+		if !found {
+			continue
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE movie_requests SET status = 'completed' WHERE id = $1`, r.id); err != nil {
+			p.log().Warn("求片到货联动翻转失败", "err", err, "request_id", r.id)
+			return 0
+		}
+		reqRow := &MovieRequestRow{ID: r.id, UserID: r.userID,
+			Status: "completed", MovieName: r.name}
+		if _, err := p.NoteStoreRequestCompleted(ctx, tx, reqRow, nil); err != nil {
+			p.log().Warn("求片到货联动入队失败", "err", err, "request_id", r.id)
+			return 0
+		}
+		changed++
+	}
+	if changed > 0 {
+		if err := tx.Commit(ctx); err != nil {
+			p.log().Warn("求片到货联动提交失败", "err", err)
+			return 0
+		}
+	}
+	return changed
+}
+
+// MaybeSyncStoreArrivals 对齐 maybe_sync_store_arrivals：扫描成功
+// 后的入口。开关关着不起 goroutine；异常不外抛、不拖扫描收尾。
+func (p *Proactive) MaybeSyncStoreArrivals() {
+	if !p.StoreArrivalEnabled(context.Background(), p.Pool) {
+		return
+	}
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_ = p.SyncArrivedRequests(ctx)
+	}()
 }
 
 // NoteTransferTerminal 转存任务已是 done/failed 时给发起用户入队。

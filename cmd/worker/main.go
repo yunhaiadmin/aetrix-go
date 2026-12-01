@@ -20,10 +20,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
+	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
+	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
 	"github.com/yunhaiadmin/aetrix-go/internal/scan"
+	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/autoscan"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/changewatcher"
@@ -503,9 +507,27 @@ func main() {
 			&scan.TmdbRunner{Client: tmdb.New(cfg, scanSys, nil)},
 			probe.ConfigFromEnv(cfg))
 		if taskEnabled(cfg, "SCANQUEUE") {
-			sup.Register(scanqueue.New(
+			sq := scanqueue.New(
 				scanqueue.ConfigFromEnv(cfg),
-				scanStore, pool, redis, scanner, log))
+				scanStore, pool, redis, scanner, log)
+			// 求片到货联动（S3 落地）：扫描成功后触发 proactive
+			// 扫尾，与 Python scan_queue 的同位调用对齐。
+			registry := plugins.NewRegistry(pool, builtin.Entries)
+			proact := &tgbot.Proactive{
+				Pool: pool,
+				Cfg:  bizcfg.New(pool),
+				Log:  log,
+				PluginActive: func(ctx context.Context, q tgbot.Querier) bool {
+					return registry.IsEnabled(ctx, q, tgbot.PluginID)
+				},
+				SeekFaceActive: func(ctx context.Context, q tgbot.Querier) bool {
+					return registry.PluginFaceEnabled(ctx, q, plugins.SeekCenterPluginID)
+				},
+			}
+			sq.OnScanSuccess = func(ctx context.Context) {
+				proact.MaybeSyncStoreArrivals()
+			}
+			sup.Register(sq)
 		}
 		if taskEnabled(cfg, "STARTUP_SCAN") {
 			sup.Register(startupscan.New(
