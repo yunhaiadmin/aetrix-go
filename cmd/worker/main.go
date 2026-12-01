@@ -24,6 +24,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
+	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
 	"github.com/yunhaiadmin/aetrix-go/internal/scan"
@@ -526,6 +527,15 @@ func main() {
 			}
 			sq.OnScanSuccess = func(ctx context.Context) {
 				proact.MaybeSyncStoreArrivals()
+			}
+			// 新片入库播报（S4，E3）：扫描成功/部分成功且有新增
+			// 时经 notify 中枢发 TG（开关缺省关，函数内自查）。
+			notifySvc := &notify.Service{
+				Pool: pool, Cfg: bizcfg.New(pool), Log: log,
+			}
+			sq.OnLibraryScanned = func(ctx context.Context, libraryID int64, libraryName string, startedAt time.Time, addedCount int64) {
+				started := startedAt
+				notifySvc.MaybeNotifyNewMedia(libraryID, libraryName, &started, int(addedCount))
 			}
 			sup.Register(sq)
 		}

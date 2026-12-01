@@ -19,6 +19,9 @@ type Deps struct {
 	Pool      *pgxpool.Pool
 	Cfg       *bizcfg.Reader
 	Proactive *tgbot.Proactive
+	// Bot 是 tg_bot 本体（S4 接线）：rankpush/updatedigest 两
+	// 插件的 tick 本体经它执行；未注入时 tick 响亮报错。
+	Bot *tgbot.Bot
 }
 
 var manifestLiterals = []string{

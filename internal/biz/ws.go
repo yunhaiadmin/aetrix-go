@@ -536,3 +536,16 @@ func (s *Server) hNotificationOnline(w http.ResponseWriter, r *http.Request, _ m
 	out.Set("users", arr)
 	writeJSON(w, 200, out)
 }
+
+// wsPusher 是 notify.Service 的 WS 推送适配（S4）：站内信落库后
+// 经 connManager 实时推给在线连接，口径与 Python
+// websocket.send_notification 一致（notificationPayload 同形）。
+type wsPusher struct{ s *Server }
+
+func (p wsPusher) SendNotification(ctx context.Context, userID int64, notificationType, title, message string, data map[string]any) {
+	p.s.sendPersonal(ctx, userID, notificationPayload(notificationType, title, message, data))
+}
+
+func (p wsPusher) OnlineUsers(ctx context.Context) []int64 {
+	return p.s.wsManager().onlineUsers()
+}

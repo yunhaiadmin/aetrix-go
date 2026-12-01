@@ -21,11 +21,13 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
 	"github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/enrich"
 )
 
 // Server 是 biz 进程的装配根：连接池、门户密钥、配置 reader、
@@ -40,6 +42,11 @@ type Server struct {
 	registry *plugins.Registry
 	host     *plugins.Host
 	proact   *tgbot.Proactive
+
+	// S4（E 簇）：tg_bot 本体与通知中枢。bot 供插件 tick 本体与
+	// 后续管理端公告端点（S5b）共用；notify 是五渠道发送面。
+	bot    *tgbot.Bot
+	notify *notify.Service
 
 	revokedJTI *revokedSet
 	revokedFam *revokedSet
@@ -112,7 +119,37 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 		},
 		Wake: func() { s.host.Scheduler.RequestRun(tgbot.PluginID, "flush") },
 	}
-	deps := &builtin.Deps{Pool: pool, Cfg: s.cfg, Proactive: s.proact}
+	// S4：tg_bot 本体组装（E5）。注入面：插件状态门走 registry、
+	// 求片走 seeksvc（懒构造，与 HTTP 面同一实例）、图片本地化
+	// 走 enrich.Localize（env 门与 Python image_store 同口径）。
+	s.bot = &tgbot.Bot{Pool: pool, Cfg: s.cfg, Log: log, Sender: sender}
+	s.bot.PluginFaceEnabled = func(ctx context.Context, pluginID string) bool {
+		return s.registry.PluginFaceEnabled(ctx, pool, pluginID)
+	}
+	s.bot.SeekEnabled = func(ctx context.Context) bool {
+		return s.seekHandlers().S.SeekEnabled(ctx, pool)
+	}
+	s.bot.SeekCreate = func(ctx context.Context, user *tgbot.BotUser, name string, year, note *string) (int64, error) {
+		out, serr := s.seekHandlers().S.CreateSeek(ctx, &seeksvc.UserRef{
+			ID: user.ID, Username: user.Username, IsStaff: user.IsStaff,
+			IsActive: user.IsActive, ParentUserID: user.ParentUserID,
+		}, seeksvc.SeekCreateInput{Name: name, Year: year, Note: note})
+		if serr != nil {
+			return 0, &tgbot.SeekError{StatusCode: serr.Status, Detail: serr.Detail}
+		}
+		return out.RequestID, nil
+	}
+	s.bot.LocalizeImage = func(ctx context.Context, url string) string {
+		return enrich.Localize(ctx, url, true, 1)
+	}
+	// S4：通知中枢（E1/E6/E7）。WS 推送经 connManager 适配。
+	s.notify = &notify.Service{
+		Pool: pool, Cfg: s.cfg, Log: log, Push: wsPusher{s: s},
+		TGBase:     os.Getenv("TG_API_BASE"),
+		SeekLiBase: os.Getenv("SEEKLI_API_BASE"),
+	}
+
+	deps := &builtin.Deps{Pool: pool, Cfg: s.cfg, Proactive: s.proact, Bot: s.bot}
 	s.host.Builtins = builtin.Modules(deps)
 	s.registry.SetPendingHook(builtin.PendingCounts(deps))
 	return s
@@ -131,6 +168,15 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)
+	// S4：TG poller 随任务角色启动（对齐 Python scheduler 的
+	// start_tg_bot_poller：进程内只启一次、token 未配置不启）。
+	// API 角色（startTasks=false）不拉 poller，避免双进程双拉
+	// getUpdates 冲突。
+	if startTasks && s.bot != nil {
+		if s.bot.StartPoller(ctx) {
+			s.log.Info("tg bot poller started")
+		}
+	}
 }
 
 // Shutdown 停调度器（worker 角色）。
@@ -293,6 +339,17 @@ func (s *Server) Handler() http.Handler {
 		r.Handle([]string{"GET"}, "/__parity/state", s.parityState)
 		r.Handle([]string{"GET"}, "/__parity/sub-forbid", s.paritySubForbid)
 		r.Handle([]string{"GET"}, "/__parity/tg-login-token", s.parityTgLoginToken)
+		r.Handle([]string{"POST"}, "/__parity/s4/notify-send", s.parityS4NotifySend)
+		r.Handle([]string{"POST"}, "/__parity/s4/notify-send-rich", s.parityS4NotifySendRich)
+		r.Handle([]string{"POST"}, "/__parity/s4/email-deliver", s.parityS4EmailDeliver)
+		r.Handle([]string{"POST"}, "/__parity/s4/tg-dispatch", s.parityS4TGDispatch)
+		r.Handle([]string{"POST"}, "/__parity/s4/poller-loop", s.parityS4PollerLoop)
+		r.Handle([]string{"POST"}, "/__parity/s4/tick", s.parityS4Tick)
+		r.Handle([]string{"POST"}, "/__parity/s4/digest-preview", s.parityS4DigestPreview)
+		r.Handle([]string{"POST"}, "/__parity/s4/newmedia", s.parityS4NewMedia)
+		r.Handle([]string{"POST"}, "/__parity/s4/announce", s.parityS4Announce)
+		r.Handle([]string{"POST"}, "/__parity/s4/login-token", s.parityS4LoginToken)
+		r.Handle([]string{"POST"}, "/__parity/s4/bot-status", s.parityS4BotStatus)
 	}
 	return r
 }
