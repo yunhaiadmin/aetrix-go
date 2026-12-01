@@ -148,7 +148,6 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/plugins/{plugin_id}/purge-preview", s.adminPurgePreview)
 	r.Handle([]string{"POST"}, "/api/admin/plugins/{plugin_id}/purge-data", s.adminPurgeData)
 
-
 	// ---- 第 6 步 S2：账号与门户会话 ----
 	// A1 门户鉴权（emby_portal auth_router）+ A10 找回密码。
 	r.Handle([]string{"GET"}, "/api/user/auth/register-config", s.hRegisterConfig)

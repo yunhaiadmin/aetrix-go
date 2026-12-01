@@ -18,11 +18,11 @@ import (
 // 定义一份，与 Python DEFAULTS 对齐。
 
 var shareGuardDefaults = map[string]string{
-	"share_travel_action":        "off",
+	"share_travel_action":         "off",
 	"share_travel_window_minutes": "30",
-	"share_concurrent_action":    "off",
-	"share_concurrent_limit":     "2",
-	"share_guard_retention_days": "90",
+	"share_concurrent_action":     "off",
+	"share_concurrent_limit":      "2",
+	"share_guard_retention_days":  "90",
 }
 
 var shareGuardActionLabels = map[string]string{

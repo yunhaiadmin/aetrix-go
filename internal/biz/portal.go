@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-		"strings"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"

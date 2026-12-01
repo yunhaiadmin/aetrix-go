@@ -22,13 +22,13 @@ type subAccountError struct {
 func (e *subAccountError) Error() string { return e.msg }
 
 var subAccountStatusByCode = map[string]int{
-	"is_sub_account":       403,
+	"is_sub_account":         403,
 	"no_active_subscription": 403,
-	"limit_reached":        403,
-	"username_taken":       409,
-	"bad_username":         400,
-	"bad_password":         400,
-	"not_found":            404,
+	"limit_reached":          403,
+	"username_taken":         409,
+	"bad_username":           400,
+	"bad_password":           400,
+	"not_found":              404,
 }
 
 var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)

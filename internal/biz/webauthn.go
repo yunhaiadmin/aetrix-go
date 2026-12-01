@@ -631,11 +631,11 @@ func parseAuthenticatorData(val []byte) (*authData, error) {
 // ---- client data ----
 
 type clientData struct {
-	typ           string
-	challenge     []byte
-	origin        string
-	tokenBinding  string // "" = 无；否则 status 原文
-	hasTokenBind  bool
+	typ          string
+	challenge    []byte
+	origin       string
+	tokenBinding string // "" = 无；否则 status 原文
+	hasTokenBind bool
 }
 
 // parseClientData 对齐 parse_client_data_json。
@@ -705,15 +705,15 @@ func (cd *clientData) checkCommon(wantType string, expectedChallenge []byte, exp
 // ---- credential JSON 结构（parse_*_credential_json） ----
 
 type credentialJSON struct {
-	id                     string
-	rawID                  []byte
-	typ                    string
-	clientDataJSON         []byte
-	attestationObject      []byte
-	authenticatorData      []byte
-	signature              []byte
-	transports             []string
-	hasTransports          bool
+	id                string
+	rawID             []byte
+	typ               string
+	clientDataJSON    []byte
+	attestationObject []byte
+	authenticatorData []byte
+	signature         []byte
+	transports        []string
+	hasTransports     bool
 }
 
 func parseCredentialJSON(obj *PyObj, registration bool) (*credentialJSON, error) {

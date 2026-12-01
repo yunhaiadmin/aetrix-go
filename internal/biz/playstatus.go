@@ -20,13 +20,13 @@ import (
 // ---- 条目解析 ----
 
 type playItemRow struct {
-	ID          int64
-	GUID        string
-	ItemType    string
-	SeriesID    *int64
-	FilePath    *string
-	DeletedAt   *time.Time
-	MergedInto  *int64
+	ID         int64
+	GUID       string
+	ItemType   string
+	SeriesID   *int64
+	FilePath   *string
+	DeletedAt  *time.Time
+	MergedInto *int64
 }
 
 const playItemCols = `id, guid, item_type, series_id, file_path, deleted_at, merged_into_id`

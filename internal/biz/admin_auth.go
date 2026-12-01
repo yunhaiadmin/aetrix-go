@@ -656,7 +656,7 @@ func (s *Server) hLoginLockoutGet(w http.ResponseWriter, r *http.Request, _ map[
 }
 
 var lockoutDescriptions = map[string]string{
-	"login_lockout_enabled":           "登录失败锁定总开关（默认开）",
+	"login_lockout_enabled":              "登录失败锁定总开关（默认开）",
 	"login_lockout_account_max_failures": "登录失败锁定：账号维度阈值（窗口内失败次数）",
 	"login_lockout_ip_max_failures":      "登录失败锁定：IP 维度阈值（窗口内失败次数）",
 	"login_lockout_window_sec":           "登录失败锁定：失败计数窗口（秒）",
