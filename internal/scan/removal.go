@@ -12,6 +12,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -76,10 +77,73 @@ func credibilityMinDirEntries() int64 {
 	return int64(envInt("SCAN_CREDIBILITY_MIN_DIR_ENTRIES", 10, 1, 1000000))
 }
 
+// existsChecker 是 RemoveMissingItems 一轮内的 media_exists
+// 判定器：与 MediaExists 同口径（本机 stat 逐个查、挂载列父
+// 目录对名、拿不准回 true），但远程目录列举按（挂载, 目录）
+// 在本轮内只打一次——旧实现对每条未见行都新打一次 ListDir，
+// 清理段上万条未见行 × 秒级列举＝数十小时无界磨（2026-12-02
+// run 1604 卡死主因之一）。同轮同目录只列一次：成功按成员名
+// 答；失败按「拿不准回 true」答该目录全部行且不再重试（与
+// 逐次调用在目录持续不可达时答案全等；目录中途恢复的差异属
+// media_exists 本有的竞态口径）。守卫语义（预算/宽限/比例）
+// 不经本类型，一律原样。
+type existsChecker struct {
+	providers map[int64]Provider
+	dirs      map[string]map[string]bool // key: mountID\x00dir → 成员名集合；值为 nil = 列举失败（保守 true）
+}
+
+func newExistsChecker(providers map[int64]Provider) *existsChecker {
+	return &existsChecker{providers: providers, dirs: map[string]map[string]bool{}}
+}
+
+// exists 与 MediaExists 同口径的存在判定（目录列举走本轮缓存）。
+func (c *existsChecker) exists(ctx context.Context, storedPath string) bool {
+	if storedPath == "" {
+		return false
+	}
+	mid, rel, ok := ParseMountPath(storedPath)
+	if !ok {
+		// 非挂载路径（byos:// 与本机路径）与 MediaExists 同路。
+		return MediaExists(ctx, storedPath, c.providers)
+	}
+	prov := c.providers[mid]
+	if prov == nil {
+		return true
+	}
+	if lp, isLocal := prov.(*LocalProvider); isLocal {
+		_, err := os.Stat(filepath.Join(lp.Root, filepath.FromSlash(strings.TrimPrefix(rel, "/"))))
+		return err == nil
+	}
+	trimmed := strings.Trim(rel, "/")
+	dir := path.Dir(trimmed)
+	if dir == "." {
+		dir = ""
+	}
+	key := fmt.Sprintf("%d\x00%s", mid, dir)
+	names, seen := c.dirs[key]
+	if !seen {
+		entries, err := prov.ListDir(ctx, dir)
+		if err != nil {
+			c.dirs[key] = nil
+			return true
+		}
+		names = make(map[string]bool, len(entries))
+		for _, e := range entries {
+			names[e.Name] = true
+		}
+		c.dirs[key] = names
+	}
+	if names == nil {
+		return true
+	}
+	return names[path.Base(trimmed)]
+}
+
 // credibilityGuardedDirs _credibility_guarded_dirs：统计每个目录的
 // 总条目与未见条目，消失比例过高的目录整目录守卫。
 // existsCache 回填 media_exists 结果供主循环复用。
-func credibilityGuardedDirs(ctx context.Context, st *Store, pool *pgxpool.Pool, lib *Library, seen map[string]bool, providers map[int64]Provider) (map[string]bool, map[string]bool, error) {
+// onProgress 可空：每批行处理完报一次查行数（看门狗产出心跳）。
+func credibilityGuardedDirs(ctx context.Context, st *Store, pool *pgxpool.Pool, lib *Library, seen map[string]bool, chk *existsChecker, onProgress func(int64)) (map[string]bool, map[string]bool, error) {
 	guarded := map[string]bool{}
 	existsCache := map[string]bool{}
 	totals := map[string]int64{}
@@ -105,12 +169,15 @@ func credibilityGuardedDirs(ctx context.Context, st *Store, pool *pgxpool.Pool, 
 			}
 			totals[dir]++
 			if !seen[r.GUID] {
-				exists := MediaExists(ctx, fp, providers)
+				exists := chk.exists(ctx, fp)
 				existsCache[fp] = exists
 				if !exists {
 					gones[dir]++
 				}
 			}
+		}
+		if onProgress != nil {
+			onProgress(int64(len(rows)))
 		}
 		if len(rows) < 5000 {
 			break
@@ -127,7 +194,8 @@ func credibilityGuardedDirs(ctx context.Context, st *Store, pool *pgxpool.Pool, 
 }
 
 // RemoveMissingItems _remove_missing_items 的移植。
-func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib *Library, snap *Snapshot, seen map[string]bool, cfg Config) (*CleanupResult, error) {
+// onProgress 可空：每批行处理完报一次查行数（看门狗产出心跳）。
+func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib *Library, snap *Snapshot, seen map[string]bool, cfg Config, onProgress func(int64)) (*CleanupResult, error) {
 	start := time.Now()
 	res := &CleanupResult{}
 	defer func() { res.ElapsedMs = time.Since(start).Milliseconds() }()
@@ -170,11 +238,12 @@ func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib 
 			providers[id] = prov
 		}
 	}
+	chk := newExistsChecker(providers)
 	// 可信度守卫。
 	var guardedDirs map[string]bool
 	var existsCache map[string]bool
 	if credibilityGuardEnabled() {
-		guardedDirs, existsCache, err = credibilityGuardedDirs(ctx, st, pool, lib, seen, providers)
+		guardedDirs, existsCache, err = credibilityGuardedDirs(ctx, st, pool, lib, seen, chk, onProgress)
 		if err != nil {
 			return res, err
 		}
@@ -219,7 +288,7 @@ func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib 
 					if v, ok := existsCache[fp]; ok {
 						alive = v
 					} else {
-						alive = MediaExists(ctx, fp, providers)
+						alive = chk.exists(ctx, fp)
 					}
 				}
 				if alive {
@@ -275,6 +344,9 @@ func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib 
 			changed = true
 		}
 		_ = changed
+		if onProgress != nil {
+			onProgress(int64(len(rows)))
+		}
 		if len(rows) < batch {
 			break
 		}
