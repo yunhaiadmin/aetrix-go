@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"math"
 	"math/rand/v2"
 	"os"
 	"strconv"
@@ -234,4 +235,40 @@ func itoa(n int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// BreakerRow 熔断状态一行（breaker.status 的管理面导出，S5a 多源视图用）。
+type BreakerRow struct {
+	State            string
+	Failures         int
+	OpenRemainingSec int
+	Trips            int
+	LastError        string
+}
+
+// SharedStatus 逐源熔断状态（没喂过数的源不出现），对齐 Python
+// metasources/breaker.status。
+func SharedStatus() map[string]BreakerRow {
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	now := time.Now()
+	rows := map[string]BreakerRow{}
+	for provider, st := range shared.states {
+		phase := "closed"
+		remaining := 0
+		if st.openUntil.After(now) {
+			phase = "open"
+			remaining = int(math.RoundToEven(st.openUntil.Sub(now).Seconds()))
+		} else if !st.openUntil.IsZero() {
+			phase = "half_open"
+		}
+		rows[provider] = BreakerRow{
+			State:            phase,
+			Failures:         st.failures,
+			OpenRemainingSec: remaining,
+			Trips:            st.trips,
+			LastError:        st.lastError,
+		}
+	}
+	return rows
 }

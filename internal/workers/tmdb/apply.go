@@ -7,6 +7,7 @@ package tmdb
 // （横切能力只许一套）。
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -187,6 +188,10 @@ func RuntimeTicksFrom(details map[string]any) int64 {
 	for _, v := range cands {
 		minutes := 0
 		switch n := v.(type) {
+		case json.Number:
+			if f, err := n.Float64(); err == nil {
+				minutes = int(f)
+			}
 		case float64:
 			minutes = int(n)
 		case int:

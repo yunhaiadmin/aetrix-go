@@ -519,3 +519,49 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - S4 强化项已随片落地（fanout 有界池、seek.li 日限 DB 计数硬闸、TG 分片队列化走 tick 串行、panic recover 隔离、context 贯通、slog）；基准延迟未单独跑（biz-parity-s4 未带 bench 脚本），随灰度期补（同 §15.5 口径）。
 - 生产灰度前须确认：worker/biz 进程 env 带 AETRIX_TG_FONT_DIR 与 AETRIX_TG_ASSETS_DIR（DV-60）；poller 只许单进程拉起（biz Bootstrap 已按 startTasks 门控，扩容多副本时须另加选举，留 S7 收口清单）。
 - notify_prefs 的 TG 私聊偏好（tg_notify_seek/tg_notify_expiry）由 proactive 面消费（S2 对拍已覆盖），NotificationService.send 本身不查偏好——与 Python 同口径，§2E 的「偏好过滤」以此为准。
+
+## 17. S5a 实现记录（管理端非经济面：媒体/扫描/播放治理，2026-12-02）
+
+### 17.1 落地范围与包结构
+
+- 全部落在 `internal/biz`（路由在 biz.go Handler() 显式登记，灰度键 `go_biz_admin_enabled` 照 §5 形态：分面由 Python 网关侧调度，biz 只登记 `/api/admin/...` 路由）：
+  - F1 仪表盘：`admindash.go`（overview 10 part 并行采集＋20s 进程内缓存）、`adminpanel.go`（GET /api/panel/server；R-13 裁定：panel 其余路由 today/pulse/feed/home/privacy 前端已删、生产零调用，不搬，第 7 步随 Python 删）。
+  - F4 媒体治理：`adminsegments.go`（片段四端点＋播放器黑名单，黑名单写面与第 5 步 proto 执法点同源同键 `player_blacklist_rules`）、`adminwt.go`（字幕盘点、一起看管理）、`adminartwork.go`（media-library 六端点）、`admincover.go`（封面 preview/render/regenerate，渲染走第 4 步 coverrotation）、`admingov.go`（条目可见性治理＋库扫描预设）、`adminidentify.go`（人工认亲五端点，写形态与第 4 步工人写面一致，含 metadata_locked 语义）、`adminbind.go`（tmdb-preview/bind/lock/unlock/search）。
+  - F5 扫描/刮削治理：`adminscrape.go`（chase/auto-scan/douban/altmeta/missing/items/unidentified）、`adminenrich.go`（enrich-tuning/episode-night/episode-fields/none-stats/progress/probe reset·pause·resume）、`adminscanqueue.go`（scan-queue 快照/cancel、scan-live、rescrape——D-S4-10 挂账就此落面）、`adminsearch.go`、`admintasks.go`（tasks overview 六卡＋transfer-jobs/decision-rounds/drive-error-summary）、`adminsvc.go`（services status＋observability 探针）、`admintmdb.go`（TMDB 密钥池/镜像/语言/冷却五组）、`adminmeta.go`（多源 meta-sources 全套）、`adminlibraries.go`（库列表/排序/servers/realms/reachability）。
+  - F6 播放治理：`adminplay.go`（11 条：lines/policy/risk/session 吊销/stream-path-limits 等）。
+  - 横切：`adminembyaudit.go`（emby 写审计中间件，ACTION_TABLE 19 条，管理端写端点审计落行逐条对拍）、`admincommon.go`/`adminscrapehelpers.go`。
+- R-18 配置地基缺口补齐：`internal/bizcfg/schema.go`（写侧 Normalize 校验引擎＋播放器黑名单 Coerce/Normalize/DumpPyJSONRules）、`seed.go`（Reader.SaveConfig/SeedMissing＋S5aSeedDefaults 补种表；R-6 硬约束断言在 seed_test.go：chat_points_enabled/altmeta_enabled/system_alerts_enabled 永不补种为开、enrich_batch/db_pool_size 不在补种表）。Go 侧配置读取仍只走 bizcfg.Reader 一个带缓存 reader（R-5 不破）。
+
+### 17.2 对拍结果（tools/biz-parity-s5a）
+
+- 同构种子双库＋Python 基准 harness（最小 FastAPI 挂现行路由＋假 TMDB/假图＋自写 RESP 内存假 Redis——本机无 redis-server 的定案）与 Go cmd/biz 双跑同一 179 例：**179/179 逐形全等**。覆盖 F1/F4/F5/F6 全部端点组＋鉴权门（无 token/普通用户/viewer 写拒/super-only 前缀后缀）＋终态快照 zz_snapshot（admin_logs 审计落行、system_configs、emby_items/libraries/segments/identify tasks 等多表终态逐行比对）。
+- 回归抽跑：S2 对拍 165/165 全等；S3 对拍 127/132＋5 例 DV-55 既有基线（无新增差异）；S4 对拍 41/41 全等；proto-parity S7 的 A 轮（本地出流＋基础门禁 33 例）33/33 通过（B–T 轮未抽跑）。`go build/vet/test ./...` 全绿、本片文件 gofmt 干净。
+- 基准抽测（同夹具数据、各热身 3 次后 30 次取中位）：库列表 py 44.5ms → go 3.6ms（12.3x）；dashboard overview py 11.3ms → go 1.7ms（6.5x）；条目搜索 py 25.3ms → go 1.1ms（23.9x）；artwork 列表 py 37.9ms → go 1.2ms（33.1x）；scan-queue 快照 py 26.9ms → go 2.9ms（9.3x）。
+
+### 17.3 对拍抓到的真分歧（已修，不入 DV）
+
+1. biz 三处表名写错（emby_library_sources→library_sources、emby_chase_runs→chase_run、emby_chase_source_states→chase_source_state）与 emby_items 无 updated_at 列的四处误写：已按生产 create_all 真名/真列改净。
+2. 校验层 strField 的 maxLen=0 被当「上限 0」：Python 语义 0/缺省＝不限（Go 侧以 -1 表不限），曾连环误伤 night/autoscan/meta/segments/bind/rescrape/probe 等一组 422，已系统性修正。
+3. TMDB 客户端 JSON 解码走 UseNumber，数值助手（mFloat/RuntimeTicksFrom/pyIDText）不认 json.Number：评分/时长不落库、搜索候选 tmdb_id 为空——三助手补 json.Number 分支，候选 tmdb_id 改数字字面量形态（PyNum）。
+4. CacheManager 的 `rb:` 键前缀未对齐：biz 的 probe/missing 状态读裸键永远读不到（Python 发布/读取都走 CacheManager，实际键为 `rb:aetrix:probe:status` / `rb:aetrix:missing_episodes:status`）——biz 两处读面已改；**连带抓到第 4 步遗留真 bug**：workers/missingepisodes 发布的是裸键、seeksvc/missing.go 读的也是裸键，与 Python 读面（rb: 键）实际不通，本片一并改齐 rb: 口径。
+5. meta-sources 删钥序号口径：Python 为 1 起序号，Go 初版 0 起，删错钥——已改 1 起。
+6. enrich episode-night / episode-fields 的 PUT 响应多带 GET 的 defaults 节：Python 保存口径只回 {success, **cfg}，已改保存后直拼。
+7. metasources SPECS 两处文案缺字（omdb/tvdb ApplyHint 的 **电影**/**剧集** 加粗标记）已补回；dashboard 带类型 nil *PyObj 序列化 panic 已由 jsonx nil 守卫根治（对齐 Python None→null）。
+8. bizcfg 逐源 meta_* 补种会让 Go 库多出 Python 没有的配置行（Python 只在管理员保存时落行）：已撤补种，读面以代码默认兜底（enabled=1、rate 按 SPECS、keys 空）。
+
+### 17.4 偏差登记（DV-67 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-67 | 播放器黑名单写后读陈旧（复刻 Python 现行行为）：Python 全站 session autoflush=False＋store 60s TTL 缓存，PUT 响应与随后约 60 秒内的 GET 都返回**写前规则**，审计 details 也按写前 payload（rule_count/using_default）；using_default 走裸行查询（PUT 时未提交不可见、GET 时已提交）。Go 以进程级单键 TTL 缓存（blacklistRawForRead/PrimeCache）同形复刻，对拍三例全等 | 接受复刻；生产多进程下 Python 各进程陈旧窗口不一，Go biz 单进程口径反而更一致。S7 删 Python 后此怪行为自然消亡，Go 侧届时改直读 |
+| DV-68 | scan-queue 快照/cancel、tasks 排队数的拓扑差：Python 是 API 进程内队列口径（snapshot/cancel/waiting 都读进程内 scan_queue）；Go biz 无进程内队列，快照 running/history 取库表＋Redis 共享真值、cancel 走 Redis 队列、waiting 取 Redis LLEN。对拍在队列为空时全等；队列有货时两边口径必然不同 | 接受——共享真值正是 D-S4-10 把队列搬 Redis 的设计意图，Go 生产口径以共享面为准 |
+| DV-69 | rescrape 端点 busy 口径：Python 只看进程内队列 is_busy（永不查 Redis dedup）；Go 无进程内队列、恒 started=true，跨进程去重靠 scanqueue 入队的 SADD created 标记。端点可观察响应一致 | 接受（同 DV-68 拓扑注） |
+| DV-70 | 密钥池 `current` 指针位逐运行随机：Python TMDB 客户端启动时随机选钥（反风控设计，v2.56.0 起）且运行中轮换，current 落在哪把钥匙上不可预测；对拍 compare 对该位归一化。Go 客户端 current 为确定性起点 | 接受；该位纯展示，无功能语义 |
+| DV-71 | playback lines 的进程内计数维度：Python lines 视图含 API 进程内实时计数，Go biz 进程不承接播放流量、该维度恒 0，聚合面走 Redis 键（playback_risk hash 口径已对拍全等） | 接受（拓扑差）；生产看板以 Redis 聚合为准 |
+| DV-72 | meta-sources write_config 怪口径（复刻）：prefer_chinese 与逐源 toggles 在 PUT 响应里回显但**不落库**（Python 现行实现只落 order/keys/rate 等），Go 同形复刻，meta_put_quirk 用例已覆盖 | 接受复刻；S7 后可议改真落库 |
+| DV-73 | 未测/未核区清单（夹具未覆盖，留灰度期或 S5b/S7 顺手核）：tmdb test 的 httpx 异常类名映射为粗糙文本映射；cover 模板 {year} 占位 Python 传 None、Go 传当前年；_find_item 对含字母 GUID 的 guid OR id 匹配行为；items/search 的 ORM 软删钩子范围（Go SQL 未加 deleted 过滤）；bind 失败 500 的 detail 形态；observability 的 workers/api 探针在 biz 恒 ok；sa_count 的 rclone.conf 兜底未移植；activeRealmID 空库不建默认服；trend revenue 的 round 近似；InvalidateSearch 语言链简化（只删首选语言＋确切年份键）；get_progress 进程内段恒 0；douban ban 的进程内状态 | 逐项登记备查；均非对拍已覆盖面的分歧，灰度期以生产日志复核 |
+
+### 17.5 未决 / 移交
+
+- 灰度接线：`go_biz_admin_enabled` 的分面调度在 Python 网关侧（cedar PR），不在本片范围；本片只在 biz 登记路由与键名。S5b 开工面不变（F2/F7/F10–F14/G3/G5＋公告端点本体，DV-61）。
+- 对拍 harness 的假 Redis 为自写 RESP 子集（GET/SET/DEL/HSET/HGETALL/HINCRBY/LLEN/LRANGE/RPUSH/LREM/SADD/SREM/SISMEMBER/SMEMBERS/EXPIRE/PUBLISH）：Python 侧用到 SCAN 的面（如 watch_together 房间枚举）会降级进程内存储，两边在该面以进程内口径对齐；生产真 Redis 下无此问题。

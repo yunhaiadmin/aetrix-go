@@ -165,6 +165,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 			s.log.Error("biz bootstrap panic", "panic", r)
 		}
 	}()
+	// S5a（R-18）：配置自愈补种——只补缺失行、永不改写存量，
+	// 失败只记日志不挡启动（对齐 heal_system_config 的尽力口径）。
+	if _, err := s.cfg.SeedMissing(ctx, nil, bizcfg.S5aSeedDefaults()); err != nil {
+		s.log.Warn("biz config seed failed", "error", err)
+	}
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)
@@ -326,6 +331,162 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/missing-episodes/fill-config", s.hFillConfigGet)
 	r.Handle([]string{"PUT"}, "/api/admin/missing-episodes/fill-config", s.hFillConfigPut)
 
+	// ---- 第 6 步 S5a：管理端非经济面（F1/F4/F5/F6 + panel/server） ----
+	// 服务状态（api/admin_services.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/services/status", s.hServicesStatus)
+	// 库设序（api/library_order.py，require_staff；字面段先于一切
+	// {lib_id} 形态）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries", s.hListLibraries)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/order", s.hLibraryOrderGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/libraries/order", s.hLibraryOrderPut)
+	// 4K 探针结果（api/admin_probe_4k.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/probe-4k/results", s.hProbe4kList)
+	r.Handle([]string{"GET"}, "/api/admin/probe-4k/results/{result_id}", s.hProbe4kGet)
+	// 片头片尾手动标记（api/admin_segments.py，require_staff）。
+	r.Handle([]string{"GET"}, "/api/admin/media-segments/items/{guid_or_id}/segments", s.hSegmentsList)
+	r.Handle([]string{"POST"}, "/api/admin/media-segments/items/{guid_or_id}/segments", s.hSegmentsCreate)
+	r.Handle([]string{"DELETE"}, "/api/admin/media-segments/segments/{segment_id}", s.hSegmentsDelete)
+	r.Handle([]string{"POST"}, "/api/admin/media-segments/segments/{segment_id}/suppress", s.hSegmentsSuppress)
+	// 播放器黑名单（api/admin_player_blacklist.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/player-blacklist/config", s.hBlacklistGet)
+	r.Handle([]string{"PUT"}, "/api/admin/player-blacklist/config", s.hBlacklistPut)
+	// 播放治理（api/playback_admin.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/playback/lines", s.hPlaybackLines)
+	r.Handle([]string{"GET"}, "/api/admin/playback/risk", s.hPlaybackRisk)
+	r.Handle([]string{"GET"}, "/api/admin/playback/policy", s.hPlaybackPolicyGet)
+	r.Handle([]string{"PUT"}, "/api/admin/playback/policy", s.hPlaybackPolicyPut)
+	r.Handle([]string{"POST"}, "/api/admin/playback/stream-path-policies/import", s.hStreamPathImport)
+	r.Handle([]string{"POST"}, "/api/admin/playback/stream-path-policies/seed-templates", s.hStreamPathSeedTemplates)
+	r.Handle([]string{"POST"}, "/api/admin/playback/transfer-variants/{item_id}/transfer", s.hTransferVariantTransfer)
+	r.Handle([]string{"POST"}, "/api/admin/playback/transfer-variants/{item_id}/unbind", s.hTransferVariantUnbind)
+	r.Handle([]string{"GET"}, "/api/admin/playback/transfer-variants", s.hTransferVariantsList)
+	r.Handle([]string{"GET"}, "/api/admin/playback/transfer-variants/jobs", s.hTransferJobsList)
+	r.Handle([]string{"GET"}, "/api/admin/playback/direct-issue-logs", s.hDirectIssueLogs)
+
+	// 字幕盘点（api/admin_subtitles.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/subtitles/items", s.hSubtitlesList)
+	r.Handle([]string{"GET"}, "/api/admin/subtitles/items/{item_id}", s.hSubtitlesGet)
+	// 一起看管理（api/admin_watch_together.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/watch-together/rooms", s.hWTAdminList)
+	r.Handle([]string{"GET"}, "/api/admin/watch-together/rooms/{code}", s.hWTAdminGet)
+	r.Handle([]string{"POST"}, "/api/admin/watch-together/rooms/{code}/close", s.hWTAdminClose)
+
+	// 热搜管理（api/admin_search.py，get_current_admin）。
+	r.Handle([]string{"GET"}, "/api/admin/search/ranking", s.hSearchRanking)
+	r.Handle([]string{"GET"}, "/api/admin/search/terms", s.hSearchTerms)
+	r.Handle([]string{"GET"}, "/api/admin/search/overrides", s.hSearchOverridesList)
+	r.Handle([]string{"POST"}, "/api/admin/search/overrides", s.hSearchOverrideSet)
+	r.Handle([]string{"POST"}, "/api/admin/search/overrides/reorder", s.hSearchOverrideReorder)
+	r.Handle([]string{"DELETE"}, "/api/admin/search/overrides", s.hSearchOverrideRemove)
+	r.Handle([]string{"DELETE"}, "/api/admin/search/terms", s.hSearchTermDelete)
+	// 任务面（api/admin_tasks.py，get_current_admin；overview 在
+	// admintaskoverview.go 单独登记）。
+	r.Handle([]string{"GET"}, "/api/admin/tasks/overview", s.hTasksOverview)
+	r.Handle([]string{"GET"}, "/api/admin/media-library/artwork-overrides", s.hArtworkOverridesList)
+	r.Handle([]string{"POST"}, "/api/admin/media-library/artwork-overrides", s.hArtworkOverrideSet)
+	r.Handle([]string{"DELETE"}, "/api/admin/media-library/artwork-overrides/{item_id}/{kind}", s.hArtworkOverrideDelete)
+	r.Handle([]string{"GET"}, "/api/admin/media-library/cover-strategy", s.hCoverStrategyGet)
+	r.Handle([]string{"PUT"}, "/api/admin/media-library/cover-strategy", s.hCoverStrategyPut)
+	r.Handle([]string{"GET"}, "/api/admin/media-library/cover-mirrors", s.hCoverMirrorsGet)
+	r.Handle([]string{"POST"}, "/api/admin/media-library/cover-mirrors/retry", s.hCoverMirrorRetry)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/{lib_id}/cover/preview", s.hCoverPreview)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/{lib_id}/cover/render", s.hCoverRender)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/{lib_id}/cover/regenerate", s.hCoverRegenerate)
+	r.Handle([]string{"GET"}, "/api/admin/tasks/transfer-jobs", s.hTasksTransferJobs)
+	r.Handle([]string{"POST"}, "/api/admin/tasks/transfer-jobs/{job_id}/cancel", s.hTasksTransferJobCancel)
+	r.Handle([]string{"GET"}, "/api/admin/tasks/transfer-decision-rounds", s.hTasksDecisionRounds)
+	r.Handle([]string{"GET"}, "/api/admin/tasks/drive-error-summary", s.hTasksDriveErrorSummary)
+
+	// 可见性治理 + 库扫描预设（api/admin_media_governance.py，
+	// require_staff；写审计走 emby 中间件）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/visibility-governance/tasks", s.hVGTasksList)
+	r.Handle([]string{"POST"}, "/api/admin/emby/visibility-governance/tasks/{task_id}/approve", s.hVGTaskReview(true))
+	r.Handle([]string{"POST"}, "/api/admin/emby/visibility-governance/tasks/{task_id}/reject", s.hVGTaskReview(false))
+	r.Handle([]string{"GET"}, "/api/admin/emby/visibility-governance/events", s.hVGEventsList)
+	r.Handle([]string{"GET"}, "/api/admin/emby/library-scan-presets/{library_id}", s.hScanPresetGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/library-scan-presets/{library_id}", s.hScanPresetPut)
+
+	// TMDB 密钥池/镜像/语言/冷却（api/admin_scrape.py TMDB 段，
+	// require_staff）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/tmdb-keys", s.hTmdbKeysGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/tmdb-keys", s.hTmdbKeysSave)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/tmdb-test", s.hTmdbKeysTest)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/tmdb-keys/add", s.hTmdbKeyAdd)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/scrape/tmdb-keys/{index}", s.hTmdbKeyDelete)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/tmdb-keys/cooldown/reset", s.hTmdbCooldownReset)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/tmdb-mirror", s.hTmdbMirrorGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/tmdb-mirror", s.hTmdbMirrorSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/tmdb-language", s.hTmdbLanguageGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/tmdb-language", s.hTmdbLanguageSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/tmdb-poster-language", s.hTmdbPosterLanguageGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/tmdb-poster-language", s.hTmdbPosterLanguageSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/tmdb-key-cooldowns", s.hTmdbCooldownsGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/tmdb-key-cooldowns", s.hTmdbCooldownsSave)
+
+	// 多源元数据（meta-sources）：GET 本体不在 super-only 前缀内
+	// （前缀带尾斜杠只罩 /{source_id}/ 子树），与 Python 同口径。
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/meta-sources", s.hMetaSourcesGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/meta-sources", s.hMetaSourcesSave)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/meta-sources/test", s.hMetaSourcesProbe)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/meta-sources/{source_id}/keys", s.hMetaSourceKeyAdd)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/scrape/meta-sources/{source_id}/keys/{index}", s.hMetaSourceKeyDelete)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/meta-sources/{source_id}/keys/reset", s.hMetaSourceKeyReset)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/meta-sources/{source_id}/test", s.hMetaSourceTest)
+
+	// 扫描/刮削治理（api/admin_scrape.py 其余段，require_staff）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/chase-new", s.hChaseNewGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/chase-new", s.hChaseNewSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/auto-scan", s.hAutoScanGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/auto-scan", s.hAutoScanSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/enrich-none-stats", s.hEnrichNoneStats)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/enrich-field-stats", s.hEnrichFieldStats)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/enrich-progress", s.hEnrichProgress)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/enrich-episode-night", s.hEnrichEpisodeNightGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/enrich-episode-night", s.hEnrichEpisodeNightSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/enrich-episode-fields", s.hEnrichEpisodeFieldsGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/enrich-episode-fields", s.hEnrichEpisodeFieldsSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/enrich-tuning", s.hEnrichTuningGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/enrich-tuning", s.hEnrichTuningSave)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/probe/reset", s.hProbeReset)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/probe/pause", s.hProbePause)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/probe/resume", s.hProbeResume)
+	r.Handle([]string{"GET"}, "/api/admin/emby/items/search", s.hItemsSearch)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/{library_id}/unidentified", s.hLibraryUnidentified)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/items/{item_id}/tmdb-preview", s.hTmdbPreview)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/items/{item_id}/bind-tmdb", s.hTmdbBind)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/items/{item_id}", s.hScrapeItemGet)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/items/{item_id}/lock", s.hScrapeItemLock)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/items/{item_id}/unlock", s.hScrapeItemUnlock)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/tmdb/search", s.hTmdbSearch)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/douban-config", s.hDoubanConfigGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/douban-config", s.hDoubanConfigSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/altmeta-rates", s.hAltmetaRatesGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/altmeta-rates", s.hAltmetaRatesSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/douban-ban-downgrade", s.hDoubanBanDowngradeGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/douban-ban-downgrade", s.hDoubanBanDowngradeSave)
+	r.Handle([]string{"GET"}, "/api/admin/emby/scrape/unified-fallback", s.hUnifiedFallbackGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/scrape/unified-fallback", s.hUnifiedFallbackSave)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/missing-metadata/requeue", s.hMissingRequeue)
+
+	// 人工认亲审查（identify-review，require_staff）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/identify-review/tasks", s.hIrevList)
+	r.Handle([]string{"GET"}, "/api/admin/emby/identify-review/tasks/{task_id}", s.hIrevGet)
+	r.Handle([]string{"POST"}, "/api/admin/emby/identify-review/tasks/{task_id}/bind", s.hIrevBind)
+	r.Handle([]string{"POST"}, "/api/admin/emby/identify-review/tasks/{task_id}/ignore", s.hIrevIgnore)
+	r.Handle([]string{"POST"}, "/api/admin/emby/identify-review/tasks/{task_id}/rerun", s.hIrevRerun)
+
+	// 扫描队列读面/取消 + 库实时状态 + 重刮（D-S4-10）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/scan-queue", s.hScanQueueGet)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/scan-queue/{lib_id}", s.hScanQueueCancel)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/{lib_id}/scan-live", s.hLibraryScanLive)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/libraries/{library_id}/rescrape", s.hRescrape)
+
+	// R-13：GET /api/panel/server（用户端服务器页）。
+	r.Handle([]string{"GET"}, "/api/panel/server", s.hPanelServer)
+
+	// F1 仪表盘聚合。
+	r.Handle([]string{"GET"}, "/api/admin/dashboard/overview", s.hDashboardOverview)
+
 	// G1 长连与通知。
 	r.Handle([]string{"GET"}, "/ws/{user_id}", s.hWS)
 	r.Handle([]string{"POST"}, "/api/notifications/send", s.hNotificationSend)
@@ -351,7 +512,7 @@ func (s *Server) Handler() http.Handler {
 		r.Handle([]string{"POST"}, "/__parity/s4/login-token", s.parityS4LoginToken)
 		r.Handle([]string{"POST"}, "/__parity/s4/bot-status", s.parityS4BotStatus)
 	}
-	return r
+	return s.withEmbyWriteAudit(r)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, req *http.Request, _ map[string]string) {

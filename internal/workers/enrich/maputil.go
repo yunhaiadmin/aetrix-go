@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -51,6 +52,11 @@ func mFloat(m map[string]any, key string) *float64 {
 		return nil
 	}
 	switch v := m[key].(type) {
+	case json.Number:
+		if f, err := v.Float64(); err == nil {
+			return &f
+		}
+		return nil
 	case float64:
 		return &v
 	case int:
@@ -179,6 +185,11 @@ func yearFromAny(v any) *int {
 // anyFloatVal 把 any 形态的评分转 *float64。
 func anyFloatVal(v any) *float64 {
 	switch t := v.(type) {
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			return &f
+		}
+		return nil
 	case float64:
 		return &t
 	case float32:

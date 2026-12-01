@@ -899,3 +899,64 @@ func (s *Service) tgAllowed(ctx context.Context, q Querier, userID int64) bool {
 	}
 	return *allowed
 }
+
+// EmbyBackendGate 对齐 emby_server/portal.ensure_emby_backend_available
+// 的管理端形态（账号卡例外只对用户端 /api/user/emby/server 生效，
+// 管理端路径不适用）：external 模式 → 503；分离 EA 已填地址但未
+// 启用或未连通 → 503。blocked=false 表示放行。S5a 的 require_staff
+// 路由组（媒体库/扫描治理面）共用此一处实现，不许各面另写。
+func (s *Service) EmbyBackendGate(ctx context.Context, q Querier) (int, string, bool) {
+	if q == nil {
+		q = s.deps.Pool
+	}
+	realmID, err := s.activeRealmID(ctx, q)
+	if err != nil {
+		return 0, "", false
+	}
+	cfg := func(base, def string) string {
+		v, err := s.realmConfig(ctx, q, base, &realmID, def)
+		if err != nil {
+			return def
+		}
+		return strings.ToLower(strings.TrimSpace(v))
+	}
+	if cfg("emby_active_mode", "managed_ea") == "external" {
+		return 503, "当前已接入已有 Emby 服，本项目自建媒体库功能已停用", true
+	}
+	managedURL := cfg("emby_managed_url", "")
+	if managedURL != "" &&
+		(cfg("emby_managed_enabled", "") != "true" || cfg("emby_managed_reachable", "") != "true") {
+		return 503, "分离部署的 EA 尚未连接成功，请先部署 EA 并在后台「服务器」页添加它为后端服", true
+	}
+	return 0, "", false
+}
+
+// PlaybackNode 对齐 mount_health.playback_node（当前服）：
+// managed_ea 且已启用 → "ea"；external 且已启用 → "external"；
+// 其余 "panel"。读失败由调用方回落 "panel"（端点 _runtime 口径）。
+func (s *Service) PlaybackNode(ctx context.Context, q Querier) (string, error) {
+	if q == nil {
+		q = s.deps.Pool
+	}
+	realmID, err := s.activeRealmID(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	cfg := func(base, def string) string {
+		v, err := s.realmConfig(ctx, q, base, &realmID, def)
+		if err != nil {
+			return def
+		}
+		return strings.TrimSpace(v)
+	}
+	mode := cfg("emby_active_mode", "")
+	if mode == "managed_ea" &&
+		strings.ToLower(cfg("emby_managed_enabled", "false")) == "true" {
+		return "ea", nil
+	}
+	if mode == "external" &&
+		strings.ToLower(cfg("emby_external_enabled", "false")) == "true" {
+		return "external", nil
+	}
+	return "panel", nil
+}

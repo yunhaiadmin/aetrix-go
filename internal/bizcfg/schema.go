@@ -1,0 +1,679 @@
+package bizcfg
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// 本文件是 business-spec R-18 配置三件套的写侧缺口（S5a 补齐）：
+// config_schema.normalize 的校验引擎 + config_service.save_config
+// 的编排（整批校验→落库/删行→失效）+ config_self_heal 的补种机制
+// （只补缺失、绝不覆盖）。读侧仍走 Reader（全仓唯一带缓存 reader，
+// R-5），不许各包直查/直写 system_configs。
+//
+// 家族登记随消费片增补：S5a 先落 player_blacklist（F6 写面消费）；
+// 其余家族（economy 等）的 spec 表随 S5b/S6/S7 各自消费片登记，
+// 引擎本体一套，不许另写第二套校验。
+
+// ValueError 对齐 config_schema.ConfigValueError（调用方转 400）。
+type ValueError struct{ Msg string }
+
+func (e *ValueError) Error() string { return e.Msg }
+
+// Spec 对齐 config_schema 的 spec 元组：
+// ("int", lo, hi) | ("float", lo, hi[, places]) | ("bool"[, style]) |
+// ("str",) | ("enum", allowed...) | ("raw",) | ("int_list", lo, hi) |
+// ("json_rules",)。
+type Spec struct {
+	Kind    string
+	Lo      float64
+	Hi      float64
+	Places  int // float 小数位上限；-1 = 未声明
+	Style   string
+	Allowed []string
+}
+
+func IntSpec(lo, hi int64) Spec {
+	return Spec{Kind: "int", Lo: float64(lo), Hi: float64(hi), Places: -1}
+}
+func FloatSpec(lo, hi float64) Spec {
+	return Spec{Kind: "float", Lo: lo, Hi: hi, Places: -1}
+}
+func FloatPlacesSpec(lo, hi float64, places int) Spec {
+	return Spec{Kind: "float", Lo: lo, Hi: hi, Places: places}
+}
+func BoolSpec() Spec      { return Spec{Kind: "bool", Places: -1} }
+func BoolDigitSpec() Spec { return Spec{Kind: "bool", Style: "digit", Places: -1} }
+func StrSpec() Spec       { return Spec{Kind: "str", Places: -1} }
+func RawSpec() Spec       { return Spec{Kind: "raw", Places: -1} }
+func EnumSpec(allowed ...string) Spec {
+	return Spec{Kind: "enum", Allowed: allowed, Places: -1}
+}
+func IntListSpec(lo, hi int64) Spec {
+	return Spec{Kind: "int_list", Lo: float64(lo), Hi: float64(hi), Places: -1}
+}
+func JSONRulesSpec() Spec { return Spec{Kind: "json_rules", Places: -1} }
+
+var boolTrueWords = map[string]bool{"1": true, "true": true, "yes": true, "on": true}
+var boolFalseWords = map[string]bool{"0": true, "false": true, "no": true, "off": true}
+
+// pyStr 对齐 Python str() 对 JSON 标量的渲染（本包自带一份，
+// 与 biz.PyStr 同口径；包间不许反向 import）。
+func pyStr(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return "None"
+	case string:
+		return t
+	case bool:
+		if t {
+			return "True"
+		}
+		return "False"
+	case json.Number:
+		return pyNumStr(t.String())
+	case float64:
+		return pyFloatStr(t)
+	case float32:
+		return pyFloatStr(float64(t))
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case int32:
+		return strconv.FormatInt(int64(t), 10)
+	default:
+		return ""
+	}
+}
+
+func pyNumStr(raw string) string {
+	if !strings.ContainsAny(raw, ".eE") {
+		return raw
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return raw
+	}
+	return pyFloatStr(f)
+}
+
+func pyFloatStr(f float64) string {
+	if f == float64(int64(f)) && f < 1e16 && f > -1e16 {
+		return strconv.FormatFloat(f, 'f', 1, 64)
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+// numParts 把 JSON 数字拆成 (是否整数, 整数值, 浮点值)。
+func numParts(v any) (isNum bool, isInt bool, i int64, f float64) {
+	switch t := v.(type) {
+	case json.Number:
+		if n, err := strconv.ParseInt(t.String(), 10, 64); err == nil {
+			return true, true, n, float64(n)
+		}
+		if fv, err := strconv.ParseFloat(t.String(), 64); err == nil {
+			return true, false, 0, fv
+		}
+	case int:
+		return true, true, int64(t), float64(t)
+	case int64:
+		return true, true, t, float64(t)
+	case int32:
+		return true, true, int64(t), float64(t)
+	case float64:
+		return true, t == math.Trunc(t), int64(t), t
+	case float32:
+		fv := float64(t)
+		return true, fv == math.Trunc(fv), int64(fv), fv
+	}
+	return false, false, 0, 0
+}
+
+// Normalize 对齐 config_schema.normalize：返回落库字符串；
+// nil（*string 的 nil）表示「未设置」（调用方删行）。
+func Normalize(key string, spec Spec, value any, boolStyle string) (*string, error) {
+	kind := spec.Kind
+	if kind == "raw" {
+		if value == nil {
+			return nil, nil
+		}
+		s := pyStr(value)
+		return &s, nil
+	}
+	if value == nil {
+		return nil, nil
+	}
+	if s, ok := value.(string); ok && strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	switch kind {
+	case "bool":
+		style := spec.Style
+		if style == "" {
+			style = boolStyle
+		}
+		if b, ok := value.(bool); ok {
+			if style == "digit" {
+				if b {
+					s := "1"
+					return &s, nil
+				}
+				s := "0"
+				return &s, nil
+			}
+			if b {
+				s := "true"
+				return &s, nil
+			}
+			s := "false"
+			return &s, nil
+		}
+		if isNum, isInt, i, _ := numParts(value); isNum && isInt && (i == 0 || i == 1) {
+			if style == "digit" {
+				s := strconv.FormatInt(i, 10)
+				return &s, nil
+			}
+			if i == 1 {
+				s := "true"
+				return &s, nil
+			}
+			s := "false"
+			return &s, nil
+		}
+		s := strings.ToLower(strings.TrimSpace(pyStr(value)))
+		if boolTrueWords[s] {
+			if style == "digit" {
+				r := "1"
+				return &r, nil
+			}
+			r := "true"
+			return &r, nil
+		}
+		if boolFalseWords[s] {
+			if style == "digit" {
+				r := "0"
+				return &r, nil
+			}
+			r := "false"
+			return &r, nil
+		}
+		return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是开关值（true/false 或 1/0）", key)}
+	case "str":
+		s := pyStr(value)
+		return &s, nil
+	case "enum":
+		s := strings.TrimSpace(pyStr(value))
+		for _, a := range spec.Allowed {
+			if s == a {
+				return &s, nil
+			}
+		}
+		return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是 (%s) 之一", key, pyTupleStr(spec.Allowed))}
+	case "json_rules":
+		return NormalizePlayerBlacklistRules(value)
+	}
+	lo, hi := spec.Lo, spec.Hi
+	switch kind {
+	case "int":
+		if _, isBool := value.(bool); isBool {
+			return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是整数", key)}
+		}
+		var n int64
+		if isNum, isInt, i, f := numParts(value); isNum {
+			if !isInt {
+				_ = f
+				return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是整数", key)}
+			}
+			n = i
+		} else {
+			v, err := strconv.ParseInt(strings.TrimSpace(pyStr(value)), 10, 64)
+			if err != nil {
+				return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是整数", key)}
+			}
+			n = v
+		}
+		if float64(n) < lo || float64(n) > hi {
+			return nil, &ValueError{Msg: fmt.Sprintf("%s 需在 %s~%s 之间", key, pyBoundStr(lo), pyBoundStr(hi))}
+		}
+		s := strconv.FormatInt(n, 10)
+		return &s, nil
+	case "float":
+		if _, isBool := value.(bool); isBool {
+			return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是数字", key)}
+		}
+		raw := strings.TrimSpace(pyStr(value))
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是数字", key)}
+		}
+		if math.IsNaN(f) || f < lo || f > hi {
+			return nil, &ValueError{Msg: fmt.Sprintf("%s 需在 %s~%s 之间", key, pyBoundStr(lo), pyBoundStr(hi))}
+		}
+		if spec.Places >= 0 {
+			s, err := normalizeDecimalPlaces(key, raw, spec.Places)
+			if err != nil {
+				return nil, err
+			}
+			return &s, nil
+		}
+		return &raw, nil
+	case "int_list":
+		raw := strings.ReplaceAll(pyStr(value), "，", ",")
+		var parts []string
+		for _, p := range strings.Split(raw, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				parts = append(parts, p)
+			}
+		}
+		if len(parts) == 0 {
+			return nil, nil
+		}
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			n, err := strconv.ParseInt(p, 10, 64)
+			if err != nil {
+				return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是逗号分隔的整数", key)}
+			}
+			if float64(n) < lo || float64(n) > hi {
+				return nil, &ValueError{Msg: fmt.Sprintf("%s 每项需在 %s~%s 之间", key, pyBoundStr(lo), pyBoundStr(hi))}
+			}
+			out = append(out, strconv.FormatInt(n, 10))
+		}
+		s := strings.Join(out, ",")
+		return &s, nil
+	}
+	return nil, &ValueError{Msg: fmt.Sprintf("%s 类型未知", key)}
+}
+
+// pyBoundStr 对齐 Python f"{lo}" 对 int/float 边界的渲染。
+func pyBoundStr(f float64) string {
+	if f == math.Trunc(f) && math.Abs(f) < 1e16 {
+		return strconv.FormatInt(int64(f), 10)
+	}
+	return pyFloatStr(f)
+}
+
+// pyTupleStr 对齐 Python 元组的 repr（enum 错误文案用）：
+// 元素走 repr（单引号，含单引号时转义/改双引号）。
+func pyTupleStr(items []string) string {
+	var b strings.Builder
+	b.WriteByte('(')
+	for i, s := range items {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(pyReprStr(s))
+	}
+	if len(items) == 1 {
+		b.WriteByte(',')
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+// pyReprStr 对齐 Python repr(str) 的常见形态。
+func pyReprStr(s string) string {
+	q := '\''
+	if strings.ContainsRune(s, '\'') && !strings.ContainsRune(s, '"') {
+		q = '"'
+	}
+	var b strings.Builder
+	b.WriteRune(q)
+	for _, c := range s {
+		switch {
+		case c == q || c == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(c)
+		case c == '\n':
+			b.WriteString("\\n")
+		case c == '\r':
+			b.WriteString("\\r")
+		case c == '\t':
+			b.WriteString("\\t")
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, "\\x%02x", c)
+		default:
+			b.WriteRune(c)
+		}
+	}
+	b.WriteRune(q)
+	return b.String()
+}
+
+// normalizeDecimalPlaces 对齐 Decimal 小数位校验 + 归一化
+// （"0.10"→"0.1"、"2.00"→"2"）。
+func normalizeDecimalPlaces(key, raw string, places int) (string, error) {
+	// 小数位数 = 小数点后有效位数（含尾零，按 Decimal 指数语义：
+	// Decimal("0.10").as_tuple().exponent == -2 → 2 位）。
+	mant := raw
+	exp := 0
+	if i := strings.IndexAny(mant, "eE"); i >= 0 {
+		e, err := strconv.Atoi(mant[i+1:])
+		if err != nil {
+			return "", &ValueError{Msg: fmt.Sprintf("%s 必须是数字", key)}
+		}
+		exp = e
+		mant = mant[:i]
+	}
+	frac := 0
+	if i := strings.IndexByte(mant, '.'); i >= 0 {
+		frac = len(mant) - i - 1
+	}
+	digits := frac - exp
+	if digits < 0 {
+		digits = 0
+	}
+	if digits > places {
+		return "", &ValueError{Msg: fmt.Sprintf("%s 最多 %d 位小数", key, places)}
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return "", &ValueError{Msg: fmt.Sprintf("%s 必须是数字", key)}
+	}
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	if s == "" || s == "-0" {
+		s = "0"
+	}
+	return s, nil
+}
+
+// ---- 播放器黑名单规则（config_schema.coerce/normalize_player_blacklist_rules） ----
+
+// BlacklistRule 对齐规则 dict 的键序（label, match, exclude）。
+type BlacklistRule struct {
+	Label   string
+	Match   []string
+	Exclude []string
+}
+
+// CoercePlayerBlacklistRules 对齐 coerce_player_blacklist_rules：
+// strict=true 任一结构问题抛 ValueError；strict=false 跳过坏规则/坏项。
+func CoercePlayerBlacklistRules(value any, strict bool) ([]BlacklistRule, error) {
+	list, ok := value.([]any)
+	if !ok {
+		if strict {
+			return nil, &ValueError{Msg: "player_login_blacklist 必须是规则数组"}
+		}
+		return []BlacklistRule{}, nil
+	}
+	rules := []BlacklistRule{}
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			if strict {
+				return nil, &ValueError{Msg: "player_login_blacklist 每条规则必须是对象"}
+			}
+			continue
+		}
+		patterns := func(field string) ([]string, error) {
+			raw, present := m[field]
+			if !present || raw == nil {
+				return []string{}, nil
+			}
+			arr, ok := raw.([]any)
+			if !ok {
+				if strict {
+					return nil, &ValueError{Msg: fmt.Sprintf("player_login_blacklist 规则的 %s 必须是字符串数组", field)}
+				}
+				return []string{}, nil
+			}
+			out := []string{}
+			for _, p := range arr {
+				ps, ok := p.(string)
+				if !ok {
+					if strict {
+						return nil, &ValueError{Msg: fmt.Sprintf("player_login_blacklist 规则的 %s 必须是字符串数组", field)}
+					}
+					return []string{}, nil
+				}
+				if t := strings.TrimSpace(ps); t != "" {
+					out = append(out, strings.ToLower(t))
+				}
+			}
+			return out, nil
+		}
+		match, err := patterns("match")
+		if err != nil {
+			return nil, err
+		}
+		exclude, err := patterns("exclude")
+		if err != nil {
+			return nil, err
+		}
+		label := ""
+		if lv, present := m["label"]; present && lv != nil {
+			label = pyStr(lv)
+		}
+		rules = append(rules, BlacklistRule{Label: label, Match: match, Exclude: exclude})
+	}
+	return rules, nil
+}
+
+// NormalizePlayerBlacklistRules 对齐 normalize_player_blacklist_rules：
+// JSON 文本或已解析 list → canonical JSON 文本（json.dumps
+// ensure_ascii=False、默认分隔符 ", " / ": "）。
+func NormalizePlayerBlacklistRules(value any) (*string, error) {
+	if s, ok := value.(string); ok {
+		dec := json.NewDecoder(strings.NewReader(s))
+		dec.UseNumber()
+		var parsed any
+		if err := dec.Decode(&parsed); err != nil {
+			return nil, &ValueError{Msg: "player_login_blacklist 必须是合法的 JSON 数组"}
+		}
+		value = parsed
+	}
+	rules, err := CoercePlayerBlacklistRules(value, true)
+	if err != nil {
+		return nil, err
+	}
+	out := DumpPyJSONRules(rules)
+	return &out, nil
+}
+
+// DumpPyJSONRules 把规则列渲染成 Python json.dumps 的 canonical
+// 文本（键序 label/match/exclude、分隔符带空格、非 ASCII 原样）。
+func DumpPyJSONRules(rules []BlacklistRule) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, r := range rules {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString("{\"label\": ")
+		b.WriteString(dumpPyStr(r.Label))
+		b.WriteString(", \"match\": ")
+		b.WriteString(dumpPyStrList(r.Match))
+		b.WriteString(", \"exclude\": ")
+		b.WriteString(dumpPyStrList(r.Exclude))
+		b.WriteByte('}')
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+func dumpPyStrList(items []string) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, s := range items {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(dumpPyStr(s))
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+// dumpPyStr 对齐 json.dumps(ensure_ascii=False) 的字符串转义：
+// 只转义 " \ 与控制字符（\n \r \t \b \f 及 \u00XX）。
+func dumpPyStr(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, c := range s {
+		switch c {
+		case '"':
+			b.WriteString("\\\"")
+		case '\\':
+			b.WriteString("\\\\")
+		case '\n':
+			b.WriteString("\\n")
+		case '\r':
+			b.WriteString("\\r")
+		case '\t':
+			b.WriteString("\\t")
+		case '\b':
+			b.WriteString("\\b")
+		case '\f':
+			b.WriteString("\\f")
+		default:
+			if c < 0x20 {
+				fmt.Fprintf(&b, "\\u%04x", c)
+			} else {
+				b.WriteRune(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// ParseRulesJSON 是运行时读侧：把已存 JSON 文本解析成 any
+// （供 CoercePlayerBlacklistRules strict=false 消费）。
+func ParseRulesJSON(raw string) (any, error) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// ---- 家族登记 + save_config 编排（config_service.save_config） ----
+
+// Schemas 是家族名 → 校验注册表（config_service.SCHEMAS 的 Go 侧
+// 登记点，随消费片增补；S5a 先落 player_blacklist）。
+var Schemas = map[string]map[string]Spec{
+	"player_blacklist": {
+		"player_login_blacklist": JSONRulesSpec(),
+	},
+}
+
+// SaveConfig 对齐 config_service.save_config：整批先校验（任一
+// 非法整批拒绝、不落库），非空值经 store.write_values 语义落库
+// （description 仅新行），空值（Normalize 回 nil）删行；写后失效
+// 本进程缓存。事务边界由调用方的 q 决定（传 tx 则随调用方提交）。
+// 返回实际处理的键列表（输入序）。
+func (r *Reader) SaveConfig(ctx context.Context, q Querier, schema string, values []KeyValue, descriptions map[string]string) ([]string, error) {
+	specs, ok := Schemas[schema]
+	if !ok {
+		return nil, &ValueError{Msg: fmt.Sprintf("未知的配置家族：%s", schema)}
+	}
+	type normKV struct {
+		key string
+		val *string
+	}
+	norm := make([]normKV, 0, len(values))
+	for _, kv := range values {
+		spec, ok := specs[kv.Key]
+		if !ok {
+			return nil, &ValueError{Msg: fmt.Sprintf("%s 家族未知配置键：%s", schema, kv.Key)}
+		}
+		style := "word"
+		if spec.Kind == "bool" && spec.Style != "" {
+			style = spec.Style
+		}
+		v, err := Normalize(kv.Key, spec, kv.Value, style)
+		if err != nil {
+			return nil, err
+		}
+		norm = append(norm, normKV{key: kv.Key, val: v})
+	}
+	now := wallNow()
+	var delKeys []string
+	for _, kv := range norm {
+		if kv.val != nil {
+			desc := descriptions[kv.key]
+			if _, err := q.Exec(ctx,
+				`INSERT INTO system_configs (key, value, description, updated_at)
+				 VALUES ($1, $2, $3, $4)
+				 ON CONFLICT (key) DO UPDATE
+				 SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+				kv.key, *kv.val, desc, now); err != nil {
+				return nil, err
+			}
+		} else {
+			delKeys = append(delKeys, kv.key)
+		}
+	}
+	if len(delKeys) > 0 {
+		if _, err := q.Exec(ctx,
+			`DELETE FROM system_configs WHERE key = ANY($1)`, delKeys); err != nil {
+			return nil, err
+		}
+	}
+	keys := make([]string, 0, len(norm))
+	for _, kv := range norm {
+		keys = append(keys, kv.key)
+		r.Invalidate(kv.key)
+	}
+	return keys, nil
+}
+
+// KeyValue 是 SaveConfig 的一对输入（保输入序，对齐 Python dict 序）。
+type KeyValue struct {
+	Key   string
+	Value any
+}
+
+// ---- 自愈补种（config_self_heal.heal_system_config 的机制面） ----
+
+// SeedItem 是一条默认值登记（key, 默认值, 说明）。
+type SeedItem struct {
+	Key         string
+	Value       string
+	Description string
+}
+
+// SeedMissing 对齐 heal_system_config 的 _insert_missing：只插入
+// 库里没有的键，绝不覆盖已有行；返回实际补入的键。异常由调用方
+// 记日志消化（Python 口径：自愈失败不阻断启动）。
+func (r *Reader) SeedMissing(ctx context.Context, q Querier, items []SeedItem) ([]string, error) {
+	if q == nil {
+		q = r.pool
+	}
+	var inserted []string
+	now := wallNow()
+	for _, it := range items {
+		var exists bool
+		err := q.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM system_configs WHERE key = $1)`,
+			it.Key).Scan(&exists)
+		if err != nil {
+			return inserted, err
+		}
+		if exists {
+			continue
+		}
+		tag, err := q.Exec(ctx,
+			`INSERT INTO system_configs (key, value, description, updated_at)
+			 VALUES ($1, $2, $3, $4) ON CONFLICT (key) DO NOTHING`,
+			it.Key, it.Value, it.Description, now)
+		if err != nil {
+			return inserted, err
+		}
+		if tag.RowsAffected() == 1 {
+			inserted = append(inserted, it.Key)
+		}
+	}
+	return inserted, nil
+}
+
+var _ = pgx.ErrNoRows
