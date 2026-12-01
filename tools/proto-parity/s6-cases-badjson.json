@@ -1,0 +1,22 @@
+[
+ {
+  "name": "d-badjson-failopen",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.13.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Popcorn\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "{not json"
+  }
+ }
+]

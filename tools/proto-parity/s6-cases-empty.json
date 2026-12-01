@@ -1,0 +1,42 @@
+[
+ {
+  "name": "c-popcorn-allowed",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.12.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Popcorn\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[]"
+  }
+ },
+ {
+  "name": "c-infuse-allowed",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.12.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Infuse\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[]"
+  }
+ }
+]

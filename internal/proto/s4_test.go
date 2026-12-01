@@ -257,10 +257,18 @@ func TestPyFloatRepr(t *testing.T) {
 }
 
 func TestProxyClientHost(t *testing.T) {
-	// 直连 127.0.0.1 + XFF：uvicorn 默认改写 client.host 为首项。
+	// 直连 127.0.0.1 + XFF：uvicorn get_trusted_client_address
+	// 自右向左取首个未信任项（旧期望「首项」是误读，S6 对拍
+	// a-xff-logip 以 Python 侧终态实证：多段 XFF 落最右未信任项）。
 	r := httptest.NewRequest(http.MethodPost, "/emby/Sessions/Playing", nil)
 	r.RemoteAddr = "127.0.0.1:1234"
 	r.Header.Set("X-Forwarded-For", "8.8.8.8, 1.1.1.1")
+	if got := proxyClientHost(r); got != "1.1.1.1" {
+		t.Fatalf("proxyClientHost = %q, want 1.1.1.1", got)
+	}
+	// 最右是可信回环时继续左移取客户端项（生产链形态）。
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("X-Forwarded-For", "8.8.8.8, 127.0.0.1")
 	if got := proxyClientHost(r); got != "8.8.8.8" {
 		t.Fatalf("proxyClientHost = %q, want 8.8.8.8", got)
 	}

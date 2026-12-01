@@ -1,0 +1,123 @@
+[
+ {
+  "name": "b-reflix-client",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.11.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Reflix\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[{\"label\": \"爆米花\", \"match\": [\"popcorn\", \"爆米花\", \"filmly\"], \"exclude\": []}, {\"label\": \"Infuse 媒体库模式\", \"match\": [\"infuse\"], \"exclude\": [\"infuse-direct\"]}, {\"label\": \"Reflix\", \"match\": [\"reflix\"], \"exclude\": []}, {\"label\": \"ai-player\", \"match\": [\"ai-player\"], \"exclude\": []}]"
+  }
+ },
+ {
+  "name": "b-aiplayer-ua",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.11.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\"",
+     "User-Agent": "ai-player/0.2.2"
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[{\"label\": \"爆米花\", \"match\": [\"popcorn\", \"爆米花\", \"filmly\"], \"exclude\": []}, {\"label\": \"Infuse 媒体库模式\", \"match\": [\"infuse\"], \"exclude\": [\"infuse-direct\"]}, {\"label\": \"Reflix\", \"match\": [\"reflix\"], \"exclude\": []}, {\"label\": \"ai-player\", \"match\": [\"ai-player\"], \"exclude\": []}]"
+  }
+ },
+ {
+  "name": "b-popcorn-still",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.11.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Popcorn\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[{\"label\": \"爆米花\", \"match\": [\"popcorn\", \"爆米花\", \"filmly\"], \"exclude\": []}, {\"label\": \"Infuse 媒体库模式\", \"match\": [\"infuse\"], \"exclude\": [\"infuse-direct\"]}, {\"label\": \"Reflix\", \"match\": [\"reflix\"], \"exclude\": []}, {\"label\": \"ai-player\", \"match\": [\"ai-player\"], \"exclude\": []}]"
+  }
+ },
+ {
+  "name": "b-infuse-direct-exempt",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.11.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Infuse-Direct\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[{\"label\": \"爆米花\", \"match\": [\"popcorn\", \"爆米花\", \"filmly\"], \"exclude\": []}, {\"label\": \"Infuse 媒体库模式\", \"match\": [\"infuse\"], \"exclude\": [\"infuse-direct\"]}, {\"label\": \"Reflix\", \"match\": [\"reflix\"], \"exclude\": []}, {\"label\": \"ai-player\", \"match\": [\"ai-player\"], \"exclude\": []}]"
+  }
+ },
+ {
+  "name": "b-senplayer-ok",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.11.5",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[{\"label\": \"爆米花\", \"match\": [\"popcorn\", \"爆米花\", \"filmly\"], \"exclude\": []}, {\"label\": \"Infuse 媒体库模式\", \"match\": [\"infuse\"], \"exclude\": [\"infuse-direct\"]}, {\"label\": \"Reflix\", \"match\": [\"reflix\"], \"exclude\": []}, {\"label\": \"ai-player\", \"match\": [\"ai-player\"], \"exclude\": []}]"
+  }
+ },
+ {
+  "name": "b-wrongpw-reflix-401",
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.11.6",
+     "X-Emby-Authorization": "MediaBrowser Client=\"Reflix\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "nope"
+    }
+   }
+  ],
+  "config": {
+   "player_login_blacklist": "[{\"label\": \"爆米花\", \"match\": [\"popcorn\", \"爆米花\", \"filmly\"], \"exclude\": []}, {\"label\": \"Infuse 媒体库模式\", \"match\": [\"infuse\"], \"exclude\": [\"infuse-direct\"]}, {\"label\": \"Reflix\", \"match\": [\"reflix\"], \"exclude\": []}, {\"label\": \"ai-player\", \"match\": [\"ai-player\"], \"exclude\": []}]"
+  }
+ }
+]

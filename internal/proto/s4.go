@@ -233,11 +233,13 @@ func directPeerIP(r *http.Request) string {
 
 // proxyClientHost 对齐 uvicorn ProxyHeadersMiddleware 的默认行为
 // （forwarded-allow-ips 默认 "127.0.0.1"）：直连对端是 127.0.0.1
-// 且带 X-Forwarded-For 时，request.client.host 就是 XFF 首项
-// （不校验是否合法 IP、只取首项去空白）；否则就是直连对端。
-// Python 的 session.remote_addr = request.client.host，走的
-// 正是这条被中间件改写后的值——对拍夹具里直连对端恒为
-// 127.0.0.1，故 XFF 首项会落进 remote_addr（实测 8.8.8.8）。
+// 且带 X-Forwarded-For 时，request.client.host 是 XFF 自右向左
+// 首个不在信任集的主机（get_trusted_client_address，条目先剥
+// 端口；全部可信时取首项；不校验是否合法 IP）；否则就是直连
+// 对端。Python 的 session.remote_addr = request.client.host，
+// 走的正是这条被中间件改写后的值——对拍夹具里直连对端恒为
+// 127.0.0.1（单项 XFF 实测 8.8.8.8 落 remote_addr；多段口径由
+// S6 对拍 a-xff-logip 实证修正，详见 readapi 的同名实现）。
 // 注意与 realClientIP 的区别：后者还认 X-Real-IP 且要求
 // XFF 首项合法，那是 ratelimit.get_client_ip 的口径，只用于守卫。
 func proxyClientHost(r *http.Request) string {
@@ -245,12 +247,44 @@ func proxyClientHost(r *http.Request) string {
 	if peer != "127.0.0.1" {
 		return peer
 	}
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		if first := strings.TrimSpace(strings.SplitN(fwd, ",", 2)[0]); first != "" {
-			return first
+	if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+		if host := uvicornTrustedClient(strings.Join(vals, ", ")); host != "" {
+			return host
 		}
 	}
 	return peer
+}
+
+// uvicornTrustedClient 与 uvicornParseHostPort 与 readapi 的同名
+// 实现逐字同口径（Python 只有一个 request.client.host，Go 侧
+// 两包各持一份 uvicorn 改写模型，改一处必须同步另一处）。
+func uvicornTrustedClient(xff string) string {
+	hosts := strings.Split(xff, ",")
+	for i := range hosts {
+		hosts[i] = strings.TrimSpace(hosts[i])
+	}
+	for i := len(hosts) - 1; i >= 0; i-- {
+		if host := uvicornParseHostPort(hosts[i]); host != "127.0.0.1" {
+			return host
+		}
+	}
+	return uvicornParseHostPort(hosts[0])
+}
+
+func uvicornParseHostPort(v string) string {
+	if strings.HasPrefix(v, "[") {
+		if end := strings.Index(v, "]"); end >= 0 {
+			return v[1:end]
+		}
+		return v
+	}
+	if strings.Count(v, ":") == 1 {
+		host, port, _ := strings.Cut(v, ":")
+		if _, err := strconv.Atoi(port); err == nil {
+			return host
+		}
+	}
+	return v
 }
 
 // infraPeerNets 对齐 ratelimit._INFRA_PEER_NETS（回环/RFC1918/链路本地）。

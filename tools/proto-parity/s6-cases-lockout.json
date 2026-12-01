@@ -1,0 +1,277 @@
+[
+ {
+  "name": "f-account-lock",
+  "config": {
+   "login_lockout_account_max_failures": "3",
+   "login_lockout_ip_max_failures": "100"
+  },
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.1",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6alice",
+     "Pw": "alice-pw-1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "f-ip-lock",
+  "config": {
+   "login_lockout_account_max_failures": "100",
+   "login_lockout_ip_max_failures": "2"
+  },
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6bob",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6erin",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.2",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6bob",
+     "Pw": "bob-pw-2"
+    }
+   }
+  ]
+ },
+ {
+  "name": "f-success-clears",
+  "config": {
+   "login_lockout_account_max_failures": "3",
+   "login_lockout_ip_max_failures": "100"
+  },
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "carol-pw-3"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.3",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6carol",
+     "Pw": "carol-pw-3"
+    }
+   }
+  ]
+ },
+ {
+  "name": "f-disabled",
+  "config": {
+   "login_lockout_enabled": "false",
+   "login_lockout_account_max_failures": "1",
+   "login_lockout_ip_max_failures": "1"
+  },
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6sub",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6sub",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6sub",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.4",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6sub",
+     "Pw": "sub-pw-6"
+    }
+   }
+  ]
+ },
+ {
+  "name": "f-retry-after",
+  "config": {
+   "login_lockout_account_max_failures": "1",
+   "login_lockout_ip_max_failures": "100",
+   "login_lockout_lock_sec": "900"
+  },
+  "steps": [
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.5",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6erin",
+     "Pw": "no"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/Users/AuthenticateByName",
+    "headers": {
+     "X-Forwarded-For": "10.6.16.5",
+     "X-Emby-Authorization": "MediaBrowser Client=\"SenPlayer\", Device=\"Phone\", DeviceId=\"dev-a1\", Version=\"3.2\""
+    },
+    "body": {
+     "Username": "s6erin",
+     "Pw": "erin-pw-5"
+    }
+   }
+  ]
+ }
+]
