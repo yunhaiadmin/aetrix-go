@@ -49,6 +49,10 @@ type MountArgs struct {
 	SniffQuotaPage bool
 	// Drive 非 nil 时启用 Drive 池/熔断/最终 URL 缓存/流内预读。
 	Drive *DriveLeg
+	// StartupStream 是 Drive 腿的起播流式取数器（ServeDrive 按
+	// 本次令牌注入）；挂载腿不用（中继按 UpstreamURL＋Headers
+	// 自建）。nil = Drive 腿不起播取数（行为同既往）。
+	StartupStream SegmentStreamFetcher
 	// OnPickcodeDead 在上游回 403/404/410 且带 X-Pickcode 时调用
 	// （115 直链缓存 + 解析缓存连带失效的挂载侧钩子）；可为 nil。
 	OnPickcodeDead func(pickcode string)
@@ -202,6 +206,8 @@ type teeFeeder struct {
 	bufSeg   int64
 	bufFrom  int64
 	dead     bool
+	// onSeg 在一段投递成功后回调（在途登记前沿推进用）；可为 nil。
+	onSeg func(idx int64)
 }
 
 func (rl *Relay) planTee(identity string, resp *http.Response) *teeFeeder {
@@ -284,7 +290,9 @@ func (t *teeFeeder) feed(chunk []byte) {
 		t.pos += take
 		if inSeg+take == exp {
 			if t.bufFrom == 0 && int64(len(t.buf)) == exp {
-				t.hot.SubmitSegment(t.identity, idx, t.buf, t.total, t.gen)
+				if t.hot.SubmitSegment(t.identity, idx, t.buf, t.total, t.gen) && t.onSeg != nil {
+					t.onSeg(idx)
+				}
 			}
 			t.buf = t.buf[:0]
 		}
@@ -363,11 +371,32 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	mountPrefetch := args.HotIdentity != "" && args.Drive == nil
 
-	if identity != "" && rl.tryHotCache(w, identity, rangeHeader, args.MediaType) {
-		if mountPrefetch {
-			rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+	// 起播取数器：挂载腿按上游 URL＋forward 头自建；Drive 腿用
+	// 调用方注入的（ServeDrive 按本次令牌构造），未注入则不起播。
+	var startupStream SegmentStreamFetcher
+	if identity != "" {
+		switch {
+		case args.Drive == nil:
+			rawurl, fwd := args.UpstreamURL, forward
+			startupStream = func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+				return rl.fetchMountRangeStream(ctx, rawurl, fwd, start, end, emit)
+			}
+		case args.StartupStream != nil:
+			startupStream = args.StartupStream
 		}
-		return nil
+	}
+
+	if identity != "" {
+		// 起播合并等待：所需分段正在被渐进取数取回途中时有界等待
+		// 落盘，避免并发 Range 各开一条上游流（relay-startup-boost）。
+		rl.awaitInflightSegments(ctx, identity, rangeHeader)
+		if rl.tryHotCache(w, identity, rangeHeader, args.MediaType) {
+			if mountPrefetch {
+				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+			}
+			rl.maybeStartupFetch(identity, startupStream)
+			return nil
+		}
 	}
 
 	p := rl.mountPool
@@ -455,16 +484,67 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 	if identity != "" {
 		tee = rl.planTee(identity, resp)
 	}
+	var teeClaim *segClaim
+	if tee != nil {
+		// 起播大窗与跨请求预读提前到与出流并发调度（不再等本次
+		// 响应流完）：起播窗逐段落盘、预读窗随后接续
+		// （relay-startup-boost；调度本身有 single-flight 兜底）。
+		rl.maybeStartupFetch(identity, startupStream)
+		if mountPrefetch {
+			rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+		}
+		// 本流覆盖分段登记为渐进在途：并发 Range 可合并等待本流
+		// 逐段投递的字节，不必另开上游流。
+		teeClaim = rl.claimPassthrough(identity, tee, rangeHeader)
+	}
 
 	setPassthroughHeaders(w, resp, args.MediaType, rl.cfg)
 	w.WriteHeader(resp.StatusCode)
 
 	rl.pumpBody(ctx, w, resp, prelude, tee, args.Drive != nil)
+	teeClaim.Release()
 
-	if mountPrefetch {
-		rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
-	}
 	return nil
+}
+
+// awaitInflightSegments 起播合并等待（relay-startup-boost）：带
+// Range 的请求若所需分段正在被渐进取数取回途中，有界等待其落盘
+// 再走命中判定；后缀 Range（尾部索引等）与整文件请求不等待，
+// 等待失败照旧透传（fail-open）。
+func (rl *Relay) awaitInflightSegments(ctx context.Context, identity, rangeHeader string) {
+	hot := rl.hot
+	if hot == nil || rl.cfg.StartupWait <= 0 || rangeHeader == "" || RangeIsSuffix(rangeHeader) {
+		return
+	}
+	if !hot.Enabled() || hot.MaxBytes() <= 0 {
+		return
+	}
+	meta := hot.GetMeta(identity)
+	if meta == nil {
+		return
+	}
+	start, end, ok := ParseRange(rangeHeader, meta.TotalSize)
+	if !ok {
+		return
+	}
+	first, last := start/SegmentSize, end/SegmentSize
+	if last-first+1 > 512 {
+		return
+	}
+	hot.AwaitSegments(ctx, identity, meta, first, last, rl.cfg.StartupWait)
+}
+
+// claimPassthrough 把本次透传流覆盖的分段登记为渐进在途，并把
+// tee 的逐段投递接到前沿推进上；登记由调用方在流结束后 Release。
+// Range 解析失败（畸形/多段，上游处置口径）不登记、回 nil。
+func (rl *Relay) claimPassthrough(identity string, tee *teeFeeder, rangeHeader string) *segClaim {
+	start, end, ok := ParseRange(rangeHeader, tee.total)
+	if !ok {
+		return nil
+	}
+	claim := rl.hot.ClaimSegments(identity, start/SegmentSize, end/SegmentSize, true)
+	tee.onSeg = claim.Advance
+	return claim
 }
 
 // readFirstChunk 读一块（至多 ReadChunk）：返回读到的字节；err 非 nil
