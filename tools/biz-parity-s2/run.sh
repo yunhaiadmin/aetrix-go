@@ -16,6 +16,7 @@ GO=$HOME/workspace/tools/go1.27.1/bin/go
 export CEDAR_REF=$HOME/workspace/tmp/cedar-ref
 export TMPDIR=$HOME/workspace/.gotmp GOTMPDIR=$HOME/workspace/.gotmp
 export GOCACHE=$HOME/workspace/.gocache
+export GOPATH=$HOME/workspace/.gopath
 export SECRET_KEY=biz-parity-secret
 export TRUSTED_PROXIES=127.0.0.1
 mkdir -p "$FIX"
@@ -58,6 +59,7 @@ $PGBIN/psql -h 127.0.0.1 -p 54399 -U postgres -d postgres -tAc \
   "CREATE ROLE \"$PGUSER\" LOGIN SUPERUSER" > /dev/null 2>&1 || true
 PLAIN="postgresql://$PGUSER:x@127.0.0.1:54399"
 BASE="postgresql+psycopg2://$PGUSER:x@127.0.0.1:54399"
+export PLAIN BASE
 
 $PY - <<'EOF'
 import os
