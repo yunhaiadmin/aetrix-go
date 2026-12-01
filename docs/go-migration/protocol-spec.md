@@ -782,3 +782,95 @@ HTTP 驱动 tools/proto-parity/harness/s5_parity.py（逐用例重置→打旧�
 - S6 对拍定稿复跑：八轮 77/77（单次全量，见 17.2）。
 - 工具链注记：本机既有 ~/workspace/tools/go 的源码树损坏（src/internal/abi 混入官方 1.27.1 没有的 4 个 map_* 文件、任何编译报 redeclaration），本批改用从 dl.google.com 下载的官方 go1.27.1（~/workspace/tools/go1.27.1）完成全部构建/测试/对拍。
 - 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排）。
+
+## 18. 第 5 步 S7 实现记录（2026-12-01，流面收口：视频流全链＋字幕＋File/Download）
+
+第 5 步最后一片。施工在本机完成（worktree + 官方 Go 1.27.1），对拍环境在本机（便携 PG/Redis，见 18.2）。本片只出草稿 PR 的料，不接生产灰度。
+
+### 18.1 实现
+
+覆盖端点（/emby 前缀与裸路径双注册，GET 形）：
+
+- 视频流：`/Videos/{id}/stream`（大写主路由）、显式后缀组 `stream.{mkv|mp4|strm|avi|mov|ts|m2ts|webm|flv|wmv|mpeg}`（仅 /emby 系，大小写各一份）、通用 `stream.{container}`、裸流 `/videos/{id}/stream`（容器未知 404）、HLS 全捕获 `/Videos|videos/{id}/{transcode_path:path}`（`stream.` 前缀委派主流、其余先鉴权后 404「服务端转码已移除，请使用直连播放」）。
+- 字幕：`{media_source_id}/Subtitles/{idx}/Stream.{fmt}`、`subtitles/{idx}/Stream.{fmt}` 及各自 `{start_ticks}` 变体共 8 形态（ticks 被忽略、投完整字幕）。
+- `/Items/{id}/File`、`/Items/{id}/Download`；外加 §2A 未列的 mangled 播放地址修复路由 `/emby{scheme}://{embedded}`（嵌回主机在已签发名单内才 302 还原）。
+
+实现文件（internal/proto/s7*.go、internal/workers/redismini_s7.go；relay 仅加 OnFinalURL 捕获钩子供描述符落存）：
+
+- `s7_stream.go`：video_stream 全链逐序移植——fastpath 续段（描述符＋sign/grant 复核）→ 付费墙 → 资格门（403 先记 gate_reject）→ path_auth → referer → stream_limits → 源健康 → 变体解析（mismatch 404／未知 404／不可用 409）→ Drive 选路与交付计划腿 → 转存门禁段（配额探测/改道/409 族）→ shared_quota_pace → 显式变体（byos direct/relay、usercopy relay）→ byos:// 路径中继 → 共享 Drive 中继（QuotaPageError 处置、502/403 换线）→ 挂载直读 → fast302（exists 复核＋副本对账）→ _play_target 回落＋变体不变量 → url/local 出流。流量门两口径分开：egress 替换按归属用户、起播拦截按请求用户本人。
+- `s7_target.go`：mounts 解析面全移植（能力门、解析缓存与 .strm 剥/挂 Bearer、身份锚、playback_security 三校验、local/rclone/drive 提供者、mount_serving 直读、cdn.cache_control_for）。
+- `s7_serve.go`：serve_file（手工 Range 口径：`bytes=(\d*)-(\d*)` match 取首段、50MiB 默认窗、同文件 3 路租约、FUSE 去 Content-Length）与 Starlette 1.10 FileResponse 全语义（md5 ETag、多段合并 multipart、If-Range、400/416 纯文本形）；中继出口进程内直调 relay.Relay（见 18.4）＋ egress 403 替换与分腿计量。
+- `s7_subtitles.go`：render_subtitle 全移植（decode_text 编码链、srt/vtt/ass 转换、外挂三来源序、内封 ffmpeg 抽取＋缓存、PGS 415）；只过付费墙第一层（DV-2 口径保留，G 轮矩阵单独验）。
+- `s7_gates.go`：check_referer（直查配置行）、path_auth 三层、stream_limits（表优先 60 秒缓存＋Redis Lua 租约、fail-open）、shared_quota_pace（Redis/内存双实现同序）、play_start/watch/traffic 三计量面（异步批量落库与 Python 同节拍）。
+- `s7_drive.go`/`s7_oauth.go`/`s7_transfer2.go`：exists 双层缓存＋rapid-retry、drive_oauth 令牌面（解封/刷新/落态）、ensure_user_copy_public（DV-24 收口，见 18.5）、quota signal/decision、stream-resolve 描述符存取、download_allowed。
+
+对拍抓到的真实口径（与施工前调研笔记有出入、以实证为准）：
+
+- **media_type 只认原始 container 列**（api.py:7740 `video/{item.container}` 或 `video/mp4`）；扩展名推导只用于裸流后缀判定，不进 media_type（A10 实测：无 container 的 mkv 文件 Python 回 video/mp4）。
+- **File/Download 的 302 是裸 RedirectResponse**：不带 video_stream 直链出口的 DIRECT_REDIRECT_HEADERS（A28 实测 Python 无 Cache-Control 头）。
+- **Starlette FileResponse 的 400/416 是独立 PlainTextResponse**：不带 FileResponse 的 stat 头（ETag/Last-Modified/Accept-Ranges/Content-Disposition 全无，A23 实测）。
+- **download_allowed 的全局开关 Python 直查 DB 无缓存**（subscriptions._config_value）；Go 若走 readapi 60 秒配置缓存会漏检刚改的开关——本片改为直查（A26 实测抓出）。
+- **_play_target 自带 resolve 事件**：无 user_id；错误 kind 三分（auth/mount_unavailable/resolve_error）；成功时 mount_relay/local_file 变体按变体名记 method。video_stream/File/Download 共用此收口（D/E 轮事件面实测）。
+- **REDIS_ENABLED=true 是 cedar 的 Redis 总闸**（database.py，缺省关）：夹具不开则 Python 侧 get_redis() 恒 None——stream_limits fail-open、pace 走内存、CacheManager 走内存回退，与生产口径不符；S7 运行脚本对 Python 进程显式开启（C 轮首跑抓出）。
+- **HLS 是 {transcode_path:path} 全捕获**：字幕形态不合的路径在 FastAPI 里是「路由未命中」落 HLS（先鉴权后转码 404），Go 侧字幕分发失败同口径回落、并以 {transcode_path...} 多段通配等价实现全捕获（G16/A34 实测）。
+- 夹具工程两条：种子媒体文件只写一次（mtime 派生 ETag/Last-Modified，重写即假阳性）；流量面是 30 秒批落库＋跨例 pending 串扰面，只在自成一轮的 snap_traffic 用例里比（T 轮）。
+
+### 18.2 对拍
+
+环境：便携 PostgreSQL 16.15（deb 解包、用户命名空间 nobody 运行，127.0.0.1:54399/proto_parity＋pg_trgm）、便携 Redis 7.0.15（16399）、venv（cedar backend/requirements，FastAPI 0.165.0/Starlette 1.10.0）、CEDAR_REF = cedar-stack GitHub main 克隆（ac17feb9）。假上游 harness/fake_upstream.py（rcd 形态：单 Range 206/416、重定向链、.strm 侧车、确定性字节 s7_media）。驱动 harness/s7_parity.py：逐例进程内重跑 s7_seed 回基线＋用例 config/sql/redis 覆盖 → 同请求序打旧/新 → 比对状态码＋关键头子集（Content-Type/Range/Accept-Ranges/Length/ETag/Last-Modified/Cache-Control/Disposition/Location/X-Error-Code/X-Accel-Buffering；Retry-After ±2s；multipart boundary 归一化）＋体（JSON 深比/字节比）＋六面终态快照（play_start 事件、play_access 事件、watch 活动、流量日账、转存变体、转存工单；时间戳/毫秒列剔除，detail JSON 解析后深比）。轮间重启双服务。一键脚本 run-proto-parity-s7.sh。
+
+| 轮 | 范围 | 用例 | 结果 |
+|---|---|---|---|
+| A | 本地 serve_file Range 矩阵＋File/Download＋基础门禁＋HLS | s7-cases.json 33 | PASS |
+| B | referer 白名单＋path_auth 三层 | s7-cases-gates.json 7 | PASS |
+| C | stream_limits 目录租约（1 路上限＋异设备拒绝） | s7-cases-limits.json 2 | PASS |
+| D | 挂载中继（全量/区间/后缀/超界/上游 404/直读/strm/停用挂载） | s7-cases-relay.json 10 | PASS |
+| E | Drive 确定性子集（direct 关：凭据 503/变体形/byos/usercopy/转存中） | s7-cases-drive.json 9 | PASS |
+| F | Drive（direct 开：fast302 exists 503/显式中继/byos 直链公开失败） | s7-cases-direct.json 4 | PASS |
+| G | 字幕（格式×目标 fmt 矩阵/GBK/内封抽取/PGS/别名/ticks/DV-2 格） | s7-cases-subs.json 16 | PASS |
+| H | 源健康隐藏（LIBRARY_SOURCE_HEALTH_ENABLED=1） | s7-cases-health.json 2 | PASS |
+| I | fastpath 描述符续段（植入 drive_final：命中/sign 拒/无 grant） | s7-cases-fastpath.json 3 | PASS |
+| T | 流量计量面（erin 非起播区间字节落账） | s7-cases-traffic.json 1 | PASS |
+
+合计 87/87 PASS（定稿单次全量复跑）。A 轮首跑 11/33，失败全为实证口径差（见 18.1 实证清单）与夹具伪影（mtime/配置残留/流量串扰），逐项修正后全轮通过；其间另抓到两个 Go 真 bug：buildProvider 的 derived 自引用设在值副本上（strm 读文本恒 404）、downloadAllowed 误走缓存（均已修并由对应用例钉住）。
+
+回归抽查（同夹具）：S6 A 轮 52/52、S5 A 轮 28/28（S5 脚本为 muse 时代硬编码路径，本机以路径适配副本运行，仅环境适配、未改仓库脚本）。
+
+未覆盖（夹具无真 Google/115/139，代码逐字移植、登记 DV-38/DV-39）：Drive 中继字节成功路、fast302 的 302 成功路、usercopy 公开授权成功路、115/139 活解析路；DV-2 的「过第一层、不过第二层」深格以 dave 字幕 200＋bob 403 覆盖可构造面，资格门专属拒绝态（play_sign/grant 组合）在夹具内不可构造，未逐格验。
+
+### 18.3 基准
+
+本机夹具（1.5 核，假 rcd 本地字节源；热身 20＋采样 200，TTFB 中位/P90，run-proto-bench-s7.sh / harness/bench_s7.py）：
+
+| 用例 | Python TTFB 中位 | Go TTFB 中位 | Go P90 |
+|---|---|---|---|
+| local-range（本地区间读） | 41.1ms | 1.5ms | 2.4ms |
+| relay-range（挂载区间读） | 79.9ms | 48.9ms | 501ms |
+| relay-start（bytes=0- 起播） | 114.9ms | 503ms | 510ms |
+| relay-full（bytes=0- 读满） | 107.3ms | 505ms | 519ms |
+
+异常定位（A/B 实证）：relay 开区间慢的全部增量来自第 1 步中继的起播合并等待（AwaitSegments）——同环境以 RELAY_HOT_CACHE_STARTUP_WAIT_MS=0 复测：relay-range 47.0ms（P90 58.6ms）、relay-start 86.4ms、relay-full 86.1ms，Go 四项全快于 Python 链。夹具文件 1.5MB 的尾段（第 1 段、非整段）在等待判定里恒呈「在途→缺口」形态，每次开区间起播吃满 400ms 宽限才 fail-open 透传；该等待是第 1 步已上线机制（生产实测冷门 2160p 起播总时长 5.03s、热态 0.66s，PR #40），本片不改中继内部。§7 判据锚点是第 1 步生产基线：S7 未动中继本体、且把编排→中继的调用改成进程内直调（灰度拓扑下省一跳内网转发），不劣于基线；尾段落盘/等待形态建议第 1 步侧另行复核（见回传未决项）。
+
+### 18.4 强化（§8：流编排与中继同进程化）
+
+- proto 进程内持有 relay.Relay 实例：挂载腿/Drive 腿字节由编排层直调 ServeMount/ServeDrive，不再经内网 HTTP 转发到独立中继进程；热缓存、起播取数、SA failover 全部复用第 1 步同一实现，横切只许一套。
+- 量化：同夹具同请求，编排＋出流全程单进程——local-range TTFB 41.1→1.5ms；relay-range（等待关口径）79.9→47.0ms；等待开的默认口径见 18.3（增量属中继既有等待机制、非同进程化引入）。
+- 本片新增面遵循 Go 最佳实践口径：请求 context 全程透传（抽取 900 秒超时、刷新 30 秒超时等各自有界）、事件/计量走有界 channel＋单 flusher goroutine（满丢弃、不阻塞起播）、note 类钩子 panic recover 隔离、Redis 操作每次有界连接；未引入重型框架。
+
+### 18.5 偏差登记（续 DV 序列）
+
+- **DV-37**：HEAD 语义框架级偏差（S1 起既有、S7 对拍发现）：Starlette 1.10 的 FastAPI GET 路由对 HEAD 回 405（不再自动补 HEAD），Go 侧 getOnly 含 HEAD 回 200——全部切片共有，非 S7 引入。本片按既有 Go 口径保留、A 轮 HEAD 用例撤下。处置：登记，待 parent 定是否全片统一改 405（改 getOnly 影响 S1–S6 既有行为，须全片回归）。
+- **DV-38**：Drive 活路径夹具不可达：中继字节成功路、fast302 的 302 成功路、exists 实查成功路均需真 Google，夹具内只能对到状态码＋确定性文案（如「媒体来源暂不可用：无可用 Drive 凭据」）；_ensure_drive_file_playable 的其余失败文案后缀是底层 httpx 异常原文、跨机不可复现，不做逐字对拍。处置：登记，代码逐字移植，接灰度时以生产同口径复验。
+- **DV-39**：115/139 活解析未移植：Pan115Client 活 API（目录步行＋pickcode＋直链）与 139 sidecar 换链在 Go 侧回响亮 MountError（不静默当空库）；连带 115 媒体库绑定账号一档与「旧明文行顺带密封」写副作用未移植。生产现行无 115/139 挂载（已下线）。处置：登记，随第 6 步凭据/工人面一并定。
+- **DV-40**：drive_oauth 刷新失败的收回分享两钩子（revoke_user_copy_sharing / mark_share_revoke_pending）未移植：Go 侧只落绑定/凭据状态本身。处置：登记，第 6 步补。
+- **DV-41**：playback_risk 的 redirect_302 计数器未移植（302 出口的流量 plays 记次已落 traffic 面，两边 T/A 轮一致）；该计数器只入风险统计、无响应面影响。处置：登记。
+- **DV-42**：MIME 推断口径差：FileResponse 的 Content-Type 与字幕 MIME 在 Python 侧走 mimetypes 平台表，Go 侧用 mime.TypeByExtension＋固定表对齐常用媒体/字幕类型（夹具覆盖形态全等）；冷门扩展名两边可能不同。处置：登记，灰度期如遇冷门容器再补表。
+- **DV-24 收口**：ensure_user_copy_public 已在 S7 落地（mountcreds 解封＋本人令牌＋Drive permissions API 直调＋缓存回核），DV-24 关闭；失败路已对拍（F04：公开授权未完成 503 定式文案），成功路夹具不可达（DV-38）。
+- **DV-18 复核**：stream_limits.release（Stopped 提前释放）仍未移植——释放点在会话/Stopped 面、不在 S7 路由集内；租约靠 TTL 收敛的口径不变，C 轮租约占/拒/刷新已验。
+- **DV-25/DV-26 状态**：maybe_run_play_inline 沿 S5 口径（不当场执行、夹具以 play_inline_transfer_enabled=false 对齐，E09 已验等流＋409）；transfer 深格（failed 重触发预算/waiver 用尽/done 重建等）仍未逐格对拍，留第 6 步账目对拍。
+
+### 18.6 质量门
+
+- go build ./...、go vet ./... 通过；go test ./... 全量通过、0 失败；go test -race ./internal/proto/ ./internal/relay/ ./internal/workers/ 通过；gofmt 本片改动面干净（基线既有的 s5_transfer.go 等未格式化文件非本片引入、未动）。
+- S7 对拍定稿复跑：十轮 87/87；回归抽查 S6 A 52/52、S5 A 28/28。
+- 本片只出草稿 PR，不接生产灰度（切换等 parent 按步序安排）。
