@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,12 +20,29 @@ import (
 // 失败回 nil。
 type segmentFetcher func(ctx context.Context, start, end int64) []byte
 
+// StreamMeta 是流式取数在响应头到达（206 已确认）时经 onMeta 钩子
+// 回传的元信息：Content-Range 解析出的文件总长与校验器。
+type StreamMeta struct {
+	Total        int64
+	ETag         string
+	LastModified string
+	ContentType  string
+}
+
 // SegmentStreamFetcher 流式取数（起播大窗用，relay-startup-boost
 // 新增）：顺序读 [start,end] 并把每个完整分段（按绝对偏移切
 // 1MiB、末段可短）交给 emit；emit 回 false 即中止并回 false。
 // 区间完整读完回 true，任何失败回 false。约定 start 分段对齐
 // （起播恒为 0）。
-type SegmentStreamFetcher func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool
+//
+// onMeta 钩子（relay-startup-converge 新增）：拿到 206 响应后、
+// 读体前调用一次，回传 Content-Range 解析出的总长＋校验器；钩子
+// 回 false 即中止本流并回 false。onMeta 为 nil 表示调用方不关心
+// 元信息（钩子不触发，但读取仍按 Content-Range 的实际区间尾
+// 钳制——上游可回比请求更短的区间，小文件末段据此读满）。
+// Content-Range 缺失/不可解析时无从回传元信息：onMeta 非 nil 的
+// 调用方视为本流失败（回 false）。
+type SegmentStreamFetcher func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool
 
 // startupFetchTimeout 起播大窗取数的总时长上限（后台 goroutine，
 // 与触发它的请求解耦）。
@@ -280,8 +299,12 @@ func (rl *Relay) fetchRangeBytes(ctx context.Context, p *pool, rawurl string, fo
 }
 
 // streamRangeBytes 是流式取数的共用收尾：silent 跟随、只要 206、
-// 按整段逐段 emit（整段读满才回调，不全/出错即 false）。
-func (rl *Relay) streamRangeBytes(ctx context.Context, p *pool, rawurl string, forward http.Header, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+// 按整段逐段 emit（整段读满才回调，不全/出错即 false）。206 的
+// Content-Range 解析出总长后：onMeta 非 nil 时先经钩子回传元信息
+// （钩子拒收、总长非法或 Content-Range 无从解析 → 中止回 false）；
+// 读取区间尾按 Content-Range 的实际尾钳制（上游回短区间时末段按
+// 真实长度读满，不再因读不满整段而整流失败）。
+func (rl *Relay) streamRangeBytes(ctx context.Context, p *pool, rawurl string, forward http.Header, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 	resp, _, _, err := rl.followRedirects(ctx, p, rawurl, forward, true)
 	if err != nil || resp == nil {
 		return false
@@ -289,6 +312,25 @@ func (rl *Relay) streamRangeBytes(ctx context.Context, p *pool, rawurl string, f
 	defer resp.Body.Close()
 	if resp.StatusCode != 206 {
 		return false
+	}
+	if m := contentRangeRe.FindStringSubmatch(strings.TrimSpace(resp.Header.Get("Content-Range"))); m != nil {
+		rangeEnd, _ := strconv.ParseInt(m[2], 10, 64)
+		total, _ := strconv.ParseInt(m[3], 10, 64)
+		if onMeta != nil {
+			if total <= 0 || !onMeta(StreamMeta{
+				Total:        total,
+				ETag:         resp.Header.Get("ETag"),
+				LastModified: resp.Header.Get("Last-Modified"),
+				ContentType:  resp.Header.Get("Content-Type"),
+			}) {
+				return false
+			}
+		}
+		if rangeEnd < end {
+			end = rangeEnd
+		}
+	} else if onMeta != nil {
+		return false // 元信息无从解析：关心元信息的调用方视为失败
 	}
 	remaining := end - start + 1
 	off := start
@@ -312,14 +354,14 @@ func (rl *Relay) streamRangeBytes(ctx context.Context, p *pool, rawurl string, f
 
 // fetchMountRangeStream 是挂载腿的流式取数（streamRangeBytes +
 // 挂载池、同一份 forward 头只换 Range、剔 X-Pickcode）。
-func (rl *Relay) fetchMountRangeStream(ctx context.Context, rawurl string, headers http.Header, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+func (rl *Relay) fetchMountRangeStream(ctx context.Context, rawurl string, headers http.Header, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 	forward := headers.Clone()
 	if forward == nil {
 		forward = http.Header{}
 	}
 	forward.Del("X-Pickcode")
 	forward.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	return rl.streamRangeBytes(ctx, rl.mountPool, rawurl, forward, start, end, emit)
+	return rl.streamRangeBytes(ctx, rl.mountPool, rawurl, forward, start, end, onMeta, emit)
 }
 
 // fetchMountRange 对齐 _fetch_mount_segment_bytes（挂载池、同一份
@@ -365,7 +407,7 @@ func (rl *Relay) fetchDriveRange(ctx context.Context, driveID, fileID, accessTok
 
 // fetchDriveRangeStream 是 Drive 腿的流式取数（池/熔断/限速口径
 // 与 fetchDriveRange 一致，只是逐段 emit）。
-func (rl *Relay) fetchDriveRangeStream(ctx context.Context, driveID, fileID, accessToken string, start, end int64, emit func(idx int64, seg []byte) bool) bool {
+func (rl *Relay) fetchDriveRangeStream(ctx context.Context, driveID, fileID, accessToken string, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 	token := accessToken
 	if token == "" {
 		if rl.tokens == nil {
@@ -389,7 +431,7 @@ func (rl *Relay) fetchDriveRangeStream(ctx context.Context, driveID, fileID, acc
 	if rl.RateLimitHook != nil {
 		rl.RateLimitHook()
 	}
-	return rl.streamRangeBytes(ctx, p, rawurl, forward, start, end, emit)
+	return rl.streamRangeBytes(ctx, p, rawurl, forward, start, end, onMeta, emit)
 }
 
 // scheduleStartup 起播大窗取数（relay-startup-boost）：单条上游
@@ -413,39 +455,163 @@ func (h *HotCache) scheduleStartup(identity string, meta *Meta, stream SegmentSt
 	claim := h.ClaimSegments(identity, 0, lastSeg, true)
 	gen := h.CurrentGeneration(identity)
 	ctx, cancel := context.WithTimeout(context.Background(), startupFetchTimeout)
-	go func() {
-		defer cancel()
-		defer claim.Release()
-		defer func() { _ = recover() }() // 起播取数绝不外抛
-		select {
-		case h.pfSem <- struct{}{}:
-			defer func() { <-h.pfSem }()
-		case <-ctx.Done():
-			return
-		}
-		if h.CurrentGeneration(identity) != gen {
-			return
-		}
-		t0 := time.Now()
-		ok := stream(ctx, 0, winEnd-1, func(idx int64, seg []byte) bool {
-			if h.CurrentGeneration(identity) != gen {
+	go h.runStartup(ctx, cancel, identity, stream, claim, winEnd, meta, gen, nil)
+}
+
+// runStartup 是起播取数的执行体（scheduleStartup 与
+// scheduleStartupCold 共用）：与预读共享并发信号量，逐段投递、
+// 逐段推进在途前沿。fillMeta 非 nil 时是冷启形态：meta 入参为
+// nil，流的 onMeta 回填时经 fillMeta 登记 meta 并把代际切到回填
+// 后的值（以新代际为准）；回填被拒即中止本流（emit 在 meta 到手
+// 前不会被调用，万一被调用也立即中止——不落半截缓存）。
+func (h *HotCache) runStartup(ctx context.Context, cancel context.CancelFunc, identity string, stream SegmentStreamFetcher, claim *segClaim, winEnd int64, meta *Meta, gen int64, fillMeta func(m StreamMeta) (*Meta, int64, bool)) {
+	defer cancel()
+	defer claim.Release()
+	defer func() { _ = recover() }() // 起播取数绝不外抛
+	select {
+	case h.pfSem <- struct{}{}:
+		defer func() { <-h.pfSem }()
+	case <-ctx.Done():
+		return
+	}
+	if h.CurrentGeneration(identity) != gen {
+		return
+	}
+	var onMeta func(m StreamMeta) bool
+	if fillMeta != nil {
+		onMeta = func(m StreamMeta) bool {
+			nm, ng, ok := fillMeta(m)
+			if !ok {
 				return false
 			}
-			landed := h.SegmentPresent(identity, meta, idx)
-			if !landed && h.SubmitSegment(identity, idx, seg, total, gen) {
-				h.notePrefetchFetched()
-				h.notePrefetchBytes(int64(len(seg)))
-				landed = true
-			}
-			if landed {
-				claim.Advance(idx)
-			}
+			meta, gen = nm, ng
 			return true
-		})
-		if ok {
-			h.notePrefetchBlock(time.Since(t0).Milliseconds())
 		}
+	}
+	t0 := time.Now()
+	ok := stream(ctx, 0, winEnd-1, onMeta, func(idx int64, seg []byte) bool {
+		if meta == nil {
+			return false
+		}
+		if h.CurrentGeneration(identity) != gen {
+			return false
+		}
+		landed := h.SegmentPresent(identity, meta, idx)
+		if !landed && h.SubmitSegment(identity, idx, seg, meta.TotalSize, gen) {
+			h.notePrefetchFetched()
+			h.notePrefetchBytes(int64(len(seg)))
+			landed = true
+		}
+		if landed {
+			claim.Advance(idx)
+		}
+		return true
+	})
+	if ok {
+		h.notePrefetchBlock(time.Since(t0).Milliseconds())
+	}
+}
+
+// coldStart 是一次冷启起播流的等待句柄：ready 在 meta 回填成功
+// 或流在回填前退出时关闭（后者 meta 为 nil）；meta 在 ready 关闭
+// 前写入，等待方经 ready 的关闭建立 happens-after 后读取。
+type coldStart struct {
+	ready chan struct{}
+	meta  *Meta
+}
+
+// waitMeta 在预算内等冷启 meta：到手回 meta；流先死/超时/ctx
+// 取消回 nil（调用方回落透传）。
+func (cs *coldStart) waitMeta(ctx context.Context, timeout time.Duration) *Meta {
+	if timeout <= 0 {
+		select {
+		case <-cs.ready:
+			return cs.meta
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-cs.ready:
+		return cs.meta
+	case <-ctx.Done():
+		return nil
+	case <-timer.C:
+		return nil
+	}
+}
+
+// scheduleStartupCold 冷启起播取数（relay-startup-converge）：
+// meta 尚不存在时同步登记 [0, 窗末段] 在途覆盖（single-flight：
+// 并发冷请求共用同一条流、同一句柄），goroutine 内以流式取数器
+// 拉起播窗，onMeta 回填 meta 后走与 planTee 相同的登记口径
+// （NoteValidators；text/html 拒绝；回填后以新代际为准）。取数
+// 区间先按整窗请求，实际读取由取数器按 Content-Range 钳制
+// （小文件末段据此读满）。meta 已存在时回预置句柄（触发竞态的
+// 兜底）；段 0 已被他人在途取数覆盖且无冷启登记时回 nil（调用
+// 方回落既有路径）。
+func (h *HotCache) scheduleStartupCold(identity string, stream SegmentStreamFetcher) *coldStart {
+	window := alignDown(h.cfg.StartupBytes)
+	if window <= 0 || stream == nil {
+		return nil
+	}
+	if meta := h.GetMeta(identity); meta != nil {
+		cs := &coldStart{ready: make(chan struct{}), meta: meta}
+		close(cs.ready)
+		return cs
+	}
+	h.coldMu.Lock()
+	if cs, ok := h.coldStarts[identity]; ok {
+		h.coldMu.Unlock()
+		return cs
+	}
+	if h.segmentCovered(identity, 0) {
+		h.coldMu.Unlock()
+		return nil
+	}
+	cs := &coldStart{ready: make(chan struct{})}
+	h.coldStarts[identity] = cs
+	h.coldMu.Unlock()
+
+	lastSeg := window/SegmentSize - 1
+	claim := h.ClaimSegments(identity, 0, lastSeg, true)
+	gen := h.CurrentGeneration(identity)
+	ctx, cancel := context.WithTimeout(context.Background(), startupFetchTimeout)
+	fill := func(m StreamMeta) (*Meta, int64, bool) {
+		if m.Total <= 0 {
+			return nil, 0, false
+		}
+		if strings.HasPrefix(strings.ToLower(m.ContentType), "text/html") {
+			return nil, 0, false // 与 planTee 同规：异常 HTML 页绝不登记
+		}
+		meta := h.NoteValidators(identity, m.Total, m.ETag, m.LastModified, m.ContentType)
+		if meta == nil {
+			return nil, 0, false
+		}
+		cs.meta = meta
+		close(cs.ready)
+		return meta, h.CurrentGeneration(identity), true
+	}
+	go func() {
+		defer func() {
+			h.coldMu.Lock()
+			if h.coldStarts[identity] == cs {
+				delete(h.coldStarts, identity)
+			}
+			h.coldMu.Unlock()
+			// 流在回填前退出 → 关 ready 让等待方立即回落（fill 成功
+			// 时 ready 已关，select 守卫防重复关闭）。
+			select {
+			case <-cs.ready:
+			default:
+				close(cs.ready)
+			}
+		}()
+		h.runStartup(ctx, cancel, identity, stream, claim, window, nil, gen, fill)
 	}()
+	return cs
 }
 
 // maybeStartupFetch 起播大窗触发（relay-startup-boost）：段 0 未
@@ -467,6 +633,54 @@ func (rl *Relay) maybeStartupFetch(identity string, stream SegmentStreamFetcher)
 		return
 	}
 	hot.scheduleStartup(identity, meta, stream)
+}
+
+// coldStartServe 冷启收敛出流（relay-startup-converge）：identity
+// 的 meta 尚不存在、且本次请求落在起播窗内时，先触发
+// scheduleStartupCold 由起播流回填 meta，再在 StartupWait 预算内
+// 合并等待所需分段并走命中出流——把「探测冷开＋起播窗冷开」并
+// 成一次开流。准入：stream 非 nil、StartupWait>0、非后缀 Range、
+// 起点 < 起播窗、GetMeta==nil；整文件请求（无 Range）不进此路。
+// 任一步失败/超时回 false，调用方回落既有等待/命中/透传路径
+// （fail-open，绝不改变线形行为）。
+func (rl *Relay) coldStartServe(ctx context.Context, w http.ResponseWriter, args MountArgs, identity, rangeHeader string, stream SegmentStreamFetcher) bool {
+	hot := rl.hot
+	if hot == nil || stream == nil || rl.cfg.StartupWait <= 0 {
+		return false
+	}
+	if !hot.Enabled() || hot.MaxBytes() <= 0 {
+		return false
+	}
+	window := alignDown(rl.cfg.StartupBytes)
+	if window <= 0 || rangeHeader == "" || RangeIsSuffix(rangeHeader) {
+		return false
+	}
+	start, ok := rangeStartLoose(rangeHeader)
+	if !ok || start < 0 || start >= window {
+		return false
+	}
+	if hot.GetMeta(identity) != nil {
+		return false
+	}
+	deadline := time.Now().Add(rl.cfg.StartupWait)
+	cs := hot.scheduleStartupCold(identity, stream)
+	if cs == nil {
+		return false
+	}
+	meta := cs.waitMeta(ctx, time.Until(deadline))
+	if meta == nil {
+		return false
+	}
+	s, e, ok := ParseRange(rangeHeader, meta.TotalSize)
+	if !ok {
+		return false
+	}
+	if first, last := s/SegmentSize, e/SegmentSize; last-first+1 <= 512 {
+		if rem := time.Until(deadline); rem > 0 {
+			hot.AwaitSegments(ctx, identity, meta, first, last, rem)
+		}
+	}
+	return rl.tryHotCache(w, identity, rangeHeader, args.MediaType)
 }
 
 // scheduleMountPrefetch 对齐 _schedule_mount_hot_prefetch。

@@ -41,8 +41,8 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			Headers:     hdr,
 			MediaType:   args.MediaType,
 			Drive:       &DriveLeg{CacheKey: "", HotIdentity: identity},
-			StartupStream: func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
-				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, args.AccessToken, start, end, emit)
+			StartupStream: func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
+				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, args.AccessToken, start, end, onMeta, emit)
 			},
 		})
 		if err == nil {
@@ -84,8 +84,8 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			MediaType:      args.MediaType,
 			SniffQuotaPage: true,
 			Drive:          &DriveLeg{CacheKey: "relay:" + args.DriveID + ":" + args.FileID, HotIdentity: identity},
-			StartupStream: func(ctx context.Context, start, end int64, emit func(idx int64, seg []byte) bool) bool {
-				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, token, start, end, emit)
+			StartupStream: func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
+				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, token, start, end, onMeta, emit)
 			},
 		})
 		if err == nil {
