@@ -63,6 +63,10 @@ const (
 	prefetchConcurrencyMax      = 16
 	defaultWarmupBytes          = 32 << 20 // PlaybackInfo 预热 32MB
 	warmupBytesCeil             = 128 << 20
+	defaultStartupBytes         = 16 << 20 // 起播大窗 16MB（relay-startup-boost）
+	startupBytesCeil            = 128 << 20
+	defaultStartupWaitMS        = 4000 // 起播合并等待上限（relay-startup-boost）
+	startupWaitMSCeil           = 30000
 	prefetchMaxTasks            = 16
 	writeQueueSize              = 128
 	generationDictCeil          = 4096
@@ -91,6 +95,11 @@ type Config struct {
 	PrefetchFetchBytes     int64
 	PrefetchConcurrency    int
 	WarmupBytes            int64
+	// 起播大窗字节数（RELAY_HOT_CACHE_STARTUP_BYTES）与请求路径对
+	// 在途分段的有界等待（RELAY_HOT_CACHE_STARTUP_WAIT_MS）；
+	// relay-startup-boost 新增，Python 侧无对应键。
+	StartupBytes int64
+	StartupWait  time.Duration
 
 	// 连接池（streaming.py 的 httpx Limits 口径，两池独立）
 	MountMaxConns   int
@@ -282,6 +291,8 @@ func LoadConfig(c *config.Config) Config {
 		PrefetchFetchBytes:     alignDown(envInt64(c, "RELAY_HOT_CACHE_PREFETCH_FETCH_BYTES", defaultPrefetchFetchBytes, SegmentSize, prefetchFetchBytesCeil)),
 		PrefetchConcurrency:    envInt(c, "RELAY_HOT_CACHE_PREFETCH_CONCURRENCY", defaultPrefetchConcurrency, prefetchConcurrencyMin, prefetchConcurrencyMax),
 		WarmupBytes:            alignDown(envInt64(c, "RELAY_HOT_CACHE_WARMUP_BYTES", defaultWarmupBytes, 0, warmupBytesCeil)),
+		StartupBytes:           alignDown(envInt64(c, "RELAY_HOT_CACHE_STARTUP_BYTES", defaultStartupBytes, 0, startupBytesCeil)),
+		StartupWait:            time.Duration(envInt(c, "RELAY_HOT_CACHE_STARTUP_WAIT_MS", defaultStartupWaitMS, 0, startupWaitMSCeil)) * time.Millisecond,
 
 		MountMaxConns:   mountMax,
 		MountKeepalive:  mountKeep,
