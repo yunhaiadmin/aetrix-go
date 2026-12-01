@@ -301,7 +301,7 @@
 
 ## 12. 未查 / 未知项
 
-1. `media_requests` 与 `movie_requests` 两表的关系与各自读写点未逐行核（R-14）。
+1. ~~`media_requests` 与 `movie_requests` 两表的关系与各自读写点未逐行核（R-14）。~~ **已查清（S3 开工核查，2026-12-01，消项）**：`media_requests` 是已废弃的历史表——`models.py` 的 `MediaRequest` 类 docstring 明写 deprecated（求片已统一走 `movie_requests`，本表不再写入，保留模型仅为兼容历史数据）；全仓除该类定义外零引用；生产实查 0 行。`movie_requests` 是唯一活表（生产 6 行），media_seek / store_requests / servers / 工人全走它。Go 侧两表此前均无引用，S3 只迁 `movie_requests`。
 2. `auto_renew.py` 现行真实行为（是否含任何自动扣款路径）未逐行核（R-20）。
 3. 支付回调现行公网路径、验签算法与订单状态机未逐行核（R-8，S7 前必核）。
 4. 优惠券 quote 端点是否产生预占写（`coupon_usages` 写入时点）未核。
@@ -426,3 +426,47 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - DV-52 三 attestation 格式补齐与否，待真实注册需求出现再定。
 - proto-parity 的 S4/S5 脚本仍是测试机时代硬编码路径（/data/home/*），本片以本机适配副本跑通（env 换 .parity-s7/env.sh、venv 换 .s7venv、便携 Redis 16399、/data/home/smoke-venv 符号链接、proto_parity 库整库重置）；脚本本机化改造建议随后续回归片一并做，避免每片重复适配。
 - bench 仅延迟口径；RSS 与并发口径留灰度期补（同 §13.3）。
+
+## 15. S3 实现记录（求片与外部服务，2026-12-01）
+
+### 15.1 落地范围与包结构
+
+- C 簇全 44 条端点：用户端求片 14（`/api/user/media-seek/*`）、管理端求片 7（`/api/admin/media-seek*`）、想看商店面 4（`/api/user/store/requests*`、`/api/admin/store/requests`）、外部服务管理 15（`/api/admin/servers*`）、缺集管理面 4（`/api/admin/missing-episodes*`）。
+- 领域逻辑唯一实现在 `internal/seeksvc`（biz 规范路由与插件 dispatch 共用，不经 Host.Dispatch 转发规范路由）；外部服务客户端在 `internal/extsvc`（MoviePilot 只用 X-API-Key，无用户名/密码换 JWT 路径；qBittorrent 登录探活/加种；MP 手动下载通道 MpClient）。
+- 落地形态按 parent 裁定 R-2：登记内置插件 `aetrix.seek-center`（`internal/plugins/builtin/seekcenter.go`），dispatch 面镜像规范路由的 media-seek 端点集（用户面 14＋管理面 7）；想看商店面在 biz 侧另有 storeFaceOK 闸（StoreEnabled && PluginFaceEnabled(aetrix.seek-center)，先于鉴权 404）。
+- 扫描完成到货扫尾（Python `tg_bot.proactive.sync_arrived_requests`，S1 移植时预告「随 S3/S4 落地」）本片落地：`internal/tgbot` 新增 `SyncArrivedRequests`/`MaybeSyncStoreArrivals`，触发点接 `internal/workers/scanqueue` 的 `OnScanSuccess` 钩子，`cmd/worker` 装配注入（插件启用面＋求片插件面双门控）。
+- §12 第 1 条双表结论已消项（`media_requests` 废弃、生产 0 行；只迁 `movie_requests`）。
+
+### 15.2 对拍结果（tools/biz-parity-s3）
+
+- 同构种子双库＋Python 基准 harness（内挂假 MP/qB/EA/Emby/TMDB，假服务请求经 engine 写日志表做载荷断言）与 Go cmd/biz 双跑同一 132 例：**127 例逐形全等；5 例差异全部归因 DV-55**（ops-scan 的 derived 沉降标记、store 三面与终态快照中两条 chase 行的状态）——Python 单体在扫描成功后进程内异步扫尾把 req6/req16 翻 completed，biz-only harness 观察不到 Go worker 侧扫尾。扫尾本体已同种子隔离验证：Go `SyncArrivedRequests` 在种子库上 changed=1（仅 chase 行 req6 翻转、缺集行与无匹配行不动、通知入队与 Python 同为空集），与 Python 语义逐项一致；验证中抓到并修复一处真 bug（emby_items.tmdb_id 为 text 列、初版绑 int64 参数使 pgx 编码失败整轮中止，改绑字符串原形）。
+- dispatch 面 Go-only smoke（tools/biz-parity-s3/dispatch_smoke.py）13/13：用户面/管理面读面、vote toggle、插件禁用→dispatch 404→启用恢复全过（Python 无此面，不入对拍）。
+- 回归：S2 对拍 165/165 全等；第 5 步 proto-parity S6 片 77 例全轮通过；S4 片五轮全过（本机适配副本：env 换 .parity-s7、DATABASE_URL 剥 +psycopg2、/data/home/smoke-venv 与 gate-shell-repo 符号链接、便携 Redis 16399 由 redislite 自带 redis-server 6.2.14 拉起、proto_parity 整库重置——同 §14.7 适配法）。`go build ./...`、`go vet` 相关包、`go test -count=1` 相关包全绿。
+
+### 15.3 对拍抓到的 Go 侧真分歧（已修，不入 DV）
+
+1. vote toggle 后 handler 二次提交事务（ToggleVote 内部已 Commit、outcome 未置标志）→ 500「tx is closed」。成功 outcome 置已提交标志。
+2. servers summary 的 kinds 形态：Python 是按 kind 键控的 dict、active_name/active_url 无当前时回 ""，初版回了数组/null。按 registry.summary 逐形重做。
+3. servers test 探活结果缺字段：MP 需 can_query/can_subscribe/subscribe_count/version，qB 成功需 version/torrent_count、失败只回 {ok, message}（Python probe 在 version() 失败时原样返回）。逐分支补齐。
+4. overview 的 identity 口径：无探活时 Python 回空 dict {}（非 null）；探活成功时 node_key/node_name/realm_name/filtering 取 payload.node、realm_slug/claimed/libraries 取 payload 顶层（初版混入顶层 node_key 与面板登记值）。逐字段对正；totals.warnings 只计行级警告（初版多计服级一条）。
+5. overview lines 的 is_active 恒 false：`server_realm_lines.is_active` 只有 Python 侧 ORM default=True、PG 无 server_default，Go INSERT 漏填落 NULL。ensureRealmLines 补 is_active=true。
+6. TMDB 搜索结果 rating 全空：workers tmdb client 的 hit 中 vote_average 是 json.Number，seeksvc floatOf 未覆盖该形态。补 json.Number 与 string 分支。
+7. my-list 状态过滤参数名：Python 端点参数是 `status_filter`（driver 传 status 时 Python 根本不绑、不过滤），初版读 status 真过滤。两面（biz＋builtin）统一改读 status_filter。
+8. 422 错误 type 两处：字符串解析 int 失败 pydantic 发 int_parsing（pyvalidate kindInt 对 string 输入改发 int_parsing）；batch-approve 的 ids 元素非法须整请求 422（逐元素校验、loc 带下标），初版放行到业务层回 200。
+9. rclone.conf 校验文案：Python 用真 configparser（RawConfigParser, strict=False），MissingSectionHeaderError/ParsingError 的文案格式（含行号与 repr 引号）逐字复刻。
+10. store 创建 410 文案对正（「求片登记已合并到许愿池，请到许愿池里投心愿」）；server activate 非 EA 时 mounts_health 回 null。
+11. 审核/标记入库通知缺 related_id 与 from_admin_id：Python notify 带 related_id=request_id、from_admin_id=admin.id，初版两面适配器都传 nil。deps.NotifyUserEvent 签名补 fromAdminID 并全链透传；batch-approve/approve-all 审计 target_type 补 "media_seek"（初版空串）。
+
+### 15.4 偏差登记（DV-54 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-54 | seek-center dispatch 面差异：Python 侧尚未登记 `aetrix.seek-center` 插件（批 3 前），Go 按 R-2 已登记并提供 dispatch 面（`/api/plugins/aetrix.seek-center/*` 与 `/api/admin/plugins/aetrix.seek-center/ext/*`）。后果：插件被禁用时该面 404（已 smoke 实证），Python 无对应行为可比 | R-2 既定形态，接受；Python 侧插件登记随批 3 推进时再对齐 |
+| DV-55 | 扫描完成到货扫尾的触发面差异：Python 单体在 scan_queue 任务成功（result ∈ success/partial）后进程内异步跑 sync_arrived_requests；Go 分工下扫尾本体在 tgbot、触发点在 worker 的 scanqueue 成功收尾（本片已接线），biz 进程内不触发。biz-only 对拍 harness 因此观察不到翻转（5/132 例差异均源于此，已逐项核对）。另注：Go scanqueue 只有 success/failed 两态，Python 的 partial 结果无对应（Go 扫描器不产出 partial） | 接受（架构分工）；扫尾本体已经同种子隔离验证与 Python 一致；生产灰度时以 worker 在跑为前提复验一次 |
+| DV-56 | 无 Redis 时 ops/scan 的本地执行差异：Python scan_queue 在无 Redis 桥时进程内真执行扫描（任务会跑完进 history）；Go biz 的进程内记录型队列只对齐响应契约、不执行扫描（执行归 worker）。有 Redis 时两边同键同载荷入共享队列、无差异 | 接受（Go 分工口径）；ops snapshot/history 的终态面在无 Redis 部署下与 Python 不等，生产口径（Redis 开）不受影响 |
+
+### 15.5 未决 / 移交
+
+- DV-55 的生产口径复验（worker 在跑＋真实扫描成功后 chase 行翻转）随 S3 灰度一并做。
+- bench 延迟口径未单独跑（biz-parity-s3 未带 bench 脚本）；如需数字随灰度期补（同 §13.3 口径）。
+- fill-config 审计 details.keys 的顺序源于 pydantic model_fields_set（集合迭代序、Python 进程级不确定），对拍在 driver 快照层归一化排序后比对——非 Go 侧偏差，不入 DV。

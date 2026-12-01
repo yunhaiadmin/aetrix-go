@@ -203,6 +203,12 @@ type Runner struct {
 	wakeCh    chan struct{}
 
 	runCtx context.Context
+
+	// OnScanSuccess 扫描成功（result=success）后的钩子（可空）：
+	// 对齐 Python scan_queue 在任务成功收尾时调
+	// proactive.maybe_sync_store_arrivals（求片到货联动扫尾）。
+	// 由装配侧注入，钩子自己负责异步与异常隔离。
+	OnScanSuccess func(ctx context.Context)
 }
 
 // New 建 Runner。redis 为 nil 时消费端不工作（Run 直接报错返回，
@@ -508,6 +514,14 @@ func (r *Runner) runTask(t *task) {
 		r.counters.Inc("failed")
 	} else {
 		r.counters.Inc("succeeded")
+		// 求片到货私聊联动（Python scan_queue 同位调用）：钩子
+		// 内部起线程/查开关，异常不许拖扫描收尾。
+		if r.OnScanSuccess != nil {
+			func() {
+				defer func() { _ = recover() }()
+				r.OnScanSuccess(ctx)
+			}()
+		}
 	}
 }
 

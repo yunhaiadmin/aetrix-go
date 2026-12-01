@@ -20,8 +20,10 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
+	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
+	"github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -51,6 +53,12 @@ type Server struct {
 	lockout *webauth.LockoutGuard
 
 	parity bool // 对拍内省端点开关（env BIZ_PARITY=1，缺省关）
+
+	// S3 求片面：进程配置（SetEnvConfig 注入）与 seeksvc 端点集
+	// 懒构造。
+	envCfg   *config.Config
+	seekOnce sync.Once
+	seekH    *seeksvc.Handlers
 
 	// WS 长连（G1）：连接管理器与一起看 hub 懒初始化（进程级
 	// 单例，与 Python 模块级单例同形态）。
@@ -220,6 +228,57 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"DELETE"}, "/api/admin/admins/{user_id}", s.hAdminsDelete)
 	// A9 管理员直发授权卡片（只读面，账目落点归 S7）。
 	r.Handle([]string{"GET"}, "/api/admin/user-grants/{user_id}", s.hUserGrants)
+
+	// ---- 第 6 步 S3：求片与外部服务（C 簇） ----
+	// 用户端求片（api/user.py media-seek 段）。
+	r.Handle([]string{"GET"}, "/api/user/media-seek/search", s.hSeekSearch)
+	r.Handle([]string{"GET"}, "/api/user/media-seek/seasons", s.hSeekSeasons)
+	r.Handle([]string{"GET"}, "/api/user/media-seek/lookup", s.hSeekLookup)
+	r.Handle([]string{"GET"}, "/api/user/media-seek/missing", s.hSeekMissingInfo)
+	r.Handle([]string{"POST"}, "/api/user/media-seek/missing-request", s.hSeekMissingRequest)
+	r.Handle([]string{"POST"}, "/api/user/media-seek/chase", s.hSeekChase)
+	r.Handle([]string{"POST"}, "/api/user/media-seek", s.hSeekCreate)
+	r.Handle([]string{"DELETE"}, "/api/user/media-seek/{request_id}", s.hSeekDelete)
+	r.Handle([]string{"GET"}, "/api/user/media-seek/hot", s.hSeekHot)
+	r.Handle([]string{"GET"}, "/api/user/media-seek/plaza", s.hSeekPlaza)
+	r.Handle([]string{"GET"}, "/api/user/media-seek/work", s.hSeekWork)
+	r.Handle([]string{"POST"}, "/api/user/media-seek/{request_id}/supplement", s.hSeekSupplement)
+	r.Handle([]string{"POST"}, "/api/user/media-seek/{request_id}/vote", s.hSeekVote)
+	r.Handle([]string{"GET"}, "/api/user/media-seek", s.hSeekMyList)
+	// 想看商店面（api/store_requests.py；面闸在 handler 内先行）。
+	r.Handle([]string{"POST"}, "/api/user/store/requests", s.hStoreCreate)
+	r.Handle([]string{"GET"}, "/api/user/store/requests/board", s.hStoreBoard)
+	r.Handle([]string{"GET"}, "/api/user/store/requests", s.hStoreMyList)
+	r.Handle([]string{"GET"}, "/api/admin/store/requests", s.hStoreAdminList)
+	// 管理端求片（api/admin.py media-seek 段）。
+	r.Handle([]string{"GET"}, "/api/admin/media-seek", s.hAdminSeekList)
+	r.Handle([]string{"GET"}, "/api/admin/media-seek/user-quota/{user_id}", s.hAdminSeekUserQuota)
+	r.Handle([]string{"POST"}, "/api/admin/media-seek/{request_id}/push", s.hAdminSeekPush)
+	r.Handle([]string{"PUT"}, "/api/admin/media-seek/{request_id}", s.hAdminSeekReview)
+	r.Handle([]string{"POST"}, "/api/admin/media-seek/batch-approve", s.hAdminSeekBatchApprove)
+	r.Handle([]string{"POST"}, "/api/admin/media-seek/approve-all-pending", s.hAdminSeekApproveAll)
+	r.Handle([]string{"POST"}, "/api/admin/media-seek/{request_id}/mark-in-library", s.hAdminSeekMark)
+	// 外部服务管理（api/servers.py；字面路径先于 {server_id}）。
+	r.Handle([]string{"GET"}, "/api/admin/servers", s.hServersList)
+	r.Handle([]string{"GET"}, "/api/admin/servers/overview", s.hServersOverview)
+	r.Handle([]string{"GET"}, "/api/admin/servers/summary", s.hServersSummary)
+	r.Handle([]string{"POST"}, "/api/admin/servers", s.hServerCreate)
+	r.Handle([]string{"PUT"}, "/api/admin/servers/{server_id}", s.hServerUpdate)
+	r.Handle([]string{"POST"}, "/api/admin/servers/test", s.hServerTestPayload)
+	r.Handle([]string{"POST"}, "/api/admin/servers/{server_id}/test", s.hServerTestStored)
+	r.Handle([]string{"POST"}, "/api/admin/servers/{server_id}/activate", s.hServerActivate)
+	r.Handle([]string{"POST"}, "/api/admin/servers/{server_id}/toggle", s.hServerToggle)
+	r.Handle([]string{"DELETE"}, "/api/admin/servers/{server_id}", s.hServerDelete)
+	r.Handle([]string{"GET"}, "/api/admin/servers/{server_id}/rclone-conf", s.hServerRcloneGet)
+	r.Handle([]string{"POST"}, "/api/admin/servers/{server_id}/rclone-conf", s.hServerRcloneSave)
+	r.Handle([]string{"POST"}, "/api/admin/servers/mounts/health", s.hServersMountsHealth)
+	r.Handle([]string{"GET"}, "/api/admin/servers/{server_id}/ops", s.hServerOps)
+	r.Handle([]string{"POST"}, "/api/admin/servers/{server_id}/ops/scan", s.hServerOpsScan)
+	// 缺集管理面（api/admin_missing_episodes.py）。
+	r.Handle([]string{"GET"}, "/api/admin/missing-episodes", s.hMissingList)
+	r.Handle([]string{"GET"}, "/api/admin/missing-episodes/summary", s.hMissingSummary)
+	r.Handle([]string{"GET"}, "/api/admin/missing-episodes/fill-config", s.hFillConfigGet)
+	r.Handle([]string{"PUT"}, "/api/admin/missing-episodes/fill-config", s.hFillConfigPut)
 
 	// G1 长连与通知。
 	r.Handle([]string{"GET"}, "/ws/{user_id}", s.hWS)

@@ -19,6 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/extsvc"
 )
 
 // Querier 抽象 pgxpool.Pool 与 pgx.Tx。
@@ -51,7 +54,7 @@ type Facade struct {
 	Tmdb         *UnavailableCap
 	Library      *UnavailableCap
 	Servers      *UnavailableCap
-	MpManual     *UnavailableCap
+	MpManual     *MpManualCap
 	Notify       *NotifyCap
 	Audit        *AuditCap
 }
@@ -70,7 +73,7 @@ func New(pool *pgxpool.Pool, log *slog.Logger, pluginID string) *Facade {
 	f.Tmdb = &UnavailableCap{name: "tmdb"}
 	f.Library = &UnavailableCap{name: "library"}
 	f.Servers = &UnavailableCap{name: "servers"}
-	f.MpManual = &UnavailableCap{name: "mp_manual"}
+	f.MpManual = &MpManualCap{f: f}
 	f.Notify = &NotifyCap{f: f}
 	f.Audit = &AuditCap{f: f}
 	return f
@@ -213,6 +216,44 @@ func (c *NotifyCap) UserEvent(ctx context.Context, eventType string, userID int6
 		return false
 	}
 	return true
+}
+
+// ---------------- mp_manual ----------------
+
+// poolConfigSource 把 bizcfg.Reader 适配成 extsvc.ConfigSource
+// （store.get_values 语义：热读 + env 摘面板开关叠加）。
+type poolConfigSource struct{ r *bizcfg.Reader }
+
+func (s poolConfigSource) GetValues(ctx context.Context, keys []string, defaults map[string]string) map[string]string {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = s.r.GetString(ctx, k, defaults[k])
+	}
+	return out
+}
+
+// MpManualCap mp_manual 子门面（第 6 步 S3 收编）：转调
+// extsvc 的 MP 手动通道唯一实现；凭据未配或 MP 调用失败时
+// extsvc.MpError 响亮失败（对齐 core_api._MpManual 口径）。
+type MpManualCap struct{ f *Facade }
+
+func (c *MpManualCap) source() extsvc.ConfigSource {
+	return poolConfigSource{r: bizcfg.New(c.f.pool)}
+}
+
+// Media 对齐 mp_manual.media。
+func (c *MpManualCap) Media(ctx context.Context, tmdbID int64) (map[string]any, error) {
+	return extsvc.MpManualMedia(ctx, c.source(), tmdbID)
+}
+
+// SearchTitle 对齐 mp_manual.search_title。
+func (c *MpManualCap) SearchTitle(ctx context.Context, keyword string) ([]any, error) {
+	return extsvc.MpManualSearchTitle(ctx, c.source(), keyword)
+}
+
+// StartDownload 对齐 mp_manual.start_download。
+func (c *MpManualCap) StartDownload(ctx context.Context, mediaIn, torrentIn map[string]any) (string, error) {
+	return extsvc.MpManualStartDownload(ctx, c.source(), mediaIn, torrentIn)
 }
 
 // ---------------- audit ----------------

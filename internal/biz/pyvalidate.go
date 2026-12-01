@@ -198,6 +198,14 @@ func validateFields(w http.ResponseWriter, obj *PyObj, specs []fieldSpec) (map[s
 				})
 			} else if n, ok := laxInt(raw); ok {
 				out[spec.name] = n
+			} else if _, isStr := raw.(string); isStr {
+				// pydantic：字符串解析失败是 int_parsing（与其它
+				// 类型的 int_type 分开），S3 fill-config 对拍实证。
+				errs = append(errs, fieldError{
+					typ: "int_parsing", loc: loc,
+					msg:   "Input should be a valid integer, unable to parse string as an integer",
+					input: raw,
+				})
 			} else {
 				errs = append(errs, fieldError{typ: "int_type", loc: loc, msg: "Input should be a valid integer", input: raw})
 			}
