@@ -50,21 +50,18 @@ func TestPrefixesCoveredBoundary(t *testing.T) {
 }
 
 func TestStallExceeded(t *testing.T) {
+	// 2026-12-02 口径变更：看门狗全阶段一视同仁（run 1604 死在
+	// 清理段，旧实现却对 cleanup 整体豁免）。判定只看「距上次
+	// 真实产出多久」，与阶段无关——本函数不再收 phase 参数。
 	now := time.Now()
 	last := now.Add(-31 * time.Minute)
-	if !stallExceeded("enumerating", last, now, 30*time.Minute) {
-		t.Fatal("枚举阶段 31 分钟无进展应判僵死")
+	if !stallExceeded(last, now, 30*time.Minute) {
+		t.Fatal("31 分钟无产出应判僵死")
 	}
-	if !stallExceeded("processing", last, now, 30*time.Minute) {
-		t.Fatal("处理阶段无进展应判僵死")
+	if stallExceeded(now.Add(-time.Minute), now, 30*time.Minute) {
+		t.Fatal("刚有产出不应判僵死")
 	}
-	if stallExceeded("cleanup", last, now, 30*time.Minute) {
-		t.Fatal("清理阶段不归看门狗管")
-	}
-	if stallExceeded("enumerating", now.Add(-time.Minute), now, 30*time.Minute) {
-		t.Fatal("刚有进展不应判僵死")
-	}
-	if stallExceeded("enumerating", last, now, 0) {
+	if stallExceeded(last, now, 0) {
 		t.Fatal("timeout=0 看门狗关闭")
 	}
 }

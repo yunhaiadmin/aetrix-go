@@ -47,9 +47,11 @@ type Config struct {
 	HistorySize   int           // EMBY_SCAN_QUEUE_HISTORY（默认 12，钳 0–50）
 	ProgressFlush time.Duration // EMBY_SCAN_PROGRESS_FLUSH（默认 2s，下限 0.5s）
 	// StallTimeout 无进展看门狗（EMBY_SCAN_STALL_TIMEOUT_SEC，
-	// 默认 1800 秒；0=关，正值钳 60–86400）。枚举/处理阶段进度
-	// 长时间不动就取消本轮 ctx——旧实现没有任何看门狗，一轮
-	// walk 僵死能挂 307 分钟直到人工重启 worker（run 1598）。
+	// 默认 1800 秒；0=关，正值钳 60–86400）。任何阶段真实产出
+	// 长时间不动就取消本轮 ctx 并把流水落 interrupted——首版
+	// 看门狗对 cleanup 阶段整体豁免，清理段僵死 6 小时无人管
+	// （run 1604）；初版无看门狗时一轮 walk 僵死能挂 307 分钟
+	// 直到人工重启 worker（run 1598）。
 	StallTimeout time.Duration
 }
 
@@ -144,25 +146,29 @@ type progressState struct {
 	enumerated     int64
 	processed      int64
 	current        string
-	// lastProgressAt 最近一次「计数或阶段发生变化」的时刻，
-	// 无进展看门狗的判定基准。
+	// lastProgressAt 最近一次「真实产出发生变化」的时刻，
+	// 无进展看门狗的判定基准（见 update）。
 	lastProgressAt time.Time
+	// activity 真实产出总量（scan.ScanStats.ActivityCount）。
+	activity int64
 }
 
 func (p *progressState) update(phase string, stats *scan.ScanStats) {
 	en, pr, cur := stats.ProgressSnapshot()
+	act := stats.ActivityCount()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	changed := false
 	if phase != "" && phase != p.phase {
 		p.phase = phase
 		p.phaseChangedAt = time.Now()
-		changed = true
 	}
-	if en != p.enumerated || pr != p.processed {
-		changed = true
-	}
-	if changed {
+	// 进展只认真实产出变化：阶段切换本身不是产出。旧口径阶段
+	// 切换也刷 lastProgressAt、且看门狗对 cleanup 阶段整体
+	// 豁免——清理段僵死 6 小时无人管（run 1604）。现在清理段
+	// 靠 cleanup_walked 心跳证明在动，任何阶段无产出超时都
+	// 会被看门狗中断。
+	if act != p.activity {
+		p.activity = act
 		p.lastProgressAt = time.Now()
 	}
 	p.enumerated = en
@@ -209,6 +215,17 @@ type Runner struct {
 	// proactive.maybe_sync_store_arrivals（求片到货联动扫尾）。
 	// 由装配侧注入，钩子自己负责异步与异常隔离。
 	OnScanSuccess func(ctx context.Context)
+
+	// stallTick 看门狗巡检间隔（0 = 默认 15 秒；测试注入小值）。
+	stallTick time.Duration
+}
+
+// stallTickOrDefault 看门狗巡检间隔。
+func (r *Runner) stallTickOrDefault() time.Duration {
+	if r.stallTick > 0 {
+		return r.stallTick
+	}
+	return 15 * time.Second
 }
 
 // New 建 Runner。redis 为 nil 时消费端不工作（Run 直接报错返回，
@@ -489,8 +506,12 @@ func (r *Runner) runTask(t *task) {
 	// （取消后 walk 的 ctx 化列举/流式发送都会有界收束）。
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// 看门狗中断标记：watchdog 触发时先 Fire 再 cancel，Scanner
+	// 收尾据此把流水落 interrupted＋错误文本而非 failed。
+	stallTok := scan.NewStallToken()
+	ctx = scan.WithStallToken(ctx, stallTok)
 	if r.cfg.StallTimeout > 0 {
-		go r.stallWatchdog(ctx, t, cancel)
+		go r.stallWatchdog(ctx, t, cancel, stallTok)
 	}
 	_, err := r.scanner.ScanLibrarySync(ctx, t.libID, t.snap, t.trigger, nil)
 	tErr := ""
@@ -526,23 +547,25 @@ func (r *Runner) runTask(t *task) {
 }
 
 // stallExceeded 无进展判定（纯函数，供看门狗与测试共用）：
-// 只看枚举/处理阶段——清理阶段的耗时由 DB 与 media_exists 的
-// 单次超时兜底，不在此列。timeout<=0 表示看门狗关闭。
-func stallExceeded(phase string, lastProgress, now time.Time, timeout time.Duration) bool {
+// 全阶段一视同仁——枚举/处理/清理都可能僵死（run 1604 就死
+// 在清理段，旧实现却对 cleanup 整体豁免，理由是「清理耗时由
+// 单次超时兜底」；但单次有界≠总量有界，逐行 ListDir 的清理
+// 循环总量无界）。进展与否只看 lastProgress（真实产出最近
+// 变化时刻，见 progressState.update）。timeout<=0 看门狗关闭。
+func stallExceeded(lastProgress, now time.Time, timeout time.Duration) bool {
 	if timeout <= 0 {
-		return false
-	}
-	if phase != "enumerating" && phase != "processing" {
 		return false
 	}
 	return now.Sub(lastProgress) > timeout
 }
 
-// stallWatchdog 无进展看门狗：每 15 秒看一眼任务进度，枚举/处理
-// 阶段超过 StallTimeout 没有任何计数/阶段变化就取消本轮 ctx。
-// 正常慢扫靠枚举心跳与批次 flush 持续刷新进度，不会误杀。
-func (r *Runner) stallWatchdog(ctx context.Context, t *task, cancel context.CancelFunc) {
-	tick := time.NewTicker(15 * time.Second)
+// stallWatchdog 无进展看门狗：周期看一眼任务进度，任何阶段
+// 超过 StallTimeout 没有真实产出就先打中断标记、再取消本轮
+// ctx（Scanner 收尾据标记把流水落 interrupted＋错误文本）。
+// 正常慢扫靠枚举心跳、批次 flush 与清理查行心跳持续产出，
+// 不会误杀。
+func (r *Runner) stallWatchdog(ctx context.Context, t *task, cancel context.CancelFunc, tok *scan.StallToken) {
+	tick := time.NewTicker(r.stallTickOrDefault())
 	defer tick.Stop()
 	for {
 		select {
@@ -552,12 +575,13 @@ func (r *Runner) stallWatchdog(ctx context.Context, t *task, cancel context.Canc
 			t.prog.mu.Lock()
 			phase, last := t.prog.phase, t.prog.lastProgressAt
 			t.prog.mu.Unlock()
-			if stallExceeded(phase, last, now, r.cfg.StallTimeout) {
+			if stallExceeded(last, now, r.cfg.StallTimeout) {
 				r.log.Error("scanqueue: 扫描无进展超时，取消本轮",
 					"library_id", t.libID, "phase", phase,
 					"stall_for", now.Sub(last).Round(time.Second).String(),
 					"timeout", r.cfg.StallTimeout.String())
 				r.counters.Inc("stall_cancelled")
+				tok.Fire()
 				cancel()
 				return
 			}

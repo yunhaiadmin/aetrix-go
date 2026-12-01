@@ -168,6 +168,13 @@ func (s *Scanner) ScanLibrarySync(ctx context.Context, libID int64, snap *Snapsh
 		if strings.Contains(bodyErr.Error(), "interpreter shutdown") {
 			bodyErr = errors.New("扫描进程已重启，本轮扫描未完成")
 		}
+		if StallTokenFrom(ctx).Fired() {
+			// 看门狗中断：流水落 interrupted＋错误文本，与启动
+			// 恢复的 interrupted 口径对齐（续扫读得到、状态可查）。
+			s.endScan(ctx, libID, runID, started, "interrupted",
+				fmt.Errorf("无进展超时被看门狗中断: %w", bodyErr))
+			return stats, bodyErr
+		}
 		s.failScan(ctx, libID, runID, started, bodyErr)
 		return stats, bodyErr
 	}
@@ -262,7 +269,13 @@ func (s *Scanner) scanBody(ctx context.Context, lib *Library, snap *Snapshot, ov
 	}
 	if !snap.Targeted {
 		s.progress(lib.ID, "cleanup", stats)
-		res, err := RemoveMissingItems(ctx, s.Store, s.Pool, lib, snap, sc.SeenGUIDs, s.Cfg)
+		// 清理进度心跳：按批把查行数喂进 stats 的真实产出计数，
+		// 看门狗据此区分清理「慢但在动」与「真僵死」。
+		res, err := RemoveMissingItems(ctx, s.Store, s.Pool, lib, snap, sc.SeenGUIDs, s.Cfg,
+			func(n int64) {
+				stats.Inc("cleanup_walked", n)
+				s.progress(lib.ID, "cleanup", stats)
+			})
 		if err != nil {
 			slog.Warn("scan: 缺失清理失败", "library_id", lib.ID, "err", err)
 		} else {
@@ -272,6 +285,12 @@ func (s *Scanner) scanBody(ctx context.Context, lib *Library, snap *Snapshot, ov
 				stats.RemovalGuard = res.Skipped
 			}
 		}
+	}
+	// 清理段吞错是既有口径（守卫拦截不算本轮失败），但 ctx 已
+	// 取消（看门狗/关停）必须在此上抛收尾——否则取消落在清理
+	// 段会被洗成本轮 success（run 1604 时看门狗即便触发也无用）。
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if !walkDeferred && !snap.ForceFull && !snap.Targeted && len(stats.FailedRoots) == 0 && len(snap.MountIDs) > 0 {
 		s.NoteFullWalk(ctx, lib.ID)
@@ -305,9 +324,34 @@ func (s *Scanner) countVirtualItems(ctx context.Context, lib *Library) (int, err
 func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (int, error) {
 	filesCh := make(chan *ScanFile, 256)
 	errCh := make(chan error, 1)
+	// enumerate 用派生 ctx：消费端在任何路径退出（含 flush 出错
+	// 提前 return）都必须先取消它、并有界等它真正收束，绝不
+	// 遗弃还在往 filesCh 发送的 walk。旧实现 flush 出错直接
+	// return：filesCh 无人排空、任务 ctx 又无人取消，walk
+	// worker 永久停泊在枚举回调的发送 select 上（2026-12-02
+	// run 1604：3 个来源的 walk 被遗弃 6 小时，goroutine
+	// 转储实证；回归锁 walkstall_test.go）。
+	ectx, ecancel := context.WithCancel(ctx)
+	enumDone := make(chan struct{})
 	go func() {
-		errCh <- s.enumerate(ctx, sc, src, filesCh)
+		defer close(enumDone)
+		errCh <- s.enumerate(ectx, sc, src, filesCh)
 		close(filesCh)
+	}()
+	defer func() {
+		ecancel()
+		// 有界 join：enumerate 的阻塞点（ListDir、回调发送）都
+		// 吃 ctx，取消后至多一个 ListTimeout 量级必收束；兜底
+		// 超时只记日志、不阻塞本轮收尾——join 本身不许成为
+		// 新的永挂点（非流式 WalkMedia 收集路径不吃 ctx 时
+		// 靠这条兜底，walk 本体留待其自身列举耗尽）。
+		select {
+		case <-enumDone:
+		case <-time.After(ListTimeout() + 30*time.Second):
+			slog.Error("scan: enumerate 取消后未在界内收束",
+				"library_id", sc.LibID, "kind", src.Kind,
+				"mount_id", src.MountID, "sub", src.SubPath)
+		}
 	}()
 	count := 0
 	var batch []*ScanFile
@@ -337,6 +381,13 @@ func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (
 		batch = append(batch, sf)
 		if len(batch) >= s.Cfg.BatchSize {
 			if err := flush(); err != nil {
+				// 放弃本来源前把错误打进日志：事故里这类错误
+				// 只进内存 stats、run 不收尾就永不落库，事后
+				// 无从查起（run 1604 的 flush 错误文本已不可考）。
+				slog.Error("scan: 批次写入失败，中止本来源枚举",
+					"library_id", sc.LibID, "kind", src.Kind,
+					"mount_id", src.MountID, "sub", src.SubPath,
+					"enumerated", count, "err", err)
 				return count, err
 			}
 		}
@@ -345,6 +396,10 @@ func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (
 	// 失败，此前已发现的文件必须照常入库（旧顺序先看错误、尾批
 	// 直接丢弃，与「已写不因中断丢失」的口径冲突）。
 	if err := flush(); err != nil {
+		slog.Error("scan: 尾批写入失败",
+			"library_id", sc.LibID, "kind", src.Kind,
+			"mount_id", src.MountID, "sub", src.SubPath,
+			"enumerated", count, "err", err)
 		return count, err
 	}
 	if err := <-errCh; err != nil {
@@ -636,19 +691,28 @@ func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, 
 
 // failScan fail_scan。
 func (s *Scanner) failScan(ctx context.Context, libID int64, runID *int64, started time.Time, err error) {
+	s.endScan(ctx, libID, runID, started, "failed", err)
+}
+
+// endScan 终态落库（failed / interrupted 共用）：写状态 + 流水。
+// 落库走 detachedWriteCtx——任务 ctx 已被看门狗取消时，沿用它
+// 写库第一步 Begin 就失败、终态永远落不了（run 1604 教训）。
+func (s *Scanner) endScan(ctx context.Context, libID int64, runID *int64, started time.Time, status string, err error) {
 	errText := fmt.Sprintf("%T: %v", err, err)
-	tx, berr := s.Pool.Begin(ctx)
+	wctx, cancel := detachedWriteCtx(ctx)
+	defer cancel()
+	tx, berr := s.Pool.Begin(wctx)
 	if berr != nil {
 		return
 	}
-	defer tx.Rollback(ctx)
-	_ = s.Store.WriteLibraryScanState(ctx, tx, libID, "failed", nil, &errText)
+	defer tx.Rollback(wctx)
+	_ = s.Store.WriteLibraryScanState(wctx, tx, libID, status, nil, &errText)
 	if runID != nil {
 		dur := time.Since(started).Milliseconds()
-		_ = s.Store.FinishScanRun(ctx, tx, *runID, "failed", &dur, nil, &errText)
-		_ = s.Store.PruneScanRuns(ctx, tx, libID, s.Cfg.RunKeep)
+		_ = s.Store.FinishScanRun(wctx, tx, *runID, status, &dur, nil, &errText)
+		_ = s.Store.PruneScanRuns(wctx, tx, libID, s.Cfg.RunKeep)
 	}
-	_ = tx.Commit(ctx)
+	_ = tx.Commit(wctx)
 }
 
 // mergeTargetedSources _merge_targeted_sources 的移植：本轮某来源
