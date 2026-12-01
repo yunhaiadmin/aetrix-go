@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -72,6 +73,16 @@ type Server struct {
 	// Python 侧 Redis 不可用时 push_scan_request 抛错同口径）。
 	scanBridge *drivechanges.RedisBridge
 
+	// s5 是 S5 播放面的进程级状态（门禁缓存/流量缓存/计划去重/
+	// 事件节流 + 进程级开关快照），initS5Fields 填充。
+	s5 *s5Fields
+	// 以下为 s5_gate/s5_transfer/s5_quota 的别名字段（与 s5 内
+	// 同一对象）。
+	s5GateCache    *gateCache
+	s5Redis        *workers.RedisMini
+	s5TrafficMu    *sync.Mutex
+	s5TrafficCache map[int64]trafficCacheEntry
+
 	// ---- S4 会话写面进程级字段（initS4Fields 在 New 内初始化） ----
 	// s4Secret 是会话键 HMAC 派生的密钥（SECRET_KEY 环境变量；
 	// 为空时 Python 侧随机生成，Go 侧以空密钥派生——生产恒配值，
@@ -108,6 +119,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		scanBridge: drivechanges.NewRedisBridge(redisMini),
 	}
 	srv.initS4Fields()
+	srv.initS5Fields()
 	return srv
 }
 
@@ -325,6 +337,12 @@ func (s *Server) Handler() http.Handler {
 	// 字面路由优先于 {session_key} 通配，ServeMux 按字面优先匹配）。
 	both(route{"/Sessions", getOnly(), true, s.handleSessionsList})
 	both(route{"/Sessions/{session_key}", map[string]bool{http.MethodDelete: true}, true, s.handleSessionDelete})
+
+	// ---- A8 播放面（S5，需鉴权） ----
+	// PlaybackInfo：GET/POST 双方法；body 不走 bodyParamMethods
+	// 预解析（Python 侧 body 宽容解析、坏 JSON 按 {}）。
+	both(route{"/Items/{item_id}/PlaybackInfo", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handlePlaybackInfo})
+	both(route{"/Users/{user_id}/Items/{item_id}/PlaybackInfo", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handlePlaybackInfo})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
