@@ -2,21 +2,17 @@ package readapi
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
-	"math"
-	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件是第 5 步 S6 的全保真鉴权实现：与 backend/emby_server/auth.py
@@ -218,6 +214,16 @@ func (c *authPosCache) get(digest string) (*User, *tokenRowFull, bool) {
 	return e.user, &row, true
 }
 
+// evict 删一条正结论（写路径吊销后的同进程一致性：DV-33 的
+// 「写路径成功后按 digest 刷新快照」在吊销腿的形态——吊销方
+// 进程若不淘汰自己刚写库的吊销，5 秒窗口内会继续放行已吊销
+// 令牌，S4 logout-twice 对拍实证）。
+func (c *authPosCache) evict(digest string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, digest)
+}
+
 func (c *authPosCache) put(digest string, u *User, row *tokenRowFull) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -230,147 +236,13 @@ func (c *authPosCache) put(digest string, u *User, row *tokenRowFull) {
 
 // ---- client_ip（ratelimit.get_client_ip 全口径） ----
 
-// proxyClientHostFull 对齐 uvicorn ProxyHeadersMiddleware 改写后的
-// request.client.host（与 proto 的 proxyClientHost 同口径——Python
-// 只有一个 request.client.host）：直连对端在信任集（CLI 默认
-// forwarded-allow-ips = "127.0.0.1"）内且带 XFF 时，按
-// get_trusted_client_address 改写；否则直连对端。
-func proxyClientHostFull(r *http.Request) string {
-	peer := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(peer); err == nil {
-		peer = h
-	}
-	peer = strings.TrimSpace(peer)
-	if peer != "127.0.0.1" {
-		return peer
-	}
-	if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
-		if host := uvicornTrustedClient(strings.Join(vals, ", ")); host != "" {
-			return host
-		}
-	}
-	return peer
-}
+// proxyClientHostFull / clientIPFull 已收敛到 internal/webauth
+// （S2 横切收口，与 biz/proto 同一实现）；此处只留薄包装，
+// trustedProxiesEnv 经 cfg 注入（与 Python os.getenv 同源）。
+func proxyClientHostFull(r *http.Request) string { return webauth.ProxyClientHost(r) }
 
-// uvicornTrustedClient 对齐 uvicorn 的
-// _TrustedHosts.get_trusted_client_address（信任集 {"127.0.0.1"}）：
-// XFF 自右向左取首个不在信任集的主机（条目先剥端口）；全部可信
-// 时取首项。S6 对拍实证：XFF "203.0.113.9, 70.0.0.1" 在对端
-// 127.0.0.1 时改写结果是 70.0.0.1（最右未信任项），不是首项——
-// 单项 XFF 时两口径恰好等价，S1–S5 用例未覆盖多段才未暴露。
-func uvicornTrustedClient(xff string) string {
-	hosts := strings.Split(xff, ",")
-	for i := range hosts {
-		hosts[i] = strings.TrimSpace(hosts[i])
-	}
-	for i := len(hosts) - 1; i >= 0; i-- {
-		if host := uvicornParseHostPort(hosts[i]); host != "127.0.0.1" {
-			return host
-		}
-	}
-	return uvicornParseHostPort(hosts[0])
-}
-
-// uvicornParseHostPort 对齐 uvicorn _parse_host_port：方括号 IPv6
-// 取括号内（可带 :port）；恰一个冒号且尾随为整数端口时剥端口；
-// 其余原样（不校验 IP 合法性）。
-func uvicornParseHostPort(v string) string {
-	if strings.HasPrefix(v, "[") {
-		if end := strings.Index(v, "]"); end >= 0 {
-			return v[1:end]
-		}
-		return v
-	}
-	if strings.Count(v, ":") == 1 {
-		host, port, _ := strings.Cut(v, ":")
-		if _, err := strconv.Atoi(port); err == nil {
-			return host
-		}
-	}
-	return v
-}
-
-var infraPeerNetsFull = func() []*net.IPNet {
-	var nets []*net.IPNet
-	for _, cidr := range []string{
-		"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-		"169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
-	} {
-		if _, n, err := net.ParseCIDR(cidr); err == nil {
-			nets = append(nets, n)
-		}
-	}
-	return nets
-}()
-
-func ipInNets(ipStr string, nets []*net.IPNet) bool {
-	ip := net.ParseIP(strings.TrimSpace(ipStr))
-	if ip == nil {
-		return false
-	}
-	for _, n := range nets {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// trustedProxyNetsFull 对齐 ratelimit._parse_trusted_proxies：
-// env TRUSTED_PROXIES（逗号分隔 IP/CIDR，非法项忽略）恒并入
-// 127.0.0.0/8 与 ::1/128。
-func (s *Server) trustedProxyNetsFull() []*net.IPNet {
-	nets := []*net.IPNet{}
-	for _, cidr := range []string{"127.0.0.0/8", "::1/128"} {
-		if _, n, err := net.ParseCIDR(cidr); err == nil {
-			nets = append(nets, n)
-		}
-	}
-	raw := s.cfg.Get("TRUSTED_PROXIES", "")
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "/") {
-			if _, n, err := net.ParseCIDR(part); err == nil {
-				nets = append(nets, n)
-			}
-			continue
-		}
-		if ip := net.ParseIP(part); ip != nil {
-			bits := 32
-			if ip.To4() == nil {
-				bits = 128
-			}
-			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-		}
-	}
-	return nets
-}
-
-// clientIPFull 对齐 ratelimit.get_client_ip（authlog.client_ip 的
-// 委托目标）：direct = 改写后的 client.host；direct 既不在可信
-// 代理名单也不在自有代理层网段 → 用 direct；可信时取 XFF 首个
-// 合法 IP，否则 X-Real-IP 合法值，再回落 direct。
 func (s *Server) clientIPFull(r *http.Request) string {
-	direct := proxyClientHostFull(r)
-	if direct == "" {
-		return "unknown"
-	}
-	if !ipInNets(direct, s.trustedProxyNetsFull()) && !ipInNets(direct, infraPeerNetsFull) {
-		return direct
-	}
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		first := strings.TrimSpace(strings.SplitN(fwd, ",", 2)[0])
-		if first != "" && net.ParseIP(first) != nil {
-			return first
-		}
-	}
-	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" && net.ParseIP(real) != nil {
-		return real
-	}
-	return direct
+	return webauth.ClientIP(r, s.cfg.Get("TRUSTED_PROXIES", ""))
 }
 
 // ClientIP 导出 clientIPFull（协议面登录的限流/锁定/日志取 IP 与
@@ -494,278 +366,40 @@ func (s *Server) authenticateFull(ctx context.Context, r *http.Request) (*User, 
 
 // ---- JWT 接触点（security.py：decode_token / 新鲜度 / 吊销） ----
 
-// falsyJSONValue 对齐 Python 真值判定（JSON 值域）：None/False/
-// 0/""/[]/{} 为假，其余为真。
-func falsyJSONValue(v any) bool {
-	switch t := v.(type) {
-	case nil:
-		return true
-	case bool:
-		return !t
-	case json.Number:
-		f, err := strconv.ParseFloat(t.String(), 64)
-		return err == nil && f == 0
-	case float64:
-		return t == 0
-	case string:
-		return t == ""
-	case []any:
-		return len(t) == 0
-	case map[string]any:
-		return len(t) == 0
-	default:
-		return false
-	}
-}
+// falsyJSONValue / pyIntLoose 已收敛到 internal/webauth（S2）。
+func falsyJSONValue(v any) bool { return webauth.Falsy(v) }
 
-// pyIntLoose 对齐 Python int(v) 的宽容口径（JWT 载荷字段用）：
-// 字符串去空白后按十进制解析（允许正负号与数字间单下划线）、
-// 浮点向零截断、bool 取 1/0；其余（None/容器/非法串）失败。
-func pyIntLoose(v any) (int64, bool) {
-	switch t := v.(type) {
-	case nil:
-		return 0, false
-	case bool:
-		if t {
-			return 1, true
-		}
-		return 0, true
-	case json.Number:
-		return pyIntLooseNumber(t.String())
-	case float64:
-		if math.IsNaN(t) || math.IsInf(t, 0) {
-			return 0, false
-		}
-		if t >= float64(math.MaxInt64) || t < float64(math.MinInt64) {
-			return 0, false
-		}
-		return int64(t), true
-	case string:
-		return pyIntLooseString(t)
-	default:
-		return 0, false
-	}
-}
+func pyIntLoose(v any) (int64, bool) { return webauth.PyIntLoose(v) }
 
-func pyIntLooseNumber(s string) (int64, bool) {
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return i, true
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0, false
-	}
-	if f >= float64(math.MaxInt64) || f < float64(math.MinInt64) {
-		return 0, false
-	}
-	return int64(f), true
-}
-
-func pyIntLooseString(s string) (int64, bool) {
-	t := strings.TrimSpace(s)
-	if t == "" {
-		return 0, false
-	}
-	neg := false
-	if t[0] == '+' || t[0] == '-' {
-		neg = t[0] == '-'
-		t = t[1:]
-	}
-	if t == "" {
-		return 0, false
-	}
-	parts := strings.Split(t, "_")
-	if len(parts) > 1 {
-		for _, p := range parts {
-			if p == "" {
-				return 0, false
-			}
-		}
-		t = strings.Join(parts, "")
-	}
-	for _, c := range t {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.ParseInt(t, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	if neg {
-		n = -n
-	}
-	return n, true
-}
-
-// jwtDecode 对齐 security.decode_token（python-jose 的 HS256 校验）：
-// 三段式、header.alg 须为 HS256、HMAC-SHA256 验签（密钥 =
-// SECRET_KEY，与 Python 同源）、载荷须为 JSON 对象；exp 存在时
-// 须可转 int 且 exp > 当前时刻（jose 口径：exp <= now 即过期）、
-// nbf 存在时不得在未来、iat 存在时须可转 int。类型不符
-// expectedType（非空时）→ nil。任何不合 → nil（不区分原因，
-// 与 jose 的 JWTError 归一口径一致）。
+// jwtDecode 已收敛到 internal/webauth.Decode（S2，唯一实现）。
 func (s *Server) jwtDecode(token, expectedType string) map[string]any {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || len(s.secret) == 0 {
-		return nil
-	}
-	headerRaw, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return nil
-	}
-	var header map[string]any
-	if err := json.Unmarshal(headerRaw, &header); err != nil {
-		return nil
-	}
-	if alg, _ := header["alg"].(string); alg != "HS256" {
-		return nil
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil
-	}
-	mac := hmac.New(sha256.New, s.secret)
-	mac.Write([]byte(parts[0] + "." + parts[1]))
-	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return nil
-	}
-	payloadRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil
-	}
-	dec := json.NewDecoder(strings.NewReader(string(payloadRaw)))
-	dec.UseNumber()
-	var payload map[string]any
-	if err := dec.Decode(&payload); err != nil || payload == nil {
-		return nil
-	}
-	now := time.Now().Unix()
-	if v, present := payload["exp"]; present {
-		exp, ok := pyIntLoose(v)
-		if !ok || exp <= now {
-			return nil
-		}
-	}
-	if v, present := payload["nbf"]; present {
-		nbf, ok := pyIntLoose(v)
-		if !ok || nbf > now {
-			return nil
-		}
-	}
-	if v, present := payload["iat"]; present {
-		if _, ok := pyIntLoose(v); !ok {
-			return nil
-		}
-	}
-	if expectedType != "" {
-		if typ, _ := payload["type"].(string); typ != expectedType {
-			return nil
-		}
-	}
-	return payload
+	return webauth.Decode(s.secret, token, expectedType)
 }
 
-// resolveJWTUserID 对齐 security.resolve_jwt_user_id：
-// decode_token(access) → int(sub)。
+// resolveJWTUserID 已收敛到 internal/webauth.ResolveUserID（S2）。
 func (s *Server) resolveJWTUserID(token string) (int64, bool) {
-	payload := s.jwtDecode(token, "access")
-	if payload == nil {
-		return 0, false
-	}
-	return pyIntLoose(payload["sub"])
+	return webauth.ResolveUserID(s.secret, token)
 }
 
-// revokedSet 是吊销肯定结论的进程内缓存（对齐 security 的
-// _revoked_cache 口径：只记肯定、上限 10000 满时整体清空）。
-type revokedSet struct {
-	mu  sync.Mutex
-	set map[string]bool
-}
+// revokedSet 已收敛到 internal/webauth.RevokedSet（S2）。
+type revokedSet = webauth.RevokedSet
 
-func newRevokedSet() *revokedSet { return &revokedSet{set: map[string]bool{}} }
+func newRevokedSet() *revokedSet { return webauth.NewRevokedSet() }
 
-func (c *revokedSet) has(key string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.set[key]
-}
-
-func (c *revokedSet) add(key string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.set) >= 10000 {
-		c.set = map[string]bool{}
-	}
-	c.set[key] = true
-}
-
-// isRevoked 对齐 security.is_jti_revoked / is_family_revoked 的查法：
-// 缓存命中直接判；未命中查库；**查库出错 fail-closed**（返回
-// error，调用方回 401「凭证校验失败，请重新登录」）。
+// isRevoked 已收敛到 internal/webauth.Validator（S2）：缓存命中
+// 直接判、未命中查库、查库出错 fail-closed。
 func (s *Server) isRevoked(ctx context.Context, cache *revokedSet, table, column, key string) (bool, error) {
-	if key == "" {
-		return false, nil
+	if table == "revoked_jwt" {
+		return s.validator.IsJTIRevoked(ctx, key)
 	}
-	if cache.has(key) {
-		return true, nil
-	}
-	var found bool
-	err := s.store.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE `+column+` = $1)`, key).Scan(&found)
-	if err != nil {
-		return false, err
-	}
-	if found {
-		cache.add(key)
-	}
-	return found, nil
+	return s.validator.IsFamilyRevoked(ctx, key)
 }
 
-// enforceTokenFreshness 对齐 security.enforce_token_freshness：
-// 载荷为空 → 401「无效或已过期的凭证」；jti 吊销 → 401「凭证已
-// 吊销，请重新登录」；家族吊销 → 401「会话已吊销，请重新登录」；
-// tv 与用户 token_version 不符 → 401「密码已变更，请重新登录」。
-// 吊销查库失败 fail-closed → 401「凭证校验失败，请重新登录」。
-// tv 非法（int() 抛 ValueError）→ Python 侧未捕获 = 500，此处回
-// 500（detail 由桥的渲染口径决定）。
+// enforceTokenFreshness 已收敛到 internal/webauth.Validator（S2，
+// 唯一实现）；此处只做错误形态转换。
 func (s *Server) enforceTokenFreshness(ctx context.Context, payload map[string]any, user *fullUser) *httpError {
-	if payload == nil {
-		return &httpError{status: 401, detail: "无效或已过期的凭证"}
-	}
-	if jti, _ := payload["jti"].(string); jti != "" {
-		revoked, err := s.isRevoked(ctx, s.revokedJTI, "revoked_jwt", "jti", jti)
-		if err != nil {
-			s.log.Error("revoked_jwt lookup failed, fail-closed", "error", err)
-			return &httpError{status: 401, detail: "凭证校验失败，请重新登录"}
-		}
-		if revoked {
-			return &httpError{status: 401, detail: "凭证已吊销，请重新登录"}
-		}
-	}
-	if fid, _ := payload["fid"].(string); fid != "" {
-		revoked, err := s.isRevoked(ctx, s.revokedFam, "revoked_token_families", "fid", fid)
-		if err != nil {
-			s.log.Error("revoked_token_families lookup failed, fail-closed", "error", err)
-			return &httpError{status: 401, detail: "凭证校验失败，请重新登录"}
-		}
-		if revoked {
-			return &httpError{status: 401, detail: "会话已吊销，请重新登录"}
-		}
-	}
-	tvRaw := payload["tv"]
-	var tv int64
-	if falsyJSONValue(tvRaw) {
-		tv = 0
-	} else if n, ok := pyIntLoose(tvRaw); ok {
-		tv = n
-	} else {
-		// Python int(payload.get("tv", 0) or 0)：真值不可转 int 时
-		// ValueError 未被捕获 → 500。
-		return &httpError{status: 500, detail: "Internal Server Error"}
-	}
-	if tv != user.TokenVersion {
-		return &httpError{status: 401, detail: "密码已变更，请重新登录"}
+	if err := s.validator.EnforceFreshness(ctx, payload, user.TokenVersion); err != nil {
+		return &httpError{status: err.Status, detail: err.Detail}
 	}
 	return nil
 }

@@ -12,13 +12,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件是第 5 步 S6 的登录面：POST /Users/AuthenticateByName
@@ -65,238 +65,29 @@ func truncRunes(s string, n int) string {
 
 // ---- 滑动窗口限流（ratelimit.SlidingWindowLimiter 逐字复刻） ----
 
-// slidingLimiter 对齐 ratelimit.SlidingWindowLimiter：单调时钟、
-// 窗口内记账、超限时 Retry-After 按最老条目算
-// int(window - (now - q[0])) + 1（下限 1）；key 数超 5000 时按
-// 见过的最大窗口清死桶。不换令牌桶（DV-32）。
-type slidingLimiter struct {
-	mu        sync.Mutex
-	hits      map[string][]time.Time
-	maxWindow float64
-}
+// slidingLimiter 已收敛到 internal/webauth.SlidingLimiter（S2
+// 横切收口，唯一实现）；此处只留类型别名。
+type slidingLimiter = webauth.SlidingLimiter
 
-func newSlidingLimiter() *slidingLimiter {
-	return &slidingLimiter{hits: map[string][]time.Time{}}
-}
-
-func (l *slidingLimiter) check(key string, maxEvents int, windowSeconds float64) (bool, int) {
-	now := time.Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if windowSeconds > l.maxWindow {
-		l.maxWindow = windowSeconds
-	}
-	q := l.hits[key]
-	cutoff := now.Add(-time.Duration(windowSeconds * float64(time.Second)))
-	i := 0
-	for i < len(q) && q[i].Before(cutoff) {
-		i++
-	}
-	q = q[i:]
-	if len(q) >= maxEvents {
-		retry := int(windowSeconds-now.Sub(q[0]).Seconds()) + 1
-		if retry < 1 {
-			retry = 1
-		}
-		l.hits[key] = q
-		return false, retry
-	}
-	q = append(q, now)
-	l.hits[key] = q
-	if len(l.hits) > 5000 {
-		l.purgeLocked(now)
-	}
-	return true, 0
-}
-
-func (l *slidingLimiter) purgeLocked(now time.Time) {
-	span := l.maxWindow
-	if span == 0 {
-		span = 60
-	}
-	cutoff := now.Add(-time.Duration(span * float64(time.Second)))
-	for k, v := range l.hits {
-		if len(v) == 0 || v[len(v)-1].Before(cutoff) {
-			delete(l.hits, k)
-		}
-	}
-}
+func newSlidingLimiter() *slidingLimiter { return webauth.NewSlidingLimiter() }
 
 // ---- 失败锁定（ratelimit.LoginLockoutGuard 逐字复刻） ----
 
-// lockoutConfig 对齐 ratelimit.LoginLockoutConfig。
-type lockoutConfig struct {
-	enabled    bool
-	accountMax int
-	ipMax      int
-	windowSec  int
-	lockSec    int
-}
+// lockoutConfig 已收敛到 internal/webauth.LockoutConfig（S2）。
+type lockoutConfig = webauth.LockoutConfig
 
-// loginLockoutConfig 对齐 ratelimit.login_lockout_config：5 键直查
-// DB（不走热读缓存）、缺行/非法/读库异常一律回默认；enabled 叠加
-// env 接管（LOGIN_LOCKOUT_ENABLED，store.switch_env_value 口径）。
+// loginLockoutConfig 对齐 ratelimit.login_lockout_config（实现在
+// webauth.LoadLockoutConfig；env 接管经协议面的
+// PanelRemovedEnvValue 注入）。
 func (s *Server) loginLockoutConfig(ctx context.Context) lockoutConfig {
-	cfg := lockoutConfig{enabled: true, accountMax: 10, ipMax: 30, windowSec: 900, lockSec: 900}
-	values := map[string]string{}
-	rows, err := s.pool.Query(ctx,
-		`SELECT key, value FROM system_configs
-		 WHERE key IN ('login_lockout_enabled', 'login_lockout_account_max_failures',
-		               'login_lockout_ip_max_failures', 'login_lockout_window_sec',
-		               'login_lockout_lock_sec')`)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var k string
-			var v *string
-			if err := rows.Scan(&k, &v); err == nil {
-				if v != nil {
-					values[k] = *v
-				} else {
-					values[k] = ""
-				}
-			}
-		}
-		if rows.Err() != nil {
-			values = map[string]string{}
-		}
-	}
-	parseInt := func(key string, def int) int {
-		n, err := pyIntFromString(values[key])
-		if err != nil || n < 1 {
-			return def
-		}
-		return int(n)
-	}
-	cfg.accountMax = parseInt("login_lockout_account_max_failures", 10)
-	cfg.ipMax = parseInt("login_lockout_ip_max_failures", 30)
-	cfg.windowSec = parseInt("login_lockout_window_sec", 900)
-	cfg.lockSec = parseInt("login_lockout_lock_sec", 900)
-	rawEnabled := strings.ToLower(pyStrip(values["login_lockout_enabled"]))
-	if v, ok := s.shared.PanelRemovedEnvValue("login_lockout_enabled"); ok {
-		rawEnabled = strings.ToLower(pyStrip(v))
-	}
-	switch rawEnabled {
-	case "false", "0", "no", "off":
-		cfg.enabled = false
-	}
-	return cfg
+	return webauth.LoadLockoutConfig(ctx, s.pool, s.shared.PanelRemovedEnvValue)
 }
 
-// lockoutGuard 对齐 ratelimit.LoginLockoutGuard：账号 + IP 双维度
-// 失败计数与临时锁定（进程内、单调时钟）；锁定中不累加不续期；
-// 成功只清账号维度。
-type lockoutGuard struct {
-	mu          sync.Mutex
-	fails       map[string][]time.Time
-	lockedUntil map[string]time.Time
-}
+// lockoutGuard 已收敛到 internal/webauth.LockoutGuard（S2 横切
+// 收口，唯一实现）；此处只留类型别名。
+type lockoutGuard = webauth.LockoutGuard
 
-func newLockoutGuard() *lockoutGuard {
-	return &lockoutGuard{
-		fails:       map[string][]time.Time{},
-		lockedUntil: map[string]time.Time{},
-	}
-}
-
-func lockoutAcctKey(scope, account string) string {
-	a := strings.ToLower(pyStrip(account))
-	if a == "" {
-		a = "-"
-	}
-	return scope + ":acct:" + a
-}
-
-func lockoutIPKey(scope, ip string) string {
-	v := pyStrip(ip)
-	if v == "" {
-		v = "unknown"
-	}
-	return scope + ":ip:" + v
-}
-
-func (g *lockoutGuard) check(scope, account, ip string, cfg lockoutConfig) (bool, int) {
-	if !cfg.enabled {
-		return false, 0
-	}
-	now := time.Now()
-	retry := 0
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, key := range []string{lockoutAcctKey(scope, account), lockoutIPKey(scope, ip)} {
-		if until, ok := g.lockedUntil[key]; ok {
-			if until.After(now) {
-				if r := int(until.Sub(now).Seconds()) + 1; r > retry {
-					retry = r
-				}
-			} else {
-				delete(g.lockedUntil, key)
-			}
-		}
-	}
-	return retry > 0, retry
-}
-
-func (g *lockoutGuard) recordFailure(scope, account, ip string, cfg lockoutConfig) {
-	if !cfg.enabled {
-		return
-	}
-	now := time.Now()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	dims := []struct {
-		key       string
-		threshold int
-	}{
-		{lockoutAcctKey(scope, account), cfg.accountMax},
-		{lockoutIPKey(scope, ip), cfg.ipMax},
-	}
-	for _, d := range dims {
-		if until, ok := g.lockedUntil[d.key]; ok {
-			if until.After(now) {
-				continue
-			}
-			delete(g.lockedUntil, d.key)
-		}
-		q := g.fails[d.key]
-		cutoff := now.Add(-time.Duration(float64(cfg.windowSec) * float64(time.Second)))
-		i := 0
-		for i < len(q) && q[i].Before(cutoff) {
-			i++
-		}
-		q = append(q[i:], now)
-		if len(q) >= d.threshold {
-			g.lockedUntil[d.key] = now.Add(time.Duration(float64(cfg.lockSec) * float64(time.Second)))
-			q = nil
-		}
-		g.fails[d.key] = q
-	}
-	if len(g.fails) > 5000 {
-		g.purgeLocked(now, cfg)
-	}
-}
-
-func (g *lockoutGuard) recordSuccess(scope, account string) {
-	key := lockoutAcctKey(scope, account)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.fails, key)
-	delete(g.lockedUntil, key)
-}
-
-func (g *lockoutGuard) purgeLocked(now time.Time, cfg lockoutConfig) {
-	cutoff := now.Add(-time.Duration(float64(cfg.windowSec) * float64(time.Second)))
-	for k, v := range g.fails {
-		if len(v) == 0 || v[len(v)-1].Before(cutoff) {
-			delete(g.fails, k)
-		}
-	}
-	for k, u := range g.lockedUntil {
-		if !u.After(now) {
-			delete(g.lockedUntil, k)
-		}
-	}
-}
+func newLockoutGuard() *lockoutGuard { return webauth.NewLockoutGuard() }
 
 // ---- 配置直查（devices._config_int / _config_bool） ----
 
@@ -994,13 +785,13 @@ func (s *Server) handleAuthenticateByName(w http.ResponseWriter, r *http.Request
 	if account == "" {
 		account = "-"
 	}
-	if ok, retry := s.s6Limiter.check("emby-auth:"+ip+":"+account, 10, 60); !ok {
+	if ok, retry := s.s6Limiter.Check("emby-auth:"+ip+":"+account, 10, 60); !ok {
 		writeTooMany(w, retry)
 		return
 	}
 
 	lockCfg := s.loginLockoutConfig(ctx)
-	if blocked, retry := s.s6Lockout.check("emby", username, ip, lockCfg); blocked {
+	if blocked, retry := s.s6Lockout.Check("emby", username, ip, lockCfg); blocked {
 		writeTooMany(w, retry)
 		return
 	}
@@ -1013,7 +804,7 @@ func (s *Server) handleAuthenticateByName(w http.ResponseWriter, r *http.Request
 	// authFail 对齐 _auth_fail：锁定记账 + 失败日志 → 401 空 body
 	// （日志写失败时 Python 异常冒泡成 500，此处同口径）。
 	authFail := func() {
-		s.s6Lockout.recordFailure("emby", username, ip, lockCfg)
+		s.s6Lockout.RecordFailure("emby", username, ip, lockCfg)
 		var uid *int64
 		if user != nil {
 			uid = &user.id
@@ -1120,7 +911,7 @@ func (s *Server) handleAuthenticateByName(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.s6Lockout.recordSuccess("emby", username)
+	s.s6Lockout.RecordSuccess("emby", username)
 
 	row, err := s.userRowByID(ctx, user.id)
 	if err != nil {

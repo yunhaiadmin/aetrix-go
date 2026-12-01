@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // 本文件对齐 image_routes.py + media_routes.py 的图片下发三端点。
@@ -287,7 +286,7 @@ func (s *Server) anonImageGate(ctx context.Context, r *http.Request, item *Item,
 		return &httpError{status: 401, detail: "Invalid access token"}
 	}
 	key := "image-anon:" + s.clientIP(r)
-	if !s.anonLimiter.check(key, 600, time.Minute) {
+	if ok, _ := s.anonLimiter.Check(key, 600, 60); !ok {
 		return &httpError{status: 429, detail: "Too many requests"}
 	}
 	return nil

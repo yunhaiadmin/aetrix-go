@@ -19,47 +19,25 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/HugoSmits86/nativewebp"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件对齐 image_store.py 的尺寸/变体口径、backend/ratelimit 的
 // 滑动窗口与 client_ip 口径、outbound_http.verify_outbound_url 与
 // media_routes._proxy_remote_image。
 
-// ---- 滑动窗口限流（ratelimit.SlidingWindowLimiter） ----
+// ---- 滑动窗口限流（已收敛到 internal/webauth.SlidingLimiter，
+// S2 横切收口；原 imageops 本地简化版在窗口边界等号处与 Python
+// 口径不一致，一并消除，见规格 §14） ----
 
-type ipLimiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
-}
+type ipLimiter = webauth.SlidingLimiter
 
-func newIPLimiter() *ipLimiter {
-	return &ipLimiter{hits: map[string][]time.Time{}}
-}
-
-// check 对齐 SlidingWindowLimiter.check：窗口内未满则记一次并放行。
-func (l *ipLimiter) check(key string, maxEvents int, window time.Duration) bool {
-	now := time.Now()
-	cutoff := now.Add(-window)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	kept := l.hits[key][:0]
-	for _, t := range l.hits[key] {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
-	if len(kept) >= maxEvents {
-		l.hits[key] = kept
-		return false
-	}
-	l.hits[key] = append(kept, now)
-	return true
-}
+func newIPLimiter() *ipLimiter { return webauth.NewSlidingLimiter() }
 
 // clientIP 对齐 ratelimit.get_client_ip：直连对端是自有代理层
 // （回环/RFC1918/链路本地）或 TRUSTED_PROXIES 名单内时采信转发头
