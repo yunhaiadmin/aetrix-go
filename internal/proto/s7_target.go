@@ -627,7 +627,7 @@ func (s *Server) buildProvider(m *s5Mount) (mountProvider, error) {
 	switch m.MountType {
 	case "local":
 		p := &localProvider{baseProvider: base, root: strings.TrimSpace(m.Path)}
-		base.derived = p
+		p.baseProvider.derived = p
 		return p, nil
 	case "rclone":
 		fs := strings.TrimSpace(m.Path)
@@ -641,7 +641,7 @@ func (s *Server) buildProvider(m *s5Mount) (mountProvider, error) {
 		p := &rcloneProvider{baseProvider: base, mode: mode,
 			rcURL: cfgString(cfg, "rc_url"), rcUser: cfgString(cfg, "rc_user"),
 			rcPass: cfgString(cfg, "rc_pass"), fs: fs}
-		base.derived = p
+		p.baseProvider.derived = p
 		return p, nil
 	case "drive":
 		id, err := driveIDFor(m, cfg)
@@ -659,15 +659,15 @@ func (s *Server) buildProvider(m *s5Mount) (mountProvider, error) {
 		}
 		p := &driveProvider{baseProvider: base, driveID: id,
 			personal: personal, rootID: rootID}
-		base.derived = p
+		p.baseProvider.derived = p
 		return p, nil
 	case "115":
 		p := &pan115Provider{baseProvider: base}
-		base.derived = p
+		p.baseProvider.derived = p
 		return p, nil
 	case "yun139":
 		p := &yun139Provider{baseProvider: base}
-		base.derived = p
+		p.baseProvider.derived = p
 		return p, nil
 	}
 	return nil, &mountError{fmt.Sprintf("未知挂载类型: %s", m.MountType)}

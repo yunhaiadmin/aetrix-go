@@ -59,7 +59,10 @@ start_servers() {
   (cd "$REPO/tools/proto-parity/harness" && exec $PY fake_upstream.py 18099 \
      > "$FIX/upstream.log" 2>&1) &
   UP_PID=$!
-  (cd "$CEDAR_REF" && exec env "${extra_env[@]}" $PY -m uvicorn \
+  # REDIS_ENABLED=true 是 cedar 的 Redis 总闸（缺省关）：不开则
+  # Python 侧 stream_limits/pace/解析缓存全走降级，与生产口径不符。
+  (cd "$CEDAR_REF" && exec env REDIS_ENABLED=true "${extra_env[@]}" \
+     $PY -m uvicorn \
      --app-dir "$REPO/tools/proto-parity/harness" \
      py_proto_harness:app --host 127.0.0.1 --port 18091 \
      > "$FIX/py.log" 2>&1) &

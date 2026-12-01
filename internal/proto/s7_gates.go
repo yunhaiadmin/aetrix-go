@@ -909,17 +909,24 @@ func (s *Server) notePlayAccessFull(ctx context.Context, userID, itemID *int64, 
 			bindingID = &b.ID
 		}
 	}
-	detailJSON := ""
+	var detailJSON *string
 	if detail != nil {
 		if b, err := json.Marshal(detail); err == nil {
-			detailJSON = string(b)
+			str := string(b)
+			detailJSON = &str
 		}
+	}
+	// Python 侧 reason/detail 缺省落 NULL（copy_resolve 等事件实测）。
+	var reasonPtr *string
+	if reason != "" {
+		rs := truncStr(reason, 200)
+		reasonPtr = &rs
 	}
 	_, _ = s.pool.Exec(ctx, `INSERT INTO drive_play_access_events
 		(user_id, binding_id, item_id, entry, action, result, reason, detail, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())`,
 		userID, bindingID, itemID, truncStr(entry, 20), truncStr(action, 40),
-		truncStr(result, 40), truncStr(reason, 200), detailJSON)
+		truncStr(result, 40), reasonPtr, detailJSON)
 }
 
 // ---- 观看活动（watch_activity.note_stream_activity） ---------------------------

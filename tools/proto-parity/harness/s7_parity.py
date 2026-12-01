@@ -81,9 +81,10 @@ def reset_fixture(case):
         cur.execute(
             "INSERT INTO system_configs (key, value) VALUES (%s, %s)",
             (key, value))
-    # 种子不清理的授权表在此归零，防用例间串扰。
+    # 种子不清理的授权表与事件表在此归零，防用例间串扰。
     for tbl in ("user_source_path_grants", "library_access_grants",
-                "role_template_source_path_grants"):
+                "role_template_source_path_grants",
+                "emby_play_start_events", "emby_watch_stream_activity"):
         cur.execute(f"DELETE FROM {tbl}")
     for key, value in (case.get("config") or {}).items():
         cur.execute("DELETE FROM system_configs WHERE key=%s", (key,))
