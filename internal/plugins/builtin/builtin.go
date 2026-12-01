@@ -27,6 +27,7 @@ var manifestLiterals = []string{
 	`{"id": "aetrix.tg-updatedigest", "name": "TG 更新简报", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "TG 追更简报的定时推送（试点迁移自 tg_bot.scheduler）。", "author": "Aetrix", "capabilities": ["routes", "tasks"], "permissions": ["notify:telegram"], "config_spec": [], "default_enabled": true}`,
 	`{"id": "aetrix.meta-bangumi", "name": "元数据来源 · Bangumi", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "演员补全的 Bangumi 备用来源（试点迁移自 enrich_worker 对 altmeta 的直调，改走元数据契约门面）。", "author": "Aetrix", "capabilities": ["metadata"], "permissions": ["network:bangumi"], "config_spec": [], "default_enabled": true}`,
 	`{"id": "aetrix.tickets", "name": "工单", "version": "1.0.0", "core_api": ">=1.1 <2.0", "runtime": "inprocess", "description": "用户反馈工单整套（提单/回复/关单与管理端处理），插件化批 1 自 core 的 user/admin 路由迁入；业务表 tickets / ticket_messages 原地不动。", "author": "Aetrix", "capabilities": ["routes", "events"], "permissions": ["events:ticket.created", "events:ticket.replied", "notify:staff", "notify:user", "core:users.read", "core:audit"], "config_spec": [], "data_scope": ["tickets", "ticket_messages"], "default_enabled": true}`,
+	`{"id": "aetrix.seek-center", "name": "求片中心", "version": "1.0.0", "core_api": ">=1.1 <2.0", "runtime": "inprocess", "description": "求片 / 追新 / 补集整套（第 6 步 S3 以 Go 插件形态落地，parent 裁定 R-2）；业务表 movie_requests / movie_request_votes / movie_request_supplements 原地不动，外部服务（MoviePilot / qBittorrent）管理面留在核心路由。", "author": "Aetrix", "capabilities": ["routes", "events"], "permissions": ["events:seek.fulfilled", "notify:staff", "notify:user", "core:users.read", "core:audit"], "config_spec": [], "data_scope": ["movie_requests", "movie_request_votes", "movie_request_supplements"], "default_enabled": true}`,
 }
 
 // Entries 内置清单（顺序与 Python BUILTIN_MANIFESTS 一致）。
@@ -51,6 +52,7 @@ func Modules(deps *Deps) map[string]func() plugins.Module {
 		"aetrix.tg-updatedigest":  func() plugins.Module { return &digestModule{deps: deps} },
 		"aetrix.meta-bangumi":     func() plugins.Module { return &bangumiModule{deps: deps} },
 		"aetrix.tickets":          func() plugins.Module { return &ticketsModule{deps: deps} },
+		"aetrix.seek-center":      func() plugins.Module { return &seekCenterModule{deps: deps} },
 	}
 }
 

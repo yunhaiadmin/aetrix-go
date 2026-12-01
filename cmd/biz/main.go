@@ -73,6 +73,7 @@ func main() {
 	defer pool.Close()
 
 	svc := biz.New(pool, log, secret)
+	svc.SetEnvConfig(cfg)
 	svc.Bootstrap(context.Background(), cfg.Get("BIZ_START_TASKS", "") == "1")
 
 	addr := cfg.Get("BIZ_GO_ADDR", "")
