@@ -710,3 +710,75 @@ HTTP 驱动 tools/proto-parity/harness/s5_parity.py（逐用例重置→打旧�
 - S5 对拍定稿复跑：HTTP 六轮 61/61（单次全量）＋决策级四轮全等；基准见 16.3。
 - S4 回归 149/149（五轮全过）——S5 未动 S1–S4 已落地端点行为。对拍基线修正（harness 侧）：run-proto-parity-s4.sh 与 run-proto-parity-s3.sh 的 seed() 首步加 s5 preclean（S5 种子的媒体流/转存行引用 emby_items，不清会挡 s2_seed 的清理外键；与 S4 当年给 S3 加 s4_preclean 同口径）。
 - 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排，cedar 侧 §10 闸门另行施工）。
+
+## 17. 第 5 步 S6 实现记录（2026-12-01，认证与令牌：登录面＋全保真校验收敛）
+
+本批原成品随 InstaBox 测试机停机（用户决定不续费）锁死在远端磁盘，2026-12-01 用户亲令重写；本节即重写记录。施工在本机完成（worktree + 官方 Go 1.27.1 工具链），对拍环境亦在本机重建（见 17.2）。
+
+### 17.1 实现
+
+覆盖端点：`POST /Users/AuthenticateByName`（含全小写别名 `/Users/authenticatebyname`，/emby 前缀与裸路径双注册）。GET/HEAD 在 Python 侧未注册在登录路径上、按路径匹配落到 get_user——Go 同口径：handler 内先过同一鉴权、再以路径末段为 user_id 委托 handleGetUser。
+
+阶段 1（internal/readapi，全保真校验收敛为唯一实现）：
+
+- `password.go` VerifyPassword 与 security.py 逐字对齐：`$bcrypt-sha256$` 前缀先 sha256 十六进制再 bcrypt、旧式明文 UTF-8 前 72 字节（按字节截断）、非 ASCII 哈希回 False、一切 bcrypt 错误回 False；DUMMY 哈希常量同值。向量测试 22 条由本机 Python bcrypt 按同公式生成（含第 72 字节切开多字节字符的截断等价例）。
+- `auth_full.go`：get_emby_user 全保真——令牌候选顺序「第一个命中来源定生死」（X-Emby-Token 空串才落 X-MediaBrowser-Token → Authorization 头 Py 版解析的 Token 键（大小写敏感）→ bearer 前缀 → api_key 参数）；两段式（Bearer 腿不 touch_device、令牌腿 touch）；last_used_at 节流写（EMBY_TOKEN_TOUCH_SECONDS）；令牌校验 5 秒正结论缓存（只存正结论、上限 10000 条满清，DV-33）；JWT 接触点（HS256、exp/nbf/iat 按 jose 口径、tv 新鲜度、revoked_jwt/revoked_token_families 吊销且查库失败 fail-closed）；rotate_web_portal_token 口径（专用行复用条件＋24h 余量、否则事务内全吊销重签）。
+- `bridge.Authenticate` 切全保真（S1–S5 桥统一受益）；panelRemovedEnv 补 `login_lockout_enabled` → `LOGIN_LOCKOUT_ENABLED`（store.switch_env_value 的 env 接管口径）。
+
+阶段 2a（internal/proto/s6.go）：登录编排与 api.authenticate_by_name 逐项同序——body 解析（FastAPI 0.162 形状，见下）→ 凭据提取 → 滑动窗口限流（10/60s，IP+小写用户名桶）→ 失败锁定检查 → 查名（emby_username OR username，大小写敏感，LIMIT 1）→ 失败支（DUMMY 抹时序、统一 401 空 body、锁定记账＋失败日志）→ issue_token → 成功日志 → 防共享轨迹（复用 S4 的 noteActivity）→ 锁定清零 → 成功响应（User DTO 复用 S1 dtoFor、SessionInfo.Id = sha256(明文)[:16]）。
+
+- issue_token：黑名单执法只在顶部一处（凭据校验在前——密码错 401、密码对＋命中 403 带 player_blacklisted 日志、已下发令牌不拦）；配置键 `player_login_blacklist` 四态（无行/纯空白＝代码默认 2 条、生产行 4 条、空数组＝停用、坏 JSON＝fail-open 空名单＋warning）；坏条目逐条 coerce（非 dict 跳过、match/exclude 含非字符串整字段回空、label 按 Python str() 化）。
+- 限流/锁定：滑动窗口与失败锁定均逐字复刻 ratelimit.py 的进程内单例语义（Retry-After 按最老条目/锁定到期算、锁定中不累加不续期、成功只清账号维度）；锁定 5 键配置直查 DB（不走热读缓存）、enabled 叠 env 接管。不换令牌桶（DV-32）。
+- 设备上限（devices.register_device）：封禁拒、上限拒（staff 豁免、上限 0＝关闭）、auto_evict 踢最久未用并连带吊销其令牌；配置直查 DB（_config_int/_config_bool 口径，含 NULL 值走 str(None) 的边角）。
+- 登录日志（authlog.record_event）：字段按 (值 or "")[:n] or None 码点截断、空落 NULL；region 恒 NULL（DV-35）；写失败冒泡 500（同 Python）。
+- 畸形 body 全形状（先以 CPython 3.12 + FastAPI 0.162 routing.py 原文核定）：空 body 422 missing；JSON 语法错 422 json_invalid（loc 偏移是**解码后字符串的字符位**，Go 侧字节偏移按 rune 换算）；非 dict 422 dict_type；非法 UTF-8 按 Content-Type 分流（JSON 路径 400 parsing body、原始字节路径在错误序列化期 500 纯文本）；UTF-8 BOM 剥除；Username/Pw 真值非字符串在各自崩点 500（Username 提取处、用户不存在走 DUMMY 前、哈希非空校验时）、假值折叠 401（禁用用户＋Pw 非字符串因短路只 401）。
+
+对拍抓到的真实口径（与施工前调研笔记有出入、以实证为准）：
+
+- **uvicorn 改写模型**：ProxyHeadersMiddleware 的 get_trusted_client_address 是「XFF 自右向左首个不在信任集（默认仅 127.0.0.1）的主机」，旧 port（readapi 与 proto 两处）误作「XFF 首项」——单项 XFF 时两口径等价，S1–S5 用例未覆盖多段才未暴露；S6 的 a-xff-logip（XFF "203.0.113.9, 70.0.0.1"）以 Python 侧令牌 last_ip 终态抓出（Python 落 70.0.0.1）。两处同名实现已同步修正为真算法，S4 旧单测期望同步改正。生产链对端是容器 IP、不触发改写，两边同口径（DV-36）。
+- 403/429 手工 Response 的 body 是 json.dumps 默认分隔符（带空格）形态，与 FastAPI JSONResponse 的紧凑形态不同——writeErrorMessage/writeTooMany 按字面字节对齐。
+
+### 17.2 对拍
+
+环境在本机重建（原 muse 夹具随停机丢失）：便携 PostgreSQL 16.16（zonky 嵌入式二进制，用户命名空间内运行，127.0.0.1:54399/proto_parity＋pg_trgm）、cedar-stack GitHub main 克隆作 CEDAR_REF、venv 按 backend/requirements.lock 装齐（FastAPI 0.162.0 与 harness 基线同版）。驱动 harness/s6_parity.py（逐例重置夹具→打旧→五面快照→重置→打新→快照；响应用状态码＋Content-Type＋Retry-After ±2s＋JSON 深比/字节比；签发断言 AccessToken 40hex、SessionInfo.Id == sha256(明文)[:16]、库内 token 列只存 64 位 SHA256；五面终态＝令牌/设备/登录日志/全员 is_active/防共享事件）。种子 harness/s6_seed.py（六类用户，密码经 cedar 自身 hash_password 生成＋四枚既有令牌）。轮间重启双服务（限流/锁定是进程内状态）；进程内桶以用例独立 XFF 隔离。一键脚本 run-proto-parity-s6.sh（路径经 PARITY_PY/CEDAR_REF/PARITY_PG/GO 环境变量可换）。
+
+| 轮 | 配置 | 用例 | 结果 |
+|---|---|---|---|
+| A 默认 | 无配置行（黑名单代码默认 2 条） | s6-cases.json 52 | PASS |
+| B 生产规则 | player_login_blacklist = 生产 4 条 | s6-cases-prod.json 6 | PASS |
+| C 空名单 | player_login_blacklist = [] | s6-cases-empty.json 2 | PASS |
+| D 坏 JSON | player_login_blacklist = 坏 JSON | s6-cases-badjson.json 1 | PASS |
+| W 坏条目 | 混合坏条目 coerce | s6-cases-mixed.json 3 | PASS |
+| E 设备上限 | device_limit_per_user / auto_evict 组合 | s6-cases-devices.json 5 | PASS |
+| F 失败锁定 | login_lockout_* 低阈值组合 | s6-cases-lockout.json 5 | PASS |
+| G 限流 | 锁定停用、纯限流桶 | s6-cases-ratelimit.json 3 | PASS |
+
+合计 77/77 PASS。A 轮覆盖：成功/别名/子账号/staff/双密码字段/错密/禁用/黑名单默认 2 条＋exclude 豁免＋UA 命中＋X-Emby-Client 命中、畸形 body 21 例、令牌校验矩阵（有效/过期/吊销/api_key/JWT/X-MediaBrowser-Token 回落）、重登不顶旧令牌、GET 登录路径、XFF 落日志、跨实现互验（旧签→新验、新签→旧验，xverify）。首跑 A 轮 51/52，唯一失败即上文 uvicorn 改写模型，修正后全轮 77/77 复跑通过。
+
+未决（沿原施工记录）：原对拍曾观察到并发登录裸 500、查清为共享夹具 PG 连接饱和伪影（max_connections=100 与另一租户基准进程共用）；本次未做并发登录压测，建议灰度前以隔离 PG 复核并发登录。
+
+### 17.3 基准
+
+本机（1.5 核/6G）与原 muse（8 核）环境差异过大、数字不可比，本批未复测。原成品在 muse 的参考值登记在案：登录 p50 Python 265.3ms → Go 236.4ms；/Users/Me p50 8.1ms → 0.4ms；并发 100 档 79 → 1086 rps；RSS 144MB → 39MB。后续在正式对拍机上按 run-proto-bench 同口径补测。
+
+### 17.4 强化（§8：校验收敛＋热路径缓存）
+
+- 全保真校验收敛为唯一实现：S1–S5 桥与 S6 登录面共用 readapi 的 get_emby_user 全保真口径（候选顺序/两段式/节流写/JWT 接触点），横切只许一套——S1–S5 既有桥口径的近似（小写化解析、单段校验）在本批一并消除，回归由全量单测＋本批对拍（令牌矩阵/JWT/xverify）覆盖。
+- 令牌校验 5 秒正结论缓存：热路径每令牌 5 秒至多一次 DB 往返（上限 10000 条、满清防膨胀），代价是吊销/停用可见延迟上界 5 秒（DV-33 写明上限）。
+- 限流/锁定/黑名单均进程内或直查口径与 Python 同构（单例语义、配置直查），不引入外部依赖；登录日志/令牌/设备写路径保持单事务边界（register_device 行锁 FOR UPDATE 与 Python lock_user_row 同口径）。
+
+### 17.5 偏差登记（续 DV 序列）
+
+- **DV-32**：登录限流不按 §8 换令牌桶。滑动窗口逐字复刻 Python（放行集合、Retry-After 按最老条目算）；换桶会改变放行集合与 Retry-After 数值、撞 §6.2 逐字全等硬门。处置：接受，逐字复刻为准。
+- **DV-33**：令牌校验 5 秒正结论缓存 → 吊销/停用/过期推进的可见延迟上界 5 秒（Python 侧每请求查库、无此延迟）。写路径（rotate/吊销）成功后按成功腿 digest 刷新快照，但跨进程/外部直改库的吊销仍受 5 秒上界约束。处置：登记，灰度观察后定是否保留。
+- **DV-34**：登录 body 的 UTF-16/32 编码 JSON 不处理：CPython json.loads 对 bytes 会按 BOM 探测 UTF-16/32 解码，Go 侧只剥 UTF-8 BOM；UTF-16/32 体在 Go 侧走非法 UTF-8/语法错分支（400/422），偏移与消息可能与 Python 不同。UTF-8 BOM 已对齐。处置：登记，真实客户端不发此形态。
+- **DV-35**：登录日志 region 恒 NULL：geoip 解析未移植（与 S4 的 DV-17 同源）；Python 未配 geoip 时同样为空，配了 geoip 的生产环境两边日志 region 会不同（仅日志列，不影响登录裁决与防共享判定——后者 cityOf 同样未移植、S4 已登记）。处置：登记，随 DV-17 一并在接灰度前核生产 geoip 配置。
+- **DV-36**：uvicorn 信任集建模边界：Go 按 CLI 默认 forwarded-allow-ips = "127.0.0.1" 建模改写；生产 main.py 经 domain_guard.uvicorn_proxy_kwargs 构造（兜底 "127.0.0.1,::1"）——对端为 ::1 时两边改写结果可能不同。生产链对端是 web 容器 IP（不触发改写、cedar 口径直接取 XFF 首项），不影响生产；夹具/直连回环场景以 CLI 默认对齐。处置：登记。
+
+### 17.6 质量门
+
+- go build ./...、go vet ./... 通过；go test ./... 全量 37 包 ok、0 失败；go test -race ./internal/proto/ ./internal/readapi/ 通过；gofmt 改动面干净（2026-12-01 本机定稿复跑，官方 Go 1.27.1）。
+- 新增单测：readapi password 向量 22 条；proto s6 纯逻辑 9 个测试函数（滑动窗口/窗口过期、锁定双维度与键归一、黑名单 coerce 与匹配、body 全形状与 CPython 偏移、凭据提取折叠、429/403 字面体）；S4 TestProxyClientHost 期望按 uvicorn 真算法修正 1 处。
+- S6 对拍定稿复跑：八轮 77/77（单次全量，见 17.2）。
+- 工具链注记：本机既有 ~/workspace/tools/go 的源码树损坏（src/internal/abi 混入官方 1.27.1 没有的 4 个 map_* 文件、任何编译报 redeclaration），本批改用从 dl.google.com 下载的官方 go1.27.1（~/workspace/tools/go1.27.1）完成全部构建/测试/对拍。
+- 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排）。
