@@ -636,3 +636,77 @@ progressCoalescer：同 session_key 的 in-flight Progress 在 Go 侧有界合�
 - S4 对拍 149/149（首轮 136/137，抓修 int4 推断 bug 后复跑全过，见 15.2）；并发对照终态一致；基准见 15.3。
 - S3 回归：harness 基线修正（install_session_routes）与 s3 脚本加 preclean 后，S3 对拍复跑 187/187 PASS，S3 已落地端点行为未动。
 - 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排，cedar 侧 §10 闸门另行施工；接线前须核 DV-17 的生产 geoip 配置）。
+
+## 16. 第 5 步 S5 实现记录（2026-12-01，PlaybackInfo＋播放门禁＋play_sign 签发）
+
+### 16.1 实现
+
+覆盖端点（/emby 前缀与裸路径双注册，需鉴权）：`POST/GET /Items/{item_id}/PlaybackInfo`、`POST/GET /Users/{user_id}/Items/{item_id}/PlaybackInfo`。鉴权复用 readapi 的 get_emby_user 口径（不另立第二套鉴权）；path user_id 不校验与令牌用户一致（与 Python 逐字一致）。
+
+对齐来源：`api.py` playback_info 全编排（6693–7261＋转存/流量尾段）、`subscriptions.py`（第一层付费墙 can_play/ensure_playback_allowed）、`playback_gate.py`（第二层资格门 has_play_grant/ensure_binding_*、raise_for_transfer_gate）、`teams.py` play_eligible_team（团长占位口径）、`sub_accounts.py` effective_user_id（parent 一跳＋_root_id 沿链）、`license_client.py`（授权闸状态机＋Ed25519 验签）、`play_sign.py`（HMAC 前 32 hex、时长 TTL 四旋钮、hotlink store＋env 读口径）、`play_variants.py`（9 变体表/list_variants/build_media_sources/descriptors）、`transfer_variant.py`（门禁机＋建单/节流/决策留痕）、`traffic_gate.py`＋`traffic_quota.py`（周期/抵扣/团队池）、`probe_worker.maybe_enqueue`、`delivery_plan`（三腿＋legacy、spawn 去重）、`play_session`（一等会话，DV-4 关态基线）、`play_access_events`（10 秒节流旁路记）、`stream_accel/stream_nodes`（统一改写）、`source_health`、用户副本 quota 探针簇（transfer_variant 内）。
+
+对拍抓到的 Python 真实口径（与早期调研笔记有出入、以原文为准，已全部对齐）：
+
+- playback_info 调第二层门禁时**不传 request**——已下发签名消费豁免在 PlaybackInfo **不生效**（豁免只在传 request 的取流端点，即 S7 面）；Go 初版误加豁免，E 轮抓出后对齐。此点同时意味着：签名互验的执法面在 get_play_user 与取流端点，决策级对拍覆盖（16.2）。
+- Supports 三件套是覆盖式赋值：SupportsDirectPlay 恒 True、SupportsTranscoding 恒 False、SupportsDirectStream = eff 非空且 0 < eff ≤ max_bitrate（缺码率条目恒 False）。max_bitrate 只看 body（MaxStreamingBitrate → DeviceProfile.MaxStreamingBitrate → 120_000_000），无 query 口径。
+- 签名三件套与 api_key 回显**并存**：SignedStreamURL 恒带 uid/exp/sign（门禁已过时），字幕 DeliveryUrl 补尾按 api_key 优先、否则三件套；副本源用副本自己的 exp/sign 补尾，且同设 DirectPlayUrl。
+- license `_parse_iso` 只认 `"%Y-%m-%dT%H:%M:%SZ"` 一种格式；Go 初版多认两种布局，已收紧到同口径。
+- 流量日账实表名 `user_traffic_usage_daily` / `user_traffic_exchange_logs`（非 traffic_* 前缀）。
+- ORM 客户端默认列在 Go INSERT 必须显式给值：transfer_decision_rounds.created_at、drive_play_access_events.created_at、emby_playback_sessions.start_time/last_update_at、emby_transfer_jobs.attempts/reschedule_count/created_at/updated_at——缺列分别表现为静默失败（留痕/事件）与 NOT NULL 报错（建单）。
+- PlaybackVariants 键仅当变体列表非空时出现；descriptors 在变体数 ≥1 时即构建；流量门描述子按 kind 独立过滤（源未摘也过滤）。
+
+### 16.2 对拍
+
+HTTP 驱动 tools/proto-parity/harness/s5_parity.py（逐用例重置→打旧→快照→重置→打新→快照；响应归一化：PlaySessionId 归一＋一切 URL 三件套先以共享 SECRET_KEY 重算 HMAC 验签、验过再归一——验签通过本身即跨实现签发等价证明；快照比取用事件/一等会话/转存任务/决策轮（含 policy_hash 逐字）/交付计划/条目 probe 字段/直链台账/Redis 基础体缓存）。配置是轮级（store 60 秒 TTL＋进程 env），六轮轮间重启双服务：
+
+| 轮 | 配置 | 用例 | 结果 |
+|---|---|---|---|
+| A default | 基线（变体关、转存关、一等关、授权关） | s5-cases.json 28 | PASS |
+| B variants | PLAY_VARIANTS_ENABLED=1＋中继开 | s5-cases-variants.json 10 | PASS |
+| C first-class | PLAY_SESSION_FIRST_CLASS_ENABLED=1 | s5-cases-session.json 3 | PASS |
+| D license | AETRIX_LICENSE_ENFORCE=1 ×（none/code/token/expired） | 2+2+2+1 | PASS |
+| E suboff | subscription_required=false＋签名交叉消费 | s5-cases-suboff.json 5 | PASS |
+| F transfer | TRANSFER_VARIANT_ENABLED=1 | s5-cases-transfer.json 8 | PASS |
+
+合计 61/61 PASS。一键脚本 run-proto-parity-s5.sh。
+
+决策级对拍（run-s5-gate-parity.sh）：harness/s5_gate_export.py 在 cedar 环境内调真实 Python 函数（can_play、ensure_playback_allowed、ensure_binding_playback_allowed_for_item 含伪造 request 的签名消费谓词、raise_for_transfer_gate、get_play_user、play_sign 向量），Go 侧 internal/proto/s5_gateprobe_test.go 同构导出，四轮配置（默认/suboff/授权 token/授权 expired）逐格深比全等。每轮格数：15 用户 ×（can_play＋ensure1＋gate2 七态）＋transfer raise 10 格＋get_play_user 7 格＋签名向量 5 项。签名互验三重证据：①固定向量（uid=102、guid=s5-501、exp=1893456000）两边签发逐字一致；②HTTP 驱动对每条响应 URL 三件套重算 HMAC 验签全过；③E 轮 xverify 交叉消费（旧签新消费／新签旧消费）终态一致（PlaybackInfo 两边同为不豁免，见 16.1）。
+
+首轮 A 24/28，抓修 4 处（PI 恒签三件套、UMD 实表名 emby_user_media_data、决策轮 created_at、Supports 覆盖口径）后全轮通过；B 轮抓修流量实表名与描述子独立过滤；D 轮抓修 license ISO 格式口径（种子与 Go 解析双向对齐）；F 轮抓修转存建单 NOT NULL 列。
+
+### 16.3 基准
+
+同夹具同请求（run-proto-bench-s5.sh；muse load 约 25、8 核多租户争抢，绝对值带污染、仅作方向参考，两边同条件；每侧跑前复位种子＋清 PI 缓存，热身后稳态采样）：
+
+| 端点 | Python 顺序中位 | Go 顺序中位 | Python 并发 50 | Go 并发 50 |
+|---|---|---|---|---|
+| PI 本地片 501（全编排） | 51.07 ms | 2.55 ms | 19 rps | 675 rps |
+| PI 挂载片 502 | 48.08 ms | 1.79 ms | 23 rps | 755 rps |
+| PI 门禁拒绝（101 打 501） | 23.78 ms | 0.55 ms | 39 rps | 1096 rps |
+| PI 剧级落集 504 | 90.38 ms | 7.38 ms | 11 rps | 329 rps |
+
+非 200 计数两边全 0。RSS（VmHWM）：Python 约 219 MB、Go 约 56 MB。Go 侧 PI 504 在并发 200 档掉到 13 rps（同轮机器 load 26，疑为夹具 DB 连接争抢，未单独复测，数字存疑只登记不作结论）。
+
+### 16.4 强化（§8：门禁判定进程内缓存＋签名纯计算）
+
+门禁缓存（s5_gate.go gateCache）：键＝层（canplay/playgrant）＋用户指纹（id/is_staff/parent_user_id），值带失效上界＝min（15 秒短 TTL，资格 horizon）——can_play 的 horizon 取本人（或子账号根账号）最近到期订阅的 end_date，playgrant 另并入团队 plan_expires_at；拒绝结论只按短 TTL 缓存（订阅/团队状态变化最长 15 秒可见，写明上限）；签名消费豁免不进缓存（逐请求验签，纯计算无 DB）。并发下缓存按用户指纹隔离、不串人（决策级对拍 15 用户同进程逐格验证）。签名签发/校验为纯 HMAC 计算（TTL 四旋钮走 store 热读，与 Python 同口径），无 DB 往返。验收数字见 16.3 门禁拒绝行（中位 0.55 ms，含缓存命中路径）。
+
+### 16.5 偏差登记（续 DV 序列）
+
+- **DV-22**：readapi 详情面（S2 既有）playEligibleTeam 的 SQL 列名 bug：写 `t.owner_user_id`，teams 实列为 `owner_id`——该函数恒报错恒 False；且其「owner 或 member 任一命中」口径与 Python 团长占位口径不等价。S5 门禁自实现（未复用该函数），行为对齐 Python；详情面团队用户拿不到签名轨的问题在 S2 面仍在。处置：登记，建议单独开修（详情面＋S5 门禁统一走同一资格实现）。
+- **DV-23**：realms 无服时口径差：Python active_realm 走 ensure_default_realm **建默认服行**兜底，Go scopedRealmID 为只读近似（config 指向→active 服→最小 id 服→无行回 nil 不过滤）。夹具预置 realm 1/2 对齐；生产恒有服行，不触发。沿 S2 既有登记口径，处置：接受。
+- **DV-24**：ensure_user_copy_public 未移植：用户副本 anyone-reader 授权依赖密封凭据解封＋Drive API，Go proto 无凭据解封面，恒回 False（与 Python 在凭据不可用时的终态一致）；_apply_usercopy_direct 因此不触发。凭据可用环境下用户副本直链改道行为两边不同。处置：登记，第 6 步/工人凭据面接管后补齐，S7 流面收口前复核。
+- **DV-25**：maybe_run_play_inline 的当场执行核心（claim_and_execute_inline，工人执行面：密封凭据＋Drive copy）未移植：Go 侧 preparing 保持至工人处理，不当场办结。夹具以 play_inline_transfer_enabled=false 配置对齐两边。处置：登记，工人面已有执行本体，后续接线时对齐。
+- **DV-26**：transfer 门禁深格未逐格对拍：建单/已有 pending/ready 变体/no_matching_binding/byos/跨 provider 建单已过（F 轮）；failed 行重触发预算、节流豁免（waiver）用尽、done 行重建、CROSS_PROVIDER_DISABLED 穿透等深格已按 Python impl 移植但未逐格对拍。处置：登记，第 6 步账目对拍或 S7 前补格。
+- **DV-27**：播放预热后台线程（_spawn_playback_warmup / first_play 预热）只保留 spawn 点，线程本体未移植；无同步终态影响。处置：接受。
+- **DV-28**：internal/playsign 既有注释「hotlink 读侧仍读 SystemConfig」与 store.py 原文不符（实口径＝env 接管优先＋store 热读）；S5 行为按 store 口径实现（bridge ExactConfigValue），注释属文档性偏差。处置：登记，后续顺手修注释。
+- **DV-29**：CacheManager 内存回退差异：Python 在 Redis 不可用时进程内 dict 回退，Go 只走 Redis（quota 探针裁决/复用缓存同）。夹具与生产 Redis 恒在线。处置：接受。
+- **DV-30**：两处边角口径：①多节点 stream 改写的权重随机为本质非确定性（夹具/生产默认单节点下确定）；②LIBRARY_SOURCE_HEALTH_ENABLED Python 严格 `=="1"`、Go envOnS5 为「不在假值集即开」——该键两边均未启用，不触发。处置：登记。
+- **DV-31**：license 边角：payload code/grace_days 为非字符串/非 int 的畸形令牌下，Python 部分路径先抛错后被上层吞、Go 走容错回落，终态同为 blocked 但 reason 可能不同；正常令牌不触发。处置：登记。
+
+### 16.6 质量门
+
+- go build ./...、go vet ./... 通过；go test -race ./... 全量 37 包 ok、0 失败（2026-12-01 定稿复跑）；gofmt 改动面干净。新增单测 7 个（门禁缓存隔离/到期界、gateHorizon、canonicalJSON、raiseForTransferGate、license 域名归一、periodBounds、classifySource）＋决策级探针测试 1 个（env-gated）。
+- S5 对拍定稿复跑：HTTP 六轮 61/61（单次全量）＋决策级四轮全等；基准见 16.3。
+- S4 回归 149/149（五轮全过）——S5 未动 S1–S4 已落地端点行为。对拍基线修正（harness 侧）：run-proto-parity-s4.sh 与 run-proto-parity-s3.sh 的 seed() 首步加 s5 preclean（S5 种子的媒体流/转存行引用 emby_items，不清会挡 s2_seed 的清理外键；与 S4 当年给 S3 加 s4_preclean 同口径）。
+- 本批只出草稿 PR，不接生产灰度（切换等 parent 按步序安排，cedar 侧 §10 闸门另行施工）。
