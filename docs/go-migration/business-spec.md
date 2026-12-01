@@ -367,3 +367,62 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - DV-45 的 Python 侧修法待 parent 排期；修后两侧同步并把对拍 C20 改回全等。
 - proto 侧 HEAD 口径（DV-37 另一半）不在本片，仍挂 parent 灰度清单。
 - 元数据 bangumi 真实出站未进对拍（DV-38 口径：录制桩/生产复验归灰度期）；本片只对拍未登记来源与门禁关断两格。
+
+## 14. S2 实现记录（账号与门户会话，2026-12-01）
+
+### 14.1 落地范围与包结构
+
+- `internal/webauth`：JWT 签发/校验本体（security.py 口径逐字：载荷 sub/tv/fid/jti、exp 与类型、freshness 执法、jti/fid 吊销）、滑动窗口限流与登录失败锁定（ratelimit.py）、get_client_ip 全口径、密码哈希口径的**唯一** Go 实现。第 5 步 readapi/proto 与本步 biz 三方的 JWT/限流/锁定/client_ip 接触点已收敛至此（原三处各自实现删除），imageops 限流同源。
+- `internal/biz`：A1 门户 auth（登录/注册/登出/刷新/会话列表与锁定改名）＋A10 找回密码（令牌哈希＋30 分钟＋防枚举统一应答）、A2 用户自助（资料/改密/设备/删号）、A3 账号安全（TOTP、Passkey 注册/登录断言、平台 API Key）、A4 管理端登录＋管理员 CRUD＋角色、A5 免登录链接（哈希存密钥、60 秒一次性交换码、审计）、A6 登录锁定管理面、A7 TG 绑定＋bot 一键登录令牌、A8 子账号（上限随套餐、禁经济动作）、A9 管理端授权发放；G1 一起看 WebSocket＋watch-together hub（房主独控口径）、G2 设备与网络信息、G10 播放状态与播放器偏好。
+- DV-40 附带（proto 侧）：`internal/proto/s7_share_revoke.go` 两钩子（revoke_user_copy_sharing / mark_share_revoke_pending）移植并接线 `applyRefreshFailure`（expired/auth_error 落态＋收回＋登记，throttled 全无动作）。
+- 对拍专用端点（TG 登录令牌签发探针、子账号禁经济动作探针）只在 `BIZ_PARITY=1` 时注册，不进生产路由面。
+
+### 14.2 对拍结果（tools/biz-parity-s2）
+
+同构种子双库＋Python 基准 harness（cedar-ref 本机进程，挂 auth/account_security/admin_login_lockout/sub_accounts 等真实 router）与 Go cmd/biz 双跑同一 driver 序列，状态码＋响应体＋派生事实＋终态 DB 快照深比：
+
+- **165/165 全等**（含终态快照伪用例）：注册/登录/JWT 跨侧互认/刷新/改密/找回 37、TOTP/Passkey/平台 Key 21、管理端登录与管理员 CRUD 19、登录锁定配置＋锁定格＋IP 限流 17、免登录链接 9、子账号 8、TG 绑定与一键登录 9、设备/网络/会话 9、一起看 WS 与房间事件 11、播放状态/偏好 12、其余自助面 13。
+- 跨侧互认格：py 签发的 access token 在 go 侧 /me 校验通过、反向亦然（签发口径逐字对齐的直接证据）；harness 时序注记：go 轮前须把 py 库重种子回初态，否则跨侧校验撞 token_version 推进假阳性（run.sh 已固化）。
+- DV-40 失败路补跑（tools/proto-parity/run-dv40-parity.sh）：已过期存量令牌的绑定行跑 _apply_refresh_failure 双侧比对——expired 格（落 invalid/expired 态＋收回整批跳过＋待收回登记落行，既有 revoked/pending 行逐字不变）与 throttled 格（全无动作）**两格全等**。
+- 回归（本片动了 proto/readapi 收敛点）：proto-parity **S6 八轮 77 用例全绿**；**S4 五轮全绿**（首轮抓到 1 处真分歧，见 §14.6 第 4 条，修后五轮复跑全过）。
+
+### 14.3 基准（§7 关键端点）
+
+同机（本机 1.5 核）同夹具、预热 10 后串行计时，XFF 逐请求轮换避开限流计数：
+
+| 端点 | | mean | p50 | p95 |
+|---|---|---|---|---|
+| POST /api/user/auth/login（n=60） | Python | 765.0 ms | 772.5 ms | 812.0 ms |
+| | Go | 461.9 ms | 444.5 ms | 640.6 ms |
+| GET /api/user/auth/me（n=300） | Python | 35.4 ms | 24.6 ms | 75.0 ms |
+| | Go | 1.06 ms | 0.99 ms | 1.58 ms |
+
+登录约 1.7×（两侧同口径密码哈希成本占大头，差值在框架/DB 往返）；会话校验约 33×。RSS 未测（夹具进程短命，留灰度期补，同 §13.3 口径）。
+
+### 14.4 强化（§8 S2，已落地）
+
+- JWT 校验进程内解码缓存（签名已验载荷复用，时间/新鲜度检查每次重跑）＋吊销表增量同步（200ms 轮询水位）：DV-33 的 5 秒可见上界在 JWT 侧压到亚秒（DV-48）；同步不健康时回落逐次查库＝Python 即时口径。
+- readapi 的 Emby 令牌 5 秒正结论缓存（DV-33 本体）保留，但补同进程写路径淘汰：本进程吊销令牌后按 digest 淘汰缓存（proto logout 接线），同进程吊销即时可见（§14.6 第 4 条）。
+
+### 14.5 偏差登记（DV-48 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-48 | webauth 强化偏差（即 DV-33 的 S2 处置）：JWT 解码缓存＋吊销增量同步使吊销/停用的可见延迟上界为亚秒级（200ms 轮询水位＋同步间隔），Python 为每请求查库即时可见。同步健康时内存负结论权威；同步失败回落逐次查库 | 接受（DV-33 就此收口：5 秒上界压到亚秒，不为零延迟放弃缓存收益）；灰度期观察同步健康度 |
+| DV-49/50/51 | 实现期预留给三处对拍分歧（子账号创建、Passkey 注册、TG 一键登录），定性后均为 Go 侧真 bug、已修（§14.6），不构成口径偏差 | 编号留空，不补登记 |
+| DV-52 | Passkey attestation 三格式（android-key / android-safetynet / tpm）未移植：Go 侧校验恒失败回「Passkey 注册校验未通过」；Python 对合法凭据可验过。none/packed/fido-u2f 已全等对拍（生产注册默认走 none/packed） | 接受残余；三格式真实注册需求出现时另开小片补齐 |
+| DV-53 | **Python 现行偏差**：PUT /api/admin/login-lockout/config 在五键无存量行（首次保存）时，响应回**默认值**而非刚写入值——cedar SessionLocal 为 autoflush=False，save_config 新增行尚 pending，_payload 的查询看不见未 flush 的插入；更新存量行时走 identity map 回新值。写入本身正常落库，后续 GET 与登录守卫读到的都是新值，仅 PUT 响应读回带此偏差（对拍实证：PUT account_max_failures=3 响应回 10、守卫却按 3 锁定）。Go 已逐形复刻（按写前存在性拼响应：不存在的键回写前生效值、已存键回新值；审计 details.enabled 同步取响应值，与 Python 用 payload["enabled"] 一致） | 登记；建议 parent 排双边修（Python _payload 前 flush 会话＋Go 去复刻），修后本格对拍仍应全等 |
+
+### 14.6 对拍/回归抓到的真分歧（已修，不入 DV）
+
+1. 子账号创建恒 500：Go INSERT 漏 `is_staff`——夹具/生产 schema 该列无库级默认，Python 靠 ORM default=False。Go 显式写 false（与注册路径同口径）。
+2. Passkey 注册恒 400：自研 CBOR 解析把正整数键解为 uint64、负整数为 int64，`cborMap.get` 用 int64 查 COSE 正数键（1=kty、3=alg）永不命中。get 做数值键跨形态归一。
+3. TG 一键登录恒 401（连带会话/登录日志快照缺行）：biz 的 `pyIntLoose` 别名直委托 webauth，而 biz JSON 层的数字形态是 PyNum（webauth 不认），凡经 ParsePyJSON/内存 payload 取到的数字都被判非法。别名处先解 PyNum 再委托，一处收口覆盖全部同类调用点（tg.go 的 from.id 等同受益）。
+4. S4 回归 logout-twice（第 5 步遗留、本片回归抓到）：proto 的 Sessions/Logout 直写库吊销令牌，未淘汰 readapi 正结论缓存，二次登出在 5 秒窗口内被缓存放行回 200（Python 回 401）。authPosCache 补 evict、bridge 补 EvictAuthTokenDigest，logout 落库后按 digest 淘汰；S4 五轮复跑全绿。该分歧自 S6 auth_full 落地后即存在，S4 此后未复跑故未被发现——分片回归须按「动了哪片的共享面就复跑哪片」执行，本片已补跑 S6/S4。
+
+### 14.7 未决 / 移交
+
+- DV-53 双边修待 parent 排期（Python 修＋Go 去复刻须同批，防对拍假红）。
+- DV-52 三 attestation 格式补齐与否，待真实注册需求出现再定。
+- proto-parity 的 S4/S5 脚本仍是测试机时代硬编码路径（/data/home/*），本片以本机适配副本跑通（env 换 .parity-s7/env.sh、venv 换 .s7venv、便携 Redis 16399、/data/home/smoke-venv 符号链接、proto_parity 库整库重置）；脚本本机化改造建议随后续回归片一并做，避免每片重复适配。
+- bench 仅延迟口径；RSS 与并发口径留灰度期补（同 §13.3）。
