@@ -77,3 +77,12 @@ func NowWall() time.Time { return nowWall() }
 func (s *Server) InvalidateConfig(key string) {
 	s.store.invalidateConfig(key)
 }
+
+// EvictAuthTokenDigest 淘汰令牌校验正结论缓存里指定摘要。
+// proto 的 Sessions/Logout 在本进程内把令牌行置吊销后调用，
+// 使同进程后续请求立即按库中吊销态判 401（对齐 Python 每请求
+// 查库的即时口径；跨进程/外部直改库的吊销仍受 DV-33 的 5 秒
+// 上界约束，不在此列）。
+func (s *Server) EvictAuthTokenDigest(digest string) {
+	s.authCache.evict(digest)
+}

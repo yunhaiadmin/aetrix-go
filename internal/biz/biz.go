@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // Server 是 biz 进程的装配根：连接池、门户密钥、配置 reader、
@@ -40,7 +42,21 @@ type Server struct {
 	revokedJTI *revokedSet
 	revokedFam *revokedSet
 
+	// validator 是 JWT 校验的唯一实现（internal/webauth，与
+	// readapi/proto 收敛共用）；吊销集与上面两字段同体。
+	validator *webauth.Validator
+	// limiter / lockout 是登录横切的唯一实现（webauth，与 proto
+	// S6 收敛共用）。
+	limiter *webauth.SlidingLimiter
+	lockout *webauth.LockoutGuard
+
 	parity bool // 对拍内省端点开关（env BIZ_PARITY=1，缺省关）
+
+	// WS 长连（G1）：连接管理器与一起看 hub 懒初始化（进程级
+	// 单例，与 Python 模块级单例同形态）。
+	wsOnce sync.Once
+	wsMgr  *connManager
+	wtHub  *watchTogetherHub
 }
 
 // New 组装全部组件。secret 为门户 JWT 的 SECRET_KEY（与 Python 同值）。
@@ -54,7 +70,16 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 		secret:     []byte(secret),
 		revokedJTI: newRevokedSet(),
 		revokedFam: newRevokedSet(),
+		limiter:    webauth.NewSlidingLimiter(),
+		lockout:    webauth.NewLockoutGuard(),
 		parity:     os.Getenv("BIZ_PARITY") == "1",
+	}
+	s.validator = &webauth.Validator{
+		Secret:     s.secret,
+		Pool:       pool,
+		Log:        log,
+		RevokedJTI: s.revokedJTI,
+		RevokedFam: s.revokedFam,
 	}
 	s.cfg = bizcfg.New(pool)
 	s.core = bizcore.New(pool, log, "")
@@ -86,8 +111,10 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 }
 
 // Bootstrap 对齐 main.py 的插件装配：API 角色 startTasks=false
-// （任务执行归 worker 角色），失败只记日志不拦启动。
+// （任务执行归 worker 角色），失败只记日志不拦启动。同时启动
+// JWT 吊销增量同步（S2 强化，见 webauth.Validator）。
 func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
+	s.validator.StartRevocationSync(ctx)
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("biz bootstrap panic", "panic", r)
@@ -121,11 +148,92 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/plugins/{plugin_id}/purge-preview", s.adminPurgePreview)
 	r.Handle([]string{"POST"}, "/api/admin/plugins/{plugin_id}/purge-data", s.adminPurgeData)
 
+	// ---- 第 6 步 S2：账号与门户会话 ----
+	// A1 门户鉴权（emby_portal auth_router）+ A10 找回密码。
+	r.Handle([]string{"GET"}, "/api/user/auth/register-config", s.hRegisterConfig)
+	r.Handle([]string{"POST"}, "/api/user/auth/register", s.hRegister)
+	r.Handle([]string{"POST"}, "/api/user/auth/login", s.hLogin)
+	r.Handle([]string{"POST"}, "/api/user/auth/refresh", s.hRefresh)
+	r.Handle([]string{"GET"}, "/api/user/auth/me", s.hMe)
+	r.Handle([]string{"POST"}, "/api/user/auth/admin-handoff", s.hAdminHandoff)
+	r.Handle([]string{"POST"}, "/api/user/auth/logout", s.hLogout)
+	r.Handle([]string{"POST"}, "/api/user/auth/tg-login", s.hTgLogin)
+	r.Handle([]string{"GET"}, "/api/user/auth/login-factors", s.hLoginFactors)
+	r.Handle([]string{"POST"}, "/api/user/auth/passkey/login/options", s.hPasskeyLoginOptions)
+	r.Handle([]string{"POST"}, "/api/user/auth/passkey/login/verify", s.hPasskeyLoginVerify)
+	r.Handle([]string{"POST"}, "/api/user/auth/change-password/send-code", s.hChangePasswordSendCode)
+	r.Handle([]string{"POST"}, "/api/user/auth/change-password", s.hChangePassword)
+	r.Handle([]string{"POST"}, "/api/user/auth/change-email/send-code", s.hChangeEmailSendCode)
+	r.Handle([]string{"POST"}, "/api/user/auth/change-email", s.hChangeEmail)
+	r.Handle([]string{"GET"}, "/api/user/auth/login-history", s.hLoginHistory)
+	r.Handle([]string{"POST"}, "/api/auth/password-reset/request", s.hPasswordResetRequest)
+	r.Handle([]string{"POST"}, "/api/auth/password-reset/confirm", s.hPasswordResetConfirm)
+
+	// A3 账号安全面 + platform API key 自验面。
+	r.Handle([]string{"GET"}, "/api/user/security/overview", s.hSecurityOverview)
+	r.Handle([]string{"POST"}, "/api/user/security/totp/setup", s.hTOTPSetup)
+	r.Handle([]string{"POST"}, "/api/user/security/totp/enable", s.hTOTPEnable)
+	r.Handle([]string{"POST"}, "/api/user/security/totp/disable", s.hTOTPDisable)
+	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/options", s.hPasskeyRegisterOptions)
+	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/verify", s.hPasskeyRegisterVerify)
+	r.Handle([]string{"DELETE"}, "/api/user/security/passkeys/{passkey_id}", s.hPasskeyDelete)
+	r.Handle([]string{"POST"}, "/api/user/security/api-keys", s.hAPIKeyCreate)
+	r.Handle([]string{"GET"}, "/api/user/security/api-keys", s.hAPIKeyList)
+	r.Handle([]string{"DELETE"}, "/api/user/security/api-keys/{key_row_id}", s.hAPIKeyRevoke)
+	r.Handle([]string{"GET"}, "/api/user/security/sessions", s.hSessionsList)
+	r.Handle([]string{"POST"}, "/api/user/security/sessions/{session_id}/lock", s.hSessionLock)
+	r.Handle([]string{"PATCH"}, "/api/user/security/sessions/{session_id}", s.hSessionRename)
+	r.Handle([]string{"DELETE"}, "/api/user/security/sessions/{session_id}", s.hSessionRevoke)
+	r.Handle([]string{"GET"}, "/api/platform/me", s.hPlatformMe)
+
+	// A8 子账号 + A7 TG 绑定 + G2 设备/网络 + G10 偏好。
+	r.Handle([]string{"GET"}, "/api/user/sub-accounts", s.handleGetSubAccounts)
+	r.Handle([]string{"POST"}, "/api/user/sub-accounts", s.handleCreateSubAccount)
+	r.Handle([]string{"DELETE"}, "/api/user/sub-accounts/{sub_user_id}", s.handleDeleteSubAccount)
+	r.Handle([]string{"POST"}, "/api/user/telegram/bind-code", s.hTgBindCode)
+	r.Handle([]string{"POST"}, "/api/user/telegram/verify", s.hTgVerify)
+	r.Handle([]string{"GET"}, "/api/user/telegram/status", s.hTgStatus)
+	r.Handle([]string{"DELETE"}, "/api/user/telegram/unbind", s.hTgUnbind)
+	r.Handle([]string{"GET"}, "/api/user/emby/devices", s.hEmbyDevices)
+	r.Handle([]string{"DELETE"}, "/api/user/emby/devices/{device_id}", s.hEmbyDeviceDelete)
+	r.Handle([]string{"GET"}, "/api/user/emby/stream-ranges", s.hStreamRanges)
+	r.Handle([]string{"GET"}, "/api/user/network-info", s.hNetworkInfo)
+	r.Handle([]string{"GET"}, "/api/user/player-preferences", s.hPlayerPrefsGet)
+	r.Handle([]string{"PUT"}, "/api/user/player-preferences", s.hPlayerPrefsPut)
+	r.Handle([]string{"GET"}, "/api/play/items/{item_id}/status", s.hPlayStatus)
+
+	// A4 管理端登录 + A5 免登录链接 + A6 锁定配置 + admins。
+	r.Handle([]string{"POST"}, "/api/admin/auth/login", s.hAdminLogin)
+	r.Handle([]string{"GET"}, "/api/admin/auth/me", s.hAdminMe)
+	r.Handle([]string{"POST"}, "/api/admin/auth/change-password", s.hAdminChangePassword)
+	r.Handle([]string{"POST"}, "/api/admin/auth/logout", s.hAdminLogout)
+	r.Handle([]string{"GET"}, "/api/admin/magic-login", s.hMagicLogin)
+	r.Handle([]string{"POST"}, "/api/admin/auth/magic-exchange", s.hMagicExchange)
+	r.Handle([]string{"GET"}, "/api/admin/auth/magic-link", s.hMagicLinkStatus)
+	r.Handle([]string{"POST"}, "/api/admin/auth/magic-link/generate", s.hMagicLinkGenerate)
+	r.Handle([]string{"POST"}, "/api/admin/auth/magic-link/disable", s.hMagicLinkDisable)
+	r.Handle([]string{"GET"}, "/api/admin/login-lockout/config", s.hLoginLockoutGet)
+	r.Handle([]string{"PUT"}, "/api/admin/login-lockout/config", s.hLoginLockoutPut)
+	r.Handle([]string{"GET"}, "/api/admin/admins", s.hAdminsList)
+	r.Handle([]string{"POST"}, "/api/admin/admins", s.hAdminsCreate)
+	r.Handle([]string{"PATCH"}, "/api/admin/admins/{user_id}", s.hAdminsUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/admins/{user_id}", s.hAdminsDelete)
+	// A9 管理员直发授权卡片（只读面，账目落点归 S7）。
+	r.Handle([]string{"GET"}, "/api/admin/user-grants/{user_id}", s.hUserGrants)
+
+	// G1 长连与通知。
+	r.Handle([]string{"GET"}, "/ws/{user_id}", s.hWS)
+	r.Handle([]string{"POST"}, "/api/notifications/send", s.hNotificationSend)
+	r.Handle([]string{"POST"}, "/api/notifications/broadcast", s.hNotificationBroadcast)
+	r.Handle([]string{"GET"}, "/api/notifications/online-users", s.hNotificationOnline)
+
 	if s.parity {
 		r.Handle([]string{"POST"}, "/__parity/publish", s.parityPublish)
 		r.Handle([]string{"POST"}, "/__parity/flush-proactive", s.parityFlushProactive)
 		r.Handle([]string{"POST"}, "/__parity/metadata", s.parityMetadata)
 		r.Handle([]string{"GET"}, "/__parity/state", s.parityState)
+		r.Handle([]string{"GET"}, "/__parity/sub-forbid", s.paritySubForbid)
+		r.Handle([]string{"GET"}, "/__parity/tg-login-token", s.parityTgLoginToken)
 	}
 	return r
 }

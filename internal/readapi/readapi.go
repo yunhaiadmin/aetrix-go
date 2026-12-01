@@ -29,6 +29,7 @@ import (
 	"github.com/liuzl/gocc"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // identityClauseSQL 是 identity_gate.identity_clause 的物化列口径。
@@ -102,6 +103,9 @@ type Server struct {
 	// （security.py 的进程内缓存同口径）。
 	revokedJTI *revokedSet
 	revokedFam *revokedSet
+	// validator 是 JWT 校验的唯一实现（internal/webauth，S2 收敛；
+	// 吊销集与上面两字段同体）。
+	validator *webauth.Validator
 }
 
 // phase2On / phase3On 对齐 identity_gate 的组合判定。
@@ -208,7 +212,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	if tokenTTLdays < 1 {
 		tokenTTLdays = 1
 	}
-	return &Server{
+	srv := &Server{
 		log:           slog.Default().With("service", "readapi"),
 		store:         newStore(pool, softDelete),
 		softDelete:    softDelete,
@@ -240,6 +244,14 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		revokedJTI:        newRevokedSet(),
 		revokedFam:        newRevokedSet(),
 	}
+	srv.validator = &webauth.Validator{
+		Secret:     srv.secret,
+		Pool:       pool,
+		Log:        srv.log,
+		RevokedJTI: srv.revokedJTI,
+		RevokedFam: srv.revokedFam,
+	}
+	return srv
 }
 
 // ---- HTTP 基础设施 ----

@@ -255,14 +255,15 @@ func (s *Server) markBindingFailed(ctx context.Context, b *byosBinding, kind str
 	}
 }
 
-// applyRefreshFailure 对齐 _apply_refresh_failure 的落态部分：
-// expired/auth_error 落行；throttled 不落行。收回副本分享与待收回
-// 登记两个钩子（transfer_variant.revoke_user_copy_sharing /
-// mark_share_revoke_pending）未随 S5/S7 移植——落态本身先行，
-// 钩子缺失登记于规格 §18（DV 续号）。
+// applyRefreshFailure 对齐 _apply_refresh_failure：expired /
+// auth_error 落行 + 收回分享钩子 + 待收回登记（DV-40 已补移植
+// 两钩子，见 s7_share_revoke.go）；throttled 不落行不收回。
+// 两钩子失败绝不影响落态（各自内部吞异常）。
 func (s *Server) applyRefreshFailure(ctx context.Context, b *byosBinding, kind string) {
 	if kind == "expired" || kind == "auth_error" {
 		s.markBindingFailed(ctx, b, kind)
+		s.revokeUserCopySharing(ctx, b.UserID, b, nil, false)
+		s.markShareRevokePending(ctx, b.UserID)
 	}
 }
 
