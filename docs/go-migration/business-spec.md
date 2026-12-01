@@ -353,7 +353,7 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 |---|---|---|
 | DV-43 | 包插件的 Python 代码在 Go 宿主不可执行：验签/安装/启停/卸载状态机全等，但装载时以「装载失败」记 error_count/last_error，其路由 dispatch 回 404「插件路由不存在」（Python 侧可装载执行并正常服务）。内置插件全部原生移植、不受影响。对拍 D9–D12 钉住两侧各自形态 | 接受（Go 宿主不嵌 Python 解释器为既定形态）；包插件生态若恢复，另行评估 subprocess runtime |
 | DV-44 | tg_rankpush / tg_updatedigest 的 tick 本体（tg_bot.rankpush/playrank/updatedigest）未随 S1 移植：适配层（every 60s 登记＋status 管理路由）已落，tick 被触发时响亮报错走宿主 error_hook 记账，不静默假装执行 | 本体归 S4（与 R-9 tg_bot 本体去留判定一并处置） |
-| DV-45 | **Python 现行真 bug**：registry.purge_data 按 data_scope 声明序删表，tickets 先于 ticket_messages 撞 FK（ticket_messages.ticket_id），有消息存在时必 500（对拍实证，生产同路径同 FK）。Go 同序同失败（回干净 JSON 500；Python 为未捕获异常 500，响应体形态不同） | 不在 S1 改口径；建议 parent 排 Python 侧修（按依赖倒序删或先子表）＋Go 同步，修后 C20 用例改回全等比对 |
+| DV-45 | **Python 现行真 bug**：registry.purge_data 按 data_scope 声明序删表，tickets 先于 ticket_messages 撞 FK（ticket_messages.ticket_id），有消息存在时必 500（对拍实证，生产同路径同 FK）。Go 同序同失败（回干净 JSON 500；Python 为未捕获异常 500，响应体形态不同） | **已修，待合并**（双边同步小修）：两侧同规则——按 FK 依赖图推导删除序（子表先于父表、无依赖保持声明序、成环退回声明序；Python 由表 metadata 推导、Go 由 information_schema 推导），purge 改为先解析全部表再按推导序删。Python 侧补回归测试（独立引擎开 FK 约束复现，未修红、修后绿）；对拍 C20 已改回全等比对。双边 PR 号待 parent 填 |
 | DV-46 | 405 响应的 Allow 头顺序不同：Starlette 为其内部序（如 `PATCH, GET, DELETE, POST, PUT`），Go biz 路由回字母序。集合相同、语义等价 | 接受，不逐字对齐 |
 | DV-47 | 事件订阅去重形态不同：Python 按 handler 对象身份去重；Go 函数无身份可比，subscribe 不去重，靠宿主「重登记前先全清该插件订阅」（clearPlugin→UnsubscribePlugin）保同一不变量。对拍订阅表快照全等 | 接受 |
 
@@ -364,6 +364,6 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 ### 13.7 未决 / 移交
 
 - DV-44 的 tick 本体与 R-9（tg_bot 生产运行态）归 S4 前处置。
-- DV-45 的 Python 侧修法待 parent 排期；修后两侧同步并把对拍 C20 改回全等。
+- DV-45 已双边同步修复（见 §13.5），待 parent 走 PR 链合并。
 - proto 侧 HEAD 口径（DV-37 另一半）不在本片，仍挂 parent 灰度清单。
 - 元数据 bangumi 真实出站未进对拍（DV-38 口径：录制桩/生产复验归灰度期）；本片只对拍未登记来源与门禁关断两格。
