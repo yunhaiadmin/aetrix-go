@@ -61,6 +61,10 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 	s.registry = plugins.NewRegistry(pool, builtin.Entries)
 	s.host = plugins.NewHost(pool, log, s.registry, s.core)
 
+	// 对拍/自托管场景可把 TG API 出口改到桩（缺省官方地址）。
+	if v := os.Getenv("TG_API_BASE"); v != "" {
+		tgbot.APIBase = v
+	}
 	sender := tgbot.NewSender(s.cfg)
 	s.proact = &tgbot.Proactive{
 		Pool:   pool,

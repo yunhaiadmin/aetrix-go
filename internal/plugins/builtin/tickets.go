@@ -401,14 +401,9 @@ func (m *ticketsModule) hUserReply(ctx context.Context, req *plugins.Request) (i
 				return &ticketError{status: 400, detail: "回复内容过长（最多 2000 字）"}
 			}
 			now := plugins.NowWall()
-			_, err = tx.Exec(ctx,
-				`INSERT INTO ticket_messages (ticket_id, user_id, message, is_admin, created_at)
-				 VALUES ($1,$2,$3,false,$4)`,
-				ticketID, userID, content, now)
-			if err != nil {
-				return err
-			}
-			// F-P1-27：条件 UPDATE 原子 reopen，抢不到行回滚整单。
+			// F-P1-27：条件 UPDATE 原子 reopen 先行（Python 同序：
+			// 先 UPDATE 抢行、再插消息；反序会在回滚时白烧消息序列号，
+			// 对拍 id 漂移实证）。
 			tag, err := tx.Exec(ctx,
 				`UPDATE tickets SET status='open', updated_at=$3
 				 WHERE id=$1 AND user_id=$2 AND status != 'closed'`,
@@ -418,6 +413,13 @@ func (m *ticketsModule) hUserReply(ctx context.Context, req *plugins.Request) (i
 			}
 			if tag.RowsAffected() == 0 {
 				return &ticketError{status: 400, detail: "工单已关闭，无法回复"}
+			}
+			_, err = tx.Exec(ctx,
+				`INSERT INTO ticket_messages (ticket_id, user_id, message, is_admin, created_at)
+				 VALUES ($1,$2,$3,false,$4)`,
+				ticketID, userID, content, now)
+			if err != nil {
+				return err
 			}
 			return tx.Commit(ctx)
 		}()
