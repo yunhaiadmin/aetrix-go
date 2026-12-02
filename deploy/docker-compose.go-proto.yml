@@ -1,0 +1,58 @@
+# Go 协议面待命服务（迁移第 5 步灰度接线 G1 片，2026-12-02）。
+#
+# 部署位置：本文件复制到生产机 portal 目录
+# （/opt/aetrix-backend-stage/portal/）后执行：
+#   docker compose -p aetrix-portal -f docker-compose.go-proto.yml up -d --no-build
+# （镜像 tag aetrix-go-proto:step5 以当时的 aetrix-go main tip
+# 构建，落地记录写明来源 commit；本文件保留 build 段仅作来源
+# 说明与应急重建用，日常落地走 --no-build 用既有镜像。）
+#
+# 形态要点：
+# - 与主栈同项目名（aetrix-portal）→ 同网络 aetrix-portal_default；
+#   监听 18083 只在项目内网、不发布端口、不接公网流量。本片零
+#   用户流量：灰度接线（cedar-stack 侧 go_proto_* 开关）是后续
+#   G2–G7 片的事，本容器只待命。
+# - env 与 api 同一份 .env（EMBY_* 等口径与 Python 一致）。
+#   但 DATABASE_URL 生产 .env 里没有、是主栈 compose 用
+#   environment 给 api 单独注入的，proto 必须同法补齐（第 2 步
+#   §19.5 的根因教训）：
+#   - DATABASE_URL：单列一份只含此键的 .env.go-proto（部署
+#     时从在跑的 api 容器环境提取、值不入仓、权限 600）；
+#     该文件缺失时 compose 不报错，但容器会因缺 DATABASE_URL
+#     直接退出，落地时必须确保在位。
+# - 数据卷：static/reads/writes/session/playback 面不需要数据
+#   卷（读 DB＋回源）；stream 面启用前须先盘点 File/Download/
+#   字幕端点读的本地路径（/data 卷、/mnt 挂载点）在本容器内
+#   是否同路径可见（设计稿未知项 U4），盘点不过不许开 stream
+#   片——故本文件先不挂任何卷。
+# - extra_hosts 与 api 同款，保持上游 URL 可达性口径一致。
+services:
+  aetrix-go-proto:
+    build:
+      # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
+      # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
+      context: ../aetrix-go-src
+      dockerfile: deploy/Dockerfile.proto
+    image: aetrix-go-proto:step5
+    container_name: aetrix-go-proto
+    restart: unless-stopped
+    env_file:
+      - .env
+      - path: .env.go-proto
+        required: false
+    environment:
+      PROTO_GO_ADDR: ":18083"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18083/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+networks:
+  default:
+    external: true
+    name: aetrix-portal_default
