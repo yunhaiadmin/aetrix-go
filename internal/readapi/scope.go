@@ -320,13 +320,15 @@ func (s *Server) hasActiveSubscription(ctx context.Context, userID int64) bool {
 	return err == nil && n > 0
 }
 
-// playEligibleTeam 对齐 teams.play_eligible_team。
+// playEligibleTeam 对齐 teams.play_eligible_team。团长列是
+// owner_id（cedar models.Team.owner_id）——DV-22 曾误写
+// owner_user_id，PG 无此列、查询恒报错恒 False，已修。
 func (s *Server) playEligibleTeam(ctx context.Context, userID int64) bool {
 	now := nowWall()
 	n, err := s.store.count(ctx,
 		`SELECT COUNT(*) FROM teams t
 		 WHERE t.status = 'active' AND t.plan_expires_at IS NOT NULL AND t.plan_expires_at > $2
-		   AND (t.owner_user_id = $1 OR EXISTS (
+		   AND (t.owner_id = $1 OR EXISTS (
 		     SELECT 1 FROM team_members m WHERE m.team_id = t.id AND m.user_id = $1))`,
 		userID, now)
 	return err == nil && n > 0
