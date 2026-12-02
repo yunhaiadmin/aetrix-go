@@ -14,6 +14,7 @@
 #   H 源健康隐藏（env 开关轮）            → s7-cases-health.json（2）
 #   I fastpath 描述符续段                 → s7-cases-fastpath.json（3）
 #   T 流量计量面（自成一轮防跨例串扰）    → s7-cases-traffic.json（1）
+#   X HEAD 口径（DV-37：GET 路由 HEAD 全 405）→ s7-cases-head.json（18）
 #
 # 用法：run-proto-parity-s7.sh [轮次字母...]（缺省全跑）
 # 环境（均有本机默认值）：
@@ -85,13 +86,14 @@ start_servers() {
 
 ROUNDS=("$@")
 if [ ${#ROUNDS[@]} -eq 0 ]; then
-  ROUNDS=(A B C D E F G H I T)
+  ROUNDS=(A B C D E F G H I T X)
 fi
 declare -A FILES=(
   [A]=s7-cases.json [B]=s7-cases-gates.json [C]=s7-cases-limits.json
   [D]=s7-cases-relay.json [E]=s7-cases-drive.json [F]=s7-cases-direct.json
   [G]=s7-cases-subs.json [H]=s7-cases-health.json [I]=s7-cases-fastpath.json
   [T]=s7-cases-traffic.json
+  [X]=s7-cases-head.json
 )
 FAIL=0
 for round in "${ROUNDS[@]}"; do

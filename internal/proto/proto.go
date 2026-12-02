@@ -154,8 +154,9 @@ func resolveLogoFile(cfg *config.Config) string {
 // handlerFunc 是带路径参数的端点处理函数。
 type handlerFunc func(w http.ResponseWriter, r *http.Request, params map[string]string)
 
-// route 登记一条路由：methods 是允许的方法集（GET 路由自动含
-// HEAD，与 FastAPI 一致）；auth 表示是否先过令牌校验。
+// route 登记一条路由：methods 是允许的方法集（GET 路由不含
+// HEAD——FastAPI 0.162/Starlette 1.10 的 GET 路由对 HEAD 回
+// 405，DV-37 对齐）；auth 表示是否先过令牌校验。
 type route struct {
 	pattern string
 	methods map[string]bool
@@ -174,7 +175,7 @@ var bodyParamMethods = map[string]map[string]bool{
 	"/Items/{item_id}/EpisodeGroupSelection":              {http.MethodPut: true},
 }
 
-func getOnly() map[string]bool { return map[string]bool{http.MethodGet: true, http.MethodHead: true} }
+func getOnly() map[string]bool { return map[string]bool{http.MethodGet: true} }
 
 // routeHandler 还原 ServeMux 的 PathValue 参数，并保持 FastAPI 的
 // 方法口径：方法不在允许集 → 405 {"detail":"Method Not Allowed"}。
@@ -244,8 +245,8 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/System/Info/Public", getOnly(), false, s.handleSystemInfo})
 	embyOnly(route{"/system/info", getOnly(), false, s.handleSystemInfo})
 	embyOnly(route{"/system/info/public", getOnly(), false, s.handleSystemInfo})
-	both(route{"/System/Ping", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, false, s.handlePing})
-	embyOnly(route{"/system/ping", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, false, s.handlePing})
+	both(route{"/System/Ping", map[string]bool{http.MethodGet: true, http.MethodPost: true}, false, s.handlePing})
+	embyOnly(route{"/system/ping", map[string]bool{http.MethodGet: true, http.MethodPost: true}, false, s.handlePing})
 	both(route{"/System/Ext/ServerDomains", getOnly(), false, s.handleServerDomains})
 	both(route{"/Branding/Configuration", getOnly(), false, s.handleBrandingConfig})
 	embyOnly(route{"/branding/config", getOnly(), false, s.handleBrandingConfig})
@@ -272,19 +273,20 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/api/danmu/{item_id}", getOnly(), true, s.handleDanmu})
 	both(route{"/api/danmu/{item_id}/raw", getOnly(), true, s.handleDanmu})
 
-	// ---- S6 登录面（无鉴权；GET/HEAD 在 handler 内自鉴权后
+	// ---- S6 登录面（无鉴权；GET 在 handler 内自鉴权后
 	// 委托 get_user——Python 侧登录路径只注册 POST，GET 按路径
-	// 匹配落到 /Users/{user_id}） ----
-	both(route{"/Users/AuthenticateByName", map[string]bool{http.MethodPost: true, http.MethodGet: true, http.MethodHead: true}, false, s.handleAuthenticateByName})
-	both(route{"/Users/authenticatebyname", map[string]bool{http.MethodPost: true, http.MethodGet: true, http.MethodHead: true}, false, s.handleAuthenticateByName})
+	// 匹配落到 /Users/{user_id}；HEAD 在 Python 侧落到该
+	// GET-only 路由同回 405，故方法集不含 HEAD，路由层先拦） ----
+	both(route{"/Users/AuthenticateByName", map[string]bool{http.MethodPost: true, http.MethodGet: true}, false, s.handleAuthenticateByName})
+	both(route{"/Users/authenticatebyname", map[string]bool{http.MethodPost: true, http.MethodGet: true}, false, s.handleAuthenticateByName})
 
 	// ---- A3 用户面只读（需鉴权） ----
 	both(route{"/Users/Me", getOnly(), true, s.handleUsersMe})
 	both(route{"/Users", getOnly(), true, s.handleUsersList})
 	both(route{"/Users/{user_id}", getOnly(), true, s.handleGetUser})
-	// Policy：GET/HEAD 走 S1 读口，POST 走 S3 写口（消除 DV-6），
+	// Policy：GET 走 S1 读口，POST 走 S3 写口（消除 DV-6），
 	// 同 pattern 按方法分发（ServeMux 同 pattern 注册两次会 panic）。
-	both(route{"/Users/{user_id}/Policy", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleUserPolicy})
+	both(route{"/Users/{user_id}/Policy", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handleUserPolicy})
 
 	// ---- A5 未迁只读面（S2，需鉴权） ----
 	// 条目附属：相似（四前缀同 handler）、祖先、恒空集族、缩略图集。
@@ -310,7 +312,7 @@ func (s *Server) Handler() http.Handler {
 	// 片段读口（S2）与写口（S3：POST 创建，按方法分发；DELETE /
 	// suppress 是独立 pattern，见下方 S3 区；DV-9 由此消除）。
 	both(route{"/MediaSegments/{item_id}", getOnly(), true, s.handleMediaSegments})
-	both(route{"/Items/{item_id}/IntroMarkers", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleIntroMarkers})
+	both(route{"/Items/{item_id}/IntroMarkers", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handleIntroMarkers})
 	// 分类与分面列表、人物。
 	both(route{"/Genres", getOnly(), true, s.handleGenres})
 	both(route{"/Genres/{name}", getOnly(), true, s.handleGenreByName})
@@ -333,8 +335,8 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Users/{user_id}/Items/{item_id}/Rating", map[string]bool{http.MethodPost: true}, true, s.handleRating})
 	both(route{"/Users/{user_id}/Items/{item_id}/HideFromResume", map[string]bool{http.MethodPost: true}, true, s.handleHideFromResume})
 	// 偏好：不持久化，GET 与 POST 同形状分发。
-	both(route{"/DisplayPreferences/users", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleDisplayPrefsUsers})
-	both(route{"/DisplayPreferences/{pref_id}", map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}, true, s.handleDisplayPrefsByID})
+	both(route{"/DisplayPreferences/users", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handleDisplayPrefsUsers})
+	both(route{"/DisplayPreferences/{pref_id}", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handleDisplayPrefsByID})
 	// 片段写口：删除与禁用。
 	both(route{"/Items/{item_id}/IntroMarkers/{segment_id}", map[string]bool{http.MethodDelete: true}, true, s.handleIntroMarkerDelete})
 	both(route{"/Items/{item_id}/IntroMarkers/{segment_id}/suppress", map[string]bool{http.MethodPost: true}, true, s.handleIntroMarkerSuppress})

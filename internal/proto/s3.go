@@ -611,7 +611,7 @@ func (s *Server) handleSetUserPolicy(w http.ResponseWriter, r *http.Request, _ m
 	writeJSON(w, http.StatusOK, newPolicyDTO(row.IsStaff, row.IsActive))
 }
 
-// handleUserPolicy 按方法分发 GET/HEAD（S1）与 POST（S3）。
+// handleUserPolicy 按方法分发 GET（S1）与 POST（S3）。
 func (s *Server) handleUserPolicy(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if r.Method == http.MethodPost {
 		s.handleSetUserPolicy(w, r, params)

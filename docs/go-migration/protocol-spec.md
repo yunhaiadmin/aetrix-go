@@ -859,7 +859,7 @@ HTTP 驱动 tools/proto-parity/harness/s5_parity.py（逐用例重置→打旧�
 
 ### 18.5 偏差登记（续 DV 序列）
 
-- **DV-37**：HEAD 语义框架级偏差（S1 起既有、S7 对拍发现）：Starlette 1.10 的 FastAPI GET 路由对 HEAD 回 405（不再自动补 HEAD），Go 侧 getOnly 含 HEAD 回 200——全部切片共有，非 S7 引入。本片按既有 Go 口径保留、A 轮 HEAD 用例撤下。处置：登记，待 parent 定是否全片统一改 405（改 getOnly 影响 S1–S6 既有行为，须全片回归）。
+- **DV-37**：HEAD 语义框架级偏差（S1 起既有、S7 对拍发现）：Starlette 1.10 的 FastAPI GET 路由对 HEAD 回 405（不再自动补 HEAD），Go 侧 getOnly 含 HEAD 回 200——全部切片共有，非 S7 引入。本片按既有 Go 口径保留、A 轮 HEAD 用例撤下。处置：登记，待 parent 定是否全片统一改 405（改 getOnly 影响 S1–S6 既有行为，须全片回归）。**收口（2026-12-02）**：parent 裁定 R-1 全仓统一 Python 口径（405）；biz 侧已于第 6 步 S1 落地，proto 侧由灰度前置对齐小 PR 落地（getOnly 与五处显式方法集去 HEAD＋对拍 X 轮 18 例），取证与逐族结论见 business-spec §10 DV-37 行；readapi 残面另登记 DV-85。
 - **DV-38**：Drive 活路径夹具不可达：中继字节成功路、fast302 的 302 成功路、exists 实查成功路均需真 Google，夹具内只能对到状态码＋确定性文案（如「媒体来源暂不可用：无可用 Drive 凭据」）；_ensure_drive_file_playable 的其余失败文案后缀是底层 httpx 异常原文、跨机不可复现，不做逐字对拍。处置：登记，代码逐字移植，接灰度时以生产同口径复验。
 - **DV-39**：115/139 活解析未移植：Pan115Client 活 API（目录步行＋pickcode＋直链）与 139 sidecar 换链在 Go 侧回响亮 MountError（不静默当空库）；连带 115 媒体库绑定账号一档与「旧明文行顺带密封」写副作用未移植。生产现行无 115/139 挂载（已下线）。处置：登记，随第 6 步凭据/工人面一并定。
 - **DV-40**：drive_oauth 刷新失败的收回分享两钩子（revoke_user_copy_sharing / mark_share_revoke_pending）未移植：Go 侧只落绑定/凭据状态本身。处置：登记，第 6 步补。
