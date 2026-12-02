@@ -587,7 +587,7 @@ func (r *Runner) publishStatus(ctx context.Context, stats Stats) {
 	if err != nil {
 		return
 	}
-	_ = r.publisher.SetEX(ctx, StatusCacheKey, string(raw), StatusTTLSeconds)
+	_ = r.publisher.SetEX(ctx, "rb:"+StatusCacheKey, string(raw), StatusTTLSeconds)
 }
 
 func round2(f float64) float64 {

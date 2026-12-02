@@ -174,6 +174,25 @@ func (fr *FileRenderer) RenderCover(ctx context.Context, store Store, lib Librar
 	if !validTemplate(template) {
 		template = DefaultTemplate
 	}
+	title := strVal(lib.CoverTitle)
+	if title == "" {
+		title = lib.Name
+	}
+	return fr.renderWith(ctx, store, lib, template, title, strVal(lib.CoverSubtitle))
+}
+
+// RenderCoverCustom 复刻 render_cover_bytes：模板/标题/副标题由调用
+// 方给定（标题不回退库名，空标题即无字渲染）；拼不出图返回 nil。
+func (fr *FileRenderer) RenderCoverCustom(ctx context.Context, store Store,
+	lib Library, template, title, subtitle string) ([]byte, error) {
+	if !validTemplate(template) {
+		template = DefaultTemplate
+	}
+	return fr.renderWith(ctx, store, lib, template, title, subtitle)
+}
+
+func (fr *FileRenderer) renderWith(ctx context.Context, store Store,
+	lib Library, template, title, subtitle string) ([]byte, error) {
 	need := templatePosterCount
 	if template == "filmstrip" {
 		need = templateFilmstripCount
@@ -192,13 +211,9 @@ func (fr *FileRenderer) RenderCover(ctx context.Context, store Store, lib Librar
 			backdrop = posters[0]
 		}
 	}
-	title := strVal(lib.CoverTitle)
-	if title == "" {
-		title = lib.Name
-	}
 	year := fr.now().Year()
 	titleText := RenderText(title, lib.Name, strVal(lib.CollectionType), year)
-	subText := RenderText(strVal(lib.CoverSubtitle), lib.Name, strVal(lib.CollectionType), year)
+	subText := RenderText(subtitle, lib.Name, strVal(lib.CollectionType), year)
 	return fr.renderCollage(ctx, posters, backdrop, template, titleText, subText), nil
 }
 

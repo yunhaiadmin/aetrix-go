@@ -2,6 +2,7 @@ package metasources
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 )
@@ -275,4 +276,47 @@ func (g *RateGate) Acquire(ctx context.Context) {
 	}
 	g.last = now
 	g.mu.Unlock()
+}
+
+// KeyStatusRow 逐把状态（keypool.status 的管理面导出，S5a 多源视图用）。
+type KeyStatusRow struct {
+	Index             int
+	Masked            string
+	Cooling           bool
+	CooldownRemaining int
+	Reason            string
+	Hits              int
+}
+
+// Status 逐把状态（只给掩码），对齐 Python KeyPool.status。
+func (p *KeyPool) Status() []KeyStatusRow {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	rows := make([]KeyStatusRow, 0, len(p.keys))
+	for i, key := range p.keys {
+		var e *coolEntry
+		if p.cooldown != nil {
+			e = p.cooldown[key]
+		}
+		remaining := 0.0
+		reason := ""
+		hits := 0
+		if e != nil {
+			if d := e.until.Sub(now).Seconds(); d > 0 {
+				remaining = d
+			}
+			reason = e.reason
+			hits = e.hits
+		}
+		rows = append(rows, KeyStatusRow{
+			Index:             i + 1,
+			Masked:            Mask(key),
+			Cooling:           remaining > 0,
+			CooldownRemaining: int(math.RoundToEven(remaining)),
+			Reason:            reason,
+			Hits:              hits,
+		})
+	}
+	return rows
 }

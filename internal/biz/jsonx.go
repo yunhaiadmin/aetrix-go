@@ -51,8 +51,12 @@ func (o *PyObj) Get(k string) (any, bool) {
 	return v, ok
 }
 
-// MarshalJSON 按保序键序输出。
+// MarshalJSON 按保序键序输出。nil 接收者输出 null（对齐
+// Python None 值落进 dict 的口径，防带类型 nil 序列化 panic）。
 func (o *PyObj) MarshalJSON() ([]byte, error) {
+	if o == nil {
+		return []byte("null"), nil
+	}
 	var buf bytes.Buffer
 	buf.WriteByte('{')
 	for i, k := range o.Keys {

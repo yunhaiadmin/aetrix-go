@@ -303,12 +303,12 @@ func (s *Service) MissingSummary(ctx context.Context) (*Obj, error) {
 
 // missingWorkerStatus 对齐 missing_episodes_worker.status_snapshot
 // 在 biz 进程的可见面：无本进程工人线程 → 先读 Redis 快照
-// （aetrix:missing_episodes:status），有则 source="worker"；否则
+// （rb:aetrix:missing_episodes:status，CacheManager 口径），有则 source="worker"；否则
 // runtime 形态 + source="none"。
 func (s *Service) missingWorkerStatus(ctx context.Context) *Obj {
 	enabled := missingEpisodesEnabled(s.envGet("MISSING_EPISODES_ENABLED", ""))
 	if redis, rerr := workers.RedisFromURL(s.envGet("REDIS_URL", "")); rerr == nil && redis != nil {
-		if raw, found, err := redis.Get(ctx, "aetrix:missing_episodes:status"); err == nil && found && raw != "" {
+		if raw, found, err := redis.Get(ctx, "rb:aetrix:missing_episodes:status"); err == nil && found && raw != "" {
 			var data map[string]any
 			dec := json.NewDecoder(strings.NewReader(raw))
 			dec.UseNumber()

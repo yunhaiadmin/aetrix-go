@@ -95,9 +95,10 @@ type Client struct {
 	settings *settings
 	setAt    time.Time
 
-	keyMu    sync.Mutex
-	keyIdx   int
-	cooldown map[string]*coolEntry // key -> 冷却条目
+	keyMu     sync.Mutex
+	keyIdx    int
+	pickedKey string
+	cooldown  map[string]*coolEntry // key -> 冷却条目
 
 	limMu    sync.Mutex
 	limiters map[string]*limiter // 每 key 一个独立桶
@@ -357,6 +358,7 @@ func (c *Client) pickKey(keys []string, exclude map[string]bool, allowCooled boo
 			continue
 		}
 		c.keyIdx = (idx + 1) % len(keys)
+		c.pickedKey = key
 		return key
 	}
 	return ""
