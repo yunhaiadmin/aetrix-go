@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
 
@@ -95,6 +96,17 @@ type Item struct {
 	UpstreamSourceID     *int64     `db:"upstream_source_id"`
 	HasIdentity          *bool      `db:"has_identity"`
 	IdentityBound        *bool      `db:"identity_bound"`
+	// L-050 扩围（MB-03/04/05/06）：Python 模型默认值 / onupdate /
+	// before_insert+before_update 钩子维护的列，此前结构体里根本
+	// 没有字段，任何 Go 写路径都落不了值。
+	IsHidden                *bool      `db:"is_hidden"`
+	DateModified            *time.Time `db:"date_modified"`
+	PinyinFull              *string    `db:"pinyin_full"`
+	PinyinInitials          *string    `db:"pinyin_initials"`
+	EnrichPriority          *int       `db:"enrich_priority"`
+	EnrichFailedReschedules *int       `db:"enrich_failed_reschedules"`
+	EnrichNoneReschedules   *int       `db:"enrich_none_reschedules"`
+	EnrichFieldRefillDone   *bool      `db:"enrich_field_refill_done"`
 }
 
 var itemColumns []string
@@ -249,16 +261,28 @@ func (s *Store) LoadItemsByIDs(ctx context.Context, q pgxQuerier, ids []int64) (
 }
 
 // ClaimGUID 对应 _claim_guid：原子占位，返回 (id, true) 表示本次插中。
+// 尾部各列与 Python 侧隐含维护对齐（ORM 的 Column default、
+// identity_gate flush 钩子、拼音 before_insert 钩子）：占位行无
+// 任何编号、未挂 series，钩子口径下两身份标记恒 false；其余默认
+// False/0 的列显式落值；date_added / date_modified 盖插入时刻，
+// 拼音按 name 现算——漏盖曾令新入库条目成片落 NULL（L-050、
+// MB-03/04/05/06）。
 func (s *Store) ClaimGUID(ctx context.Context, q pgxQuerier, guid string, libID int64,
 	itemType, name, filePath string) (int64, bool, error) {
 	var id int64
 	err := q.QueryRow(ctx, `INSERT INTO emby_items (guid, library_id, item_type, name, file_path,
 			genres, tags, studios, platforms, aliases, countries, languages,
 			audio_languages, subtitle_languages, size, file_mtime, duration_ticks,
-			metadata_runtime_ticks, bitrate, width, height, probe_priority, probe_attempts)
-		VALUES ($1,$2,$3,$4,$5,'','','','','','','','','',0,0,0,0,0,0,0,0,0)
+			metadata_runtime_ticks, bitrate, width, height, probe_priority, probe_attempts,
+			identity_bound, has_identity, date_added,
+			is_hidden, metadata_locked, enrich_attempts, enrich_priority,
+			enrich_failed_reschedules, enrich_none_reschedules, enrich_field_refill_done,
+			pinyin_full, pinyin_initials, date_modified)
+		VALUES ($1,$2,$3,$4,$5,'','','','','','','','','',0,0,0,0,0,0,0,0,0,false,false,$6,
+			false,false,0,0,0,0,false,$7,$8,$6)
 		ON CONFLICT (guid) DO NOTHING RETURNING id`,
-		guid, libID, itemType, name, filePath).Scan(&id)
+		guid, libID, itemType, name, filePath, time.Now(),
+		pinyin.Full(name), pinyin.Initials(name)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -270,6 +294,12 @@ func (s *Store) ClaimGUID(ctx context.Context, q pgxQuerier, guid string, libID 
 
 // UpdateItemDiff 把 new 相对 old 变化的列写回（对应 ORM flush 的脏字段写回）。
 func (s *Store) UpdateItemDiff(ctx context.Context, q pgxQuerier, old, new *Item) error {
+	// Python 侧 onupdate / before_update 钩子的等价维护（MB-03 /
+	// MB-06）：每次写回顺手刷新 date_modified，并按当前 name 重算
+	// 拼音派生列；两者并入下面的 diff 一起落库。
+	now := time.Now()
+	new.DateModified = &now
+	applyPinyinFields(new)
 	ov := reflect.ValueOf(old).Elem()
 	nv := reflect.ValueOf(new).Elem()
 	var sets []string
@@ -852,12 +882,45 @@ func (s *Store) MarkSoftDeleted(ctx context.Context, q pgxQuerier, ids []int64) 
 }
 
 // ResyncChildrenOfSeries 对应 identity_gate.resync_children_of_series：
-// series 行身份变化后，其 season/episode 子行的 has_identity 跟随 series。
+// 逐 series 算有效判据（seriesEffectiveRow：已绑定且未软删），有效
+// 的子行 has_identity=true；无效（含已软删）的子行回落自身
+// identity_bound。旧实现直接抄 series.has_identity——批量软删刚把
+// series 置删、其 has_identity 还是旧值，子行会被刷成已删剧的旧
+// 判据（L-050 亲审补尾）；查无此行的 id 两分区都不进（与 Python
+// _fetch_series_effective 查不到按不在结果里同口径）。
 func (s *Store) ResyncChildrenOfSeries(ctx context.Context, q pgxQuerier, seriesIDs []int64) error {
-	_, err := q.Exec(ctx, `UPDATE emby_items c SET has_identity = s.has_identity
-		FROM emby_items s WHERE c.series_id = s.id AND s.id = ANY($1)
-		AND c.item_type IN ('season','episode')`, seriesIDs)
-	return err
+	if len(seriesIDs) == 0 {
+		return nil
+	}
+	items, err := s.LoadItemsByIDs(ctx, q, seriesIDs)
+	if err != nil {
+		return err
+	}
+	var effective, fallback []int64
+	for _, id := range seriesIDs {
+		it, ok := items[id]
+		if !ok {
+			continue
+		}
+		if seriesEffectiveRow(it) {
+			effective = append(effective, id)
+		} else {
+			fallback = append(fallback, id)
+		}
+	}
+	if len(effective) > 0 {
+		if _, err := q.Exec(ctx, `UPDATE emby_items SET has_identity=true
+			WHERE series_id = ANY($1) AND item_type IN ('season','episode')`, effective); err != nil {
+			return err
+		}
+	}
+	if len(fallback) > 0 {
+		if _, err := q.Exec(ctx, `UPDATE emby_items SET has_identity=identity_bound
+			WHERE series_id = ANY($1) AND item_type IN ('season','episode')`, fallback); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DetachMergedChildren 对应 soft_delete.detach_merged_children：只解开不

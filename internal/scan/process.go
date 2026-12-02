@@ -178,6 +178,10 @@ func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
 		}
 	}
 	// ---- 条目写回 ----
+	if p.ItemType != "episode" {
+		// episode 已在 processEpisode 内按 series 内存态算过。
+		applyIdentityFlags(item, nil)
+	}
 	if err := c.Store.UpdateItemDiff(c.Ctx, tx, &orig, item); err != nil {
 		return err
 	}
@@ -356,7 +360,8 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 			ApplyScanCast(c.Ctx, c.Store, tx, series, details, c.tmdbImageBase())
 		}
 	}
-	// series 写回。
+	// series 写回（写前按 identity_gate 钩子口径重算身份物化两列）。
+	applyIdentityFlags(series, nil)
 	if orig, ok := c.seriesOrig[series.ID]; ok {
 		if err := c.Store.UpdateItemDiff(c.Ctx, tx, orig, series); err != nil {
 			return nil, err
@@ -367,6 +372,7 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 	if err != nil {
 		return nil, err
 	}
+	applyIdentityFlags(season, series)
 	if seasonNfo != nil {
 		seasonOrig := *season
 		ApplyNFO(season, seasonNfo, "season")
@@ -406,6 +412,9 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 		ApplyNFO(item, epNfo, "episode")
 		c.Stats.Inc("nfo", 1)
 	}
+	// 集的身份物化两列在全部字段落定后、随 processOne 的写回一并
+	// 落库（identity_gate 钩子口径，series 读内存态）。
+	applyIdentityFlags(item, series)
 	return season, nil
 }
 
