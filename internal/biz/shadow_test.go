@@ -37,9 +37,12 @@ func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 	// 模式族（page token 前缀＋心跳/水位后缀）也必须进 WHERE。
 	for _, frag := range []string{
 		`NOT LIKE 'drive\_changes\_page\_token\_%'`,
+		`NOT LIKE 'bot\_update\_digest\_%'`,
 		`NOT LIKE '%\_heartbeat'`,
 		`NOT LIKE '%\_last\_id'`,
 		`NOT LIKE '%\_last\_check'`,
+		`NOT LIKE '%\_last\_run'`,
+		`NOT LIKE '%\_watermark'`,
 	} {
 		if !strings.Contains(where, frag) {
 			t.Errorf("WHERE 缺模式族 %q: %q", frag, where)
@@ -49,7 +52,8 @@ func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 	for _, k := range []string{
 		"telegram_bot_token", "drive_changes_page_token_AbC123",
 		"some_new_heartbeat", "xxx_last_id", "yyy_last_check",
-		"thumb_backfill_last_id",
+		"thumb_backfill_last_id", "bot_update_digest_last_run",
+		"bot_update_digest_watermark", "job_x_last_run", "job_y_watermark",
 	} {
 		if !systemConfigsKeyExcluded(k) {
 			t.Errorf("systemConfigsKeyExcluded(%q) = false, want true", k)
