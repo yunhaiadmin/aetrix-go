@@ -1,21 +1,27 @@
 // Command ledger-shadow 是第 6 步 S7 的账本影子模式驱动：
 // 把一份写账操作流（JSONL，每行 {method, path, body,
-// authorization, content_type}）重放到连着隔离影子库的 Go biz
-// 服务上，再用 biz.DiffLedgerTables 逐行比对影子库与真实库
-// （余额 / 到期 / 流水哈希链），差异非 0 时退出码非 0。
+// authorization, content_type}；G9a 生产捕获行另带 {user_id, ts}）
+// 重放到连着隔离影子库的 Go biz 服务上，再用
+// biz.DiffLedgerTables 逐行比对影子库与真实库（余额 / 到期 /
+// 流水哈希链），差异非 0 时退出码非 0。
+//
+// 重放凭据（G9b，设计稿 §4.2/§10）：捕获行不存原始 Authorization，
+// 带 user_id 的行由驱动按影子库 token_version 用 SECRET_KEY 现签
+// access JWT（webauth 唯一签发实现，见 op.go）；无 user_id 的行
+// （易支付回调等）按 body 原文重放；夹具行的 authorization 字段
+// 保留、原样使用。
 //
 // 开关：真实库 system_configs 的 go_ledger_shadow 须为 true
 // （LEDGER_SHADOW_FORCE=1 可越过，供夹具与排障）。
 //
 // 环境：DATABASE_URL（真实库）、LEDGER_SHADOW_DATABASE_URL
-// （影子库）、SECRET_KEY（与真实服务同值，重放的 JWT 才有效）。
+// （影子库）、SECRET_KEY（与真实服务同值，重放的 JWT 才有效；
+// 只用于签名，绝不打印）。
 // 用法：ledger-shadow [-ts exact|minute|date|ignore] ops.jsonl
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,15 +34,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/biz"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
-
-type op struct {
-	Method        string `json:"method"`
-	Path          string `json:"path"`
-	Body          string `json:"body"`
-	Authorization string `json:"authorization"`
-	ContentType   string `json:"content_type"`
-}
 
 func fail(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "ledger-shadow: "+format+"\n", args...)
@@ -81,22 +80,9 @@ func main() {
 		fail("打开操作流失败: %v", err)
 	}
 	defer f.Close()
-	ops := []op{}
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var o op
-		if err := json.Unmarshal([]byte(line), &o); err != nil {
-			fail("操作流解析失败: %v", err)
-		}
-		ops = append(ops, o)
-	}
-	if err := scanner.Err(); err != nil {
-		fail("操作流读取失败: %v", err)
+	ops, err := parseOps(f)
+	if err != nil {
+		fail("%v", err)
 	}
 
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -104,6 +90,9 @@ func main() {
 	server := httptest.NewServer(svc.Handler())
 	defer server.Close()
 	client := &http.Client{Timeout: 60 * time.Second}
+	lookup := shadowUserLookup(shadowPool)
+	accessMinutes := webauth.EnvInt(os.Getenv,
+		"ACCESS_TOKEN_EXPIRE_MINUTES", 120)
 	replayed, failed := 0, 0
 	for i, o := range ops {
 		var body io.Reader
@@ -115,8 +104,17 @@ func main() {
 		if err != nil {
 			fail("构造请求失败 #%d: %v", i, err)
 		}
-		if o.Authorization != "" {
-			req.Header.Set("Authorization", o.Authorization)
+		header, missing, err := authorizationFor(ctx, o, []byte(secret),
+			lookup, accessMinutes)
+		if err != nil {
+			fail("重放凭据准备失败 #%d: %v", i, err)
+		}
+		if missing {
+			fmt.Printf("replay #%d %s %s: WARN user_id=%d 影子库无此用户，无凭据重放\n",
+				i, o.Method, o.Path, *o.UserID)
+		}
+		if header != "" {
+			req.Header.Set("Authorization", header)
 		}
 		if o.ContentType != "" {
 			req.Header.Set("Content-Type", o.ContentType)
