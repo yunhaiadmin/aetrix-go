@@ -87,6 +87,7 @@ type Server struct {
 	// 聚合——每库条目计数、动态/虚拟库派生封面、库最早入库时间。
 	libCounts   *ttlMap[int64, int64]
 	libCovers   *ttlMap[int64, derivedCover]
+	facetCovers *ttlMap[string, facetCover]
 	libEarliest *ttlMap[int64, *time.Time]
 
 	// ---- 第 5 步 S6 全保真鉴权（auth_full.go） ----
@@ -236,6 +237,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		},
 		libCounts:   newTTLMap[int64, int64](libCountTTL),
 		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
+		facetCovers: newTTLMap[string, facetCover](libCoverTTL),
 		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
 
 		tokenTouchSeconds: envFloat(cfg, "EMBY_TOKEN_TOUCH_SECONDS", 60),

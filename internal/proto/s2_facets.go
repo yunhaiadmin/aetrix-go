@@ -158,13 +158,20 @@ func (s *Server) namedItems(ctx context.Context, kind string, names []string) na
 	items := make([]namedItem, 0, len(names))
 	for _, name := range names {
 		gid := guidOf(kind, name)
+		// Genre/Studio 带派生封面时发 Primary tag（借有海报的
+		// 成员条目，见 readapi.FacetCoverTag）；其余 kind 与无
+		// 可用封面时维持空表，与 Python _named_items 同形。
+		imageTags := map[string]any{}
+		if tag, ok := s.shared.FacetCoverTag(ctx, kind, name); ok {
+			imageTags["Primary"] = tag
+		}
 		items = append(items, namedItem{
 			Name:              name,
 			ServerID:          serverID,
 			ID:                gid,
 			Type:              kind,
 			MediaType:         "Unknown",
-			ImageTags:         map[string]any{},
+			ImageTags:         imageTags,
 			BackdropImageTags: []any{},
 			ImageBlurHashes:   map[string]any{},
 			UserData: namedUserData{
