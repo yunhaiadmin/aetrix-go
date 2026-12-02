@@ -1,0 +1,24 @@
+# aetrix-go 账本影子驱动镜像（迁移第 6 步灰度接线 G9b）。
+# 多阶段：Go 构建 ledger-shadow 驱动 → alpine 运行（bash＋python3
+# 供增量切分/重放包装脚本）。驱动进程内嵌 biz 服务只连影子库，
+# 真实库连接只读（部署侧配只读角色，见 gray-rollout-design §4.3）。
+# 用法（宿主机 systemd timer 每 30 分钟）：docker run --rm
+# --network aetrix-portal_default --env-file .env.ledger-shadow
+# -v aetrix_data:/data -v <portal>/monitoring:/monitoring
+# aetrix-go-ledger-shadow:step6（入口即增量重放包装）。
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/ledger-shadow ./cmd/ledger-shadow
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates bash python3
+COPY --from=build /out/ledger-shadow /usr/local/bin/ledger-shadow
+COPY scripts/ledger-shadow-replay/ /usr/local/share/ledger-shadow-replay/
+ENV LEDGER_SHADOW_BIN=/usr/local/bin/ledger-shadow \
+    OPS_DIR=/data/ledger-shadow \
+    STATE_FILE=/monitoring/ledger-shadow-watermark.json \
+    RUNS_LOG=/monitoring/ledger-shadow-runs.log
+ENTRYPOINT ["/usr/local/share/ledger-shadow-replay/replay_incremental.sh"]
