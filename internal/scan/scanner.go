@@ -236,9 +236,7 @@ func (s *Scanner) scanBody(ctx context.Context, lib *Library, snap *Snapshot, ov
 			stats.AddFailedRoot(label + ": " + err.Error())
 		}
 		if files == 0 && err == nil && !walkDeferred {
-			if cnt, cerr := s.Store.CountVisibleUnder(ctx, s.Pool, lib.ID, SourcePathPrefix(src)); cerr == nil && cnt > 0 {
-				stats.AddFailedRoot(fmt.Sprintf("%s: 本轮列出 0 个文件，但库里该来源下还有 %d 条记录——视为来源不可用，本轮跳过清理", label, cnt))
-			}
+			s.guardEmptySource(ctx, s.Pool, lib, snap, src, label, stats)
 		}
 		after := stats.SnapshotCounters()
 		delta := func(k string) int64 { return after[k] - before[k] }
@@ -429,6 +427,43 @@ func (s *Scanner) enumerate(ctx context.Context, sc *ScanContext, src Source, ou
 		return s.enumMount(ctx, sc, src, out)
 	}
 	return nil
+}
+
+// targetedOutOfScope 定向轮里本来源是否完全不在定向范围内
+// （targetedLocalRoots 裁为空切片：没有任何 LimitPrefixes 落进
+// 本来源、也没有前缀覆盖整源）。非定向轮恒 false。
+func targetedOutOfScope(src Source, snap *Snapshot) bool {
+	if snap == nil || !snap.Targeted {
+		return false
+	}
+	roots := targetedLocalRoots(src, snap)
+	return roots != nil && len(roots) == 0
+}
+
+// guardEmptySource 空来源保护判定（Python _watch_empty_source 的
+// 尾部判定，scanner.py:2789）：本来源本轮 0 产出且库里该来源路径
+// 下还有可见条目 → 视为来源不可用，记 failed root——扫描据此跳
+// 过清理、整轮落 partial，避免把「读不到」当成「文件全删了」。
+// 计数失败不影响扫描本身（Python 同口径：记日志放行）。
+//
+// 定向豁免（DV-88）：Python scanner.py:2871 是整轮豁免
+// （check_empty = not prefixes，定向轮全来源不判定）；Go 侧取
+// 精确判据——只豁免完全不在定向范围内的来源：它们本轮根本不
+// 会被 walk（walkRels 为空），0 产出是必然，误判即生产 83 条
+// drive-changes run 全 partial 的成因（2026-12-03 定案）。范围
+// 内来源本轮真走过，0 产出仍是真信号，照常判定、保护不削弱。
+func (s *Scanner) guardEmptySource(ctx context.Context, q pgxQuerier, lib *Library, snap *Snapshot, src Source, label string, stats *ScanStats) {
+	if targetedOutOfScope(src, snap) {
+		return
+	}
+	cnt, err := s.Store.CountVisibleUnder(ctx, q, lib.ID, SourcePathPrefix(src))
+	if err != nil {
+		slog.Warn("scan: 来源空产出判定计数失败", "library_id", lib.ID, "source", label, "err", err)
+		return
+	}
+	if cnt > 0 {
+		stats.AddFailedRoot(fmt.Sprintf("%s: 本轮列出 0 个文件，但库里该来源下还有 %d 条记录——视为来源不可用，本轮跳过清理", label, cnt))
+	}
 }
 
 // targetedRoots 定向扫描时本来源要走的根（存储路径前缀 → 本地/远端根）。
@@ -736,6 +771,12 @@ func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, 
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// 定向轮的来源合并只进库行（Python _write_scan_state 口径，
+	// _merge_targeted_sources docstring 明示流水不跟着合并）：
+	// 合并后的 JSON 里没走的来源是上一轮旧条目（含旧错误文案），
+	// 写进流水会让后续成功轮的 stats 也带着旧错误（DV-88 次要
+	// 项，生产 run 1597 实证）。流水记本轮自己的 stats。
+	runStatsJSON := statsJSON
 	if snap.Targeted {
 		statsJSON = mergeTargetedSources(lib.ScanStats, statsJSON)
 	}
@@ -747,7 +788,7 @@ func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, 
 	}
 	if runID != nil {
 		dur := stats.DurationMs
-		if err := s.Store.FinishScanRun(ctx, tx, *runID, status, &dur, &statsJSON, errText); err != nil {
+		if err := s.Store.FinishScanRun(ctx, tx, *runID, status, &dur, &runStatsJSON, errText); err != nil {
 			return err
 		}
 		_ = s.Store.PruneScanRuns(ctx, tx, lib.ID, s.Cfg.RunKeep)
