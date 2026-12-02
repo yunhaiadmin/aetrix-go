@@ -407,6 +407,14 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 			item = vs
 		}
 	}
+	// —— 合成 facet 项（Genre/Studio）派生封面：借图条目落回
+	// 通用条目路径，下方可见性与出图口径与真实条目一致；无可用
+	// 成员时维持 404（见 facetcover.go）。
+	if item == nil && (imageType == "Primary" || imageType == "Backdrop") {
+		if coverItem := s.facetCoverItem(ctx, itemID, imageType); coverItem != nil {
+			item = coverItem
+		}
+	}
 	if item == nil {
 		return nil, errNotFound("Image not found")
 	}

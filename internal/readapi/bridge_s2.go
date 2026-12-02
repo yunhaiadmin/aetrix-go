@@ -188,6 +188,29 @@ func (s *Server) LibraryMergeSame(ctx context.Context, libraryID *int64) bool {
 // FacetsReady 对齐 facets.ready（水位口径，只读不回填）。
 func (s *Server) FacetsReady(ctx context.Context) bool { return s.facetsReady(ctx) }
 
+// FacetCoverTag 返回合成 facet 项（Genre/Studio）的派生封面
+// ImageTag（只借有海报的成员条目，口径见 facetcover.go）；
+// 无可用封面时 ok=false，命名项维持空 ImageTags。与 Python
+// _named_items 的有意偏差：Python 恒发空 ImageTags，facet 项
+// 在客户端首页拼贴翻车（2026-12-02 实证）后 Go 侧先行补派生
+// 封面，Python 冻结期不跟。
+func (s *Server) FacetCoverTag(ctx context.Context, kind, name string) (string, bool) {
+	var fk string
+	switch kind {
+	case "Genre":
+		fk = "genre"
+	case "Studio":
+		fk = "studio"
+	default:
+		return "", false
+	}
+	cover := s.facetCoverFor(ctx, fk, name)
+	if cover.primaryID == 0 || cover.tag == "" {
+		return "", false
+	}
+	return cover.tag, true
+}
+
 // KindValues 对齐 facets.kind_values（visible=false）/
 // kind_values_visible（visible=true）：关联表 distinct 值
 // （DB 返回序、只滤空串），调用方按需排序。
