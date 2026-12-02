@@ -308,8 +308,9 @@ func (s *Service) UpdateServer(ctx context.Context, admin *UserRef, serverID int
 	remark := in.Remark
 	if _, err := tx.Exec(ctx,
 		`UPDATE remote_servers SET name = $1, kind = $2, url = $3, config = $4,
-		 is_enabled = $5, is_active = $6, remark = $7, realm_id = $8 WHERE id = $9`,
-		in.Name, kind, url, pyJSONDumps(config), in.IsEnabled, isActive, remark, realmID, serverID); err != nil {
+		 is_enabled = $5, is_active = $6, remark = $7, realm_id = $8,
+		 updated_at = $9 WHERE id = $10`,
+		in.Name, kind, url, pyJSONDumps(config), in.IsEnabled, isActive, remark, realmID, wallNow(), serverID); err != nil {
 		return nil, Errf(500, "%s", err.Error())
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -345,7 +346,8 @@ func (s *Service) UpdateServer(ctx context.Context, admin *UserRef, serverID int
 	}
 	if _, isLegacy := legacyPrefix[cur.Kind]; !cur.IsEnabled && cur.IsActive && isLegacy {
 		if _, err := tx2.Exec(ctx,
-			`UPDATE remote_servers SET is_active = false WHERE id = $1`, serverID); err != nil {
+			`UPDATE remote_servers SET is_active = false, updated_at = $2 WHERE id = $1`,
+			serverID, wallNow()); err != nil {
 			return nil, Errf(500, "%s", err.Error())
 		}
 		if err := s.deactivateLegacy(ctx, tx2, cur.Kind, cur.RealmID); err != nil {
@@ -599,12 +601,14 @@ func (s *Service) ToggleServer(ctx context.Context, admin *UserRef, serverID int
 	newEnabled := !server.IsEnabled
 	wasActive := server.IsActive
 	if _, err := tx.Exec(ctx,
-		`UPDATE remote_servers SET is_enabled = $1 WHERE id = $2`, newEnabled, serverID); err != nil {
+		`UPDATE remote_servers SET is_enabled = $1, updated_at = $3 WHERE id = $2`,
+		newEnabled, serverID, wallNow()); err != nil {
 		return nil, Errf(500, "%s", err.Error())
 	}
 	if !newEnabled && wasActive {
 		if _, err := tx.Exec(ctx,
-			`UPDATE remote_servers SET is_active = false WHERE id = $1`, serverID); err != nil {
+			`UPDATE remote_servers SET is_active = false, updated_at = $2 WHERE id = $1`,
+			serverID, wallNow()); err != nil {
 			return nil, Errf(500, "%s", err.Error())
 		}
 		if _, isLegacy := legacyPrefix[server.Kind]; isLegacy {

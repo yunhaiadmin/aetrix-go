@@ -213,9 +213,9 @@ func (s *Service) ensureRealmLines(ctx context.Context, realm *RealmRow) ([]*lin
 	}
 	var id int64
 	err = pool.QueryRow(ctx,
-		`INSERT INTO server_realm_lines (realm_id, name, url, sort_order, category, is_active)
-		 VALUES ($1, '主线路', $2, 0, '国际线路', true) RETURNING id`,
-		realm.ID, publicURL).Scan(&id)
+		`INSERT INTO server_realm_lines (realm_id, name, url, sort_order, category, is_active, created_at, updated_at)
+		 VALUES ($1, '主线路', $2, 0, '国际线路', true, $3, $3) RETURNING id`,
+		realm.ID, publicURL, wallNow()).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
