@@ -150,12 +150,17 @@ var systemConfigsExcludedKeys = []string{
 // 排除——这些后缀的键按定义就是运行时状态、不是账本配置。
 var systemConfigsExcludedKeyPrefixes = []string{
 	"drive_changes_page_token_",
+	// TG 入库摘要任务的运行簿记整族（last_run/watermark/backfill
+	// 时刻），键随任务自走、非配置。
+	"bot_update_digest_",
 }
 
 var systemConfigsExcludedKeySuffixes = []string{
 	"_heartbeat",
 	"_last_id",
 	"_last_check",
+	"_last_run",
+	"_watermark",
 }
 
 // systemConfigsKeyExcluded 是排除口径的单一判定（精确清单＋模式
