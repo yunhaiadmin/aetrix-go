@@ -1,0 +1,120 @@
+package biz
+
+import (
+	"strings"
+	"testing"
+)
+
+// system_configs 排除清单的完整性：WHERE 必须由同一份清单构造，
+// 清洗键（§4.4）与实时自走键一个不许漏，漏一个长跑 diff 就恒红。
+func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
+	want := []string{
+		"wallet_topup_rate_fetched_at",
+		// §4.4 清洗键
+		"telegram_bot_token", "bot_group_ids", "bot_update_digest_chat_id",
+		"seekli_api_key", "seekli_mailbox_id",
+		"email_smtp_host", "email_smtp_user", "email_smtp_password",
+		"webhook_alert_url", "webhook_alert_secret", "email_enabled",
+		// 实时自走键
+		"chase_new_last_check", "tg_bot_poller_heartbeat",
+		"webp_backfill_last_id",
+	}
+	if len(systemConfigsExcludedKeys) != len(want) {
+		t.Fatalf("排除清单长度 = %d, want %d (%v)",
+			len(systemConfigsExcludedKeys), len(want),
+			systemConfigsExcludedKeys)
+	}
+	where := systemConfigsWhere()
+	if !strings.HasPrefix(where, ` WHERE "key" NOT IN (`) {
+		t.Fatalf("WHERE 形态不对: %q", where)
+	}
+	for _, k := range want {
+		if !strings.Contains(where, "'"+k+"'") {
+			t.Errorf("WHERE 缺排除键 %q: %q", k, where)
+		}
+	}
+}
+
+// filterSystemConfigsRows 按 SQL WHERE 的同一口径（生产排除清单）
+// 过滤行集，供下面的组合断言模拟 dumpLedgerTable 的导出结果。
+func filterSystemConfigsRows(rows []string) []string {
+	excluded := map[string]bool{}
+	for _, k := range systemConfigsExcludedKeys {
+		excluded[k] = true
+	}
+	out := []string{}
+	for _, row := range rows {
+		parts := strings.Split(row, " | ")
+		if len(parts) > 1 && excluded[parts[1]] {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// 清洗键/自走键两侧分叉（真实库有值、影子库按设计置空或时刻不同）
+// 经排除后不产生 diff——这是长跑判据能成立的前提。
+func TestDiffRowSetsExcludedConfigKeysNoDiff(t *testing.T) {
+	rowsA := []string{
+		"16 | telegram_bot_token | real-token-value | TG 令牌 | 2026-01-01 00:00",
+		"100 | tg_bot_poller_heartbeat | 2026-12-02 11:46 | <NULL> | 2026-12-02 11:46",
+		"1 | site_name | Aetrix | 站点名 | 2026-01-01 00:00",
+	}
+	rowsB := []string{
+		"16 | telegram_bot_token |  | TG 令牌 | 2026-01-01 00:00",
+		"100 | tg_bot_poller_heartbeat | 2026-12-02 11:41 | <NULL> | 2026-12-02 11:41",
+		"1 | site_name | Aetrix | 站点名 | 2026-01-01 00:00",
+	}
+	diffs := diffRowSets("system_configs",
+		filterSystemConfigsRows(rowsA), filterSystemConfigsRows(rowsB))
+	if len(diffs) != 0 {
+		t.Fatalf("排除后仍有 diff: %v", diffs)
+	}
+}
+
+// 普通配置键的值分歧必须仍能检出，且明细里 value 必须脱敏
+// （diff 日志会落盘/上报，配置值含凭据，不许原文出现）。
+func TestDiffRowSetsConfigValueDiffDetectedAndRedacted(t *testing.T) {
+	rowsA := []string{
+		"42 | site_name | SECRET-VALUE-A | 站点名 | 2026-01-01 00:00",
+	}
+	rowsB := []string{
+		"42 | site_name | SECRET-VALUE-B | 站点名 | 2026-01-01 00:00",
+	}
+	diffs := diffRowSets("system_configs", rowsA, rowsB)
+	if len(diffs) != 2 {
+		t.Fatalf("diff 条数 = %d, want 2: %v", len(diffs), diffs)
+	}
+	for _, d := range diffs {
+		if !strings.Contains(d, "<redacted>") {
+			t.Errorf("明细未脱敏: %q", d)
+		}
+		if strings.Contains(d, "SECRET-VALUE-A") ||
+			strings.Contains(d, "SECRET-VALUE-B") {
+			t.Errorf("明细泄露配置值原文: %q", d)
+		}
+		if !strings.Contains(d, "site_name") {
+			t.Errorf("明细应保留键名便于定位: %q", d)
+		}
+	}
+}
+
+// 非 system_configs 表不脱敏：账本表明细要保留完整行供定位。
+func TestDiffRowSetsOtherTablesNotRedacted(t *testing.T) {
+	rowsA := []string{"7 | 100 | memo-a"}
+	rowsB := []string{"7 | 100 | memo-b"}
+	diffs := diffRowSets("wallet_ledger", rowsA, rowsB)
+	if len(diffs) != 2 {
+		t.Fatalf("diff 条数 = %d, want 2: %v", len(diffs), diffs)
+	}
+	for _, d := range diffs {
+		if strings.Contains(d, "<redacted>") {
+			t.Errorf("账本表明细不应脱敏: %q", d)
+		}
+	}
+	if !strings.Contains(diffs[0], "memo-a") ||
+		!strings.Contains(diffs[1], "memo-b") {
+		t.Fatalf("明细内容不对: %v", diffs)
+	}
+}
