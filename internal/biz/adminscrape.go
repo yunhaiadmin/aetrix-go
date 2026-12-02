@@ -902,10 +902,26 @@ func (s *Server) hItemsSearch(w http.ResponseWriter, r *http.Request, _ map[stri
 		}
 	}
 	ctx := r.Context()
+	items, err := s.queryBindSearchItems(ctx, q, year)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newPyObj().withKV("items", items))
+}
+
+// queryBindSearchItems 是 items/search 的查询段（对齐 Python
+// search_items_for_bind 的 ORM 查询）。可见口径：Python 的
+// 全局 ORM 钩子（soft_delete._hide_soft_deleted）给所有
+// MediaItem SELECT 自动拼 deleted_at IS NULL，软删条目滤掉；
+// merged 副本钩子不管、本端点也没显式加过滤——两侧都不滤，
+// 勿多加 merged_into_id 条件。
+func (s *Server) queryBindSearchItems(ctx context.Context, q string, year *int64) ([]any, error) {
 	sql := `SELECT id, name, production_year, item_type, tmdb_id,
 	               COALESCE(metadata_locked, false), COALESCE(manual_unbound, false)
 	        FROM emby_items
-	        WHERE name ILIKE $1 ESCAPE '\' AND item_type IN ('movie', 'series')`
+	        WHERE name ILIKE $1 ESCAPE '\' AND item_type IN ('movie', 'series')
+	          AND deleted_at IS NULL`
 	args := []any{likePattern(q)}
 	if year != nil {
 		sql += ` AND production_year = $2`
@@ -914,8 +930,7 @@ func (s *Server) hItemsSearch(w http.ResponseWriter, r *http.Request, _ map[stri
 	sql += ` ORDER BY id DESC LIMIT 20`
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
-		s.acctSecDetail(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	items := []any{}
@@ -937,7 +952,7 @@ func (s *Server) hItemsSearch(w http.ResponseWriter, r *http.Request, _ map[stri
 			withKV("metadata_locked", locked).
 			withKV("manual_unbound", unbound))
 	}
-	writeJSON(w, http.StatusOK, newPyObj().withKV("items", items))
+	return items, rows.Err()
 }
 
 func (s *Server) hLibraryUnidentified(w http.ResponseWriter, r *http.Request, params map[string]string) {

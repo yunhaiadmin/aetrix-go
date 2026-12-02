@@ -137,8 +137,9 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 	saPool.Set("count", int64(len(discoverSAFiles())))
 	saPool.Set("status", "ok")
 	saPool.Set("note", "仅 SA 数量；逐 SA 剩余配额无不耗配额的查询口，本单不报")
-	// 用户盘：只列 active drive 绑定；Go 侧无用户盘 about 探针，
-	// 行口径与 Python 探针失败时一致（unknown＋三数 null）。
+	// 用户盘：只列 active drive 绑定，逐行走 about 探针
+	// （DV-80 已补，见 econ_quota_probe.go：进程内缓存＋单行
+	// 失败降级 unknown，不拖垮整口）。
 	diskRows, err := s.pool.Query(ctx,
 		`SELECT id, user_id, account_label FROM user_storage_bindings
 		 WHERE provider = 'drive' AND status = 'active'
@@ -161,15 +162,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		if nDisks > 50 {
 			continue
 		}
-		o := newPyObj()
-		o.Set("binding_id", id)
-		o.Set("user_id", uid)
-		o.Set("account_label", strPtrOrNil(label))
-		o.Set("limit", nil)
-		o.Set("usage", nil)
-		o.Set("free", nil)
-		o.Set("status", "unknown")
-		diskItems = append(diskItems, o)
+		diskItems = append(diskItems, s.quotaDiskRow(ctx, id, uid, label))
 	}
 	if err := diskRows.Err(); err != nil {
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
