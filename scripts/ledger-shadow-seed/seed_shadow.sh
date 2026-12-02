@@ -31,7 +31,7 @@ PG_EXEC=${PG_EXEC:-"docker exec -i aetrix-postgres"}
 PGUSER=${PGUSER:-aetrix}
 PROD_DB=${PROD_DB:-aetrix}
 SHADOW_DB=${SHADOW_DB:-aetrix_shadow}
-OPS_COUNT_CMD=${OPS_COUNT_CMD:-"docker exec aetrix-api wc -l < /data/ledger-shadow/ops.jsonl"}
+OPS_COUNT_CMD=${OPS_COUNT_CMD:-"docker exec aetrix-api sh -c 'wc -l < /data/ledger-shadow/ops.jsonl'"}
 SEED_RECORD=${SEED_RECORD:-/opt/aetrix-backend-stage/portal/monitoring/ledger-shadow-seed.txt}
 
 EXECUTE=0
@@ -148,8 +148,20 @@ echo "(dry-run) L0 would be recorded into $SEED_RECORD"
 fi
 
 echo "--- step 2: create shadow database (if absent) ---"
-run $PG_EXEC psql -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c \
-"SELECT 'CREATE DATABASE $SHADOW_DB' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='$SHADOW_DB') \gexec"
+# 不用 \gexec（经 docker exec 多层转义必坏）：bash 侧先查存在性再建库。
+if [ "$EXECUTE" = "1" ]; then
+EXISTS=$($PG_EXEC psql -U "$PGUSER" -d postgres -t -A -c \
+"SELECT 1 FROM pg_database WHERE datname='$SHADOW_DB'")
+if [ "$EXISTS" = "1" ]; then
+echo "+ database $SHADOW_DB already exists, skip create"
+else
+echo "+ CREATE DATABASE $SHADOW_DB"
+$PG_EXEC psql -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c \
+"CREATE DATABASE $SHADOW_DB"
+fi
+else
+echo "+ (dry-run) CREATE DATABASE $SHADOW_DB if absent"
+fi
 
 echo "--- step 3: snapshot prod -> shadow (pg_dump | restore) ---"
 echo "+ $PG_EXEC sh -c 'pg_dump -U $PGUSER -d $PROD_DB | psql -U $PGUSER -d $SHADOW_DB -v ON_ERROR_STOP=1'"
