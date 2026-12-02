@@ -646,7 +646,7 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 
 | 编号 | 内容 | 处置 |
 |---|---|---|
-| DV-78 | 既有分歧（S2 遗留）：biz/accounts.go 的 getUserTeam 与 Python get_user_team 口径不同——Python owned＝owner_id 本人、status!='dissolved'、id DESC 首行，成员行取 first、团队 dissolved 不算；Go 既有版 id ASC 且无 status 过滤。S6 的 teams/traffic 端点已用本地 econGetUserTeam/econPlayEligibleTeam 按 Python 口径实现，未动 S2 消费点 | 待 parent 定是否回改 S2 的 getUserTeam 消费面；S6 范围内无分歧 |
+| DV-78 | 既有分歧（S2 遗留）：biz/accounts.go 的 getUserTeam 与 Python get_user_team 口径不同——Python owned＝owner_id 本人、status!='dissolved'、id DESC 首行，成员行取 first、团队 dissolved 不算；Go 既有版 id ASC 且无 status 过滤。S6 的 teams/traffic 端点已用本地 econGetUserTeam/econPlayEligibleTeam 按 Python 口径实现，未动 S2 消费点 | **已回改（2026-12-02）**：parent 裁定回改，accounts.go getUserTeam 已按 Python 两步法同形落地（团长 status!='dissolved'＋id DESC；成员先取成员行再查团队、仅 dissolved 拒绝），与 econGetUserTeam 同口径，签名与调用方不变。回归 internal/biz/dv78_test.go 钉 7 场景，真库自证已跑：本机 /tmp 全隔离 PG（uid 65534）下旧码 ①②③ 红、新码 7/7 绿（先红后绿坐实）；CI 无 PG 环境时该用例自动 skip，待 CI/他机有 PG 时复跑 |
 | DV-79 | 配置写后读回滞后（与 DV-74 同源，经济配置面）：Python autoflush=False＋store 60s TTL 回填旧值，六组配置 PUT 后约 60 秒内 GET 读面仍回写前值；Go PUT 响应体已复刻写前 payload（19.3-9），但 GET 读面写后即时可见新值、不复刻滞后窗口 | 登记为已知分歧：DB 终态＋审计逐行全等（快照已核）；灰度期同键读面以 Go 为准（更新更快），S7 删 Python 后消亡 |
 | DV-80 | quota-dashboard 的 user_disks 逐行配额探针：Python 经 Drive about 探针成功时回真实 limit/usage/free 且行 status=ok；Go 无 about 探针，行恒 status=unknown＋三数 null（与 Python 探针失败时口径一致）。夹具内两侧同走失败口径全等 | 生产分歧风险登记：灰度开该面时若需真实配额数字，须另补 Go 侧 Drive about 探针；当前接受 |
 | DV-81 | 充值汇率「过期缓存懒刷新」分支未对拍：新鲜缓存与手填覆盖两路已对拍全等；缓存过期时 Python 会当场外呼 Frankfurter/open.er-api 刷新（成功换新价、失败沿用旧缓存），Go 已逐行同口径实现，但夹具沙箱外呼不确定、未触发该分支 | 未知项登记：灰度期以生产日志复核该分支实际行为 |

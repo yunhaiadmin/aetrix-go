@@ -514,15 +514,18 @@ func (s *Server) gateMessage(ctx context.Context, q webauth.Querier) string {
 	return "需要有效的会员订阅才能播放，请先开通会员"
 }
 
-// getUserTeam 对齐 teams.get_user_team：先团长后成员；成员所在
-// team status='dissolved' 不算。返回 (teamID, role)；无 → (0, "")。
+// getUserTeam 对齐 teams.get_user_team（DV-78 回改，与
+// econGetUserTeam 同形）：两步法团长优先——①团长：未解散团队
+// id DESC 首行；②成员：先取成员行，再查团队，团队不存在或
+// dissolved → 无。返回 (teamID, role)；无 → (0, "")。
 func (s *Server) getUserTeam(ctx context.Context, q webauth.Querier, userID int64) (int64, string, error) {
 	if q == nil {
 		q = s.pool
 	}
 	var ownedID *int64
 	err := q.QueryRow(ctx,
-		`SELECT id FROM teams WHERE owner_id = $1 ORDER BY id ASC LIMIT 1`, userID).Scan(&ownedID)
+		`SELECT id FROM teams WHERE owner_id = $1 AND status != 'dissolved'
+		 ORDER BY id DESC LIMIT 1`, userID).Scan(&ownedID)
 	if err != nil && err != pgx.ErrNoRows {
 		return 0, "", err
 	}
@@ -531,25 +534,35 @@ func (s *Server) getUserTeam(ctx context.Context, q webauth.Querier, userID int6
 	}
 	var teamID *int64
 	var role *string
-	var teamStatus *string
 	err = q.QueryRow(ctx,
-		`SELECT tm.team_id, tm.role, t.status FROM team_members tm
-		 JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = $1
-		 ORDER BY tm.id ASC LIMIT 1`, userID).Scan(&teamID, &role, &teamStatus)
+		`SELECT team_id, role FROM team_members WHERE user_id = $1`, userID).
+		Scan(&teamID, &role)
 	if err == pgx.ErrNoRows {
 		return 0, "", nil
 	}
 	if err != nil {
 		return 0, "", err
 	}
-	if teamID != nil && teamStatus != nil && *teamStatus != "dissolved" {
-		r := ""
-		if role != nil {
-			r = *role
-		}
-		return *teamID, r, nil
+	if teamID == nil {
+		return 0, "", nil
 	}
-	return 0, "", nil
+	var teamStatus *string
+	err = q.QueryRow(ctx,
+		`SELECT status FROM teams WHERE id = $1`, *teamID).Scan(&teamStatus)
+	if err == pgx.ErrNoRows {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if teamStatus != nil && *teamStatus == "dissolved" {
+		return 0, "", nil
+	}
+	r := ""
+	if role != nil {
+		r = *role
+	}
+	return *teamID, r, nil
 }
 
 // playEligibleTeam 对齐 teams.play_eligible_team：团队 status =
