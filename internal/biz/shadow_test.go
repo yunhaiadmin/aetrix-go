@@ -17,7 +17,8 @@ func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 		"webhook_alert_url", "webhook_alert_secret", "email_enabled",
 		// 实时自走键
 		"chase_new_last_check", "tg_bot_poller_heartbeat",
-		"webp_backfill_last_id",
+		"webp_backfill_last_id", "drive_changes_heartbeat",
+		"thumb_backfill_last_id",
 	}
 	if len(systemConfigsExcludedKeys) != len(want) {
 		t.Fatalf("排除清单长度 = %d, want %d (%v)",
@@ -33,19 +34,41 @@ func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 			t.Errorf("WHERE 缺排除键 %q: %q", k, where)
 		}
 	}
+	// 模式族（page token 前缀＋心跳/水位后缀）也必须进 WHERE。
+	for _, frag := range []string{
+		`NOT LIKE 'drive\_changes\_page\_token\_%'`,
+		`NOT LIKE '%\_heartbeat'`,
+		`NOT LIKE '%\_last\_id'`,
+		`NOT LIKE '%\_last\_check'`,
+	} {
+		if !strings.Contains(where, frag) {
+			t.Errorf("WHERE 缺模式族 %q: %q", frag, where)
+		}
+	}
+	// Go 侧判定与清单/模式族同口径抽查。
+	for _, k := range []string{
+		"telegram_bot_token", "drive_changes_page_token_AbC123",
+		"some_new_heartbeat", "xxx_last_id", "yyy_last_check",
+		"thumb_backfill_last_id",
+	} {
+		if !systemConfigsKeyExcluded(k) {
+			t.Errorf("systemConfigsKeyExcluded(%q) = false, want true", k)
+		}
+	}
+	for _, k := range []string{"site_name", "go_ledger_shadow", "payment_partner_key"} {
+		if systemConfigsKeyExcluded(k) {
+			t.Errorf("systemConfigsKeyExcluded(%q) = true, want false", k)
+		}
+	}
 }
 
 // filterSystemConfigsRows 按 SQL WHERE 的同一口径（生产排除清单）
 // 过滤行集，供下面的组合断言模拟 dumpLedgerTable 的导出结果。
 func filterSystemConfigsRows(rows []string) []string {
-	excluded := map[string]bool{}
-	for _, k := range systemConfigsExcludedKeys {
-		excluded[k] = true
-	}
 	out := []string{}
 	for _, row := range rows {
 		parts := strings.Split(row, " | ")
-		if len(parts) > 1 && excluded[parts[1]] {
+		if len(parts) > 1 && systemConfigsKeyExcluded(parts[1]) {
 			continue
 		}
 		out = append(out, row)
@@ -59,11 +82,15 @@ func TestDiffRowSetsExcludedConfigKeysNoDiff(t *testing.T) {
 	rowsA := []string{
 		"16 | telegram_bot_token | real-token-value | TG 令牌 | 2026-01-01 00:00",
 		"100 | tg_bot_poller_heartbeat | 2026-12-02 11:46 | <NULL> | 2026-12-02 11:46",
+		"105 | drive_changes_page_token_XYZ | token-a | Changes page token | 2026-01-01 00:00",
+		"126 | thumb_backfill_last_id | 19901 | 缩略图水位 | 2026-01-01 00:00",
 		"1 | site_name | Aetrix | 站点名 | 2026-01-01 00:00",
 	}
 	rowsB := []string{
 		"16 | telegram_bot_token |  | TG 令牌 | 2026-01-01 00:00",
 		"100 | tg_bot_poller_heartbeat | 2026-12-02 11:41 | <NULL> | 2026-12-02 11:41",
+		"105 | drive_changes_page_token_XYZ | token-b | Changes page token | 2026-01-01 00:00",
+		"126 | thumb_backfill_last_id | 20500 | 缩略图水位 | 2026-01-01 00:00",
 		"1 | site_name | Aetrix | 站点名 | 2026-01-01 00:00",
 	}
 	diffs := diffRowSets("system_configs",
