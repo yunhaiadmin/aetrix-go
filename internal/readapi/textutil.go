@@ -1,6 +1,7 @@
 package readapi
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
@@ -220,6 +221,21 @@ func splitComma(raw *string, strip bool) []string {
 }
 
 var pinyinInputRe = regexp.MustCompile(`^[A-Za-z ]+$`)
+
+// searchTSQuery 取字元预筛 tsquery（函数族由 cedar database.py 的
+// _SEARCH_GRAM_FUNCTION_DDLS 迁移建）。函数缺失（迁移未跑先行部署）
+// 或任一变体提不出字元（纯符号词，函数返回 NULL）时 ok=false，调用
+// 方不预筛、回落原 ILIKE 扫描——与 Python 侧
+// _apply_search_gram_prefilter 同口径。
+func (s *Server) searchTSQuery(ctx context.Context, variants []string) (string, bool) {
+	var sq *string
+	err := s.store.pool.QueryRow(ctx,
+		"SELECT aetrix_search_tsquery($1)", variants).Scan(&sq)
+	if err != nil || sq == nil {
+		return "", false
+	}
+	return *sq, true
+}
 
 // searchVariants 对齐 search.search_variants。
 func (s *Server) searchVariants(term string) []string {
