@@ -399,12 +399,15 @@ func (s *PgStore) ApplyResult(ctx context.Context, series Series, missing map[in
 		}
 	}
 
+	// created_at / updated_at 与 Python 模型 default/onupdate 对齐
+	// （MB-11）：插入盖 now、冲突更新 bump updated_at（复用 $9=now）。
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO emby_missing_episode_records
 		  (series_item_id, tmdb_id, series_name, library_id,
 		   missing_detail, missing_count, status,
-		   first_detected_at, last_checked_at, resolved_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		   first_detected_at, last_checked_at, resolved_at,
+		   created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$9,$9)
 		ON CONFLICT (series_item_id) DO UPDATE SET
 		  tmdb_id = EXCLUDED.tmdb_id,
 		  series_name = EXCLUDED.series_name,
@@ -414,7 +417,8 @@ func (s *PgStore) ApplyResult(ctx context.Context, series Series, missing map[in
 		  status = EXCLUDED.status,
 		  first_detected_at = EXCLUDED.first_detected_at,
 		  last_checked_at = EXCLUDED.last_checked_at,
-		  resolved_at = EXCLUDED.resolved_at`,
+		  resolved_at = EXCLUDED.resolved_at,
+		  updated_at = EXCLUDED.updated_at`,
 		series.ID, strings.TrimSpace(series.TmdbID), series.Name, series.LibraryID,
 		newDetail, count, newStatus, newFirstDetected, now, newResolvedAt); err != nil {
 		return outcome, err

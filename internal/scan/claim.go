@@ -13,9 +13,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
 
@@ -105,10 +107,107 @@ func applyInsertDefaults(it *Item) {
 		v := float64(0)
 		it.FileMtime = &v
 	}
+	// date_added 与身份物化两列同属 Python 侧隐含维护：date_added
+	// 是 models.MediaItem 的 Column default（default=datetime.now），
+	// identity_bound / has_identity 由 identity_gate 的 flush 钩子
+	// 每次落库前重算。裸 INSERT 不填即 NULL——date_added 为空令
+	// TG 入库播报断播、has_identity 为空令新集不上货架（L-050）。
+	if it.DateAdded == nil {
+		v := time.Now()
+		it.DateAdded = &v
+	}
+	own := IsBoundRow(it)
+	it.IdentityBound = boolPtrV(own)
+	// season/episode 的 series 分量由 InsertItem 按 series_id 现查
+	// 补齐；此处先落自身分量。
+	it.HasIdentity = boolPtrV(hasIdentityVerdict(it, own, false))
+	// MB-03/04/05：模型默认值 False/0 与 date_modified 的插入默认，
+	// 此前结构体无字段或默认函数未覆盖，占位/骨架行成片落 NULL。
+	if it.IsHidden == nil {
+		v := false
+		it.IsHidden = &v
+	}
+	if it.MetadataLocked == nil {
+		v := false
+		it.MetadataLocked = &v
+	}
+	zeroInt(&it.EnrichAttempts)
+	zeroInt(&it.EnrichPriority)
+	zeroInt(&it.EnrichFailedReschedules)
+	zeroInt(&it.EnrichNoneReschedules)
+	if it.EnrichFieldRefillDone == nil {
+		v := false
+		it.EnrichFieldRefillDone = &v
+	}
+	if it.DateModified == nil {
+		v := time.Now()
+		it.DateModified = &v
+	}
+	// MB-06：拼音派生列按 name 计算（before_insert 钩子）。
+	applyPinyinFields(it)
+}
+
+// applyPinyinFields 对应 models.fill_item_pinyin_fields 钩子：按
+// name 重算 pinyin_full / pinyin_initials。pinyin 包是
+// pinyin_sort.make_pinyin_fields 的移植，搜索派生键全仓只许这一套。
+func applyPinyinFields(it *Item) {
+	full := pinyin.Full(it.Name)
+	initials := pinyin.Initials(it.Name)
+	it.PinyinFull = &full
+	it.PinyinInitials = &initials
+}
+
+// hasIdentityVerdict 对应 identity_gate._resolved_verdict：
+// movie/series 看自身；season/episode 自身 OR series 有效判据；
+// 其余类型恒真。
+func hasIdentityVerdict(it *Item, own, seriesEffective bool) bool {
+	switch it.ItemType {
+	case "movie", "series":
+		return own
+	case "season", "episode":
+		return own || seriesEffective
+	default:
+		return true
+	}
+}
+
+// seriesEffectiveRow series 行「能替子行绑定」的判据
+// （identity_gate._series_effective + _row_effective）：自身已绑定
+// （物化列在位以它为准、否则按原始字段现算）且未软删。
+func seriesEffectiveRow(s *Item) bool {
+	if s == nil || s.DeletedAt != nil {
+		return false
+	}
+	if s.IdentityBound != nil {
+		return *s.IdentityBound
+	}
+	return IsBoundRow(s)
+}
+
+// applyIdentityFlags 对应 identity_gate flush 钩子在扫描写回点的
+// 重算（process 写回前调用）：两列恒按当前字段算，series 分量读
+// 扫描流程已持有的 series 内存态、不另查库（与 Python 钩子优先
+// 读会话内存同口径）。非子行 series 传 nil。
+func applyIdentityFlags(it *Item, series *Item) {
+	own := IsBoundRow(it)
+	it.IdentityBound = boolPtrV(own)
+	it.HasIdentity = boolPtrV(hasIdentityVerdict(it, own, seriesEffectiveRow(series)))
 }
 
 func (s *Store) InsertItem(ctx context.Context, q pgxQuerier, it *Item) (int64, error) {
 	applyInsertDefaults(it)
+	// season/episode 的 has_identity 含 series 分量：骨架行插入时
+	// 按 series_id 现查所属 series 行补齐（仅建行时一次；后续写回
+	// 由 process 层的 applyIdentityFlags 用内存态维护）。查失败不
+	// 拦插入——与 Python 钩子失败靠回填兜底同口径。
+	if (it.ItemType == "season" || it.ItemType == "episode") && it.SeriesID != nil {
+		if srow, err := s.LoadItemByID(ctx, q, *it.SeriesID); err == nil && srow != nil {
+			if seriesEffectiveRow(srow) {
+				v := true
+				it.HasIdentity = &v
+			}
+		}
+	}
 	cols := itemColumns
 	placeholders := make([]string, len(cols))
 	args := make([]any, len(cols))
