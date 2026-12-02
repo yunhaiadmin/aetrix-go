@@ -21,10 +21,15 @@
 #     该文件缺失时 compose 不报错，但容器会因缺 DATABASE_URL
 #     直接退出，落地时必须确保在位。
 # - 数据卷：static/reads/writes/session/playback 面不需要数据
-#   卷（读 DB＋回源）；stream 面启用前须先盘点 File/Download/
-#   字幕端点读的本地路径（/data 卷、/mnt 挂载点）在本容器内
-#   是否同路径可见（设计稿未知项 U4），盘点不过不许开 stream
-#   片——故本文件先不挂任何卷。
+#   卷（读 DB＋回源）。stream 面未知项 U4 已盘点结案
+#   （2026-12-03）：File/Download/字幕端点读的本地路径须在
+#   本容器内同路径可见，故补三处挂载——aetrix_data:/data 与
+#   api 共用、/mnt/mp 与 /mnt/paul 只读 bind（与 api 同源）。
+# - 内嵌中继热缓存目录：代码缺省 /data/relay-hot-cache 是
+#   Python 的目录，灰度纪律不许两边共写（进程内记账共写会
+#   算错总账），独立中继容器已用 -go 目录；proto 用独立的
+#   /data/relay-hot-cache-proto，经 environment 的
+#   RELAY_HOT_CACHE_DIR 落值。
 # - extra_hosts 与 api 同款，保持上游 URL 可达性口径一致。
 services:
   aetrix-go-proto:
@@ -42,8 +47,14 @@ services:
         required: false
     environment:
       PROTO_GO_ADDR: ":18083"
+      # 内嵌中继热缓存独立目录（见文件头注，不与 Python 共写）
+      RELAY_HOT_CACHE_DIR: /data/relay-hot-cache-proto
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - aetrix_data:/data
+      - /mnt/mp:/mnt/mp:ro
+      - /mnt/paul:/mnt/paul:ro
     networks:
       - default
     healthcheck:
@@ -51,6 +62,11 @@ services:
       interval: 15s
       timeout: 5s
       retries: 4
+
+volumes:
+  aetrix_data:
+    external: true
+    name: aetrix-portal_aetrix_data
 
 networks:
   default:
