@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 )
 
 // season_fold.py 的按季折叠通道（逐字移植）：计划（纯判定）与
@@ -831,12 +833,16 @@ func (r *Runner) ensureTargetSeason(ctx context.Context, q dbtx, primary *item, 
 		INSERT INTO emby_items
 			(guid, library_id, item_type, name, parent_id, series_id,
 			 season_number, upstream_source_id, probe_status, date_added,
-			 enrich_status, is_hidden)
+			 enrich_status, is_hidden, metadata_locked, enrich_attempts,
+			 enrich_priority, enrich_failed_reschedules,
+			 enrich_none_reschedules, enrich_field_refill_done,
+			 pinyin_full, pinyin_initials, date_modified)
 		VALUES ($1, $2, 'season', $3, $4, $5, $6, $7, 'done', $8,
-			 'pending', false)
+			 'pending', false, false, 0, 0, 0, 0, false, $9, $10, $8)
 		RETURNING id`,
 		guid, primary.LibraryID, name, primary.ID, primary.ID, seasonNo,
-		primary.UpstreamSourceID, time.Now()).Scan(&newID)
+		primary.UpstreamSourceID, time.Now(),
+		pinyin.Full(name), pinyin.Initials(name)).Scan(&newID)
 	if err != nil {
 		return nil, err
 	}

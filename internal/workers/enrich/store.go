@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 )
 
 // Querier 是 pgx 连接池与事务的共同面。
@@ -91,11 +93,27 @@ func LoadItems(ctx context.Context, q Querier, ids []int64) ([]*Item, error) {
 	return out, nil
 }
 
+// rowBound 一袋列值的自身绑定判据：物化列 identity_bound 在位时
+// 以它为准（identity_gate._row_effective 口径），否则按原始字段
+// 现算（is_bound_row）。
+func rowBound(cols map[string]any) bool {
+	if b, ok := cols["identity_bound"].(bool); ok {
+		return b
+	}
+	return (&Item{cols: cols}).IsBoundRow()
+}
+
+// rowEffective 一袋列值作为 series 行「能替子行绑定」的判据：
+// 已绑定且未软删（identity_gate._series_effective）。
+func rowEffective(cols map[string]any) bool {
+	return rowBound(cols) && cols["deleted_at"] == nil
+}
+
 // SaveItem 把与 orig 不同的列回写。身份物化列（identity_bound /
 // has_identity）按 identity_gate 的 flush 钩子口径在同一语句内重算：
 // 本包所有写身份列的 UPDATE 都必须经这里（Go 无 ORM 事件）。
-// series 行的 identity_bound 变化会级联子行 has_identity —— 级联在
-// 调用方事务里经 CascadeSeriesIdentity 处理（需要先知道旧值）。
+// series 行有效判据翻转时在本函数内同一连接级联子行（旧实现把
+// 级联留给调用方、实际无调用方，翻转从不级联——L-050）。
 func SaveItem(ctx context.Context, q Querier, it *Item) error {
 	var sets []string
 	var args []any
@@ -110,32 +128,64 @@ func SaveItem(ctx context.Context, q Querier, it *Item) error {
 			sets = append(sets, fmt.Sprintf("%s=$%d", col, len(args)))
 		}
 	}
-	// 身份物化列恒随行重算（与 flush 钩子每次 flush 都维护同口径；
-	// has_identity 的 series 分量在级联/查询侧处理，行自身分量在此）。
+	// 身份物化列恒随行重算（与 flush 钩子每次 flush 都维护同口径）：
+	// identity_bound 恒为行自身判据；has_identity 按类型解析——
+	// movie/series 看自身，season/episode 自身 OR 所属 series 有效
+	// 判据（在此按 series_id 现查，查无此行 = 未绑定），其余恒真。
+	// 子行分量此前只留给级联、级联又无调用方，已绑定剧的新集
+	// has_identity 永远 NULL（L-050）。
+	typ := it.Str("item_type")
 	bound := it.IsBoundRow()
-	own := bound
-	if it.Str("item_type") != "movie" && it.Str("item_type") != "series" &&
-		it.Str("item_type") != "season" && it.Str("item_type") != "episode" {
-		own = true // 其余类型 has_identity 恒真（identity_gate 口径）
+	has := bound
+	switch typ {
+	case "movie", "series":
+	case "season", "episode":
+		if sid := it.IntPtr("series_id"); sid != nil {
+			srow, lerr := LoadItem(ctx, q, int64(*sid))
+			if lerr != nil {
+				return lerr
+			}
+			if srow != nil && rowEffective(srow.cols) {
+				has = true
+			}
+		}
+	default:
+		has = true // 其余类型 has_identity 恒真（identity_gate 口径）
 	}
+	// series 有效判据翻转（绑定态或软删态变化）→ 写后级联子行
+	// （identity_gate 的 after_flush 级联）。
+	flip := typ == "series" &&
+		rowEffective(it.orig) != (bound && it.Get("deleted_at") == nil)
+	// 拼音派生列按当前 name 重算（models.fill_item_pinyin_fields 的
+	// before_update 钩子，MB-06）：与现值不同才进写集。
+	pyFull := pinyin.Full(it.Str("name"))
+	pyInitials := pinyin.Initials(it.Str("name"))
+	pyChanged := !valuesEqual(it.orig["pinyin_full"], pyFull) ||
+		!valuesEqual(it.orig["pinyin_initials"], pyInitials)
 	args = append(args, bound)
 	sets = append(sets, fmt.Sprintf("identity_bound=$%d", len(args)))
-	if it.Str("item_type") == "movie" || it.Str("item_type") == "series" {
-		args = append(args, own)
-		sets = append(sets, fmt.Sprintf("has_identity=$%d", len(args)))
-	}
+	args = append(args, has)
+	sets = append(sets, fmt.Sprintf("has_identity=$%d", len(args)))
 	// 无任何脏列且身份列也没变：整行无变化，跳过写。（旧实现按
 	// sets 长度判，单集/季只有一个脏列时 sets 恰为 2 会被误跳过——
 	// 对拍 item 26 剧照落盘后 poster_path 没写回实证。）
-	hasChanged := false
-	if it.Str("item_type") == "movie" || it.Str("item_type") == "series" {
-		hasChanged = !valuesEqual(it.orig["has_identity"], own)
-	}
-	if dirty == 0 && !hasChanged &&
+	hasChanged := !valuesEqual(it.orig["has_identity"], has)
+	if dirty == 0 && !hasChanged && !pyChanged &&
 		valuesEqual(it.orig["identity_bound"], bound) {
 		it.orig = cloneCols(it.cols)
 		return nil
 	}
+	if pyChanged {
+		args = append(args, pyFull)
+		sets = append(sets, fmt.Sprintf("pinyin_full=$%d", len(args)))
+		args = append(args, pyInitials)
+		sets = append(sets, fmt.Sprintf("pinyin_initials=$%d", len(args)))
+	}
+	// date_modified 的 onupdate（MB-03）：随本次写回一并刷新，
+	// 不单独触发写。
+	now := time.Now()
+	args = append(args, now)
+	sets = append(sets, fmt.Sprintf("date_modified=$%d", len(args)))
 	args = append(args, it.ID())
 	sql := "UPDATE emby_items SET " + strings.Join(sets, ", ") +
 		fmt.Sprintf(" WHERE id=$%d", len(args))
@@ -145,9 +195,18 @@ func SaveItem(ctx context.Context, q Querier, it *Item) error {
 	it.orig = cloneCols(it.cols)
 	it.cols["identity_bound"] = bound
 	it.orig["identity_bound"] = bound
-	if it.Str("item_type") == "movie" || it.Str("item_type") == "series" {
-		it.cols["has_identity"] = own
-		it.orig["has_identity"] = own
+	it.cols["has_identity"] = has
+	it.orig["has_identity"] = has
+	it.cols["pinyin_full"] = pyFull
+	it.orig["pinyin_full"] = pyFull
+	it.cols["pinyin_initials"] = pyInitials
+	it.orig["pinyin_initials"] = pyInitials
+	it.cols["date_modified"] = now
+	it.orig["date_modified"] = now
+	if flip {
+		if err := CascadeSeriesIdentity(ctx, q, it.ID()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
