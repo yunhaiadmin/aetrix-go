@@ -302,8 +302,8 @@
 ## 12. 未查 / 未知项
 
 1. ~~`media_requests` 与 `movie_requests` 两表的关系与各自读写点未逐行核（R-14）。~~ **已查清（S3 开工核查，2026-12-01，消项）**：`media_requests` 是已废弃的历史表——`models.py` 的 `MediaRequest` 类 docstring 明写 deprecated（求片已统一走 `movie_requests`，本表不再写入，保留模型仅为兼容历史数据）；全仓除该类定义外零引用；生产实查 0 行。`movie_requests` 是唯一活表（生产 6 行），media_seek / store_requests / servers / 工人全走它。Go 侧两表此前均无引用，S3 只迁 `movie_requests`。
-2. `auto_renew.py` 现行真实行为（是否含任何自动扣款路径）未逐行核（R-20）。
-3. 支付回调现行公网路径、验签算法与订单状态机未逐行核（R-8，S7 前必核）。
+2. ~~`auto_renew.py` 现行真实行为（是否含任何自动扣款路径）未逐行核（R-20）。~~ **已查清（S7 开工前核，2026-12-02，结论与 R-20 假设相反，登记 DV-82）**：`auto_renew.py` **含真实自动扣款路径**——总闸 `wallet_auto_renew_enabled`（代码默认开）＋`wallet_enabled` 双开、且用户在订阅行自开 `auto_renew`（默认关）时，引擎在到期前 24h 至过期后 3 天窗口内按「当前套餐＋上次购买月数」从钱包余额自动扣款续期：价格按月口径（12 个月＝11×月价）、不叠券/抵扣；扣款走 wallet debit kind="subscription_purchase"、幂等键 `auto-renew-{order_id}`、订单号 `AR{订阅id}-{到期时刻%Y%m%d%H%M}` 唯一；建 SubscriptionOrder（payment_method="auto_renew"）后走 economy `_fulfill_order` 履约；余额不足落 closed 订单＋站内信、开关保持开；每条订阅独立事务。调度与到期提醒同线（reminders 调度循环每轮顺带跑）。S7 按 1:1 对拍原则如实迁移该引擎（生产在跑、用户自愿开启的行为），R-20 的「只搬提醒/通知类」定版与代码实情不符，待 parent 定夺（见 §20 DV-82）。
+3. ~~支付回调现行公网路径、验签算法与订单状态机未逐行核（R-8，S7 前必核）。~~ **已查清（S7 开工前核，2026-12-02，消项）**：签名全站唯一实现 `economy._yipay_sign`——过滤值为 None/"" 的参数及 sign/sign_type 键→键 ASCII 升序→`k=v` 以 & 拼（值用原始字符串、不做 URL 编码）→末尾直拼商户 key（不加 &）→MD5 小写 hex（UTF-8）；验签 `_verify_yipay_notify` 用 hmac.compare_digest（两侧 lower 后比）。密钥来源 system_configs 三键 `payment_partner_key`/`payment_partner_id`/`payment_gateway_url`（economy._get_config：env 摘面板开关优先、再 DB）。订阅 notify（GET+POST `/api/user/economy/payment/notify`）：raw＝query 参数＋POST form 覆盖（仅 str 值）；key 空→"fail"；验签失败→"fail"；trade_status 不在 {TRADE_SUCCESS, TRADE_FINISHED}→回 "success" 不履约；订单不存在→"fail"；金额核对：回调带 money 时须与订单 amount（Decimal 量化 0.01 HALF_UP）相等，不符→"fail" 不发货，money 缺失/不可解析→记日志照常发货；履约靠 `_claim_order` 条件 UPDATE 幂等（重复回调只入账一次、再回 "success"）；应答纯文本 success/fail；通知在 commit 后发送。充值 notify（GET+POST `/api/user/wallet/topup/notify`）同验签，金额＝订单 amount_cny_fen/100 量化比对，claim WalletTopupOrder 后 wallet credit kind="recharge"（ref_id 与幂等键均＝order_no）。payment/return（GET）无验签、回 JSON `{success, order_id, redirect}`。Go 侧 1:1 复刻（见 §20）。
 4. ~~优惠券 quote 端点是否产生预占写（`coupon_usages` 写入时点）未核。~~ **已查清（S6 开工核查，2026-12-02，消项）**：`coupons.quote()` 纯读（validate 只计数校验、零写入），预占写在下单路径 `reserve()`（S7 范围）。POST /api/user/economy/payment/coupon/quote 已按读面纳入 S6 并对拍（见 §19）。
 5. tg_bot 在生产的实际运行态（poller 是否真在跑、功能开关现值）未核（R-9，本单不接生产）。
 6. panel v4 生产调用量未核（R-13）。
@@ -655,3 +655,83 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - 边界待 parent 定（本片未迁）：PUT /api/admin/teams/config、PUT /api/admin/invite/trial-policy、PUT /api/admin/invite/promoters/{user_id}、PUT /api/admin/economy/expiry-reminders/settings 与 POST /api/admin/economy/expiry-reminders/run（均属「改数字不落账」的配置写形态，但牵涉团队计价/试用政策/推广者费率/提醒阈值的业务口径，待裁定归 S6 补片还是 S7）。
 - S7 写账面（本片未迁）：全部 POST 动钱端点（充值下单/订阅购买/流量购买与兑换/团队 purchase 与 members 写操作/代理进货与余额调整等）、支付 notify/return 回调、券码 CRUD、订单 close/refund/mark-paid、返利 retry/waive/settle、wallet adjust、邀请 POST 三件、series-follows cancel、sa-rotate、plans POST/PUT/DELETE。
 - 灰度接线：同前片，`go_biz_*` 分面调度在 Python 网关侧（cedar PR），不在本片。
+
+## 20. S7 实现记录（账本核心写面，2026-12-02）
+
+### 20.1 开工前核结论（写代码前逐行核 cedar 现行 main d67b3aed）
+
+1. **auto_renew 含真实自动扣款**（§12.2 已回写，登记 DV-82）：与 R-20「定版为不开自动扣款、只搬提醒/通知类」的假设相反。处置：按 1:1 对拍如实迁移引擎本体（总闸默认开＋用户自开开关才扣），是否在灰度期关总闸由 parent/用户定，不在本片自作主张改行为。
+2. **支付回调验签**（§12.3 已回写，消项）：签名/验签/金额校验/幂等口径见 §12.3；对拍含伪造签名被拒、重复 notify 幂等两类用例（§20.2）。
+3. **§12 其余未决项与 S7 写面的关系**：第 5 项（tg_bot 生产运行态）属 S4 面、第 6 项（panel v4 调用量，R-13 已裁定不搬）与第 7 项（EA 是否挂 /api）属接线层、第 9 项（weight_snapshot 读写点）属求片读面——均不涉及 S7 写面，无本片消项动作。
+4. **watch_settle 入账本体实为空转**（登记 DV-83）：`emby_server/watch_settle.py` 三条奖励腿均已下线（活力/能量 2026-11-13、观影 XP 2026-11-14），`settle_session_rewards` 现为空函数，结算只剩 `rewards_settled_at` 幂等标记。§6.2 操作脚本第 2 条末项「watch_settle 结算触发入账」无账可入——Go 侧第 5 步已迁的标记口径即全量行为，本片无新增实现，仅在 §20.5 登记关闭。
+5. **DV-26 transfer 深格**：属第 5 步协议面（转存工人/门禁），不在 biz 写面内；本片范围是 biz 路由差集 178 条中的第 6 步部分（见 20.3），DV-26 仍归其原定处置（S3 与 S7 之间的独立小片口径见 §10 DV-25 相邻行），本片不承接、不假装关闭。
+6. **路由差集机械对盘**：Python 运行期导出 926 条路由 vs Go biz 已登记 490 条，差集 178 条；其中属第 6 步者为本片范围（20.3），其余（/api/admin/emby/* 基础设施 CRUD、/api/panel/*、/api/user/emby/*、/api/user/media-library/*、/api/danmu/*、/api/user/messages＋announcements＋home/summary、/api/admin/api-keys、/api/admin/tg-bot/status、/api/admin/playback/play-start-stats、/api/user/probe-4k/result）属第 5 步协议面/其他步，非本片未迁欠账。
+
+### 20.2 落地范围与包结构
+
+新增路由约 57 条（biz.go S7 路由块，登记在 parity 段之前），差集内第 6 步端点全部收尽，未迁清单为空（差集余量均为第 5 步协议面/其他步，见 20.1 第 6 条）。实现文件（internal/biz/）：
+
+- `econ_ledger.go`：唯一写账入口 `walletApply`（credit/debit/admin_adjust 三形态、SHA-256 哈希链、幂等回放、行锁）＋订阅发放 `grantSubscription`/`grantMembershipDays`。原 econ.go 的 `walletCredit` 改为薄包装转调同一入口，横切只许一套。
+- `econ_rebate.go`：返利计提/入账/结算（tiered/flat/promoter override、欠账标记）。
+- `econ_coupons_write.go`：券 reserve/consume/release＋过期预留清理 sweep。
+- `econ_codes.go`：兑换码 preview/redeem/classify 全量重写（蜜罐封号、批次一人一码、指名、折扣权益）。
+- `econ_pay.go`：易支付下单/notify/return（验签 `_yipay_sign` 1:1 复刻）＋订单履约 `fulfillOrder`（claim 幂等、订阅发放、返利、券核销、通知组装）。
+- `econ_pay_wallet.go`：钱包购订阅、钱包兑换口、礼品码生成、充值下单/notify。
+- `econ_orders_admin.go`：钱包 adjust、订单 close/refund/mark-paid、返利欠账 retry/waive、返利结算、套餐 CRUD（权益严格校验）、管理员直发/延期订阅。
+- `econ_coupons_admin.go`：优惠券 CRUD。
+- `econ_agents_write.go`：代理指定/更新/余额调整/等级 CRUD、代理进货。
+- `econ_teams_write.go`：团队购买（switch credit 抵扣）、成员建/删、改名、管理端开通与团队配置保存。
+- `econ_invite_write.go`：福利试用码生成/领取、邀请码重生成、推广者档案与试用政策保存。
+- `econ_traffic_write.go`：时间换流量、余额购流量。
+- `econ_user_subs.go`：我的订阅/记录/取消/自动续费开关、公开套餐列表、会员兑换与预览。
+- `econ_misc_write.go`：追剧订阅用户三口＋管理端取消。
+- `econ_engines.go`：到期提醒引擎、管理端提醒设置/手动跑、自动续费引擎、账本调度器（提醒→券 sweep→自动续费，与 Python 同线；仅 BIZ_START_TASKS=1 起）。
+- `econ_sarotate.go`：管理端 SA 轮换（rclone.conf 改写＋状态文件，configparser 规范化口径）。
+- 影子模式：`shadow.go`＋`cmd/ledger-shadow`（见 20.3）。
+
+实现中确认的口径差异（与 Python 的事务/时序细节，行为等价）：
+
+- 白名单设备码回填 `ensureWhitelistSerials` 在 Python 位于兑换事务内调用，Go 侧为池级实现，改为兑换事务提交后调用并吞错（失败不回滚已落盘的核销；Python 侧该调用异常同样被其内部 try 吞掉）。
+- 团队删成员：Python 在一个事务内禁用子账号＋删成员行；Go 复用既有池级 `disableSubAccount`（自带事务）后另起事务删行，两事务口径——中间态仅在进程崩溃窗口可见，终态一致。
+- 充值 notify 若钱包入账撞幂等键唯一约束（并发同单），Go 回 "fail" 靠易支付重试收口（Python 同路径靠整事务回滚后由 `_claim_order` 幂等回放返回 success）；终态一致，收口路径不同。
+- 自动续费无 HTTP 面（纯调度引擎），对拍面为代码逐行对核＋调度接线，无夹具用例（见 20.6）。
+
+### 20.3 对拍结果（tools/biz-parity-s7）
+
+- 阶段一/二（同构种子双库、149 例全量用例＋终态快照 28 表逐行核）：**PARITY OK：149/149 cases equal**。用例含伪造签名 notify 被拒、金额不符被拒、重复 notify 幂等、购订阅回放、兑换码全错误码族、蜜罐封号（置于用例序末尾）、团队成员冲突 500（DV-84）等。
+- 阶段三（影子模式夹具证明）：Python 侧先行执行 14 条精选写账 ops 并记录请求，`ledger-shadow` 以同一批请求重放至隔离影子库，28 张账本表逐行 diff（时间列日粒度）：**total_diff=0（SHADOW OK）**。钱包流水哈希链在影子重放下逐行全等（含 prev_hash/record_hash）——阶段一/二快照中运行时流水的哈希因订单号随机只能掩码比对（种子 4 行哈希逐字全等），运行时链的真比对由阶段三承担。
+- 回归：S6 150/150、S5b 192/192、S5a 179/179 全绿（各 harness 原样复跑）；`go build/vet/test ./...` 全绿；本片文件 gofmt 干净。
+- 基准（同夹具同数据、热态单请求往返中位数，py→go）：钱包 adjust 20.60ms→1.72ms（12.0×）；返利结算 settle 16.91ms→1.05ms（16.1×）；余额购流量 1.69ms→0.39ms（4.3×）；易支付订阅下单 26.25ms→0.90ms（29.2×）。
+
+### 20.4 对拍抓到的真分歧（已修，不入 DV）
+
+1. 返利计提在履约路径全失败：种子行 `invite_rebate_accruals.reversal_owed` 为 NULL 时 Go 扫描进 bool 报错（Python ORM 以 None 当 falsy）。修：扫描改可空读、NULL 归 false；新建计提行显式写 reversal_owed=false（对齐 ORM 默认）。
+2. `classifyInvalidCode` 返回序与 Python 相反（应为 message, error_code），致限流回退路径 detail/error_code 互换。已正序。
+3. 多处字符串字段 maxLen 误写 0（应 -1 不限），造成一批写面端点误报 422。已逐处改正。
+4. 优惠券更新的 `changed` 审计集：Go 把未传字段（realm_id/valid_from/valid_until 的材料化默认值）也记入并落库。已按 Python「is not None 才改」口径收口（plan_id 仍按 fields_set 口径）。
+5. 代理 PATCH 在 note 未传时把备注覆写为 NULL（字段材料化默认值误判为已传）。已加非空门。
+6. 退款审计 details 的 rebate_reversed 金额格式：Go 输出 "6"，Python 为 Decimal 文本 "6.00"。已按两位金额文本输出。
+7. 推广者更新审计 details 键名：应为 `rebate_percent_override`（非 `override`）。已正名。
+8. 支付下单响应金额字段应为 JSON 数字（Go 误发字符串）。已改 decFloat 口径。
+9. 团队成员创建响应缺 id/public_id/joined_at：成员行 id 改 RETURNING 取得、新用户按 models.new_public_id 口径生成 public_id（10 位去混淆字母表、查库防碰撞）。
+10. 代理进货码与礼品码行缺 ORM 默认值（balance_value/discount_pct 应为 0）。已显式写入。
+11. 兑换记录 code_redemptions.created_at 未写（Python ORM 默认 now）。已补。
+12. 邀请码自助生成行 max_uses 应为 100（ORM 默认），且生成后响应曾回 null。已修。
+13. SA 轮换状态文件 JSON 分隔符须对齐 Python json.dumps（`", "`/`": "` 全量）。已改 ReplaceAll。
+14. 夹具侧（非实现分歧）：种子显式 id 后须推进 PG 序列（setval），否则两侧运行时 INSERT 同撞 pkey；sub2 起始日拉长使 switch credit 比例对秒级漂移不敏感；快照对随机订单号/生成码做掩码、对 500 响应体按状态归一（框架形态差异，见 DV-84）。
+
+### 20.5 偏差登记（DV-82 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-82 | **规格假设与代码实情不符**：R-20/§9 记「自动续订定版为不开自动扣款、只搬提醒/通知类」，但 cedar 现行 `auto_renew.py` 含完整自动扣款引擎且在生产调度线上运行（总闸 `wallet_auto_renew_enabled` 代码默认开，用户自开订阅行 `auto_renew` 后到期前自动扣钱包续期） | Go 侧 1:1 如实迁移（含扣款）；灰度翻 `go_ledger_enabled` 前请 parent 确认：保持现状（用户自愿开启才扣）或借切换关总闸。代码行为不由施工方擅改 |
+| DV-83 | §6.2 判据预设的 watch_settle「结算触发入账」在现行 Python 已无入账本体（三条奖励腿全下线，settle 为空转＋幂等标记） | 该判据项以「标记口径已在第 5 步对拍」关闭；如未来恢复任何观影奖励腿，须按新写面重新立片对拍 |
+| DV-84 | **Python 侧真 bug**：已是他人团队成员的用户购买团队套餐时，Python 在建团后插入本人成员行撞 `uq_team_member_user` 唯一约束，未捕获 → 500（无业务错误码）。Go 同路径同为 500（约束同在），但响应体为框架 JSON 形态，与 FastAPI 纯文本 500 不同 | 对拍以「两侧同为 500＋终态快照一致」认定等价（harness 对 500 响应体按状态归一）；是否给该路径补业务错误（如 403 已加入团队）属产品行为变更，交 parent 定夺，本片不擅改 |
+
+### 20.6 未决 / 移交
+
+- **影子模式生产长跑**：本片交付管线＋diff 工具＋夹具零差异证明；生产以 `go_ledger_shadow` 开关启用后连续 7 天或满 500 笔差异 0 才许翻 `go_ledger_enabled`（任务书口径），长跑与翻闸属灰度阶段，不在本片。
+- **自动续费引擎无对拍用例**：纯调度逻辑无 HTTP 面，本片以逐行对核落地（扣款规格/订单号/幂等键/失败通知文案均按 §20.1 口径）；建议灰度期在影子模式下以构造到期订阅的夹具另行验证，或在生产翻闸前以测试号实跑一轮。
+- **S6 对拍 harness 的空比对观察（移交 parent）**：S6 的 s6_seed.py 用 ins() 静默过滤不存在的列名，种子传的 `entry_hash` 被丢弃（真列名为 `record_hash`，种子行恒 NULL），且 S6 driver 快照 SQL 选了不存在的 `entry_hash` 列、两侧同为报错串判等——即 S6 §19.2 所述 wallet_ledger 哈希链比对对该表实际为空比对。S6 产品代码无误（其 walletCredit 按 models.py 写 record_hash 正确）；S7 harness 已用真列名＋种子真哈希链比对（种子 4 行逐字全等＋影子重放全链全等），该缺口由本片兜住，是否回补 S6 harness 由 parent 定。
+- **推广者 note 空值口径未验**：PUT promoters 以空 note 保存时，Python 存 strip 后空串、Go 存 NULL 的可能差异存在（DTO 层均以 `note or ""` 呈现、响应不可见）；本片对拍用例为非空 note，该分支未覆盖，列为已知未知项。
+- **promoter 档案 upsert 的 updated_at 语义**、topup notify 并发收口路径差异（20.2）均为行为等价项，无待办。
