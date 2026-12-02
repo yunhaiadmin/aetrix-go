@@ -59,7 +59,7 @@ func notModified(r *http.Request, resp *imgResp) bool {
 func (s *Server) emitImage(w http.ResponseWriter, r *http.Request, resp *imgResp) {
 	h := w.Header()
 	if resp.status == 200 && resp.etag != "" &&
-		(r.Method == http.MethodGet || r.Method == http.MethodHead) && notModified(r, resp) {
+		r.Method == http.MethodGet && notModified(r, resp) {
 		// 304：透传五个头中存在的（对齐 with_conditional_get）。
 		if resp.etag != "" {
 			h.Set("ETag", resp.etag)
@@ -110,15 +110,14 @@ func (s *Server) emitImage(w http.ResponseWriter, r *http.Request, resp *imgResp
 		}
 		defer f.Close()
 		// http.ServeContent 提供与 Starlette FileResponse 等价的
-		// Range/HEAD 行为（不可预先 WriteHeader，否则 206 被压成 200）。
+		// Range 行为（不可预先 WriteHeader，否则 206 被压成 200）。
+		// HEAD 已在 routeHandler 方法闸回 405（DV-85），不达此处。
 		http.ServeContent(w, r, "", st.ModTime(), f)
 		return
 	}
 	h.Set("Content-Length", strconv.Itoa(len(resp.body)))
 	w.WriteHeader(resp.status)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(resp.body)
-	}
+	_, _ = w.Write(resp.body)
 }
 
 // fileValidators 对齐 streaming._file_validators。
