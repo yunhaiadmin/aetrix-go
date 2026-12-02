@@ -129,6 +129,17 @@ func writeFieldErrors(w http.ResponseWriter, errs []fieldError) {
 // string、int→int64、bool→bool、dict→*PyObj、缺省/可空→def/nil）。
 // 任一字段出错 → 写 422（全部错误）并返回 ok=false。
 func validateFields(w http.ResponseWriter, obj *PyObj, specs []fieldSpec) (map[string]any, bool) {
+	out, errs := validateFieldsCollect(obj, specs)
+	if len(errs) > 0 {
+		writeFieldErrors(w, errs)
+		return nil, false
+	}
+	return out, true
+}
+
+// validateFieldsCollect 同 validateFields 但不写响应，返回错误集
+// （供需要把 query 与 body 错误聚合一次返回的端点用）。
+func validateFieldsCollect(obj *PyObj, specs []fieldSpec) (map[string]any, []fieldError) {
 	out := make(map[string]any, len(specs))
 	var errs []fieldError
 	for _, spec := range specs {
@@ -137,6 +148,11 @@ func validateFields(w http.ResponseWriter, obj *PyObj, specs []fieldSpec) (map[s
 		if !present {
 			if spec.hasDef {
 				out[spec.name] = spec.def
+				continue
+			}
+			if spec.optional {
+				// Optional 字段缺省 = None（pydantic 口径）。
+				out[spec.name] = nil
 				continue
 			}
 			errs = append(errs, fieldError{
@@ -226,10 +242,9 @@ func validateFields(w http.ResponseWriter, obj *PyObj, specs []fieldSpec) (map[s
 		}
 	}
 	if len(errs) > 0 {
-		writeFieldErrors(w, errs)
-		return nil, false
+		return nil, errs
 	}
-	return out, true
+	return out, nil
 }
 
 func itoa(n int) string {

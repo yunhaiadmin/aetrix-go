@@ -31,6 +31,11 @@ type geoipResult struct {
 	ISP     string
 	Source  string
 	Message string
+	// Detail 对齐 Python lookup 结果的 detail（tencent 为
+	// {"location": ...}，mmdb 为 {}）；S5b 能力中心测试用。
+	Detail any
+	// Cached 对齐 lookup 的 cached 标记（缓存命中为 true）。
+	Cached bool
 }
 
 type geoipCacheEntry struct {
@@ -85,6 +90,7 @@ func (s *Server) geoipLookup(ctx context.Context, ip string) geoipResult {
 	geoipCacheMu.Lock()
 	if hit, ok := geoipCache[ip]; ok && now.Sub(hit.at) < hit.ttl {
 		res := hit.result
+		res.Cached = true
 		geoipCacheMu.Unlock()
 		return res
 	}
@@ -137,9 +143,10 @@ func (s *Server) geoipFromTencent(ctx context.Context, ip string) geoipResult {
 	}
 	defer resp.Body.Close()
 	body := map[string]any{}
+	var rawBody []byte
 	if resp.StatusCode == 200 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err := json.Unmarshal(raw, &body); err != nil {
+		rawBody, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err := json.Unmarshal(rawBody, &body); err != nil {
 			return geoipResult{Message: fmt.Sprintf("腾讯地图不可达：%T: %v", err, err)}
 		}
 	}
@@ -152,6 +159,19 @@ func (s *Server) geoipFromTencent(ctx context.Context, ip string) geoipResult {
 		return geoipResult{Message: "定位失败：" + msg}
 	}
 	result, _ := body["result"].(map[string]any)
+	// detail = {"location": result.location}（原始 JSON 子树）。
+	detail := newPyObj()
+	if parsed, perr := ParsePyJSON(rawBody); perr == nil {
+		if po, isObj := parsed.(*PyObj); isObj {
+			if rv, has := po.Get("result"); has {
+				if ro, isObj2 := rv.(*PyObj); isObj2 {
+					if lv, has2 := ro.Get("location"); has2 {
+						detail.Set("location", lv)
+					}
+				}
+			}
+		}
+	}
 	adInfo, _ := result["ad_info"].(map[string]any)
 	country := webauth.PyStrip(pyAnyStr(adInfo["nation"]))
 	var parts []string
@@ -172,6 +192,7 @@ func (s *Server) geoipFromTencent(ctx context.Context, ip string) geoipResult {
 	return geoipResult{
 		OK: true, Region: region, Country: country,
 		ISP: pyAnyStr(adInfo["isp"]), Source: "tencent",
+		Detail: detail,
 	}
 }
 
@@ -240,5 +261,5 @@ func (s *Server) geoipFromMMDB(ctx context.Context, ip string) geoipResult {
 	if region == "" {
 		region = "未知"
 	}
-	return geoipResult{OK: true, Region: region, Country: country, Source: "mmdb"}
+	return geoipResult{OK: true, Region: region, Country: country, Source: "mmdb", Detail: newPyObj()}
 }

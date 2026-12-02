@@ -565,3 +565,48 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 
 - 灰度接线：`go_biz_admin_enabled` 的分面调度在 Python 网关侧（cedar PR），不在本片范围；本片只在 biz 登记路由与键名。S5b 开工面不变（F2/F7/F10–F14/G3/G5＋公告端点本体，DV-61）。
 - 对拍 harness 的假 Redis 为自写 RESP 子集（GET/SET/DEL/HSET/HGETALL/HINCRBY/LLEN/LRANGE/RPUSH/LREM/SADD/SREM/SISMEMBER/SMEMBERS/EXPIRE/PUBLISH）：Python 侧用到 SCAN 的面（如 watch_together 房间枚举）会降级进程内存储，两边在该面以进程内口径对齐；生产真 Redis 下无此问题。
+
+## 18. S5b 实现记录（管理端非经济面后半＋站点公开面，2026-12-02）
+
+### 18.1 落地范围与包结构
+
+- 全部落在 `internal/biz`（路由在 biz.go Handler() 显式登记，灰度键 `go_biz_admin_enabled` 照 §5/§17 形态：分面由 Python 网关侧调度，biz 只登记路由与键名）：
+  - F2 用户与账号：`adminusers2.go`（用户列表/详情/状态/密码重置/站内消息、passkeys/totp/favorites、admin_people 人物改名/合并、操作日志、注册设置）＋公告端点本体（DV-61 落地：create/update/delete 走既有 `tgbot.Bot.SendAnnouncementToTGGroup` 发送面，未重写第二套发送逻辑；未配正式群时只落库＋WARN，与 Python 口径一致）。
+  - F7 配置与站点本体：`admincap.go`＋`capability_specs.go`＋`privacy_default.go`（能力中心全量规格、landing/site-drawer/privacy/softdecode、homepage sections 排序）；bizcfg 侧补 `sitecfg.go`/`landingcfg.go`、schema 登记与 `envswitch.go` 的 `WriteValuesDesc`——写侧仍只经 bizcfg schema 校验（Normalize）＋单一 Reader（R-5/R-18 不破），capabilities 例外走 WriteValuesDesc。R-6 三关态键（chat_points_enabled/altmeta_enabled/system_alerts_enabled）种子与断言保关。
+  - F10 外部服务/节点：`adminrealms.go`（realms/lines、emby_servers、license Ed25519 验签）；`seeksvc/nodeclient.go` 加导出包装 `ReadEAHealth` 复用既有 EA 体检面。MP 只用 X-API-Key（S3 口径，未复活 JWT）。含 DV-23（ensure_default_realm）、DV-31（license 畸形令牌边角）承接面。
+  - F12 审计与治理：`adminops.go`/`adminops2.go`/`adminops3.go`（卡码、设备、登录日志、share/access guard、library-scope、邀请码、审计事件流、storage-bindings 只读面）；**DV-63 落地**：governance 双侧实现收敛到 `internal/bizcore/governance.go` 单一实现，`internal/tgbot/gov.go` 改薄委托、biz 侧 `admingov2.go` 同源消费（R-11 governance 双侧随 S5 落地）。
+  - F13 杂项：`admindanmaku.go`（站内弹幕管理＋用户侧、danmu_api 管理/用户/公开三面，R-12 弹幕双侧落地；公开 token 面加安全对拍格：无 token/错 token 的 404 拒绝形态逐字对齐）；install_app/setup 在同文件群。
+  - F14 告警：`adminalerts.go`（规则/设置/列表/确认/测试发送，发送走既有 `notify.Service.Send` 单套通知面；system_alerts_enabled 生产关态在种子与断言中保关，照 R-6）。
+  - G3 站点公开面：`sitepub.go`（site config/plugins/library-stats/softdecode 等公开只读面；plugins 改直查 plugin_registry 表行，对齐 Python registry.list_rows 不合并内存内置项的口径）。
+
+### 18.2 对拍结果（tools/biz-parity-s5b）
+
+- 同构种子双库＋Python 基准 harness（挂全部 S5b 现行路由＋AdminWriteAuditMiddleware＋假 EA/假 Emby＋自写假 Redis）与 Go cmd/biz 双跑同一 192 例：**192/192 逐形全等**。覆盖 F2/F7/F10/F12/F13/F14/G3 全部端点组＋danmu_api 公开面安全格＋每个管理端写端点的 admin_logs 审计落行终态快照（zz_snapshot 多表逐行比对，含 system_configs 落值）。
+- 回归抽跑：S5a 对拍 179/179 全等（本片对 validateFields 的 Optional 语义修正未伤 S5a）。`go build/vet/test ./...` 全绿、本片文件 gofmt 干净。
+- 基准抽测（同夹具数据、各热身 3 次后 30 次取中位）：用户列表 py 25.6ms → go 1.7ms（14.7x）；操作日志 py 16.5ms → go 1.2ms（13.3x）；服列表 py 71.8ms → go 7.9ms（9.1x）；站点 library-stats py 1.8ms → go 0.6ms（2.9x）；弹幕评论列表 py 26.4ms → go 1.0ms（26.4x）。
+
+### 18.3 对拍抓到的真分歧（已修，不入 DV）
+
+1. **校验层 Optional 语义**：validateFields 对「Optional 且无默认」的字段缺失误报 missing，连环误伤 code PATCH、share-guard purge、library-scope、invitation、realm line 等一组 422；已改 pydantic 口径（缺省 = None），并新增 validateFieldsCollect 供 device update 聚合 query＋body 双路校验错误（对齐 FastAPI 一次返回全部错误）。
+2. **表名 libraries→emby_libraries 三处**：site library-stats、library-scope 选项与存在性校验、homepage order 校验误查不存在的 `libraries` 表（全 0/空/500），已改净。
+3. **审计事件流 outcome 映射查错列**：play_access 路读了不存在的 `outcome` 列；真列 `result`，映射 hit→success、denied→rejected、error→error、其余→changed，预过滤同落 result 列，已按 Python `_access_outcome` 修复。
+4. **列表 500 两处**：login_logs 的 `success IS $n` 非法语法；codes/invitation 列表无过滤时 state 表达式占位符错位——改惰性拼参。
+5. **EA 错误文案空格**：EA 口径「EA 返回 HTTP 404」（带空格）与节点口径「节点返回 HTTP 404」（无空格）是两套原文，nodeclient 模板加 sep 分口径。
+6. **register_channel_label 用原始值查表**：label_of 拿未归一的原值（未登记值原样回显，如 "web"→"web"），归一化只作用于 register_channel 字段本身；Go 初版拿归一值查表误报「未记录」，已改。
+7. **审计 ip 家族口径**：admin.py / admin_ops / realms / admin_people / governance 家族的 Python `_audit` 不传 ip（落 NULL），独立 router（passkeys/totp/capabilities/danmaku/license 等）才记 client ip；Go 初版全记，已按家族逐个对齐（终态快照逐行核验）。
+8. **杂项口径**：invitation whitelist 落库空串 vs 审计 details 记 None 的双口径；scope override 的 ids 解析须认 PyNum；danmu config 的 missing 错误 input=整个 body 对象；EA 体检快照落库 JSON 键序改有序 Obj（ok/checked_at/error/playback_node/mounts）；danmaku host 正则的 RE2 不支持先行断言改显式长度校验。
+
+### 18.4 偏差登记（DV-74 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-74 | 配置写后读回滞后（Python integrations/store 60s TTL 缓存）：danmaku/softdecode 等经 store 的配置，PUT 响应与随后约 60 秒内的读（含用户侧弹幕 settings、站点 softdecode 公开面、弹幕列表内嵌 settings）返回**写前值**，DB 落值正确（已实证）。Go 读 bizcfg Reader（写后失效）即时可见，不复刻滞后 | 登记为已知分歧：与 DV-67 同源（store TTL），差异在 DV-67 属播放执法面故主动复刻、本条属运营配置面（陈旧无执法语义）故不复刻；灰度期同键读面以 Go 为准（更新更快），S7 删 Python 后消亡。对拍以种子预置开态＋受影响字段 pick 排除＋终态快照核落值处理 |
+| DV-75 | admin_alerts 家族审计行在 Python **永不落库**：update_alert_rule / update_alert_settings / ack_alert / send_test_alert 的 `_audit` 都在最终 `db.commit()` 之后调用、会话关闭即回滚（Python 真 bug，只登记不修）。Go 按调用点本意落库 | 修复型分歧，接受 Go 多出该家族审计行；对拍快照剔除该家族动作、Go 侧行集单独核验存在且内容对齐。S7 后以 Go 为准 |
+| DV-76 | 插件内置清单差：Go 注册表启动同步含 `aetrix.seek-center`（S3/S4 求片插件内置化），Python BUILTIN_MANIFESTS 无此项（只有 registry.SEEK_CENTER_PLUGIN_ID 消费面常量、无行时消费面默认开）。全新 Python 部署 plugin_registry 无 seek-center 行、全新 Go 部署有行，/api/site/plugins 输出随之差一行 | 接受（S3/S4 既定形态）；对拍种子预置该行代表「已登记」部署现实 |
+| DV-77 | 未测/未核区清单（夹具未覆盖）：EA 体检在夹具内两侧同走 404 错误路径（假 EA 挂载点与节点 base path 拼接未深究，成功路径快照形状未对拍到，两侧错误路径逐字全等）；governance_report_decide 与 save_emby_server_connection 的审计落行未被用例触发核验；danmu_api 外部线路真实拉取（dandanplay/bilibili 上游）未对拍（夹具只走本地 serve/token 面）；GET /api/admin/quota-dashboard、/stats/overview、/stats/playback 与 gdrive/sa-status、sa-rotate 规格未归组未迁（见 18.5 未决项） | 逐项登记备查；灰度期以生产日志复核 |
+
+### 18.5 未决 / 移交
+
+- 灰度接线：`go_biz_admin_enabled` 分面调度在 Python 网关侧（cedar PR），不在本片；本片只登记路由与键名。
+- 未归组端点（留 parent 定）：GET /api/admin/quota-dashboard、/stats/overview、/stats/playback（规格未明确归 S5b/S6 哪片）；admin.py 内 gdrive/sa-status、sa-rotate（规格未归组）。本片均未迁、未登记路由。
+- 不在范围（照任务书）：POST /users/{id}/subscriptions、POST /subscriptions/{id}/extend（S7 经济面）；media-seek 管理段（S3 已迁）；economy plans/orders（S6/S7）；admin_economy 的 GET /users/{id}。

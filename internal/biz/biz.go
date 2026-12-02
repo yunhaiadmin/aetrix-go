@@ -148,6 +148,16 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 		TGBase:     os.Getenv("TG_API_BASE"),
 		SeekLiBase: os.Getenv("SEEKLI_API_BASE"),
 	}
+	// S5b（DV-63）：治理终审/复核结果通知注入 bizcore 单点实现
+	// （对齐 governance_report._notify_report_result 的 quiet 口径，
+	// event_type=governance.report_decided、channels 恒两路）。
+	s.core.Governance.Notify = func(ctx context.Context, userID int64, title, content string, relatedID, fromAdminID *int64) {
+		s.notify.NotifyAdminEventQuiet(ctx, notify.EventReportDecided,
+			"report_result", userID, title, content, notify.AdminEventOptions{
+				RelatedID: relatedID, FromAdminID: fromAdminID,
+				Channels: []string{"in_app", "telegram"},
+			})
+	}
 
 	deps := &builtin.Deps{Pool: pool, Cfg: s.cfg, Proactive: s.proact, Bot: s.bot}
 	s.host.Builtins = builtin.Modules(deps)
@@ -480,6 +490,174 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"DELETE"}, "/api/admin/emby/scan-queue/{lib_id}", s.hScanQueueCancel)
 	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/{lib_id}/scan-live", s.hLibraryScanLive)
 	r.Handle([]string{"POST"}, "/api/admin/emby/scrape/libraries/{library_id}/rescrape", s.hRescrape)
+
+	// ---- 第 6 步 S5b：管理端非经济面后半 + 站点公开面 ----
+	// F2 用户与账号（api/admin.py 用户段 + passkeys/totp/
+	// favorites/people；写审计走 emby 中间件与端点内 Audit 双轨，
+	// 与 Python 同口径）。
+	r.Handle([]string{"GET"}, "/api/admin/users", s.hAdminUsersList)
+	r.Handle([]string{"PUT"}, "/api/admin/users/{user_id}", s.hAdminUserUpdate)
+	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/reset-password", s.hAdminUserResetPassword)
+	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/messages", s.hAdminUserMessage)
+	r.Handle([]string{"GET"}, "/api/admin/users/{user_id}/passkeys", s.hAdminUserPasskeys)
+	r.Handle([]string{"DELETE"}, "/api/admin/users/{user_id}/passkeys/{passkey_id}", s.hAdminUserPasskeyRevoke)
+	r.Handle([]string{"GET"}, "/api/admin/users/{user_id}/totp", s.hAdminUserTOTP)
+	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/totp/reset", s.hAdminUserTOTPReset)
+	r.Handle([]string{"GET"}, "/api/admin/users/{user_id}/favorites", s.hAdminUserFavorites)
+	r.Handle([]string{"GET"}, "/api/admin/people", s.hAdminPeopleList)
+	r.Handle([]string{"POST"}, "/api/admin/people/rename", s.hAdminPeopleRename)
+	r.Handle([]string{"GET"}, "/api/admin/people/merge-preview", s.hAdminPeopleMergePreview)
+	r.Handle([]string{"POST"}, "/api/admin/people/merge", s.hAdminPeopleMerge)
+	// DV-61 公告端点本体（api/admin.py 公告段）。
+	r.Handle([]string{"GET"}, "/api/admin/announcements", s.hAdminAnnouncementsList)
+	r.Handle([]string{"POST"}, "/api/admin/announcements", s.hAdminAnnouncementCreate)
+	r.Handle([]string{"PUT"}, "/api/admin/announcements/{announcement_id}", s.hAdminAnnouncementUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/announcements/{announcement_id}", s.hAdminAnnouncementDelete)
+	r.Handle([]string{"GET"}, "/api/admin/logs", s.hAdminLogs)
+	r.Handle([]string{"GET"}, "/api/admin/settings/registration", s.hAdminRegistrationGet)
+	r.Handle([]string{"PUT"}, "/api/admin/settings/registration", s.hAdminRegistrationPut)
+
+	// F7 配置与站点本体：能力中心（capabilities_admin）+ 落地页/
+	// 抽屉/隐私/软解独立配置面 + 首页板块排序。
+	r.Handle([]string{"GET"}, "/api/admin/capabilities", s.hAdminCapabilitiesList)
+	r.Handle([]string{"GET"}, "/api/admin/capabilities/{slug}", s.hAdminCapabilityGet)
+	r.Handle([]string{"PUT"}, "/api/admin/capabilities/{slug}", s.hAdminCapabilitySave)
+	r.Handle([]string{"POST"}, "/api/admin/capabilities/{slug}/test", s.hAdminCapabilityTest)
+	r.Handle([]string{"GET"}, "/api/admin/landing/content", s.hAdminLandingGet)
+	r.Handle([]string{"PUT"}, "/api/admin/landing/content", s.hAdminLandingPut)
+	r.Handle([]string{"DELETE"}, "/api/admin/landing/content", s.hAdminLandingDelete)
+	r.Handle([]string{"GET"}, "/api/admin/site-drawer/config", s.hAdminDrawerGet)
+	r.Handle([]string{"PUT"}, "/api/admin/site-drawer/config", s.hAdminDrawerPut)
+	r.Handle([]string{"GET"}, "/api/admin/privacy-policy/content", s.hAdminPrivacyGet)
+	r.Handle([]string{"PUT"}, "/api/admin/privacy-policy/content", s.hAdminPrivacyPut)
+	r.Handle([]string{"GET"}, "/api/admin/softdecode/config", s.hAdminSoftdecodeGet)
+	r.Handle([]string{"PUT"}, "/api/admin/softdecode/config", s.hAdminSoftdecodePut)
+	r.Handle([]string{"GET"}, "/api/homepage/sections/order", s.hHomepageOrderGet)
+	r.Handle([]string{"PUT"}, "/api/homepage/sections/order", s.hHomepageOrderPut)
+
+	// F10 外部服务/节点（realms 多服 + emby 连接 + license）。
+	r.Handle([]string{"GET"}, "/api/admin/realms", s.hAdminRealmsList)
+	r.Handle([]string{"GET"}, "/api/admin/realms/overview", s.hAdminRealmsOverview)
+	r.Handle([]string{"POST"}, "/api/admin/realms", s.hAdminRealmCreate)
+	r.Handle([]string{"GET"}, "/api/admin/realms/{realm_id}/subscriptions", s.hAdminRealmSubscriptions)
+	r.Handle([]string{"PUT"}, "/api/admin/realms/{realm_id}", s.hAdminRealmUpdate)
+	r.Handle([]string{"GET"}, "/api/admin/realms/{realm_id}/lines", s.hAdminRealmLinesList)
+	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/lines", s.hAdminRealmLineCreate)
+	r.Handle([]string{"PUT"}, "/api/admin/realms/{realm_id}/lines/{line_id}", s.hAdminRealmLineUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/realms/{realm_id}/lines/{line_id}", s.hAdminRealmLineDelete)
+	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/lines/{line_id}/reset-traffic", s.hAdminRealmLineResetTraffic)
+	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/activate", s.hAdminRealmActivate)
+	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/sync", s.hAdminRealmSync)
+	r.Handle([]string{"DELETE"}, "/api/admin/realms/{realm_id}", s.hAdminRealmDelete)
+	r.Handle([]string{"GET"}, "/api/admin/emby/servers", s.hAdminEmbyServersGet)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/servers", s.hAdminEmbyServersPut)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/server-name", s.hAdminEmbyServerNamePut)
+	r.Handle([]string{"POST"}, "/api/admin/emby/servers/mounts/refresh", s.hAdminEmbyMountsRefresh)
+	r.Handle([]string{"POST"}, "/api/admin/emby/servers/test", s.hAdminEmbyServersTest)
+	r.Handle([]string{"GET"}, "/api/admin/license/status", s.hAdminLicenseStatus)
+	r.Handle([]string{"PUT"}, "/api/admin/license/config", s.hAdminLicenseConfigPut)
+	r.Handle([]string{"POST"}, "/api/admin/license/verify", s.hAdminLicenseVerify)
+
+	// F12 审计与治理（admin_ops 卡码/设备/守卫面 + admin_audit
+	// 事件流 + governance 双侧，DV-63 收敛 bizcore）。
+	r.Handle([]string{"GET"}, "/api/admin/registration-codes/list", s.hAdminCodesList)
+	r.Handle([]string{"GET"}, "/api/admin/registration-codes/{code_id}/redemptions", s.hAdminCodeRedemptions)
+	r.Handle([]string{"GET"}, "/api/admin/registration-codes/stats", s.hAdminCodesStats)
+	r.Handle([]string{"GET"}, "/api/admin/registration-codes/batches", s.hAdminCodeBatches)
+	r.Handle([]string{"POST"}, "/api/admin/registration-codes/batches/{batch_id}/disable", s.hAdminCodeBatchDisable)
+	r.Handle([]string{"GET"}, "/api/admin/registration-codes/batches/{batch_id}/export", s.hAdminCodeBatchExport)
+	r.Handle([]string{"POST"}, "/api/admin/registration-codes/generate", s.hAdminCodesGenerate)
+	r.Handle([]string{"PATCH"}, "/api/admin/registration-codes/{code_id}", s.hAdminCodeUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/registration-codes/{code_id}", s.hAdminCodeDelete)
+	r.Handle([]string{"GET"}, "/api/admin/registration-codes/whitelist-accounts", s.hAdminWhitelistList)
+	r.Handle([]string{"POST"}, "/api/admin/registration-codes/whitelist-accounts/{user_id}/revoke", s.hAdminWhitelistRevoke)
+	r.Handle([]string{"GET"}, "/api/admin/devices/stats", s.hAdminDevicesStats)
+	r.Handle([]string{"GET"}, "/api/admin/devices", s.hAdminDevicesList)
+	r.Handle([]string{"PUT"}, "/api/admin/devices/{device_id}", s.hAdminDeviceUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/devices/{device_id}", s.hAdminDeviceDelete)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby-tokens/{token_id}", s.hAdminEmbyTokenRevoke)
+	r.Handle([]string{"GET"}, "/api/admin/login-logs", s.hAdminLoginLogs)
+	r.Handle([]string{"POST"}, "/api/admin/login-logs/purge", s.hAdminLoginLogsPurge)
+	r.Handle([]string{"GET"}, "/api/admin/share-guard", s.hAdminShareGuardGet)
+	r.Handle([]string{"PUT"}, "/api/admin/share-guard/policy", s.hAdminShareGuardPolicyPut)
+	r.Handle([]string{"POST"}, "/api/admin/share-guard/purge", s.hAdminShareGuardPurge)
+	r.Handle([]string{"GET"}, "/api/admin/access-guard", s.hAdminAccessGuardGet)
+	r.Handle([]string{"PUT"}, "/api/admin/access-guard/policy", s.hAdminAccessGuardPolicyPut)
+	r.Handle([]string{"POST"}, "/api/admin/access-guard/preview", s.hAdminAccessGuardPreview)
+	r.Handle([]string{"GET"}, "/api/admin/library-scope", s.hAdminLibraryScopeGet)
+	r.Handle([]string{"PUT"}, "/api/admin/library-scope", s.hAdminLibraryScopePut)
+	r.Handle([]string{"PUT"}, "/api/admin/library-scope/users/{user_id}", s.hAdminLibraryScopeUserPut)
+	r.Handle([]string{"DELETE"}, "/api/admin/library-scope/users/{user_id}", s.hAdminLibraryScopeUserDelete)
+	r.Handle([]string{"POST"}, "/api/admin/invitation-codes", s.hAdminInvitationCreate)
+	r.Handle([]string{"PUT"}, "/api/admin/invitation-codes/{code_id}", s.hAdminInvitationUpdate)
+	r.Handle([]string{"POST"}, "/api/admin/invitation-codes/revoke", s.hAdminInvitationRevoke)
+	r.Handle([]string{"GET"}, "/api/admin/invitation-codes", s.hAdminInvitationList)
+	r.Handle([]string{"GET"}, "/api/admin/audit/events", s.hAdminAuditEvents)
+	r.Handle([]string{"GET"}, "/api/admin/storage-bindings", s.hAdminStorageBindings)
+	r.Handle([]string{"GET"}, "/api/admin/governance/audit-logs", s.hAdminGovAuditLogs)
+	r.Handle([]string{"GET"}, "/api/admin/governance/freezes", s.hAdminGovFreezes)
+	r.Handle([]string{"POST"}, "/api/admin/governance/freeze", s.hAdminGovFreeze)
+	r.Handle([]string{"POST"}, "/api/admin/governance/freeze/release", s.hAdminGovFreezeRelease)
+	r.Handle([]string{"GET"}, "/api/admin/governance/reports/queue", s.hAdminGovReportQueue)
+	r.Handle([]string{"GET"}, "/api/admin/governance/reports/{report_id}", s.hAdminGovReportGet)
+	r.Handle([]string{"POST"}, "/api/admin/governance/reports/{report_id}/decide", s.hAdminGovReportDecide)
+	r.Handle([]string{"GET"}, "/api/admin/governance/suspensions", s.hAdminGovSuspensionsList)
+	r.Handle([]string{"POST"}, "/api/admin/governance/suspensions", s.hAdminGovSuspensionCreate)
+	r.Handle([]string{"POST"}, "/api/admin/governance/suspensions/{suspension_id}/revoke", s.hAdminGovSuspensionRevoke)
+	r.Handle([]string{"POST"}, "/api/user/governance/reports", s.hUserGovReportCreate)
+	r.Handle([]string{"GET"}, "/api/user/governance/reports", s.hUserGovReportsList)
+	r.Handle([]string{"GET"}, "/api/user/governance/reports/{report_id}", s.hUserGovReportGet)
+	r.Handle([]string{"POST"}, "/api/user/governance/reports/{report_id}/review-votes", s.hUserGovReviewVote)
+
+	// F13 杂项：弹幕双侧（R-12）+ danmu_api（含公开 token 面）+
+	// install_app + 首次设置向导。
+	r.Handle([]string{"GET"}, "/api/admin/danmaku/config", s.hAdminDanmakuConfigGet)
+	r.Handle([]string{"PUT"}, "/api/admin/danmaku/config", s.hAdminDanmakuConfigPut)
+	r.Handle([]string{"GET"}, "/api/admin/danmaku/comments", s.hAdminDanmakuComments)
+	r.Handle([]string{"DELETE"}, "/api/admin/danmaku/comments/{comment_id}", s.hAdminDanmakuCommentDelete)
+	r.Handle([]string{"GET"}, "/api/admin/danmaku/mutes", s.hAdminDanmakuMutes)
+	r.Handle([]string{"POST"}, "/api/admin/danmaku/mutes", s.hAdminDanmakuMuteCreate)
+	r.Handle([]string{"DELETE"}, "/api/admin/danmaku/mutes/{user_id}", s.hAdminDanmakuMuteDelete)
+	r.Handle([]string{"GET"}, "/api/user/danmaku/{item_guid}", s.hUserDanmakuList)
+	r.Handle([]string{"POST"}, "/api/user/danmaku/{item_guid}", s.hUserDanmakuPost)
+	r.Handle([]string{"GET"}, "/api/admin/danmu-api/config", s.hAdminDanmuConfigGet)
+	r.Handle([]string{"PUT"}, "/api/admin/danmu-api/config", s.hAdminDanmuConfigPut)
+	r.Handle([]string{"GET"}, "/api/user/danmu/token", s.hUserDanmuTokenGet)
+	r.Handle([]string{"POST"}, "/api/user/danmu/token", s.hUserDanmuTokenPost)
+	r.Handle([]string{"DELETE"}, "/api/user/danmu/token", s.hUserDanmuTokenDelete)
+	r.Handle([]string{"GET"}, "/api/user/danmu/lines", s.hUserDanmuLines)
+	r.Handle([]string{"GET"}, "/api/user/danmu/address", s.hUserDanmuAddress)
+	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}", s.hDanmuPublicServe)
+	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}/", s.hDanmuPublicServe)
+	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}/{item_ref}", s.hDanmuPublicServe)
+	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}/{item_ref}/raw", s.hDanmuPublicServe)
+	r.Handle([]string{"GET"}, "/api/user/install-app", s.hUserInstallApp)
+	r.Handle([]string{"GET"}, "/api/admin/install-app/config", s.hAdminInstallAppGet)
+	r.Handle([]string{"PUT"}, "/api/admin/install-app/config", s.hAdminInstallAppPut)
+	r.Handle([]string{"GET"}, "/api/admin/setup/status", s.hAdminSetupStatus)
+	r.Handle([]string{"POST"}, "/api/admin/setup", s.hAdminSetupPost)
+
+	// F14 系统告警（admin_alerts；总开关缺省关，R-6 保关）。
+	r.Handle([]string{"GET"}, "/api/admin/alerts/rules", s.hAdminAlertRulesGet)
+	r.Handle([]string{"PUT"}, "/api/admin/alerts/rules/{rule_id}", s.hAdminAlertRuleUpdate)
+	r.Handle([]string{"GET"}, "/api/admin/alerts/settings", s.hAdminAlertSettingsGet)
+	r.Handle([]string{"PUT"}, "/api/admin/alerts/settings", s.hAdminAlertSettingsPut)
+	r.Handle([]string{"GET"}, "/api/admin/alerts", s.hAdminAlertsList)
+	r.Handle([]string{"POST"}, "/api/admin/alerts/{alert_id}/ack", s.hAdminAlertAck)
+	r.Handle([]string{"POST"}, "/api/admin/alerts/test", s.hAdminAlertTest)
+
+	// G3 站点公开面（api/site.py + guide 服务器地址）。
+	r.Handle([]string{"GET"}, "/api/site/branding", s.hSiteBranding)
+	r.Handle([]string{"GET"}, "/api/site/plugins", s.hSitePlugins)
+	r.Handle([]string{"GET"}, "/api/site/web-softdecode", s.hSiteWebSoftdecode)
+	r.Handle([]string{"GET"}, "/api/site/drawer", s.hSiteDrawer)
+	r.Handle([]string{"GET"}, "/api/site/privacy-policy", s.hSitePrivacyPolicy)
+	r.Handle([]string{"GET"}, "/api/site/landing", s.hSiteLanding)
+	r.Handle([]string{"GET"}, "/api/site/community", s.hSiteCommunity)
+	r.Handle([]string{"GET"}, "/api/site/tg-login-entry", s.hSiteTGLoginEntry)
+	r.Handle([]string{"GET"}, "/api/site/library-stats", s.hSiteLibraryStats)
+	r.Handle([]string{"GET"}, "/api/site/login-posters", s.hSiteLoginPosters)
+	r.Handle([]string{"GET"}, "/api/user/guide/server-address", s.hUserGuideServerAddress)
 
 	// R-13：GET /api/panel/server（用户端服务器页）。
 	r.Handle([]string{"GET"}, "/api/panel/server", s.hPanelServer)

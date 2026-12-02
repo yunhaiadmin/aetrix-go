@@ -58,7 +58,9 @@ func EnumSpec(allowed ...string) Spec {
 func IntListSpec(lo, hi int64) Spec {
 	return Spec{Kind: "int_list", Lo: float64(lo), Hi: float64(hi), Places: -1}
 }
-func JSONRulesSpec() Spec { return Spec{Kind: "json_rules", Places: -1} }
+func JSONRulesSpec() Spec   { return Spec{Kind: "json_rules", Places: -1} }
+func JSONDrawerSpec() Spec  { return Spec{Kind: "json_drawer", Places: -1} }
+func JSONLandingSpec() Spec { return Spec{Kind: "json_landing", Places: -1} }
 
 var boolTrueWords = map[string]bool{"1": true, "true": true, "yes": true, "on": true}
 var boolFalseWords = map[string]bool{"0": true, "false": true, "no": true, "off": true}
@@ -218,6 +220,10 @@ func Normalize(key string, spec Spec, value any, boolStyle string) (*string, err
 		return nil, &ValueError{Msg: fmt.Sprintf("%s 必须是 (%s) 之一", key, pyTupleStr(spec.Allowed))}
 	case "json_rules":
 		return NormalizePlayerBlacklistRules(value)
+	case "json_drawer":
+		return NormalizeSiteDrawer(value)
+	case "json_landing":
+		return NormalizeLanding(value)
 	}
 	lo, hi := spec.Lo, spec.Hi
 	switch kind {
@@ -563,6 +569,56 @@ func ParseRulesJSON(raw string) (any, error) {
 var Schemas = map[string]map[string]Spec{
 	"player_blacklist": {
 		"player_login_blacklist": JSONRulesSpec(),
+	},
+	// 第 6 步 S5b 补登记（config_schema 对应家族逐字对齐；
+	// _BIG = 10**9）。
+	"alerts": {
+		"system_alerts_enabled":    BoolDigitSpec(),
+		"alert_check_interval_sec": IntSpec(60, 86400),
+		"webhook_alert_url":        StrSpec(),
+		"webhook_alert_secret":     StrSpec(),
+	},
+	"registration": {
+		"registration_mode":           EnumSpec("open", "closed"),
+		"registration_closed_message": StrSpec(),
+		"register_ratelimit_enabled":  BoolSpec(),
+		"register_ratelimit_max":      IntSpec(1, 1000000000),
+		"register_ratelimit_window":   IntSpec(60, 1000000000),
+	},
+	"web_softdecode": {
+		"web_softdecode_enabled": BoolSpec(),
+	},
+	"danmaku": {
+		"danmaku_enabled":              BoolSpec(),
+		"danmaku_blocked_words":        StrSpec(),
+		"danmaku_min_interval_seconds": IntSpec(0, 3600),
+		"danmaku_max_text_length":      IntSpec(1, 500),
+	},
+	"danmu_api": {
+		"danmu_api_lines":                    StrSpec(),
+		"danmu_api_external_enabled":         BoolSpec(),
+		"danmu_api_external_url":             StrSpec(),
+		"danmu_api_external_timeout_seconds": IntSpec(3, 60),
+	},
+	"site_drawer": {
+		"site_drawer_config": JSONDrawerSpec(),
+	},
+	"privacy_policy": {
+		"privacy_policy_md": StrSpec(),
+	},
+	"landing": {
+		"landing_content": JSONLandingSpec(),
+	},
+	"install_app": {
+		"install_app_ios_url":        StrSpec(),
+		"install_app_android_url":    StrSpec(),
+		"install_app_android_tv_url": StrSpec(),
+		"install_app_apple_tv_url":   StrSpec(),
+		"install_app_windows_url":    StrSpec(),
+		"install_app_macos_url":      StrSpec(),
+	},
+	"guide": {
+		"client_server_address": StrSpec(),
 	},
 }
 
