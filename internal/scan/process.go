@@ -183,6 +183,19 @@ func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
 		applyIdentityFlags(item, nil)
 	}
 	if err := c.Store.UpdateItemDiff(c.Ctx, tx, &orig, item); err != nil {
+		if p.Renamed && IsUniqueViolation(err) {
+			// L-051：改名 guid 写回撞唯一键——并发写入方在
+			// GuidHeldByOther 检查与本 UPDATE 之间提交了同 guid
+			// 行（#53 只设防了剧集父行/季行 INSERT，本处是第三处
+			// guid 写点）。按同款口径重查收尾，不得中止来源枚举。
+			skip, herr := c.handleRenameGUIDConflict(tx, p, item)
+			if herr != nil {
+				return herr
+			}
+			if skip {
+				return nil
+			}
+		}
 		return err
 	}
 	// ---- 内封轨重建（probe 非空才动） ----
@@ -213,6 +226,41 @@ func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
 	}
 	// 新文件 drive_share.note_new_file 钩子未移植（见规格偏差 D-S4）。
 	return nil
+}
+
+// handleRenameGUIDConflict L-051：改名 guid UPDATE 撞唯一键后的
+// 收尾（季行/剧集父行 InsertItem 撞键复用/跳过同款口径）。
+// 检查与 UPDATE 之间的 TOCTOU 窗口内，并发写入方提交了同 guid
+// 行，UPDATE 撞 23505。重查持有者：
+//   - 持有者是活行：它已代表本文件（同 guid 即同路径），跳过本
+//     文件写回（rename_collision_skipped），不中止来源枚举。
+//     事后改道已不可行：本文件字段已按旧行算好落在本对象上，
+//     无法再原样搬到持有者行；且持有者行由并发方负责写回，
+//     下轮扫描会把本文件当已知行正常对齐，无数据丢失。
+//   - 持有者软删：同 processOne 改名前置分支口径，跳过。
+//   - 查无持有者：不应发生（23505 必有活行持有），返回 false
+//     让调用方原错上抛，emitBatchOnce 的定位包装会带上 culprit。
+func (c *ScanContext) handleRenameGUIDConflict(tx pgx.Tx, p *Pending, item *Item) (bool, error) {
+	holder, err := c.Store.GuidHeldByOther(c.Ctx, tx, p.GUID, item.ID)
+	if err != nil {
+		return false, err
+	}
+	if holder == nil {
+		return false, nil
+	}
+	h, err := c.Store.LoadItemByID(c.Ctx, tx, *holder)
+	if err != nil {
+		return false, err
+	}
+	if h == nil {
+		return false, nil
+	}
+	slog.Info("scan: 改名 guid 写回撞唯一键，跳过本文件（并发先建行已占位）",
+		"guid", p.GUID, "path", p.SF.Path, "item_id", item.ID,
+		"holder_id", *holder, "holder_deleted", h.DeletedAt != nil,
+		"library_id", c.LibID)
+	c.Stats.Inc("rename_collision_skipped", 1)
+	return true, nil
 }
 
 // applyProbe probe 结果写回条目字段。
