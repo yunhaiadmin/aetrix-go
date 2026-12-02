@@ -388,6 +388,69 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 
 // ---- Latest ----
 
+// latestPlan 是 Latest 条目查询的组装结果（纯组装，不打 DB）。
+type latestPlan struct {
+	sql  string
+	args []any
+}
+
+// latestDynamicApplies 判定 ParentId 命中的库在 Latest 里是否走动态
+// 成员口径：kind='dynamic'、非虚拟（Python get_items 里虚拟分支先于
+// dynamic 判定，Latest 维持虚拟库既有直查行为）、动态总开关开且库
+// 启用。总开关关/库停用时回落 library_id 直查——与 Python get_latest
+// 对动态库的现行结果一致（成员不在本体库下、直查恒空），且 Views
+// 本就不展示这类库。
+func latestDynamicApplies(lib *Library, dynamicOn bool) bool {
+	return lib.Kind == "dynamic" && !lib.IsVirtual && dynamicOn && lib.IsEnabled
+}
+
+// buildLatestPlan 组装 Latest 的条目查询。parent 为 ParentId 命中的
+// 媒体库（nil = 未传或未命中）；parent 走动态成员口径时 gen 为该库
+// 当前代（调用方先行解析，见 currentGeneration）。
+//
+// 动态库口径对齐 Python get_items 的动态分支：成员住
+// emby_dynamic_library_items 当前代，条目本体的 library_id 是原库，
+// 按 library_id 直查恒空（2026-12-02 生产实证：动态库 Latest 全空）。
+// JOIN 成员表当前代、无客户端排序（Latest 无 SortBy 概念）时按成员
+// rank 出（dyn.rank ASC, i.id ASC，与 queryItems 同形）。成员的可见
+// 范围照旧按条目原库走 scope 过滤、身份门照旧进 SQL（与 Python
+// get_latest 的 identity_clause 及 get_items 的 _scope_items 同口径）。
+// id/library_id 与成员表同名，取列与范围过滤都走 i 别名。
+func (s *Server) buildLatestPlan(parent *Library, gen int64, dynamicOn bool, allowed idSet, limit int) latestPlan {
+	b := &argBuilder{}
+	alias := ""
+	cols := itemCols
+	from := " FROM emby_items"
+	order := "date_added DESC"
+	where := "item_type IN ('movie','series') AND is_hidden = false AND merged_into_id IS NULL"
+	if s.softDelete {
+		where += " AND deleted_at IS NULL"
+	}
+	if s.gateShelf {
+		where += " AND " + identityClauseSQL
+	}
+	if parent != nil {
+		if latestDynamicApplies(parent, dynamicOn) {
+			alias = "i"
+			cols = itemColsAliased("i")
+			from = " FROM emby_items i JOIN emby_dynamic_library_items dyn" +
+				" ON dyn.item_id = i.id AND dyn.library_id = " + b.ph(parent.ID) +
+				" AND dyn.generation = " + b.ph(gen)
+			order = "dyn.rank ASC, i.id ASC"
+		} else {
+			where += " AND library_id = " + b.ph(parent.ID)
+		}
+	}
+	if sf := scopeFilterSQL(allowed, alias, b); sf != "" {
+		where += " AND " + sf
+	}
+	return latestPlan{
+		sql: "SELECT " + cols + from + " WHERE " + where +
+			" ORDER BY " + order + " LIMIT " + strconv.Itoa(limit*3),
+		args: b.args,
+	}
+}
+
 func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
@@ -396,25 +459,22 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 		return
 	}
 	limit := qlimit(r, 16, 200)
-	b := &argBuilder{}
-	where := "item_type IN ('movie','series') AND is_hidden = false AND merged_into_id IS NULL"
-	if s.softDelete {
-		where += " AND deleted_at IS NULL"
-	}
-	if s.gateShelf {
-		where += " AND " + identityClauseSQL
-	}
+	dynamicOn := envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true)
+	var parent *Library
+	var gen int64
 	if parentID := qget(r, "ParentId"); parentID != "" {
-		if lib, _ := s.store.libraryByGUID(ctx, parentID); lib != nil {
-			where += " AND library_id = " + b.ph(lib.ID)
+		parent, _ = s.store.libraryByGUID(ctx, parentID)
+		if parent != nil && latestDynamicApplies(parent, dynamicOn) {
+			var err error
+			gen, err = s.currentGeneration(ctx, parent.ID)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
 		}
 	}
-	if sf := scopeFilterSQL(s.effectiveIDsSafe(ctx, user), "", b); sf != "" {
-		where += " AND " + sf
-	}
-	items, err := s.store.queryItems(ctx,
-		`SELECT `+itemCols+` FROM emby_items WHERE `+where+
-			` ORDER BY date_added DESC LIMIT `+strconv.Itoa(limit*3), b.args...)
+	plan := s.buildLatestPlan(parent, gen, dynamicOn, s.effectiveIDsSafe(ctx, user), limit)
+	items, err := s.store.queryItems(ctx, plan.sql, plan.args...)
 	if err != nil {
 		s.fail(w, err)
 		return
