@@ -670,6 +670,16 @@ func (s *Server) Handler() http.Handler {
 	// F1 仪表盘聚合。
 	r.Handle([]string{"GET"}, "/api/admin/dashboard/overview", s.hDashboardOverview)
 
+	// DV-87 补迁：站内信 HTTP 面（api/user.py）与 panel 通知
+	// 偏好（api/panel.py）——S4 只有 notify 服务层，HTTP 面
+	// 在此补齐（usermessages.go）。
+	r.Handle([]string{"GET"}, "/api/user/messages", s.hUserMessages)
+	r.Handle([]string{"GET"}, "/api/user/messages/unread-count", s.hUserMessagesUnreadCount)
+	r.Handle([]string{"POST"}, "/api/user/messages/{message_id}/read", s.hUserMessageRead)
+	r.Handle([]string{"POST"}, "/api/user/messages/read-all", s.hUserMessagesReadAll)
+	r.Handle([]string{"GET"}, "/api/panel/notify-prefs", s.hPanelNotifyPrefsGet)
+	r.Handle([]string{"PUT"}, "/api/panel/notify-prefs", s.hPanelNotifyPrefsPut)
+
 	// G1 长连与通知。
 	r.Handle([]string{"GET"}, "/ws/{user_id}", s.hWS)
 	r.Handle([]string{"POST"}, "/api/notifications/send", s.hNotificationSend)
