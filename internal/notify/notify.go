@@ -413,6 +413,24 @@ func (s *Service) MarkAsRead(ctx context.Context, messageID, userID int64) bool 
 	return true
 }
 
+// MarkAllAsRead 对齐 user.py mark_all_read 的批量 UPDATE：
+// 该用户全部未读置已读（read_at 同批时刻）+ 回推未读数 0。
+// Python 侧 UPDATE 出错即 500、无静默吞错的本意；此处保持
+// 「执行后无条件回推」的形态，错误只记日志（与本服务其余
+// 写路径的 best-effort 口径一致）。
+func (s *Service) MarkAllAsRead(ctx context.Context, userID int64) {
+	now := nowWall()
+	if _, err := s.Pool.Exec(ctx,
+		`UPDATE station_messages SET is_read = true, read_at = $2
+		 WHERE to_user_id = $1 AND is_read = false`, userID, now); err != nil {
+		s.log().Warn("mark all as read failed", "user_id", userID, "error", err)
+	}
+	if s.Push != nil {
+		s.Push.SendNotification(ctx, userID, "station.unread_count", "", "",
+			map[string]any{"unread_count": int64(0)})
+	}
+}
+
 // StationMessage 是 station_messages 行（get_messages 返回形态）。
 type StationMessage struct {
 	ID          int64
