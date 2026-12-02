@@ -4,10 +4,12 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
 
 // PgStore 是 Store 的 PG 实现。
@@ -131,12 +133,21 @@ func (s *PgStore) UpdateExternalSubtitles(ctx context.Context, item ItemRow, str
 			if i := strings.LastIndex(base, "/"); i >= 0 {
 				base = base[i+1:]
 			}
+			// 写前截断（MB-09）：Python 建行后走
+			// sanitize_stream_strings 按列宽截断，这里走全仓唯一
+			// 口径 probe.SanitizeStreamText（display_title/title
+			// 500、external_path 1024）；is_forced 显式 false
+			// （MB-08，Python ORM 默认）；created_at 补 ORM 默认
+			// now。
+			base = probe.SanitizeStreamText("display_title", base)
+			extPath := probe.SanitizeStreamText("external_path", st.Path)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO emby_media_streams
 				  (item_id, stream_index, stream_type, codec, language,
-				   display_title, title, is_default, is_external, external_path)
-				VALUES ($1,$2,'Subtitle',$3,$4,$5,$5,$6,TRUE,$7)`,
-				item.ID, nextIdx, ext, lang, base, count == 0, st.Path); err != nil {
+				   display_title, title, is_default, is_forced, is_external,
+				   external_path, created_at)
+				VALUES ($1,$2,'Subtitle',$3,$4,$5,$5,$6,FALSE,TRUE,$7,$8)`,
+				item.ID, nextIdx, ext, lang, base, count == 0, extPath, time.Now()); err != nil {
 				return 0, err
 			}
 			nextIdx++

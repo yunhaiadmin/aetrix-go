@@ -206,10 +206,11 @@ func (s *Service) ensureDefaultRealm(ctx context.Context, q Querier) (*RealmRow,
 		return s.getRealm(ctx, q, legacy)
 	}
 	var id int64
+	now := wallNow()
 	err = q.QueryRow(ctx,
-		`INSERT INTO server_realms (name, slug, url, description, is_active, sort_order)
-		 VALUES ('默认服', 'main', '', '首次启动自动创建；可改名，也可以再添加更多服', true, 0)
-		 RETURNING id`).Scan(&id)
+		`INSERT INTO server_realms (name, slug, url, description, is_active, sort_order, created_at, updated_at)
+		 VALUES ('默认服', 'main', '', '首次启动自动创建；可改名，也可以再添加更多服', true, 0, $1, $1)
+		 RETURNING id`, now).Scan(&id)
 	if err != nil {
 		return nil, err
 	}

@@ -203,6 +203,7 @@ type Store interface {
 	PruneSessions(ctx context.Context, retentionDays float64) (int, error)
 	PurgeExpiredTokens(ctx context.Context) (int, error)
 	FacetsBackfill(ctx context.Context, batch int) (int, error)
+	FacetsResyncModified(ctx context.Context, batch int) (int, error)
 	FacetsPruneOrphans(ctx context.Context) (int, error)
 	LastContentBackfill(ctx context.Context, batch int) (int, error)
 	PruneScanDirStates(ctx context.Context) (int, error)
@@ -344,7 +345,10 @@ func (r *Runner) RunBatch(ctx context.Context) (Result, error) {
 			return nil
 		})
 	}
-	// facets 回填与孤儿清理同组顺序（Python 同一块内先后调用）。
+	// facets 回填与孤儿清理同组顺序（Python 同一块内先后调用）；
+	// 其后接 date_modified 重扫（MB-15，计数只进计数器/日志、
+	// 不进 Result，与 last_content 同口径）。
+	var facetsResynced int
 	g.Go(func() error {
 		r.subDuty("item_facets", func() error {
 			n, err := r.store.FacetsBackfill(ctx, r.cfg.FacetsBatch)
@@ -357,6 +361,12 @@ func (r *Runner) RunBatch(ctx context.Context) (Result, error) {
 				return err
 			}
 			set(&res.ItemFacetsOrphans, "item_facets_orphans", m)
+			k, err := r.store.FacetsResyncModified(ctx, r.cfg.FacetsBatch)
+			if err != nil {
+				return err
+			}
+			facetsResynced = k
+			r.counters.Add("item_facets_resynced", int64(k))
 			return nil
 		})
 		return nil
@@ -391,6 +401,9 @@ func (r *Runner) RunBatch(ctx context.Context) (Result, error) {
 	// 的 result 键集合被冒烟契约钉死，该项只记日志——同口径）。
 	if lastContent > 0 {
 		r.log.Info("janitor last_content backfilled", "rows", lastContent)
+	}
+	if facetsResynced > 0 {
+		r.log.Info("janitor item_facets resynced (modified)", "rows", facetsResynced)
 	}
 
 	// ---- 文件分项 ----
