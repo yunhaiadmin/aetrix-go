@@ -1,0 +1,80 @@
+# Go 业务面待命服务·API 角色（迁移第 6 步灰度接线 G1 片，2026-12-02）。
+#
+# 部署位置：本文件复制到生产机 portal 目录
+# （/opt/aetrix-backend-stage/portal/）后执行：
+#   docker compose -p aetrix-portal -f docker-compose.go-biz.yml up -d --no-build
+# （镜像 tag aetrix-go-biz:step6 以当时的 aetrix-go main tip
+# 构建，落地记录写明来源 commit；本文件保留 build 段仅作来源
+# 说明与应急重建用，日常落地走 --no-build 用既有镜像。）
+#
+# 形态要点：
+# - 与主栈同项目名（aetrix-portal）→ 同网络 aetrix-portal_default；
+#   监听 18084 只在项目内网、不发布端口、不接公网流量。本片零
+#   用户流量：灰度接线（cedar-stack 侧 go_biz_* 开关）是后续
+#   G8 片的事，本容器只待命。
+# - **本容器只是 API 角色**：不设 BIZ_START_TASKS → 插件调度
+#   器、TG poller、账本调度线全不起。任务角色是同镜像的独立
+#   容器（aetrix-go-biz-tasks，BIZ_START_TASKS=1），属后续任务
+#   切换片（G10），且全站只许一个实例——本片绝不启。
+# - env 与 api 同一份 .env（EMBY_* 等口径与 Python 一致）。
+#   但有两键须核对补齐（主栈靠 compose environment 给 api 单
+#   独注入、不在 .env 里，第 2 步 §19.5 的根因教训）：
+#   - DATABASE_URL、SECRET_KEY（门户 JWT，与 Python 同值，
+#     缺任一进程直接退出）：单列一份 .env.go-biz 只含 .env
+#     里缺的键（部署时从在跑的 api 容器环境提取、值不入仓、
+#     权限 600）；该文件缺失时 compose 不报错，但容器会因
+#     缺键直接退出，落地时必须确保在位。
+# - 挂载（与设计稿 §2.3 定版一致）：
+#   - aetrix_data:/data 与 api 共用（站内信附件、海报临时文
+#     件等按既有口径）。
+#   - 字体与品牌图只读挂载（DV-60 硬要求，缺了 TG 海报渲染
+#     失败）：宿主机 portal backend/assets/fonts →
+#     /usr/local/share/aetrix/fonts（与 go-worker 同位），
+#     backend/tg_bot/assets → /usr/local/share/aetrix/tg-assets；
+#     env 两键直指挂载位。
+#   - sa-rotate 例外不在本片：该端点要写 rclone.conf 与轮换
+#     状态文件，写路径核清前不给本容器任何 rclone 可写挂载，
+#     econ/admin 面爬坡前另行处置（设计稿 §2.3）。
+# - extra_hosts 与 api 同款，保持上游 URL 可达性口径一致。
+services:
+  aetrix-go-biz:
+    build:
+      # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
+      # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
+      context: ../aetrix-go-src
+      dockerfile: deploy/Dockerfile.biz
+    image: aetrix-go-biz:step6
+    container_name: aetrix-go-biz
+    restart: unless-stopped
+    env_file:
+      - .env
+      - path: .env.go-biz
+        required: false
+    environment:
+      BIZ_GO_ADDR: ":18084"
+      # DV-60：字体/品牌图挂载位（见上方挂载说明）
+      AETRIX_TG_FONT_DIR: /usr/local/share/aetrix/fonts
+      AETRIX_TG_ASSETS_DIR: /usr/local/share/aetrix/tg-assets
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - aetrix_data:/data
+      - /opt/aetrix-backend-stage/portal/backend/assets/fonts:/usr/local/share/aetrix/fonts:ro
+      - /opt/aetrix-backend-stage/portal/backend/tg_bot/assets:/usr/local/share/aetrix/tg-assets:ro
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18084/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+volumes:
+  aetrix_data:
+    external: true
+    name: aetrix-portal_aetrix_data
+
+networks:
+  default:
+    external: true
+    name: aetrix-portal_default
