@@ -372,27 +372,34 @@ func accrualDTO(id, inviterID, inviteeID int64, inviteeName string,
 	return o
 }
 
-const accrualCols = `id, inviter_id, invitee_id, source, source_ref, paid_amount::text, rebate_amount::text, percent, status, created_at, credited_at`
+const accrualCols = `id, inviter_id, invitee_id, source, source_ref, paid_amount::text, rebate_amount::text, percent, status, created_at, credited_at, wallet_ledger_id, reversal_owed, reversed_at`
 
 type accrualRow struct {
-	ID           int64
-	InviterID    int64
-	InviteeID    int64
-	Source       *string
-	SourceRef    *string
-	PaidAmount   string
-	RebateAmount string
-	Percent      *int64
-	Status       string
-	CreatedAt    *time.Time
-	CreditedAt   *time.Time
+	ID             int64
+	InviterID      int64
+	InviteeID      int64
+	Source         *string
+	SourceRef      *string
+	PaidAmount     string
+	RebateAmount   string
+	Percent        *int64
+	Status         string
+	CreatedAt      *time.Time
+	CreditedAt     *time.Time
+	WalletLedgerID *int64
+	ReversalOwed   bool
+	ReversedAt     *time.Time
 }
 
 func scanAccrual(row interface{ Scan(...any) error }) (*accrualRow, error) {
 	a := &accrualRow{}
+	var owed *bool
 	err := row.Scan(&a.ID, &a.InviterID, &a.InviteeID, &a.Source, &a.SourceRef,
 		&a.PaidAmount, &a.RebateAmount, &a.Percent, &a.Status, &a.CreatedAt,
-		&a.CreditedAt)
+		&a.CreditedAt, &a.WalletLedgerID, &owed, &a.ReversedAt)
+	if err == nil && owed != nil {
+		a.ReversalOwed = *owed
+	}
 	return a, err
 }
 
@@ -437,14 +444,15 @@ func (s *Server) hInviteMyCode(w http.ResponseWriter, r *http.Request, _ map[str
 			var newID int64
 			err := s.pool.QueryRow(ctx,
 				`INSERT INTO invitation_codes
-				 (code, user_id, reward_points, use_count, is_active, created_at)
-				 VALUES ($1, $2, 0, 0, true, $3) RETURNING id`,
+				 (code, user_id, reward_points, use_count, max_uses, is_active, created_at)
+				 VALUES ($1, $2, 0, 0, 100, true, $3) RETURNING id`,
 				candidate, u.ID, shanghaiNowNaive()).Scan(&newID)
 			if err == nil {
 				codeStr = candidate
 				zero := int64(0)
 				useCount = &zero
-				maxUses = nil
+				hundred := int64(100)
+				maxUses = &hundred
 				created = true
 			}
 		}

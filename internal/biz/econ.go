@@ -2,8 +2,6 @@ package biz
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -495,66 +493,17 @@ func (s *Server) walletLedgerQuery(ctx context.Context, q bizcfg.Querier,
 	return out, total, rows.Err()
 }
 
-// walletCredit 对齐 wallet.credit + _apply 的入账支（金额为正）：
-// 锁用户行 → 余额行 upsert 累加 → 串哈希链写流水。在调用方事务
-// 内执行（不自提交）。返回新流水 id。
+// walletCredit 对齐 wallet.credit 的入账支：S7 起改为统一写账
+// 入口 walletApply 的薄包装（横切只许一套，见 econ_ledger.go）。
+// 金额 <= 0 时 Python 抛 WalletError——既有调用方（礼品卡过期
+// 退款）只在金额 > 0 时调用，错误按内部错误上抛。
 func (s *Server) walletCredit(ctx context.Context, q bizcfg.Querier,
 	userID int64, amountText, kind string, refID, note *string) (int64, error) {
-	// lock_user_row：web_users 行 FOR UPDATE（不存在则无行可锁，
-	// Python 同口径只 flush 一条 SELECT）。
-	var lockedID int64
-	err := q.QueryRow(ctx,
-		`SELECT id FROM web_users WHERE id = $1 FOR UPDATE`, userID).Scan(&lockedID)
-	if err != nil && err != pgx.ErrNoRows {
-		return 0, err
-	}
-	amt := decMoney2(amountText)
-	now := shanghaiNowNaive()
-	if _, err := q.Exec(ctx,
-		`INSERT INTO user_wallet_balances (user_id, balance, updated_at)
-		 VALUES ($1, $2::numeric, $3)
-		 ON CONFLICT (user_id) DO UPDATE
-		 SET balance = user_wallet_balances.balance + EXCLUDED.balance,
-		     updated_at = EXCLUDED.updated_at`,
-		userID, amt, now); err != nil {
-		return 0, err
-	}
-	balAfter, err := s.walletBalance(ctx, q, userID)
+	entry, _, err := s.walletCreditFull(ctx, q, userID, amountText, kind, refID, note, nil, "")
 	if err != nil {
 		return 0, err
 	}
-	var prevHash string
-	var lastHash *string
-	err = q.QueryRow(ctx,
-		`SELECT record_hash FROM wallet_ledger WHERE user_id = $1
-		 ORDER BY id DESC LIMIT 1`, userID).Scan(&lastHash)
-	if err != nil && err != pgx.ErrNoRows {
-		return 0, err
-	}
-	if lastHash != nil {
-		prevHash = *lastHash
-	}
-	ref := ""
-	if refID != nil {
-		ref = *refID
-	}
-	payload := strings.Join([]string{
-		strconv.FormatInt(userID, 10), kind, amt, balAfter, ref, prevHash,
-	}, "|")
-	sum := sha256.Sum256([]byte(payload))
-	recordHash := hex.EncodeToString(sum[:])
-	var ledgerID int64
-	err = q.QueryRow(ctx,
-		`INSERT INTO wallet_ledger
-		 (user_id, kind, amount, balance_after, ref_id, note, operator_id,
-		  prev_hash, record_hash, created_at)
-		 VALUES ($1, $2, $3::numeric, $4::numeric, $5, $6, NULL, $7, $8, $9)
-		 RETURNING id`,
-		userID, kind, amt, balAfter, refID, note, prevHash, recordHash, now).Scan(&ledgerID)
-	if err != nil {
-		return 0, err
-	}
-	return ledgerID, nil
+	return entry.ID, nil
 }
 
 // ---------- 充值汇率（backend/wallet_topup.py） ----------

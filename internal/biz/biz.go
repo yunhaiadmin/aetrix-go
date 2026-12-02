@@ -187,6 +187,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	// start_tg_bot_poller：进程内只启一次、token 未配置不启）。
 	// API 角色（startTasks=false）不拉 poller，避免双进程双拉
 	// getUpdates 冲突。
+	// S7：账本调度线（到期提醒＋券预订清理＋自动续费）随任务
+	// 角色启动，对齐 reminders.start_reminder_scheduler。
+	if startTasks {
+		s.startLedgerScheduler(ctx)
+	}
 	if startTasks && s.bot != nil {
 		if s.bot.StartPoller(ctx) {
 			s.log.Info("tg bot poller started")
@@ -767,6 +772,76 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/stats/overview", s.hAdminStatsOverview)
 	r.Handle([]string{"GET"}, "/api/admin/stats/playback", s.hAdminStatsPlayback)
 	r.Handle([]string{"GET"}, "/api/admin/gdrive/sa-status", s.hAdminSAStatus)
+
+	// ---- 第 6 步 S7：账本核心写面（动钱全量＋边界五件） ----
+	// 用户支付与钱包写面（economy.py / wallet.py / wallet_topup.py）。
+	r.Handle([]string{"POST"}, "/api/user/economy/payment/order", s.hPaymentCreateOrder)
+	r.Handle([]string{"GET", "POST"}, "/api/user/economy/payment/notify", s.hPaymentNotify)
+	r.Handle([]string{"GET"}, "/api/user/economy/payment/return", s.hPaymentReturn)
+	r.Handle([]string{"POST"}, "/api/user/wallet/topup/orders", s.hTopupCreate)
+	r.Handle([]string{"GET", "POST"}, "/api/user/wallet/topup/notify", s.hTopupNotify)
+	r.Handle([]string{"POST"}, "/api/user/wallet/pay-subscription", s.hPaySubscription)
+	r.Handle([]string{"POST"}, "/api/user/wallet/redeem", s.hWalletRedeem)
+	r.Handle([]string{"POST"}, "/api/user/wallet/gift-codes", s.hGiftCodesCreate)
+	// 会员兑换（api/user.py membership 段）。
+	r.Handle([]string{"POST"}, "/api/user/membership/redeem", s.hMembershipRedeem)
+	r.Handle([]string{"POST"}, "/api/user/membership/redeem/preview", s.hMembershipRedeemPreview)
+	// 我的订阅（api/user.py 订阅段）。
+	r.Handle([]string{"GET"}, "/api/user/subscriptions", s.hMySubscriptions)
+	r.Handle([]string{"GET"}, "/api/user/subscriptions/records", s.hMySubscriptionRecords)
+	r.Handle([]string{"POST"}, "/api/user/subscriptions/{sub_id}/cancel", s.hMySubscriptionCancel)
+	r.Handle([]string{"POST"}, "/api/user/subscriptions/{sub_id}/auto-renew", s.hMySubscriptionAutoRenew)
+	r.Handle([]string{"GET"}, "/api/user/subscription-plans", s.hSubscriptionPlans)
+	// 流量写面（traffic.py）。
+	r.Handle([]string{"POST"}, "/api/user/traffic/exchange", s.hTrafficExchange)
+	r.Handle([]string{"POST"}, "/api/user/traffic/buy-balance", s.hTrafficBuyBalance)
+	// 邀请写面（api/invitation.py）。
+	r.Handle([]string{"POST"}, "/api/user/invite/trial-codes", s.hInviteTrialGenerate)
+	r.Handle([]string{"POST"}, "/api/user/invite/trial-codes/claim", s.hInviteTrialClaim)
+	r.Handle([]string{"POST"}, "/api/user/invite/my-code/regenerate", s.hInviteMyCodeRegenerate)
+	// 代理进货（agent_center.py）。
+	r.Handle([]string{"POST"}, "/api/user/agent/purchase", s.hAgentPurchase)
+	// 团队写面（teams.py）。
+	r.Handle([]string{"POST"}, "/api/user/teams/purchase", s.hTeamsPurchase)
+	r.Handle([]string{"POST"}, "/api/user/teams/members", s.hTeamsCreateMember)
+	r.Handle([]string{"DELETE"}, "/api/user/teams/members/{member_user_id}", s.hTeamsRemoveMember)
+	r.Handle([]string{"PUT"}, "/api/user/teams/name", s.hTeamsRename)
+	// 追剧订阅（series_follow_api.py）。
+	r.Handle([]string{"GET"}, "/api/user/series-follows", s.hSeriesFollowsList)
+	r.Handle([]string{"POST"}, "/api/user/series-follows", s.hSeriesFollowsSubscribe)
+	r.Handle([]string{"DELETE"}, "/api/user/series-follows/{series_item_id}", s.hSeriesFollowsUnsubscribe)
+	// 管理端账本写面（admin_wallet.py / orders_admin.py / admin.py）。
+	r.Handle([]string{"POST"}, "/api/admin/economy/wallet/adjust", s.hAdminWalletAdjust)
+	r.Handle([]string{"POST"}, "/api/admin/economy/orders/{order_id}/close", s.hAdminOrderClose)
+	r.Handle([]string{"POST"}, "/api/admin/economy/orders/{order_id}/refund", s.hAdminOrderRefund)
+	r.Handle([]string{"POST"}, "/api/admin/economy/orders/{order_id}/mark-paid", s.hAdminOrderMarkPaid)
+	r.Handle([]string{"POST"}, "/api/admin/economy/wallet/rebate-reversals/{accrual_id}/retry", s.hAdminRebateRetry)
+	r.Handle([]string{"POST"}, "/api/admin/economy/wallet/rebate-reversals/{accrual_id}/waive", s.hAdminRebateWaive)
+	r.Handle([]string{"POST"}, "/api/admin/invite/rebates/settle", s.hAdminRebatesSettle)
+	r.Handle([]string{"POST"}, "/api/admin/economy/plans", s.hAdminPlanCreate)
+	r.Handle([]string{"PUT"}, "/api/admin/economy/plans/{plan_id}", s.hAdminPlanUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/economy/plans/{plan_id}", s.hAdminPlanDelete)
+	r.Handle([]string{"POST"}, "/api/admin/economy/coupons", s.hAdminCouponCreate)
+	r.Handle([]string{"PUT"}, "/api/admin/economy/coupons/{coupon_id}", s.hAdminCouponUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/economy/coupons/{coupon_id}", s.hAdminCouponDelete)
+	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/subscriptions", s.hAdminGrantSubscription)
+	r.Handle([]string{"POST"}, "/api/admin/subscriptions/{sub_id}/extend", s.hAdminExtendSubscription)
+	// 管理端代理写面（agents_admin.py；levels 静态段先于 {agent_id}）。
+	r.Handle([]string{"POST"}, "/api/admin/agents/levels", s.hAdminLevelCreate)
+	r.Handle([]string{"PATCH"}, "/api/admin/agents/levels/{level_id}", s.hAdminLevelUpdate)
+	r.Handle([]string{"DELETE"}, "/api/admin/agents/levels/{level_id}", s.hAdminLevelDelete)
+	r.Handle([]string{"POST"}, "/api/admin/agents", s.hAdminAgentAssign)
+	r.Handle([]string{"PATCH"}, "/api/admin/agents/{agent_id}", s.hAdminAgentUpdate)
+	r.Handle([]string{"POST"}, "/api/admin/agents/{agent_id}/balance", s.hAdminAgentBalance)
+	// 管理端团队与边界五件。
+	r.Handle([]string{"PUT"}, "/api/admin/teams/config", s.hAdminTeamsConfigPut)
+	r.Handle([]string{"POST"}, "/api/admin/teams/{team_id}/activate", s.hAdminTeamActivate)
+	r.Handle([]string{"PUT"}, "/api/admin/invite/promoters/{user_id}", s.hAdminPromoterUpdate)
+	r.Handle([]string{"PUT"}, "/api/admin/invite/trial-policy", s.hAdminTrialPolicyUpdate)
+	r.Handle([]string{"PUT"}, "/api/admin/economy/expiry-reminders/settings", s.hAdminReminderSettings)
+	r.Handle([]string{"POST"}, "/api/admin/economy/expiry-reminders/run", s.hAdminReminderRun)
+	r.Handle([]string{"POST"}, "/api/admin/series-follows/{follow_id}/cancel", s.hAdminSeriesFollowCancel)
+	r.Handle([]string{"POST"}, "/api/admin/gdrive/sa-rotate", s.hAdminSARotate)
 
 	if s.parity {
 		r.Handle([]string{"POST"}, "/__parity/publish", s.parityPublish)
