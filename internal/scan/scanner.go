@@ -443,11 +443,25 @@ func targetedLocalRoots(src Source, snap *Snapshot) []string {
 	for _, p := range snap.LimitPrefixes {
 		if p == prefix || strings.HasPrefix(p, prefix) {
 			matched = true
-			rel := strings.TrimPrefix(p, prefix)
+			rel := strings.Trim(strings.TrimPrefix(p, prefix), "/")
 			if src.Kind == "local" {
 				roots = append(roots, filepath.Join(src.LocalPath, filepath.FromSlash(rel)))
 			} else {
-				roots = append(roots, rel)
+				// 挂载来源：rel 是相对来源根的，必须拼回 SubPath
+				// 才是挂载根相对路径——与主 walk 的 walkRel=sub 同
+				// 口径。旧实现直接拿 rel 当 walk 根，ListDir 发出的
+				// remote 丢了来源前缀（如 MoviePilot/剧集/动漫/），
+				// rcd 对裸挂载必然 404，定向轮每轮挂一个新目录
+				// （2026-12-02 生产 partial 实证）。
+				sub := strings.Trim(src.SubPath, "/")
+				switch {
+				case sub == "":
+					roots = append(roots, rel)
+				case rel == "":
+					roots = append(roots, sub)
+				default:
+					roots = append(roots, sub+"/"+rel)
+				}
 			}
 		} else if strings.HasPrefix(prefix, p) {
 			return nil // 定向前缀覆盖整源
