@@ -457,9 +457,9 @@ func (s *Server) ensureRealmLines(ctx context.Context, realm *realmFullRow) ([]*
 		return lines, nil
 	}
 	_, err = s.pool.Exec(ctx,
-		`INSERT INTO server_realm_lines (realm_id, name, url, sort_order, category, is_active)
-		 VALUES ($1, '主线路', $2, 0, '国际线路', true)`,
-		realm.ID, publicURL)
+		`INSERT INTO server_realm_lines (realm_id, name, url, sort_order, category, is_active, created_at, updated_at)
+		 VALUES ($1, '主线路', $2, 0, '国际线路', true, $3, $3)`,
+		realm.ID, publicURL, webauth.NowWall())
 	if err != nil {
 		return nil, err
 	}
@@ -787,6 +787,9 @@ func (s *Server) updateRealm(ctx context.Context, realm *realmFullRow, name, raw
 		add("allow_download", *allowDownload)
 	}
 	if len(sets) > 0 {
+		// updated_at 随每次实际更新 bump（MB-18，Python onupdate
+		// 口径）；无字段变更时不写库，与原行为一致。
+		add("updated_at", webauth.NowWall())
 		args = append(args, realm.ID)
 		_, err := s.pool.Exec(ctx,
 			`UPDATE server_realms SET `+strings.Join(sets, ", ")+
@@ -818,8 +821,8 @@ func (s *Server) syncMainLineURL(ctx context.Context, realm *realmFullRow, oldUR
 	for _, line := range lines {
 		if strings.TrimRight(strings.TrimSpace(line.URL), "/") == oldURL {
 			_, err := s.pool.Exec(ctx,
-				`UPDATE server_realm_lines SET url = $1 WHERE id = $2`,
-				newURL, line.ID)
+				`UPDATE server_realm_lines SET url = $1, updated_at = $3 WHERE id = $2`,
+				newURL, line.ID, webauth.NowWall())
 			return err
 		}
 	}
@@ -913,9 +916,9 @@ func (s *Server) createLine(ctx context.Context, realm *realmFullRow, name, rawU
 	}
 	var id int64
 	err = s.pool.QueryRow(ctx,
-		`INSERT INTO server_realm_lines (realm_id, name, url, category, quota_bytes, sort_order, is_active)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		realm.ID, name, u, cat, quota, order, isActive).Scan(&id)
+		`INSERT INTO server_realm_lines (realm_id, name, url, category, quota_bytes, sort_order, is_active, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING id`,
+		realm.ID, name, u, cat, quota, order, isActive, webauth.NowWall()).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -968,6 +971,9 @@ func (s *Server) updateLine(ctx context.Context, line *realmLineRow, name, rawUR
 		add("is_active", *isActive)
 	}
 	if len(sets) > 0 {
+		// updated_at 随每次实际更新 bump（MB-18，Python onupdate
+		// 口径）；无字段变更时不写库，与原行为一致。
+		add("updated_at", webauth.NowWall())
 		args = append(args, line.ID)
 		_, err := s.pool.Exec(ctx,
 			`UPDATE server_realm_lines SET `+strings.Join(sets, ", ")+
@@ -1988,7 +1994,7 @@ func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Requ
 	}
 	now := webauth.NowWall()
 	if _, err := s.pool.Exec(ctx,
-		`UPDATE server_realm_lines SET usage_offset_bytes = $1, period_started_at = $2 WHERE id = $3`,
+		`UPDATE server_realm_lines SET usage_offset_bytes = $1, period_started_at = $2, updated_at = $2 WHERE id = $3`,
 		total, now, line.ID); err != nil {
 		writeDetail(w, http.StatusInternalServerError, "重置失败")
 		return
@@ -2531,13 +2537,16 @@ func (s *Server) upsertLegacyTx(ctx context.Context, tx pgx.Tx, kind, targetURL,
 	}
 	if reachable != nil && *reachable {
 		if _, err := tx.Exec(ctx,
-			`UPDATE remote_servers SET is_active = false
+			`UPDATE remote_servers SET is_active = false, updated_at = $4
 			 WHERE kind = $1 AND realm_id = $2 AND id != $3`,
-			kind, *scope, rowID); err != nil {
+			kind, *scope, rowID, webauth.NowWall()); err != nil {
 			return err
 		}
 		sets = append(sets, "is_active = true")
 	}
+	// updated_at 每次更新都 bump（MB-18，Python onupdate 口径）。
+	sets = append(sets, fmt.Sprintf("updated_at = $%d", len(args)+1))
+	args = append(args, webauth.NowWall())
 	args = append(args, rowID)
 	if _, err := tx.Exec(ctx,
 		`UPDATE remote_servers SET `+strings.Join(sets, ", ")+

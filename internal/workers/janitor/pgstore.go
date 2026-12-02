@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
@@ -134,6 +135,44 @@ var facetKinds = []struct {
 	{"genre", 0}, {"studio", 1}, {"tag", 2}, {"platform", 3},
 }
 
+// facetItem 是一条待同步的条目分类列快照。
+type facetItem struct {
+	id   int64
+	cols [4]string
+}
+
+// syncFacetsTx 在 tx 内对 items 先删旧关联行、再按文本列重建
+// （facets.sync_items 口径）。FacetsBackfill（id 水位）与
+// FacetsResyncModified（date_modified 水位，MB-15）共用。
+func syncFacetsTx(ctx context.Context, tx pgx.Tx, items []facetItem) error {
+	ids := make([]int64, 0, len(items))
+	var fIDs []int64
+	var fKinds, fValues []string
+	for _, it := range items {
+		ids = append(ids, it.id)
+		for _, k := range facetKinds {
+			for _, v := range facetValues(it.cols[k.col]) {
+				fIDs = append(fIDs, it.id)
+				fKinds = append(fKinds, k.kind)
+				fValues = append(fValues, v)
+			}
+		}
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM emby_item_facets WHERE item_id = ANY($1)`, ids); err != nil {
+		return err
+	}
+	if len(fIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO emby_item_facets (item_id, kind, value)
+			SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[])`,
+			fIDs, fKinds, fValues); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // FacetsBackfill 对齐 facets.ensure_backfill：按 system_configs
 // 水位 item_facets_backfill_max_id 增量推进，每批（默认 2000 条）
 // 先删这批条目的旧关联行再按文本列重建（sync_items 口径），水位
@@ -154,13 +193,9 @@ func (s *PgStore) FacetsBackfill(ctx context.Context, batch int) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		type item struct {
-			id   int64
-			cols [4]string
-		}
-		var items []item
+		var items []facetItem
 		for rows.Next() {
-			var it item
+			var it facetItem
 			if err := rows.Scan(&it.id, &it.cols[0], &it.cols[1], &it.cols[2], &it.cols[3]); err != nil {
 				rows.Close()
 				return total, err
@@ -174,36 +209,13 @@ func (s *PgStore) FacetsBackfill(ctx context.Context, batch int) (int, error) {
 		if len(items) == 0 {
 			break
 		}
-		ids := make([]int64, 0, len(items))
-		var fIDs []int64
-		var fKinds, fValues []string
-		for _, it := range items {
-			ids = append(ids, it.id)
-			for _, k := range facetKinds {
-				for _, v := range facetValues(it.cols[k.col]) {
-					fIDs = append(fIDs, it.id)
-					fKinds = append(fKinds, k.kind)
-					fValues = append(fValues, v)
-				}
-			}
-		}
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
 			return total, err
 		}
-		if _, err := tx.Exec(ctx,
-			`DELETE FROM emby_item_facets WHERE item_id = ANY($1)`, ids); err != nil {
+		if err := syncFacetsTx(ctx, tx, items); err != nil {
 			tx.Rollback(ctx)
 			return total, err
-		}
-		if len(fIDs) > 0 {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO emby_item_facets (item_id, kind, value)
-				SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[])`,
-				fIDs, fKinds, fValues); err != nil {
-				tx.Rollback(ctx)
-				return total, err
-			}
 		}
 		watermark = items[len(items)-1].id
 		if err := s.syscfg.SetTx(ctx, tx, "item_facets_backfill_max_id",
@@ -215,6 +227,94 @@ func (s *PgStore) FacetsBackfill(ctx context.Context, batch int) (int, error) {
 			return total, err
 		}
 		total += len(items)
+		if len(items) < batch {
+			break
+		}
+	}
+	return total, nil
+}
+
+// facetsResyncKey 是 FacetsResyncModified 的 date_modified 水位键
+// （存已处理的最大 date_modified，RFC3339Nano）。
+const facetsResyncKey = "item_facets_resync_modified_wm"
+
+// facetsResyncOverlap 是重扫窗口的回叠量：容忍长事务晚提交把
+// date_modified 写在水位之前（写路径均为执行时刻取时，回叠只是
+// 兜底）；窗口内重扫幂等（delete+reinsert），无副作用。
+const facetsResyncOverlap = 10 * time.Minute
+
+// FacetsResyncModified（MB-15）：按 date_modified 水位增量重扫
+// 分类列，补 id 水位回填覆盖不到的「水位过后改分类」缺口——
+// Python 侧该同步由 models 的 before_flush/after_flush 钩子在同
+// 事务完成，Go 无钩子，靠本方法周期收敛。分类列的两条写路径
+// （enrich SaveItem / scan UpdateItemDiff）都 bump date_modified，
+// 故 date_modified 是完备的变更信号。水位缺省零值：首轮全量
+// 兜底重扫一遍（一次性成本，之后每轮只处理回叠窗口＋新增修改）。
+func (s *PgStore) FacetsResyncModified(ctx context.Context, batch int) (int, error) {
+	raw, err := s.syscfg.Get(ctx, facetsResyncKey, "")
+	if err != nil {
+		return 0, err
+	}
+	var wm time.Time
+	if strings.TrimSpace(raw) != "" {
+		wm, _ = time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	}
+	since := wm.Add(-facetsResyncOverlap)
+	if wm.IsZero() {
+		since = time.Time{}
+	}
+	cursorT, cursorID := since, int64(0)
+	total := 0
+	for {
+		rows, err := s.pool.Query(ctx, `
+			SELECT id, COALESCE(genres,''), COALESCE(studios,''),
+			       COALESCE(tags,''), COALESCE(platforms,''), date_modified
+			FROM emby_items
+			WHERE deleted_at IS NULL AND date_modified IS NOT NULL
+			  AND (date_modified, id) > ($1, $2)
+			ORDER BY date_modified ASC, id ASC LIMIT $3`,
+			cursorT, cursorID, batch)
+		if err != nil {
+			return total, err
+		}
+		var items []facetItem
+		var lastDM time.Time
+		var lastID int64
+		for rows.Next() {
+			var it facetItem
+			var dm time.Time
+			if err := rows.Scan(&it.id, &it.cols[0], &it.cols[1], &it.cols[2], &it.cols[3], &dm); err != nil {
+				rows.Close()
+				return total, err
+			}
+			items = append(items, it)
+			lastDM, lastID = dm, it.id
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return total, err
+		}
+		if len(items) == 0 {
+			break
+		}
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return total, err
+		}
+		if err := syncFacetsTx(ctx, tx, items); err != nil {
+			tx.Rollback(ctx)
+			return total, err
+		}
+		if err := s.syscfg.SetTx(ctx, tx, facetsResyncKey,
+			lastDM.Format(time.RFC3339Nano), ""); err != nil {
+			tx.Rollback(ctx)
+			return total, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return total, err
+		}
+		total += len(items)
+		cursorT, cursorID = lastDM, lastID
 		if len(items) < batch {
 			break
 		}
@@ -251,7 +351,8 @@ func (s *PgStore) FacetsPruneOrphans(ctx context.Context) (int, error) {
 // last_content_added_at 仍为 NULL 且 date_added 非空的行补齐——
 // 非 series 行取自身 date_added；series 行取其未软删单集
 // date_added 最大值（无集回退自身）。每批 2000、逐批提交；首行
-// id 重复即停（防无进展死循环，与 Python 同兜底）。
+// id 重复即停（防无进展死循环，与 Python 同兜底）。其后另有
+// 陈旧 series 重算相（MB-07，见函数尾）。
 func (s *PgStore) LastContentBackfill(ctx context.Context, batch int) (int, error) {
 	total := 0
 	var lastFirstID int64 = -1
@@ -323,6 +424,61 @@ func (s *PgStore) LastContentBackfill(ctx context.Context, batch int) (int, erro
 		}
 		total += count
 		if count < batch {
+			break
+		}
+	}
+	// 陈旧 series 重算相（MB-07）：Python 的 flush 钩子在集增删改 /
+	// 改属时重算所属 series 的 last_content_added_at；Go 无钩子，
+	// NULL 回填覆盖不到「值非空但子行 date_added 已更新」的行。
+	// 候选＝series 且存在未软删子行 date_added 大于现值；更新公式
+	// 与 NULL 相的 series 分支一致，更新后自动退出候选集（防死
+	// 循环守卫同主相）。
+	var lastStaleFirstID int64 = -1
+	for {
+		rows, err := s.pool.Query(ctx, `
+			SELECT i.id FROM emby_items i
+			WHERE i.item_type = 'series' AND i.deleted_at IS NULL
+			  AND i.last_content_added_at IS NOT NULL
+			  AND EXISTS (SELECT 1 FROM emby_items c
+			              WHERE c.series_id = i.id AND c.deleted_at IS NULL
+			                AND c.date_added > i.last_content_added_at)
+			ORDER BY i.id ASC LIMIT $1`, batch)
+		if err != nil {
+			return total, err
+		}
+		var series []int64
+		var firstID int64 = -1
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return total, err
+			}
+			if firstID < 0 {
+				firstID = id
+			}
+			series = append(series, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return total, err
+		}
+		if len(series) == 0 || firstID == lastStaleFirstID {
+			break
+		}
+		lastStaleFirstID = firstID
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE emby_items AS i
+			SET last_content_added_at = COALESCE(
+				(SELECT MAX(c.date_added) FROM emby_items c
+				 WHERE c.series_id = i.id AND c.deleted_at IS NULL),
+				i.date_added)
+			WHERE i.id = ANY($1)`, series)
+		if err != nil {
+			return total, err
+		}
+		total += int(tag.RowsAffected())
+		if len(series) < batch {
 			break
 		}
 	}

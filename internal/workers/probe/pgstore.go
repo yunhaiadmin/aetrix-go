@@ -532,6 +532,9 @@ var streamColWidths = map[string]int{
 	"video_range": 20, "profile": 30, "level": 30,
 	"pixel_format": 30, "aspect_ratio": 20, "channel_layout": 30,
 	"sample_format": 20,
+	// external_path=1024（models._MEDIA_STREAM_STR_LIMITS 同源，
+	// MB-09 补漏）：外挂字幕路径由用户文件名决定、长度不可控。
+	"external_path": 1024,
 }
 
 func sanitizeStreamText(col, v string) string {
@@ -547,6 +550,15 @@ func sanitizePtr(col string, v *string) any {
 	}
 	return sanitizeStreamText(col, *v)
 }
+
+// SanitizeStreamText 是 sanitizeStreamText 的导出形态：全仓唯一的
+// 流字符串截断口径（models.sanitize_stream_strings 的移植），其他
+// 写 emby_media_streams 的路径（scan / subtitlescan）写前截断一律
+// 走这里，不许另写第二套（MB-09）。
+func SanitizeStreamText(col, v string) string { return sanitizeStreamText(col, v) }
+
+// SanitizeStreamPtr 同上，指针形态（nil 保持 nil）。
+func SanitizeStreamPtr(col string, v *string) any { return sanitizePtr(col, v) }
 
 // replaceStreamsTx 对应 media_probe.replace_streams（事务内执行）。
 func replaceStreamsTx(ctx context.Context, tx pgx.Tx, itemID int64, streams []StreamInfo) error {
@@ -609,15 +621,18 @@ func replaceStreamsTx(ctx context.Context, tx pgx.Tx, itemID int64, streams []St
 	}
 	for _, st := range valid {
 		// created_at 是 Python 侧 ORM 默认值（无 server default），
-		// 显式写入保持行形态一致。
+		// 显式写入保持行形态一致。is_default/is_forced/is_external
+		// 三列不在 Python _PROBE_STREAM_COLS 白名单内、探针行恒为
+		// ORM 默认 False（MB-08）；显式写 false 与 Python 行形态
+		// 对齐，避免 NULL 与 False 混杂。
 		_, err := tx.Exec(ctx, `
 			INSERT INTO emby_media_streams (
 				item_id, stream_index, stream_type, codec, language,
 				display_title, title, channels, bit_rate, frame_rate,
 				video_range, profile, level, pixel_format, aspect_ratio,
 				bit_depth, sample_rate, channel_layout, sample_format,
-				created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+				is_default, is_forced, is_external, created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,false,false,false,$20)`,
 			itemID, st.StreamIndex,
 			sanitizeStreamText("stream_type", st.StreamType),
 			sanitizePtr("codec", st.Codec),
@@ -679,11 +694,14 @@ func syncChapterSegmentsTx(ctx context.Context, tx pgx.Tx, itemID int64, chapter
 		}
 		detail := truncateRunes("章节名："+seg.ChapterName, 255)
 		now := time.Now()
+		// is_suppressed 显式写 false（MB-10）：Python derive 的
+		// MediaSegment 不设该列、ORM 默认 False；与 proto 的
+		// upsert 路径口径一致，避免 NULL 行。
 		_, err := tx.Exec(ctx, `
 			INSERT INTO emby_media_segments
 				(item_id, segment_type, start_ticks, end_ticks, source, source_detail,
-				 created_at, updated_at)
-			VALUES ($1, $2, $3, $4, 'chapter', $5, $6, $6)
+				 is_suppressed, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, 'chapter', $5, false, $6, $6)
 			ON CONFLICT (item_id, segment_type, source) DO UPDATE
 			SET start_ticks = EXCLUDED.start_ticks,
 			    end_ticks = EXCLUDED.end_ticks,

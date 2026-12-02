@@ -597,7 +597,7 @@ func (s *Service) ProbeAndStore(ctx context.Context, q Querier, server *ServerRo
 	now := wallNow()
 	if _, err := q.Exec(ctx,
 		`UPDATE remote_servers SET last_checked_at = $1, last_check_ok = $2,
-		 last_check_message = $3 WHERE id = $4`,
+		 last_check_message = $3, updated_at = $1 WHERE id = $4`,
 		now, ok, redactText(config, msg), server.ID); err != nil {
 		return nil, err
 	}
@@ -616,8 +616,8 @@ func (s *Service) ProbeAndStore(ctx context.Context, q Querier, server *ServerRo
 			}
 			if nodeKey != "" && strings.TrimSpace(server.NodeKey) == "" {
 				if _, err := q.Exec(ctx,
-					`UPDATE remote_servers SET node_key = $1 WHERE id = $2`,
-					nodeKey, server.ID); err != nil {
+					`UPDATE remote_servers SET node_key = $1, updated_at = $2 WHERE id = $3`,
+					nodeKey, wallNow(), server.ID); err != nil {
 					return nil, err
 				}
 				server.NodeKey = nodeKey
@@ -630,8 +630,8 @@ func (s *Service) ProbeAndStore(ctx context.Context, q Querier, server *ServerRo
 					}
 					if realm != nil {
 						if _, err := q.Exec(ctx,
-							`UPDATE remote_servers SET realm_id = $1 WHERE id = $2`,
-							realm.ID, server.ID); err != nil {
+							`UPDATE remote_servers SET realm_id = $1, updated_at = $2 WHERE id = $3`,
+							realm.ID, wallNow(), server.ID); err != nil {
 							return nil, err
 						}
 						server.RealmID = &realm.ID
@@ -809,14 +809,15 @@ func (s *Service) Activate(ctx context.Context, q Querier, server *ServerRow, re
 	for _, r := range rows {
 		if r.Kind == server.Kind && r.ID != server.ID && r.IsActive {
 			if _, err := q.Exec(ctx,
-				`UPDATE remote_servers SET is_active = false WHERE id = $1`, r.ID); err != nil {
+				`UPDATE remote_servers SET is_active = false, updated_at = $2 WHERE id = $1`,
+				r.ID, wallNow()); err != nil {
 				return nil, err
 			}
 		}
 	}
 	if _, err := q.Exec(ctx,
-		`UPDATE remote_servers SET is_active = true, is_enabled = true WHERE id = $1`,
-		server.ID); err != nil {
+		`UPDATE remote_servers SET is_active = true, is_enabled = true, updated_at = $2 WHERE id = $1`,
+		server.ID, wallNow()); err != nil {
 		return nil, err
 	}
 	server.IsActive = true

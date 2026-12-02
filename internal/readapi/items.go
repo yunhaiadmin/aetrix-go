@@ -7,6 +7,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/text/cases"
 )
 
 // 本文件对齐 api.py 的 get_items / _query_items（含搜索/随机/普通三
@@ -112,11 +115,53 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request, params map[
 		s.fail(w, herr)
 		return
 	}
+	// 热搜统计（MB-14）：对齐 get_items 在 _query_items 成功后
+	// 同步调 _count_search_term 落 emby_search_term_stats
+	// （best-effort、失败只记日志，绝不影响搜索响应）。
+	if term := strings.TrimSpace(qget(r, "SearchTerm")); term != "" {
+		s.recordSearchTerm(ctx, term)
+	}
 	writeJSON(w, 200, result)
 }
 
-// queryItems 对齐 _query_items（+ get_items 的 Fields 补齐；热搜计数
-// 与 first-play 预热是写副作用，Go 跳过，见规格偏差清单）。
+var searchTermFolder = cases.Fold()
+
+// normalizeSearchTerm 对齐 search_stats.normalize 与 display_term
+// 形态：空白折叠（Python " ".join(raw.split())，strings.Fields
+// 同义）后，key = casefold 截 100 字符、display = 原文截 100。
+func normalizeSearchTerm(raw string) (key, display string) {
+	collapsed := strings.Join(strings.Fields(raw), " ")
+	return truncateRunes(searchTermFolder.String(collapsed), 100),
+		truncateRunes(collapsed, 100)
+}
+
+// recordSearchTerm 对齐 search_stats.record_search_term：按
+// (term_key, day) upsert 累加并刷新 display_term/last_seen_at；
+// day 与 last_seen_at 取本地墙钟（nowWall 口径，与 Python
+// date.today()/datetime.now() 同）。同步 best-effort——与 Python
+// 原形态一致（其自带 commit、异常只记日志），不异步化。
+func (s *Server) recordSearchTerm(ctx context.Context, raw string) {
+	key, display := normalizeSearchTerm(raw)
+	if key == "" {
+		return
+	}
+	now := nowWall()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if _, err := s.store.pool.Exec(ctx, `
+		INSERT INTO emby_search_term_stats (term_key, display_term, day, count, last_seen_at)
+		VALUES ($1, $2, $3, 1, $4)
+		ON CONFLICT (term_key, day) DO UPDATE
+		SET count = emby_search_term_stats.count + 1,
+		    display_term = EXCLUDED.display_term,
+		    last_seen_at = EXCLUDED.last_seen_at`,
+		key, display, day, now); err != nil {
+		s.log.Warn("热搜统计落库失败（不影响搜索）", "error", err)
+	}
+}
+
+// queryItems 对齐 _query_items（+ get_items 的 Fields 补齐；热搜
+// 计数在 handleItems 成功后落，见 recordSearchTerm（MB-14）；
+// first-play 预热仍是写副作用，Go 跳过，见规格偏差清单）。
 func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M, *httpError) {
 	q := r.URL.Query()
 	parentID, hasParent := qgetOK(r, "ParentId")
