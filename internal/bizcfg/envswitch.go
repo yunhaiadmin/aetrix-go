@@ -145,6 +145,38 @@ func (r *Reader) ReadValueWithEnv(ctx context.Context, q Querier, key, def strin
 	return v
 }
 
+// WriteValuesDesc 是 store.write_values 的完整口径：新行插入
+// 时带 descriptions 里的说明，已有行只改 value（说明不动）。
+// WriteValues 是它 descriptions 为空的形态。
+func (r *Reader) WriteValuesDesc(ctx context.Context, q Querier, values map[string]string, descriptions map[string]string) (int, error) {
+	if len(values) == 0 {
+		return 0, nil
+	}
+	if q == nil {
+		q = r.pool
+	}
+	now := wallNow()
+	for k, v := range values {
+		var desc any
+		if d := descriptions[k]; d != "" {
+			desc = d
+		}
+		if _, err := q.Exec(ctx,
+			`INSERT INTO system_configs (key, value, description, updated_at) VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+				updated_at = EXCLUDED.updated_at`,
+			k, v, desc, now); err != nil {
+			return 0, err
+		}
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	r.Invalidate(keys...)
+	return len(values), nil
+}
+
 // WriteValues 对齐 store.write_values：批量 upsert（只写不提交
 // 的语义在 pgx 里由调用方的 Querier 是否为事务决定；写后失效
 // 本进程缓存）。返回写入键数。

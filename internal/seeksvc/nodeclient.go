@@ -116,7 +116,7 @@ func (s *Service) nodeGetEA(ctx context.Context, baseURL string, timeout time.Du
 		return nodeGetResult{Error: "EM 未配置 SECRET_KEY / NODE_SHARED_SECRET，无法向 EA 证明身份"}
 	}
 	return s.nodeGet(ctx, full, headers, timeout, nodeErrHints{
-		subject: "EA", redirectSuffix: "（为安全不跟随，请填写最终地址）",
+		subject: "EA", sep: " ", redirectSuffix: "（为安全不跟随，请填写最终地址）",
 		unauthorized: "EA 拒绝了节点签名（两端 NODE_SHARED_SECRET / SECRET_KEY 必须一致，且 EA 需升级到同一版本）",
 		notJSON:      "EA 返回的不是 JSON（地址可能指向别的服务）",
 		notEA:        "该地址不是 EA（缺少 service=ea 标识）",
@@ -125,6 +125,7 @@ func (s *Service) nodeGetEA(ctx context.Context, baseURL string, timeout time.Du
 
 type nodeErrHints struct {
 	subject        string
+	sep            string // EA 口径为空格（"EA 返回…"），节点口径无空格
 	redirectSuffix string
 	unauthorized   string
 	notJSON        string
@@ -148,14 +149,14 @@ func (s *Service) nodeGet(ctx context.Context, full string, headers map[string]s
 	defer resp.Body.Close()
 	code := resp.StatusCode
 	if code >= 300 && code < 400 {
-		return nodeGetResult{Error: fmt.Sprintf("%s返回重定向 HTTP %d%s", hints.subject, code, hints.redirectSuffix), StatusCode: code}
+		return nodeGetResult{Error: fmt.Sprintf("%s%s返回重定向 HTTP %d%s", hints.subject, hints.sep, code, hints.redirectSuffix), StatusCode: code}
 	}
 	if code == 401 {
 		return nodeGetResult{Error: hints.unauthorized, StatusCode: code}
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if code >= 400 {
-		return nodeGetResult{Error: fmt.Sprintf("%s返回 HTTP %d", hints.subject, code), StatusCode: code}
+		return nodeGetResult{Error: fmt.Sprintf("%s%s返回 HTTP %d", hints.subject, hints.sep, code), StatusCode: code}
 	}
 	var data map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(body)))
@@ -283,8 +284,16 @@ func (s *Service) readEAHealth(ctx context.Context, q Querier, realmID *int64) *
 	return out
 }
 
-// writeEAHealth 对齐 mount_health.write_ea_health。
-func (s *Service) writeEAHealth(ctx context.Context, q Querier, payload map[string]any, realmID *int64) error {
+// ReadEAHealth 是 readEAHealth 的导出面（biz 管理端 S5b 的
+// GET /api/admin/emby/servers 要读同一份快照，口径只许一套）。
+func (s *Service) ReadEAHealth(ctx context.Context, q Querier, realmID *int64) *Obj {
+	return s.readEAHealth(ctx, q, realmID)
+}
+
+// writeEAHealth 对齐 mount_health.write_ea_health。payload 用
+// 有序 Obj：Python 侧 dict 构造序为 ok/checked_at/error/
+// playback_node/mounts，落库字符串逐字对齐。
+func (s *Service) writeEAHealth(ctx context.Context, q Querier, payload *Obj, realmID *int64) error {
 	text := pyJSONDumps(payload)
 	return s.setRealmConfig(ctx, q, "emby_managed_mounts_health", text, realmID, "EA 视角的挂载体检结果")
 }
@@ -302,10 +311,12 @@ func (s *Service) RefreshMountHealth(ctx context.Context, q Querier, baseURL str
 	res := s.nodeGetEA(ctx, baseURL, s.eaFetchTimeout())
 	if res.OK {
 		data := res.Data
-		payload := map[string]any{
-			"ok": true, "checked_at": data["checked_at"], "error": "",
-			"playback_node": data["playback_node"], "mounts": anyOr(data["mounts"], []any{}),
-		}
+		payload := NewObj().
+			Set("ok", true).
+			Set("checked_at", data["checked_at"]).
+			Set("error", "").
+			Set("playback_node", data["playback_node"]).
+			Set("mounts", anyOr(data["mounts"], []any{}))
 		if err := s.writeEAHealth(ctx, q, payload, rid); err != nil {
 			return nil, err
 		}
@@ -327,10 +338,12 @@ func (s *Service) RefreshMountHealth(ctx context.Context, q Querier, baseURL str
 	prevChecked, _ := previous.Get("checked_at")
 	prevNode, _ := previous.Get("playback_node")
 	prevMounts, _ := previous.Get("mounts")
-	payload := map[string]any{
-		"ok": false, "checked_at": prevChecked, "error": errText,
-		"playback_node": prevNode, "mounts": anyOr(prevMounts, []any{}),
-	}
+	payload := NewObj().
+		Set("ok", false).
+		Set("checked_at", prevChecked).
+		Set("error", errText).
+		Set("playback_node", prevNode).
+		Set("mounts", anyOr(prevMounts, []any{}))
 	if err := s.writeEAHealth(ctx, q, payload, rid); err != nil {
 		return nil, err
 	}

@@ -49,7 +49,7 @@ type Facade struct {
 	Entitlements *UnavailableCap
 	Accounts     *UnavailableCap
 	Codes        *UnavailableCap
-	Governance   *UnavailableCap
+	Governance   *GovernanceCap
 	Users        *UsersCap
 	Tmdb         *UnavailableCap
 	Library      *UnavailableCap
@@ -68,7 +68,7 @@ func New(pool *pgxpool.Pool, log *slog.Logger, pluginID string) *Facade {
 	f.Entitlements = &UnavailableCap{name: "entitlements"}
 	f.Accounts = &UnavailableCap{name: "accounts"}
 	f.Codes = &UnavailableCap{name: "codes"}
-	f.Governance = &UnavailableCap{name: "governance"}
+	f.Governance = &GovernanceCap{f: f}
 	f.Users = &UsersCap{f: f}
 	f.Tmdb = &UnavailableCap{name: "tmdb"}
 	f.Library = &UnavailableCap{name: "library"}
