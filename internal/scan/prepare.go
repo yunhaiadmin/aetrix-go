@@ -948,7 +948,12 @@ func (c *ScanContext) emitBatchOnce(batch []*Pending) error {
 			continue
 		}
 		if err := c.processOne(tx, p); err != nil {
-			return err
+			// L-051 定位手段：批失败必须直接报出 culprit pending
+			//（guid＋路径＋改名标记），不许再出现“撞了但不知道
+			// 哪条语句/哪个文件”的局面。%w 保留 errBatchConflict
+			// 与死锁判定链。
+			return fmt.Errorf("emitBatch guid=%s path=%s type=%s renamed=%v: %w",
+				p.GUID, p.SF.Path, p.ItemType, p.Renamed, err)
 		}
 	}
 	if err := c.storeDirStates(tx); err != nil {
