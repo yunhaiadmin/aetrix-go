@@ -137,6 +137,20 @@ func TestRouteShapes(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("DELETE ping: %d, want 405", rec.Code)
 	}
+	// DV-37：HEAD 对全部 GET 路由回 405（FastAPI 0.162/Starlette
+	// 1.10 口径）——静态面、GET+POST 混合面、登录面、流面各取代表，
+	// 方法检查先于鉴权，无凭据亦 405。
+	for _, p := range []string{
+		"/System/Info", "/emby/System/Ping", "/Users/AuthenticateByName",
+		"/Users/Me", "/Users/2/Policy", "/Items/x/IntroMarkers",
+		"/DisplayPreferences/users", "/Sessions",
+		"/emby/Videos/abc/stream", "/Items/abc/File",
+	} {
+		rec = doReq(s, "HEAD", p)
+		if rec.Code != http.StatusMethodNotAllowed || rec.Body.String() != `{"detail":"Method Not Allowed"}` {
+			t.Fatalf("HEAD %s: %d %s, want 405 Method Not Allowed", p, rec.Code, rec.Body.String())
+		}
+	}
 	// 需鉴权端点无凭据 → 401 {"detail":"Invalid access token"}
 	// （无候选令牌时不触 DB）。
 	for _, p := range []string{"/System/Endpoint", "/Plugins", "/Branding/Logo", "/Users/Me", "/api/danmu/abc", "/Users/2/Policy"} {

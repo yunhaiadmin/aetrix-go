@@ -742,10 +742,12 @@ type loginResponse struct {
 
 // handleAuthenticateByName 是登录端点本体。
 //
-// GET/HEAD：Python 侧登录路径只注册了 POST，GET/HEAD 会按路径
+// GET：Python 侧登录路径只注册了 POST，GET 会按路径
 // 匹配落到 get_user（/Users/{user_id}，user_id 为字面段
 // "AuthenticateByName"/"authenticatebyname"）——此处同口径委托
-// handleGetUser（先走同一鉴权）。
+// handleGetUser（先走同一鉴权）。HEAD 在 Python 侧落到该
+// GET-only 路由回 405，Go 侧已由路由方法集拦下（DV-37），
+// 不进本 handler。
 //
 // POST 顺序与 Python 逐项同序：body 解析（422/400/500）→
 // 用户名/密码提取（真值非字符串 Username 在此 500）→ 滑动窗口
@@ -755,7 +757,7 @@ type loginResponse struct {
 // → 成功日志 → 防共享轨迹 → 锁定清零 → 成功响应。
 func (s *Server) handleAuthenticateByName(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+	if r.Method == http.MethodGet {
 		user, status, detail := s.shared.Authenticate(ctx, r)
 		if user == nil {
 			writeDetail(w, status, detail)

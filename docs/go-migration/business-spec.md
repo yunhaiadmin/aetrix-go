@@ -284,7 +284,8 @@
 | DV-23 | realms 无服时 Go 只读近似、Python 建默认服行兜底 | 生产恒有服行未触发 | 归 **S5（F10）**：补齐 ensure_default_realm 建行行为 |
 | DV-31 | license 畸形令牌边角 reason 可能不同 | 正常令牌不触发 | 归 **S5（F10/G9）**顺手收口 |
 | DV-33 | 令牌校验 5 秒正结论缓存（吊销可见延迟上界） | 第 5 步登记「灰度观察后定」 | 归 **S2**：收敛校验实现时按 §8 强化处置，结果回写登记 |
-| DV-37 | HEAD 框架级偏差 | 见 R-1 | parent 定 |
+| DV-37 | HEAD 框架级偏差 | 见 R-1 | **已收口（2026-12-02，proto 侧对齐小 PR）**：取证——cedar 锁版 fastapi 0.162.0/starlette 1.10.0 下 FastAPI GET 路由对 HEAD 回 405（框架探针实测：`@get`、`api_route(methods=["GET"])` 均 405；显式含 HEAD 才 200；裸 Starlette Route 仍自动 HEAD、但协议面无此注册形态）；运行期有效路由表 EA 277 条/EM 350 条 methods 零 HEAD。逐族结论：emby_router 全部族（api/compat/media/search/node/panel）＋三 installer 替换族（image/session/mount，均 `router.get` 注册）＋stream 族（stream/File/字幕/HLS）＋PlayPreflight，GET 与 GET+POST 混合面 HEAD 全 405，无一族保留 HEAD（image handler 内 `method in (GET, HEAD)` 是路由层 405 之前的旧宽容、现行不可达）。biz 侧已于 S1 落地（§13.1）；proto 侧本片落地：`getOnly()` 去 HEAD＋Ping/AuthenticateByName/Policy/IntroMarkers/DisplayPreferences 五处显式方法集去 HEAD，方法检查在鉴权前、回 FastAPI 形 405；对拍新增 X 轮 18 例（s7-cases-head.json）覆盖静态/登录/用户读/会话/播放/流/字幕/File/Download 各族＋HEAD 后 GET 不受影响对照。**新发现（同问题残面）**：readapi（第 2 步）同样 GET+HEAD 并行（readapi.go 方法闸含 HEAD、images.go 有 HEAD 专门处理，条目图片面在此）——不在本片红线内，登记 DV-85 待 parent 另开小片对齐 |
+| DV-85 | readapi HEAD 口径同 DV-37 未对齐（GET+HEAD 并行、条目图片面含 HEAD 专门处理） | DV-37 对齐片取证顺带发现（2026-12-02） | 待 parent 另开小片：readapi 方法闸去 HEAD＋images 对齐 Python 405，图片面对拍随第 2 步 harness |
 | DV-38 | 活路径夹具不可达（Drive/fast302/exists） | 本步同类问题（MP/TG/支付出站） | 全步统一：录制桩对拍＋接灰度生产同口径复验 |
 | DV-41 | playback_risk redirect_302 计数器未移植（仅风险统计、无响应面） | 仍开口 | 建议接受不搬、随 **S5** 登记关闭 |
 | DV-27/28/29/30/32/34/36/42 | 已接受/文档性/边角类 | 第 5 步已处置 | 本步不重开；S2 不复议 DV-32（限流逐字复刻为准） |
