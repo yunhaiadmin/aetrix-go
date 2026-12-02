@@ -116,6 +116,9 @@ type payload struct {
 	EnqueuedAt    float64  `json:"enqueued_at"`
 	LimitPrefixes []string `json:"limit_prefixes"`
 	Targeted      bool     `json:"targeted"`
+	// ScrapePolicy 是 S5a 的载荷扩展：管理端库级重刮（rescrape）
+	// 的本轮 policy 覆盖，缺省空 = 用库配置。
+	ScrapePolicy string `json:"scrape_policy,omitempty"`
 }
 
 // task 是一条进程内扫描任务（QUEUED 或 RUNNING）。
@@ -366,6 +369,9 @@ func (r *Runner) taskFromPayload(ctx context.Context, raw string) (*task, error)
 		return nil, fmt.Errorf("库 %d 不存在", p.LibraryID)
 	}
 	snap := scan.SnapshotOf(lib, p.ForceFull)
+	if p.ScrapePolicy != "" {
+		snap.ScrapePolicy = scan.NormalizeScrapePolicy(p.ScrapePolicy)
+	}
 	if p.Targeted || len(p.LimitPrefixes) > 0 {
 		snap.Targeted = true
 		snap.LimitPrefixes = p.LimitPrefixes
@@ -407,6 +413,11 @@ func (r *Runner) enqueue(t *task) {
 func mergeSnapshots(dst, src *scan.Snapshot) {
 	if src.ForceFull {
 		dst.ForceFull = true
+	}
+	// S5a：scrape_policy 先到先得（对齐 Redis dedup 的先入队优先）：
+	// dst 未设（空）时取 src 的，已设则保留。
+	if dst.ScrapePolicy == "" && src.ScrapePolicy != "" {
+		dst.ScrapePolicy = src.ScrapePolicy
 	}
 	if !src.Targeted {
 		dst.Targeted = false

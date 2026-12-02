@@ -1,0 +1,1088 @@
+package biz
+
+// 刮削补全治理（api/admin_scrape.py 的 enrich-* 与 probe 段 +
+// enrich_worker 的 stats/progress/tuning/night/fields 口径）。
+// 进程内段（stages/throughput/mount_io/豆瓣封禁）在 biz 恒为新启
+// 形态，与新启 Python 一致（登记 §17）。
+
+import (
+	"context"
+	"math"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---- tuning（_ENRICH_TUNING_SPECS） ----
+
+type tuningSpec struct {
+	key, envName, def, kind string
+	minimum                 *int64
+	envOnly                 bool
+	desc                    string
+}
+
+func i64p(v int64) *int64 { return &v }
+
+var tuningSpecs = []tuningSpec{
+	{"enrich_workers", "ENRICH_WORKERS", "8", "workers", nil, true,
+		"补全 worker 线程数（环境变量专供，默认 8，上限 16；改完需重启 worker；面板只读）"},
+	{"enrich_batch", "ENRICH_BATCH", "200", "int", i64p(10), true,
+		"每批认领条数（环境变量专供，默认 200，下限 10；面板只读）"},
+	{"enrich_tmdb_batch", "ENRICH_TMDB_BATCH", "1", "flag1", nil, true,
+		"TMDB 批量开关：1=批量调 batch_search/batch_details，0=逐条原逻辑"},
+	{"enrich_max_attempts", "ENRICH_MAX_ATTEMPTS", "5", "int", i64p(1), false,
+		"异常失败重试上限次数（资料不全的退避基数见下一项）"},
+	{"enrich_retry_base_sec", "ENRICH_RETRY_BASE_SEC", "60", "int", i64p(10), false,
+		"重试退避基数（秒）：按 60s×2ⁿ 指数退避"},
+	{"enrich_claim_lease_sec", "ENRICH_CLAIM_LEASE_SEC", "900", "int", i64p(60), false,
+		"认领租约（秒）：worker 停滞超过租约即视为死亡、由 janitor 回收"},
+	{"enrich_episode_day_quota", "", "2000", "int", i64p(0), false,
+		"白天单集日配额（配额制开时生效；夜间窗口内不限；设 0 = 回到夜间禁令制）"},
+	{"enrich_episode_quota_mode", "", "1", "flag1", nil, false,
+		"单集认领配额制开关（链路规划 Step 3）：1=白天单集按日配额认领（夜间不限；默认），0=夜间窗口禁令制（行为与 Step 3 前一致）"},
+	{"enrich_none_reschedule_days", "", "14", "int", i64p(1), false,
+		"【Step 4】none 条目自动回捞周期（天）：enrich_none_auto_reschedule=1 时生效，开关关闭时改这里不影响实际行为（新剧 TMDB 上架常滞后数天到数周，14 天把最坏等待减半；存量仅数十条，配额可忽略）"},
+	{"enrich_none_max_reschedules", "", "6", "int", i64p(1), false,
+		"【Step 4】none 条目自动回捞轮数上限：达到上限的行永久保留 done，不再被 janitor 自动捞回（防搜不中的冷门条目无限空转；6 轮 × 14 天约覆盖 12 周，TMDB 滞后上架的大多数能赶上）"},
+	{"enrich_none_longtail_days", "", "30", "int", i64p(1), false,
+		"none 条目达到回捞轮数上限后的长尾周期（天）：达上限不再永久终态，过本周期仍由 janitor 回捞（轮数继续累加、周期恒定），TMDB 滞后数月才上架的条目仍有机会被重新搜到"},
+	{"enrich_dirty_done_patrol", "", "1", "flag1", nil, false,
+		"done 条目干净度巡检开关：1=开（janitor 每日一轮，无海报/无 tmdb 绑定/绑错的 done 剧/电影自动重排，错绑同时清 tmdb_id；默认），0=关"},
+	{"enrich_none_auto_reschedule", "", "1", "flag1", nil, false,
+		"【Step 4】none 条目定时自动回捞开关：1=开（超周期的 done+none 剧/电影由 janitor 按最旧优先、单轮 2000 条翻回 pending；资料不全 5 次后转 done+none 而非 failed；默认），0=关（行为与 Step 4 前完全一致）"},
+	{"enrich_failed_reschedule_days", "", "30", "int", i64p(1), false,
+		"【WS1/T1】failed 条目自动回捞周期（天）：enrich_failed_auto_reschedule=1 时生效，开关关闭时改这里不影响实际行为"},
+	{"enrich_failed_max_reschedules", "", "3", "int", i64p(1), false,
+		"【WS1/T1】failed 条目自动回捞轮数上限：达到上限的行永久保留 failed，不再被 janitor 自动捞回（防异常风暴无限空转）"},
+	{"enrich_failed_auto_reschedule", "", "1", "flag1", nil, false,
+		"【WS1/T1】failed 条目定时自动回捞开关：1=开（超周期的 failed 由 janitor 按最旧优先、单轮 2000 条翻回 pending，轮数上限见上一项；默认），0=关（行为与改前完全一致——failed 只进不出）"},
+	{"enrich_field_completeness", "", "1", "flag1", nil, false,
+		"【Step 5】完成口径字段级开关：1=开（核心字段齐但缺简介/类型/演员的条目进低优先级队列补一轮，priority=-10，天然排后；每条最多多跑一轮，补完无论拿到与否直接终态化，不反复重刮；默认），0=关（口径=旧的「标题/年份/海报三者有其二」）"},
+}
+
+func tuningSpecByKey(key string) *tuningSpec {
+	for i := range tuningSpecs {
+		if tuningSpecs[i].key == key {
+			return &tuningSpecs[i]
+		}
+	}
+	return nil
+}
+
+// parseTuningValue 对齐 _parse_tuning_value。
+func parseTuningValue(spec *tuningSpec, raw string) any {
+	switch spec.kind {
+	case "workers":
+		v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			v = 0
+		}
+		if v > 0 {
+			if v < 1 {
+				v = 1
+			}
+			if v > 16 {
+				v = 16
+			}
+			return v
+		}
+		return int64(8)
+	case "flag1":
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if low == "true" || low == "1" {
+			return true
+		}
+		if low == "false" || low == "0" {
+			return false
+		}
+		return raw == "1"
+	default: // int
+		v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			v, _ = strconv.ParseInt(spec.def, 10, 64)
+		}
+		if spec.minimum != nil && v < *spec.minimum {
+			v = *spec.minimum
+		}
+		return v
+	}
+}
+
+// tuningConfig 对齐 _enrich_tuning_config + get_enrich_tuning_config。
+func (s *Server) tuningConfig(ctx context.Context) *PyObj {
+	values := newPyObj()
+	raws := newPyObj()
+	fromEnv := newPyObj()
+	for _, spec := range tuningSpecs {
+		envRaw := ""
+		if spec.envName != "" {
+			envRaw = os.Getenv(spec.envName)
+		}
+		taken := strings.TrimSpace(envRaw) != ""
+		var raw string
+		switch {
+		case spec.envOnly:
+			if taken {
+				raw = strings.TrimSpace(envRaw)
+			} else {
+				raw = spec.def
+			}
+			fromEnv.withKV(spec.key, taken)
+		case taken:
+			if spec.kind == "flag1" {
+				raw = envRaw
+			} else {
+				raw = strings.TrimSpace(envRaw)
+			}
+			fromEnv.withKV(spec.key, true)
+		default:
+			raw = s.cfgFresh(ctx, spec.key, spec.def)
+			fromEnv.withKV(spec.key, false)
+		}
+		raws.withKV(spec.key, raw)
+		values.withKV(spec.key, parseTuningValue(&spec, raw))
+	}
+	envOnly := []any{}
+	order := []any{}
+	defaults := newPyObj()
+	descs := newPyObj()
+	envNames := newPyObj()
+	for _, spec := range tuningSpecs {
+		if spec.envOnly {
+			envOnly = append(envOnly, spec.key)
+		}
+		order = append(order, spec.key)
+		defaults.withKV(spec.key, spec.def)
+		descs.withKV(spec.key, spec.desc)
+		if spec.envName == "" {
+			envNames.withKV(spec.key, nil)
+		} else {
+			envNames.withKV(spec.key, spec.envName)
+		}
+	}
+	return newPyObj().
+		withKV("values", values).
+		withKV("raw", raws).
+		withKV("from_env", fromEnv).
+		withKV("env_only", envOnly).
+		withKV("restart_required", []any{"enrich_workers"}).
+		withKV("order", order).
+		withKV("defaults", defaults).
+		withKV("descriptions", descs).
+		withKV("env_names", envNames)
+}
+
+func (s *Server) tuningValue(ctx context.Context, key string) any {
+	spec := tuningSpecByKey(key)
+	if spec == nil {
+		return nil
+	}
+	envRaw := ""
+	if spec.envName != "" {
+		envRaw = os.Getenv(spec.envName)
+	}
+	taken := strings.TrimSpace(envRaw) != ""
+	var raw string
+	switch {
+	case spec.envOnly:
+		if taken {
+			raw = strings.TrimSpace(envRaw)
+		} else {
+			raw = spec.def
+		}
+	case taken:
+		if spec.kind == "flag1" {
+			raw = envRaw
+		} else {
+			raw = strings.TrimSpace(envRaw)
+		}
+	default:
+		raw = s.cfgFresh(ctx, key, spec.def)
+	}
+	return parseTuningValue(spec, raw)
+}
+
+// dbPoolConfig 对齐 db_pool_config（biz 进程按自身 env 计算）。
+func dbPoolConfig() *PyObj {
+	roleDefault := int64(25)
+	if os.Getenv("AETRIX_ROLE") == "api" {
+		roleDefault = 45
+	}
+	poolSize := envIntOr("DB_POOL_SIZE", roleDefault, 1)
+	maxOverflow := envIntOr("DB_MAX_OVERFLOW", 10, 0)
+	dbType := os.Getenv("DATABASE_TYPE")
+	if dbType == "" {
+		dbType = "postgresql"
+	}
+	return newPyObj().
+		withKV("pool_size", poolSize).
+		withKV("max_overflow", maxOverflow).
+		withKV("from_env", os.Getenv("DB_POOL_SIZE") != "").
+		withKV("env_name", "DB_POOL_SIZE").
+		withKV("default", roleDefault).
+		withKV("database_type", dbType).
+		withKV("restart_required", true)
+}
+
+// envIntOr 对齐 env_int(name, def, min)：解析失败回默认、下限钳制。
+func envIntOr(name string, def, min int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return def
+	}
+	if v < min {
+		return min
+	}
+	return v
+}
+
+// ---- 夜间窗口 / 单集分项 ----
+
+const (
+	cfgNightOnly  = "enrich_episode_night_only"
+	cfgNightStart = "enrich_night_start"
+	cfgNightEnd   = "enrich_night_end"
+	cfgNightTZ    = "enrich_night_tz"
+)
+
+var nightTZOptions = []string{"Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore",
+	"Asia/Hong_Kong", "Europe/London", "Europe/Paris", "America/New_York",
+	"America/Los_Angeles", "Australia/Sydney", "UTC"}
+
+// parseHHMM 对齐 _parse_hhmm。
+func parseHHMM(raw *string, def string) string {
+	if raw == nil {
+		return def
+	}
+	parts := strings.Split(*raw, ":")
+	if len(parts) != 2 {
+		return def
+	}
+	h, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	m, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || h < 0 || h >= 24 || m < 0 || m >= 60 {
+		return def
+	}
+	return twoDigit(h) + ":" + twoDigit(m)
+}
+
+func twoDigit(n int) string {
+	if n < 10 {
+		return "0" + strconv.Itoa(n)
+	}
+	return strconv.Itoa(n)
+}
+
+// parseTZName 对齐 _parse_tz：候选 (name, default, "UTC") 依次试。
+func parseTZName(name *string, def string) string {
+	candidates := []string{}
+	if name != nil {
+		candidates = append(candidates, *name)
+	}
+	candidates = append(candidates, def, "UTC")
+	for _, c := range candidates {
+		if _, err := time.LoadLocation(c); err == nil {
+			return c
+		}
+	}
+	return "UTC"
+}
+
+type nightCfg struct {
+	Enabled  bool
+	Start    string
+	End      string
+	TZ       string
+	FromEnv  bool
+	InWindow bool
+}
+
+// episodeNightConfig 对齐 _episode_night_config（鲜读）。
+func (s *Server) episodeNightConfig(ctx context.Context) nightCfg {
+	envStart := strings.TrimSpace(os.Getenv("ENRICH_NIGHT_START"))
+	envEnd := strings.TrimSpace(os.Getenv("ENRICH_NIGHT_END"))
+	envTZ := strings.TrimSpace(os.Getenv("ENRICH_NIGHT_TZ"))
+	fromEnv := envStart != "" || envEnd != "" || envTZ != ""
+	enabled := true
+	{
+		raw := strings.TrimSpace(strings.ToLower(
+			s.cfgFresh(ctx, cfgNightOnly, "1")))
+		enabled = raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+	}
+	var start, end, tz string
+	if fromEnv {
+		var p *string
+		if envStart != "" {
+			p = &envStart
+		}
+		start = parseHHMM(p, "02:00")
+		p = nil
+		if envEnd != "" {
+			p = &envEnd
+		}
+		end = parseHHMM(p, "06:00")
+		p = nil
+		if envTZ != "" {
+			p = &envTZ
+		}
+		tz = parseTZName(p, "Asia/Shanghai")
+	} else {
+		st := s.cfgFresh(ctx, cfgNightStart, "02:00")
+		start = parseHHMM(&st, "02:00")
+		en := s.cfgFresh(ctx, cfgNightEnd, "06:00")
+		end = parseHHMM(&en, "06:00")
+		tzv := s.cfgFresh(ctx, cfgNightTZ, "Asia/Shanghai")
+		tz = parseTZName(&tzv, "Asia/Shanghai")
+	}
+	cfg := nightCfg{Enabled: enabled, Start: start, End: end, TZ: tz, FromEnv: fromEnv}
+	cfg.InWindow = inNightWindow(time.Now(), start, end, tz)
+	return cfg
+}
+
+// inNightWindow 对齐 _in_night_window：naive 本地时刻转目标时区比对。
+func inNightWindow(now time.Time, start, end, tzName string) bool {
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		loc = time.UTC
+	}
+	t := now.In(loc)
+	cur := t.Hour()*60 + t.Minute()
+	s := hhmmMinutes(start)
+	e := hhmmMinutes(end)
+	if s <= e {
+		return cur >= s && cur < e
+	}
+	return cur >= s || cur < e
+}
+
+func hhmmMinutes(s string) int {
+	parts := strings.Split(s, ":")
+	h, _ := strconv.Atoi(parts[0])
+	m, _ := strconv.Atoi(parts[1])
+	return h*60 + m
+}
+
+func (s *Server) hEnrichEpisodeNightGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	cfg := s.episodeNightConfig(r.Context())
+	tzOpts := []any{}
+	for _, t := range nightTZOptions {
+		tzOpts = append(tzOpts, t)
+	}
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("enabled", cfg.Enabled).
+		withKV("night_start", cfg.Start).
+		withKV("night_end", cfg.End).
+		withKV("night_tz", cfg.TZ).
+		withKV("from_env", cfg.FromEnv).
+		withKV("in_window", cfg.InWindow).
+		withKV("defaults", newPyObj().
+			withKV("enabled", true).
+			withKV("night_start", "02:00").
+			withKV("night_end", "06:00").
+			withKV("night_tz", "Asia/Shanghai")).
+		withKV("tz_options", tzOpts))
+}
+
+func (s *Server) hEnrichEpisodeNightSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	fields, ok := validateFields(w, body, []fieldSpec{
+		optBoolField("enabled"),
+		defStrField("night_start", "02:00", 0, -1),
+		defStrField("night_end", "06:00", 0, -1),
+		optStrField("night_tz", -1),
+	})
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var enabled bool
+	if v := fields["enabled"]; v != nil {
+		enabled = v.(bool)
+	} else {
+		enabled = s.episodeNightConfig(ctx).Enabled
+	}
+	start := parseHHMM(strPtr(fields["night_start"].(string)), "02:00")
+	end := parseHHMM(strPtr(fields["night_end"].(string)), "06:00")
+	var tzPtr *string
+	if v := fields["night_tz"]; v != nil {
+		t := v.(string)
+		tzPtr = &t
+	}
+	tz := parseTZName(tzPtr, "Asia/Shanghai")
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.storeWriteDesc(ctx, tx, map[string]string{
+		cfgNightOnly:  b01(enabled),
+		cfgNightStart: start,
+		cfgNightEnd:   end,
+		cfgNightTZ:    tz,
+	}, map[string]string{
+		cfgNightOnly:  "单集仅夜间刮削开关（白天只刮顶层条目）",
+		cfgNightStart: "夜间窗口开始（HH:MM，按 enrich_night_tz 时区解释）",
+		cfgNightEnd:   "夜间窗口结束（HH:MM，按 enrich_night_tz 时区解释）",
+		cfgNightTZ:    "夜间窗口时区（IANA 时区名，如 Asia/Shanghai）",
+	}); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	// 对齐 save_enrich_episode_night：返回 {success, **cfg}，
+	// 不带 GET 的 defaults/tz_options 节。
+	cfg := s.episodeNightConfig(ctx)
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("enabled", cfg.Enabled).
+		withKV("night_start", cfg.Start).
+		withKV("night_end", cfg.End).
+		withKV("night_tz", cfg.TZ).
+		withKV("from_env", cfg.FromEnv).
+		withKV("in_window", cfg.InWindow))
+}
+
+func strPtr(s string) *string { return &s }
+
+// episodeFieldResolve 对齐 _episode_field_config 的 _resolve。
+func (s *Server) episodeFieldResolve(ctx context.Context, envName, key string) bool {
+	envRaw := os.Getenv(envName)
+	low := strings.ToLower(envRaw)
+	if low != "" && low != "0" && low != "false" && low != "no" && low != "off" {
+		return true
+	}
+	if low == "0" || low == "false" || low == "no" || low == "off" {
+		return false
+	}
+	return truthyDefault(s.cfgFresh(ctx, key, "1"), true)
+}
+
+func (s *Server) episodeFieldsConfig(ctx context.Context) (title, overview, still, fromEnv bool) {
+	fromEnv = os.Getenv("ENRICH_EPISODE_TITLE") != "" ||
+		os.Getenv("ENRICH_EPISODE_OVERVIEW") != "" ||
+		os.Getenv("ENRICH_EPISODE_STILL") != ""
+	return s.episodeFieldResolve(ctx, "ENRICH_EPISODE_TITLE", "enrich_episode_title"),
+		s.episodeFieldResolve(ctx, "ENRICH_EPISODE_OVERVIEW", "enrich_episode_overview"),
+		s.episodeFieldResolve(ctx, "ENRICH_EPISODE_STILL", "enrich_episode_still"),
+		fromEnv
+}
+
+func (s *Server) hEnrichEpisodeFieldsGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	title, overview, still, fromEnv := s.episodeFieldsConfig(r.Context())
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("title", title).
+		withKV("overview", overview).
+		withKV("still", still).
+		withKV("from_env", fromEnv).
+		withKV("defaults", newPyObj().
+			withKV("title", true).
+			withKV("overview", true).
+			withKV("still", true)))
+}
+
+func (s *Server) hEnrichEpisodeFieldsSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	fields, ok := validateFields(w, body, []fieldSpec{
+		boolField("title", true),
+		boolField("overview", true),
+		boolField("still", true),
+	})
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.storeWriteDesc(ctx, tx, map[string]string{
+		"enrich_episode_title":    b01(fields["title"].(bool)),
+		"enrich_episode_overview": b01(fields["overview"].(bool)),
+		"enrich_episode_still":    b01(fields["still"].(bool)),
+	}, map[string]string{
+		"enrich_episode_title":    "单集刮削：是否写入单集标题（默认开）",
+		"enrich_episode_overview": "单集刮削：是否写入单集简介（默认开）",
+		"enrich_episode_still":    "单集刮削：是否写入单集剧照（默认开）",
+	}); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	// 对齐 save_enrich_episode_fields：返回 {success, **cfg}，
+	// 不带 GET 的 defaults 节。
+	title, overview, still, fromEnv := s.episodeFieldsConfig(ctx)
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("title", title).
+		withKV("overview", overview).
+		withKV("still", still).
+		withKV("from_env", fromEnv))
+}
+
+// ---- enrich tuning GET/PUT ----
+
+func (s *Server) hEnrichTuningGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	ctx := r.Context()
+	out := newPyObj()
+	out.withKV("success", true)
+	cfg := s.tuningConfig(ctx)
+	for _, k := range cfg.Keys {
+		v, _ := cfg.Get(k)
+		out.withKV(k, v)
+	}
+	out.withKV("db_pool", dbPoolConfig())
+	out.withKV("episode_quota", s.episodeQuotaStatus(ctx))
+	writeJSON(w, http.StatusOK, out)
+}
+
+// episodeQuotaStatus 对齐 enrich_episode_quota_status（豆瓣封禁进程
+// 内状态 biz 恒未封禁）。
+func (s *Server) episodeQuotaStatus(ctx context.Context) *PyObj {
+	mode := s.tuningValue(ctx, "enrich_episode_quota_mode").(bool)
+	quota := s.tuningValue(ctx, "enrich_episode_day_quota").(int64)
+	now := time.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	var used int64
+	_ = s.pool.QueryRow(ctx, `
+SELECT count(*) FROM emby_items
+WHERE item_type = 'episode' AND enrich_claimed_at >= $1`, midnight).Scan(&used)
+	night := s.episodeNightConfig(ctx)
+	effective := quota
+	allowed := !mode || !night.Enabled || night.InWindow || used < effective
+	return newPyObj().
+		withKV("mode", mode).
+		withKV("day_quota", quota).
+		withKV("used_today", used).
+		withKV("banned", false).
+		withKV("effective_quota", effective).
+		withKV("night_enabled", night.Enabled).
+		withKV("in_window", night.InWindow).
+		withKV("episode_allowed_now", allowed)
+}
+
+func (s *Server) hEnrichTuningSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	fields, ok := validateFields(w, body, []fieldSpec{dictField("values", false)})
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	valuesObj, _ := fields["values"].(*PyObj)
+	var unknown []string
+	if valuesObj != nil {
+		for _, k := range valuesObj.Keys {
+			if tuningSpecByKey(k) == nil {
+				unknown = append(unknown, k)
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		writeDetail(w, http.StatusBadRequest, "未知参数: "+strings.Join(unknown, ", "))
+		return
+	}
+	if valuesObj != nil && len(valuesObj.Keys) > 0 {
+		values := map[string]string{}
+		descs := map[string]string{}
+		for _, k := range valuesObj.Keys {
+			spec := tuningSpecByKey(k)
+			if spec.envOnly {
+				continue
+			}
+			raw, _ := valuesObj.Get(k)
+			parsed := parseTuningValue(spec, pyRawText(raw))
+			switch pv := parsed.(type) {
+			case bool:
+				values[k] = b01(pv)
+			case int64:
+				values[k] = strconv.FormatInt(pv, 10)
+			}
+			descs[k] = spec.desc
+		}
+		if len(values) > 0 {
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				s.acctSecDetail(w, err)
+				return
+			}
+			defer tx.Rollback(ctx)
+			if _, err := s.storeWriteDesc(ctx, tx, values, descs); err != nil {
+				s.acctSecDetail(w, err)
+				return
+			}
+			if err := tx.Commit(ctx); err != nil {
+				s.acctSecDetail(w, err)
+				return
+			}
+		}
+	}
+	out := newPyObj()
+	out.withKV("success", true)
+	cfg := s.tuningConfig(ctx)
+	for _, k := range cfg.Keys {
+		v, _ := cfg.Get(k)
+		out.withKV(k, v)
+	}
+	out.withKV("db_pool", dbPoolConfig())
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- enrich stats / progress ----
+
+const visibleItems = `deleted_at IS NULL AND merged_into_id IS NULL`
+
+func (s *Server) statusCounts(ctx context.Context, column string) (*PyObj, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT COALESCE(`+column+`, 'unknown'), count(id)
+FROM emby_items WHERE `+visibleItems+` GROUP BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := newPyObj()
+	for rows.Next() {
+		var status string
+		var n int64
+		if rows.Scan(&status, &n) == nil {
+			out.withKV(status, n)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Server) hEnrichNoneStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	ctx := r.Context()
+	byType := newPyObj()
+	var total int64
+	rows, err := s.pool.Query(ctx, `
+SELECT COALESCE(item_type, 'unknown'), count(id)
+FROM emby_items
+WHERE enrich_status = 'done' AND metadata_source = 'none'
+AND tmdb_id IS NULL AND `+visibleItems+`
+GROUP BY 1`)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		var n int64
+		if rows.Scan(&t, &n) == nil {
+			byType.withKV(t, n)
+			total += n
+		}
+	}
+	rows.Close()
+	days := s.tuningValue(ctx, "enrich_none_reschedule_days").(int64)
+	maxRounds := s.tuningValue(ctx, "enrich_none_max_reschedules").(int64)
+	longtailDays := s.tuningValue(ctx, "enrich_none_longtail_days").(int64)
+	now := nowNaive()
+	cutoff := now.AddDate(0, 0, -int(days))
+	longtailCutoff := now.AddDate(0, 0, -int(longtailDays))
+	var reschedulable int64
+	err = s.pool.QueryRow(ctx, `
+SELECT count(*) FROM emby_items
+WHERE enrich_status = 'done' AND deleted_at IS NULL
+AND (metadata_source = 'none' OR metadata_source IS NULL)
+AND (poster_path IS NULL OR poster_path = '')
+AND (primary_image_url IS NULL OR primary_image_url = '')
+AND tmdb_id IS NULL
+AND item_type IN ('series', 'movie')
+AND (COALESCE(file_fingerprint, '') <> '' OR (
+item_type = 'series' AND EXISTS (
+SELECT 1 FROM emby_items c
+WHERE c.series_id = emby_items.id
+AND c.item_type = 'episode'
+AND c.deleted_at IS NULL AND c.merged_into_id IS NULL
+AND COALESCE(c.file_fingerprint, '') <> '')))
+AND merged_into_id IS NULL
+AND metadata_locked IS NOT TRUE
+AND manual_unbound IS NOT TRUE
+AND ((COALESCE(enrich_none_reschedules, 0) < $1
+AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $2))
+OR (COALESCE(enrich_none_reschedules, 0) >= $1
+AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $3)))`,
+		maxRounds, cutoff, longtailCutoff).Scan(&reschedulable)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	var leak int64
+	err = s.pool.QueryRow(ctx, `
+SELECT count(*) FROM emby_items
+WHERE enrich_status = 'done' AND metadata_source IS NULL
+AND tmdb_id IS NULL
+AND (poster_path IS NULL OR poster_path = '')
+AND (primary_image_url IS NULL OR primary_image_url = '')
+AND item_type IN ('series', 'movie')
+AND COALESCE(file_fingerprint, '') <> ''
+AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+AND deleted_at IS NULL`).Scan(&leak)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("by_type", byType).
+		withKV("total", total).
+		withKV("reschedulable_now", reschedulable).
+		withKV("leak_null_source_noposter", leak).
+		withKV("cycle_days", days).
+		withKV("max_rounds", maxRounds).
+		withKV("longtail_days", longtailDays).
+		withKV("auto_reschedule_enabled",
+			s.tuningValue(ctx, "enrich_none_auto_reschedule").(bool)).
+		withKV("batch_limit", int64(2000)))
+}
+
+func (s *Server) hEnrichFieldStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	ctx := r.Context()
+	base := `enrich_status = 'done'
+AND metadata_source IS NOT NULL AND metadata_source <> 'none'
+AND item_type IN ('series', 'movie')
+AND merged_into_id IS NULL AND deleted_at IS NULL`
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM emby_items WHERE `+base).Scan(&total); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	missing := newPyObj()
+	rates := newPyObj()
+	defs := []struct {
+		key string
+		sql string
+	}{
+		{"title", `(name IS NULL OR trim(name) = '')`},
+		{"year", `production_year IS NULL`},
+		{"poster", `(poster_path IS NULL OR trim(poster_path) = '')
+AND (primary_image_url IS NULL OR trim(primary_image_url) = '')`},
+		{"overview", `(overview IS NULL OR trim(overview) = '')`},
+		{"genres", `(genres IS NULL OR trim(genres) = '')`},
+		{"cast", `NOT EXISTS (SELECT 1 FROM emby_people p WHERE p.item_id = emby_items.id)`},
+	}
+	for _, d := range defs {
+		var n int64
+		if total > 0 {
+			if err := s.pool.QueryRow(ctx,
+				`SELECT count(*) FROM emby_items WHERE `+base+` AND `+d.sql).Scan(&n); err != nil {
+				s.acctSecDetail(w, err)
+				return
+			}
+		}
+		missing.withKV(d.key, n)
+		var rate float64
+		if total > 0 {
+			rate = roundBanker(float64(n)/float64(total), 4)
+		}
+		rates.withKV(d.key, pyNumOfFloat(rate))
+	}
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("total", total).
+		withKV("missing", missing).
+		withKV("rates", rates).
+		withKV("field_completeness_enabled",
+			s.tuningValue(ctx, "enrich_field_completeness").(bool)))
+}
+
+// roundBanker 对齐 Python round(x, ndigits)（银行家舍入）。
+func roundBanker(f float64, digits int) float64 {
+	pow := 1.0
+	for i := 0; i < digits; i++ {
+		pow *= 10
+	}
+	return math.RoundToEven(f*pow) / pow
+}
+
+func (s *Server) hEnrichProgress(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	ctx := r.Context()
+	enrichCounts, err := s.statusCounts(ctx, "enrich_status")
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	// probe 分布：按 PROBE_ITEM_TYPES 过滤后合并
+	probeTypes := probeItemTypes()
+	probeCounts := newPyObj()
+	{
+		rows, qerr := s.pool.Query(ctx, `
+SELECT COALESCE(probe_status, 'unknown'), count(id)
+FROM emby_items
+WHERE `+visibleItems+` AND item_type = ANY($1)
+GROUP BY 1`, probeTypes)
+		if qerr != nil {
+			s.acctSecDetail(w, qerr)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var status string
+			var n int64
+			if rows.Scan(&status, &n) == nil {
+				probeCounts.withKV(status, n)
+			}
+		}
+	}
+	var retrying int64
+	_ = s.pool.QueryRow(ctx, `
+SELECT count(*) FROM emby_items
+WHERE `+visibleItems+` AND enrich_status = 'pending'
+AND enrich_next_retry_at IS NOT NULL`).Scan(&retrying)
+	enrichOut := newPyObj()
+	for _, k := range []string{"pending", "enriching", "done", "failed"} {
+		v, _ := enrichCounts.Get(k)
+		if v == nil {
+			v = int64(0)
+		}
+		enrichOut.withKV(k, v)
+	}
+	enrichOut.withKV("retrying", retrying)
+	night := s.episodeNightConfig(ctx)
+	workersVal := parseTuningValue(tuningSpecByKey("enrich_workers"),
+		strings.TrimSpace(os.Getenv("ENRICH_WORKERS")))
+	enabledRaw := os.Getenv("ENRICH_WORKER")
+	if enabledRaw == "" {
+		enabledRaw = "1"
+	}
+	enabled := !isFalsyFlag(enabledRaw)
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("enrich", enrichOut).
+		withKV("probe", probeCounts).
+		withKV("workers", workersVal).
+		withKV("enabled", enabled).
+		withKV("episode_night", newPyObj().
+			withKV("enabled", night.Enabled).
+			withKV("night_start", night.Start).
+			withKV("night_end", night.End).
+			withKV("night_tz", night.TZ).
+			withKV("from_env", night.FromEnv).
+			withKV("in_window", night.InWindow)).
+		withKV("stages", newPyObj()).
+		withKV("throughput", newPyObj().
+			withKV("done_per_min", pyNumOfFloat(0)).
+			withKV("retry_per_min", pyNumOfFloat(0)).
+			withKV("failed_per_min", pyNumOfFloat(0)).
+			withKV("window_sec", int64(300)).
+			withKV("samples", int64(0)).
+			withKV("done_total", int64(0)).
+			withKV("retry_total", int64(0)).
+			withKV("failed_total", int64(0)).
+			withKV("last_done_at", nil).
+			withKV("idle_sec", nil)).
+		withKV("mount_io", newPyObj().
+			withKV("lists", int64(0)).
+			withKV("reused", int64(0)).
+			withKV("inflight", int64(0)).
+			withKV("peak_inflight", int64(0)).
+			withKV("last_at", nil)).
+		withKV("claim_lease_sec",
+			s.tuningValue(ctx, "enrich_claim_lease_sec")))
+}
+
+func probeItemTypes() []string {
+	raw := os.Getenv("PROBE_ITEM_TYPES")
+	if raw == "" {
+		raw = "movie,episode"
+	}
+	var out []string
+	for _, t := range strings.Split(raw, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isFalsyFlag(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "false", "no", "off":
+		return true
+	}
+	return false
+}
+
+// ---- probe reset / pause / resume ----
+
+const probeShapeWhere = `
+item_type = ANY($1) AND COALESCE(file_path, '') <> ''
+AND deleted_at IS NULL AND merged_into_id IS NULL`
+
+const probeMissingWhere = `
+(COALESCE(video_codec, '') = ''
+OR (COALESCE(duration_ticks, 0) <= 0 AND last_probed_at IS NULL))`
+
+func (s *Server) hProbeReset(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	fields, ok := validateFields(w, body, []fieldSpec{
+		defStrField("scope", "stuck", 0, -1),
+	})
+	if !ok {
+		return
+	}
+	scope := fields["scope"].(string)
+	switch scope {
+	case "stuck", "failed", "retrying", "all":
+	default:
+		writeFieldErrors(w, []fieldError{{typ: "string_pattern_mismatch",
+			loc:   []any{"body", "scope"},
+			msg:   "String should match pattern '^(stuck|failed|retrying|all)$'",
+			input: scope,
+			ctx:   map[string]any{"pattern": "^(stuck|failed|retrying|all)$"}}})
+		return
+	}
+	ctx := r.Context()
+	reset := newPyObj().
+		withKV("stuck", int64(0)).
+		withKV("failed", int64(0)).
+		withKV("retrying", int64(0))
+	types := probeItemTypes()
+	doStuck := scope == "stuck" || scope == "all"
+	doFailed := scope == "failed" || scope == "all"
+	doRetrying := scope == "retrying" || scope == "all"
+	if doStuck {
+		tag, err := s.pool.Exec(ctx, `
+UPDATE emby_items SET probe_status = 'pending',
+probe_claimed_at = NULL, probe_next_retry_at = NULL
+WHERE probe_status = 'probing'`)
+		if err != nil {
+			s.acctSecDetail(w, err)
+			return
+		}
+		reset.withKV("stuck", tag.RowsAffected())
+	}
+	if doFailed {
+		tag, err := s.pool.Exec(ctx, `
+UPDATE emby_items SET probe_status = 'pending',
+probe_attempts = 0, probe_next_retry_at = NULL,
+probe_last_error = NULL
+WHERE probe_status = 'failed' AND `+probeShapeWhere+`
+AND `+probeMissingWhere, types)
+		if err != nil {
+			s.acctSecDetail(w, err)
+			return
+		}
+		reset.withKV("failed", tag.RowsAffected())
+	}
+	if doRetrying {
+		tag, err := s.pool.Exec(ctx, `
+UPDATE emby_items SET probe_next_retry_at = NULL
+WHERE probe_status = 'pending' AND probe_next_retry_at IS NOT NULL`)
+		if err != nil {
+			s.acctSecDetail(w, err)
+			return
+		}
+		reset.withKV("retrying", tag.RowsAffected())
+	}
+	total := int64(0)
+	for _, k := range reset.Keys {
+		v, _ := reset.Get(k)
+		total += v.(int64)
+	}
+	setAuditExtra(r, newPyObj().
+		withKV("scope", scope).
+		withKV("reset", reset).
+		withKV("reset_total", total))
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("scope", scope).
+		withKV("reset", reset))
+}
+
+func (s *Server) probeSetPaused(w http.ResponseWriter, r *http.Request, paused bool) {
+	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.storeWriteDesc(ctx, tx, map[string]string{
+		"probe_worker_paused": b01(paused),
+	}, map[string]string{
+		"probe_worker_paused": "媒体信息探测 worker 暂停开关",
+	}); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newPyObj().
+		withKV("success", true).
+		withKV("paused", paused))
+}
+
+func (s *Server) hProbePause(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	s.probeSetPaused(w, r, true)
+}
+
+func (s *Server) hProbeResume(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	s.probeSetPaused(w, r, false)
+}
