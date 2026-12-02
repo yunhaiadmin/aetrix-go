@@ -8,10 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -559,6 +563,23 @@ func (c *ScanContext) nfoPersistentGet(key, fingerprint string) (bool, *NfoData)
 	return true, d
 }
 
+// nfoCacheExecer 是 putNfoCache 需要的最小执行面（*pgxpool.Pool
+// 天然满足）。
+type nfoCacheExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// putNfoCache 落一笔 NFO 指纹缓存并回写 updated_at（MB-12：Python
+// NfoCache.updated_at 带 onupdate=datetime.now，每次 upsert 都刷新；
+// 旧实现漏写且 `_, _ =` 吞错）。错误上抛由调用方记日志——缓存是
+// 旁路、失败不拖垮扫描，但必须留痕。
+func putNfoCache(ctx context.Context, exec nfoCacheExecer, key, fingerprint string, payload *string, now time.Time) error {
+	_, err := exec.Exec(ctx, `INSERT INTO emby_nfo_caches (cache_key, fingerprint, data_json, updated_at)
+		VALUES ($1,$2,$3,$4) ON CONFLICT (cache_key) DO UPDATE SET fingerprint=EXCLUDED.fingerprint, data_json=EXCLUDED.data_json, updated_at=EXCLUDED.updated_at`,
+		key, fingerprint, payload, now)
+	return err
+}
+
 // nfoPersistentPut 落库 NFO 指纹缓存。
 func (c *ScanContext) nfoPersistentPut(key, fingerprint string, data *NfoData) {
 	var payload *string
@@ -568,9 +589,9 @@ func (c *ScanContext) nfoPersistentPut(key, fingerprint string, data *NfoData) {
 			payload = &s
 		}
 	}
-	_, _ = c.Pool.Exec(c.Ctx, `INSERT INTO emby_nfo_caches (cache_key, fingerprint, data_json)
-		VALUES ($1,$2,$3) ON CONFLICT (cache_key) DO UPDATE SET fingerprint=EXCLUDED.fingerprint, data_json=EXCLUDED.data_json`,
-		key, fingerprint, payload)
+	if err := putNfoCache(c.Ctx, c.Pool, key, fingerprint, payload, time.Now()); err != nil {
+		slog.Warn("NFO 缓存落库失败（下轮重扫会重建）", "key", key, "err", err)
+	}
 }
 
 // nfoDataToJSON 把 NfoData 序列化成 Python parse_nfo dict 的 JSON 形状

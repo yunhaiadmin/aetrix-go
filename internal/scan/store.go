@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
 
@@ -616,16 +617,37 @@ func (s *Store) DeleteExternalStreams(ctx context.Context, q pgxQuerier, itemID 
 
 func (s *Store) InsertStreams(ctx context.Context, q pgxQuerier, itemID int64, rows []StreamRow) error {
 	for _, r := range rows {
+		// 写前截断（MB-09）：Python models 的 before_insert 钩子对
+		// MediaStream 全部字符串列按列宽截断（sanitize_stream_strings），
+		// 本闸是全仓唯一截断口径 probe.SanitizeStreamText 的复用，
+		// 盖住 InsertStreams 的全部调用方（含字幕合并）；先走既有
+		// sanitizeStreamStr 剥 NUL 再截断。created_at 补 Python ORM
+		// 默认 now（probe 写路径已显式写）。
 		_, err := q.Exec(ctx, `INSERT INTO emby_media_streams
 			(item_id, stream_index, stream_type, codec, language, display_title, title,
 			 is_default, is_forced, is_external, external_path, channels, bit_rate,
 			 frame_rate, video_range, profile, level, pixel_format, aspect_ratio,
-			 bit_depth, sample_rate, channel_layout, sample_format)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
-			itemID, r.StreamIndex, r.StreamType, r.Codec, r.Language, r.DisplayTitle, r.Title,
-			r.IsDefault, r.IsForced, r.IsExternal, r.ExternalPath, r.Channels, r.BitRate,
-			r.FrameRate, r.VideoRange, r.Profile, r.Level, r.PixelFormat, r.AspectRatio,
-			r.BitDepth, r.SampleRate, r.ChannelLayout, r.SampleFormat)
+			 bit_depth, sample_rate, channel_layout, sample_format, created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+			itemID, r.StreamIndex,
+			probe.SanitizeStreamText("stream_type", strings.ReplaceAll(r.StreamType, "\x00", "")),
+			probe.SanitizeStreamPtr("codec", sanitizeStreamStr(r.Codec)),
+			probe.SanitizeStreamPtr("language", sanitizeStreamStr(r.Language)),
+			probe.SanitizeStreamPtr("display_title", sanitizeStreamStr(r.DisplayTitle)),
+			probe.SanitizeStreamPtr("title", sanitizeStreamStr(r.Title)),
+			r.IsDefault, r.IsForced, r.IsExternal,
+			probe.SanitizeStreamPtr("external_path", sanitizeStreamStr(r.ExternalPath)),
+			r.Channels, r.BitRate,
+			probe.SanitizeStreamPtr("frame_rate", sanitizeStreamStr(r.FrameRate)),
+			probe.SanitizeStreamPtr("video_range", sanitizeStreamStr(r.VideoRange)),
+			probe.SanitizeStreamPtr("profile", sanitizeStreamStr(r.Profile)),
+			probe.SanitizeStreamPtr("level", sanitizeStreamStr(r.Level)),
+			probe.SanitizeStreamPtr("pixel_format", sanitizeStreamStr(r.PixelFormat)),
+			probe.SanitizeStreamPtr("aspect_ratio", sanitizeStreamStr(r.AspectRatio)),
+			r.BitDepth, r.SampleRate,
+			probe.SanitizeStreamPtr("channel_layout", sanitizeStreamStr(r.ChannelLayout)),
+			probe.SanitizeStreamPtr("sample_format", sanitizeStreamStr(r.SampleFormat)),
+			time.Now())
 		if err != nil {
 			return err
 		}
