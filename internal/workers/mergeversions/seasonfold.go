@@ -786,6 +786,15 @@ func (r *Runner) foldRow(ctx context.Context, q dbtx, row, primary *item, season
 	return true, nil
 }
 
+// newSeasonIdentityFlags 新建季行的身份物化两列（identity_gate 的
+// flush 钩子口径，Python 侧 _ensure_target_season 走 ORM 同样被钩子
+// 覆盖）：季行自身无任何编号 → identity_bound=false；has_identity
+// 按 _resolved_verdict 的 season 口径 = 自身 false OR 所属 series
+// 有效判据（已绑定且未软删，_series_effective）。
+func newSeasonIdentityFlags(primary *item) (bound, has bool) {
+	return false, isBoundRow(primary) && primary.DeletedAt == nil
+}
+
 // ensureTargetSeason 对应 _ensure_target_season。
 func (r *Runner) ensureTargetSeason(ctx context.Context, q dbtx, primary *item, seasonNo int, stats *foldStats) (*item, error) {
 	existing, err := queryItems(ctx, q, `
@@ -828,6 +837,7 @@ func (r *Runner) ensureTargetSeason(ctx context.Context, q dbtx, primary *item, 
 		return nil, nil
 	}
 	name := fmt.Sprintf("第 %d 季", seasonNo)
+	_, seasonHasIdentity := newSeasonIdentityFlags(primary)
 	var newID int64
 	err = q.QueryRow(ctx, `
 		INSERT INTO emby_items
@@ -836,13 +846,15 @@ func (r *Runner) ensureTargetSeason(ctx context.Context, q dbtx, primary *item, 
 			 enrich_status, is_hidden, metadata_locked, enrich_attempts,
 			 enrich_priority, enrich_failed_reschedules,
 			 enrich_none_reschedules, enrich_field_refill_done,
-			 pinyin_full, pinyin_initials, date_modified)
+			 pinyin_full, pinyin_initials, date_modified,
+			 identity_bound, has_identity)
 		VALUES ($1, $2, 'season', $3, $4, $5, $6, $7, 'done', $8,
-			 'pending', false, false, 0, 0, 0, 0, false, $9, $10, $8)
+			 'pending', false, false, 0, 0, 0, 0, false, $9, $10, $8,
+			 false, $11)
 		RETURNING id`,
 		guid, primary.LibraryID, name, primary.ID, primary.ID, seasonNo,
 		primary.UpstreamSourceID, time.Now(),
-		pinyin.Full(name), pinyin.Initials(name)).Scan(&newID)
+		pinyin.Full(name), pinyin.Initials(name), seasonHasIdentity).Scan(&newID)
 	if err != nil {
 		return nil, err
 	}

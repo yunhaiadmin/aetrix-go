@@ -882,12 +882,45 @@ func (s *Store) MarkSoftDeleted(ctx context.Context, q pgxQuerier, ids []int64) 
 }
 
 // ResyncChildrenOfSeries 对应 identity_gate.resync_children_of_series：
-// series 行身份变化后，其 season/episode 子行的 has_identity 跟随 series。
+// 逐 series 算有效判据（seriesEffectiveRow：已绑定且未软删），有效
+// 的子行 has_identity=true；无效（含已软删）的子行回落自身
+// identity_bound。旧实现直接抄 series.has_identity——批量软删刚把
+// series 置删、其 has_identity 还是旧值，子行会被刷成已删剧的旧
+// 判据（L-050 亲审补尾）；查无此行的 id 两分区都不进（与 Python
+// _fetch_series_effective 查不到按不在结果里同口径）。
 func (s *Store) ResyncChildrenOfSeries(ctx context.Context, q pgxQuerier, seriesIDs []int64) error {
-	_, err := q.Exec(ctx, `UPDATE emby_items c SET has_identity = s.has_identity
-		FROM emby_items s WHERE c.series_id = s.id AND s.id = ANY($1)
-		AND c.item_type IN ('season','episode')`, seriesIDs)
-	return err
+	if len(seriesIDs) == 0 {
+		return nil
+	}
+	items, err := s.LoadItemsByIDs(ctx, q, seriesIDs)
+	if err != nil {
+		return err
+	}
+	var effective, fallback []int64
+	for _, id := range seriesIDs {
+		it, ok := items[id]
+		if !ok {
+			continue
+		}
+		if seriesEffectiveRow(it) {
+			effective = append(effective, id)
+		} else {
+			fallback = append(fallback, id)
+		}
+	}
+	if len(effective) > 0 {
+		if _, err := q.Exec(ctx, `UPDATE emby_items SET has_identity=true
+			WHERE series_id = ANY($1) AND item_type IN ('season','episode')`, effective); err != nil {
+			return err
+		}
+	}
+	if len(fallback) > 0 {
+		if _, err := q.Exec(ctx, `UPDATE emby_items SET has_identity=identity_bound
+			WHERE series_id = ANY($1) AND item_type IN ('season','episode')`, fallback); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DetachMergedChildren 对应 soft_delete.detach_merged_children：只解开不
