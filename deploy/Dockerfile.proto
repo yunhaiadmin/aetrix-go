@@ -1,0 +1,15 @@
+# aetrix-go 协议面服务镜像（迁移第 5 步灰度接线产物，G1 片）。
+# 多阶段：Go 构建静态二进制 → alpine 运行（带 CA 证书：协议面
+# 回源与 TMDB 缓存腿的 https 上游校验要用）。二进制无 cgo、可移植。
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/aetrix-proto ./cmd/proto
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates
+COPY --from=build /out/aetrix-proto /usr/local/bin/aetrix-proto
+EXPOSE 18083
+ENTRYPOINT ["/usr/local/bin/aetrix-proto"]
