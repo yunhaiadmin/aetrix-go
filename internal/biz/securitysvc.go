@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -23,67 +24,12 @@ import (
 // _issue_auth_response、网页会话服务（account_security 的会话
 // 一半）、设备服务（devices.py）与邮箱验证码/改密落地。
 
-// ---- store.switch_env_value（PANEL_REMOVED_SWITCHES 全表） ----
+// ---- store.switch_env_value（DV-57 收敛：摘面板表单一事实源
+// 在 bizcfg.PanelRemovedSwitches，本包只留委托） ----
 
-var panelRemovedSwitches = map[string]string{
-	"backup_enabled": "BACKUP_ENABLED", "bot_cmd_bind": "BOT_CMD_BIND",
-	"bot_cmd_redeem": "BOT_CMD_REDEEM", "bot_enabled": "BOT_ENABLED",
-	"coupon_enabled": "COUPON_ENABLED", "drive_direct_play_enabled": "DRIVE_DIRECT_PLAY_ENABLED",
-	"enrich_douban_ban_downgrade": "ENRICH_DOUBAN_BAN_DOWNGRADE",
-	"enrich_tmdb_batch":           "ENRICH_TMDB_BATCH", "exchange_enabled": "EXCHANGE_ENABLED",
-	"expiry_reminder_enabled":           "EXPIRY_REMINDER_ENABLED",
-	"hotlink_protection_enabled":        "HOTLINK_PROTECTION_ENABLED",
-	"invitation_enabled":                "INVITATION_ENABLED",
-	"items_dedup_cache_enabled":         "ITEMS_DEDUP_CACHE_ENABLED",
-	"items_list_cache_enabled":          "ITEMS_LIST_CACHE_ENABLED",
-	"media_seek_enabled":                "MEDIA_SEEK_ENABLED",
-	"media_seek_notify_voters":          "MEDIA_SEEK_NOTIFY_VOTERS",
-	"media_seek_vote_enabled":           "MEDIA_SEEK_VOTE_ENABLED",
-	"meta_source_enabled_anilist":       "META_SOURCE_ENABLED_ANILIST",
-	"meta_source_enabled_bangumi":       "META_SOURCE_ENABLED_BANGUMI",
-	"meta_source_enabled_douban":        "META_SOURCE_ENABLED_DOUBAN",
-	"meta_source_enabled_omdb":          "META_SOURCE_ENABLED_OMDB",
-	"meta_source_enabled_tmdb":          "META_SOURCE_ENABLED_TMDB",
-	"meta_source_enabled_tvdb":          "META_SOURCE_ENABLED_TVDB",
-	"meta_source_enabled_tvmaze":        "META_SOURCE_ENABLED_TVMAZE",
-	"meta_sources_prefer_chinese":       "META_SOURCES_PREFER_CHINESE",
-	"new_media_notify_enabled":          "NEW_MEDIA_NOTIFY_ENABLED",
-	"register_ratelimit_enabled":        "REGISTER_RATELIMIT_ENABLED",
-	"series_merge_enabled":              "SERIES_MERGE_ENABLED",
-	"series_merge_loose_enabled":        "SERIES_MERGE_LOOSE_ENABLED",
-	"series_merge_require_year":         "SERIES_MERGE_REQUIRE_YEAR",
-	"series_merge_season_fold_enabled":  "SERIES_MERGE_SEASON_FOLD_ENABLED",
-	"teaser_enabled":                    "TEASER_ENABLED",
-	"tg_bind_guide_enabled":             "TG_BIND_GUIDE_ENABLED",
-	"cross_provider_transfer_enabled":   "CROSS_PROVIDER_TRANSFER_ENABLED",
-	"danmaku_enabled":                   "DANMAKU_ENABLED",
-	"danmu_api_external_enabled":        "DANMU_API_EXTERNAL_ENABLED",
-	"drive_binding_enabled":             "DRIVE_BINDING_ENABLED",
-	"login_lockout_enabled":             "LOGIN_LOCKOUT_ENABLED",
-	"media_seek_auto_approve_enabled":   "MEDIA_SEEK_AUTO_APPROVE_ENABLED",
-	"mount_serving_enabled":             "MOUNT_SERVING_ENABLED",
-	"payment_qqpay_enabled":             "PAYMENT_QQPAY_ENABLED",
-	"subscription_purchase_enabled":     "SUBSCRIPTION_PURCHASE_ENABLED",
-	"transfer_series_preheat_enabled":   "TRANSFER_SERIES_PREHEAT_ENABLED",
-	"wallet_auto_renew_enabled":         "WALLET_AUTO_RENEW_ENABLED",
-	"wallet_enabled":                    "WALLET_ENABLED",
-	"wallet_refund_to_balance":          "WALLET_REFUND_TO_BALANCE",
-	"wallet_topup_rate_manual_override": "WALLET_TOPUP_RATE_MANUAL_OVERRIDE",
-	"web_softdecode_enabled":            "WEB_SOFTDECODE_ENABLED",
-}
-
-// panelRemovedEnvValue 对齐 store.switch_env_value：键在映射内
-// 且 env 显式设置（去空白后非空）→ 返回 env 原文。
+// panelRemovedEnvValue 对齐 store.switch_env_value。
 func panelRemovedEnvValue(key string) (string, bool) {
-	envName, ok := panelRemovedSwitches[key]
-	if !ok {
-		return "", false
-	}
-	v := os.Getenv(envName)
-	if strings.TrimSpace(v) == "" {
-		return "", false
-	}
-	return v, true
+	return bizcfg.SwitchEnvValue(key)
 }
 
 // configWithEnv 对齐 invitation._get_config：env 接管优先；
