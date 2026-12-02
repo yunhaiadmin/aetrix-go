@@ -304,13 +304,13 @@
 1. ~~`media_requests` 与 `movie_requests` 两表的关系与各自读写点未逐行核（R-14）。~~ **已查清（S3 开工核查，2026-12-01，消项）**：`media_requests` 是已废弃的历史表——`models.py` 的 `MediaRequest` 类 docstring 明写 deprecated（求片已统一走 `movie_requests`，本表不再写入，保留模型仅为兼容历史数据）；全仓除该类定义外零引用；生产实查 0 行。`movie_requests` 是唯一活表（生产 6 行），media_seek / store_requests / servers / 工人全走它。Go 侧两表此前均无引用，S3 只迁 `movie_requests`。
 2. `auto_renew.py` 现行真实行为（是否含任何自动扣款路径）未逐行核（R-20）。
 3. 支付回调现行公网路径、验签算法与订单状态机未逐行核（R-8，S7 前必核）。
-4. 优惠券 quote 端点是否产生预占写（`coupon_usages` 写入时点）未核。
+4. ~~优惠券 quote 端点是否产生预占写（`coupon_usages` 写入时点）未核。~~ **已查清（S6 开工核查，2026-12-02，消项）**：`coupons.quote()` 纯读（validate 只计数校验、零写入），预占写在下单路径 `reserve()`（S7 范围）。POST /api/user/economy/payment/coupon/quote 已按读面纳入 S6 并对拍（见 §19）。
 5. tg_bot 在生产的实际运行态（poller 是否真在跑、功能开关现值）未核（R-9，本单不接生产）。
 6. panel v4 生产调用量未核（R-13）。
 7. EA 进程是否挂载 /api 路由未核（R-15）。
 8. 管理端主装配文件（`admin.py` 等标「主装配」者）的逐条有效路由未从运行期导出——S1/S5 首片照第 5 步 S1 法导出全表做基线后回写本规格。
 9. `movie_request_votes.weight_snapshot` 的全部读写点未逐行核（删列收口教训：动它前先对实施清单）；本步只确认 C1 在读。
-10. 汇率服务的缓存价落点与手填覆盖键名未逐行核（S6 前核）。
+10. ~~汇率服务的缓存价落点与手填覆盖键名未逐行核（S6 前核）。~~ **已查清（S6 开工前核，2026-12-02，消项）**：缓存价落 `system_configs` 两机器内部键 `wallet_topup_rate_auto`＋`wallet_topup_rate_fetched_at`（naive 本地 ISO 时刻），经 store.write_values 落库；TTL 3600 秒懒刷新；不进管理面板/config_schema。手填覆盖：开关 `wallet_topup_rate_manual_override`（默认 False，摘面板开关、env `WALLET_TOPUP_RATE_MANUAL_OVERRIDE` 接管），手填价键 `wallet_topup_cny_rate`（默认 7.2），缓冲键 `wallet_topup_rate_buffer_pct`（默认 2）。解析序：覆盖开→手填价；有缓存→用缓存（过期懒刷新一次、失败沿用旧缓存）；从未抓到→当场抓（主源 Frankfurter、备源 open.er-api.com，超时 3 秒）；全失败→手填价兜底。生效价＝市场价×(1＋缓冲%)，量化 6 位小数 ROUND_HALF_UP。Go 侧已按此实现并对拍（新鲜缓存＋手填覆盖两路；过期刷新分支见 DV-81）。
 
 ## 13. S1 实现记录（插件体系试点片，2026-12-01）
 
@@ -610,3 +610,48 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - 灰度接线：`go_biz_admin_enabled` 分面调度在 Python 网关侧（cedar PR），不在本片；本片只登记路由与键名。
 - 未归组端点（留 parent 定）：GET /api/admin/quota-dashboard、/stats/overview、/stats/playback（规格未明确归 S5b/S6 哪片）；admin.py 内 gdrive/sa-status、sa-rotate（规格未归组）。本片均未迁、未登记路由。
 - 不在范围（照任务书）：POST /users/{id}/subscriptions、POST /subscriptions/{id}/extend（S7 经济面）；media-seek 管理段（S3 已迁）；economy plans/orders（S6/S7）；admin_economy 的 GET /users/{id}。
+
+## 19. S6 实现记录（经济读面＋配置写，2026-12-02）
+
+### 19.1 落地范围与包结构
+
+- `internal/biz/econ.go`：经济面地基——Decimal 层（big.Rat 复刻 Python Decimal 的 HALF_UP 量化/截断/规范化）、配置热读（ecfg/ecfgDirect）、钱包余额与 SHA-256 哈希链流水写入（walletCredit，供礼品卡惰性退款复用）、充值汇率全套（§12.10 核实口径）、分页钳制。
+- `internal/biz/econ_user.go / econ_invite.go / econ_agent.go / econ_teams.go`：用户面 28 条——economy 读面（discount-credit、payment/methods、payment/plans、coupon/config、coupon/quote（纯读，§12.4 已核）、payment/orders）、wallet 四件（GET /wallet、ledger、gift-codes（含惰性退款写面，1:1 迁并标注）、topup/orders/{order_no}）、invite 五件（config、my-code（含无码自动生成写面，1:1 迁并标注）、records、rebates、trial-codes）、agent 中心八件、teams 三件（GET 本体/members、POST preview 试算）、traffic GET。
+- `internal/biz/econ_admin.go / econ_admin2.go / econ_admin3.go / econ_admin4.go`：管理面 59 条——economy/settings GET+PUT、六组配置对 GET+PUT（hotlink / items-dedup-cache / transfer / mount-serving / delivery-plan / drive-api，真实路径无 /economy 前缀，见 19.3-1）、economy stats、users/{id}、stats/trend、economy subscriptions、admin plans/orders、wallet 五件（balance/ledger/settings GET+POST/rebate-reversals）、coupons 五件（settings GET+PUT、usages、usages by id、列表）、refunds、admin_invitation 六件（overview/rebates/promoters/promoters-export CSV/trial-codes/trial-policy）、welfare GET+PUT、reminders GET、series-follows GET、admin teams 三件、agents_admin 八件、parent 追加归组四件（quota-dashboard、stats/overview、stats/playback、gdrive/sa-status；DV-77 该项消项，sa-rotate 为写面未迁）。
+- `internal/bizcfg/schema.go`：补登记 11 个配置家族 schema（economy 41 键、hotlink、items_cache、transfer 14 键、mount_serving、delivery_plan、drive_api、coupons、reminders、team、welfare 24 键），逐字对齐 config_schema.py＋config_service.py SCHEMAS。
+- DV-57 落地：PanelRemovedSwitches 三份副本收敛为 bizcfg 一份（bizcfg/envswitch.go），biz/seeksvc 改委托。
+- DV-58 落地：biz/tg.go 的 buildLoginURL 死代码已删（全仓 grep 零调用亲验）；createLoginToken 保留（S2 对拍探针在用）。
+
+### 19.2 对拍结果（tools/biz-parity-s6）
+
+- 150/150 用例全等（含终态快照：admin_logs、system_configs、web_users、user_wallet_balances、wallet_ledger（含哈希链 prev_hash/entry_hash）、registration_codes、invitation_codes、coupon_codes、teams）。
+- 回归：S5b 192/192、S5a 179/179 不破；go build/vet/test ./... 全绿；本片文件 gofmt 干净。
+- 基准抽测（同夹具、热身 5 次后 30 次中位）：GET /api/user/wallet py 110.00ms → go 4.91ms（22.4x）；GET /api/admin/economy/stats py 28.53ms → go 1.32ms（21.6x）；GET /api/admin/invite/promoters py 24.01ms → go 2.23ms（10.7x）；GET /api/user/invite/rebates py 17.82ms → go 1.23ms（14.5x）。
+
+### 19.3 对拍抓到的真分歧（已修，不入 DV）
+
+1. **六组配置对真实路径无 /economy 前缀**：admin_economy.py 的装饰器挂在 admin_router 根下，真实路径 /api/admin/hotlink-config 等；初版按 /api/admin/economy/* 登记全 404，已改（economy/settings、economy/wallet/* 等其余经济管理面确带前缀，逐条核装饰器为准）。
+2. **coupon percent 语义**：value 是「应付百分比」（10＝付 10%），discount＝amount×(100−pct)/100；且 max_discount=0 视同不封顶（Python `if coupon.max_discount and ...` 的 falsy 口径）。
+3. **配置 PUT 的 PyNum 原生化**：wallet settings POST / welfare PUT / economy settings PUT 把请求原始值直传 bizcfg.Normalize 时，JSON 数字（PyNum）被判「必须是整数/数字」误 400；Python 侧 pydantic 已转 int/float。已加 nativeCfgValue 还原后再落库。
+4. **S6 配置审计 ip 落 NULL**：该批 Python `_audit` 均不传 ip（家族口径同 §18.3-7）；Go 初版记 client ip，已改 adminAuditSys 传 nil。
+5. **promoters 默认 page_size=20**（Go 初版误写 50）。
+6. **quota sa_pool.note 标点**：Python 为全角逗号（U+FF0C），已对齐。
+7. **coupon/quote 错误聚合**：months 的 ge/le 错误须与字段级错误按声明序一次聚合返回（pydantic 口径），已改 validateFieldsCollect 聚合。
+8. **bizcfg enum 错误文案双括号**（共享层既有 bug）：`必须是 (('none',)) 之一` 应为 Python 的 `必须是 ('none',) 之一`（格式串多套了一层括号）；已修，S5a/S5b 回归复跑全绿不受影响。
+9. **配置 PUT 响应写前值（响应体部分已复刻）**：Python 会话 autoflush=False，六组中五组（除 delivery-plan，其 write_config 自带 commit）的 PUT 响应 payload 是写前状态（见 DV-79）；Go 五个 PUT 已改为返回写前 payload，DB 终态与审计与 Python 全等。
+10. **夹具侧口径**：种子 wallet_topup_rate_fetched_at 须写 naive 本地 ISO（生产写入格式），tz-aware ISO 会让 Python `_is_stale` 的减法抛 TypeError 被吞、usd2cny 变 null。
+
+### 19.4 偏差登记（DV-78 起）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-78 | 既有分歧（S2 遗留）：biz/accounts.go 的 getUserTeam 与 Python get_user_team 口径不同——Python owned＝owner_id 本人、status!='dissolved'、id DESC 首行，成员行取 first、团队 dissolved 不算；Go 既有版 id ASC 且无 status 过滤。S6 的 teams/traffic 端点已用本地 econGetUserTeam/econPlayEligibleTeam 按 Python 口径实现，未动 S2 消费点 | 待 parent 定是否回改 S2 的 getUserTeam 消费面；S6 范围内无分歧 |
+| DV-79 | 配置写后读回滞后（与 DV-74 同源，经济配置面）：Python autoflush=False＋store 60s TTL 回填旧值，六组配置 PUT 后约 60 秒内 GET 读面仍回写前值；Go PUT 响应体已复刻写前 payload（19.3-9），但 GET 读面写后即时可见新值、不复刻滞后窗口 | 登记为已知分歧：DB 终态＋审计逐行全等（快照已核）；灰度期同键读面以 Go 为准（更新更快），S7 删 Python 后消亡 |
+| DV-80 | quota-dashboard 的 user_disks 逐行配额探针：Python 经 Drive about 探针成功时回真实 limit/usage/free 且行 status=ok；Go 无 about 探针，行恒 status=unknown＋三数 null（与 Python 探针失败时口径一致）。夹具内两侧同走失败口径全等 | 生产分歧风险登记：灰度开该面时若需真实配额数字，须另补 Go 侧 Drive about 探针；当前接受 |
+| DV-81 | 充值汇率「过期缓存懒刷新」分支未对拍：新鲜缓存与手填覆盖两路已对拍全等；缓存过期时 Python 会当场外呼 Frankfurter/open.er-api 刷新（成功换新价、失败沿用旧缓存），Go 已逐行同口径实现，但夹具沙箱外呼不确定、未触发该分支 | 未知项登记：灰度期以生产日志复核该分支实际行为 |
+
+### 19.5 未决 / 移交
+
+- 边界待 parent 定（本片未迁）：PUT /api/admin/teams/config、PUT /api/admin/invite/trial-policy、PUT /api/admin/invite/promoters/{user_id}、PUT /api/admin/economy/expiry-reminders/settings 与 POST /api/admin/economy/expiry-reminders/run（均属「改数字不落账」的配置写形态，但牵涉团队计价/试用政策/推广者费率/提醒阈值的业务口径，待裁定归 S6 补片还是 S7）。
+- S7 写账面（本片未迁）：全部 POST 动钱端点（充值下单/订阅购买/流量购买与兑换/团队 purchase 与 members 写操作/代理进货与余额调整等）、支付 notify/return 回调、券码 CRUD、订单 close/refund/mark-paid、返利 retry/waive/settle、wallet adjust、邀请 POST 三件、series-follows cancel、sa-rotate、plans POST/PUT/DELETE。
+- 灰度接线：同前片，`go_biz_*` 分面调度在 Python 网关侧（cedar PR），不在本片。

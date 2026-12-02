@@ -287,29 +287,6 @@ func (s *Server) consumeLoginToken(ctx context.Context, token string) map[string
 	return out
 }
 
-// buildLoginURL 对齐 build_login_url（S4 消费，本片一并移植）。
-func (s *Server) buildLoginURL(ctx context.Context, user *fullUser) string {
-	base := ""
-	if v := s.cfg.GetString(ctx, "site_url", ""); v != "" {
-		base = v
-	} else {
-		base = s.cfg.GetString(ctx, "site_base_url", "")
-	}
-	base = strings.TrimRight(base, "/")
-	if base == "" {
-		s.log.Warn("biz: tg login url not built: site_url not configured", "user_id", user.ID)
-		return ""
-	}
-	if user.TelegramID == nil {
-		return ""
-	}
-	token := s.createLoginToken(user.ID, *user.TelegramID)
-	if token == "" {
-		return ""
-	}
-	return base + "/api/user/auth/tg-login?token=" + token
-}
-
 // ---- tg_bind 服务 ----
 
 func (s *Server) tgCfg(ctx context.Context, key, def string) string {
