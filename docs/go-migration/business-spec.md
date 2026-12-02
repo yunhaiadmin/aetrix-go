@@ -737,3 +737,9 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - **S6 对拍 harness 的空比对观察（移交 parent）**：S6 的 s6_seed.py 用 ins() 静默过滤不存在的列名，种子传的 `entry_hash` 被丢弃（真列名为 `record_hash`，种子行恒 NULL），且 S6 driver 快照 SQL 选了不存在的 `entry_hash` 列、两侧同为报错串判等——即 S6 §19.2 所述 wallet_ledger 哈希链比对对该表实际为空比对。S6 产品代码无误（其 walletCredit 按 models.py 写 record_hash 正确）；S7 harness 已用真列名＋种子真哈希链比对（种子 4 行逐字全等＋影子重放全链全等），该缺口由本片兜住，是否回补 S6 harness 由 parent 定。
 - **推广者 note 空值口径未验**：PUT promoters 以空 note 保存时，Python 存 strip 后空串、Go 存 NULL 的可能差异存在（DTO 层均以 `note or ""` 呈现、响应不可见）；本片对拍用例为非空 note，该分支未覆盖，列为已知未知项。
 - **promoter 档案 upsert 的 updated_at 语义**、topup notify 并发收口路径差异（20.2）均为行为等价项，无待办。
+
+## 21. 第 4 步补修登记（2026-12-03，扫描线）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| DV-88 | **Go 移植缺口（第 4 步扫描）**：Python `scanner.py:2871` 有定向扫描空来源豁免（`check_empty = not prefixes`，定向轮来源 0 产出正常、不判不可用），Go `internal/scan/scanner.go` 的空来源判定丢了这条豁免——drive-changes 定向轮里不在变更范围内的来源 walkRels 为空、返回 (0, nil)，被误判 failed root → 整轮 partial。生产留存 83 条中招 run 全为 drive-changes 触发、全量扫描 0 条；被点名来源（含 mount://2 下 81,074 条记录的大来源）全是健康的、rcd 未被要求列举它们；无数据损失（定向轮本就不跑清理），危害为误报噪音＋「来源不可用」文案误导排障。次要项同源：Python 的定向来源合并只进库行 stats（`_write_scan_state`），流水记本轮自己的结果（`_merge_targeted_sources` docstring 明示）；Go `finishScan` 把合并后的同一份 JSON 同时写库行与流水，旧轮点名失败文案被继承进后续成功轮的 stats 来源条目（生产 run 1597 实证） | **已修**：①空来源判定抽为 `guardEmptySource` 并加精确豁免 `targetedOutOfScope`（只豁免完全不在定向范围内的来源——`targetedLocalRoots` 裁为空切片；比 Python 的整轮豁免更严：范围内来源本轮真走过、0 产出仍照常判定，保护不削弱，此为有意口径差）；②`finishScan` stats 分家（流水写本轮原始 stats、库行写合并后 stats）。回归双向钉死：`empty_source_guard_test.go`（假 querier 驱动判定：范围外不判定/全量仍判定/范围内仍判定/真空不判定/计数失败放行＋谓词全分支表）与 `finish_targeted_stats_test.go`（真库门控 MB_TEST_DATABASE_URL：流水不继承旧条目、库行仍合并），均先红后绿 |
