@@ -53,21 +53,21 @@ func mbStrPtr(s string) *string { return &s }
 func TestMB09InsertStreamsTruncatesToColumnWidths(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("x", n) }
 	row := StreamRow{
-		StreamIndex:  0,
-		StreamType:   long(15),   // 列宽 10
-		Codec:        mbStrPtr(long(40)),  // 30
-		Language:     mbStrPtr(long(30)),  // 20
-		DisplayTitle: mbStrPtr(long(600)), // 500
-		Title:        mbStrPtr(long(600)), // 500
-		ExternalPath: mbStrPtr(long(1200)), // 1024
-		FrameRate:    mbStrPtr(long(30)),  // 20
-		VideoRange:   mbStrPtr(long(30)),  // 20
-		Profile:      mbStrPtr(long(40)),  // 30
-		Level:        mbStrPtr(long(40)),  // 30
-		PixelFormat:  mbStrPtr(long(40)),  // 30
-		AspectRatio:  mbStrPtr(long(30)),  // 20
-		ChannelLayout: mbStrPtr(long(40)), // 30
-		SampleFormat: mbStrPtr(long(30)),  // 20
+		StreamIndex:   0,
+		StreamType:    long(15),             // 列宽 10
+		Codec:         mbStrPtr(long(40)),   // 30
+		Language:      mbStrPtr(long(30)),   // 20
+		DisplayTitle:  mbStrPtr(long(600)),  // 500
+		Title:         mbStrPtr(long(600)),  // 500
+		ExternalPath:  mbStrPtr(long(1200)), // 1024
+		FrameRate:     mbStrPtr(long(30)),   // 20
+		VideoRange:    mbStrPtr(long(30)),   // 20
+		Profile:       mbStrPtr(long(40)),   // 30
+		Level:         mbStrPtr(long(40)),   // 30
+		PixelFormat:   mbStrPtr(long(40)),   // 30
+		AspectRatio:   mbStrPtr(long(30)),   // 20
+		ChannelLayout: mbStrPtr(long(40)),   // 30
+		SampleFormat:  mbStrPtr(long(30)),   // 20
 	}
 	q := &mbRecQuerier{}
 	s := &Store{}

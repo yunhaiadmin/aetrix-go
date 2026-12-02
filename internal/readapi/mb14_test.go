@@ -72,7 +72,7 @@ func TestMB14RecordSearchTermUpserts(t *testing.T) {
 	s := &Server{store: &store{pool: pool}, log: slog.Default()}
 	s.recordSearchTerm(ctx, "  海贼王  路飞 ")
 	s.recordSearchTerm(ctx, "海贼王 路飞") // 同 key 同日 → 累加
-	s.recordSearchTerm(ctx, "   ")        // 空 → 跳过
+	s.recordSearchTerm(ctx, "   ")    // 空 → 跳过
 	var (
 		cnt     int64
 		display string
