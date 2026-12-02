@@ -144,37 +144,38 @@ func decimalQuantize2(text string) (string, bool) {
 // ---- 卡码行与 DTO ----
 
 type regCodeRow struct {
-	id             int64
-	code           string
-	maxUses        *int64
-	useCount       *int64
-	isActive       *bool
-	note           *string
-	usedBy         *string
-	expiresAt      *time.Time
-	createdBy      *int64
-	createdAt      *time.Time
-	realmID        *int64
-	codeType       *int64
-	days           *int64
-	targetUsername *string
-	source         *string
-	rewardType     *string
-	pointsValue    *int64
-	balanceValue   *string
-	discountPct    *int64
-	agentID        *int64
-	batchID        *string
-	batchName      *string
-	startsAt       *time.Time
-	perUserLimit   *int64
+	id              int64
+	code            string
+	maxUses         *int64
+	useCount        *int64
+	isActive        *bool
+	note            *string
+	usedBy          *string
+	expiresAt       *time.Time
+	createdBy       *int64
+	createdAt       *time.Time
+	realmID         *int64
+	codeType        *int64
+	days            *int64
+	targetUsername  *string
+	source          *string
+	rewardType      *string
+	pointsValue     *int64
+	balanceValue    *string
+	discountPct     *int64
+	agentID         *int64
+	agentPurchaseID *int64
+	batchID         *string
+	batchName       *string
+	startsAt        *time.Time
+	perUserLimit    *int64
 }
 
 const regCodeCols = `id, code, max_uses, use_count, is_active, note,
 	used_by, expires_at, created_by, created_at, realm_id, code_type,
 	days, target_username, source, reward_type, points_value,
-	balance_value::text, discount_pct, agent_id, batch_id, batch_name,
-	starts_at, per_user_limit`
+	balance_value::text, discount_pct, agent_id, agent_purchase_id,
+	batch_id, batch_name, starts_at, per_user_limit`
 
 func scanRegCode(rows pgx.Rows) (*regCodeRow, error) {
 	c := &regCodeRow{}
@@ -182,7 +183,8 @@ func scanRegCode(rows pgx.Rows) (*regCodeRow, error) {
 		&c.note, &c.usedBy, &c.expiresAt, &c.createdBy, &c.createdAt,
 		&c.realmID, &c.codeType, &c.days, &c.targetUsername, &c.source,
 		&c.rewardType, &c.pointsValue, &c.balanceValue, &c.discountPct,
-		&c.agentID, &c.batchID, &c.batchName, &c.startsAt, &c.perUserLimit)
+		&c.agentID, &c.agentPurchaseID, &c.batchID, &c.batchName,
+		&c.startsAt, &c.perUserLimit)
 	return c, err
 }
 
@@ -1271,7 +1273,8 @@ func (s *Server) regCodeByID(ctx context.Context, q interface {
 		&c.note, &c.usedBy, &c.expiresAt, &c.createdBy, &c.createdAt,
 		&c.realmID, &c.codeType, &c.days, &c.targetUsername, &c.source,
 		&c.rewardType, &c.pointsValue, &c.balanceValue, &c.discountPct,
-		&c.agentID, &c.batchID, &c.batchName, &c.startsAt, &c.perUserLimit)
+		&c.agentID, &c.agentPurchaseID, &c.batchID, &c.batchName,
+		&c.startsAt, &c.perUserLimit)
 	if err != nil {
 		return nil
 	}
