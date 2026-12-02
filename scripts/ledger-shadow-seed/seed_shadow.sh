@@ -169,6 +169,19 @@ if [ "$EXECUTE" = "1" ]; then
 $PG_EXEC sh -c "pg_dump -U $PGUSER -d $PROD_DB | psql -U $PGUSER -d $SHADOW_DB -v ON_ERROR_STOP=1 -q"
 fi
 
+echo "--- step 3.5: rebuild expression index idx_item_search_grams in shadow ---"
+# 根因：pg_dump 恢复时会话 search_path 为空，emby_items 的表达式索引
+# idx_item_search_grams 构建时要内联解析 aetrix_item_search_vec 的
+# 函数体，而函数体里以无限定名引用 aetrix_item_grams，空 search_path
+# 下解析失败，ON_ERROR_STOP 使恢复中断在这条索引上——此时表与数据
+# 已全部恢复，仅缺该索引。这里在影子库以 search_path=public 补建；
+# IF NOT EXISTS，恢复已建成的环境下自动跳过。
+FIX_INDEX_SQL="SET search_path=public; CREATE INDEX IF NOT EXISTS idx_item_search_grams ON public.emby_items USING gin (public.aetrix_item_search_vec((name)::text, (original_title)::text, (sort_name)::text, aliases, pinyin_full, pinyin_initials));"
+echo "$FIX_INDEX_SQL"
+if [ "$EXECUTE" = "1" ]; then
+printf '%s' "$FIX_INDEX_SQL" | psql_shadow
+fi
+
 echo "--- step 4: clean outbound config in SHADOW db only ---"
 echo "$CLEAN_SQL"
 if [ "$EXECUTE" = "1" ]; then
