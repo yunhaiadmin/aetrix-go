@@ -259,8 +259,9 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 // ---- HTTP 基础设施 ----
 
 // routeHandler 把 ServeMux 的 PathValue 参数还原为旧 handler 的
-// params map，并保持旧自研路由的方法口径：只放行 GET/HEAD，其余
-// 回 FastAPI 形状的 405（标准库 ServeMux 默认是纯文本 405，口径不同）。
+// params map，并保持 Python 的方法口径：只放行 GET，HEAD 与其余
+// 方法一律回 FastAPI 形状的 405（DV-85，对齐 DV-37：FastAPI GET
+// 路由对 HEAD 回 405；标准库 ServeMux 默认是纯文本 405，口径不同）。
 func (s *Server) routeHandler(pattern string, h func(http.ResponseWriter, *http.Request, map[string]string)) http.HandlerFunc {
 	var names []string
 	for _, seg := range strings.Split(strings.Trim(pattern, "/"), "/") {
@@ -269,7 +270,7 @@ func (s *Server) routeHandler(pattern string, h func(http.ResponseWriter, *http.
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Method != http.MethodGet {
 			writeDetail(w, 405, "Method Not Allowed")
 			return
 		}
