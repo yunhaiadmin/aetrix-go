@@ -139,15 +139,64 @@ var systemConfigsExcludedKeys = []string{
 	"chase_new_last_check",
 	"tg_bot_poller_heartbeat",
 	"webp_backfill_last_id",
+	"drive_changes_heartbeat",
+	"thumb_backfill_last_id",
 }
 
-// systemConfigsWhere 由排除清单构造 dumpLedgerTable 的 WHERE 子句。
+// systemConfigsExcludedKeyPrefixes / Suffixes 是自走键的模式族：
+// page token 键名带动态后缀（drive_changes_page_token_<随机串>），
+// 心跳/水位键则以固定后缀成族出现（*_heartbeat / *_last_id /
+// *_last_check）。逐个登记精确键追不上它们的新增速度，按模式整族
+// 排除——这些后缀的键按定义就是运行时状态、不是账本配置。
+var systemConfigsExcludedKeyPrefixes = []string{
+	"drive_changes_page_token_",
+}
+
+var systemConfigsExcludedKeySuffixes = []string{
+	"_heartbeat",
+	"_last_id",
+	"_last_check",
+}
+
+// systemConfigsKeyExcluded 是排除口径的单一判定（精确清单＋模式
+// 族），SQL 侧由 systemConfigsWhere 镜像构造、测试侧用本函数过滤
+// 行集，两边必须同口径。
+func systemConfigsKeyExcluded(key string) bool {
+	for _, k := range systemConfigsExcludedKeys {
+		if key == k {
+			return true
+		}
+	}
+	for _, p := range systemConfigsExcludedKeyPrefixes {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	for _, s := range systemConfigsExcludedKeySuffixes {
+		if strings.HasSuffix(key, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// systemConfigsWhere 由排除清单构造 dumpLedgerTable 的 WHERE 子句
+// （与 systemConfigsKeyExcluded 同口径：精确键 NOT IN＋模式族
+// NOT LIKE，LIKE 元字符转义）。
 func systemConfigsWhere() string {
 	quoted := make([]string, 0, len(systemConfigsExcludedKeys))
 	for _, k := range systemConfigsExcludedKeys {
 		quoted = append(quoted, "'"+k+"'")
 	}
-	return ` WHERE "key" NOT IN (` + strings.Join(quoted, ", ") + `)`
+	where := ` WHERE "key" NOT IN (` + strings.Join(quoted, ", ") + `)`
+	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	for _, p := range systemConfigsExcludedKeyPrefixes {
+		where += ` AND "key" NOT LIKE '` + esc.Replace(p) + `%'`
+	}
+	for _, s := range systemConfigsExcludedKeySuffixes {
+		where += ` AND "key" NOT LIKE '%` + esc.Replace(s) + `'`
+	}
+	return where
 }
 
 // redactDiffRow 只作用于展示明细：system_configs 行串列序为
