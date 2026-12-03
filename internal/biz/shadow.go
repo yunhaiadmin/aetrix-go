@@ -123,6 +123,9 @@ func ledgerTableColumns(ctx context.Context, pool *pgxpool.Pool,
 // 两侧各自刷新必然不同，与 biz-parity-s7 快照同口径），一并列入。
 var systemConfigsExcludedKeys = []string{
 	"wallet_topup_rate_fetched_at",
+	// 汇率自动抓取值（机器刷新、影子侧无抓取任务恒冻结；人工覆盖
+	// 键是另一键名、不在此列，仍受比对）。
+	"wallet_topup_rate_auto",
 	// §4.4 清洗键（影子侧故意置空/关闭）
 	"telegram_bot_token",
 	"bot_group_ids",
@@ -161,6 +164,14 @@ var systemConfigsExcludedKeySuffixes = []string{
 	"_last_check",
 	"_last_run",
 	"_watermark",
+	// 第四轮补族（2026-12-03 生产 diff 实证）：水位/进度
+	// （*_max_id、*_wm）、轮询偏移（*_offset）、最近错误
+	// （*_last_error）、每日标记（*_last_daily）同为运行时状态。
+	"_max_id",
+	"_wm",
+	"_offset",
+	"_last_error",
+	"_last_daily",
 }
 
 // systemConfigsKeyExcluded 是排除口径的单一判定（精确清单＋模式
