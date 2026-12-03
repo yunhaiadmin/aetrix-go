@@ -370,16 +370,19 @@ func (s *Server) registerDevice(ctx context.Context, userID int64, isStaff bool,
 	}
 	defer tx.Rollback(ctx)
 
-	var blocked bool
+	// is_blocked 可空口径：指针中转扫，NULL 按 Python falsy 落
+	// false，不让存量 NULL 行把重登录登记设备整单打失败（L-056）。
+	var blockedPtr *bool
 	exists := true
 	err = tx.QueryRow(ctx,
 		`SELECT is_blocked FROM user_devices WHERE user_id = $1 AND device_id = $2`,
-		userID, deviceID).Scan(&blocked)
+		userID, deviceID).Scan(&blockedPtr)
 	if err == pgx.ErrNoRows {
 		exists = false
 	} else if err != nil {
 		return err
 	}
+	blocked := blockedPtr != nil && *blockedPtr
 	if exists && blocked {
 		return &deviceLimitError{message: "该设备已被禁用，请联系管理员解除"}
 	}
@@ -458,8 +461,8 @@ func (s *Server) registerDevice(ctx context.Context, userID int64, isStaff bool,
 		}
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO user_devices
-				(user_id, device_id, name, client, app_version, ip, first_seen_at, last_seen_at, is_blocked)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, false)`,
+				(user_id, device_id, name, client, app_version, ip, first_seen_at, last_seen_at, is_blocked, locked)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, false, false)`,
 			userID, deviceID, name, client, appVersion, ip, now); err != nil {
 			return err
 		}

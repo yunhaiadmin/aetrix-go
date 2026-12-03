@@ -170,12 +170,20 @@ type userRow struct {
 func (s *Server) userRowByID(ctx context.Context, id int64) (*userRow, error) {
 	var row userRow
 	var embyName *string
+	var isActive, isStaff *bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT id, username, emby_username, is_active, is_staff
 		 FROM web_users WHERE id = $1`, id).
-		Scan(&row.ID, &row.Username, &embyName, &row.IsActive, &row.IsStaff)
+		Scan(&row.ID, &row.Username, &embyName, &isActive, &isStaff)
 	if err != nil {
 		return nil, err
+	}
+	// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+	if isActive != nil {
+		row.IsActive = *isActive
+	}
+	if isStaff != nil {
+		row.IsStaff = *isStaff
 	}
 	if embyName != nil {
 		row.EmbyUsername = *embyName
@@ -195,8 +203,16 @@ func (s *Server) allActiveUsers(ctx context.Context) ([]*userRow, error) {
 	for rows.Next() {
 		var row userRow
 		var embyName *string
-		if err := rows.Scan(&row.ID, &row.Username, &embyName, &row.IsActive, &row.IsStaff); err != nil {
+		var isActive, isStaff *bool
+		if err := rows.Scan(&row.ID, &row.Username, &embyName, &isActive, &isStaff); err != nil {
 			return nil, err
+		}
+		// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+		if isActive != nil {
+			row.IsActive = *isActive
+		}
+		if isStaff != nil {
+			row.IsStaff = *isStaff
 		}
 		if embyName != nil {
 			row.EmbyUsername = *embyName

@@ -112,12 +112,20 @@ func (s *Server) resolveTokenRow(ctx context.Context, raw string) (*User, bool) 
 
 func (s *Server) userByID(ctx context.Context, id int64) (*User, error) {
 	var u User
+	var isActive, isStaff *bool
 	err := s.store.pool.QueryRow(ctx,
 		`SELECT id, username, is_active, is_staff, parent_user_id, admin_role
 		 FROM web_users WHERE id = $1`, id).
-		Scan(&u.ID, &u.Username, &u.IsActive, &u.IsStaff, &u.ParentUserID, &u.AdminRole)
+		Scan(&u.ID, &u.Username, &isActive, &isStaff, &u.ParentUserID, &u.AdminRole)
 	if err != nil {
 		return nil, err
+	}
+	// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+	if isActive != nil {
+		u.IsActive = *isActive
+	}
+	if isStaff != nil {
+		u.IsStaff = *isStaff
 	}
 	return &u, nil
 }
