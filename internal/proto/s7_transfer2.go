@@ -226,8 +226,8 @@ func (s *Server) createSourceJob(ctx context.Context, it *s5Item, driveID string
 	var jobID int64
 	err := s.pool.QueryRow(ctx, `INSERT INTO emby_transfer_jobs
 		(item_id, trigger, drive_id, provider, owner_scope, status, attempts,
-		 cooldown_until, created_at)
-		VALUES ($1,'auto',$2,'drive','source','pending',0,
+		 reschedule_count, cooldown_until, created_at)
+		VALUES ($1,'auto',$2,'drive','source','pending',0,0,
 		 now() + make_interval(secs => $3), now())
 		RETURNING id`, it.ID, driveID, throttleWindowSec).Scan(&jobID)
 	if err != nil {
