@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -363,6 +364,25 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
+	// DV-84：买家已是他人团队的成员时没有自有团队，旧流程会
+	// 一路走到建团后插入 team_members 的 owner 行，撞
+	// uq_team_member_user 唯一约束未捕获回 500。先按成员行
+	// 拦截回业务报错（插入点另有兜底防竞态）。
+	var otherTeamID int64
+	merr := tx.QueryRow(ctx,
+		`SELECT tm.team_id FROM team_members tm
+		 JOIN teams t ON t.id = tm.team_id
+		 WHERE tm.user_id = $1 AND t.owner_id <> $1 LIMIT 1`,
+		u.ID).Scan(&otherTeamID)
+	if merr == nil {
+		writeTeamError(w, "already_team_member",
+			"你已是其他团队的成员，无法购买团队套餐")
+		return
+	}
+	if merr != pgx.ErrNoRows {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	quote, qerr := s.teamQuoteFull(ctx, tx, u.ID, line, trafficGB, months)
 	if qerr != nil {
 		fail(qerr)
@@ -435,6 +455,16 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO team_members (team_id, user_id, role, joined_at)
 			 VALUES ($1, $2, 'owner', $3)`, teamID, u.ID, now); err != nil {
+			// DV-84 兜底：前置拦截后仍撞成员唯一约束（竞态下
+			// 成员行在拦截后落库）→ 同一业务报错，不回 500。
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+				(pgErr.ConstraintName == "" ||
+					pgErr.ConstraintName == "uq_team_member_user") {
+				writeTeamError(w, "already_team_member",
+					"你已是其他团队的成员，无法购买团队套餐")
+				return
+			}
 			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 			return
 		}
