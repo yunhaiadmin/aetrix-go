@@ -1197,10 +1197,13 @@ func (s *Server) applyUsercopyDirect(ctx context.Context, user *readapi.User, so
 // noteUsercopyIssued 对齐 transfer_variant.note_usercopy_issued
 // （独立短会话、永不抛；via 由调用方给）。applyUsercopyDirect 恒
 // False 时不会被调用；保留实现供 S7 收口时接线。
+// created_at 显式写 now()（MB-17）：该列是 Python ORM 侧默认
+// （default=datetime.now、写路径更显式传 now），无 DB 默认，
+// 漏写落库即 NULL；守卫见 mb17_test.go。
 func (s *Server) noteUsercopyIssued(ctx context.Context, userID, itemID int64, variantID *int64, fid, via string) {
 	defer func() { _ = recover() }()
 	_, _ = s.pool.Exec(ctx, `INSERT INTO emby_direct_issue_logs
-		(user_id, item_id, variant_id, variant_file_id, via) VALUES ($1,$2,$3,$4,$5)`,
+		(user_id, item_id, variant_id, variant_file_id, via, created_at) VALUES ($1,$2,$3,$4,$5,now())`,
 		userID, itemID, variantID, fid, via)
 	if variantID != nil {
 		_, _ = s.pool.Exec(ctx, `UPDATE emby_transfer_variants SET last_played_at=now() WHERE id=$1`, *variantID)
