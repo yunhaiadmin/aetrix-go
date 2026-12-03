@@ -153,11 +153,20 @@ func (s *Server) hAdminDevicesList(w http.ResponseWriter, r *http.Request, _ map
 		d := &deviceRow{}
 		var username *string
 		var userActive *bool
+		var isBlocked, locked *bool
 		if err := rows.Scan(&rowID, &userID, &d.DeviceID, &d.Name, &d.Client,
-			&d.AppVersion, &d.IP, &d.IsBlocked, &d.Locked, &d.FirstSeenAt,
+			&d.AppVersion, &d.IP, &isBlocked, &locked, &d.FirstSeenAt,
 			&d.LastSeenAt, &username, &userActive); err != nil {
 			writeDetail(w, http.StatusInternalServerError, "查询失败")
 			return
+		}
+		// is_blocked/locked 可空口径：NULL 落 false（L-056 同型，
+		// 管理端设备列表与用户端 listDevices 同列同扫）。
+		if isBlocked != nil {
+			d.IsBlocked = *isBlocked
+		}
+		if locked != nil {
+			d.Locked = *locked
 		}
 		item := deviceDTO(d)
 		item.Set("user_id", userID)
