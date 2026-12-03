@@ -555,12 +555,17 @@ func (dc *dtoCtx) personItemDTO(p *Person) M {
 // personByID 按行 id 取演员。
 func (dc *dtoCtx) personByID(id int64) *Person {
 	var p Person
+	// sort_order 可空（审计 R5）：*int64 中转扫，NULL 落 0。
+	var sortOrder *int64
 	err := dc.s.store.pool.QueryRow(dc.ctx,
 		`SELECT id, item_id, name, role, image, sort_order, person_tmdb_id
 		 FROM emby_people WHERE id = $1`, id).Scan(
-		&p.ID, &p.ItemID, &p.Name, &p.Role, &p.Image, &p.SortOrder, &p.PersonTmdbID)
+		&p.ID, &p.ItemID, &p.Name, &p.Role, &p.Image, &sortOrder, &p.PersonTmdbID)
 	if err != nil {
 		return nil
+	}
+	if sortOrder != nil {
+		p.SortOrder = *sortOrder
 	}
 	return &p
 }

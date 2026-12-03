@@ -180,10 +180,15 @@ func (s *Server) recordEmbyWriteAudit(r *http.Request, extra *PyObj) {
 		return
 	}
 	ctx := r.Context()
-	var isStaff, isActive bool
+	// is_staff/is_active 可空（审计 R6）：指针中转扫，NULL 按
+	// Python falsy 落 false——曾扫进普通 bool，NULL 行审计被
+	// 静默丢弃。
+	var isStaffPtr, isActivePtr *bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT is_staff, is_active FROM web_users WHERE id = $1`, uid).
-		Scan(&isStaff, &isActive)
+		Scan(&isStaffPtr, &isActivePtr)
+	isStaff := isStaffPtr != nil && *isStaffPtr
+	isActive := isActivePtr != nil && *isActivePtr
 	if err != nil || !isStaff || !isActive {
 		return
 	}

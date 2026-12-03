@@ -270,9 +270,18 @@ const subCols = `id, user_id, plan_id, realm_id, start_date, end_date, status, a
 
 func scanSub(row interface{ Scan(...any) error }) (*subRow, error) {
 	s := &subRow{}
+	// auto_renew 可空（审计 R2）：指针中转扫，NULL 按 Python
+	// falsy 落 false，口径同 accounts.scanSubscription。
+	var autoRenew *bool
 	err := row.Scan(&s.ID, &s.UserID, &s.PlanID, &s.RealmID, &s.StartDate,
-		&s.EndDate, &s.Status, &s.AutoRenew, &s.CreatedAt, &s.UpdatedAt)
-	return s, err
+		&s.EndDate, &s.Status, &autoRenew, &s.CreatedAt, &s.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if autoRenew != nil {
+		s.AutoRenew = *autoRenew
+	}
+	return s, nil
 }
 
 // grantRealmForKey 对齐 economy._grant_realm_for_key：锁 key 用的

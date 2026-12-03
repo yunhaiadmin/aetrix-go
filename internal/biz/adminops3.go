@@ -303,10 +303,15 @@ func (s *Server) scopePolicyPayload(ctx context.Context) *PyObj {
 		for urows.Next() {
 			var id int64
 			var name string
-			var staff, active bool
-			if err := urows.Scan(&id, &name, &staff, &active); err != nil {
+			// is_staff/is_active 可空（审计 R6）：指针中转扫，
+			// NULL 按 Python falsy 落 false——曾扫进普通 bool，
+			// NULL 行用户被静默跳过不进列表。
+			var staffPtr, activePtr *bool
+			if err := urows.Scan(&id, &name, &staffPtr, &activePtr); err != nil {
 				continue
 			}
+			staff := staffPtr != nil && *staffPtr
+			active := activePtr != nil && *activePtr
 			item := newPyObj()
 			item.Set("id", id)
 			item.Set("username", name)

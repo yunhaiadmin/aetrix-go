@@ -1019,10 +1019,14 @@ func lockedLoginableSuperCount(ctx context.Context, tx pgx.Tx) (int, error) {
 	count := 0
 	for rows.Next() {
 		var role *string
-		var active bool
-		if err := rows.Scan(&role, &active); err != nil {
+		// is_active 可空（审计 R6）：指针中转扫，NULL 按
+		// Python falsy 不计入可登录 super——曾扫进普通 bool，
+		// 任一 staff 行 NULL 即整次计数报错。
+		var activePtr *bool
+		if err := rows.Scan(&role, &activePtr); err != nil {
 			return 0, err
 		}
+		active := activePtr != nil && *activePtr
 		raw := ""
 		if role != nil {
 			raw = *role

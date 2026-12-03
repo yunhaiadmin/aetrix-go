@@ -555,15 +555,26 @@ type loginUserRow struct {
 func (s *Server) loginUserByName(ctx context.Context, username string) *loginUserRow {
 	var u loginUserRow
 	var pw *string
+	// is_active/is_staff 可空（审计 R1）：指针中转扫，NULL 按
+	// Python falsy 落 false——曾扫进普通 bool，NULL 行用户经
+	// Emby 客户端登录直接失败（biz 侧同名读点 #97 已硬化，
+	// 此处是 proto 登录主路径的漏网点）。
+	var isActive, isStaff *bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT id, username, password_hash, is_active, is_staff
 		 FROM web_users WHERE emby_username = $1 OR username = $1 LIMIT 1`, username).
-		Scan(&u.id, &u.username, &pw, &u.isActive, &u.isStaff)
+		Scan(&u.id, &u.username, &pw, &isActive, &isStaff)
 	if err != nil {
 		return nil
 	}
 	if pw != nil {
 		u.passwordHash = *pw
+	}
+	if isActive != nil {
+		u.isActive = *isActive
+	}
+	if isStaff != nil {
+		u.isStaff = *isStaff
 	}
 	return &u
 }
