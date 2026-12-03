@@ -13,6 +13,7 @@ package proto
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -61,5 +62,56 @@ func TestRegisterDeviceInsertLockedFalse(t *testing.T) {
 	}
 	if isBlocked == nil || *isBlocked {
 		t.Errorf("is_blocked = %v, want false", isBlocked)
+	}
+}
+
+// 设备存在性检查扫 is_blocked 回归（L-056 同族，#99 追加）：
+// registerDevice 开头的存在性检查曾把 is_blocked 扫进普通 bool，
+// 存量行 is_blocked 为 NULL 时 pgx 扫描报错、用户重登录登记设备
+// 整单失败。修法：指针中转扫，NULL 按 Python falsy 落 false
+// （未封禁，照常走更新分支）；is_blocked=true 的拦截语义不变。
+//
+// 真库走 MB_TEST_DATABASE_URL 门控（未设自动 skip）；schema 的
+// is_blocked 照生产设为可空、无默认。
+func TestRegisterDeviceNullIsBlocked(t *testing.T) {
+	dsn := os.Getenv("MB_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("MB_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `
+		DROP TABLE IF EXISTS user_devices;
+		CREATE TABLE user_devices (
+			id bigserial PRIMARY KEY, user_id bigint NOT NULL,
+			device_id text NOT NULL, name text, client text,
+			app_version text, ip text,
+			is_blocked boolean, locked boolean,
+			first_seen_at timestamp, last_seen_at timestamp);
+		INSERT INTO user_devices
+			(user_id, device_id, name, client, app_version, ip,
+			 is_blocked, locked, first_seen_at, last_seen_at)
+		 VALUES (1, 'dev-null-blocked', 'Rex', 'Rex', '1.0.2', '1.2.3.4',
+			 NULL, false, now(), now()),
+			(1, 'dev-really-blocked', 'Rex', 'Rex', '1.0.2', '1.2.3.4',
+			 true, false, now(), now());`); err != nil {
+		t.Fatalf("setup schema: %v", err)
+	}
+	s := &Server{pool: pool}
+	// NULL 行：不该报错，照常更新登记（走已存在分支）。
+	if err := s.registerDevice(ctx, 1, false,
+		"dev-null-blocked", "Rex", "Rex", "1.0.3", "1.2.3.4"); err != nil {
+		t.Fatalf("registerDevice(is_blocked=NULL): %v", err)
+	}
+	// true 行：拦截语义不变，仍回 deviceLimitError。
+	err = s.registerDevice(ctx, 1, false,
+		"dev-really-blocked", "Rex", "Rex", "1.0.3", "1.2.3.4")
+	var limitErr *deviceLimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("registerDevice(is_blocked=true) = %v, want deviceLimitError", err)
 	}
 }
