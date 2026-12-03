@@ -910,6 +910,84 @@ func (s *Server) Handler() http.Handler {
 		r.Handle([]string{"POST"}, "/__parity/s4/login-token", s.parityS4LoginToken)
 		r.Handle([]string{"POST"}, "/__parity/s4/bot-status", s.parityS4BotStatus)
 	}
+	// 全量路由对账普查补迁（2026-12-03，census_*.go）：Python 门户
+	// 928 条对账中漏迁的 65 条。字面段先于参数段注册（router 取
+	// 第一个路径+方法全命中）。
+	// A1 portal.py 残部（115 账号 / 库写口 / 动态与虚拟库 / 封面 /
+	// 扫描触发 / items / sessions / overview / reachability /
+	// fs-watch / 图片回填）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/115/accounts", s.hList115Accounts)
+	r.Handle([]string{"POST"}, "/api/admin/emby/115/accounts", s.hCreate115Account)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/115/accounts/{account_id}", s.hUpdate115Account)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/115/accounts/{account_id}", s.hDelete115Account)
+	r.Handle([]string{"POST"}, "/api/admin/emby/115/accounts/{account_id}/verify", s.hVerify115Account)
+	r.Handle([]string{"POST"}, "/api/admin/emby/115/verify", s.hVerify115Cookie)
+	r.Handle([]string{"GET"}, "/api/admin/emby/115/browse", s.hBrowse115)
+	r.Handle([]string{"GET"}, "/api/admin/emby/items", s.hAdminItems)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/items/{item_id}", s.hAdminDeleteItem)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/virtual", s.hGenerateVirtualLibraries)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/dynamic", s.hCreateDynamicLibrary)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/dynamic/preview", s.hDynamicPreview)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/dynamic/sources", s.hDynamicSources)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/repair/queue", s.hRepairQueue)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/repair/run", s.hRepairRun)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries", s.hCreateLibrary)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/libraries/{lib_id}", s.hUpdateLibrary)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/libraries/{lib_id}", s.hDeleteLibrary)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/libraries/{lib_id}/dynamic", s.hUpdateDynamicLibrary)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/{lib_id}/dynamic/refresh", s.hRefreshDynamicLibrary)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/{lib_id}/cover", s.hGetLibraryCover)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/{lib_id}/cover", s.hUploadLibraryCover)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/libraries/{lib_id}/cover", s.hRemoveLibraryCover)
+	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/{lib_id}/scans", s.hListLibraryScans)
+	r.Handle([]string{"POST"}, "/api/admin/emby/libraries/{lib_id}/scan", s.hScanLibrary)
+	r.Handle([]string{"POST"}, "/api/admin/emby/scan/all", s.hScanAll)
+	r.Handle([]string{"GET"}, "/api/admin/emby/sessions", s.hAdminSessions)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/sessions/{session_key}", s.hAdminStopSession)
+	r.Handle([]string{"GET"}, "/api/admin/emby/overview", s.hEmbyOverview)
+	r.Handle([]string{"GET"}, "/api/admin/emby/reachability", s.hReachability)
+	r.Handle([]string{"GET"}, "/api/admin/emby/fs-watch/status", s.hFSWatchStatus)
+	r.Handle([]string{"GET"}, "/api/admin/emby/images/thumbs/status", s.hThumbsStatus)
+	r.Handle([]string{"POST"}, "/api/admin/emby/images/thumbs/backfill", s.hThumbsBackfill)
+	r.Handle([]string{"GET"}, "/api/admin/emby/images/webp/status", s.hWebpStatus)
+	r.Handle([]string{"POST"}, "/api/admin/emby/images/webp/backfill", s.hWebpBackfill)
+	// A2 portal_mount_routes（挂载 CRUD / browse / test / health /
+	// rclone conf + picker 两条）。
+	r.Handle([]string{"GET"}, "/api/admin/emby/mounts", s.hListMounts)
+	r.Handle([]string{"POST"}, "/api/admin/emby/mounts", s.hCreateMount)
+	r.Handle([]string{"POST"}, "/api/admin/emby/mounts/test", s.hTestUnsavedMount)
+	r.Handle([]string{"POST"}, "/api/admin/emby/mounts/health", s.hMountsHealth)
+	r.Handle([]string{"GET"}, "/api/admin/emby/mounts/rclone/conf", s.hGetRcloneConf)
+	r.Handle([]string{"POST"}, "/api/admin/emby/mounts/rclone/conf", s.hSaveRcloneConf)
+	r.Handle([]string{"PUT"}, "/api/admin/emby/mounts/{mount_id}", s.hUpdateMount)
+	r.Handle([]string{"DELETE"}, "/api/admin/emby/mounts/{mount_id}", s.hDeleteMount)
+	r.Handle([]string{"GET"}, "/api/admin/emby/mounts/{mount_id}/browse", s.hBrowseMount)
+	r.Handle([]string{"POST"}, "/api/admin/emby/mounts/{mount_id}/test", s.hTestSavedMount)
+	r.Handle([]string{"GET"}, "/api/admin/mounts/local-dirs", s.hBrowseLocalDirs)
+	r.Handle([]string{"GET"}, "/api/admin/mounts/{mount_id}/browse", s.hBrowseMountDirs)
+	// A3 stream_nodes。
+	r.Handle([]string{"GET"}, "/api/admin/stream-nodes", s.hListStreamNodes)
+	r.Handle([]string{"POST"}, "/api/admin/stream-nodes/register", s.hRegisterStreamNode)
+	r.Handle([]string{"DELETE"}, "/api/admin/stream-nodes", s.hUnregisterStreamNode)
+	r.Handle([]string{"GET"}, "/api/admin/stream-nodes/bundle", s.hStreamNodesBundle)
+	// A4 平台 API Key（verify 先于 {key_id}）。
+	r.Handle([]string{"GET"}, "/api/admin/api-keys", s.hListAPIKeys)
+	r.Handle([]string{"POST"}, "/api/admin/api-keys", s.hCreateAPIKey)
+	r.Handle([]string{"GET"}, "/api/admin/api-keys/verify", s.hVerifyAPIKey)
+	r.Handle([]string{"PUT"}, "/api/admin/api-keys/{key_id}", s.hUpdateAPIKey)
+	r.Handle([]string{"DELETE"}, "/api/admin/api-keys/{key_id}", s.hDeleteAPIKey)
+	// A5 媒体版本合并。
+	r.Handle([]string{"GET"}, "/api/admin/media/versions/{item_id}", s.hAdminGetVersions)
+	r.Handle([]string{"POST"}, "/api/admin/media/episode-versions/merge", s.hAdminMergeEpisodeVersions)
+	r.Handle([]string{"POST"}, "/api/admin/media/versions/{item_id}/unmerge", s.hAdminUnmergeVersion)
+	r.Handle([]string{"POST"}, "/api/admin/media/versions/{item_id}/unmerge-all", s.hAdminUnmergeAll)
+	// A6 散条。
+	r.Handle([]string{"GET"}, "/api/user/home/summary", s.hHomeSummary)
+	r.Handle([]string{"GET"}, "/api/user/announcements", s.hUserAnnouncements)
+	r.Handle([]string{"POST"}, "/api/user/probe-4k/result", s.hProbe4kResult)
+	r.Handle([]string{"GET"}, "/api/admin/tg-bot/status", s.hTgBotStatus)
+	r.Handle([]string{"GET"}, "/api/admin/playback/play-start-stats", s.hPlayStartStats)
+
 	return s.withEmbyWriteAudit(r)
 }
 
