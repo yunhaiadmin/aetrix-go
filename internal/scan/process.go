@@ -8,6 +8,7 @@ package scan
 // db.commit() 在批处理里被替换为同事务写回（批末统一提交，语义等价）。
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"path"
@@ -18,6 +19,34 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
+
+// L-053 保存点名（固定名、同事务内串行复用：SAVEPOINT 同名建新
+// 点遮蔽旧点，RELEASE / ROLLBACK TO 总作用于最近一个；三处 guid
+// 写点串行执行、不嵌套，配对使用即安全）。
+const (
+	spSeriesInsert  = "sp_l053_series_ins"
+	spSeasonInsert  = "sp_l053_season_ins"
+	spEpisodeUpdate = "sp_l053_ep_upd"
+)
+
+// beginSavepoint / releaseSavepoint / rollbackToSavepoint 保存点
+// 三件套（L-053：Postgres 里语句一撞 23505 整个事务即死，事后
+// 重查必报 "current transaction is aborted"；想在同一事务里
+// 恢复，必须先建保存点、撞了回滚到保存点）。
+func beginSavepoint(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, "SAVEPOINT "+name)
+	return err
+}
+
+func releaseSavepoint(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, "RELEASE SAVEPOINT "+name)
+	return err
+}
+
+func rollbackToSavepoint(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+name)
+	return err
+}
 
 // processOne 处理一个 pending（批事务内）。
 func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
@@ -182,21 +211,46 @@ func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
 		// episode 已在 processEpisode 内按 series 内存态算过。
 		applyIdentityFlags(item, nil)
 	}
+	// L-053：改名写回（guid 在 diff 里）走保存点。Postgres 里
+	// 语句一撞 23505 整个事务即死，事后重查必报 "current
+	// transaction is aborted"——L-051 的事后收尾在真库根本跑
+	// 不通（只在不模拟事务中止的 fake 里绿过）；父行 INSERT
+	// 的同款守卫同理（2026-12-03 03:00 波 14 例全是季行
+	// INSERT 撞键后守卫重查死在已中止事务里）。先建保存点，
+	// 撞了回滚到保存点、事务复活，再走 L-051 收尾。
+	rewriteGUID := p.Renamed && item.GUID != orig.GUID
+	if rewriteGUID {
+		if serr := beginSavepoint(c.Ctx, tx, spEpisodeUpdate); serr != nil {
+			return fmt.Errorf("stmt=episode-diff: %w", serr)
+		}
+	}
 	if err := c.Store.UpdateItemDiff(c.Ctx, tx, &orig, item); err != nil {
+		if rewriteGUID {
+			// 回滚到保存点：只撤销本次 UPDATE，事务复活，
+			// 后续重查与同批其余 pending 照常进行。
+			_ = rollbackToSavepoint(c.Ctx, tx, spEpisodeUpdate)
+		}
 		if p.Renamed && IsUniqueViolation(err) {
 			// L-051：改名 guid 写回撞唯一键——并发写入方在
 			// GuidHeldByOther 检查与本 UPDATE 之间提交了同 guid
 			// 行（#53 只设防了剧集父行/季行 INSERT，本处是第三处
 			// guid 写点）。按同款口径重查收尾，不得中止来源枚举。
+			// （串行扫描波里无并发写入方、到不了这里；保存点
+			// 是为它一旦发生时收尾真能跑通。）
 			skip, herr := c.handleRenameGUIDConflict(tx, p, item)
 			if herr != nil {
-				return herr
+				return fmt.Errorf("stmt=episode-diff: %w", herr)
 			}
 			if skip {
 				return nil
 			}
 		}
-		return err
+		return fmt.Errorf("stmt=episode-diff: %w", err)
+	}
+	if rewriteGUID {
+		// RELEASE 只是提前释放保存点（提交时自动释放），
+		// 失败不影响已写回的数据，不中止本批。
+		_ = releaseSavepoint(c.Ctx, tx, spEpisodeUpdate)
 	}
 	// ---- 内封轨重建（probe 非空才动） ----
 	if probeData != nil && item.ID != 0 {
@@ -261,6 +315,55 @@ func (c *ScanContext) handleRenameGUIDConflict(tx pgx.Tx, p *Pending, item *Item
 		"library_id", c.LibID)
 	c.Stats.Inc("rename_collision_skipped", 1)
 	return true, nil
+}
+
+// insertParentRowGuarded L-053：父行（series/season 骨架行）插入
+// 的防撞包装。生产实证（2026-12-03 03:00 波）：合并后重复剧集行
+// 令 root 系列下无季、子行下有季是常态——季行 INSERT 的 guid
+// 在另一 series_id 下早已存在，INSERT 必撞 23505；而旧守卫在
+// 撞键后于同一（已中止）事务里重查，必报 "current transaction
+// is aborted"，守卫等于没有。两层设防：
+//  1. 先按 guid 预查：行已存在直接复用，不发 INSERT（串行扫描
+//     下撞键行必已提交，预查即命中；含软删行，与旧守卫同口径）。
+//  2. 预查未命中才 INSERT，并以保存点兜底并发插入方：23505 →
+//     回滚到保存点（事务复活）→ 重查复用；重查无行才原错上抛。
+//
+// 任何情况下不得把 23505 抛回 emitBatch 中止来源枚举。
+// 返回 (行, 是否本次插入, 错误)；stmtTag 用于语句级定位包装，
+// logKind 用于日志（"剧集父行" / "季行"）。
+func (c *ScanContext) insertParentRowGuarded(tx pgx.Tx, it *Item, spName, stmtTag, logKind string) (*Item, bool, error) {
+	if row, err := c.Store.LoadItemByGUID(c.Ctx, tx, it.GUID); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", stmtTag, err)
+	} else if row != nil {
+		slog.Info("scan: "+logKind+" guid 已存在，复用既有行",
+			"guid", it.GUID, "row_id", row.ID, "library_id", c.LibID)
+		c.Stats.Inc("guid_collision_reused", 1)
+		return row, false, nil
+	}
+	if err := beginSavepoint(c.Ctx, tx, spName); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", stmtTag, err)
+	}
+	if _, err := c.Store.InsertItem(c.Ctx, tx, it); err != nil {
+		if IsUniqueViolation(err) {
+			// 回滚到保存点：只撤销本次 INSERT，事务复活后重查。
+			_ = rollbackToSavepoint(c.Ctx, tx, spName)
+			// 剧集父行沿用 L-048 的原日志文本（台账 grep 口径）。
+			slog.Info("scan: "+logKind+"撞唯一键，复用并发先建行",
+				"guid", it.GUID, "library_id", c.LibID)
+			row, lerr := c.Store.LoadItemByGUID(c.Ctx, tx, it.GUID)
+			if lerr != nil || row == nil {
+				return nil, false, fmt.Errorf("%s: %w", stmtTag, err)
+			}
+			c.Stats.Inc("guid_collision_reused", 1)
+			return row, false, nil
+		}
+		_ = rollbackToSavepoint(c.Ctx, tx, spName)
+		return nil, false, fmt.Errorf("%s: %w", stmtTag, err)
+	}
+	// RELEASE 只是提前释放保存点（提交时自动释放），失败不影响
+	// 已插入的行，不中止本批。
+	_ = releaseSavepoint(c.Ctx, tx, spName)
+	return it, true, nil
 }
 
 // applyProbe probe 结果写回条目字段。
@@ -351,21 +454,12 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 			ProbeStatus:    strPtr("done"),
 			EnrichStatus:   strPtr(EnrichPending),
 		}
-		if _, err := c.Store.InsertItem(c.Ctx, tx, series); err != nil {
-			if IsUniqueViolation(err) {
-				// 并发先建（L-048）：另一路扫描已插入同 guid 剧集行，
-				// 按 guid 重查复用，不中止本来源枚举（季行同款兜底）。
-				slog.Info("scan: 剧集父行撞唯一键，复用并发先建行",
-					"guid", p.SeriesGUID, "library_id", c.LibID)
-				row, lerr := c.Store.LoadItemByGUID(c.Ctx, tx, p.SeriesGUID)
-				if lerr != nil || row == nil {
-					return nil, err
-				}
-				series = row
-			} else {
-				return nil, err
-			}
-		} else {
+		row, inserted, err := c.insertParentRowGuarded(tx, series, spSeriesInsert, "stmt=series-insert", "剧集父行")
+		if err != nil {
+			return nil, err
+		}
+		series = row
+		if inserted {
 			c.NewSeriesIDs[series.ID] = true
 		}
 		c.SeriesItems[p.SeriesGUID] = series
@@ -412,7 +506,7 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 	applyIdentityFlags(series, nil)
 	if orig, ok := c.seriesOrig[series.ID]; ok {
 		if err := c.Store.UpdateItemDiff(c.Ctx, tx, orig, series); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("stmt=series-diff: %w", err)
 		}
 		c.rememberSeriesOrig(series)
 	}
@@ -425,7 +519,7 @@ func (c *ScanContext) processEpisode(tx pgx.Tx, p *Pending, item *Item) (*Item, 
 		seasonOrig := *season
 		ApplyNFO(season, seasonNfo, "season")
 		if err := c.Store.UpdateItemDiff(c.Ctx, tx, &seasonOrig, season); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("stmt=season-diff: %w", err)
 		}
 	}
 	item.ParentID = &season.ID
@@ -604,18 +698,11 @@ func (c *ScanContext) ensureSeasonRow(tx pgx.Tx, series *Item, seasonNo int, sea
 			ProbeStatus:  strPtr("done"),
 			EnrichStatus: strPtr(EnrichPending),
 		}
-		if _, err := c.Store.InsertItem(c.Ctx, tx, season); err != nil {
-			if IsUniqueViolation(err) {
-				// 并发先建：按 guid 重查复用（含软删行）。
-				row, lerr := c.Store.LoadItemByGUID(c.Ctx, tx, seasonGUIDHint)
-				if lerr != nil || row == nil {
-					return nil, err
-				}
-				season = row
-			} else {
-				return nil, err
-			}
+		row, _, err := c.insertParentRowGuarded(tx, season, spSeasonInsert, "stmt=season-insert", "季行")
+		if err != nil {
+			return nil, err
 		}
+		season = row
 	}
 	c.SeasonBySeries[key] = season
 	c.SeasonItems[seasonGUIDHint] = season

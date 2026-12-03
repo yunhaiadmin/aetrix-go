@@ -941,7 +941,10 @@ func (c *ScanContext) emitBatchOnce(batch []*Pending) error {
 	}
 	defer tx.Rollback(c.Ctx)
 	if err := c.claimBatchGUIDs(tx, batch); err != nil {
-		return err
+		// L-053 语句级定位：六个 guid 写点各带 stmt= 标签，
+		// 下次撞键直接报出是哪条语句（ClaimGUID 本身是
+		// ON CONFLICT DO NOTHING，不会 23505，此处只为补齐）。
+		return fmt.Errorf("stmt=claim: %w", err)
 	}
 	for _, p := range batch {
 		if p.Skipped || p.FastSkipped {
