@@ -13,8 +13,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/enrich"
 )
 
@@ -1012,6 +1015,21 @@ func (s *Server) Handler() http.Handler {
 		return os.Getenv(k)
 	}
 	rlStore := httpx.NewRateLimitStoreFromConfig(getCfg("REDIS_ENABLED"), getCfg("REDIS_URL"))
+	// 前台活跃打点（EM 口径）：_check_rate_limit 命中非零规则时顺手
+	// note_redis——写方在此注入，httpx 限流在计数前回调（见
+	// RateLimitOptions.OnCheck）。Redis 客户端存在条件与
+	// database.redis_client 一致：REDIS_ENABLED=true 才构造；
+	// 写失败静默（打点永不影响主链路）。
+	var fgWriter *workers.RedisMini
+	if strings.EqualFold(strings.TrimSpace(getCfg("REDIS_ENABLED")), "true") {
+		raw := strings.TrimSpace(getCfg("REDIS_URL"))
+		if raw == "" {
+			raw = "redis://localhost:6379/0"
+		}
+		if rm, err := workers.RedisFromURL(raw); err == nil {
+			fgWriter = rm
+		}
+	}
 	return httpx.CORS(rawCORS, httpx.RateLimit(rlStore, httpx.RateLimitOptions{
 		ClientIP: func(r *http.Request) string {
 			return webauth.ClientIP(r, s.trustedProxiesEnv())
@@ -1019,8 +1037,15 @@ func (s *Server) Handler() http.Handler {
 		IsAuthenticated: func(r *http.Request) bool {
 			return httpx.IsAuthenticatedRequest(s.secret, r)
 		},
+		OnCheck: func(ctx context.Context) {
+			if fgWriter != nil {
+				ts := strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', -1, 64)
+				_ = fgWriter.SetEX(ctx, workers.ForegroundKey, ts, workers.ForegroundTTLSeconds)
+			}
+		},
 	}, httpx.RequestTiming(httpx.BodyLimit(rawBodyMB,
 		httpx.SecurityHeaders(s.withEmbyWriteAudit(r))))))
+}
 
 // handleHealth 对齐 main.health_check：未授权只回最小存活体
 // （_health_minimal），可信来源回全量体。HTTP 状态恒 200

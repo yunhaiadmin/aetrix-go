@@ -202,6 +202,11 @@ type RateLimitOptions struct {
 	ClientIP func(*http.Request) string
 	// IsAuthenticated 判认证档（IsAuthenticatedRequest 的装配闭包）。
 	IsAuthenticated func(*http.Request) bool
+	// OnCheck 是命中非零限额规则后、计数前调用的钩子（可空）。
+	// EM 的 _check_rate_limit 在此处顺手打前台活跃点
+	// （foreground_activity.note_redis），biz 装配时注入；
+	// EA 的 _ea_check_limit 无此打点，proto/readapi 不注入。
+	OnCheck func(ctx context.Context)
 	// Now 是时钟注入口（测试用；nil = time.Now）。
 	Now func() time.Time
 }
@@ -246,6 +251,12 @@ func checkRateLimit(store *RateLimitStore, opts RateLimitOptions, nowFn func() t
 		}
 		if limit == 0 {
 			return true, ""
+		}
+		// EM 口径：命中非零规则后、计数前顺手打前台活跃点
+		// （_check_rate_limit 内的 _fg.note_redis 调用点）；健康检查
+		// （limit==0）已在上面提前返回，不打点。
+		if opts.OnCheck != nil {
+			opts.OnCheck(r.Context())
 		}
 		ip := ""
 		if opts.ClientIP != nil {

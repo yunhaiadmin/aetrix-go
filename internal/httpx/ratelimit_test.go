@@ -206,6 +206,34 @@ func TestRateLimitStoreDisabledAndRedisFailureFallback(t *testing.T) {
 	}
 }
 
+func TestRateLimitOnCheckHook(t *testing.T) {
+	calls := 0
+	opts := rlOpts()
+	opts.OnCheck = func(context.Context) { calls++ }
+	h := RateLimit(NewRateLimitStore(true, &fakeIncr{}), opts, okHandler())
+	// 命中非零规则：每次检查都回调（放行与拦截都算——Python 在
+	// 计数前打点，被限流的请求同样打点）。
+	h.ServeHTTP(httptest.NewRecorder(), rlRequest("/api/user/auth/login", "4.4.4.4"))
+	if calls != 1 {
+		t.Fatalf("after matched rule: calls=%d, want 1", calls)
+	}
+	// 健康检查（限额 0）不回调。
+	h.ServeHTTP(httptest.NewRecorder(), rlRequest("/api/health", "4.4.4.4"))
+	if calls != 1 {
+		t.Fatalf("after health: calls=%d, want 1", calls)
+	}
+	// 无规则命中的 /emby/ 路径不回调。
+	h.ServeHTTP(httptest.NewRecorder(), rlRequest("/emby/Items", "4.4.4.4"))
+	if calls != 1 {
+		t.Fatalf("after unmatched: calls=%d, want 1", calls)
+	}
+	// 适用面外不回调。
+	h.ServeHTTP(httptest.NewRecorder(), rlRequest("/videos/x", "4.4.4.4"))
+	if calls != 1 {
+		t.Fatalf("after out-of-scope: calls=%d, want 1", calls)
+	}
+}
+
 func TestCanonicalRateLimitPath(t *testing.T) {
 	cases := map[string]string{
 		"/emby/Users/AuthenticateByName":  "/emby/Users/AuthenticateByName",
