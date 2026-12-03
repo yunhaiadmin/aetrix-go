@@ -300,8 +300,8 @@ func userEmbyPool(t *testing.T) *pgxpool.Pool {
 			id bigserial PRIMARY KEY, term_key text, display_term text,
 			mode text, pin_order bigint, created_at timestamp,
 			updated_at timestamp);
-		INSERT INTO web_users (id, username, is_active, is_staff, token_version, tg_notify_seek)
-		VALUES (1, 'tester', true, true, 0, false);`)
+		INSERT INTO web_users (id, username, is_active, is_staff, token_version, tg_notify_seek, admin_role)
+		VALUES (1, 'tester', true, true, 0, false, 'super');`)
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}
