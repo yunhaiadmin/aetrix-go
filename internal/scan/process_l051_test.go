@@ -280,6 +280,12 @@ func (tx *fakeL051Tx) Exec(ctx context.Context, sql string, args ...any) (pgconn
 	if strings.HasPrefix(sql, "UPDATE emby_items SET ") {
 		return pgconn.CommandTag{}, tx.db.execUpdate(sql, args)
 	}
+	// L-053 保存点：改名写回走 SAVEPOINT / ROLLBACK TO /
+	// RELEASE。fake 不模拟事务中止，保存点是无操作成功。
+	if strings.HasPrefix(sql, "SAVEPOINT ") || strings.HasPrefix(sql, "RELEASE SAVEPOINT ") ||
+		strings.HasPrefix(sql, "ROLLBACK TO SAVEPOINT ") {
+		return pgconn.CommandTag{}, nil
+	}
 	return pgconn.CommandTag{}, fmt.Errorf("fakeL051Tx.Exec: 未预期的 SQL: %s", sql)
 }
 
