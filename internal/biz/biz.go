@@ -880,8 +880,32 @@ func (s *Server) Handler() http.Handler {
 	return s.withEmbyWriteAudit(r)
 }
 
+// handleHealth 对齐 main.health_check：未授权只回最小存活体
+// （_health_minimal），可信来源回全量体。HTTP 状态恒 200
+// （FastAPI 返回 dict 无状态覆盖，unhealthy 也是 200）。
 func (s *Server) handleHealth(w http.ResponseWriter, req *http.Request, _ map[string]string) {
-	writeJSON(w, 200, map[string]any{"status": "ok", "service": "aetrix-biz"})
+	ctx := req.Context()
+	agg := s.collectHealthAgg(ctx)
+	if !s.healthDetailAllowed(ctx, req) {
+		writeJSON(w, http.StatusOK, healthMinimalBody(agg))
+		return
+	}
+	body := newPyObj()
+	body.Set("status", agg.Status)
+	body.Set("health_level", agg.Level)
+	body.Set("health_issues", agg.Issues)
+	body.Set("health_metrics", agg.Metrics)
+	body.Set("observability", s.healthObservability(ctx))
+	body.Set("timestamp", pyISO(nowNaive()))
+	body.Set("database", databaseType())
+	body.Set("online_users", pyNumInt(int64(s.wsManager().onlineCount())))
+	body.Set("emby_server", s.serverDisplayName(ctx))
+	body.Set("service", "em")
+	body.Set("version", appVersionBiz())
+	body.Set("emby_gateway", embyGatewayEnabled())
+	body.Set("runtime", s.healthRuntimeReport(ctx))
+	body.Set("redis", s.healthRedisStatus(ctx))
+	writeJSON(w, http.StatusOK, body)
 }
 
 // clientIP 对齐 Starlette request.client.host：RemoteAddr 去端口。
