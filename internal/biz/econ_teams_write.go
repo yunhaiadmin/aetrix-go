@@ -670,10 +670,13 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	defer tx.Rollback(ctx)
 	var memberID int64
+	// is_staff 必须显式给 false：生产该列可空无默认（Python ORM
+	// default=False 从不落空），漏写会落 NULL，登录读侧扫 bool
+	// 报错把成员当不存在 → 401（2026-12-03 生产实测）。
 	err = tx.QueryRow(ctx,
 		`INSERT INTO web_users (username, password_hash, parent_user_id,
-		 is_active, created_at, updated_at, public_id)
-		 VALUES ($1, $2, $3, true, $4, $4, $5) RETURNING id`,
+		 is_active, is_staff, created_at, updated_at, public_id)
+		 VALUES ($1, $2, $3, true, false, $4, $4, $5) RETURNING id`,
 		uname, hash, full.ID, now, publicID).Scan(&memberID)
 	if err != nil {
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
