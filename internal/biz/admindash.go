@@ -1384,11 +1384,11 @@ func diskFreeBytes() (int64, float64) {
 
 func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 	probes := []obsProbe{}
-	// database
+	// database（走 dbPing1：nil 池也返回错误、不 panic；
+	// 与 health_report 的数据库段同口径）
 	{
 		p := obsProbe{key: "database", status: "ok", message: "数据库连通"}
-		var one int
-		if err := s.pool.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
+		if err := s.dbPing1(ctx); err != nil {
 			p.status = "down"
 			p.message = "数据库不可用：" + truncateRunesBiz(err.Error(), 120)
 		}
@@ -1428,54 +1428,84 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 		probes = append(probes, p)
 	}
 	// workers（进程内注册表：biz 无 → 空集合同 Python API 进程新启形态）
-	probes = append(probes, obsProbe{key: "workers", status: "ok",
-		message: "0 个 worker 存活"})
-	// probe
+	{
+		m := newPyObj()
+		m.Set("total", pyNumInt(0))
+		m.Set("dead", []any{})
+		probes = append(probes, obsProbe{key: "workers", status: "ok",
+			message: "0 个 worker 存活", metrics: m})
+	}
+	// probe（nil 池 → warn，与 Python _probe_queue 的异常口径一致；
+	// 注：Python 源码该分支文案有乱码，本实现用正确文案。绝不 panic）
 	{
 		p := obsProbe{key: "probe"}
-		snap := s.probeStatusSnapshot(ctx, false)
-		rt, _ := snap.Vals["runtime"].(*PyObj)
-		pendingReady := pyIntOf(snap.Vals["pending_ready"])
-		enabled, _ := snap.Vals["enabled"].(bool)
-		paused, _ := snap.Vals["paused"].(bool)
-		running := false
-		openBreakers := []string{}
-		if rt != nil {
-			running, _ = rt.Vals["running"].(bool)
-			if br, ok := rt.Vals["breakers"].(*PyObj); ok {
-				for _, k := range br.Keys {
-					if bo, ok2 := br.Vals[k].(*PyObj); ok2 {
-						if ofs := bo.Vals["open_for_sec"]; ofs != nil && pyFloatOf(ofs) != 0 {
-							openBreakers = append(openBreakers, k)
+		if s.pool == nil {
+			p.status = "warn"
+			p.message = "探测状态读取失败"
+			p.metrics = newPyObj()
+			probes = append(probes, p)
+		} else {
+			snap := s.probeStatusSnapshot(ctx, false)
+			rt, _ := snap.Vals["runtime"].(*PyObj)
+			pendingReady := pyIntOf(snap.Vals["pending_ready"])
+			enabled, _ := snap.Vals["enabled"].(bool)
+			paused, _ := snap.Vals["paused"].(bool)
+			running := false
+			openBreakers := []string{}
+			if rt != nil {
+				running, _ = rt.Vals["running"].(bool)
+				if br, ok := rt.Vals["breakers"].(*PyObj); ok {
+					for _, k := range br.Keys {
+						if bo, ok2 := br.Vals[k].(*PyObj); ok2 {
+							if ofs := bo.Vals["open_for_sec"]; ofs != nil && pyFloatOf(ofs) != 0 {
+								openBreakers = append(openBreakers, k)
+							}
 						}
 					}
 				}
 			}
+			switch {
+			case enabled && !paused && pendingReady > 0 && !running:
+				p.status = "warn"
+				p.message = fmt.Sprintf("%d 条待探测但 worker 没在跑", pendingReady)
+			case len(openBreakers) > 0:
+				p.status = "warn"
+				p.message = "熔断中的挂载：" + strings.Join(openBreakers, "、")
+			case pendingReady >= envIntOrObs("OBS_PROBE_QUEUE_WARN", 1000):
+				p.status = "warn"
+				p.message = fmt.Sprintf("探测队列堆积 %d 条", pendingReady)
+			default:
+				p.status = "ok"
+				p.message = "探测队列正常"
+			}
+			m := newPyObj()
+			m.Set("pending_ready", pyNumInt(pendingReady))
+			m.Set("retrying", pyNumInt(pyIntOf(snap.Vals["retrying"])))
+			m.Set("stale_probing", pyNumInt(pyIntOf(snap.Vals["stale_probing"])))
+			m.Set("paused", paused)
+			m.Set("running", running)
+			var rate any
+			if rt != nil {
+				rate = rt.Vals["rate_per_min"]
+			}
+			m.Set("rate_per_min", rate)
+			m.Set("eta_hours", snap.Vals["eta_hours"])
+			m.Set("open_breakers", strSliceToAny(openBreakers))
+			p.metrics = m
+			probes = append(probes, p)
 		}
-		switch {
-		case enabled && !paused && pendingReady > 0 && !running:
-			p.status = "warn"
-			p.message = fmt.Sprintf("%d 条待探测但 worker 没在跑", pendingReady)
-		case len(openBreakers) > 0:
-			p.status = "warn"
-			p.message = "熔断中的挂载：" + strings.Join(openBreakers, "、")
-		case pendingReady >= envIntOrObs("OBS_PROBE_QUEUE_WARN", 1000):
-			p.status = "warn"
-			p.message = fmt.Sprintf("探测队列堆积 %d 条", pendingReady)
-		default:
-			p.status = "ok"
-			p.message = "探测队列正常"
-		}
-		probes = append(probes, p)
 	}
-	// enrich
+	// enrich（nil 池 → 全 0 计数，与 Python _probe_enrich 的
+	// "分布读取失败按全 0" 口径一致）
 	{
 		p := obsProbe{key: "enrich"}
-		counts, err := s.enrichStatusCounts(ctx)
-		backlog := int64(0)
-		if err == nil {
-			backlog = counts["pending"] + counts["enriching"]
+		counts := map[string]int64{}
+		if s.pool != nil {
+			if c, err := s.enrichStatusCounts(ctx); err == nil {
+				counts = c
+			}
 		}
+		backlog := counts["pending"] + counts["enriching"]
 		if backlog >= envIntOrObs("OBS_ENRICH_BACKLOG_WARN", 500) {
 			p.status = "warn"
 			p.message = fmt.Sprintf("补全队列积压 %d 条", backlog)
@@ -1483,56 +1513,85 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 			p.status = "ok"
 			p.message = "补全队列正常"
 		}
+		m := newPyObj()
+		m.Set("backlog", pyNumInt(backlog))
+		m.Set("pending", pyNumInt(counts["pending"]))
+		m.Set("enriching", pyNumInt(counts["enriching"]))
+		m.Set("done", pyNumInt(counts["done"]))
+		m.Set("failed", pyNumInt(counts["failed"]))
+		// 速率取 worker 的 Redis 快照（与 collectHealth 同一通道）；
+		// idle_sec 在 biz 恒 null（同 collectHealth 的 enrich_idle_sec）。
+		var donePerMin float64
+		if snap := s.enrichWorkerSnapshot(ctx); snap != nil {
+			if tp, ok := snap.Vals["throughput"].(*PyObj); ok && tp != nil {
+				donePerMin = pyFloatOf(tp.Vals["done_per_min"])
+			}
+		}
+		m.Set("done_per_min", pyNumOfFloat(donePerMin))
+		m.Set("idle_sec", nil)
+		p.metrics = m
 		probes = append(probes, p)
 	}
-	// scan
+	// scan（nil 池 → warn，与 Python _probe_scan 的异常口径一致；
+	// metrics 复用 health_report 的汇总，与 Python 原样）
 	{
 		p := obsProbe{key: "scan"}
-		var failed, scanning int64
-		var failedNames []string
-		rows, err := s.pool.Query(ctx,
-			`SELECT name, scan_status, is_scanning FROM emby_libraries ORDER BY id`)
-		if err == nil {
-			for rows.Next() {
-				var name string
-				var status *string
-				var isScanning bool
-				if err := rows.Scan(&name, &status, &isScanning); err != nil {
-					continue
-				}
-				st := ""
-				if status != nil {
-					st = strings.TrimSpace(*status)
-				}
-				if isScanning || st == "running" {
-					scanning++
-				} else if st == "failed" {
-					failed++
-					if len(failedNames) < 3 {
-						failedNames = append(failedNames, name)
+		if s.pool == nil {
+			p.status = "warn"
+			p.message = "扫描状态读取失败"
+			p.metrics = newPyObj()
+			probes = append(probes, p)
+		} else {
+			var failed, scanning int64
+			var failedNames []string
+			rows, err := s.pool.Query(ctx,
+				`SELECT name, scan_status, is_scanning FROM emby_libraries ORDER BY id`)
+			if err == nil {
+				for rows.Next() {
+					var name string
+					var status *string
+					var isScanning bool
+					if err := rows.Scan(&name, &status, &isScanning); err != nil {
+						continue
+					}
+					st := ""
+					if status != nil {
+						st = strings.TrimSpace(*status)
+					}
+					if isScanning || st == "running" {
+						scanning++
+					} else if st == "failed" {
+						failed++
+						if len(failedNames) < 3 {
+							failedNames = append(failedNames, name)
+						}
 					}
 				}
+				rows.Close()
 			}
-			rows.Close()
+			switch {
+			case failed > 0:
+				p.status = "warn"
+				p.message = fmt.Sprintf("%d 个库扫描失败：%s", failed,
+					strings.Join(failedNames, "、"))
+			case scanning > 0:
+				p.status = "ok"
+				p.message = fmt.Sprintf("%d 个库正在扫描", scanning)
+			default:
+				p.status = "ok"
+				p.message = "扫描状态正常"
+			}
+			p.metrics = s.libraryScanSummary(ctx)
+			probes = append(probes, p)
 		}
-		switch {
-		case failed > 0:
-			p.status = "warn"
-			p.message = fmt.Sprintf("%d 个库扫描失败：%s", failed,
-				strings.Join(failedNames, "、"))
-		case scanning > 0:
-			p.status = "ok"
-			p.message = fmt.Sprintf("%d 个库正在扫描", scanning)
-		default:
-			p.status = "ok"
-			p.message = "扫描状态正常"
-		}
-		probes = append(probes, p)
 	}
 	// sa_quota
 	{
 		p := obsProbe{key: "sa_quota"}
 		n := saFileCount()
+		m := newPyObj()
+		m.Set("sa_count", pyNumInt(int64(n)))
+		p.metrics = m
 		if n == 0 {
 			p.status = "warn"
 			p.message = "未配置 SA 账号"
@@ -1544,27 +1603,46 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 	}
 	// api（进程内指标：新启形态全 0 → ok）
 	probes = append(probes, obsProbe{key: "api", status: "ok", message: "API 指标正常"})
-	// items_cache（Redis 计数器）
+	// items_cache（Redis 计数器；metrics 对齐 items_list_cache.get_stats
+	// 的五项 + hit_ratio，口径 = (hit+coalesced)/(hit+coalesced+miss)）
 	{
 		p := obsProbe{key: "items_cache"}
-		hit, miss := int64(0), int64(0)
+		var rawHit, rawMiss, recompute, put, coalesced int64
 		if rc := svcRedis(); rc != nil {
-			for _, name := range []string{"hit", "miss", "coalesced"} {
+			for _, name := range []string{"hit", "miss", "recompute", "put", "coalesced"} {
 				if v, err := rc.do("GET", "items:list:stats:"+name); err == nil {
 					if str, ok := v.(string); ok {
 						n, _ := strconv.ParseInt(str, 10, 64)
 						switch name {
 						case "hit":
-							hit += n
-						case "coalesced":
-							hit += n
+							rawHit = n
 						case "miss":
-							miss = n
+							rawMiss = n
+						case "recompute":
+							recompute = n
+						case "put":
+							put = n
+						case "coalesced":
+							coalesced = n
 						}
 					}
 				}
 			}
 		}
+		hit := rawHit + coalesced
+		miss := rawMiss
+		m := newPyObj()
+		m.Set("hit", pyNumInt(rawHit))
+		m.Set("coalesced", pyNumInt(coalesced))
+		m.Set("miss", pyNumInt(miss))
+		m.Set("recompute", pyNumInt(recompute))
+		m.Set("put", pyNumInt(put))
+		if hit+miss == 0 {
+			m.Set("hit_ratio", nil)
+		} else {
+			m.Set("hit_ratio", pyNumOfFloat(float64(hit)/float64(hit+miss)))
+		}
+		p.metrics = m
 		if hit+miss == 0 {
 			p.status = "ok"
 			p.message = "暂无请求（计数器未累计）"

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,11 +38,7 @@ func (s *Server) handleHealthDetailed(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	agg := s.collectHealthAgg(ctx)
 	if !s.healthDetailAllowed(ctx, r) {
-		body := newPyObj()
-		body.Set("status", agg.Status)
-		body.Set("service", "em")
-		body.Set("timestamp", pyISO(nowNaive()))
-		writeJSON(w, http.StatusOK, body)
+		writeJSON(w, http.StatusOK, healthMinimalBody(agg))
 		return
 	}
 
@@ -107,6 +104,167 @@ func (s *Server) dbPing1(ctx context.Context) error {
 // 失败（client 为 nil）对应 Python redis_client=None。
 func healthRedisClient() *redisClient {
 	return riskRedis()
+}
+
+// ---------- /api/health 最小体与全量体（main.health_check） ----------
+
+// healthMinimalBody 对齐 main._health_minimal：只有状态本身。
+// status 是 health_report 的真实判定（healthy/degraded/unhealthy），
+// 部署自检与漂移守卫按 "status":"healthy" 字面判读，绝不硬编码。
+func healthMinimalBody(agg *healthAgg) *PyObj {
+	body := newPyObj()
+	body.Set("status", agg.Status)
+	body.Set("service", "em")
+	body.Set("timestamp", pyISO(nowNaive()))
+	return body
+}
+
+// databaseType 对齐 database.DATABASE_TYPE：env，缺省 postgresql。
+func databaseType() string {
+	if v, ok := os.LookupEnv("DATABASE_TYPE"); ok {
+		return v
+	}
+	return "postgresql"
+}
+
+// embyGatewayEnabled 对齐 main._ENABLE_EMBY_GATEWAY：
+// env ENABLE_EMBY_GATEWAY 缺省 "true"，falsy 集 {"0","false","no","off"}。
+func embyGatewayEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("ENABLE_EMBY_GATEWAY")))
+	if v == "" {
+		v = "true"
+	}
+	switch v {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
+// healthObservability 对齐 health_check 的可观测分支：开关关 →
+// {"enabled": false}；开时跑 snapshot；快照本身抛错 →
+// {"enabled": false, "error": "snapshot_failed"}（绝不让健康检查 500）。
+func (s *Server) healthObservability(ctx context.Context) (out *PyObj) {
+	if !observabilityEnabled() {
+		body := newPyObj()
+		body.Set("enabled", false)
+		return body
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			body := newPyObj()
+			body.Set("enabled", false)
+			body.Set("error", "snapshot_failed")
+			out = body
+		}
+	}()
+	return s.obsSnapshot(ctx)
+}
+
+// obsSnapshot 对齐 observability.snapshot：开关开时返回各子系统
+// 状态。子系统本体复用 obsProbes（与 ops 健康同一套实现，不另立
+// 第二套）；level 取最差子系统；thresholds 与 Python THRESHOLDS
+// 同键同默认值。
+func (s *Server) obsSnapshot(ctx context.Context) *PyObj {
+	probes := s.obsProbes(ctx)
+	subs := newPyObj()
+	worst := "ok"
+	order := map[string]int{"ok": 0, "warn": 1, "down": 2}
+	for _, p := range probes {
+		if order[p.status] > order[worst] {
+			worst = p.status
+		}
+		sub := newPyObj()
+		sub.Set("key", p.key)
+		sub.Set("status", p.status)
+		sub.Set("message", p.message)
+		if p.metrics != nil {
+			sub.Set("metrics", p.metrics)
+		} else {
+			sub.Set("metrics", newPyObj())
+		}
+		subs.Set(p.key, sub)
+	}
+	th := newPyObj()
+	th.Set("probe_queue_warn", pyNumInt(envIntOrObs("OBS_PROBE_QUEUE_WARN", 1000)))
+	th.Set("enrich_backlog_warn", pyNumInt(envIntOrObs("OBS_ENRICH_BACKLOG_WARN", 500)))
+	th.Set("api_p99_ms_warn", pyNumOfFloat(envFloatObs("OBS_API_P99_MS_WARN", 2000.0)))
+	th.Set("api_error_ratio_warn", pyNumOfFloat(envFloatObs("OBS_API_ERROR_RATIO_WARN", 0.05)))
+	th.Set("disk_free_warn", pyNumOfFloat(envFloatObs("OBS_DISK_FREE_WARN", 15.0)))
+	body := newPyObj()
+	body.Set("enabled", true)
+	body.Set("level", worst)
+	body.Set("subsystems", subs)
+	body.Set("thresholds", th)
+	return body
+}
+
+// healthRuntimeReport 对齐 main._runtime_report：
+// maintenance.resource_report() + 本进程正在扫描的库数。
+// biz 无扫描进程内状态，active_scans 恒 0——与 Python 分离部署时
+// API 进程的取值一致（扫描只在 worker 进程跑）。
+func (s *Server) healthRuntimeReport(ctx context.Context) *PyObj {
+	report := newPyObj()
+	report.Set("subtitle_cache_files", pyNumInt(subtitleCacheFileCount()))
+	free, pct := diskFreeBytes()
+	if free < 0 {
+		report.Set("disk_free_bytes", nil)
+		report.Set("disk_free_percent", nil)
+	} else {
+		report.Set("disk_free_bytes", pyNumInt(free))
+		report.Set("disk_free_percent", pyNumOfFloat(pct))
+	}
+	report.Set("active_scans", pyNumInt(0))
+	return report
+}
+
+// subtitleCacheFileCount 对齐 maintenance.resource_report 的字幕
+// 缓存计数：数 EMBY_SUBTITLE_DIR（缺省 EMBY_CACHE_DIR/subs，
+// 再缺省 /tmp/aetrix_cache/subs）下的文件数，到 5000 封顶；
+// 目录不存在/不可读按 0（Python 同口径：OSError 时保持 0）。
+func subtitleCacheFileCount() int64 {
+	dir := os.Getenv("EMBY_SUBTITLE_DIR")
+	if dir == "" {
+		base := os.Getenv("EMBY_CACHE_DIR")
+		if base == "" {
+			base = "/tmp/aetrix_cache"
+		}
+		dir = filepath.Join(base, "subs")
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	var n int64
+	for _, e := range ents {
+		if e.Type().IsRegular() {
+			n++
+			if n >= 5000 {
+				break
+			}
+		}
+	}
+	return n
+}
+
+// healthRedisStatus 对齐 main._redis_status：ping 通 → {"ok": true}；
+// 客户端未配 → {"ok": false, "reason": "not_configured"}；
+// ping 失败 → {"ok": false, "reason": <错误前 100 码点>}。
+func (s *Server) healthRedisStatus(ctx context.Context) *PyObj {
+	body := newPyObj()
+	rc := healthRedisClient()
+	if rc == nil {
+		body.Set("ok", false)
+		body.Set("reason", "not_configured")
+		return body
+	}
+	if _, err := rc.do("PING"); err != nil {
+		body.Set("ok", false)
+		body.Set("reason", truncRunes(err.Error(), 100))
+		return body
+	}
+	body.Set("ok", true)
+	return body
 }
 
 // ---------- 可信来源门（_health_detail_allowed） ----------
