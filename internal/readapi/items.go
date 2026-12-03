@@ -677,20 +677,20 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		return res, nil
 	}
 
-	// ---- 普通分支 ----
+	// ---- 普通分支（两段式） ----
+	// 一期只取窄行定出去重后的主记录 id 全集（排序仍在 SQL 侧、
+	// 口径不变），二期按页 id 集回取全行。旧形态把全集宽行
+	// （约 1550B/行）整表拉回再切片：14 万行的递归剧集形态在
+	// PG 侧排序外排、进程侧全量扫描，是列表 p95 8.7s 的根因。
 	orderCols = append(orderCols, "i.id ASC")
-	cands, err := s.store.queryItems(ctx,
-		"SELECT "+itemColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
+	cands, err := s.store.queryCandRows(ctx,
+		"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
 	if err != nil {
 		return nil, &httpError{status: 500, detail: "Internal Server Error"}
 	}
 	primaryIDs, err := s.dedupPrimaryIDs(ctx, cands)
 	if err != nil {
 		return nil, &httpError{status: 500, detail: "Internal Server Error"}
-	}
-	byID := map[int64]*Item{}
-	for _, c := range cands {
-		byID[c.ID] = c
 	}
 	var total int64
 	var hasMore *bool
@@ -705,9 +705,15 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		total = int64(len(pageIDs))
 	}
 	page := make([]*Item, 0, len(pageIDs))
-	for _, id := range pageIDs {
-		if it := byID[id]; it != nil {
-			page = append(page, it)
+	if len(pageIDs) > 0 {
+		byID, err := s.store.itemsByIDs(ctx, pageIDs)
+		if err != nil {
+			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		}
+		for _, id := range pageIDs {
+			if it := byID[id]; it != nil {
+				page = append(page, it)
+			}
 		}
 	}
 	res := buildResult(page, total, hasMore)
