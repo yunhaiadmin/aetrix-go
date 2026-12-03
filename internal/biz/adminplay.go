@@ -797,8 +797,8 @@ func (s *Server) createManualTransferJob(ctx context.Context, itemID int64, driv
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO emby_transfer_jobs
 		   (item_id, trigger, drive_id, provider, owner_scope, status,
-		    attempts, created_at, updated_at, cooldown_until)
-		 VALUES ($1, 'manual', $2, 'drive', 'source', 'pending', 0, $3, $3, $4)
+		    attempts, reschedule_count, created_at, updated_at, cooldown_until)
+		 VALUES ($1, 'manual', $2, 'drive', 'source', 'pending', 0, 0, $3, $3, $4)
 		 RETURNING id`,
 		itemID, driveID, now, cooldown).Scan(&job.id)
 	if err != nil {

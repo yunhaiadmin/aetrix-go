@@ -20,6 +20,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
+	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 )
 
 // ---- 纯函数：115 ----
@@ -368,12 +369,29 @@ func censusPool(t *testing.T) *pgxpool.Pool {
 }
 
 // censusServer 在 userEmbyServer 基础上补 core/registry（审计与
-// 插件面判定要用）。
+// 插件面判定要用），并与生产 New() 同口径补 proact：home/summary
+// 的 media_seek 段懒构造 seekHandlers 时读 s.proact.Sender，手拼
+// Server 缺 proact 会空指针 panic（整包真库跑时
+// TestCensusHomeSummaryShape 即死于此）。Wake 在生产指向插件
+// 调度器，测试无调度器、置空操作。
 func censusServer(t *testing.T, pool *pgxpool.Pool) (*Server, string) {
 	t.Helper()
 	s, token := userEmbyServer(t, pool)
 	s.core = bizcore.New(pool, slog.Default(), "")
 	s.registry = plugins.NewRegistry(pool, builtin.Entries)
+	s.proact = &tgbot.Proactive{
+		Pool:   pool,
+		Cfg:    s.cfg,
+		Sender: tgbot.NewSender(s.cfg),
+		Log:    s.log,
+		PluginActive: func(ctx context.Context, q tgbot.Querier) bool {
+			return s.registry.IsEnabled(ctx, q, tgbot.PluginID)
+		},
+		SeekFaceActive: func(ctx context.Context, q tgbot.Querier) bool {
+			return s.registry.PluginFaceEnabled(ctx, q, plugins.SeekCenterPluginID)
+		},
+		Wake: func() {},
+	}
 	return s, token
 }
 

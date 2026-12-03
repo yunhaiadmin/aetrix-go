@@ -444,10 +444,14 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	}
 	if team == nil {
 		var teamID int64
+		// plan_streams 生产为 NOT NULL 无默认（Python ORM default=0），
+		// INSERT 必须显式给值；紧随的 UPDATE 本就把它设为 streams，
+		// 这里先给同一值，同事务内等价。
 		err = tx.QueryRow(ctx,
-			`INSERT INTO teams (name, owner_id, status, created_at, updated_at)
-			 VALUES ('', $1, 'pending_activation', $2, $2) RETURNING id`,
-			u.ID, now).Scan(&teamID)
+			`INSERT INTO teams (name, owner_id, status, plan_streams,
+			  created_at, updated_at)
+			 VALUES ('', $1, 'pending_activation', $3, $2, $2) RETURNING id`,
+			u.ID, now, streams).Scan(&teamID)
 		if err != nil {
 			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 			return
