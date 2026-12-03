@@ -43,6 +43,11 @@ func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 		`NOT LIKE '%\_last\_check'`,
 		`NOT LIKE '%\_last\_run'`,
 		`NOT LIKE '%\_watermark'`,
+		`NOT LIKE '%\_max\_id'`,
+		`NOT LIKE '%\_wm'`,
+		`NOT LIKE '%\_offset'`,
+		`NOT LIKE '%\_last\_error'`,
+		`NOT LIKE '%\_last\_daily'`,
 	} {
 		if !strings.Contains(where, frag) {
 			t.Errorf("WHERE 缺模式族 %q: %q", frag, where)
@@ -54,6 +59,9 @@ func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 		"some_new_heartbeat", "xxx_last_id", "yyy_last_check",
 		"thumb_backfill_last_id", "bot_update_digest_last_run",
 		"bot_update_digest_watermark", "job_x_last_run", "job_y_watermark",
+		"item_facets_backfill_max_id", "item_facets_resync_modified_wm",
+		"tg_bot_update_offset", "tg_bot_poller_last_error",
+		"bot_rankpush_last_daily", "wallet_topup_rate_auto",
 	} {
 		if !systemConfigsKeyExcluded(k) {
 			t.Errorf("systemConfigsKeyExcluded(%q) = false, want true", k)
