@@ -9,7 +9,7 @@ import (
 // 清洗键（§4.4）与实时自走键一个不许漏，漏一个长跑 diff 就恒红。
 func TestSystemConfigsWhereCoversExcludedKeys(t *testing.T) {
 	want := []string{
-		"wallet_topup_rate_fetched_at",
+		"wallet_topup_rate_fetched_at", "wallet_topup_rate_auto",
 		// §4.4 清洗键
 		"telegram_bot_token", "bot_group_ids", "bot_update_digest_chat_id",
 		"seekli_api_key", "seekli_mailbox_id",
