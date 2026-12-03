@@ -206,6 +206,11 @@ func (s *Server) Shutdown() { s.host.Scheduler.Stop() }
 func (s *Server) Handler() http.Handler {
 	r := &Router{}
 	r.Handle([]string{"GET"}, "/api/health", s.handleHealth)
+	// 第 7 步第 0 批补缺口：main.py 独占的两条（healthdetail.go /
+	// speedtest.go），nginx 直达切换前补齐。
+	r.Handle([]string{"GET"}, "/api/health/detailed", s.handleHealthDetailed)
+	r.Handle([]string{"GET"}, "/speedtest/bin", s.handleSpeedtestBin)
+	r.Handle([]string{"OPTIONS"}, "/speedtest/bin", s.handleSpeedtestPreflight)
 
 	methods := []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 	r.Handle(methods, "/api/plugins/{plugin_id}/{path:path}", s.dispatchUser)
