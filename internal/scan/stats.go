@@ -21,7 +21,7 @@ var scanStatsCounterKeys = []string{
 	"dirs_due", "dirs_not_due", "duplicate_files", "walk_list_calls",
 	"policy_skipped", "conflict_skipped", "conflict_taken_over",
 	"rename_collision_rerouted", "rename_collision_skipped",
-	"renamed_updated", "nfo",
+	"renamed_updated", "guid_collision_reused", "nfo",
 }
 
 // SourceEntry 是 sources 统计条目。
