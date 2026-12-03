@@ -176,6 +176,9 @@ func (s *Server) realmConfigSet(ctx context.Context, q webauth.Querier, base, va
 
 // serversConfigValue 对齐 servers.config_value（strip 后返回）。
 func (s *Server) serversConfigValue(ctx context.Context, q webauth.Querier, key, def string, realmID *int64) string {
+	if s.cfg == nil {
+		return strings.TrimSpace(def)
+	}
 	if realmConfigBases[key] {
 		return s.realmConfigGet(ctx, q, key, realmID, def)
 	}
