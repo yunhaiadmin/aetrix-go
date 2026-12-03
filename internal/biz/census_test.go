@@ -305,12 +305,12 @@ func censusPool(t *testing.T) *pgxpool.Pool {
 			parent_user_id bigint, emby_username text, register_channel text,
 			created_at timestamp, last_login_at timestamp);
 		INSERT INTO web_users (id, username, is_active, is_staff,
-			token_version, tg_notify_seek)
-		VALUES (1, 'tester', true, true, 0, false);
+			token_version, tg_notify_seek, admin_role)
+		VALUES (1, 'tester', true, true, 0, false, 'super');
 		CREATE TABLE revoked_jwt (jti text);
 		CREATE TABLE revoked_token_families (fid text);
 		CREATE TABLE system_configs (key text PRIMARY KEY, value text,
-			description text);
+			description text, updated_at timestamp);
 		CREATE TABLE server_realms (id bigserial PRIMARY KEY, name text);
 		CREATE TABLE emby_items (id bigint PRIMARY KEY, guid text,
 			name text, item_type text, duration_ticks bigint,
