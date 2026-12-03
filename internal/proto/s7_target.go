@@ -1158,9 +1158,13 @@ func parseRequestedVariant(query map[string]string) (name string, mismatch bool)
 	variant := strings.TrimSpace(query["variant"])
 	msid := strings.TrimSpace(query["MediaSourceId"])
 	suffix := ""
-	if msid != "" {
-		parts := strings.Split(msid, ":")
-		suffix = strings.TrimSpace(parts[len(parts)-1])
+	// L-054：只在 MediaSourceId 含冒号时取冒号后当变体名，对齐 Python
+	// play_variants.parse_requested_variant（":" in msid 守卫）。
+	// 裸 GUID（无冒号）= 没带变体；此前无守卫把整个 GUID 当变体名，
+	// 下游 resolve 判不在枚举里回 404，Go 下发的默认 DirectStreamUrl
+	// 本身就是裸 GUID 形态，标准播放全中。
+	if i := strings.LastIndex(msid, ":"); i >= 0 {
+		suffix = strings.TrimSpace(msid[i+1:])
 	}
 	if variant != "" && suffix != "" && variant != suffix {
 		return "", true
