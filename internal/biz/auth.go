@@ -41,10 +41,19 @@ func scanWebUser(row interface {
 }) (*webUser, error) {
 	u := &webUser{}
 	var role *string
-	err := row.Scan(&u.ID, &u.Username, &u.IsActive, &u.IsStaff, &role,
+	// is_active/is_staff 可空口径同 scanFullUser：指针中转扫，
+	// NULL 落 false，不让鉴权读行因 NULL 整行失败。
+	var isActive, isStaff *bool
+	err := row.Scan(&u.ID, &u.Username, &isActive, &isStaff, &role,
 		&u.TokenVersion, &u.TelegramID, &u.TgNotifySeek)
 	if err != nil {
 		return nil, err
+	}
+	if isActive != nil {
+		u.IsActive = *isActive
+	}
+	if isStaff != nil {
+		u.IsStaff = *isStaff
 	}
 	if role != nil {
 		u.AdminRole = *role
