@@ -52,6 +52,11 @@ services:
         required: false
     environment:
       BIZ_GO_ADDR: ":18084"
+      BIZ_START_TASKS: "1"
+      # 仪表盘/补全页的 enabled 口径读本进程 env；共享 .env 里的 ENRICH_WORKER=0 是 Python worker 的闸、对 biz 不适用（补全由 Go worker 执行、全局为开），此处覆盖为 1。
+      ENRICH_WORKER: "1"
+      # 健康端点 version 字段：与 cedar VERSION 同步（改版号时同步改这里与 portal 副本）。
+      AETRIX_APP_VERSION: "2.54.0"
       # DV-60：字体/品牌图挂载位（见上方挂载说明）
       AETRIX_TG_FONT_DIR: /usr/local/share/aetrix/fonts
       AETRIX_TG_ASSETS_DIR: /usr/local/share/aetrix/tg-assets
