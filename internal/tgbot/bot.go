@@ -100,11 +100,19 @@ const webUserCols = `id, username, telegram_id, is_staff, is_active,
 
 func scanBotUser(row pgx.Row) (*BotUser, error) {
 	u := &BotUser{}
-	err := row.Scan(&u.ID, &u.Username, &u.TelegramID, &u.IsStaff,
-		&u.IsActive, &u.AdminRole, &u.TokenVersion,
+	var isStaff, isActive *bool
+	err := row.Scan(&u.ID, &u.Username, &u.TelegramID, &isStaff,
+		&isActive, &u.AdminRole, &u.TokenVersion,
 		&u.ShowOnLeaderboard, &u.ParentUserID)
 	if err != nil {
 		return nil, err
+	}
+	// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+	if isStaff != nil {
+		u.IsStaff = *isStaff
+	}
+	if isActive != nil {
+		u.IsActive = *isActive
 	}
 	return u, nil
 }

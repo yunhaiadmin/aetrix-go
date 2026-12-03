@@ -458,8 +458,8 @@ func (s *Server) registerDevice(ctx context.Context, userID int64, isStaff bool,
 		}
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO user_devices
-				(user_id, device_id, name, client, app_version, ip, first_seen_at, last_seen_at, is_blocked)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, false)`,
+				(user_id, device_id, name, client, app_version, ip, first_seen_at, last_seen_at, is_blocked, locked)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, false, false)`,
 			userID, deviceID, name, client, appVersion, ip, now); err != nil {
 			return err
 		}

@@ -221,10 +221,18 @@ func (s *Server) hAdminUsersList(w http.ResponseWriter, r *http.Request, _ map[s
 	parentIDs := map[int64]bool{}
 	for rows.Next() {
 		var u adminUserRow
+		var isActive, isStaff *bool
 		if err := rows.Scan(&u.ID, &u.PublicID, &u.Username, &u.ParentUserID,
-			&u.Email, &u.IsActive, &u.IsStaff, &u.TelegramID, &u.RegisterChan,
+			&u.Email, &isActive, &isStaff, &u.TelegramID, &u.RegisterChan,
 			&u.LastLoginAt, &u.CreatedAt, &u.HasSub, &u.SubscriptionID,
 			&u.SubEnd); err == nil {
+			// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+			if isActive != nil {
+				u.IsActive = *isActive
+			}
+			if isStaff != nil {
+				u.IsStaff = *isStaff
+			}
 			users = append(users, u)
 			if u.ParentUserID != nil {
 				parentIDs[*u.ParentUserID] = true

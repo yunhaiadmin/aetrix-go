@@ -157,14 +157,22 @@ func (s *Server) userFullByID(ctx context.Context, id int64) (*fullUser, error) 
 	var u fullUser
 	var embyName, pwHash *string
 	var tv *int64
+	var isActive, isStaff *bool
 	err := s.store.pool.QueryRow(ctx,
 		`SELECT id, username, is_active, is_staff, parent_user_id, admin_role,
 		        emby_username, password_hash, token_version
 		 FROM web_users WHERE id = $1`, id).
-		Scan(&u.ID, &u.Username, &u.IsActive, &u.IsStaff, &u.ParentUserID,
+		Scan(&u.ID, &u.Username, &isActive, &isStaff, &u.ParentUserID,
 			&u.AdminRole, &embyName, &pwHash, &tv)
 	if err != nil {
 		return nil, err
+	}
+	// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+	if isActive != nil {
+		u.IsActive = *isActive
+	}
+	if isStaff != nil {
+		u.IsStaff = *isStaff
 	}
 	if embyName != nil {
 		u.EmbyUsername = *embyName

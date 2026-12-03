@@ -460,14 +460,22 @@ func (s *Service) LoadUser(ctx context.Context, q Querier, userID int64) (*UserR
 	}
 	u := &UserRef{}
 	var parent *int64
+	var isStaff, isActive *bool
 	err := q.QueryRow(ctx,
 		`SELECT id, username, is_staff, is_active, parent_user_id FROM web_users WHERE id = $1`,
-		userID).Scan(&u.ID, &u.Username, &u.IsStaff, &u.IsActive, &parent)
+		userID).Scan(&u.ID, &u.Username, &isStaff, &isActive, &parent)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	// is_active/is_staff 可空口径：NULL 落 false（L-056 同族硬化）。
+	if isStaff != nil {
+		u.IsStaff = *isStaff
+	}
+	if isActive != nil {
+		u.IsActive = *isActive
 	}
 	u.ParentUserID = parent
 	return u, nil

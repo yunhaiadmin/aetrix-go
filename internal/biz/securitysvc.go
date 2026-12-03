@@ -262,9 +262,21 @@ const deviceCols = `device_id, name, client, app_version, ip, is_blocked, locked
 
 func scanDevice(row interface{ Scan(dest ...any) error }) (*deviceRow, error) {
 	d := &deviceRow{}
+	// is_blocked/locked 可空口径：指针中转扫，NULL 按 Python
+	// falsy 语义落 false，不让存量 NULL 行整行扫失败（L-056）。
+	var isBlocked, locked *bool
 	err := row.Scan(&d.DeviceID, &d.Name, &d.Client, &d.AppVersion, &d.IP,
-		&d.IsBlocked, &d.Locked, &d.FirstSeenAt, &d.LastSeenAt)
-	return d, err
+		&isBlocked, &locked, &d.FirstSeenAt, &d.LastSeenAt)
+	if err != nil {
+		return d, err
+	}
+	if isBlocked != nil {
+		d.IsBlocked = *isBlocked
+	}
+	if locked != nil {
+		d.Locked = *locked
+	}
+	return d, nil
 }
 
 // listDevices 对齐 devices.list_devices（last_seen_at desc，
@@ -415,9 +427,15 @@ func (s *Server) listActiveSessions(ctx context.Context, user *fullUser) *PyObj 
 			var fid string
 			var displayName, ua, ip *string
 			var created, lastSeen, expires *time.Time
-			var locked bool
-			if err := rows.Scan(&fid, &displayName, &ua, &ip, &created, &lastSeen, &expires, &locked); err != nil {
+			var lockedP *bool
+			if err := rows.Scan(&fid, &displayName, &ua, &ip, &created, &lastSeen, &expires, &lockedP); err != nil {
 				break
+			}
+			// user_web_sessions.locked 可空口径：NULL 按 Python
+			// falsy 语义落 false（L-056 同型硬化）。
+			locked := false
+			if lockedP != nil {
+				locked = *lockedP
 			}
 			o := newPyObj()
 			id := "web:" + fid
