@@ -72,12 +72,24 @@ const fullUserCols = `id, username, is_active, is_staff, admin_role, token_versi
 func scanFullUser(row interface{ Scan(dest ...any) error }) (*fullUser, error) {
 	u := &fullUser{}
 	var role, email, pwHash, publicID, embyName, regCh *string
-	err := row.Scan(&u.ID, &u.Username, &u.IsActive, &u.IsStaff, &role,
+	// is_active/is_staff 生产可空无默认：Python ORM 有 default
+	// 从不落空，但旁路写入（如早期团队成员建号漏列）可能落
+	// NULL。指针中转扫，NULL 按 Python falsy 语义落 false
+	//（is_active NULL = 账号禁用、is_staff NULL = 非管理员），
+	// 不再让整行扫描失败把用户当不存在。
+	var isActive, isStaff *bool
+	err := row.Scan(&u.ID, &u.Username, &isActive, &isStaff, &role,
 		&u.TokenVersion, &u.TelegramID, &u.TgNotifySeek,
 		&email, &pwHash, &publicID, &u.ParentUserID,
 		&embyName, &regCh, &u.CreatedAt, &u.LastLoginAt)
 	if err != nil {
 		return nil, err
+	}
+	if isActive != nil {
+		u.IsActive = *isActive
+	}
+	if isStaff != nil {
+		u.IsStaff = *isStaff
 	}
 	if role != nil {
 		u.AdminRole = *role
