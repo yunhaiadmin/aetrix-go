@@ -34,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
@@ -232,6 +233,7 @@ func authUser(r *http.Request) *readapi.User {
 
 // Handler 构建 S1–S3 全部路由（/emby 前缀与裸路径双注册，与
 // Python 一致；小写别名单独登记，与有效路由表逐条对齐）。
+// 最外层套 httpx.CORS 全局中间件（全站共用一份，见 internal/httpx）。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	both := func(rt route) {
@@ -383,7 +385,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
 	})
-	return s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httpx.CORS(corsRawOrigins(s.cfg), s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 去尾斜杠口径与 readapi 一致（见包注释）。
 		if len(r.URL.Path) > 1 {
 			if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
@@ -392,7 +394,16 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
+}
+
+// corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
+// 与进程环境、进程环境优先；cfg 缺失时回空＝httpx 缺省清单）。
+func corsRawOrigins(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Get("CORS_ORIGINS", "")
 }
 
 // ---- 响应写入（FastAPI 形状） ----
