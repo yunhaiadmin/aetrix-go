@@ -1,0 +1,309 @@
+package httpx
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// timing.go 是 backend/request_timing.py 的 Go 移植（请求耗时打点，
+// C-08 可观测性）：纯透传中间件，只在请求结束时按（方法、归一路径、
+// 状态码）聚合耗时直方图，慢请求另打一条 warning；不改任何业务
+// 行为，打点异常绝不影响主链路。
+//
+// 与 Python 的口径逐项对齐：
+//   - 直方图桶上界毫秒 10/50/100/250/500/1000/2500/5000，末桶溢出；
+//   - 聚合键硬上限 8192（request_timing.py 的 MAX_KEYS；模块 docstring
+//     写的 512 是旧值，以代码为准），超出归 __other__；
+//   - 慢请求阈值 1000ms，warning 文案「慢请求 <方法> <归一路径> ->
+//     <状态> <毫秒>ms」与 Python 同形；
+//   - 归一路径把纯数字 / 32 位 hex / UUID / ≥24 位 hex 段替换为 {id}；
+//   - snapshot 另给 stream 聚合组（播放流路由的合并直方图，路由表
+//     原样保留流路由），分位由 ApproxPercentileMs 按桶近似；
+//   - env REQUEST_TIMING_DISABLED=1 时中间件零开销透传（Python 在
+//     模块导入时读一次，Go 在包初始化时读一次，同口径）。
+//
+// Python 的 WS（websocket scope）不经 @app.middleware("http")、从不
+// 打点；Go 的 WebSocket 走 HTTP 升级＋Hijack，劫持后中间件直接跳过
+// 记录，保持同一口径。
+var timingDisabled = os.Getenv("REQUEST_TIMING_DISABLED") == "1"
+
+// timingBucketBoundsMs 是直方图桶上界（毫秒），末桶为 >5000 溢出。
+var timingBucketBoundsMs = []float64{10, 50, 100, 250, 500, 1000, 2500, 5000}
+
+const (
+	timingMaxKeys  = 8192
+	timingSlowLogMs = 1000.0
+)
+
+// TimingEntry 是一个聚合键的累计（对齐 request_timing 的 entry dict）。
+type TimingEntry struct {
+	Count   int64   `json:"count"`
+	TotalMs float64 `json:"total_ms"`
+	MaxMs   float64 `json:"max_ms"`
+	Buckets []int64 `json:"buckets"`
+}
+
+// TimingSnapshot 对齐 request_timing.snapshot() 的返回形状。
+type TimingSnapshot struct {
+	StartedAt      float64                `json:"started_at"`
+	BucketBoundsMs []float64              `json:"bucket_bounds_ms"`
+	Routes         map[string]TimingEntry `json:"routes"`
+	Stream         TimingEntry            `json:"stream"`
+}
+
+type timingKey struct {
+	method string
+	path   string
+	status int
+}
+
+var timingStore = struct {
+	sync.Mutex
+	stats     map[timingKey]*TimingEntry
+	startedAt time.Time
+}{stats: make(map[timingKey]*TimingEntry), startedAt: time.Now()}
+
+var timingIDSegmentRe = regexp.MustCompile(`^(?:\d+|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{24,})$`)
+
+// NormalizeTimingPath 是 request_timing.normalize_path 的移植：
+// id 形态的路径段替换为 {id}，压低聚合基数。
+func NormalizeTimingPath(path string) string {
+	if path == "" {
+		path = "/"
+	}
+	parts := []string{}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" {
+			continue
+		}
+		if timingIDSegmentRe.MatchString(seg) {
+			seg = "{id}"
+		}
+		parts = append(parts, seg)
+	}
+	return "/" + strings.Join(parts, "/")
+}
+
+func timingBucketIndex(ms float64) int {
+	for i, bound := range timingBucketBoundsMs {
+		if ms <= bound {
+			return i
+		}
+	}
+	return len(timingBucketBoundsMs)
+}
+
+func recordTiming(method, path string, status int, ms float64) {
+	key := timingKey{method: method, path: path, status: status}
+	timingStore.Lock()
+	defer timingStore.Unlock()
+	entry := timingStore.stats[key]
+	if entry == nil {
+		if len(timingStore.stats) >= timingMaxKeys {
+			key = timingKey{method: method, path: "__other__", status: status}
+			entry = timingStore.stats[key]
+		}
+		if entry == nil {
+			entry = &TimingEntry{Buckets: make([]int64, len(timingBucketBoundsMs)+1)}
+			timingStore.stats[key] = entry
+		}
+	}
+	entry.Count++
+	entry.TotalMs += ms
+	if ms > entry.MaxMs {
+		entry.MaxMs = ms
+	}
+	entry.Buckets[timingBucketIndex(ms)]++
+}
+
+// isStreamTimingRoute 对齐 request_timing._is_stream_route：归一路径
+// 是否播放流（Videos 家族下以 stream 为文件名的叶子；管理 API 不算）。
+func isStreamTimingRoute(path string) bool {
+	raw := []string{}
+	for _, p := range strings.Split(path, "/") {
+		if p != "" {
+			raw = append(raw, strings.ToLower(p))
+		}
+	}
+	parts := raw
+	if len(parts) > 0 && parts[0] == "emby" {
+		parts = parts[1:]
+	}
+	if len(parts) < 3 || parts[0] != "videos" {
+		return false
+	}
+	leaf := parts[len(parts)-1]
+	return leaf == "stream" || strings.HasPrefix(leaf, "stream.")
+}
+
+// TimingSnapshotNow 对齐 request_timing.snapshot()：进程启动以来累计。
+func TimingSnapshotNow() TimingSnapshot {
+	timingStore.Lock()
+	items := make(map[timingKey]TimingEntry, len(timingStore.stats))
+	for k, e := range timingStore.stats {
+		cp := *e
+		cp.Buckets = append([]int64(nil), e.Buckets...)
+		items[k] = cp
+	}
+	started := timingStore.startedAt
+	timingStore.Unlock()
+
+	out := make(map[string]TimingEntry, len(items))
+	stream := TimingEntry{Buckets: make([]int64, len(timingBucketBoundsMs)+1)}
+	for k, e := range items {
+		raw := e
+		e.TotalMs = roundTiming1(e.TotalMs)
+		e.MaxMs = roundTiming1(e.MaxMs)
+		out[fmt.Sprintf("%s %s %d", k.method, k.path, k.status)] = e
+		if isStreamTimingRoute(k.path) {
+			// stream 聚合按未舍入原值累计、最后统一舍入（与 Python 一致）。
+			stream.Count += raw.Count
+			stream.TotalMs += raw.TotalMs
+			if raw.MaxMs > stream.MaxMs {
+				stream.MaxMs = raw.MaxMs
+			}
+			for i, n := range raw.Buckets {
+				stream.Buckets[i] += n
+			}
+		}
+	}
+	stream.TotalMs = roundTiming1(stream.TotalMs)
+	stream.MaxMs = roundTiming1(stream.MaxMs)
+	return TimingSnapshot{
+		StartedAt:      float64(started.UnixNano()) / 1e9,
+		BucketBoundsMs: append([]float64(nil), timingBucketBoundsMs...),
+		Routes:         out,
+		Stream:         stream,
+	}
+}
+
+func roundTiming1(v float64) float64 {
+	return float64(int64(v*10+0.5)) / 10
+}
+
+// ApproxPercentileMs 对齐 request_timing.approx_percentile_ms：
+// 由直方图桶近似算分位（返回命中桶的上界，溢出桶返回 max_ms）。
+func ApproxPercentileMs(e TimingEntry, q float64) float64 {
+	if e.Count <= 0 {
+		return 0
+	}
+	target := float64(e.Count) * q
+	var seen int64
+	for i, n := range e.Buckets {
+		seen += n
+		if float64(seen) >= target {
+			if i < len(timingBucketBoundsMs) {
+				return timingBucketBoundsMs[i]
+			}
+			return e.MaxMs
+		}
+	}
+	return e.MaxMs
+}
+
+// resetTimingForTests 对齐 request_timing._reset_for_tests。
+func resetTimingForTests() {
+	timingStore.Lock()
+	defer timingStore.Unlock()
+	timingStore.stats = make(map[timingKey]*TimingEntry)
+}
+
+// RequestTiming 是全站统一请求耗时打点中间件。
+func RequestTiming(next http.Handler) http.Handler {
+	if timingDisabled {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.ToUpper(r.Method)
+		path := NormalizeTimingPath(r.URL.Path)
+		start := time.Now()
+		tw := &timingResponseWriter{ResponseWriter: w, status: 500}
+		defer func() {
+			if tw.hijacked {
+				return
+			}
+			ms := float64(time.Since(start).Microseconds()) / 1000.0
+			func() {
+				defer func() { _ = recover() }() // 打点异常绝不影响业务
+				recordTiming(method, path, tw.status, ms)
+				if ms >= timingSlowLogMs {
+					slog.Warn(fmt.Sprintf("慢请求 %s %s -> %d %.0fms", method, path, tw.status, ms))
+				}
+			}()
+		}()
+		next.ServeHTTP(tw, r)
+	})
+}
+
+// timingResponseWriter 捕获响应状态码（对齐 ASGI 在 response.start
+// 取状态；未写头先写体时 net/http 隐含 200，与 response.start 的
+// 实际状态一致）。默认 500 对齐 Python 的初始值（应用抛错且未发
+// response.start 时记 500）。
+type timingResponseWriter struct {
+	http.ResponseWriter
+	status   int
+	wrote    bool
+	hijacked bool
+}
+
+func (w *timingResponseWriter) WriteHeader(code int) {
+	if !w.wrote {
+		w.status = code
+		w.wrote = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *timingResponseWriter) Write(b []byte) (int, error) {
+	if !w.wrote {
+		w.status = http.StatusOK
+		w.wrote = true
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush 透传（流面 handler 依赖 http.Flusher）。
+func (w *timingResponseWriter) Flush() {
+	if !w.wrote {
+		w.status = http.StatusOK
+		w.wrote = true
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Hijack 透传并标记劫持（WebSocket 会话不打点，对齐 Python 的
+// 非 http scope 口径）。
+func (w *timingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("httpx: underlying ResponseWriter is not a Hijacker")
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.hijacked = true
+	}
+	return conn, rw, err
+}
+
+// Push 透传 HTTP/2 服务端推送能力。
+func (w *timingResponseWriter) Push(target string, opts *http.PushOptions) error {
+	p, ok := w.ResponseWriter.(http.Pusher)
+	if !ok {
+		return http.ErrNotSupported
+	}
+	return p.Push(target, opts)
+}
+
+// Unwrap 供 http.ResponseController 逐层下探底层 writer。
+func (w *timingResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

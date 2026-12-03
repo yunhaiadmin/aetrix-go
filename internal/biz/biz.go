@@ -989,14 +989,20 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/tg-bot/status", s.hTgBotStatus)
 	r.Handle([]string{"GET"}, "/api/admin/playback/play-start-stats", s.hPlayStartStats)
 
-	// 全局 CORS 最外层装配（对齐 main.py 的 SiteCorsMiddleware：
-	// httpx 全站共用一份；/speedtest/bin 由中间件绕行给端点自管）。
+	// 全局横切装配（httpx 全站共用一份，三服务同序）：
+	// CORS 最外层；其内依次是请求耗时打点、请求体上限、安全响应头
+	//（对齐 Python 两 app 的相对序：timing 在 add_middleware 层、
+	// body limit 外于 security headers）。/speedtest/bin 由 CORS 与
+	// BodyLimit 共同绕行给端点自管。
 	// envCfg 已合并 .env 与进程环境；未装配时直读进程环境兜底。
 	rawCORS := os.Getenv("CORS_ORIGINS")
+	rawBodyMB := os.Getenv("MAX_REQUEST_BODY_MB")
 	if s.envCfg != nil {
 		rawCORS = s.envCfg.Get("CORS_ORIGINS", "")
+		rawBodyMB = s.envCfg.Get("MAX_REQUEST_BODY_MB", "")
 	}
-	return httpx.CORS(rawCORS, s.withEmbyWriteAudit(r))
+	return httpx.CORS(rawCORS, httpx.RequestTiming(httpx.BodyLimit(rawBodyMB,
+		httpx.SecurityHeaders(s.withEmbyWriteAudit(r)))))
 }
 
 // handleHealth 对齐 main.health_check：未授权只回最小存活体

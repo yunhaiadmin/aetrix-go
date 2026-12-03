@@ -320,19 +320,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, 404, "Not Found")
 	})
-	return httpx.CORS(corsRawOrigins(s.cfg), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
-		// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
-		// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
-		// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
-		if len(r.URL.Path) > 1 {
-			if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
-				r.URL.Path = p
-				r.URL.RawPath = ""
+	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+		httpx.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
+			// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
+			// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
+			// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
+			if len(r.URL.Path) > 1 {
+				if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+					r.URL.Path = p
+					r.URL.RawPath = ""
+				}
 			}
-		}
-		mux.ServeHTTP(w, r)
-	}))
+			mux.ServeHTTP(w, r)
+		})))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
@@ -342,6 +343,15 @@ func corsRawOrigins(cfg *config.Config) string {
 		return ""
 	}
 	return cfg.Get("CORS_ORIGINS", "")
+}
+
+// bodyLimitRawMB 取 MAX_REQUEST_BODY_MB 配置原值（口径同
+// corsRawOrigins；空＝httpx 缺省 10MB）。
+func bodyLimitRawMB(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Get("MAX_REQUEST_BODY_MB", "")
 }
 
 // writeJSON 输出 JSON（不转义 HTML，对齐 orjson 的 UTF-8 直出）。

@@ -385,16 +385,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
 	})
-	return httpx.CORS(corsRawOrigins(s.cfg), s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 去尾斜杠口径与 readapi 一致（见包注释）。
-		if len(r.URL.Path) > 1 {
-			if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
-				r.URL.Path = p
-				r.URL.RawPath = ""
+	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+		httpx.SecurityHeaders(s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// 去尾斜杠口径与 readapi 一致（见包注释）。
+			if len(r.URL.Path) > 1 {
+				if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+					r.URL.Path = p
+					r.URL.RawPath = ""
+				}
 			}
-		}
-		mux.ServeHTTP(w, r)
-	})))
+			mux.ServeHTTP(w, r)
+		}))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
@@ -404,6 +405,15 @@ func corsRawOrigins(cfg *config.Config) string {
 		return ""
 	}
 	return cfg.Get("CORS_ORIGINS", "")
+}
+
+// bodyLimitRawMB 取 MAX_REQUEST_BODY_MB 配置原值（口径同
+// corsRawOrigins；空＝httpx 缺省 10MB）。
+func bodyLimitRawMB(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Get("MAX_REQUEST_BODY_MB", "")
 }
 
 // ---- 响应写入（FastAPI 形状） ----
