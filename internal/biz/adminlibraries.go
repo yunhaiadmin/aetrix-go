@@ -854,10 +854,15 @@ const libColsFull = `id, guid, name, collection_type, COALESCE(kind,'local'), pa
 
 func scanLibRowFull(rows pgx.Rows) (*libRowFull, error) {
 	l := &libRowFull{}
+	// is_enabled/is_scanning/is_virtual/cover_auto_regen 可空
+	// （审计 R4）：指针中转扫，NULL 按 Python falsy 落 false。
+	// is_virtual/cover_auto_regen 在 libColsFull 里虽有
+	// COALESCE 兜底，扫描器本体不依赖调用方列单，一并硬化。
+	var isEnabled, isScanning, isVirtual, coverAutoRegen *bool
 	err := rows.Scan(&l.ID, &l.GUID, &l.Name, &l.CollectionType, &l.Kind,
-		&l.Paths, &l.StorageBackends, &l.MountIDs, &l.IsEnabled, &l.IsScanning,
-		&l.ScrapePolicy, &l.IsVirtual, &l.Platform, &l.CoverPath,
-		&l.CoverTemplate, &l.CoverTitle, &l.CoverSubtitle, &l.CoverAutoRegen,
+		&l.Paths, &l.StorageBackends, &l.MountIDs, &isEnabled, &isScanning,
+		&l.ScrapePolicy, &isVirtual, &l.Platform, &l.CoverPath,
+		&l.CoverTemplate, &l.CoverTitle, &l.CoverSubtitle, &coverAutoRegen,
 		&l.CoverSource, &l.CoverRefreshMode, &l.IncrementalScan, &l.FSWatch,
 		&l.MergeSame, &l.EnableMerge, &l.DirectPlay, &l.MetadataLanguage,
 		&l.PosterLanguage, &l.PosterTextlessFirst, &l.Account115ID,
@@ -865,7 +870,22 @@ func scanLibRowFull(rows pgx.Rows) (*libRowFull, error) {
 		&l.ScanProgress, &l.ItemCount, &l.RealmID, &l.NodeID, &l.DynamicRule,
 		&l.RefreshStats, &l.LastRefreshAt, &l.LastRefreshStatus,
 		&l.LastRefreshError, &l.NextRefreshAt)
-	return l, err
+	if err != nil {
+		return nil, err
+	}
+	if isEnabled != nil {
+		l.IsEnabled = *isEnabled
+	}
+	if isScanning != nil {
+		l.IsScanning = *isScanning
+	}
+	if isVirtual != nil {
+		l.IsVirtual = *isVirtual
+	}
+	if coverAutoRegen != nil {
+		l.CoverAutoRegen = *coverAutoRegen
+	}
+	return l, nil
 }
 
 func boolOr(v *bool, def bool) bool {

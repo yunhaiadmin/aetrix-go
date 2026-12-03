@@ -363,11 +363,19 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	ctx := r.Context()
-	var targetStaff, targetActive bool
+	// is_staff/is_active 可空（审计 R6）：指针中转扫，NULL 按
+	// Python falsy 落 false——曾扫进普通 bool，NULL 行被误报
+	// 「用户不存在」。（is_active 本 handler 只扫不读，落值
+	// 不保留，与改前一致。）
+	var targetStaff bool
+	var targetStaffPtr, targetActivePtr *bool
 	var targetRole *string
 	err := s.pool.QueryRow(ctx,
 		`SELECT is_staff, is_active, admin_role FROM web_users WHERE id = $1`,
-		userID).Scan(&targetStaff, &targetActive, &targetRole)
+		userID).Scan(&targetStaffPtr, &targetActivePtr, &targetRole)
+	if targetStaffPtr != nil {
+		targetStaff = *targetStaffPtr
+	}
 	if err != nil {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return
@@ -418,8 +426,12 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 		var cnt int64
 		for rows.Next() {
 			var role *string
-			var act bool
-			if err := rows.Scan(&role, &act); err == nil {
+			// is_active 可空（审计 R6）：指针中转扫，NULL 按
+			// Python falsy 不计入可登录 super——曾扫进普通
+			// bool，NULL 行被整行跳过、计数偏低。
+			var actPtr *bool
+			if err := rows.Scan(&role, &actPtr); err == nil {
+				act := actPtr != nil && *actPtr
 				if normalizeRole(derefStr(role)) == roleSuper && act {
 					cnt++
 				}
@@ -528,9 +540,13 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 	}
 	newPassword, _ := fields["new_password"].(string)
 	ctx := r.Context()
-	var targetStaff bool
+	// is_staff 可空（审计 R6）：指针中转扫，NULL 按 Python
+	// falsy 落 false——曾扫进普通 bool，NULL 行被误报
+	// 「用户不存在」。
+	var targetStaffPtr *bool
 	err := s.pool.QueryRow(ctx,
-		`SELECT is_staff FROM web_users WHERE id = $1`, userID).Scan(&targetStaff)
+		`SELECT is_staff FROM web_users WHERE id = $1`, userID).Scan(&targetStaffPtr)
+	targetStaff := targetStaffPtr != nil && *targetStaffPtr
 	if err != nil {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return

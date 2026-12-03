@@ -398,9 +398,15 @@ func (dc *dtoCtx) prefetch(items []*Item) error {
 			defer rows.Close()
 			for rows.Next() {
 				var p Person
+				// sort_order 可空（审计 R5）：*int64 中转扫，
+				// NULL 落 0。
+				var sortOrder *int64
 				if err := rows.Scan(&p.ID, &p.ItemID, &p.Name, &p.Role, &p.Image,
-					&p.SortOrder, &p.PersonTmdbID); err != nil {
+					&sortOrder, &p.PersonTmdbID); err != nil {
 					return err
+				}
+				if sortOrder != nil {
+					p.SortOrder = *sortOrder
 				}
 				cp := p
 				dc.people[p.ItemID] = append(dc.people[p.ItemID], &cp)
@@ -702,9 +708,14 @@ func (dc *dtoCtx) peopleRows(itemID int64) []*Person {
 	var out []*Person
 	for rows.Next() {
 		var p Person
+		// sort_order 可空（审计 R5）：*int64 中转扫，NULL 落 0。
+		var sortOrder *int64
 		if err := rows.Scan(&p.ID, &p.ItemID, &p.Name, &p.Role, &p.Image,
-			&p.SortOrder, &p.PersonTmdbID); err != nil {
+			&sortOrder, &p.PersonTmdbID); err != nil {
 			return nil
+		}
+		if sortOrder != nil {
+			p.SortOrder = *sortOrder
 		}
 		cp := p
 		out = append(out, &cp)

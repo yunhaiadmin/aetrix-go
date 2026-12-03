@@ -229,9 +229,21 @@ func scanUMDRow(row interface {
 	Scan(...any) error
 }) (*umdRow, error) {
 	var u umdRow
+	// played/is_favorite/hide_from_resume 可空（审计 R3）：指针
+	// 中转扫，NULL 按 Python falsy 落 false。
+	var played, isFavorite, hideFromResume *bool
 	if err := row.Scan(&u.PlaybackPositionTicks, &u.MaxPositionTicks, &u.PlayCount,
-		&u.Played, &u.IsFavorite, &u.HideFromResume, &u.LastPlayedAt, &u.UpdatedAt); err != nil {
+		&played, &isFavorite, &hideFromResume, &u.LastPlayedAt, &u.UpdatedAt); err != nil {
 		return nil, err
+	}
+	if played != nil {
+		u.Played = *played
+	}
+	if isFavorite != nil {
+		u.IsFavorite = *isFavorite
+	}
+	if hideFromResume != nil {
+		u.HideFromResume = *hideFromResume
 	}
 	return &u, nil
 }

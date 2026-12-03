@@ -454,13 +454,20 @@ const subscriptionCols = `id, user_id, plan_id, realm_id, start_date, end_date, 
 func scanSubscription(row interface{ Scan(dest ...any) error }) (*subscriptionRow, error) {
 	sub := &subscriptionRow{}
 	var status *string
+	// auto_renew 可空（审计 R2）：指针中转扫，NULL 按 Python
+	// falsy 落 false——曾扫进普通 bool，NULL 行账号卡/订阅读面
+	// 整单 500（生产已实爆）。
+	var autoRenew *bool
 	err := row.Scan(&sub.ID, &sub.UserID, &sub.PlanID, &sub.RealmID,
-		&sub.StartDate, &sub.EndDate, &status, &sub.AutoRenew)
+		&sub.StartDate, &sub.EndDate, &status, &autoRenew)
 	if err != nil {
 		return nil, err
 	}
 	if status != nil {
 		sub.Status = *status
+	}
+	if autoRenew != nil {
+		sub.AutoRenew = *autoRenew
 	}
 	return sub, nil
 }

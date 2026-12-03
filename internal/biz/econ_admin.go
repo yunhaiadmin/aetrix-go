@@ -1552,12 +1552,17 @@ func (s *Server) hAdminUserDetail(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	var username string
 	var email *string
-	var isActive, isStaff bool
+	// is_active/is_staff 可空（审计 R6）：指针中转扫，NULL 按
+	// Python falsy 落 false——曾扫进普通 bool，NULL 行用户
+	// 详情整面 500。
+	var isActivePtr, isStaffPtr *bool
 	var lastLogin, created *time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT username, email, is_active, is_staff, last_login_at, created_at
 		 FROM web_users WHERE id = $1`, userID).
-		Scan(&username, &email, &isActive, &isStaff, &lastLogin, &created)
+		Scan(&username, &email, &isActivePtr, &isStaffPtr, &lastLogin, &created)
+	isActive := isActivePtr != nil && *isActivePtr
+	isStaff := isStaffPtr != nil && *isStaffPtr
 	if err == pgx.ErrNoRows {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return
