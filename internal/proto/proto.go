@@ -6,6 +6,8 @@
 // A6 写面）：收藏/已看/评分/隐藏/偏好、Policy 写、片段写、剧集
 // 组选择、库刷新、转码空壳；S4 落会话写面（规格 A13 + E1–E5）：
 // 播放上报/进度/停止、能力空壳、会话列表与停播、登出吊销。
+// S8 补第 5 步对拍漏项：搜索建议/统一搜索（search_api）与播放
+// 前体检（play_preflight_api），为第 7 步 nginx 直达删 Python 备齐。
 // 响应形状逐字对齐 Python 现行实现（含错误体与状态码）。
 //
 // 基础实现不另立第二套：令牌校验、SystemConfig 热读、clientBaseURL
@@ -327,6 +329,13 @@ func (s *Server) Handler() http.Handler {
 	// 缺集与建议。
 	both(route{"/Shows/{item_id}/MissingEpisodes", getOnly(), true, s.handleMissingEpisodes})
 	both(route{"/Users/{user_id}/Suggestions", getOnly(), true, s.handleSuggestions})
+
+	// ---- S8 搜索面与播放前体检（需鉴权；第 7 步删 Python 前置
+	// 补迁：search_api.py 与 play_preflight_api.py 此前漏在第 5 步
+	// 对拍清单外，nginx 直达后须由本面承接） ----
+	both(route{"/Search/Hints", getOnly(), true, s.handleSearchHints})
+	both(route{"/UnifiedSearch", getOnly(), true, s.handleUnifiedSearch})
+	both(route{"/PlayPreflight", getOnly(), true, s.handlePlayPreflight})
 
 	// ---- A7/A3/A6 用户数据小写面（S3，需鉴权） ----
 	// 收藏与已看：POST 与 DELETE 同 pattern，按方法分发。
