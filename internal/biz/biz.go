@@ -990,9 +990,10 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/playback/play-start-stats", s.hPlayStartStats)
 
 	// 全局横切装配（httpx 全站共用一份，三服务同序）：
-	// CORS 最外层；其内依次是请求耗时打点、请求体上限、安全响应头
-	//（对齐 Python 两 app 的相对序：timing 在 add_middleware 层、
-	// body limit 外于 security headers）。/speedtest/bin 由 CORS 与
+	// CORS 最外层；其内依次是全局限流、请求耗时打点、请求体上限、
+	// 安全响应头（对齐 Python 两 app 的相对序：timing 在
+	// add_middleware 层、body limit 外于 security headers；限流
+	// 在 CORS 之内、timing 之外）。/speedtest/bin 由 CORS 与
 	// BodyLimit 共同绕行给端点自管。
 	// envCfg 已合并 .env 与进程环境；未装配时直读进程环境兜底。
 	rawCORS := os.Getenv("CORS_ORIGINS")
@@ -1001,9 +1002,25 @@ func (s *Server) Handler() http.Handler {
 		rawCORS = s.envCfg.Get("CORS_ORIGINS", "")
 		rawBodyMB = s.envCfg.Get("MAX_REQUEST_BODY_MB", "")
 	}
-	return httpx.CORS(rawCORS, httpx.RequestTiming(httpx.BodyLimit(rawBodyMB,
-		httpx.SecurityHeaders(s.withEmbyWriteAudit(r)))))
-}
+	// 全局限流（对齐 main.py 的 rate_limit_middleware）：httpx 一份
+	// 实现，计数键无命名空间（ratelimit:<ip>:...）；IP 与认证档判定
+	// 注入本服务既有口径（webauth.ClientIP / JWT 验签）。
+	getCfg := func(k string) string {
+		if s.envCfg != nil {
+			return s.envCfg.Get(k, "")
+		}
+		return os.Getenv(k)
+	}
+	rlStore := httpx.NewRateLimitStoreFromConfig(getCfg("REDIS_ENABLED"), getCfg("REDIS_URL"))
+	return httpx.CORS(rawCORS, httpx.RateLimit(rlStore, httpx.RateLimitOptions{
+		ClientIP: func(r *http.Request) string {
+			return webauth.ClientIP(r, s.trustedProxiesEnv())
+		},
+		IsAuthenticated: func(r *http.Request) bool {
+			return httpx.IsAuthenticatedRequest(s.secret, r)
+		},
+	}, httpx.RequestTiming(httpx.BodyLimit(rawBodyMB,
+		httpx.SecurityHeaders(s.withEmbyWriteAudit(r))))))
 
 // handleHealth 对齐 main.health_check：未授权只回最小存活体
 // （_health_minimal），可信来源回全量体。HTTP 状态恒 200

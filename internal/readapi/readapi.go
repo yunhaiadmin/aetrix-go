@@ -320,21 +320,30 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, 404, "Not Found")
 	})
-	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
-		httpx.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
-			// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
-			// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
-			// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
-			if len(r.URL.Path) > 1 {
-				if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
-					r.URL.Path = p
-					r.URL.RawPath = ""
+	// 全局横切装配（httpx 全站共用一份，三服务同序）：CORS 最外层，
+	// 其内依次是全局限流、请求耗时打点、请求体上限、安全响应头。
+	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RateLimit(
+		rateLimitStore(s.cfg),
+		httpx.RateLimitOptions{
+			Namespace: "ea",
+			ClientIP:  s.clientIPFull,
+			IsAuthenticated: func(r *http.Request) bool {
+				return httpx.IsAuthenticatedRequest([]byte(s.jwtSecret), r)
+			},
+		}, httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+			httpx.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
+				// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
+				// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
+				// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
+				if len(r.URL.Path) > 1 {
+					if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+						r.URL.Path = p
+						r.URL.RawPath = ""
+					}
 				}
-			}
-			mux.ServeHTTP(w, r)
-		})))))
-}
+				mux.ServeHTTP(w, r)
+			})))))))
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
 // 与进程环境、进程环境优先；cfg 缺失时回空＝httpx 缺省清单）。
@@ -352,6 +361,15 @@ func bodyLimitRawMB(cfg *config.Config) string {
 		return ""
 	}
 	return cfg.Get("MAX_REQUEST_BODY_MB", "")
+}
+
+// rateLimitStore 按配置装配全局限流计数存储（httpx 一份实现；
+// cfg 缺失时回未启用＝不限流）。
+func rateLimitStore(cfg *config.Config) *httpx.RateLimitStore {
+	if cfg == nil {
+		return httpx.NewRateLimitStore(false, nil)
+	}
+	return httpx.NewRateLimitStoreFromConfig(cfg.Get("REDIS_ENABLED", ""), cfg.Get("REDIS_URL", ""))
 }
 
 // writeJSON 输出 JSON（不转义 HTML，对齐 orjson 的 UTF-8 直出）。

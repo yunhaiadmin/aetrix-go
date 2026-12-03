@@ -206,6 +206,31 @@ func (r *RedisMini) SetEX(ctx context.Context, key, value string, ttlSeconds int
 	return err
 }
 
+// Incr 对键做 INCR；计数为 1（新键）时顺手设 EXPIRE ttlSeconds
+// （对齐 database.rate_limit_incr 的 Redis 口径：INCR + 首次 EXPIRE）。
+// 全局限流中间件（httpx.RateLimit）用；错误原样回传，调用方降级。
+func (r *RedisMini) Incr(ctx context.Context, key string, ttlSeconds int) (int64, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer c.conn.Close()
+	v, err := c.cmd("INCR", key)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := v.(int64)
+	if !ok {
+		return 0, fmt.Errorf("unexpected INCR reply type %T", v)
+	}
+	if n == 1 {
+		if _, err := c.cmd("EXPIRE", key, strconv.Itoa(ttlSeconds)); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
 // SAdd 往集合加一个成员，返回新加入个数（0 = 已在集合内）。
 // 第 4 步 S1（drive_changes 的 Redis 扫描桥）起用：桥的去重口径就是
 // SADD aetrix:scan:dedup <library_id> 的返回值（见 drivechanges 包）。
