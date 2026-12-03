@@ -72,8 +72,10 @@ func (s *Server) seriesKeyMap(ctx context.Context, seriesIDs map[int64]bool) (ma
 	return out, rows.Err()
 }
 
-// dedupKeepIDs 对齐 _dedup_keep_ids。
-func dedupKeepIDs(rows []*Item, skm map[int64]string) map[int64]bool {
+// dedupKeepIDs 对齐 _dedup_keep_ids。输入为一期候选窄行
+// （candRow）：优选输入（海报/tmdb/简介有无）与全行版逐项一致，
+// 简介只用 has_overview 布尔（见 candColsAliased 的等价说明）。
+func dedupKeepIDs(rows []*candRow, skm map[int64]string) map[int64]bool {
 	type member struct {
 		id       int64
 		poster   bool
@@ -86,7 +88,7 @@ func dedupKeepIDs(rows []*Item, skm map[int64]string) map[int64]bool {
 		var key string
 		switch {
 		case r.ItemType == "movie" || r.ItemType == "series":
-			k, ok := dedupKey(r)
+			k, ok := dedupKeyFor(r.LibraryID, r.ItemType, r.TmdbID, r.Name, r.ProductionYear)
 			if !ok {
 				k = "__raw__|" + strconv.FormatInt(r.ID, 10)
 			}
@@ -112,7 +114,7 @@ func dedupKeepIDs(rows []*Item, skm map[int64]string) map[int64]bool {
 			id:       r.ID,
 			poster:   strVal(r.PosterPath) != "" || strVal(r.PrimaryImageURL) != "",
 			tmdb:     strings.TrimSpace(strVal(r.TmdbID)) != "",
-			overview: strings.TrimSpace(strVal(r.Overview)) != "",
+			overview: r.HasOverview,
 		})
 	}
 	keep := map[int64]bool{}
@@ -148,8 +150,8 @@ func memberLess(a, b struct {
 }
 
 // dedupPrimaryIDs 对齐 _dedup_primary_ids（全量基准实现）：输入为已按
-// 展示排序排好的候选行，返回保留的主记录 id（保持原顺序）。
-func (s *Server) dedupPrimaryIDs(ctx context.Context, rows []*Item) ([]int64, error) {
+// 展示排序排好的一期候选窄行，返回保留的主记录 id（保持原顺序）。
+func (s *Server) dedupPrimaryIDs(ctx context.Context, rows []*candRow) ([]int64, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
