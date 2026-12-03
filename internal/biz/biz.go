@@ -21,6 +21,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
@@ -988,7 +989,14 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/tg-bot/status", s.hTgBotStatus)
 	r.Handle([]string{"GET"}, "/api/admin/playback/play-start-stats", s.hPlayStartStats)
 
-	return s.withEmbyWriteAudit(r)
+	// 全局 CORS 最外层装配（对齐 main.py 的 SiteCorsMiddleware：
+	// httpx 全站共用一份；/speedtest/bin 由中间件绕行给端点自管）。
+	// envCfg 已合并 .env 与进程环境；未装配时直读进程环境兜底。
+	rawCORS := os.Getenv("CORS_ORIGINS")
+	if s.envCfg != nil {
+		rawCORS = s.envCfg.Get("CORS_ORIGINS", "")
+	}
+	return httpx.CORS(rawCORS, s.withEmbyWriteAudit(r))
 }
 
 // handleHealth 对齐 main.health_check：未授权只回最小存活体

@@ -29,6 +29,7 @@ import (
 	"github.com/liuzl/gocc"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -283,6 +284,7 @@ func (s *Server) routeHandler(pattern string, h func(http.ResponseWriter, *http.
 }
 
 // Handler 构建全部路由（/emby 前缀与裸路径双注册，与 Python 一致）。
+// 最外层套 httpx.CORS 全局中间件（全站共用一份，见 internal/httpx）。
 // 标准库 ServeMux（Go 1.22+，审计 5b）：字面段天然优先于 {name}
 // 通配段，注册序不再决定优先级；未知路径由 "/" 兜底回 FastAPI
 // 形状的 404（标准库默认是纯文本 404，口径不同）。
@@ -318,7 +320,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, 404, "Not Found")
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httpx.CORS(corsRawOrigins(s.cfg), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
 		// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
 		// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
@@ -330,7 +332,16 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
+}
+
+// corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
+// 与进程环境、进程环境优先；cfg 缺失时回空＝httpx 缺省清单）。
+func corsRawOrigins(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Get("CORS_ORIGINS", "")
 }
 
 // writeJSON 输出 JSON（不转义 HTML，对齐 orjson 的 UTF-8 直出）。
