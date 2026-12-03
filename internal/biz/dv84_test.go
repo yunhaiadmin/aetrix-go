@@ -12,7 +12,10 @@ package biz
 // 真库部分走 MB_TEST_DATABASE_URL 门控（未设自动 skip，与
 // dv87/mb1318 同口径），经 New＋Handler＋真 JWT 全链打购买端点。
 // 测试 schema 的 team_members 带 uq_team_member_user 约束——
-// 没有它就复现不了旧 500。
+// 没有它就复现不了旧 500。teams.plan_streams 同理照生产设为
+// NOT NULL 无默认（models.py:2356 ORM default=0）：Go 建团
+// INSERT 漏写该列时全新购买会在这里先红（生产实测 500 的
+// 同款复现），补列后转绿。
 
 import (
 	"context"
@@ -20,6 +23,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,7 +32,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
-func dv84Setup(t *testing.T) (*pgxpool.Pool, func(uid int64) string, func(uid int64, key string) (int, string)) {
+func dv84Setup(t *testing.T) (*pgxpool.Pool, func(uid int64) string, func(uid int64, key string, streams int64) (int, string)) {
 	t.Helper()
 	dsn := os.Getenv("MB_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -74,7 +78,7 @@ func dv84Setup(t *testing.T) (*pgxpool.Pool, func(uid int64) string, func(uid in
 			id bigserial PRIMARY KEY, name text, owner_id bigint NOT NULL,
 			status text NOT NULL DEFAULT 'pending_activation',
 			plan_line text, plan_traffic_gb bigint, plan_traffic_bytes bigint,
-			plan_member_limit bigint, plan_streams bigint, plan_price_fen bigint,
+			plan_member_limit bigint, plan_streams integer NOT NULL, plan_price_fen bigint,
 			plan_started_at timestamp, plan_expires_at timestamp,
 			plan_period_anchor_day bigint,
 			created_at timestamp, updated_at timestamp);
@@ -117,9 +121,10 @@ func dv84Setup(t *testing.T) (*pgxpool.Pool, func(uid int64) string, func(uid in
 	tok := func(uid int64) string {
 		return "Bearer " + webauth.CreateAccessToken([]byte(secret), uid, nil, 0, "", 120)
 	}
-	buy := func(uid int64, key string) (int, string) {
-		body := `{"line":"global","traffic_gb":10000,"months":1,"streams":0,` +
-			`"idempotency_key":"` + key + `"}`
+	buy := func(uid int64, key string, streams int64) (int, string) {
+		body := `{"line":"global","traffic_gb":10000,"months":1,"streams":` +
+			strconv.FormatInt(streams, 10) +
+			`,"idempotency_key":"` + key + `"}`
 		req := httptest.NewRequest("POST", "/api/user/teams/purchase",
 			strings.NewReader(body))
 		req.Header.Set("Authorization", tok(uid))
@@ -145,7 +150,7 @@ func dv84Count(t *testing.T, pool *pgxpool.Pool, q string, args ...any) int64 {
 func TestDV84MemberOfOtherTeamPurchaseRejected(t *testing.T) {
 	pool, _, buy := dv84Setup(t)
 
-	code, body := buy(2, "dv84-member")
+	code, body := buy(2, "dv84-member", 0)
 	if code == 500 {
 		t.Fatalf("DV-84 未修：成员购买回 500（%s）", body)
 	}
@@ -193,17 +198,28 @@ func TestDV84MemberOfOtherTeamPurchaseRejected(t *testing.T) {
 	}
 }
 
-// 对照：全新用户购买照常成功（建团＋owner 行＋扣款 $10）。
+// 对照：全新用户购买照常成功（建团＋owner 行＋扣款 $10），且
+// 建团行 plan_streams 落购买的 streams 值（生产 NOT NULL 无
+// 默认，INSERT 漏列即在此红）。
 func TestDV84FreshUserPurchaseUnaffected(t *testing.T) {
 	pool, _, buy := dv84Setup(t)
 
-	code, body := buy(3, "dv84-fresh")
+	code, body := buy(3, "dv84-fresh", 3)
 	if code != 200 {
 		t.Fatalf("全新用户购买：got %d %s, want 200", code, body)
 	}
 	if n := dv84Count(t, pool,
 		`SELECT count(*) FROM teams WHERE owner_id = 3`); n != 1 {
 		t.Errorf("全新用户团队数 = %d, want 1", n)
+	}
+	var planStreams int64
+	if err := pool.QueryRow(context.Background(),
+		`SELECT plan_streams FROM teams WHERE owner_id = 3`,
+	).Scan(&planStreams); err != nil {
+		t.Fatal(err)
+	}
+	if planStreams != 3 {
+		t.Errorf("新建团队 plan_streams = %d, want 3（购买的 streams）", planStreams)
 	}
 	if n := dv84Count(t, pool,
 		`SELECT count(*) FROM team_members WHERE user_id = 3 AND role = 'owner'`); n != 1 {
@@ -225,7 +241,7 @@ func TestDV84FreshUserPurchaseUnaffected(t *testing.T) {
 func TestDV84OwnerRenewalUnaffected(t *testing.T) {
 	pool, _, buy := dv84Setup(t)
 
-	code, body := buy(1, "dv84-renew")
+	code, body := buy(1, "dv84-renew", 0)
 	if code != 200 {
 		t.Fatalf("owner 续费：got %d %s, want 200", code, body)
 	}
