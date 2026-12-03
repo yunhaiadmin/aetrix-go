@@ -131,6 +131,25 @@ func (s *store) queryItems(ctx context.Context, sql string, args ...any) ([]*Ite
 	return collectItems(ctx, rows, err)
 }
 
+// queryCandRows 执行一期候选查询（窄行，见 candRow）。
+func (s *store) queryCandRows(ctx context.Context, sql string, args ...any) ([]*candRow, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*candRow
+	for rows.Next() {
+		r, err := pgx.RowToStructByName[candRow](rows)
+		if err != nil {
+			return nil, err
+		}
+		cp := r
+		out = append(out, &cp)
+	}
+	return out, rows.Err()
+}
+
 func (s *store) queryItem(ctx context.Context, sql string, args ...any) (*Item, error) {
 	items, err := s.queryItems(ctx, sql, args...)
 	if err != nil || len(items) == 0 {

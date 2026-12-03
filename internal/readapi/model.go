@@ -75,6 +75,42 @@ backdrop_image_url, poster_blur_hash, backdrop_blur_hash, series_id, parent_id,
 season_number, episode_number, tmdb_id, imdb_id, external_ids, metadata_source,
 chapters_json, is_hidden, has_identity, merged_into_id, deleted_at, last_content_added_at`
 
+// candRow 是普通分支一期候选查询的窄行：只带排序（SQL 侧完成）
+// 之后进程内去重所需的全部输入——去重键（library_id/item_type/
+// tmdb_id/name/production_year）、保留优选（poster_path/
+// primary_image_url 是否有值、overview 是否有非空白内容）与剧集
+// 归组（series_id/season/episode_number）。宽列（overview 文本、
+// chapters_json、external_ids 等）一律不取：全量宽行物化是片库
+// 列表 p95 8.7s 的根因（14 万行 × 约 1550B 宽行排序外排 + 全量
+// 回传进程内切片）。二期按页（≤ Limit）以 id 集回取全行。
+type candRow struct {
+	ID              int64   `db:"id"`
+	LibraryID       *int64  `db:"library_id"`
+	ItemType        string  `db:"item_type"`
+	Name            *string `db:"name"`
+	ProductionYear  *int64  `db:"production_year"`
+	TmdbID          *string `db:"tmdb_id"`
+	PosterPath      *string `db:"poster_path"`
+	PrimaryImageURL *string `db:"primary_image_url"`
+	HasOverview     bool    `db:"has_overview"`
+	SeriesID        *int64  `db:"series_id"`
+	SeasonNumber    *int64  `db:"season_number"`
+	EpisodeNumber   *int64  `db:"episode_number"`
+}
+
+// candColsAliased 生成一期候选查询的带别名列清单。overview 只以
+// 存在性布尔出现：(overview ~ '\S') 与 Go 侧
+// strings.TrimSpace(overview) != "" 在真实数据上等价（纯空白
+// overview 生产实测 0 行；PG \S 覆盖 ASCII 空白类）。
+func candColsAliased(alias string) string {
+	a := alias + "."
+	return a + "id, " + a + "library_id, " + a + "item_type, " + a + "name, " +
+		a + "production_year, " + a + "tmdb_id, " + a + "poster_path, " +
+		a + "primary_image_url, (" + a + "overview IS NOT NULL AND " + a +
+		`overview ~ '\S') AS has_overview, ` + a + "series_id, " +
+		a + "season_number, " + a + "episode_number"
+}
+
 // Library 对应 emby_libraries（只读面用到的列）。
 type Library struct {
 	ID             int64      `db:"id"`
