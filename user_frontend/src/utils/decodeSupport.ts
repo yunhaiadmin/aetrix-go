@@ -52,6 +52,12 @@ export interface DecodeVerdict {
    * 其余容器（mkv 等）保持「先试着播」，失败时用 verdict 写文案。
    */
   hardBlock: boolean
+  /**
+   * 坏在平台级无解的编码上（NEVER_DECODE_* 命中）：原生、MSE、
+   * 软解三条路都没有这个解码器，与容器无关、起播前可直接拦，
+   * 不必先试原生再失败。
+   */
+  neverDecode: boolean
 }
 
 const CONTAINER_MIME: Record<string, string> = {
@@ -63,9 +69,25 @@ const CONTAINER_MIME: Record<string, string> = {
   ts: 'video/mp2t',
   m2ts: 'video/mp2t',
   avi: 'video/x-msvideo',
+  mpg: 'video/mpeg',
+  mpeg: 'video/mpeg',
 }
 
 const NATIVE_CONTAINERS = new Set(['mp4', 'mov', 'm4v', 'webm'])
+
+/**
+ * 平台级无解的编码（归一化后）：主流浏览器在 <video>、MSE、
+ * WebCodecs 三条原生路径上都没有 MPEG-1/2 视频与 MP2 音频的
+ * 解码器，canPlayType 也没有可问的参数串；站内软解子集同样不
+ * 含（softDecode.ts 的 SOFT_*_CODECS 与 CODEC_WASM_FILE）。这
+ * 类编码探不探都是同一个结论，直接定案「解不了」，不再判
+ * unknown 放行去撞原生 code=4——2026-12-04《上错花轿嫁对郎》
+ * S1E1（mpg 容器＋mpeg2video＋mp2）事故：探测全程 unknown，
+ * 先试原生、浏览器拒源后又落到「源暂时不可用」的误导文案，
+ * 而源本身经服务端实测 206 正常出字节、毫无问题。
+ */
+const NEVER_DECODE_VIDEO_CODECS = new Set(['mpeg2video', 'mpeg1video'])
+const NEVER_DECODE_AUDIO_CODECS = new Set(['mp2'])
 
 /** 归一化编码 → canPlayType 的 codecs 参数（RFC 6381） */
 const VIDEO_PARAM: Record<string, string> = {
@@ -106,6 +128,9 @@ const DISPLAY_NAME: Record<string, string> = {
   vp8: 'VP8',
   mpeg4: 'MPEG-4',
   vc1: 'VC-1',
+  mpeg2video: 'MPEG-2',
+  mpeg1video: 'MPEG-1',
+  mp2: 'MP2',
   aac: 'AAC',
   mp3: 'MP3',
   ac3: 'AC3',
@@ -160,21 +185,47 @@ export function probeDecodeSync(source: DecodeSourceLike): DecodeVerdict {
     videoName: '',
     audioName: '',
     hardBlock: false,
+    neverDecode: false,
   }
-  const mime = CONTAINER_MIME[(source.Container || '').toLowerCase()]
   const streams = source.MediaStreams || []
-  if (!mime || !streams.length) return empty
-  const el = document.createElement('video')
   const vs = streams.find((s) => s.Type === 'Video')
   const as = streams.find((s) => s.Type === 'Audio')
   const vCodec = normalizeVideoCodec(vs?.Codec)
   const aCodec = normalizeAudioCodec(as?.Codec)
-  const v: ProbeSide = vs
-    ? probeSide(el, mime, VIDEO_PARAM[vCodec], vCodec)
-    : { probed: false, bad: false, name: '' }
-  const a: ProbeSide = as
-    ? probeSide(el, mime, AUDIO_PARAM[aCodec], aCodec)
-    : { probed: false, bad: false, name: '' }
+  // 平台级无解的编码先定案（与容器无关：mkv/ts 里装 MPEG-2 同样
+  // 无解）。容器认不出时其余信号无从问起，仍按 unknown 放行，
+  // 但定案结果要在这种情况下也留得住，故先于 mime 早退算好。
+  const vNever = !!vs && NEVER_DECODE_VIDEO_CODECS.has(vCodec)
+  const aNever = !!as && NEVER_DECODE_AUDIO_CODECS.has(aCodec)
+  const neverSide = (codec: string): ProbeSide => ({
+    probed: true,
+    bad: true,
+    name: DISPLAY_NAME[codec] || codec.toUpperCase(),
+  })
+  const mime = CONTAINER_MIME[(source.Container || '').toLowerCase()]
+  if (!mime || !streams.length) {
+    if (!vNever && !aNever) return empty
+    return {
+      status: 'unsupported',
+      badVideo: vNever,
+      badAudio: aNever,
+      videoName: vNever ? neverSide(vCodec).name : '',
+      audioName: aNever ? neverSide(aCodec).name : '',
+      hardBlock: false,
+      neverDecode: true,
+    }
+  }
+  const el = document.createElement('video')
+  const v: ProbeSide = vNever
+    ? neverSide(vCodec)
+    : vs
+      ? probeSide(el, mime, VIDEO_PARAM[vCodec], vCodec)
+      : { probed: false, bad: false, name: '' }
+  const a: ProbeSide = aNever
+    ? neverSide(aCodec)
+    : as
+      ? probeSide(el, mime, AUDIO_PARAM[aCodec], aCodec)
+      : { probed: false, bad: false, name: '' }
   return {
     status: v.bad || a.bad ? 'unsupported' : v.probed || a.probed ? 'supported' : 'unknown',
     badVideo: v.bad,
@@ -182,6 +233,7 @@ export function probeDecodeSync(source: DecodeSourceLike): DecodeVerdict {
     videoName: v.name,
     audioName: a.name,
     hardBlock: false,
+    neverDecode: vNever || aNever,
   }
 }
 
@@ -193,7 +245,12 @@ export async function probeDecode(source: DecodeSourceLike): Promise<DecodeVerdi
   // 真失败了还有失败路径的对症文案兜底。
   const webcodecsOk = verdict.badVideo ? await webcodecsVideoSupported(source) : false
   const container = (source.Container || '').toLowerCase()
-  return { ...verdict, hardBlock: NATIVE_CONTAINERS.has(container) && !webcodecsOk }
+  // 平台级无解的编码与容器无关地可直拦（WebCodecs 对这类编码
+  // 没有参数串可问，webcodecsOk 恒为 false，不会误推翻定案）。
+  return {
+    ...verdict,
+    hardBlock: (NATIVE_CONTAINERS.has(container) || verdict.neverDecode) && !webcodecsOk,
+  }
 }
 
 interface WebCodecsWindow {

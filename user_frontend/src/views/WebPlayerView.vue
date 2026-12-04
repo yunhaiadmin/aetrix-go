@@ -493,7 +493,7 @@ type Phase = 'loading' | 'idle' | 'preparing' | 'playing' | 'unsupported' | 'err
 
 
 /** 浏览器基本播不动的容器：先尝试，失败/超时落到不支持提示，不黑屏装死 */
-const RISKY_CONTAINERS = new Set(['mkv', 'avi', 'wmv', 'flv', 'rmvb', 'asf', 'ts', 'm2ts', 'vob'])
+const RISKY_CONTAINERS = new Set(['mkv', 'avi', 'wmv', 'flv', 'rmvb', 'asf', 'ts', 'm2ts', 'vob', 'mpg', 'mpeg'])
 // 弹幕设置默认值：必须声明在 danmaku ref（loadDanmaku 调用点）之前，
 // 放函数体外靠后会 TDZ（loadDanmaku 在 setup 前段就被调用）。
 const DANMAKU_DEFAULTS: DanmakuSettings = {
