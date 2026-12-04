@@ -647,6 +647,45 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 	}
 
+	// ---- 投影分支·全库 DatePlayed（后端长期优化第四步·件 1） ----
+	// 只接管 D 形态：无 ParentId＋递归＋类型恰为 Episode＋SortBy=
+	// DatePlayed 降序单键＋无搜索/无 id 集/无 facet 与用户态过滤，
+	// 且用户未限可见范围（allowed == nil；限范围用户走原分支，
+	// 其 live 候选集本就只含指定库）。live 语义与单库 B 形态逐字
+	// 一致（见 projectionDatePlayedPage 注释），只是候选集跨全部
+	// 库：已播段仍是 UMD 小表现查、未播段是各库投影的 item_id ASC
+	// 并集。接管门见 projectionAllLibrariesGate（白名单须覆盖
+	// 状态表全部库、逐库四道门、库外无活剧集）；形态外或门不过
+	// 一律走下方原分支，逐字不变。
+	if projLibID == nil && !hasParent && allowed == nil && recursive && explicitTypes && desc && !randomSort &&
+		len(includeTypes) == 1 && len(mapTypes(includeTypes)) == 1 &&
+		mapTypes(includeTypes)[0] == "episode" &&
+		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
+		search == "" && len(ids) == 0 && !hasProv &&
+		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
+		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
+		len(ratingValues) == 0 && len(tagNames) == 0 && len(filters) == 0 &&
+		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" &&
+		dynamicJoin == "" && !dynamicRankOrder {
+		if pageIDs, ptotal, phasMore, ok := s.projectionDatePlayedAllPage(ctx, user.ID, start, limit, wantTotal); ok {
+			page := make([]*Item, 0, len(pageIDs))
+			if len(pageIDs) > 0 {
+				byID, err := s.store.itemsByIDs(ctx, pageIDs)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				for _, id := range pageIDs {
+					if it := byID[id]; it != nil {
+						page = append(page, it)
+					}
+				}
+			}
+			res := buildResult(page, ptotal, phasMore)
+			s.fillListMediaSources(ctx, r, user, dc, res)
+			return res, nil
+		}
+	}
+
 	// ---- 搜索分支 ----
 	if search != "" && !randomSort {
 		var total int64
