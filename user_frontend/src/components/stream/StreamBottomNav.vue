@@ -185,7 +185,9 @@ function submitSearch() {
   border-radius: 24px;
   background: var(--ax-s-slider-bg);
   box-shadow: var(--ax-s-slider-shadow);
-  transition: transform 0.28s var(--ax-ease-pop);
+  /* 滑动时长（2026-12-04 晚实测对齐）：选中胶囊点按后约 0.63s
+     内滑动到位（上界），由 0.28s 收正至 0.6s */
+  transition: transform 0.6s var(--ax-ease-pop);
 }
 .sbn-tab {
   position: relative;

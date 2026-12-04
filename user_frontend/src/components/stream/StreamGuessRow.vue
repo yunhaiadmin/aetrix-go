@@ -69,17 +69,8 @@ function onPosterError(id: string) {
   gap: 4px;
   text-decoration: none;
   color: var(--ax-s-text);
-  /* 按压微反馈（2026-12-04 动效第二批）：全站按压令牌 0.97 / micro
-     0.15s / spring，独立 scale 属性；:active 按下即生效 */
-  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
-}
-.sg__card:active {
-  scale: var(--ax-press-scale);
-}
-@media (prefers-reduced-motion: reduce) {
-  .sg__card {
-    transition: none;
-  }
+  /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈，
+     第二批的 0.97 :active scale 已撤，不许再加 */
 }
 .sg__poster {
   width: 84px;

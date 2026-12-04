@@ -254,10 +254,12 @@ const heroSubCurrent = computed(
 
 /* 副标题逐字交错替换（2026-12-04 学习规格，替换 L-01 的整行
    竖滑 ticker）：切换时每个字位原地由旧字换新字、从左到右依次进行，
-   全程不出现空白行、无打字光标；总时长约 0.85s（学习笔记实测
-   0.7–1s），整句周期约 3s（实测切换点间隔 2.9–3.2s、停留约 2s）。
-   减动效时轮换不启动、首句静态（站内既有降级口径）。字位渲染走
-   heroSubChars，读屏侧由模板内的 aria-live 整句文本单独承担。 */
+   全程不出现空白行、无打字光标；总时长约 1.2s、整句周期 5s
+   （2026-12-04 晚实测对齐：每句约 5.0s、切换过渡约 1–1.5s 多级
+   渐变两句叠影——首批 0.85s/3s 系早先录屏粗测，本次按定时采样
+   实测收正）。减动效时轮换不启动、首句静态（站内既有降级口径）。
+   字位渲染走 heroSubChars，读屏侧由模板内的 aria-live 整句文本
+   单独承担。 */
 const heroSubChars = ref<string[]>([])
 let heroSwapTimers: ReturnType<typeof setTimeout>[] = []
 function clearHeroSwapTimers() {
@@ -270,7 +272,7 @@ function swapHeroSub(next: string) {
   const nextChars = Array.from(next)
   const total = Math.max(heroSubChars.value.length, nextChars.length)
   if (!total) return
-  const step = 850 / total
+  const step = 1200 / total
   for (let i = 0; i < total; i++) {
     heroSwapTimers.push(
       window.setTimeout(() => {
@@ -546,7 +548,7 @@ onMounted(() => {
   if (!reduceMotion.value && heroSubs.value.length > 1) {
     heroTimer = setInterval(() => {
       heroSubIdx.value = (heroSubIdx.value + 1) % heroSubs.value.length
-    }, 3000)
+    }, 5000)
   }
   window.addEventListener('scroll', onScroll, { passive: true })
   updatePin()
@@ -1315,7 +1317,7 @@ const year = new Date().getFullYear()
 }
 /* 副标题逐字交错替换（2026-12-04 学习规格）：字位逐字原地替换，
    每个新字在原字位短促淡入（0.12s），交错时序由脚本侧 stagger
-   定时器驱动（总时长约 0.85s）。旧 L-01 整行竖滑 ticker 已退役
+   定时器驱动（总时长约 1.2s，实测对齐）。旧 L-01 整行竖滑 ticker 已退役
    （ax-tokens 的 ax-ticker 关键帧/令牌保留在原处，不再被本页引用）。
    读屏整句走 .hero-sub-live（视觉隐藏、aria-live），字位层 aria-hidden。 */
 .hero-sub-line { display: block; white-space: pre-wrap; }

@@ -5,7 +5,8 @@
  * 眉题「首页推荐 · 0X/05」13px 大字距；元信息 15px、评分粗体；
  * 「▶ 立即播放」白胶囊 145×44–45/圆角 22 + 约 2px 彩虹边框（白名单位置），
  * 深色版自动转黑底毛玻璃 + 白字（令牌 --ax-s-hero-play-* 不另设，
- * 由 [data-stream-theme] 下的覆盖规则处理）；右下双圆箭头 48 + 5 段式指示 28×4。
+ * 由 [data-stream-theme] 下的覆盖规则处理）；右下双圆箭头 48 + 段式
+ * 指示（2026-12-04 晚实测对齐：激活约 45×4 长横、未选约 25×4）。
  * Aetrix 无片名 Logo 字标图数据，标题用文字 H1（数据驱动，不搬对方素材）。
  * 「立即播放」沿发现页现行口径：打开 PlayerSchemeSheet 选播放器，
  * 不做网页播放。
@@ -42,7 +43,7 @@ function restart() {
   if (props.items.length > 1) {
     timer = window.setInterval(() => {
       index.value = (index.value + 1) % props.items.length
-    }, 6000)
+    }, 4000)
   }
 }
 watch(() => props.items.length, restart)
@@ -103,7 +104,9 @@ function onBgError() {
     @touchstart.passive="onTouchStart"
     @touchend.passive="onTouchEnd"
   >
-    <Transition name="sh-fade" mode="out-in">
+    <!-- 交叉淡入淡出（2026-12-04 晚实测对齐）：不加 mode，两张同挂
+         叠化；.sh-bg 绝对定位铺满，叠化期无版式跳动 -->
+    <Transition name="sh-fade">
       <img
         v-if="bgSrc"
         :key="current.id"
@@ -147,7 +150,7 @@ function onBgError() {
           class="sh-dot"
           :class="{ 'sh-dot--on': i === index }"
         >
-          <!-- 激活段带进度填充（用户真机截图实证），6s 与轮播间隔同步，切张重播 -->
+          <!-- 激活段带进度填充（用户真机截图实证），4s 与轮播间隔同步，切张重播 -->
           <span v-if="i === index" :key="index" class="sh-dot__fill"></span>
         </span>
       </div>
@@ -169,6 +172,13 @@ function onBgError() {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  /* 背景缓慢 Ken Burns 缩放（2026-12-04 晚实测对齐补）：每张挂载
+     重播；幅度/时长为行为推定（实测只确认「缓慢缩放」形态） */
+  animation: sh-kenburns 5s ease-out forwards;
+}
+@keyframes sh-kenburns {
+  from { transform: scale(1); }
+  to { transform: scale(1.06); }
 }
 .sh-bg--empty {
   background: var(--ax-s-card-soft);
@@ -313,14 +323,18 @@ function onBgError() {
 .sh-dot {
   position: relative;
   overflow: hidden;
-  width: 28px;
+  /* 未选短横实测约 25px */
+  width: 25px;
   height: 4px;
   border-radius: 2px;
   background: var(--ax-s-text-2);
   opacity: 0.35;
+  transition: width 0.35s var(--ax-ease-standard);
 }
-/* 激活段：底色作轨道，填充自左向右 6s（与自动轮播间隔一致） */
+/* 激活段：实测约 45px 黑长横；底色作轨道，填充自左向右 4s
+   （与自动轮播间隔一致） */
 .sh-dot--on {
+  width: 45px;
   opacity: 1;
 }
 .sh-dot__fill {
@@ -329,7 +343,7 @@ function onBgError() {
   border-radius: 2px;
   background: var(--ax-s-text);
   transform-origin: left center;
-  animation: sh-fill 6s linear forwards;
+  animation: sh-fill 4s linear forwards;
 }
 @keyframes sh-fill {
   from { transform: scaleX(0); }
@@ -338,6 +352,12 @@ function onBgError() {
 @media (prefers-reduced-motion: reduce) {
   .sh-dot__fill {
     animation: none;
+  }
+  .sh-bg {
+    animation: none;
+  }
+  .sh-dot {
+    transition: none;
   }
 }
 .sh-fade-enter-active,

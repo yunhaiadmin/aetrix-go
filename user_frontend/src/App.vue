@@ -247,7 +247,7 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :data-area="isAccountArea ? 'account' : isStreamArea ? 'stream' : 'other'">
     <AppHeader v-if="showHeader" />
     <AxTopBar v-if="showChrome && isAccountArea" :title="accountBarTitle" :back-to="accountBarBackTo" />
     <RouterView v-slot="{ Component }">
@@ -293,11 +293,12 @@ watch(
    一层淡淡的动态，不做整页大动画。壳层（顶栏/底坞）在 RouterView
    之外不参与；片库底坞 StreamBottomNav 在各页自带的 StreamShell 内
    （存量结构），随页同进同出，本批不动其装配。
-   已知边界：经 AxAccountShellGate 透传的 7 个账号页（概览/我的/
-   订阅/订阅记录/邀请/团队/安装）入场过渡正常、离场为即时移除
-   （页面根元素经插槽透传，Transition 离场侧解析不到可动画元素，
-   逐帧实证；闸门改单根渲染函数后入场已通，离场待后续结构单再议，
-   见 AxAccountShellGate 文件头）。 ===== */
+   闸门页离场（2026-12-04 晚已修）：经 AxAccountShellGate 的 7 个
+   账号页（概览/我的/订阅/订阅记录/邀请/团队/安装）此前离场为即时
+   移除，现闸门手机分支改 cloneVNode 克隆直出（渲染产物不变），
+   离场类正常挂载、双向逐帧实证通过（见 AxAccountShellGate 文件
+   头）；账号区离场另按实测形态走 blur＋淡出（见下方专用规则，
+   0.45s 长淡入的重影教训仍由 0.3s 上限守住）。 ===== */
 .page-enter-active {
   transition:
     opacity var(--ax-dur-base) var(--ax-ease-standard),
@@ -313,9 +314,25 @@ watch(
 .page-leave-to {
   opacity: 0;
 }
+/* 账号区离场（2026-12-04 晚实测对齐）：旧页整体 blur＋淡出（实测
+   行为形态；时长 0.3s 与 blur 8px 为行为推定值——实测只确认形态、
+   未给数值）。仅账号区（data-area=account，out-in 离场期路由已切
+   到目标页，故账号区内互切命中；账号→他区离场仍走通用淡出）。
+   2026-11-13 重影事故的教训针对的是 0.45s 整页长淡入，本处离场
+   压在 0.3s 且只限账号区，不复活整页大动画。 */
+.app-shell[data-area='account'] .page-leave-active {
+  transition:
+    opacity 0.3s var(--ax-ease-standard),
+    filter 0.3s var(--ax-ease-standard);
+}
+.app-shell[data-area='account'] .page-leave-to {
+  opacity: 0;
+  filter: blur(8px);
+}
 @media (prefers-reduced-motion: reduce) {
   .page-enter-active,
-  .page-leave-active {
+  .page-leave-active,
+  .app-shell[data-area='account'] .page-leave-active {
     transition: none;
   }
 }

@@ -67,18 +67,8 @@ watch(
   text-decoration: none;
   color: var(--ax-s-text);
   min-width: 0;
-  /* 按压微反馈（2026-12-04 动效第二批）：走全站按压令牌（0.97 /
-     micro 0.15s / spring），用独立 scale 属性，不与海报图的悬停
-     缩放 transform 及加载淡入冲突；:active 按下即生效，跳转前可见 */
-  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
-}
-.sp-card:active {
-  scale: var(--ax-press-scale);
-}
-@media (prefers-reduced-motion: reduce) {
-  .sp-card {
-    transition: none;
-  }
+  /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈（实测尺寸/
+     位置/亮度全不变），第二批的 0.97 :active scale 已撤，不许再加 */
 }
 .sp-card--row {
   flex: 0 0 260px;
