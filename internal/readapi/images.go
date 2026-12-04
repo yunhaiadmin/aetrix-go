@@ -303,7 +303,27 @@ func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int,
 			return s.serveSized(local, ew, eh, format)
 		}
 	}
-	return nil, errNotFound("Image not found")
+	// Go 只读偏差与条目图同口径（规格 §16）：人物图没有任何落盘
+	// 管线（refreshperson 只写 DB 地址、janitor 巡检只管条目海报），
+	// 存量落盘命中只有个位数百分比——未落盘时直接代理远程原图，
+	// 不许整排 404（2026-12-04 详情页演职头像全破图实证）。代理
+	// 失败或远程 >=400 才回 404。
+	body, contentType, status, perr := s.proxyRemoteImage(ctx, image)
+	if perr != nil || status >= 400 {
+		return nil, errNotFound("Image not found")
+	}
+	if shrunk, ok := s.shrinkImageBytes(body, ew, format); ok {
+		body = shrunk
+		if format == "webp" {
+			contentType = "image/webp"
+		} else {
+			contentType = "image/jpeg"
+		}
+	}
+	return &imgResp{
+		status: 200, contentType: contentType,
+		cacheControl: "private, max-age=86400", body: body,
+	}, nil
 }
 
 // ---- 条目图 impl（media_routes._item_image_impl） ----
