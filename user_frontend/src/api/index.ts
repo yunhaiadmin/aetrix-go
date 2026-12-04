@@ -604,9 +604,13 @@ export interface LibrarySettings {
   sections: LibrarySettingsSection[]
 }
 
-/** 媒体库设置保存入参：主题 + 完整集合清单（key/visible/sort） */
+/** 媒体库设置保存入参：主题 + 完整集合清单（key/visible/sort）。
+    sections_theme 标明 sections 的归属主题：切主题时清单仍是切换前主题的，
+    后端按 sections_theme 保存、回包返回新 default_theme 的清单；同主题内
+    保存可省略（后端按 default_theme 处理）。 */
 export interface LibrarySettingsUpdate {
   default_theme: string
+  sections_theme?: string
   sections: Array<Pick<LibrarySettingsSection, 'key' | 'visible' | 'sort'>>
 }
 

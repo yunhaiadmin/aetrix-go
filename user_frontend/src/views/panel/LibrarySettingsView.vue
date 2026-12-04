@@ -72,8 +72,14 @@ onMounted(() => {
 async function persist() {
   if (!settings.value || saving.value) return
   saving.value = true
+  const prevTheme = confirmed.value?.default_theme
   const payload = {
     default_theme: settings.value.default_theme,
+    // 切主题时 sections 仍是切换前主题的清单：带 sections_theme 标明归属，
+    // 后端据此把清单存到旧主题、回包返回新主题的清单
+    ...(prevTheme && prevTheme !== settings.value.default_theme
+      ? { sections_theme: prevTheme }
+      : {}),
     sections: settings.value.sections.map((s, i) => ({
       key: s.key,
       visible: s.visible,
