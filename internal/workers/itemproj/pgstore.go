@@ -2,8 +2,11 @@ package itemproj
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -15,28 +18,36 @@ type PgStore struct {
 // NewPgStore 建 PG 存储。
 func NewPgStore(pool *pgxpool.Pool) *PgStore { return &PgStore{pool: pool} }
 
-func (s *PgStore) Rebuild(ctx context.Context) (Stats, error) {
+func (s *PgStore) Rebuild(ctx context.Context, shelfGate bool) (Stats, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Stats{}, err
 	}
 	defer tx.Rollback(ctx)
 
+	if err := ensureEpisodeTables(ctx, tx); err != nil {
+		return Stats{}, err
+	}
+
 	rows, err := tx.Query(ctx, `
-		SELECT id FROM emby_libraries
+		SELECT id, merge_same FROM emby_libraries
 		WHERE is_enabled = TRUE AND COALESCE(is_virtual, FALSE) = FALSE
 		ORDER BY id ASC`)
 	if err != nil {
 		return Stats{}, err
 	}
 	var libIDs []int64
+	libMergeSame := map[int64]bool{}
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var mergeSame *bool
+		if err := rows.Scan(&id, &mergeSame); err != nil {
 			rows.Close()
 			return Stats{}, err
 		}
 		libIDs = append(libIDs, id)
+		// merge_same 空按开（与 readapi librarySwitches 同口径）。
+		libMergeSame[id] = mergeSame == nil || *mergeSame
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -147,10 +158,256 @@ func (s *PgStore) Rebuild(ctx context.Context) (Stats, error) {
 			deleted++
 		}
 	}
+
+	epUpdated, epDeleted, err := s.rebuildEpisodes(ctx, tx, libIDs, libMergeSame, shelfGate, now)
+	if err != nil {
+		return Stats{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Stats{}, err
 	}
-	return Stats{Libraries: len(libIDs), Updated: updated, Deleted: deleted}, nil
+	return Stats{
+		Libraries: len(libIDs), Updated: updated, Deleted: deleted,
+		EpisodesUpdated: epUpdated, EpisodesDeleted: epDeleted,
+	}, nil
+}
+
+// episodeTablesDDL 与 deploy/migrations/20261205_episode_sort_
+// projection.sql 逐字一致（幂等建表，存档与代码两处须同步）。
+const episodeTablesDDL = `
+CREATE TABLE IF NOT EXISTS emby_episode_sort_projection (
+	item_id bigint PRIMARY KEY,
+	library_id bigint NOT NULL,
+	series_id bigint,
+	series_key text NOT NULL DEFAULT '',
+	series_title_key text NOT NULL DEFAULT '',
+	season_number bigint,
+	episode_number bigint,
+	sort_name text,
+	computed_at timestamp NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episode_sort_projection_lib_order
+	ON emby_episode_sort_projection (library_id, sort_name, item_id);
+CREATE TABLE IF NOT EXISTS emby_episode_projection_state (
+	library_id bigint PRIMARY KEY,
+	computed_at timestamp NOT NULL,
+	row_count bigint NOT NULL DEFAULT 0,
+	shelf_gate boolean NOT NULL DEFAULT true
+);`
+
+func ensureEpisodeTables(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, episodeTablesDDL)
+	return err
+}
+
+// rebuildEpisodes 在同一事务里增量重建剧集投影：逐库取候选
+// （未合并/未隐藏/未软删；货架门开时再滤 has_identity），按
+// live 去重口径算主记录行，与现存行做脏检查 diff（新增批量
+// CopyFrom、变更逐行更新、失效批量删），最后逐库刷新状态行
+// （整轮时刻＋主记录数＋本轮货架门模式）。首次全量约 39 万条
+// 候选、主记录约 25 万行：候选只取窄列、写侧 CopyFrom 分批，
+// 不逐行往返；后续轮次只写 diff。
+func (s *PgStore) rebuildEpisodes(ctx context.Context, tx pgx.Tx, libIDs []int64, libMergeSame map[int64]bool, shelfGate bool, now time.Time) (updated, deleted int, err error) {
+	erows, err := tx.Query(ctx, `
+		SELECT item_id, library_id, series_id, series_key, series_title_key,
+		       season_number, episode_number, sort_name
+		FROM emby_episode_sort_projection`)
+	if err != nil {
+		return 0, 0, err
+	}
+	existing := map[int64]episodeProjRow{}
+	for erows.Next() {
+		var r episodeProjRow
+		if err := erows.Scan(&r.ItemID, &r.LibraryID, &r.SeriesID, &r.SeriesKey,
+			&r.SeriesTitleKey, &r.SeasonNumber, &r.EpisodeNumber, &r.SortName); err != nil {
+			erows.Close()
+			return 0, 0, err
+		}
+		existing[r.ItemID] = r
+	}
+	erows.Close()
+	if err := erows.Err(); err != nil {
+		return 0, 0, err
+	}
+
+	// 逐库候选（窄行）＋全局收集 series id 集。
+	perLib := map[int64][]episodeCand{}
+	seriesIDs := map[int64]bool{}
+	for _, libID := range libIDs {
+		crows, err := tx.Query(ctx, `
+			SELECT id, series_id, season_number, episode_number, sort_name,
+			       poster_path, primary_image_url, tmdb_id,
+			       (overview IS NOT NULL AND overview ~ '\S') AS has_overview,
+			       COALESCE(has_identity, FALSE)
+			FROM emby_items
+			WHERE library_id = $1 AND item_type = 'episode'
+			  AND merged_into_id IS NULL AND is_hidden = FALSE
+			  AND deleted_at IS NULL
+			ORDER BY id ASC`, libID)
+		if err != nil {
+			return 0, 0, err
+		}
+		var cands []episodeCand
+		for crows.Next() {
+			var c episodeCand
+			var posterPath, primaryImageURL, tmdbID *string
+			if err := crows.Scan(&c.ID, &c.SeriesID, &c.SeasonNumber, &c.EpisodeNumber,
+				&c.SortName, &posterPath, &primaryImageURL, &tmdbID,
+				&c.HasOverview, &c.HasIdentity); err != nil {
+				crows.Close()
+				return 0, 0, err
+			}
+			c.LibraryID = libID
+			// 优选标记口径与 readapi candRow 逐字一致（见
+			// episodeCand 注释）；货架门在此按模式过滤候选集，
+			// 与 live 的 identity 子句同位（去重之前）。
+			c.HasPoster = strPtrVal(posterPath) != "" || strPtrVal(primaryImageURL) != ""
+			c.HasTmdb = strings.TrimSpace(strPtrVal(tmdbID)) != ""
+			if shelfGate && !c.HasIdentity {
+				continue
+			}
+			cands = append(cands, c)
+			if c.SeriesID != nil {
+				seriesIDs[*c.SeriesID] = true
+			}
+		}
+		crows.Close()
+		if err := crows.Err(); err != nil {
+			return 0, 0, err
+		}
+		perLib[libID] = cands
+	}
+
+	// series 窄行（取法对齐 readapi seriesKeyMap：按 id 直查、
+	// 不带软删/隐藏过滤，软删剧的键仍参与分组）。
+	seriesKeys := map[int64]string{}
+	seriesTitleKeys := map[int64]string{}
+	if len(seriesIDs) > 0 {
+		ids := make([]int64, 0, len(seriesIDs))
+		for id := range seriesIDs {
+			ids = append(ids, id)
+		}
+		srows, err := tx.Query(ctx, `
+			SELECT id, library_id, tmdb_id, name, production_year
+			FROM emby_items WHERE id = ANY($1)`, ids)
+		if err != nil {
+			return 0, 0, err
+		}
+		found := map[int64]bool{}
+		for srows.Next() {
+			var sr seriesRow
+			var year *int64
+			if err := srows.Scan(&sr.ID, &sr.LibraryID, &sr.TmdbID, &sr.Name, &year); err != nil {
+				srows.Close()
+				return 0, 0, err
+			}
+			sr.ProductionYear = year
+			found[sr.ID] = true
+			seriesKeys[sr.ID] = seriesDedupKey(&sr, sr.ID)
+			seriesTitleKeys[sr.ID] = seriesTitleKey(&sr)
+		}
+		srows.Close()
+		if err := srows.Err(); err != nil {
+			return 0, 0, err
+		}
+		for id := range seriesIDs {
+			if !found[id] {
+				seriesKeys[id] = seriesDedupKey(nil, id)
+				seriesTitleKeys[id] = ""
+			}
+		}
+	}
+
+	// 逐库算主记录行并汇总。
+	newRows := map[int64]episodeProjRow{}
+	libCounts := map[int64]int{}
+	for _, libID := range libIDs {
+		rows := computeEpisodeRows(perLib[libID], seriesKeys, seriesTitleKeys, libMergeSame[libID])
+		libCounts[libID] = len(rows)
+		for _, r := range rows {
+			newRows[r.ItemID] = r
+		}
+	}
+
+	// diff：新增 CopyFrom 分批、变更逐行更新、失效批量删。
+	var inserts []episodeProjRow
+	for _, r := range newRows {
+		old, ok := existing[r.ItemID]
+		if !ok {
+			inserts = append(inserts, r)
+			continue
+		}
+		if !equalEpisodeRow(old, r) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE emby_episode_sort_projection
+				SET library_id = $2, series_id = $3, series_key = $4,
+				    series_title_key = $5, season_number = $6,
+				    episode_number = $7, sort_name = $8, computed_at = $9
+				WHERE item_id = $1`,
+				r.ItemID, r.LibraryID, r.SeriesID, r.SeriesKey, r.SeriesTitleKey,
+				r.SeasonNumber, r.EpisodeNumber, r.SortName, now); err != nil {
+				return 0, 0, err
+			}
+			updated++
+		}
+	}
+	if len(inserts) > 0 {
+		sort.Slice(inserts, func(i, j int) bool { return inserts[i].ItemID < inserts[j].ItemID })
+		src := pgx.CopyFromSlice(len(inserts), func(i int) ([]any, error) {
+			r := inserts[i]
+			return []any{r.ItemID, r.LibraryID, r.SeriesID, r.SeriesKey,
+				r.SeriesTitleKey, r.SeasonNumber, r.EpisodeNumber, r.SortName, now}, nil
+		})
+		if _, err := tx.CopyFrom(ctx,
+			pgx.Identifier{"emby_episode_sort_projection"},
+			[]string{"item_id", "library_id", "series_id", "series_key",
+				"series_title_key", "season_number", "episode_number",
+				"sort_name", "computed_at"}, src); err != nil {
+			return 0, 0, err
+		}
+		updated += len(inserts)
+	}
+	var delIDs []int64
+	for itemID := range existing {
+		if _, ok := newRows[itemID]; !ok {
+			delIDs = append(delIDs, itemID)
+		}
+	}
+	if len(delIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM emby_episode_sort_projection WHERE item_id = ANY($1)`, delIDs); err != nil {
+			return 0, 0, err
+		}
+		deleted = len(delIDs)
+	}
+
+	// 状态行：目标库逐库 upsert（整轮时刻＋行数＋模式）；非目标
+	// 库的旧状态行删掉，避免 readapi 误判新鲜。
+	for _, libID := range libIDs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO emby_episode_projection_state
+			  (library_id, computed_at, row_count, shelf_gate)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (library_id) DO UPDATE
+			SET computed_at = EXCLUDED.computed_at,
+			    row_count = EXCLUDED.row_count,
+			    shelf_gate = EXCLUDED.shelf_gate`,
+			libID, now, libCounts[libID], shelfGate); err != nil {
+			return 0, 0, err
+		}
+	}
+	if len(libIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM emby_episode_projection_state
+			WHERE library_id <> ALL($1)`, libIDs); err != nil {
+			return 0, 0, err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `DELETE FROM emby_episode_projection_state`); err != nil {
+			return 0, 0, err
+		}
+	}
+	return updated, deleted, nil
 }
 
 func intPtrEqual(a, b *int) bool {

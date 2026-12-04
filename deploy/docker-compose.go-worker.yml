@@ -37,7 +37,7 @@ services:
       # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
       context: ../aetrix-go-src
       dockerfile: deploy/Dockerfile.worker
-    image: aetrix-go-worker:step4
+    image: aetrix-go-worker:step5
     container_name: aetrix-go-worker
     restart: unless-stopped
     env_file:

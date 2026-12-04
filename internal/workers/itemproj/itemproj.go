@@ -12,6 +12,14 @@
 // 替代 SQLAlchemy 会话；upsert 在 Go 侧先比后写，updated 计数与
 // Python 的脏检查同口径）；读口（游标分页 _projection_page /
 // live_page / load_page）属 API 层，不在本批。
+//
+// 剧集扩展（2026-12-05 后端长期优化第二步）：同一轮重建里另行
+// 维护 emby_episode_sort_projection（见 episodes.go 与
+// deploy/migrations/20261205_episode_sort_projection.sql）——
+// 把 readapi 递归剧集列表的去重主记录序物化，供 readapi 投影
+// 读法分页。与 emby_item_sort_projection 分表是刻意的兼容
+// 隔离：biz 的覆盖计数查询不带类型过滤，episode 行进同表会
+// 令 biz 投影路径恒回落。
 package itemproj
 
 import (
@@ -31,6 +39,11 @@ type Config struct {
 	Enabled     bool // ITEM_CURSOR_PAGINATION_ENABLED，默认关
 	RefreshSec  int  // ITEM_SORT_PROJECTION_REFRESH_SEC，默认 300，钳 10-3600
 	MaxStaleSec int  // ITEM_SORT_PROJECTION_MAX_STALE_SEC，默认 900，钳 60-86400
+	// ShelfGate 是 IDENTITY_SHELF_GATE（默认开，与 readapi 同键
+	// 同口径）：剧集投影的候选集按此模式构建，模式随状态行落库，
+	// readapi 只在与自身模式一致时才用投影。movie/series 投影
+	// 不受此开关影响（biz 读法本身不带货架门）。
+	ShelfGate bool
 }
 
 func envInt(cfg *config.Config, key string, def, min, max int) int {
@@ -55,14 +68,17 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		Enabled:     envInt(cfg, "ITEM_CURSOR_PAGINATION_ENABLED", 0, 0, 1) == 1,
 		RefreshSec:  envInt(cfg, "ITEM_SORT_PROJECTION_REFRESH_SEC", 300, 10, 3600),
 		MaxStaleSec: envInt(cfg, "ITEM_SORT_PROJECTION_MAX_STALE_SEC", 900, 60, 86400),
+		ShelfGate:   envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1,
 	}
 }
 
 // Stats 是重建统计（与 Python rebuild_projection 的返回同键）。
 type Stats struct {
-	Libraries int
-	Updated   int
-	Deleted   int
+	Libraries       int
+	Updated         int
+	Deleted         int
+	EpisodesUpdated int // 剧集投影本轮新增+更新行数
+	EpisodesDeleted int // 剧集投影本轮删除行数
 }
 
 // LiveItem 是一条活条目（重建输入）。
@@ -90,7 +106,8 @@ func ComputeKeys(item LiveItem) (string, *int) {
 // Store 是本工人对 PG 的全部需求。
 type Store interface {
 	// Rebuild 增量重建一次（一事务；失败回滚、旧行原样保留）。
-	Rebuild(ctx context.Context) (Stats, error)
+	// shelfGate 是本轮剧集投影候选集的货架门模式。
+	Rebuild(ctx context.Context, shelfGate bool) (Stats, error)
 }
 
 // Runner 是 item_sort_projection 工人。
@@ -145,7 +162,7 @@ func (r *Runner) RunBatch(ctx context.Context) (Stats, error) {
 	if !r.cfg.Enabled {
 		return res, nil
 	}
-	stats, err := r.store.Rebuild(ctx)
+	stats, err := r.store.Rebuild(ctx, r.cfg.ShelfGate)
 	if err != nil {
 		r.log.Warn("item sort projection rebuild failed", "error", err)
 		return res, nil
@@ -153,7 +170,10 @@ func (r *Runner) RunBatch(ctx context.Context) (Stats, error) {
 	r.counters.Add("libraries", int64(stats.Libraries))
 	r.counters.Add("updated", int64(stats.Updated))
 	r.counters.Add("deleted", int64(stats.Deleted))
+	r.counters.Add("episodes_updated", int64(stats.EpisodesUpdated))
+	r.counters.Add("episodes_deleted", int64(stats.EpisodesDeleted))
 	r.log.Info("item sort projection round",
-		"libraries", stats.Libraries, "updated", stats.Updated, "deleted", stats.Deleted)
+		"libraries", stats.Libraries, "updated", stats.Updated, "deleted", stats.Deleted,
+		"episodes_updated", stats.EpisodesUpdated, "episodes_deleted", stats.EpisodesDeleted)
 	return stats, nil
 }
