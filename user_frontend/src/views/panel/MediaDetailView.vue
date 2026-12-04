@@ -45,6 +45,11 @@ const loading = ref(false)
 const error = ref('')
 const item = ref<EmbyItem | null>(null)
 const posterBroken = ref(false)
+/** 演职头像加载失败名单（与全站 brokenThumbs 同模式）：命中后回落姓名首字，永远不露浏览器破图图标 */
+const brokenCastAvatars = ref<ReadonlySet<string>>(new Set())
+function onCastAvatarError(key: string) {
+  brokenCastAvatars.value = new Set(brokenCastAvatars.value).add(key)
+}
 const favBusy = ref(false)
 const removeOpen = ref(false)
 const removeBusy = ref(false)
@@ -620,6 +625,7 @@ onMounted(() => {
 watch(itemId, () => {
   item.value = null
   recommendations.value = []
+  brokenCastAvatars.value = new Set()
   void load()
 })
 </script>
@@ -796,7 +802,7 @@ watch(itemId, () => {
               :aria-label="`查看演职人员 ${p.Name}`"
             >
               <span class="md-cast__avatar">
-                <img v-if="p.Id && p.PrimaryImageTag" :src="imageUrl(p.Id, 'Primary', 96)" alt="" loading="lazy" />
+                <img v-if="p.Id && p.PrimaryImageTag && !brokenCastAvatars.has(`${p.Name}-${i}`)" :src="imageUrl(p.Id, 'Primary', 96)" alt="" loading="lazy" @error="onCastAvatarError(`${p.Name}-${i}`)" />
                 <template v-else>{{ p.Name.charAt(0) }}</template>
               </span>
               <span class="md-cast__name">{{ p.Name }}</span>
