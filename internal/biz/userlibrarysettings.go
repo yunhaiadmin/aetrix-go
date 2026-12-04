@@ -4,68 +4,47 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"sort"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 )
 
-// 本文件是「媒体库设置」新功能（2026-12-04 立项）：
-// GET/PUT /api/user/media-library/settings。
-// 用户可 (1) 选默认主题（两套首页分区预设：影视 / 动漫）；
-// (2) 对当前主题下的分区（首页分区，即 emby_home_sections 的
-// enabled 行）逐个显隐、排序。设置按用户存 user_library_settings，
-// GET /api/user/media-library/home/sections 按设置呈现。
-// 鉴权与本组其余 /api/user/media-library/* 一致（requirePortalUser）。
-
-// ---- 主题与分区映射 ----
-
-// libraryTheme 是主题注册表（契约固定两套，顺序即出参顺序）。
-type libraryTheme struct {
-	Key   string
-	Title string
-}
-
-var libraryThemes = []libraryTheme{
-	{Key: "film", Title: "影视"},
-	{Key: "anime", Title: "动漫"},
-}
-
-const defaultLibraryTheme = "film"
-
-func validLibraryTheme(key string) bool {
-	for _, t := range libraryThemes {
-		if t.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
-// genericSectionKeys 是与来源库无关的通用分区：继续观看的供数是
-// 用户本人的 resume、最近更新的供数跨全部 enabled 库，两者都
-// 不绑定某个来源库，故两套主题都包含。
-// 映射口径（分区表 emby_home_sections 只有 key/title/provider/
-// position/enabled，没有来源库字段，推导只能到这一层）：
-//   - 通用分区 → 两套主题；
-//   - 其余分区 → 只归「影视」（主题定义即影视＝其余集合）。
+// 本文件是「媒体库设置」功能（2026-12-04 立项，#111 分区版，
+// 本批扩到片库）：GET/PUT /api/user/media-library/settings。
+// 用户可 (1) 选默认主题（两套首页集合预设：影视 / 动漫）；
+// (2) 对当前主题下的集合逐个显隐、排序。集合分两类（出参
+// kind 字段）：section＝首页分区（emby_home_sections 的 enabled
+// 行），library＝片库（emby_libraries 的 enabled 行，key 为
+// "library:<id>"、title 为库名）。设置按用户存
+// user_library_settings；主题注册表、设置读取、片库主题分类与
+// canonical 排序口径都在 internal/libsettings 一处实现，
+// readapi/proto 的 Views 供数共用同一份，不另造第二套。
 //
-// 现有分区全集只有上面两个通用分区，故当前两套主题的分区全集
-// 相同；将来若新增绑定来源库的分区，在 sectionInTheme 一处扩展。
-var genericSectionKeys = map[string]bool{
-	"continue_watching": true,
-	"recently_updated":  true,
-}
+// 生效面只有首页呈现：分区经 home/sections 应用（见
+// usermedialib.go），片库经 Emby 协议 Views 在请求带
+// ApplyLibrarySettings 时应用（见 readapi）。隐藏≠禁用：
+// 片库索引页、库内页、直达链接与第三方客户端都不受影响。
+// 鉴权与本组其余 /api/user/media-library/* 一致
+// （requirePortalUser）。
 
-// sectionInTheme 判断分区是否属于某主题。
+// ---- 主题与映射（口径在 libsettings，本文件只留分区侧薄封装） ----
+
+// libraryTheme / libraryThemes / validLibraryTheme 是
+// libsettings 主题注册表的别名（#111 以来的本包引用面）。
+type libraryTheme = libsettings.Theme
+
+var libraryThemes = libsettings.Themes
+
+const defaultLibraryTheme = libsettings.DefaultTheme
+
+func validLibraryTheme(key string) bool { return libsettings.ValidTheme(key) }
+
+// sectionInTheme 判断分区是否属于某主题（口径见
+// libsettings.SectionInTheme）。
 func sectionInTheme(sec *homeSectionRow, theme string) bool {
-	if genericSectionKeys[sec.Key] {
-		return true
-	}
-	return theme == defaultLibraryTheme
+	return libsettings.SectionInTheme(sec.Key, theme)
 }
 
 // themeSections 取某主题下的分区（保持 canonical 顺序）。
@@ -79,22 +58,39 @@ func themeSections(canonical []*homeSectionRow, theme string) []*homeSectionRow 
 	return out
 }
 
+// canonicalLibraries 取 enabled 片库的 canonical 清单：DB 序
+// （id 升序）之上叠 libsettings.SortCanonical（readapi Views
+// 的 L4 库设序），保证设置页默认序与首页默认呈现序一致。
+func (s *Server) canonicalLibraries(ctx context.Context) ([]libsettings.LibraryRef, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, name, COALESCE(kind, ''), COALESCE(is_virtual, false),
+			COALESCE(sort_order, 0)
+		 FROM emby_libraries WHERE is_enabled IS TRUE ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []libsettings.LibraryRef{}
+	for rows.Next() {
+		var lib libsettings.LibraryRef
+		if err := rows.Scan(&lib.ID, &lib.Name, &lib.Kind, &lib.IsVirtual, &lib.SortOrder); err != nil {
+			return nil, err
+		}
+		out = append(out, lib)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	libsettings.SortCanonical(out)
+	return out, nil
+}
+
 // ---- 存储 ----
 
-// librarySectionPref 是用户对单个分区的显隐/排序设置。
-type librarySectionPref struct {
-	Key     string `json:"key"`
-	Visible bool   `json:"visible"`
-	Sort    int64  `json:"sort"`
-}
-
-// librarySettings 是 user_library_settings 一行的读出形态。
-// Doc 是 {"<theme>": [pref, ...]}，只存用户保存过的主题。
-type librarySettings struct {
-	DefaultTheme string
-	Doc          map[string][]librarySectionPref
-	Found        bool
-}
+// librarySectionPref / librarySettings 是 libsettings 侧
+// Pref / Settings 的别名（落库 JSON 与读出形态只有一份定义）。
+type librarySectionPref = libsettings.Pref
+type librarySettings = libsettings.Settings
 
 // librarySettingsDDL 建表口径：每个 NOT NULL 列都有 DB 默认值兜底，
 // 写入方（saveLibrarySettings）同时显式写 default_theme/sections/
@@ -115,36 +111,12 @@ func (s *Server) ensureLibrarySettingsTable(ctx context.Context) error {
 	return err
 }
 
-func isUndefinedTable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
-}
+func isUndefinedTable(err error) bool { return libsettings.IsUndefinedTable(err) }
 
-// loadLibrarySettings 读用户设置。无行、或表尚不存在（部署未建表
-// 时 home/sections 必须照常工作）→ Found=false 且不报错。
+// loadLibrarySettings 读用户设置（实现在 libsettings.Load，
+// biz 与 readapi/proto 共用同一份读取口径）。
 func (s *Server) loadLibrarySettings(ctx context.Context, userID int64) (*librarySettings, error) {
-	st := &librarySettings{DefaultTheme: defaultLibraryTheme, Doc: map[string][]librarySectionPref{}}
-	var raw []byte
-	err := s.pool.QueryRow(ctx,
-		`SELECT default_theme, sections FROM user_library_settings
-		 WHERE user_id = $1`, userID).Scan(&st.DefaultTheme, &raw)
-	if err == pgx.ErrNoRows || isUndefinedTable(err) {
-		return st, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	st.Found = true
-	if !validLibraryTheme(st.DefaultTheme) {
-		st.DefaultTheme = defaultLibraryTheme
-	}
-	if len(raw) > 0 {
-		doc := map[string][]librarySectionPref{}
-		if jerr := json.Unmarshal(raw, &doc); jerr == nil && doc != nil {
-			st.Doc = doc
-		}
-	}
-	return st, nil
+	return libsettings.Load(ctx, s.pool, userID)
 }
 
 // saveLibrarySettings 整行 upsert（created_at 只在插入时写）。
@@ -168,35 +140,50 @@ func (s *Server) saveLibrarySettings(ctx context.Context, userID int64, st *libr
 
 // ---- 合并（canonical × 用户设置 → 有效清单） ----
 
-// effectivePref 取分区在某主题下的有效显隐/排序：有用户设置用
-// 用户的，没有则默认全显、sort = 主题内 canonical 序号。
+// effectivePref 取集合在某主题下的有效显隐/排序（实现在
+// libsettings.EffectivePref）。
 func effectivePref(prefs []librarySectionPref, key string, defaultSort int64) (bool, int64) {
-	for _, p := range prefs {
-		if p.Key == key {
-			return p.Visible, p.Sort
-		}
-	}
-	return true, defaultSort
+	return libsettings.EffectivePref(prefs, key, defaultSort)
 }
 
-type librarySectionView struct {
+// libraryEntryView 是设置页清单的一条：分区与片库混排后的
+// 有效视图。默认排序口径：分区在前、片库在后（各自 canonical
+// 序），默认 sort = 合并序号——老设置里没有片库条目时，片库
+// 因此默认全显、按默认序排在分区之后。
+type libraryEntryView struct {
 	Key     string
+	Kind    string // "section" | "library"
 	Title   string
 	Visible bool
 	Sort    int64
-	idx     int // canonical 主题内序号（排序稳定键）
+	idx     int // 合并 canonical 序号（排序稳定键）
 }
 
-// themeSectionViews 合并出某主题的设置页清单（含隐藏项），
-// 按 (sort, canonical 序号) 升序。
-func themeSectionViews(canonical []*homeSectionRow, theme string, prefs []librarySectionPref) []librarySectionView {
-	secs := themeSections(canonical, theme)
-	views := make([]librarySectionView, 0, len(secs))
-	for i, sec := range secs {
-		vis, srt := effectivePref(prefs, sec.Key, int64(i))
-		views = append(views, librarySectionView{
-			Key: sec.Key, Title: sec.Title, Visible: vis, Sort: srt, idx: i,
+// themeEntries 合并出某主题的完整清单（分区＋归属该主题的
+// 片库），按 (sort, 合并序号) 升序。
+func themeEntries(canonical []*homeSectionRow, libs []libsettings.LibraryRef,
+	classOf map[int64]string, theme string, prefs []librarySectionPref) []libraryEntryView {
+	views := []libraryEntryView{}
+	idx := 0
+	for _, sec := range themeSections(canonical, theme) {
+		vis, srt := effectivePref(prefs, sec.Key, int64(idx))
+		views = append(views, libraryEntryView{
+			Key: sec.Key, Kind: "section", Title: sec.Title,
+			Visible: vis, Sort: srt, idx: idx,
 		})
+		idx++
+	}
+	for _, lib := range libs {
+		if !libsettings.LibraryInTheme(classOf, lib, theme) {
+			continue
+		}
+		key := libsettings.LibraryKey(lib.ID)
+		vis, srt := effectivePref(prefs, key, int64(idx))
+		views = append(views, libraryEntryView{
+			Key: key, Kind: "library", Title: lib.Name,
+			Visible: vis, Sort: srt, idx: idx,
+		})
+		idx++
 	}
 	sort.SliceStable(views, func(a, b int) bool {
 		if views[a].Sort != views[b].Sort {
@@ -210,7 +197,7 @@ func themeSectionViews(canonical []*homeSectionRow, theme string, prefs []librar
 // applyUserSections 把用户设置应用到 home/sections 的呈现：
 // 只留当前主题分区、滤掉 visible=false、按有效 sort 升序，
 // 并把 Position 改写为有效 sort（无设置的用户不走这里，
-// 与现状逐字一致）。
+// 与现状逐字一致）。片库不在此端点管辖内（走 Views）。
 func applyUserSections(canonical []*homeSectionRow, st *librarySettings) []*homeSectionRow {
 	secs := themeSections(canonical, st.DefaultTheme)
 	prefs := st.Doc[st.DefaultTheme]
@@ -244,8 +231,10 @@ func applyUserSections(canonical []*homeSectionRow, st *librarySettings) []*home
 
 // ---- handler ----
 
-// librarySettingsResponse 组装 GET/PUT 的同形状出参。
-func librarySettingsResponse(canonical []*homeSectionRow, st *librarySettings) *PyObj {
+// librarySettingsResponse 组装 GET/PUT 的同形状出参：
+// sections 是当前主题的合并清单（分区＋片库，带 kind）。
+func librarySettingsResponse(canonical []*homeSectionRow, libs []libsettings.LibraryRef,
+	classOf map[int64]string, st *librarySettings) *PyObj {
 	out := newPyObj()
 	out.Set("default_theme", st.DefaultTheme)
 	themes := []any{}
@@ -257,9 +246,10 @@ func librarySettingsResponse(canonical []*homeSectionRow, st *librarySettings) *
 	}
 	out.Set("themes", themes)
 	list := []any{}
-	for _, v := range themeSectionViews(canonical, st.DefaultTheme, st.Doc[st.DefaultTheme]) {
+	for _, v := range themeEntries(canonical, libs, classOf, st.DefaultTheme, st.Doc[st.DefaultTheme]) {
 		so := newPyObj()
 		so.Set("key", v.Key)
+		so.Set("kind", v.Kind)
 		so.Set("title", v.Title)
 		so.Set("visible", v.Visible)
 		so.Set("sort", v.Sort)
@@ -276,33 +266,47 @@ func (s *Server) hLibrarySettingsGet(w http.ResponseWriter, r *http.Request, _ m
 	if user == nil {
 		return
 	}
-	canonical, st, ok := s.librarySettingsState(w, ctx, user.ID)
+	canonical, libs, classOf, st, ok := s.librarySettingsState(w, ctx, user.ID)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, librarySettingsResponse(canonical, st))
+	writeJSON(w, http.StatusOK, librarySettingsResponse(canonical, libs, classOf, st))
 }
 
-// librarySettingsState 取 canonical 分区与用户设置（失败已写响应）。
-func (s *Server) librarySettingsState(w http.ResponseWriter, ctx context.Context, userID int64) ([]*homeSectionRow, *librarySettings, bool) {
+// librarySettingsState 取 canonical 分区、片库、片库分类与
+// 用户设置（失败已写响应）。
+func (s *Server) librarySettingsState(w http.ResponseWriter, ctx context.Context, userID int64) (
+	[]*homeSectionRow, []libsettings.LibraryRef, map[int64]string, *librarySettings, bool) {
 	if err := s.ensureLibrarySettingsTable(ctx); err != nil {
 		s.log.Error("library settings ensure table failed", "error", err)
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
-		return nil, nil, false
+		return nil, nil, nil, nil, false
 	}
 	canonical, err := s.ensureSections(ctx)
 	if err != nil {
 		s.log.Error("library settings ensure sections failed", "error", err)
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
-		return nil, nil, false
+		return nil, nil, nil, nil, false
+	}
+	libs, err := s.canonicalLibraries(ctx)
+	if err != nil {
+		s.log.Error("library settings load libraries failed", "error", err)
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return nil, nil, nil, nil, false
+	}
+	classOf, err := s.libClass.Themes(ctx, s.pool, libs)
+	if err != nil {
+		s.log.Error("library settings classify libraries failed", "error", err)
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return nil, nil, nil, nil, false
 	}
 	st, err := s.loadLibrarySettings(ctx, userID)
 	if err != nil {
 		s.log.Error("library settings load failed", "error", err)
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
-		return nil, nil, false
+		return nil, nil, nil, nil, false
 	}
-	return canonical, st, true
+	return canonical, libs, classOf, st, true
 }
 
 const maxLibrarySettingsBytes = 16 * 1024
@@ -324,8 +328,8 @@ type librarySettingsPutBody struct {
 // 缺省 sections_theme 时 sections 按 default_theme 保存。
 // 非法口径（一律 400，测试钉死）：default_theme 缺失或不在注册表、
 // sections_theme 不在注册表、sections 含未知 key、含不属于其
-// 所属主题的 key、key 重复、字段类型不符、body 不是合法 JSON
-// 对象。sections 字段缺失时只改主题。
+// 所属主题的 key（含片库 key）、key 重复、字段类型不符、body
+// 不是合法 JSON 对象。sections 字段缺失时只改主题。
 // 保存后返回与 GET 同形状的最新结果（主题 = 新 default_theme）。
 func (s *Server) hLibrarySettingsPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
@@ -333,7 +337,7 @@ func (s *Server) hLibrarySettingsPut(w http.ResponseWriter, r *http.Request, _ m
 	if user == nil {
 		return
 	}
-	canonical, st, ok := s.librarySettingsState(w, ctx, user.ID)
+	canonical, libs, classOf, st, ok := s.librarySettingsState(w, ctx, user.ID)
 	if !ok {
 		return
 	}
@@ -367,10 +371,12 @@ func (s *Server) hLibrarySettingsPut(w http.ResponseWriter, r *http.Request, _ m
 		sectionsTheme = *body.SectionsTheme
 	}
 	if body.Sections != nil {
-		secs := themeSections(canonical, sectionsTheme)
+		// 合法 key 集 = sectionsTheme 的合并清单（分区＋片库），
+		// 默认 sort = 合并序号。
+		entries := themeEntries(canonical, libs, classOf, sectionsTheme, nil)
 		themeIdx := map[string]int64{}
-		for i, sec := range secs {
-			themeIdx[sec.Key] = int64(i)
+		for _, e := range entries {
+			themeIdx[e.Key] = int64(e.idx)
 		}
 		seen := map[string]bool{}
 		prefs := make([]librarySectionPref, 0, len(*body.Sections))
@@ -394,11 +400,11 @@ func (s *Server) hLibrarySettingsPut(w http.ResponseWriter, r *http.Request, _ m
 			}
 			prefs = append(prefs, pref)
 		}
-		// 补齐未提交的分区为默认（全显、主题内序号），落库即完整清单。
-		for i, sec := range secs {
-			if !seen[sec.Key] {
+		// 补齐未提交的集合为默认（全显、合并序号），落库即完整清单。
+		for _, e := range entries {
+			if !seen[e.Key] {
 				prefs = append(prefs, librarySectionPref{
-					Key: sec.Key, Visible: true, Sort: int64(i),
+					Key: e.Key, Visible: true, Sort: int64(e.idx),
 				})
 			}
 		}
@@ -414,5 +420,5 @@ func (s *Server) hLibrarySettingsPut(w http.ResponseWriter, r *http.Request, _ m
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 		return
 	}
-	writeJSON(w, http.StatusOK, librarySettingsResponse(canonical, st))
+	writeJSON(w, http.StatusOK, librarySettingsResponse(canonical, libs, classOf, st))
 }

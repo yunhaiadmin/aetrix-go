@@ -249,7 +249,8 @@ func userEmbyPool(t *testing.T) *pgxpool.Pool {
 			is_active boolean, sort_order bigint, created_at timestamp,
 			updated_at timestamp);
 		CREATE TABLE emby_libraries (id bigint PRIMARY KEY, guid text,
-			name text, is_enabled boolean, cover_path text, cover_template text);
+			name text, is_enabled boolean, cover_path text, cover_template text,
+			kind text, is_virtual boolean, sort_order bigint, collection_type text);
 		CREATE TABLE emby_items (
 			id bigint PRIMARY KEY, guid text, library_id bigint,
 			item_type text, name text, original_title text, sort_name text,

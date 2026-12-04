@@ -24,6 +24,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins/builtin"
@@ -64,6 +65,10 @@ type Server struct {
 	lockout *webauth.LockoutGuard
 
 	parity bool // 对拍内省端点开关（env BIZ_PARITY=1，缺省关）
+
+	// libClass 是媒体库设置的片库主题分类器（internal/libsettings，
+	// 零值可用、进程内缓存）；readapi 侧有同名同实现一份缓存。
+	libClass libsettings.Classifier
 
 	// S3 求片面：进程配置（SetEnvConfig 注入）与 seeksvc 端点集
 	// 懒构造。

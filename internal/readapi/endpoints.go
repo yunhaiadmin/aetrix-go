@@ -15,6 +15,14 @@ import (
 
 // ---- Views ----
 
+// viewLib 是 handleViews 的可见库条目（库本体＋虚拟/动态标记），
+// 媒体库设置应用（library_settings.go）也按此形态过滤/重排。
+type viewLib struct {
+	lib       *Library
+	isVirtual bool
+	isDynamic bool
+}
+
 func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
@@ -99,11 +107,6 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 	downloadOK := s.downloadOK(ctx)
 	// 可见库先过滤定序；每库的封面派生与条目计数（贵、互相独立）
 	// 有界并发扇出，结果按原顺序汇合（规格 §20.1/§20.2）。
-	type viewLib struct {
-		lib       *Library
-		isVirtual bool
-		isDynamic bool
-	}
 	var visible []viewLib
 	dynamicOn := envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true)
 	for _, lib := range libs {
@@ -119,6 +122,13 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 			continue
 		}
 		visible = append(visible, viewLib{lib: lib, isVirtual: isVirtual, isDynamic: isDynamic})
+	}
+	// 媒体库设置（library_settings.go）：仅请求显式 opt-in
+	// （ApplyLibrarySettings=true，首页片库行专用）时应用——
+	// 按用户默认主题过滤、隐藏与排序。不带参的请求（片库
+	// 索引页、第三方客户端）不走这里，与现状逐字一致。
+	if truthy(qget(r, "ApplyLibrarySettings")) {
+		visible = s.applyUserLibrarySettings(ctx, user, libs, visible)
 	}
 	type viewFacet struct {
 		coverTag      string
