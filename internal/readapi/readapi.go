@@ -30,6 +30,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -91,6 +92,10 @@ type Server struct {
 	libCovers   *ttlMap[int64, derivedCover]
 	facetCovers *ttlMap[string, facetCover]
 	libEarliest *ttlMap[int64, *time.Time]
+
+	// libClass 是媒体库设置的片库主题分类器（internal/libsettings，
+	// 零值可用、进程内缓存），Views 的设置应用面使用。
+	libClass libsettings.Classifier
 
 	// ---- 第 5 步 S6 全保真鉴权（auth_full.go） ----
 	// tokenTouchSeconds 是 EMBY_TOKEN_TOUCH_SECONDS（env_float，
