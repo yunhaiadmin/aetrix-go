@@ -412,7 +412,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		// 的 trigram，1–2 字词 ILIKE 必然全表扫；先用字元 tsvector
 		// 索引把候选收窄到 gram 超集，原 ILIKE 原样保留作 recheck，
 		// 结果集与排序不变。与 Python 侧 _apply_search_gram_prefilter
-		// 同口径；函数族由 cedar database.py 迁移建。
+		// 同口径；函数族由 internal/biz/searchgram.go 维护。
 		if sq, ok := s.searchTSQuery(ctx, variants); ok {
 			conds = append(conds, "aetrix_item_search_vec(i.name, i.original_title, i.sort_name, i.aliases, i.pinyin_full, i.pinyin_initials) @@ CAST("+b.ph(sq)+" AS tsquery)")
 		}

@@ -189,6 +189,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if _, err := s.cfg.SeedMissing(ctx, nil, bizcfg.S5aSeedDefaults()); err != nil {
 		s.log.Warn("biz config seed failed", "error", err)
 	}
+	// L-063：搜索字元函数族 schema 限定（internal/biz/searchgram.go）——
+	// 刷回仓库版本，失败只记日志不挡启动（同上尽力口径）。
+	if err := s.ensureSearchGramFunctions(ctx); err != nil {
+		s.log.Warn("biz search gram functions ensure failed", "error", err)
+	}
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)
