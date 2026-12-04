@@ -4,9 +4,10 @@ package biz
 // node_auth.py 的节点签名校验移植。
 //
 // 口径注记：
-//   - GET /api/admin/stream-nodes 的 healthy：Python 侧健康状态来自进程内
-//     健康守护线程（从未查过默认健康）；Go biz 无该守护进程，恒按
-//     「全部健康」回 get_nodes 的 url 列表（文件头标红，留 parent 定夺）。
+//   - GET /api/admin/stream-nodes 的 healthy：健康状态由 nodehealth
+//     工人（node_health.py 移植）每 30 秒探活后发布到 Redis
+//     （workers.StreamNodeHealthKey），本端点读真状态过滤；键缺失/
+//     节点无记录按 Python is_healthy 口径默认健康。
 //   - register/unregister 在 Python 里 set_nodes 先 commit、审计再 commit；
 //     Go 侧合并为单事务（config 写入＋审计同事务），不可观察级差异。
 //   - bundle 的 secret_key 取 biz 的 SECRET_KEY 原文（security.SECRET_KEY
@@ -17,6 +18,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -30,6 +32,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
 // ---- node_auth 移植 ----
@@ -297,6 +300,7 @@ func (s *Server) hListStreamNodes(w http.ResponseWriter, r *http.Request, _ map[
 		return
 	}
 	ctx := r.Context()
+	health := s.streamNodeHealthMap(ctx)
 	healthy := []any{}
 	for _, n := range s.getStreamNodes(ctx) {
 		obj, ok := n.(*PyObj)
@@ -306,12 +310,55 @@ func (s *Server) hListStreamNodes(w http.ResponseWriter, r *http.Request, _ map[
 			return
 		}
 		uv, _ := obj.Get("url")
+		// 探活表里明确不健康的摘除；无记录默认健康（is_healthy）。
+		if h, known := health[pyStrOfAny(uv)]; known && !h {
+			continue
+		}
 		healthy = append(healthy, uv)
 	}
 	writeJSON(w, http.StatusOK, NewPyObj(
 		KV("nodes", s.rawStreamNodes(ctx)),
 		KV("healthy", healthy),
 	))
+}
+
+// censusRedisMini 按 REDIS_URL（缺省 redis://localhost:6379/0，
+// 与 database.redis_client 同口径）构造一次性 RedisMini；失败回
+// nil（读方按各自降级口径处理）。census 状态面共用。
+func censusRedisMini() *workers.RedisMini {
+	raw := strings.TrimSpace(os.Getenv("REDIS_URL"))
+	if raw == "" {
+		raw = "redis://localhost:6379/0"
+	}
+	rm, err := workers.RedisFromURL(raw)
+	if err != nil {
+		return nil
+	}
+	return rm
+}
+
+// streamNodeHealthMap 读 nodehealth 工人发布的探活表（url →
+// healthy）。键缺失/读失败/坏 JSON 回 nil＝无记录（全默认健康）。
+func (s *Server) streamNodeHealthMap(ctx context.Context) map[string]bool {
+	rm := censusRedisMini()
+	if rm == nil {
+		return nil
+	}
+	raw, ok, err := rm.Get(ctx, workers.StreamNodeHealthKey)
+	if err != nil || !ok {
+		return nil
+	}
+	var states map[string]struct {
+		Healthy bool `json:"healthy"`
+	}
+	if err := json.Unmarshal([]byte(raw), &states); err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(states))
+	for url, st := range states {
+		out[url] = st.Healthy
+	}
+	return out
 }
 
 func (s *Server) hRegisterStreamNode(w http.ResponseWriter, r *http.Request, _ map[string]string) {

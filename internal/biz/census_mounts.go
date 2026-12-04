@@ -432,6 +432,20 @@ func (s *Server) buildProvider(ctx context.Context, q webauth.Querier, m *mountR
 	case "rclone":
 		return s.newRcloneProvider(m), nil
 	case "drive":
+		// Python 的 drive 是真实提供者（mount_drive.DriveMount），
+		// 其构造期唯一确定性失败是缺盘 ID——文案逐字对齐
+		// DriveMount.__init__ 的 MountError。有盘 ID 时 Python 会
+		// 真连 Drive API（Go 业务面无等价提供者），回明确失败形。
+		driveID := strings.TrimSpace(cfgStr(parseMountConfig(m), "drive_id"))
+		if driveID == "" && m.Path != nil {
+			rawPath := strings.TrimSpace(*m.Path)
+			if strings.HasPrefix(rawPath, "drive:") {
+				driveID = strings.TrimSpace(rawPath[len("drive:"):])
+			}
+		}
+		if driveID == "" {
+			return nil, mountErr("Google 云盘挂载缺少盘 ID：路径应为 drive:<共享盘 ID>，个人盘为 drive:myDrive:<rclone remote 名>")
+		}
 		return &unsupportedProvider{msg: "Google 云盘挂载在 Go 业务面暂无等价提供者（drive provider 未移植；生产现行挂载均为 rclone），请改用 rclone 挂载或本地目录"}, nil
 	case "yun139":
 		if !yun139Enabled() {

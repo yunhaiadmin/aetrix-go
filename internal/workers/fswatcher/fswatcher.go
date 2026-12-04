@@ -7,9 +7,11 @@
 //
 // 与 Python 的形态差异（跨进程等价，见规格 S3 实现记录）：
 //   - Python 的 watchdog Observer 是进程内对象，管理端同进程读
-//     watcher_status()；Go 侧状态只在本进程内（Status() 供同进程
-//     调用与对拍夹具导出），没有跨进程发布面——管理端状态面随
-//     读面迁移时再接。
+//     watcher_status()；Go 侧 watcher 在 worker 进程、管理端在 biz
+//     进程——状态经 Redis 发布跨进程对齐：Runner 把 Status()
+//     快照 JSON 以 5 秒节流 SETEX 到 workers.FSWatchStatusKey
+//     （TTL 45 秒心跳），biz 的 fs-watch/status 端点读键组装；
+//     键缺失/过期＝未运行（见 PublishStatus）。
 //   - 入队走 Redis 桥整库四键载荷（worker 角色下 Python 走进程
 //     内队列，跨进程等价为桥；与 D-S1-1/D-S1-2 同源）。
 //   - inotify 用标准库 syscall 自建递归监听（新建子目录动态加
@@ -18,6 +20,7 @@ package fswatcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sort"
@@ -134,6 +137,44 @@ type Runner struct {
 	lastReconcileSet     bool
 
 	inot *inotifySet
+
+	// 状态发布（biz fs-watch/status 跨进程读）：statusRedis 为 nil
+	// 时不发布（cmd/worker 按 REDIS_URL 装配时注入）。
+	statusRedis   *workers.RedisMini
+	lastStatusPub time.Time
+}
+
+// SetStatusRedis 注入状态发布的 Redis 客户端（cmd/worker 装配）。
+func (r *Runner) SetStatusRedis(c *workers.RedisMini) { r.statusRedis = c }
+
+// statusPublishTTL 是状态键 TTL：发布节流 5 秒、TTL 45 秒——
+// watcher 停跑后最迟 45 秒键过期，biz 端回到「未运行」。
+const statusPublishTTL = 45
+
+// PublishStatus 把当前 Status() 快照发布到 Redis（5 秒节流；
+// ts 为 wall clock 秒，供读方判新鲜度）。发布失败只记日志：
+// 状态面是尽力而为，绝不影响监听主链路。
+func (r *Runner) PublishStatus(ctx context.Context) {
+	if r.statusRedis == nil {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	if now.Sub(r.lastStatusPub) < 5*time.Second {
+		r.mu.Unlock()
+		return
+	}
+	r.lastStatusPub = now
+	r.mu.Unlock()
+	snap := r.Status()
+	snap["ts"] = now.Unix()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	if err := r.statusRedis.SetEX(ctx, workers.FSWatchStatusKey, string(raw), statusPublishTTL); err != nil {
+		r.log.Warn("fs-watch: 状态发布失败", "error", err)
+	}
 }
 
 // New 建工人。
@@ -581,6 +622,8 @@ func (r *Runner) DrainOnce(ctx context.Context) {
 	for _, libID := range due {
 		r.triggerScan(ctx, libID)
 	}
+	// 每拍顺手发布状态快照（内部 5 秒节流），供 biz 状态端点读。
+	r.PublishStatus(ctx)
 }
 
 // onFileEvent 是 inotify 事件的记账入口（_CoalescingHandler.
