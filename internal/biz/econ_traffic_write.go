@@ -227,11 +227,17 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 			msg: "没有生效中的订阅，无法用时长兑换", code: "no_active_subscription"})
 		return
 	}
-	var lockedStatus string
+	// status 可空口径：指针中转扫，NULL 按空串落值（!= "active"
+	// 走状态已变化分支，与 Python None != "active" 同义）（R7 硬化）。
+	var lockedStatusPtr *string
 	var lockedEnd *time.Time
 	err = tx.QueryRow(ctx,
 		`SELECT status, end_date FROM user_subscriptions
-		 WHERE id = $1 FOR UPDATE`, sub.ID).Scan(&lockedStatus, &lockedEnd)
+		 WHERE id = $1 FOR UPDATE`, sub.ID).Scan(&lockedStatusPtr, &lockedEnd)
+	lockedStatus := ""
+	if lockedStatusPtr != nil {
+		lockedStatus = *lockedStatusPtr
+	}
 	if err != nil || lockedStatus != "active" || lockedEnd == nil {
 		writeTrafficError(w, &trafficErr{
 			msg: "订阅状态已变化，请刷新后再试", code: "no_active_subscription"})

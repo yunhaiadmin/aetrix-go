@@ -809,13 +809,14 @@ func (s *Server) realmStats(ctx context.Context, q webauth.Querier, realmID int6
 	enabledLibs := 0
 	for rows.Next() {
 		var id int64
-		var enabled bool
+		var enabled *bool
 		if err := rows.Scan(&id, &enabled); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		libIDs = append(libIDs, id)
-		if enabled {
+		// is_enabled 可空口径：NULL 按 falsy 落 false（R7 硬化）。
+		if enabled != nil && *enabled {
 			enabledLibs++
 		}
 	}

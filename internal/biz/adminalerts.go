@@ -627,11 +627,16 @@ func (s *Server) hAdminAlertAck(w http.ResponseWriter, r *http.Request, params m
 	}
 	alertID, _ := strconv.ParseInt(params["alert_id"], 10, 64)
 	ctx := r.Context()
-	var status string
+	// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+	var statusPtr *string
 	var ackAt *time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT status, acknowledged_at FROM alerts WHERE id = $1`,
-		alertID).Scan(&status, &ackAt)
+		alertID).Scan(&statusPtr, &ackAt)
+	status := ""
+	if statusPtr != nil {
+		status = *statusPtr
+	}
 	if err == pgx.ErrNoRows {
 		writeDetail(w, http.StatusNotFound, "告警不存在")
 		return

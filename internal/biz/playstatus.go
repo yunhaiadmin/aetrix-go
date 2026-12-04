@@ -249,11 +249,12 @@ func (s *Server) mountDirectAvailableBiz(ctx context.Context, item *playItemRow)
 	if root == "" {
 		return false
 	}
-	var enabled bool
+	// is_enabled 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+	var enabled *bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT is_enabled FROM storage_mounts WHERE id = $1`,
 		mountID).Scan(&enabled)
-	if err != nil || !enabled {
+	if err != nil || enabled == nil || !*enabled {
 		return false
 	}
 	local := filepath.Join(root, strings.TrimPrefix(rel, "/"))

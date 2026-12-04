@@ -2553,11 +2553,17 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 	ctx := r.Context()
 	key := params["session_key"]
 	var sessID, sessUser int64
+	// user_id 可空口径：指针中转扫，NULL 按 0 落值（与任何真实
+	// 用户都不等，与 Python None != user_id 同义）（R7 硬化）。
+	var sessUserPtr *int64
 	found := false
 	if key != "" {
 		err := s.pool.QueryRow(ctx,
 			`SELECT id, user_id FROM emby_playback_sessions
-			 WHERE server_session_id = $1`, key).Scan(&sessID, &sessUser)
+			 WHERE server_session_id = $1`, key).Scan(&sessID, &sessUserPtr)
+		if sessUserPtr != nil {
+			sessUser = *sessUserPtr
+		}
 		if err == nil {
 			found = true
 		} else if err != pgx.ErrNoRows {
@@ -2568,7 +2574,10 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 		if !found {
 			err := s.pool.QueryRow(ctx,
 				`SELECT id, user_id FROM emby_playback_sessions
-				 WHERE session_key = $1`, key).Scan(&sessID, &sessUser)
+				 WHERE session_key = $1`, key).Scan(&sessID, &sessUserPtr)
+			if sessUserPtr != nil {
+				sessUser = *sessUserPtr
+			}
 			if err == nil {
 				found = true
 			} else if err != pgx.ErrNoRows {

@@ -1264,15 +1264,20 @@ func (s *Server) homeSessions(ctx context.Context, userID int64) (any, error) {
 	defer rows.Close()
 	list := []any{}
 	for rows.Next() {
+		// session_key 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+		var sessionKeyPtr *string
 		var sessionKey, guid string
 		var itemName, itemType, device, client, remoteAddr, playMethod *string
 		var isPaused *bool
 		var position, duration *int64
 		var startTime, lastUpdate *time.Time
-		if err := rows.Scan(&sessionKey, &guid, &itemName, &itemType, &device,
+		if err := rows.Scan(&sessionKeyPtr, &guid, &itemName, &itemType, &device,
 			&client, &remoteAddr, &playMethod, &isPaused, &position, &duration,
 			&startTime, &lastUpdate); err != nil {
 			return nil, err
+		}
+		if sessionKeyPtr != nil {
+			sessionKey = *sessionKeyPtr
 		}
 		dur := int64(1)
 		if duration != nil {

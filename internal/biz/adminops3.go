@@ -241,9 +241,17 @@ func (s *Server) scopeLibraryOptions(ctx context.Context) []libraryOption {
 	for rows.Next() {
 		var o libraryOption
 		var cnt *int64
-		if err := rows.Scan(&o.id, &o.guid, &o.name, &o.isEnabled,
-			&o.isVirtual, &cnt); err != nil {
+		var isEnabled, isVirtual *bool
+		if err := rows.Scan(&o.id, &o.guid, &o.name, &isEnabled,
+			&isVirtual, &cnt); err != nil {
 			continue
+		}
+		// is_enabled/is_virtual 可空口径：NULL 按 falsy 落 false（R7 硬化）。
+		if isEnabled != nil {
+			o.isEnabled = *isEnabled
+		}
+		if isVirtual != nil {
+			o.isVirtual = *isVirtual
 		}
 		o.itemCount = int64PtrVal(cnt)
 		out = append(out, o)
@@ -1768,12 +1776,12 @@ func sortAuditEvents(events []*auditEventRow) {
 // ---- 存储绑定只读面 ----
 
 var bindingErrorMessages = map[string]string{
-	"auth_error":              "账号凭据不对，请重新绑定。",
-	"expired":                 "登录已过期，请重新绑定。",
-	"throttled":               "账号被限制，请稍后再试或更换账号绑定。",
+	"auth_error":          "账号凭据不对，请重新绑定。",
+	"expired":             "登录已过期，请重新绑定。",
+	"throttled":           "账号被限制，请稍后再试或更换账号绑定。",
 	"pan115_vip_required": "该 115 账号不是 VIP，115 绑定需要 VIP 账号，请开通后重新绑定。",
-	"quark_vip_required":      "该夸克账号不是会员，夸克绑定需要会员账号（免费账号下载限速、容量有限，无法正常使用），请开通会员后重新绑定。",
-	"provider_removed":        "该网盘已下线，请改绑 Google Drive。",
+	"quark_vip_required":  "该夸克账号不是会员，夸克绑定需要会员账号（免费账号下载限速、容量有限，无法正常使用），请开通会员后重新绑定。",
+	"provider_removed":    "该网盘已下线，请改绑 Google Drive。",
 }
 
 var bindingErrorOverrides = map[string]map[string]string{

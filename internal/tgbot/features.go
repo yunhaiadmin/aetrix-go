@@ -281,11 +281,16 @@ func (b *Bot) subscriptionSummary(ctx context.Context, user *BotUser) string {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var status string
+		// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+		var statusPtr *string
 		var endDate *time.Time
 		var planName *string
-		if err := rows.Scan(&status, &endDate, &planName); err != nil {
+		if err := rows.Scan(&statusPtr, &endDate, &planName); err != nil {
 			continue
+		}
+		status := ""
+		if statusPtr != nil {
+			status = *statusPtr
 		}
 		if status == "active" && endDate != nil && endDate.After(now) {
 			name := "会员"
@@ -502,11 +507,17 @@ func (b *Bot) HandleMyRequests(ctx context.Context, tgUser map[string]any, chatI
 	var cardRows []string
 	for rows.Next() {
 		var id int64
-		var movieName, status string
+		var movieName string
+		// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+		var statusPtr *string
 		var adminNote *string
 		var createdAt *time.Time
-		if err := rows.Scan(&id, &movieName, &status, &adminNote, &createdAt); err != nil {
+		if err := rows.Scan(&id, &movieName, &statusPtr, &adminNote, &createdAt); err != nil {
 			continue
+		}
+		status := ""
+		if statusPtr != nil {
+			status = *statusPtr
 		}
 		label, ok := labels[status]
 		if !ok {

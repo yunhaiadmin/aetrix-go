@@ -69,9 +69,14 @@ func (m *proactiveModule) onSeekFulfilled(ctx context.Context, payload map[strin
 	}
 	var req tgbot.MovieRequestRow
 	var userID *int64
+	// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+	var reqStatus *string
 	err = tx.QueryRow(ctx,
 		`SELECT id, user_id, status, movie_name FROM movie_requests WHERE id = $1`,
-		requestID).Scan(&req.ID, &userID, &req.Status, &req.MovieName)
+		requestID).Scan(&req.ID, &userID, &reqStatus, &req.MovieName)
+	if reqStatus != nil {
+		req.Status = *reqStatus
+	}
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil
@@ -129,11 +134,16 @@ func (m *proactiveModule) onTransferTerminal(ctx context.Context, payload map[st
 	var job tgbot.TransferJobRow
 	var itemID *int64
 	var errorKind *string
+	// owner_ref 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+	var ownerRef *string
 	err = tx.QueryRow(ctx,
 		`SELECT id, status, owner_scope, trigger, owner_ref, item_id, error_kind
 		 FROM emby_transfer_jobs WHERE id = $1`, jobID).Scan(
-		&job.ID, &job.Status, &job.OwnerScope, &job.Trigger, &job.OwnerRef,
+		&job.ID, &job.Status, &job.OwnerScope, &job.Trigger, &ownerRef,
 		&itemID, &errorKind)
+	if ownerRef != nil {
+		job.OwnerRef = *ownerRef
+	}
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil

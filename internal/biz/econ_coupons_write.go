@@ -201,11 +201,16 @@ func (s *Server) couponSweepStale(ctx context.Context, q bizcfg.Querier, hours *
 				sum.ClosedOrders++
 				sum.Released++
 			} else {
-				var fresh string
+				// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+				var freshPtr *string
 				if err := q.QueryRow(ctx,
 					`SELECT status FROM subscription_orders WHERE order_id = $1`,
-					u.orderID).Scan(&fresh); err != nil {
+					u.orderID).Scan(&freshPtr); err != nil {
 					return sum, err
+				}
+				fresh := ""
+				if freshPtr != nil {
+					fresh = *freshPtr
 				}
 				if fresh == "paid" {
 					if err := s.couponConsume(ctx, q, &usageID); err != nil {

@@ -2225,15 +2225,21 @@ func (s *Server) hAdminEconomyPlans(w http.ResponseWriter, r *http.Request, _ ma
 	realmNames := s.realmNamesAll(ctx)
 	plans := []any{}
 	for rows.Next() {
-		var id, duration, sortOrder int64
+		var id, duration int64
+		// sort_order 可空口径：指针中转扫，NULL 按 0 落值（R7 硬化）。
+		var sortOrderPtr *int64
 		var name *string
 		var desc, price, features, entitlements *string
 		var isActive, isPopular *bool
 		var realmID *int64
 		if err := rows.Scan(&id, &name, &desc, &price, &duration,
-			&features, &entitlements, &isActive, &isPopular, &sortOrder, &realmID); err != nil {
+			&features, &entitlements, &isActive, &isPopular, &sortOrderPtr, &realmID); err != nil {
 			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 			return
+		}
+		sortOrder := int64(0)
+		if sortOrderPtr != nil {
+			sortOrder = *sortOrderPtr
 		}
 		o := newPyObj()
 		o.Set("id", id)
