@@ -22,14 +22,16 @@
  * 实证）。故改用渲染函数直出：桌面回 AxAccountLayout vnode、手机
  * 回插槽的第一个根 vnode，两分支都是单根，渲染产物与原模板逐字
  * 一致（不新增任何 DOM 节点）。
- * 已知边界（同批逐帧实证）：闸门页的「入场」过渡经此形态可正常
- * 挂载（opacity/translate 逐帧可测）；「离场」仍为即时移除——页面
- * 根元素经插槽透传后，Vue 的 Transition 在离场侧解析不到可动画
- * 的元素（多组对照实证：布局壳页离场正常、闸门页入场正常、唯
- * 闸门页离场无类）。彻底修需闸门自持真实根元素包裹页面，与本
- * 闸门「手机端原样透传」的契约冲突，不在本批动。
+ * 离场修复（2026-12-04 晚，实测对齐单）：此前闸门页「入场」正常、
+ * 「离场」即时移除——页面根 vnode 由页面组件创建、经插槽原样透传
+ * 时，Transition 在离场侧解析不到可动画的元素（多组对照实证）。
+ * 现手机分支改为 cloneVNode 克隆直出：不新增 DOM 节点、渲染产物
+ * 与原透传逐字一致（透传契约不破），但 vnode 归闸门渲染自持，
+ * 离场类可正常挂载。已逐帧实证：390px 概览↔菜单双向离场类齐、
+ * opacity/blur 全程可测；桌面分支（AxAccountLayout 根）离场
+ * 本就正常、同批复验通过。
  */
-import { defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue'
+import { cloneVNode, defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import AxAccountLayout from './AxAccountLayout.vue'
 
 const DESKTOP_QUERY = '(min-width: 769px)'
@@ -62,8 +64,13 @@ export default defineComponent({
         return h(AxAccountLayout, null, slots)
       }
       /* 各页在闸门内只放一个根元素（已逐页核对），取第一个根 vnode
-         直出，保持单根；渲染产物与原 <slot/> 透传一致 */
-      return slots.default?.()[0]
+         克隆后直出，保持单根；克隆不新增任何 DOM 节点、渲染产物与
+         原 <slot/> 透传逐字一致，但 vnode 归本闸门渲染自持——原样
+         透传时该 vnode 由页面组件创建，App.vue 的 Transition 在
+         离场侧解析不到可动画元素（入场正常、离场无类）；克隆后
+         离场类可正常挂载（2026-12-04 晚逐帧实证，见文件头） */
+      const root = slots.default?.()[0]
+      return root ? cloneVNode(root) : root
     }
   },
 })

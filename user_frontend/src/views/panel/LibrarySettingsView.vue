@@ -7,9 +7,11 @@
  * 每次变更即保存。数据走 /api/user/media-library/settings
  * （GET 读整包、PUT 存整包并回最新完整结果，以回包为准回填）。
  * 保存失败：回滚到上次已确认状态并弹错提示，不静默吞。
- * 数值全走站内既有令牌：圆角 --ax-radius-card、时长/缓动
- * --ax-dur-* / --ax-ease-*、按压 --ax-press-*、开关与全站同模
- * （44×24 轨道＋20px 钮、52×44 命中区，配色换片库面 --ax-s-* 等价位）。
+ * 数值口径：时长/缓动走 --ax-dur-* / --ax-ease-*、按压 --ax-press-*；
+ * 几何按 2026-12-04 晚实测对齐（本页局部值，不动全局令牌/组件）：
+ * 主题卡圆角 20px、选中竖条 10×36 黑胶囊/未选 4×25 灰、集合行高
+ * 59px＋1px 分隔、开关轨道 40×21＋20px 钮（52×44 命中区保留，
+ * 配色换片库面 --ax-s-* 等价位）。
  */
 import { computed, onMounted, ref } from 'vue'
 import { ChevronDown, ChevronUp } from 'lucide-vue-next'
@@ -272,7 +274,8 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   min-height: 64px;
   padding: 14px 18px;
   border: 1px solid transparent;
-  border-radius: var(--ax-radius-card);
+  /* 圆角 20px 为实测值（全局 --ax-radius-card 24px 不动，本页局部收） */
+  border-radius: 20px;
   background: transparent;
   color: var(--ax-s-text);
   font-family: inherit;
@@ -291,12 +294,14 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
 }
 .ls-theme__bar {
   flex: none;
-  width: 3px;
-  height: 26px;
+  /* 未选竖条实测约 4×25 灰 */
+  width: 4px;
+  height: 25px;
   border-radius: var(--ax-radius-pill);
   background: var(--ax-s-border);
   transition:
     width var(--ax-dur-base) var(--ax-ease-standard),
+    height var(--ax-dur-base) var(--ax-ease-standard),
     background-color var(--ax-dur-base) var(--ax-ease-standard);
 }
 .ls-theme__title {
@@ -310,7 +315,9 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   box-shadow: var(--ax-s-shadow-pill);
 }
 .ls-theme--on .ls-theme__bar {
-  width: 6px;
+  /* 选中竖条实测约 10×36 黑色全圆角胶囊 */
+  width: 10px;
+  height: 36px;
   background: var(--ax-s-text);
 }
 .ls-theme--on .ls-theme__title {
@@ -328,7 +335,8 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 60px;
+  /* 行高实测约 59px */
+  min-height: 59px;
   padding: 8px 10px 8px 18px;
 }
 .ls-row + .ls-row {
@@ -371,9 +379,10 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   cursor: default;
 }
 
-/* 开关：与全站同模（44×24 轨道＋20px 钮、52×44 命中区），
-   配色换片库面等价位：关＝--ax-s-slider-bg 灰轨＋--ax-s-strip-num-bg 钮，
-   开＝--ax-s-text 轨（浅态黑/深态白，钮色随 strip-num 双态令牌自动反转） */
+/* 开关：本页局部尺寸（实测轨道 40×21＋20px 钮、52×44 命中区保留；
+   全站同模 44×24 不动），配色换片库面等价位：关＝--ax-s-slider-bg
+   灰轨＋--ax-s-strip-num-bg 钮，开＝--ax-s-text 轨（浅态黑/深态白，
+   钮色随 strip-num 双态令牌自动反转） */
 .ls-switch {
   position: relative;
   flex: none;
@@ -389,9 +398,9 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   content: '';
   position: absolute;
   left: 4px;
-  top: 10px;
-  width: 44px;
-  height: 24px;
+  top: 11.5px;
+  width: 40px;
+  height: 21px;
   border-radius: var(--ax-radius-pill);
   background: var(--ax-s-slider-bg);
   transition: background var(--ax-dur-ui) var(--ax-ease-standard);
@@ -412,7 +421,7 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   background: var(--ax-s-text);
 }
 .ls-switch.is-on::after {
-  left: 26px;
+  left: 22px;
 }
 .ls-switch:disabled {
   opacity: 0.5;
