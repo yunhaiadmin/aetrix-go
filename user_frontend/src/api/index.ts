@@ -589,9 +589,12 @@ export interface LibrarySettingsTheme {
   title: string
 }
 
-/** 媒体库设置 · 集合行：visible 显隐，sort 排序权重（升序展示） */
+/** 媒体库设置 · 清单行：kind 区分分区（section）与片库（library，
+    library 行 key 为 "library:<id>"、title 为库名）；visible 显隐，
+    sort 排序权重（分区与片库统一混排，升序展示） */
 export interface LibrarySettingsSection {
   key: string
+  kind: 'section' | 'library'
   title: string
   visible: boolean
   sort: number
