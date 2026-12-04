@@ -242,3 +242,220 @@ func (s *Server) projectionDatePlayedPage(ctx context.Context, libraryID, userID
 	hm := rowCount > int64(start+limit)
 	return ids, int64(len(ids)), &hm, true
 }
+
+// projectionAllLibrariesGate 是全库 DatePlayed 读法的门（后端长期
+// 优化第四步·件 1）：
+//   - 白名单须覆盖状态表全部库——并集只含白名单库的投影，live
+//     全库形态的候选集却跨全部库；任一状态库不在白名单即回落，
+//     否则总数与序列都会静默少库（白名单现为 {2} 时本门恒不过，
+//     全库形态继续走 live，待白名单扩到全部剧集库才接管）；
+//   - 逐库四道门与单库共用（projectionEpisodeGate）：货架门模式
+//     一致、新鲜度、计数对齐（投影表逐库行数 = 状态行行数，
+//     且投影表不得有状态表外的库的行）；
+//   - 库外无活剧集候选：library_id 为空、或落在状态表外的库里
+//     仍有活剧集（合并/隐藏/软删/货架门过滤与 live 同口径）时
+//     回落——覆盖“库刚被禁用、工人已清掉其状态行与投影行，但
+//     live 全库查询仍含该库剧集”的窗口。生产实查（2026-12-05）
+//     此刻库外活剧集为 0 行，两探针均为索引查找级开销。
+// 任一不过回 ok=false，由调用方回落 live；错误只记日志。
+// total = 全部库主记录数之和。
+func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, ok bool) {
+	if len(s.projLibs) == 0 {
+		return 0, false
+	}
+	rows, err := s.store.pool.Query(ctx,
+		`SELECT library_id, computed_at, row_count, shelf_gate
+		 FROM emby_episode_projection_state`)
+	if err != nil {
+		s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
+		return 0, false
+	}
+	type stateRow struct {
+		computedAt time.Time
+		rowCount   int64
+		shelfGate  bool
+	}
+	states := map[int64]stateRow{}
+	for rows.Next() {
+		var libID int64
+		var st stateRow
+		if err := rows.Scan(&libID, &st.computedAt, &st.rowCount, &st.shelfGate); err != nil {
+			rows.Close()
+			s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
+			return 0, false
+		}
+		states[libID] = st
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
+		return 0, false
+	}
+	if len(states) == 0 {
+		return 0, false
+	}
+	maxStale := s.projMaxStaleSec
+	if maxStale <= 0 {
+		maxStale = 900
+	}
+	counts := map[int64]int64{}
+	crows, err := s.store.pool.Query(ctx,
+		`SELECT library_id, count(*) FROM emby_episode_sort_projection GROUP BY library_id`)
+	if err != nil {
+		s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
+		return 0, false
+	}
+	for crows.Next() {
+		var libID, n int64
+		if err := crows.Scan(&libID, &n); err != nil {
+			crows.Close()
+			s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
+			return 0, false
+		}
+		counts[libID] = n
+	}
+	crows.Close()
+	if err := crows.Err(); err != nil {
+		s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
+		return 0, false
+	}
+	for libID, st := range states {
+		if !s.projLibs[libID] {
+			s.log.Warn("全库剧集投影白名单未覆盖全部库，回落现算", "library_id", libID)
+			return 0, false
+		}
+		if st.shelfGate != s.gateShelf {
+			s.log.Warn("全库剧集投影货架门模式不一致，回落现算", "library_id", libID)
+			return 0, false
+		}
+		if nowWall().Sub(st.computedAt) > time.Duration(maxStale)*time.Second {
+			s.log.Warn("全库剧集投影已过期，回落现算", "library_id", libID, "computed_at", st.computedAt)
+			return 0, false
+		}
+		if counts[libID] != st.rowCount {
+			s.log.Warn("全库剧集投影覆盖不全，回落现算",
+				"library_id", libID, "projected", counts[libID], "state_rows", st.rowCount)
+			return 0, false
+		}
+		total += st.rowCount
+	}
+	for libID := range counts {
+		if _, ok := states[libID]; !ok {
+			s.log.Warn("全库剧集投影有状态表外的库，回落现算", "library_id", libID)
+			return 0, false
+		}
+	}
+	// 库外活剧集探针（见函数头注释）：任一命中即回落。
+	var outside bool
+	if err := s.store.pool.QueryRow(ctx,
+		`SELECT EXISTS(
+		   SELECT 1 FROM emby_items i
+		   WHERE i.library_id IS NULL AND i.item_type = 'episode'
+		     AND i.merged_into_id IS NULL AND i.is_hidden = false
+		     AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE)
+		 ) OR EXISTS(
+		   SELECT 1 FROM emby_libraries lib
+		   WHERE lib.id NOT IN (SELECT library_id FROM emby_episode_projection_state)
+		     AND EXISTS (
+		       SELECT 1 FROM emby_items i
+		       WHERE i.library_id = lib.id AND i.item_type = 'episode'
+		         AND i.merged_into_id IS NULL AND i.is_hidden = false
+		         AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE))
+		 )`, !s.gateShelf).Scan(&outside); err != nil {
+		s.log.Warn("全库剧集投影库外探针读失败，回落现算", "error", err)
+		return 0, false
+	}
+	if outside {
+		s.log.Warn("全库剧集投影库外仍有活剧集，回落现算")
+		return 0, false
+	}
+	return total, true
+}
+
+// projectionDatePlayedAllPage 取全库 DatePlayed 降序形态的一页主记录
+// id（后端长期优化第四步·件 1），与单库 projectionDatePlayedPage
+// 同一拆段语义、只是候选集跨全部库：
+//   - 已播段 = 全部库主记录中 last_played_at 非空者，按
+//     last_played_at DESC, item_id ASC（UMD 小表现查）；
+//   - 未播段 = 其余全部主记录，按 item_id ASC（live 里未播行排序
+//     键全是 NULL、只剩 i.id ASC 决胜，与单库逐字一致）；
+//   - 两段拼合、分页与总数口径与 live 逐字一致；任一门不过回
+//     ok=false 由调用方回落 live。单库函数保持原样不动。
+func (s *Server) projectionDatePlayedAllPage(ctx context.Context, userID int64, start, limit int, wantTotal bool) (pageIDs []int64, total int64, hasMore *bool, ok bool) {
+	total, ok = s.projectionAllLibrariesGate(ctx)
+	if !ok {
+		return nil, 0, nil, false
+	}
+	var playedTotal int64
+	if err := s.store.pool.QueryRow(ctx,
+		`SELECT count(*) FROM emby_user_media_data u
+		  JOIN emby_episode_sort_projection p ON p.item_id = u.item_id
+		 WHERE u.user_id = $1 AND u.last_played_at IS NOT NULL`,
+		userID).Scan(&playedTotal); err != nil {
+		s.log.Warn("全库 DatePlayed 投影已播计数读失败，回落现算", "error", err)
+		return nil, 0, nil, false
+	}
+	pOff, pN, uOff, uN := splitPlayedRange(int(playedTotal), start, limit)
+	var ids []int64
+	if pN > 0 {
+		rows, err := s.store.pool.Query(ctx,
+			`SELECT u.item_id FROM emby_user_media_data u
+			  JOIN emby_episode_sort_projection p ON p.item_id = u.item_id
+			 WHERE u.user_id = $1 AND u.last_played_at IS NOT NULL
+			 ORDER BY u.last_played_at DESC, u.item_id ASC
+			 LIMIT $2 OFFSET $3`,
+			userID, pN, pOff)
+		if err != nil {
+			s.log.Warn("全库 DatePlayed 投影已播段读失败，回落现算", "error", err)
+			return nil, 0, nil, false
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				s.log.Warn("全库 DatePlayed 投影已播段读失败，回落现算", "error", err)
+				return nil, 0, nil, false
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			s.log.Warn("全库 DatePlayed 投影已播段读失败，回落现算", "error", err)
+			return nil, 0, nil, false
+		}
+	}
+	if uN > 0 {
+		rows, err := s.store.pool.Query(ctx,
+			`SELECT p.item_id FROM emby_episode_sort_projection p
+			 WHERE NOT EXISTS (
+			     SELECT 1 FROM emby_user_media_data u
+			      WHERE u.item_id = p.item_id AND u.user_id = $1
+			        AND u.last_played_at IS NOT NULL)
+			 ORDER BY p.item_id ASC
+			 LIMIT $2 OFFSET $3`,
+			userID, uN, uOff)
+		if err != nil {
+			s.log.Warn("全库 DatePlayed 投影未播段读失败，回落现算", "error", err)
+			return nil, 0, nil, false
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				s.log.Warn("全库 DatePlayed 投影未播段读失败，回落现算", "error", err)
+				return nil, 0, nil, false
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			s.log.Warn("全库 DatePlayed 投影未播段读失败，回落现算", "error", err)
+			return nil, 0, nil, false
+		}
+	}
+	if wantTotal {
+		return ids, total, nil, true
+	}
+	hm := total > int64(start+limit)
+	return ids, int64(len(ids)), &hm, true
+}
