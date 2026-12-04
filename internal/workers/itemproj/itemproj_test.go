@@ -12,7 +12,7 @@ type fakeStore struct {
 	calls int
 }
 
-func (f *fakeStore) Rebuild(ctx context.Context) (Stats, error) {
+func (f *fakeStore) Rebuild(ctx context.Context, shelfGate bool) (Stats, error) {
 	f.calls++
 	return f.stats, f.err
 }

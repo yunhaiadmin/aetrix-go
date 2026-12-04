@@ -276,6 +276,9 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	}
 	dynamicRankOrder := false
 	dynamicJoin := ""
+	// projLibID 在 ParentId 命中普通库（非虚拟/非动态）分支时
+	// 记下库 id，供下方剧集投影读法判定形态（items_projection.go）。
+	var projLibID *int64
 	if hasParent {
 		parent, _ := s.store.itemByGUID(ctx, parentID, true)
 		if parent != nil {
@@ -330,6 +333,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 					}
 				default:
 					conds = append(conds, "i.library_id = "+b.ph(lib.ID))
+					lid := lib.ID
+					projLibID = &lid
 				}
 				if !explicitTypes {
 					conds = append(conds, "i.item_type IN ('movie','series')")
@@ -431,7 +436,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			conds = append(conds, c)
 		}
 	}
-	if studioNames := syntheticNames("Studio", "StudioIds"); len(studioNames) > 0 {
+	studioNames := syntheticNames("Studio", "StudioIds")
+	if len(studioNames) > 0 {
 		if c := s.facetOrLegacy(ctx, "studios", "studio", studioNames, b); c != "" {
 			conds = append(conds, c)
 		}
@@ -568,6 +574,40 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			res["HasMore"] = *hasMore
 		}
 		return res
+	}
+
+	// ---- 投影分支（后端长期优化第二步） ----
+	// 只接管 A 形态：普通库 ParentId＋递归＋类型恰为 Episode＋
+	// SortName 升序单键＋无搜索/无 id 集/无 facet 与用户态过滤。
+	// 形态外的请求一律走下方原分支，逐字不变；形态内投影不可用
+	// 时 projectionEpisodePage 回 ok=false 同样回落。
+	if projLibID != nil && recursive && explicitTypes && !desc && !randomSort &&
+		len(includeTypes) == 1 && len(mapTypes(includeTypes)) == 1 &&
+		mapTypes(includeTypes)[0] == "episode" &&
+		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
+		search == "" && len(ids) == 0 && !hasProv &&
+		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
+		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
+		len(ratingValues) == 0 && len(tagNames) == 0 && len(filters) == 0 &&
+		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "SortName" &&
+		dynamicJoin == "" && !dynamicRankOrder {
+		if pageIDs, ptotal, phasMore, ok := s.projectionEpisodePage(ctx, *projLibID, start, limit, wantTotal); ok {
+			page := make([]*Item, 0, len(pageIDs))
+			if len(pageIDs) > 0 {
+				byID, err := s.store.itemsByIDs(ctx, pageIDs)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				for _, id := range pageIDs {
+					if it := byID[id]; it != nil {
+						page = append(page, it)
+					}
+				}
+			}
+			res := buildResult(page, ptotal, phasMore)
+			s.fillListMediaSources(ctx, r, user, dc, res)
+			return res, nil
+		}
 	}
 
 	// ---- 搜索分支 ----

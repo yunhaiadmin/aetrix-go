@@ -71,6 +71,12 @@ type Server struct {
 	gateShelf  bool // IDENTITY_SHELF_GATE
 	gatePhase2 bool // IDENTITY_SHELF_PHASE2_ENABLED（须与总门同开）
 	gatePhase3 bool // IDENTITY_SHELF_PHASE3_ENABLED（须与总门同开）
+	// 剧集投影读法（items_projection.go）：projLibs 是
+	// READAPI_PROJECTION_LIBRARIES 的库 id 白名单（空 = 全关），
+	// projMaxStaleSec 是 ITEM_SORT_PROJECTION_MAX_STALE_SEC
+	//（与 biz/工人同键同口径）。
+	projLibs        map[int64]bool
+	projMaxStaleSec int
 	// 繁简转换（原包级函数变量，由 New 按 gocc 可用性装配；不可用
 	// 时为恒等函数，与 Python 缺 zhconv 时的退化口径一致）。
 	toSimplified  func(string) string
@@ -227,6 +233,8 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		gateShelf:     envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1,
 		gatePhase2:    envInt(cfg, "IDENTITY_SHELF_PHASE2_ENABLED", 1, 0, 1) == 1,
 		gatePhase3:    envInt(cfg, "IDENTITY_SHELF_PHASE3_ENABLED", 1, 0, 1) == 1,
+		projLibs:      parseProjectionLibraries(cfg.Get("READAPI_PROJECTION_LIBRARIES", "")),
+		projMaxStaleSec: envInt(cfg, "ITEM_SORT_PROJECTION_MAX_STALE_SEC", 900, 60, 86400),
 		toSimplified:  toSimplified,
 		toTraditional: toTraditional,
 		thumbSem:      make(chan struct{}, envInt(cfg, "EMBY_THUMB_CONCURRENCY", 4, 1, 1<<30)),
