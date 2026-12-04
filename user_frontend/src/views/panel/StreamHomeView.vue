@@ -120,7 +120,9 @@ const HOME_TIMEOUT_MS = 10_000
 const HOME_REFRESH_TTL_MS = 5 * 60 * 1000
 /** 首页 SWR 缓存有效期：超过即丢弃走冷加载 */
 const HOME_CACHE_TTL_MS = 10 * 60 * 1000
-const HOME_CACHE_VERSION = 2
+/* v3：首页 Views 改带 ApplyLibrarySettings（按用户设置呈现），旧版缓存里
+   的全量 views 不许再被秒画路径画出来，升版整体作废 */
+const HOME_CACHE_VERSION = 3
 
 /** 只对超时 / 网络失败重试一次（HTTP 错误是服务端明确答复，不重试） */
 function isTimeoutOrNetwork(err: unknown): boolean {
@@ -530,7 +532,9 @@ async function load(opts?: { silent?: boolean }) {
   // 逐库行：先拿 Views，再逐库拉 items（每库独立 settle、独立落画 / 独立重试）
   void (async () => {
     try {
-      const views = await fetchHome(() => embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS }))
+      const views = await fetchHome(() =>
+        embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS, applyLibrarySettings: true }),
+      )
       if (my !== loadSeq) return
       raw.views = views
       raw.viewItems = {}
@@ -643,7 +647,9 @@ async function retryViews() {
   viewsStatus.value = 'pending'
   viewRows.value = viewRows.value.filter((r) => r.status === 'ready')
   try {
-    const views = await fetchHome(() => embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS }))
+    const views = await fetchHome(() =>
+      embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS, applyLibrarySettings: true }),
+    )
     const viewList = views || []
     const pending = viewList.filter(
       (v) => !viewRows.value.some((r) => r.key === `view-${v.Id}` && r.status === 'ready'),

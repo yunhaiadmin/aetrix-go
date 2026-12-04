@@ -352,8 +352,10 @@ export function formatDuration(seconds: number): string {
 
 const USER_ITEMS = '/emby/Users/me/Items'
 
-/** Views 5 分钟内存缓存：媒体库首页和列表页各拉一次纯属浪费 */
-let viewsCache: { items: EmbyItem[]; ts: number } | null = null
+/** Views 5 分钟内存缓存：媒体库首页和列表页各拉一次纯属浪费。
+    带 ApplyLibrarySettings（首页按用户媒体库设置过滤/排序）与不带参（全量）
+    是两份不同结果，必须按带参与否分键存，互不污染 */
+const viewsCache = new Map<'settings' | 'plain', { items: EmbyItem[]; ts: number }>()
 const VIEWS_TTL_MS = 5 * 60 * 1000
 
 /** 条目详情共享内存缓存：详情页 / 播放页不再重复拉同一条 */
@@ -370,15 +372,22 @@ function cacheItem(item: EmbyItem): void {
 }
 
 export const embyApi = {
-  /** 媒体库列表（Views）；opts.timeout 为单请求超时覆盖，不传走全局默认 */
-  async getViews(opts?: { timeout?: number }): Promise<EmbyItem[]> {
-    if (viewsCache && Date.now() - viewsCache.ts < VIEWS_TTL_MS) return viewsCache.items
+  /** 媒体库列表（Views）；opts.timeout 为单请求超时覆盖，不传走全局默认；
+      opts.applyLibrarySettings 仅首页传 true——后端按用户媒体库设置呈现
+      （主题过滤＋隐藏＋排序），其余页面不传、拿全量，行为逐字不变 */
+  async getViews(opts?: { timeout?: number; applyLibrarySettings?: boolean }): Promise<EmbyItem[]> {
+    const cacheKey = opts?.applyLibrarySettings ? 'settings' : 'plain'
+    const cached = viewsCache.get(cacheKey)
+    if (cached && Date.now() - cached.ts < VIEWS_TTL_MS) return cached.items
+    const config: { timeout?: number; params?: Record<string, string> } = {}
+    if (opts?.timeout) config.timeout = opts.timeout
+    if (opts?.applyLibrarySettings) config.params = { ApplyLibrarySettings: 'true' }
     const res = await embyGet<{ Items: EmbyItem[] }>(
       '/emby/Users/me/Views',
-      opts?.timeout ? { timeout: opts.timeout } : undefined,
+      Object.keys(config).length ? config : undefined,
     )
     const items = res?.Items || []
-    viewsCache = { items, ts: Date.now() }
+    viewsCache.set(cacheKey, { items, ts: Date.now() })
     return items
   },
 
