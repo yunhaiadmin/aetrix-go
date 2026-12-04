@@ -305,6 +305,8 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/user/media-library/libraries/{library_id}/cover/{kind}", s.hMediaLibraryCover)
 	r.Handle([]string{"GET"}, "/api/user/media-library/libraries/{library_id}/cover-placeholder.svg", s.hMediaLibraryCoverPlaceholder)
 	r.Handle([]string{"GET"}, "/api/user/media-library/home/sections", s.hMediaLibraryHomeSections)
+	r.Handle([]string{"GET"}, "/api/user/media-library/settings", s.hLibrarySettingsGet)
+	r.Handle([]string{"PUT"}, "/api/user/media-library/settings", s.hLibrarySettingsPut)
 	r.Handle([]string{"POST"}, "/api/user/media-library/resume/{item_guid}/hide", s.hMediaLibraryResumeHide)
 	r.Handle([]string{"POST"}, "/api/user/media-library/resume/{item_guid}/unhide", s.hMediaLibraryResumeUnhide)
 	r.Handle([]string{"GET"}, "/api/user/media-library/resume/hidden", s.hMediaLibraryResumeHidden)

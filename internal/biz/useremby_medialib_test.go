@@ -236,7 +236,8 @@ func userEmbyPool(t *testing.T) *pgxpool.Pool {
 			user_nextup_dismissals, emby_item_sort_projection,
 			emby_cover_mirrors, emby_search_term_stats,
 			emby_search_term_overrides, user_storage_bindings,
-			mount_credentials, emby_item_artwork_overrides CASCADE;
+			mount_credentials, emby_item_artwork_overrides,
+			user_library_settings CASCADE;
 		CREATE TABLE web_users (id bigint PRIMARY KEY, username text,
 			is_active boolean, is_staff boolean, admin_role text,
 			token_version bigint, telegram_id bigint, tg_notify_seek boolean);
