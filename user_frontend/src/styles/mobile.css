@@ -1,0 +1,429 @@
+/* ==================== 移动端响应式优化 - Neo-Noir 2.0 ==================== */
+
+/* ==================== 全局按下态（Neo-Noir 2.0） ==================== */
+@media (hover: none) {
+  /* 所有可交互元素按下态 - 统一缩放比例 */
+  button:active,
+  a:active,
+  .btn:active {
+    transform: scale(var(--neo-scale-press, 0.98));
+    transition: transform var(--neo-duration-fast, 150ms) var(--neo-ease-default, cubic-bezier(0.4, 0, 0.2, 1));
+  }
+
+  /* 禁用态不缩放 */
+  button:disabled:active,
+  .btn:disabled:active {
+    transform: none;
+    opacity: 0.5;
+  }
+}
+
+/* ==================== 触摸优化 ==================== */
+@media (max-width: 768px) {
+  :root {
+    /* 移动端 container 内边距 16px，gutter 跟着对齐 */
+    --gutter: 1rem;
+  }
+  /* 增大可点击区域 - 使用 Neo-Noir 触控规范 */
+  button, .btn, .au-btn, a, .card, .clickable {
+    min-height: var(--neo-touch-min, 44px);
+  }
+
+  /* 按钮文字居中 */
+  .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 卡片堆叠 */
+  .stats-grid,
+  .links-grid,
+  .cards-grid {
+    grid-template-columns: 1fr !important;
+    gap: var(--neo-space-3, 12px) !important;
+  }
+
+  /* 弹窗全屏：只对通用 Modal 组件的容器生效。
+     各视图自带的 .modal（个人中心改密码、工单、消息详情）本身就是「居中卡片 + max-height」
+     的设计，被这里拉成 100% 高之后，表单挤在顶部、下面空一大片——不再波及它们 */
+  .modal-container {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+  }
+
+  /* Hero 区域优化 */
+  .hero-section {
+    padding: var(--neo-space-8, 32px) var(--neo-space-4, 16px);
+    min-height: 50vh;
+  }
+
+  .hero-description {
+    font-size: var(--neo-font-size-md, 14px) !important;
+  }
+
+  /* 导航栏 */
+  .nav-bar {
+    padding: var(--neo-space-3, 12px) var(--neo-space-4, 16px);
+  }
+
+  .nav-items {
+    gap: var(--neo-space-2, 8px);
+  }
+
+  .nav-item {
+    padding: var(--neo-space-2, 8px) var(--neo-space-3, 12px);
+    font-size: var(--neo-font-size-md, 14px);
+  }
+
+  /* 表格横向滚动 */
+  .table-wrapper {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 0 calc(-1 * var(--neo-space-4, 16px));
+    padding: 0 var(--neo-space-4, 16px);
+  }
+
+  /* 表单优化 */
+  .form-group {
+    margin-bottom: var(--neo-space-4, 16px);
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px !important; /* 防止 iOS 自动缩放 */
+    padding: var(--neo-space-3, 12px);
+  }
+
+  /* 按钮组堆叠 */
+  .btn-group {
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .btn-group button,
+  .btn-group a {
+    width: 100%;
+  }
+
+  /* 标签页滚动 */
+  .tabs {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 隐藏不重要的元素 */
+  .hide-on-mobile {
+    display: none !important;
+  }
+
+  /* 内边距调整。
+     .container 只管左右留白（= --gutter）：以前这里四边一律 16px !important，
+     把首页主体的 padding-bottom（给底部坞 + iOS 底栏让位）也压成了 16px，
+     最后一屏内容被坞盖住；Hero 的上下留白同样被抹平 */
+  .section {
+    padding: var(--neo-space-4, 16px) !important;
+  }
+
+  .container {
+    padding-left: var(--gutter) !important;
+    padding-right: var(--gutter) !important;
+  }
+
+  /* ==================== 底部导航（统一 safe-area） ==================== */
+  .bottom-nav {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: var(--neo-bg-surface-1, rgba(255, 255, 255, 0.04));
+    border-top: 1px solid var(--neo-border-default, rgba(255, 255, 255, 0.08));
+    display: flex;
+    justify-content: space-around;
+    padding: var(--neo-space-2, 8px) 0;
+    z-index: var(--neo-z-float, 20);
+    /* Neo-Noir 2.0 统一 safe-area */
+    padding-bottom: var(--neo-safe-bottom, calc(24px + env(safe-area-inset-bottom, 0px)));
+  }
+
+  .bottom-nav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--neo-font-size-xs, 13px);
+    color: var(--neo-text-tertiary, rgba(255, 255, 255, 0.48));
+  }
+
+  .bottom-nav-item.active {
+    color: var(--neo-primary);
+  }
+
+  /* 为底部导航留出空间 */
+  body.has-bottom-nav {
+    padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ==================== 超小屏幕优化（480px） ====================
+   home-refactor 已删除：该断点块内 5 条规则（.hero-actions / .hero-btn / .stat-card /
+   .login-form / .login-title）经全项目 class 用量核实，零 template 使用，纯死代码。
+   如未来确需超小屏特例，按 §3.1 在此注明原因后加回，不许新增第二处 480。 */
+
+/* ==================== 平板优化（769px~1024px） ====================
+   home-refactor 已删除：块内 .stats-grid / .hero-content 零 template 使用，纯死代码。
+   769 形态分界统一写成 @media not (--au-bp-md)，不单独命名。 */
+
+/* ==================== 横屏优化 ==================== */
+@media (max-height: 600px) and (orientation: landscape) {
+  .hero-section {
+    min-height: auto;
+    padding: var(--neo-space-5, 20px);
+  }
+
+  .modal-content {
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+}
+
+/* ==================== 触摸反馈（Neo-Noir 2.0） ==================== */
+@media (hover: none) and (pointer: coarse) {
+  button,
+  a,
+  .card,
+  .clickable {
+    -webkit-tap-highlight-color: var(--au-primary-mid);
+  }
+
+  button:active,
+  a:active,
+  .card:active {
+    opacity: 0.8;
+    transform: scale(var(--neo-scale-press, 0.98));
+  }
+
+  /* 移除悬停效果 */
+  .card:hover {
+    transform: none;
+  }
+}
+
+/* ==================== 触摸反馈 - 增强版 ==================== */
+@media (hover: none) and (pointer: coarse) {
+  /* 按钮按下态 */
+  .btn:active,
+  .btn-primary:active {
+    transform: scale(var(--neo-scale-press, 0.98));
+    opacity: 0.85;
+    transition: transform 0.1s ease, opacity 0.1s ease;
+  }
+
+  /* 链接按下态 */
+  a:active {
+    opacity: 0.7;
+  }
+
+  /* 卡片按下态 */
+  .card:active {
+    background: var(--neo-bg-surface-active, rgba(255, 255, 255, 0.12));
+  }
+
+  /* 图标按钮按下态 */
+  .btn-icon:active {
+    transform: scale(0.9);
+    background: rgba(255, 255, 255, 0.15);
+  }
+
+  /* 输入框聚焦态 */
+  input:focus,
+  select:focus,
+  textarea:focus {
+    transform: scale(0.99);
+  }
+}
+
+/* ==================== 安全区域适配（Neo-Noir 2.0 统一规范） ==================== */
+@supports (padding: max(0px)) {
+  .safe-bottom {
+    padding-bottom: var(--neo-safe-bottom, calc(24px + env(safe-area-inset-bottom, 0px)));
+  }
+
+  .safe-top {
+    padding-top: max(var(--neo-space-4, 16px), env(safe-area-inset-top, 0px));
+  }
+}
+
+/* ==================== 暗色模式（兼容变量统一指向 Aurora 令牌） ==================== */
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* 背景层：沿用 Aurora 背景层级（不再覆盖 body，保留全站氛围渐变） */
+    --bg-primary: var(--au-bg);
+    --bg-secondary: var(--au-bg-soft);
+    --bg-elevated: var(--au-surface-2);
+    --bg-elevated-hover: var(--au-surface-3);
+
+    /* 文字：沿用 Aurora 文字层级 */
+    --text-primary: var(--au-text);
+    --text-secondary: var(--au-text-2);
+    --text-tertiary: var(--au-text-3);
+
+    /* 边框：沿用 Aurora 边框令牌 */
+    --border-color: var(--au-border);
+    --border-glass: var(--au-border);
+  }
+
+  .card {
+    background: var(--neo-bg-surface-1, rgba(255, 255, 255, 0.04));
+    border-color: var(--neo-border-default, rgba(255, 255, 255, 0.08));
+  }
+
+  input,
+  select,
+  textarea {
+    background: var(--neo-bg-surface-1, rgba(255, 255, 255, 0.04));
+    border-color: var(--neo-border-default, rgba(255, 255, 255, 0.08));
+    color: var(--neo-text-primary, rgba(255, 255, 255, 0.92));
+  }
+}
+
+/* ==================== 减少动画（Neo-Noir 2.0） ==================== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transform: none !important;
+  }
+}
+
+/* ==================== 焦点样式（键盘导航 - Neo-Noir 2.0） ==================== */
+:focus-visible {
+  outline: 2px solid var(--neo-primary);
+  outline-offset: 2px;
+}
+
+/* ==================== 高对比度模式 ==================== */
+@media (prefers-contrast: high) {
+  button {
+    border: 2px solid currentColor;
+  }
+
+  .card {
+    border: 2px solid currentColor;
+  }
+}
+
+/* ==================== Neo-Noir 2.0 移动端专用样式 ==================== */
+@media (max-width: 768px) {
+  /* 统一卡片内边距 */
+  .card,
+  .status-card {
+    padding: var(--neo-card-padding, 16px);
+    border-radius: var(--neo-radius-lg, 18px);
+  }
+
+  /* 统一按钮高度 */
+  .btn {
+    height: var(--neo-btn-height-lg, 52px);
+    border-radius: var(--neo-btn-radius-lg, 18px);
+  }
+
+  /* 统一输入框 */
+  input,
+  select,
+  textarea {
+    height: var(--neo-input-height, 44px);
+    border-radius: var(--neo-input-radius, 14px);
+  }
+
+  /* 统一 Chip/筛选标签 */
+  .chip {
+    height: var(--neo-chip-height, 32px);
+    border-radius: var(--neo-chip-radius, 9999px);
+    padding: 0 var(--neo-chip-padding, 14px);
+    font-size: var(--neo-font-size-sm, 13px);
+  }
+
+  /* 统一 Badge —— 仅限小芯片（span），不波及同名的业务大卡（如原换装页的徽章墙卡片 div.badge） */
+  span.badge {
+    height: var(--neo-badge-height, 20px);
+    border-radius: var(--neo-badge-radius, 9999px);
+    padding: 0 var(--neo-badge-padding, 8px);
+    font-size: var(--neo-badge-font-size, 13px);
+  }
+}
+
+/* ==================== 移动端字号阶梯 · 写死字号收紧层（≤768px） ====================
+   2026-11-13 用户亲点「移动端字体全局偏大」。走令牌的字号已在
+   ax-tokens.css 的移动阶梯块收紧；这里收各页写死、未走令牌的
+   标题/展示字号，口径与令牌阶梯一致（页题 28 / 分组 20 / 行题 15）。
+   用 !important 是因为这些类多在 scoped 组件样式里（特异性高于
+   全局单类选择器），全局移动层必须终局生效；只限移动端断点内，
+   桌面一字不动。下半段（正文/行副/辅助/坞 12）已对齐友站，不收。 */
+@media (max-width: 768px) {
+  /* 账户框架页题与分组题（AxAccountLayout 全局样式写死 34/24） */
+  .v4-loghead h1 { font-size: 28px !important; }
+  .v4-sec-title, .pc-gtitle { font-size: 20px !important; }
+  /* 概览：会员卡套餐名 40→32（友站会员卡口径）、流量主数字 58→40、标签 19→15、分组 26→20 */
+  .ov-card__plan { font-size: 32px !important; }
+  .ov-quota__big { font-size: 40px !important; }
+  .ov-quota__label { font-size: 15px !important; }
+  .ov-sec__title { font-size: 20px !important; }
+  /* 我的（移动菜单）：组题 20→16、行 17→15（友站菜单项 15）、用户名 24→22、页题 20→18 */
+  .am-brand__title { font-size: 18px !important; }
+  .am-username { font-size: 22px !important; }
+  .am-group__title { font-size: 16px !important; }
+  .am-row, .am-logout { font-size: 15px !important; }
+  /* 团队：页题 30→26、分组 22→20、团队名 26→22 */
+  .tm-title { font-size: 26px !important; }
+  .tm-sec__title { font-size: 20px !important; }
+  .tm-teamhead__name { font-size: 22px !important; }
+  /* 片库 Hero 标题：全局收紧层保底 30（字号阶梯契约钉值，管没有组件
+     移动口径的场合）；StreamHero 组件自带移动口径 20px（友站片名墨迹
+     约 16，2026-11-14 定版），以组件 scoped !important 终局（见组件内注释） */
+  .sh-title { font-size: 30px !important; }
+  /* 订阅结算条：总价 24→20、主按钮 16→15（友站按钮约 15） */
+  .sub-settle__price b { font-size: 20px !important; }
+  .sub-settle__btn { font-size: 15px !important; }
+  /* 页题统一收 28（2026-11-15 全站排查批 3）：收藏 40／电影·剧集·日历·
+     服务器 32／搜索·订阅记录 30／隐私·许可 32（组件 ≤640 自有口径）／
+     求片 31——各页自有移动口径未入阶梯，以账号设置页 28 为标尺终局覆盖；
+     电影/剧集组件注释里的友站 30–32 量测口径让位于全站阶梯（本层为准）。
+     定价 hero 例外：40→33，与官网首页 h1 渲染值一致，不套页题 28。
+     .sr-title 必须带 .sr-page 前缀：StreamRow 行题同名类自有 22px 口径，
+     裸类覆盖会误伤片库首页行题。 */
+  .fv-h1 { font-size: 28px !important; }
+  .lb-h1 { font-size: 28px !important; }
+  .cc-h1 { font-size: 28px !important; }
+  .sv-title { font-size: 28px !important; }
+  .sv-h1 { font-size: 28px !important; }
+  .sr-page .sr-title { font-size: 28px !important; }
+  .privacy-title { font-size: 28px !important; }
+  .licenses-title { font-size: 28px !important; }
+  .rf-head h1 { font-size: 28px !important; }
+  .pricing-title { font-size: 33px !important; }
+  /* 求片反馈表单控件高（2026-11-15 全站排查批 4）：48–50 → 46（基准
+     输入 44–46／主钮 44–48）；作品搜索圆钮与图标行高随输入同高，
+     广场搜索内嵌钮（被全局 min-height 顶成 44）随输入 50→46 改
+     top 5→1 保持居中。结构不动。 */
+  .rf-form__input { height: 46px !important; }
+  .rf-submit { height: 46px !important; }
+  .rf-search__input { height: 46px !important; }
+  .rf-search__icon { height: 46px !important; }
+  .rf-search__btn { width: 46px !important; height: 46px !important; }
+  .rf-searchbar__input { height: 46px !important; }
+  .rf-searchbar__btn { top: 1px !important; }
+  .rf-filter__select--wide { height: 46px !important; }
+}

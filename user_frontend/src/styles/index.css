@@ -1,0 +1,405 @@
+/* 高对比度：三级文字提一档（原 design-tokens.css；必须在 neo-noir-tokens 之后加载才压得住它的 :root 别名） */
+@media (prefers-contrast: high) {
+  :root {
+    --text-tertiary: var(--au-text-2);
+  }
+}
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ========================================
+   Aetrix 用户门户 - 统一设计系统
+   主色：放映机琥珀 #e8a84a（「暗房影院」主题）
+   ======================================== */
+
+/* 向后兼容的旧变量映射
+   历史页面还在用这批名字（--bg-glass / --text-primary / --border-glass …）。
+   这里只做「改名」——全部指向 Aurora 令牌，绝不再定义第二套颜色：
+   一旦在兼容层里写死颜色（曾经的 `--bg-glass: rgba(20,20,20,.8)`），
+   主题换了、这两个值却留在旧色上，页面之间就会出现两种灰。 */
+:root {
+  /* 背景 */
+  --bg-primary: var(--au-bg);
+  --bg-glass: var(--au-surface);
+  --bg-glass-light: var(--au-surface-2);
+  --bg-glass-hover: var(--au-surface-3);
+
+  /* 文字 */
+  --text-primary: var(--au-text);
+  --text-secondary: var(--au-text-2);
+  --text-muted: var(--au-text-3);
+
+  /* 边框 */
+  --border-glass: var(--au-border);
+  --border-glass-light: var(--au-border);
+
+  /* 强调色：主色统一放映机琥珀，语义色各自独立
+     （旧版把「成功」也写成主色，成功提示和主按钮一个颜色，等于没有语义） */
+  --accent-primary: var(--au-primary);
+  --accent-primary-hover: var(--au-primary-strong);
+  --accent-blue: var(--au-info);        /* 仅用于信息提示，不用于主操作 */
+  --accent-blue-hover: var(--au-info);
+  --accent-green: var(--au-primary);    /* 旧名，历史上就是主色 */
+  --accent-red: var(--au-danger);
+  --accent-yellow: var(--au-warning);
+}
+
+/* 全局重置 */
+* {
+  box-sizing: border-box;
+}
+
+/* 原生控件跟随暗色：不加这一行，复选框 / 下拉 / 日期选择器 / 滚动条
+   在深色页面上会是系统浅色皮肤（白底黑字），是「页面里有几块不是自己的」的主要来源 */
+html {
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;   /* iOS 横屏不放大字号 */
+  scroll-padding-top: calc(62px + env(safe-area-inset-top, 0px));  /* 锚点跳转不被吸顶导航盖住 */
+}
+
+/* 窄屏顶栏是两行（品牌 + 滑动选项卡），锚点偏移按两行算，
+   否则跳转后的标题会被压在新多出来的那一行下面 */
+@media (max-width: 900px) {
+  html {
+    scroll-padding-top: calc(104px + env(safe-area-inset-top, 0px));
+  }
+}
+
+/* 注意：background / color 交由 Aurora 主题（aurora.css）定义，
+   这里不再覆盖，否则会盖掉全站氛围渐变 */
+body {
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100vh;
+  min-height: 100dvh;               /* 移动端地址栏收放时高度不跳 */
+  /* 这里不加 overflow-x: hidden：单轴 hidden 会让另一轴变成 auto，
+     body 变成滚动容器后，吸顶导航（position: sticky）会挂到这个不滚动的祖先上。 */
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;  /* 点击高亮交给自己的按下态 */
+}
+
+/* 图片永远不撑破容器（海报 / 图标都是外链，尺寸不可控） */
+img,
+svg,
+video {
+  max-width: 100%;
+}
+
+/* 主题切换时所有元素都有过渡效果 */
+body.theme-transition *,
+body.theme-transition *::before,
+body.theme-transition *::after {
+  transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, box-shadow 0.3s ease !important;
+}
+
+/* ========================================
+   按钮样式
+   ======================================== */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1.5rem;
+  border-radius: var(--au-r-md);
+  font-weight: 600;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: background-color var(--au-fast) var(--au-ease),
+              border-color var(--au-fast) var(--au-ease),
+              box-shadow var(--au-fast) var(--au-ease),
+              transform var(--au-fast) var(--au-ease);
+  border: none;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* 主按钮 —— ax 口径（2026-11-13 用户亲点补齐七彩＋玻璃，与 .au-btn-primary 同一套外观）：
+   彩虹渐变边框 + 玻璃栈（backdrop blur+saturate + 内高光 + 柔影）。
+   默认（深色面）：深色毛玻璃底 + 白字；浅色面（html[data-theme='light']）：淡彩粉彩底 + 黑字。 */
+.btn-primary {
+  position: relative;
+  border: 1.5px solid transparent;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  color: #ffffff;
+  box-shadow: var(--ax-shadow-sheet);
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+/* 彩虹环切（texture-tokens-3）：彩虹只走 1.5px 细环（::before mask 环切），
+   钮面只留玻璃层；浅色覆盖只换面背景，环由本处继承。 */
+.btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--ax-rainbow-border-w);
+  background: var(--ax-rainbow);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+html[data-theme='light'] .btn-primary {
+  background: var(--ax-rainbow-soft);
+  color: #111111;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    var(--ax-shadow-card-l);
+}
+
+/* v4 纸面页：.v4-scope 自带恒浅色纸面变量、不依赖 html 主题（守卫的 data-theme
+   在这些页上不作数，实测会员页 html 无 data-theme 而页面为浅色纸面）——一律浅色配方 */
+.v4-scope .btn-primary {
+  background: var(--ax-rainbow-soft);
+  color: #111111;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    var(--ax-shadow-card-l);
+}
+
+/* 禁用：彩虹退场、中性灰（同 AxButton :disabled 口径） */
+.btn-primary:disabled {
+  background: var(--au-surface-2);
+  color: var(--au-text-3);
+  box-shadow: inset 0 0 0 1px var(--au-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* 禁用态彩虹退场：环随之一并隐藏 */
+.btn-primary:disabled::before {
+  display: none;
+}
+
+/* P3：悬停态只在桌面（hover 可用 + 精确指针）生效，避免移动端触摸 :hover 粘滞 */
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover {
+    filter: brightness(1.08);
+  }
+}
+
+/* 主按钮按下态 */
+.btn-primary:active {
+  transform: scale(var(--ax-press-scale));
+}
+
+/* 幽灵按钮 */
+.btn-ghost {
+  background: transparent;
+  color: var(--au-text-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-ghost:hover {
+    background: var(--au-surface-2);
+    color: var(--au-text);
+  }
+}
+
+/* 键盘焦点：统一走品牌色环（鼠标点击不会出现轮廓） */
+.btn:focus-visible {
+  outline: 2px solid var(--au-primary);
+  outline-offset: 2px;
+}
+
+/* 按钮禁用状态 */
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 按下时不要在触屏上留下“粘住”的悬停样式 */
+@media (hover: none) {
+  .btn-primary:hover,
+  .btn-ghost:hover {
+    transform: none;
+  }
+}
+
+/* ========================================
+   卡片样式
+   ======================================== */
+
+.card {
+  background: var(--au-surface);
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+  padding: 1.5rem;
+  /* ui/beautify-20261018：悬停上浮（DESIGN.md §5-4：只许 transform/opacity；不许加阴影） */
+  transition: transform var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease);
+}
+/* P3-5：悬停提升只在桌面（hover 可用 + 精确指针）生效，避免移动端触摸 :hover 粘滞 */
+@media (hover: hover) and (pointer: fine) {
+  .card:hover {
+    transform: translateY(-2px);
+    border-color: var(--au-border-strong);
+  }
+}
+
+
+
+/* ========================================
+   输入框样式
+   ======================================== */
+
+.input {
+  width: 100%;
+  padding: 0.75rem 1rem;
+  background: var(--au-input-bg);
+  border: 1px solid var(--au-input-border);
+  border-radius: var(--au-r-md);
+  color: var(--au-text);
+  font-family: inherit;
+  font-size: 0.875rem;
+  transition: border-color var(--au-fast) var(--au-ease),
+              box-shadow var(--au-fast) var(--au-ease);
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--au-text-4);
+}
+
+.input:focus {
+  border-color: var(--au-border-focus);
+  box-shadow: 0 0 0 3px var(--au-primary-soft);
+}
+
+.input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ========================================
+   动画
+   ======================================== */
+
+/* 动画（脉冲 / 抖动 / 骨架屏扫光：SignalView、骨架屏在用，保留） */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-5px);
+  }
+  75% {
+    transform: translateX(5px);
+  }
+}
+
+
+/* 按压反馈工具类（opt-in）
+   只给真实可点、且自身没有任何 :active 反馈的元素挂载。
+   已有 :active 的组件（Button / IconButton / MediaCard / ListItem / Chip /
+   SegmentedControl / StatCard 等）不要叠加，避免双重缩放。
+   reduced-motion 下 --neo-scale-press=1、--neo-duration-fast=0ms，自动无缩放。 */
+.au-pressable {
+  transition: transform var(--neo-duration-fast, 150ms) var(--neo-ease-default, cubic-bezier(0.4, 0, 0.2, 1));
+}
+.au-pressable:active {
+  transform: scale(var(--neo-scale-press, 0.98));
+}
+
+/* ========================================
+   加载状态
+   ======================================== */
+
+/* R34：全局 .spinner/.spinner-lg 已删（全仓 0 引用；LoginView 转圈是本地 scoped .spinner + au-spin，自包含） */
+
+/* R27：.loading-overlay 死样式已删（全仓 0 引用） */
+
+/* ========================================
+   工具类
+   ======================================== */
+
+/* 文字颜色（R34：旧文本色类全仓 0 引用，已删） */
+
+
+
+/* 隐藏滚动条但保留功能（R34：全仓 0 引用，已删） */
+
+/* 自定义滚动条（WebKit + Firefox 同一口径） */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--au-border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--au-border-strong);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 235, 220, 0.24);
+}
+
+/* 选择文本样式 */
+::selection {
+  background: var(--au-primary-soft);
+  color: var(--au-text);
+}
+
+/* 键盘焦点（鼠标点击不触发轮廓） */
+:focus-visible {
+  outline: 2px solid var(--au-primary);
+  outline-offset: 2px;
+}
+
+/* ========================================
+   动效降级
+   “减少动态效果”是系统级无障碍开关：轮播/入场动画/悬停位移都得停下来。
+   ======================================== */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .page-enter-active,
+  .page-leave-active,
+  body.theme-transition *,
+  body.theme-transition *::before,
+  body.theme-transition *::after {
+    transition: none !important;
+  }
+}
+
+/* ========================================
+   响应式
+   ======================================== */
+
+@media (max-width: 768px) {
+  .btn {
+    padding: 0.625rem 1.25rem;
+    font-size: 0.8125rem;
+  }
+
+  .card {
+    padding: 1rem;
+  }
+}

@@ -1,0 +1,681 @@
+/* 元数据来源页：v2.54 暗房影院——卡片换成 SectionCard，颜色 / 圆角只走 --au-* 令牌。
+   注意这是**全局**样式表（被 MetadataSources.vue import），所有规则都挂在 .ms-* 前缀下。
+   受控例外登记（后台一期批 4）：本文件登记为页面级 CSS 受控例外，不收编进
+   styles/ 全局层——须以特异性压过 SectionCard 的 scoped 样式。约束与登记表
+   见 scripts/check_frontend_tokens.py 的 ADMIN_PAGE_CSS_REGISTERED，结论见
+   docs/design/20261119-admin-page-css-exceptions.md。 */
+.ms-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+/* SectionCard 的内容区竖排留缝：SectionCard 的样式是 scoped（0,2,0），这里多挂一层 .ms-grid 稳赢 */
+.ms-grid .ms-card > .au-section__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 加载骨架：几条细长条，代替「加载中…」一行字 */
+.ms-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ms-skeleton .au-skeleton {
+  height: 14px;
+  border-radius: var(--au-r-sm);
+}
+.ms-skeleton .au-skeleton:nth-child(2) { width: 82%; }
+.ms-skeleton .au-skeleton:nth-child(3) { width: 64%; }
+
+/* 补全进度：五个 StatTile */
+.ms-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ms-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+.ms-stat-skeleton {
+  height: 74px;
+  border-radius: var(--au-r-lg);
+}
+
+/* 手动绑定的步骤小标题：琥珀眉题 */
+.ms-step {
+  margin-top: 4px;
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: var(--au-primary);
+}
+
+/* 折叠按钮的小箭头 */
+.ms-chevron {
+  margin-right: 2px;
+  transition: transform var(--au-fast) var(--au-ease);
+  transform: rotate(-90deg);
+}
+.ms-chevron.is-open { transform: none; }
+
+/* 补全进度要放下两排阶段耗时：整行 */
+.ms-card-wide {
+  grid-column: 1 / -1;
+}
+
+.ms-hint {
+  margin: 0;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+  line-height: 1.8;
+}
+
+.ms-alert {
+  margin: 0;
+}
+
+/* 密钥池 / 镜像表：列少、字短，不用横向滚动 */
+.ms-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ax-fs-aux-sm);
+}
+
+.ms-table th {
+  text-align: left;
+  font-size: var(--ax-fs-micro);
+  letter-spacing: 0.04em;
+  font-weight: var(--font-weight-medium);
+  color: var(--au-text-3);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--au-border);
+  white-space: nowrap;
+}
+
+.ms-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--au-border);
+  vertical-align: top;
+}
+
+.ms-table tr:last-child td {
+  border-bottom: none;
+}
+
+.ms-sub {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--au-border);
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-2);
+  font-weight: var(--font-weight-medium);
+}
+
+/* .mono 是全局已有的等宽字体类（index.css），这里不重复定义 */
+
+.ms-facts .fact.warn {
+  color: var(--au-warning);
+}
+
+.ms-hint.ms-block {
+  margin-top: 6px;
+}
+
+.ms-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 单个带标签的数值设置（豆瓣请求间隔等）：标签 · 控件 · 说明，窄屏自动换行；
+   以前没有这条样式，三段挤在一行里没有间距 */
+.ms-field {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.ms-field-label {
+  font-size: var(--ax-fs-aux);
+  font-weight: 500;
+  color: var(--au-text-2);
+}
+.ms-field .ms-hint {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.ms-results {
+  margin-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--ax-fs-aux-sm);
+  line-height: 1.7;
+}
+
+.ms-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+/* 「事实小标签」：与 EmbyAdmin 的 .fact 同一套值，但挂在 .ms-facts 下面——
+   这个样式表是全局引入的，不能让 .fact 裸奔到其它页去 */
+.ms-facts .fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-2);
+}
+
+.ms-facts .fact.ok {
+  color: var(--au-success);
+}
+
+.ms-facts .fact.danger {
+  color: var(--au-danger);
+}
+
+/* ==================== 多源元数据（Phase 6b） ==================== */
+
+/* 小节标题里的图标与文字对不齐，用行内基线微调 */
+.ms-sub svg {
+  vertical-align: -2px;
+  margin-right: 2px;
+}
+
+/* 小节下方的状态文案：.warn / .danger 全局没有同名类，挂在本页下 */
+.ms-hint.warn {
+  color: var(--au-warning);
+}
+
+.ms-hint.danger {
+  color: var(--au-danger);
+}
+
+.ms-block {
+  margin-top: 8px;
+}
+
+/* 两个总开关并排：窄屏自动竖排 */
+.ms-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.ms-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 260px;
+  flex: 1 1 260px;
+}
+
+.ms-switch-title {
+  font-size: var(--ax-fs-aux);
+  font-weight: var(--font-weight-medium);
+  color: var(--au-text);
+}
+
+/* 二级开关：总开关的子项，缩进 + 徽标，不再与总开关平级 */
+.ms-switch-sub {
+  margin-left: 28px;
+  padding-left: 14px;
+  border-left: 2px solid var(--au-border);
+}
+
+.ms-sub-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: var(--ax-fs-micro);
+  font-weight: var(--font-weight-medium);
+  color: var(--au-text-2);
+  background: var(--au-primary-soft);
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-full);
+  vertical-align: 1px;
+}
+
+/* 源表：位次、开关、限速、密钥、操作五列 */
+.ms-table-order td {
+  vertical-align: middle;
+}
+
+/* 卡片模式下的字段名（「限速」「密钥」「操作」）：桌面端表头已经写了，隐藏；
+   卡片模式下没有表头，不写就得猜哪个数字框是限速。 */
+.ms-cell-label {
+  display: none;
+}
+
+/* 关掉的源：整行压暗，但文字仍可读（不是隐藏） */
+.ms-table-order tr.ms-off td {
+  opacity: 0.55;
+}
+
+.ms-order-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ms-pos {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--au-r-sm);
+  background: var(--au-primary-soft);
+  color: var(--au-text);
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.ms-order-btns {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ms-source-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--font-weight-medium);
+  color: var(--au-text);
+}
+
+.ms-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 逐源密钥池：展开在表格下方，标题在上 */
+.ms-keypanel-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
+  border: 1px solid var(--ax-glass-border);
+  border-radius: var(--au-r-md);
+  background: var(--ax-glass-d);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+html[data-theme='light'] .ms-keypanel-inner {
+  background: var(--ax-glass-l);
+  border-color: var(--ax-glass-border-l);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+}
+
+/* 表格单元格里的一行说明：不能拿 .ms-sub（有分隔线），单独一个类 */
+.ms-note {
+  margin-top: 2px;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+  line-height: 1.7;
+  white-space: normal;
+}
+
+.ms-note.warn {
+  color: var(--au-warning);
+}
+
+/* key 申请入口：直接跳官方页面，不让管理员去搜索引擎里找 */
+.ms-apply-link:hover { color: var(--au-primary-strong); }
+
+.ms-apply-link {
+  display: inline-block;
+  margin-top: 2px;
+  color: var(--au-primary);
+  word-break: break-all;
+}
+
+.ms-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-2);
+  font-weight: var(--font-weight-medium);
+}
+
+.ms-key-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--ax-fs-aux-sm);
+}
+
+/* 试采集结果 */
+.ms-probe {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-probe-value {
+  color: var(--au-text-2);
+  word-break: break-word;
+  max-width: 720px;
+}
+
+@media (max-width: 900px) {
+  .ms-grid {
+    grid-template-columns: 1fr;
+  }
+  .ms-table {
+    display: block;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .ms-actions .el-input {
+    width: 100% !important;
+  }
+  /* 源表在窄屏要保留可读的换行：位次/开关/限速三列很窄，不横向滚会挤成一团 */
+  .ms-table-order {
+    white-space: normal;
+  }
+  .ms-table-order td,
+  .ms-table-order th {
+    min-width: 0;
+  }
+  .ms-switch {
+    min-width: 0;
+  }
+  .ms-probe-value {
+    max-width: 100%;
+  }
+}
+
+/* ==================== 手机：源表改卡片（<768px） ====================
+   源表有六列（顺序/源名/参与/限速/密钥/操作），在 375px 宽里要么横向滚、
+   要么把「去密钥池」这种字截成「去密钥…」。两种都让人以为东西坏了。
+
+   这里把每一行改读成一张卡片：
+     上行 = 序号 + 源名（描述在名字下方）+ 参与开关
+     下行 = 限速输入 + 密钥状态 + 操作按钮
+   **文字一律不截断**：宁可换行，不缺字。桌面端（>=768px）完全不受影响。
+
+   用 flex-wrap 而不是 grid：grid 的两行会**共用列宽**（序号格与限速格抢同一列），
+   在窄屏会把源名挤成一条缝。flex 的换行按实际可用宽度算，窄了就多折一行，
+   只会变高、不会变窄。 */
+@media (max-width: 767px) {
+  .ms-table-order {
+    display: block;
+    white-space: normal;
+    overflow: visible;
+  }
+  .ms-table-order thead {
+    display: none;
+  }
+  .ms-table-order tbody {
+    display: block;
+  }
+  .ms-table-order tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 10px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
+    border: 1px solid var(--ax-glass-border);
+    border-radius: var(--au-r-md);
+    background: var(--ax-glass-d);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
+    backdrop-filter: var(--ax-glass-filter);
+    -webkit-backdrop-filter: var(--ax-glass-filter);
+  }
+  html[data-theme='light'] .ms-table-order tr {
+    background: var(--ax-glass-l);
+    border-color: var(--ax-glass-border-l);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  }
+  .ms-table-order td {
+    display: block;
+    padding: 0;
+    border: none;
+    vertical-align: middle;
+  }
+  /* 上行三格：序号 / 源名 / 开关 */
+  .ms-table-order td:nth-child(1) { flex: 0 0 auto; }
+  /* flex-basis 140px：够一行时它占满剩余空间；不够时先让位给开关，名字宁可折行 */
+  .ms-table-order td:nth-child(2) { flex: 1 1 140px; min-width: 0; }
+  .ms-table-order td:nth-child(3) { flex: 0 0 auto; margin-left: auto; }
+  /* 下行三格：限速 / 密钥 / 操作 */
+  .ms-table-order td:nth-child(4) { flex: 0 0 auto; }
+  .ms-table-order td:nth-child(5) { flex: 1 1 90px; min-width: 0; }
+  .ms-table-order td:nth-child(6) { flex: 0 0 auto; margin-left: auto; }
+
+  .ms-cell-label {
+    display: block;
+    font-size: var(--ax-fs-micro);
+    color: var(--au-text-3);
+    line-height: 1.4;
+  }
+
+  /* 源名允许换行（源名 + 「中文强」标签），描述跟在名字下方 */
+  .ms-source-name {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  /* 限速输入给固定宽：el-input 默认 width:100%，会反过来把这一格擑宽、把同行挤下去 */
+  .ms-rate-cell .el-input {
+    width: 104px;
+  }
+  /* 密钥状态文字：不截断，宁可换行 */
+  .ms-keys-cell {
+    font-size: var(--ax-fs-aux-sm);
+    line-height: 1.6;
+  }
+  /* 操作按钮：宁可换行也不截字（「去密钥池」四个字必须看得全） */
+  .ms-row-ops {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .ms-row-ops .el-button {
+    white-space: nowrap;
+  }
+}
+
+/* 手动绑定 TMDB：搜索结果选中态 */
+.ms-result.is-selected {
+  background: var(--au-primary-soft);
+  border-radius: var(--au-r-sm);
+  padding: 2px 8px;
+}
+
+/* 绑定确认弹窗：确认文案 + 补全范围 radio（窄屏 radio 换行不挤） */
+.bind-confirm-text {
+  margin: 0;
+  line-height: 1.7;
+}
+
+.bind-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .bind-mode {
+    align-items: flex-start;
+  }
+  .bind-mode .el-radio-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .bind-mode .el-radio {
+    margin-right: 0;
+  }
+}
+
+/* 元数据锁定（P3，Emby 式）：锁定行视觉区分——名字后小锁标 + 行内锁定按钮 */
+.ms-result .ms-result-name {
+  display: inline-flex;
+  align-items: center;
+}
+.ms-result .lock-mark {
+  color: var(--au-warning);
+  margin-left: 4px;
+  flex: none;
+}
+.ms-result.is-locked .ms-result-name {
+  color: var(--au-text-2);
+}
+.ms-result .lock-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+@media (max-width: 767px) {
+  /* 移动端：锁定按钮不小于 44px 触控目标，<768px 时正常显示 */
+  .ms-result .lock-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 14px;
+    font-size: var(--ax-fs-caption);
+  }
+}
+/* 手动绑定 TMDB · 第二步：TMDB 候选卡片墙（Emby 式手动识别） */
+.tmdb-candidates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.tmdb-candidate {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
+  border: 1px solid var(--ax-glass-border);
+  border-radius: var(--au-r-md);
+  background: var(--ax-glass-d);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+html[data-theme='light'] .tmdb-candidate {
+  background: var(--ax-glass-l);
+  border-color: var(--ax-glass-border-l);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+}
+
+.tmdb-poster {
+  flex: 0 0 72px;
+  width: 72px;
+}
+
+.tmdb-poster img {
+  display: block;
+  width: 72px;
+  height: 108px;
+  object-fit: cover;
+  border-radius: calc(var(--au-r-sm) / 2);
+  background: var(--au-violet-soft);
+}
+
+.tmdb-poster-empty {
+  width: 72px;
+  height: 108px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(var(--au-r-sm) / 2);
+  background: var(--au-violet-soft);
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux-sm);
+  text-align: center;
+}
+
+.tmdb-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tmdb-title {
+  font-size: var(--ax-fs-aux);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tmdb-meta {
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+}
+
+/* 简介只露两行，hover 显示全文（title 属性兜底） */
+.tmdb-overview {
+  margin: 0;
+  font-size: var(--ax-fs-aux-sm);
+  line-height: 1.6;
+  color: var(--au-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tmdb-info .el-button {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+.tmdb-manual-toggle {
+  margin-top: 10px;
+}
+
+/* 移动端（<768px）：候选墙单列，卡片内图片和文字上下排 */
+@media (max-width: 767px) {
+  .tmdb-candidates {
+    grid-template-columns: 1fr;
+  }
+  .tmdb-candidate {
+    flex-direction: column;
+  }
+  .tmdb-poster,
+  .tmdb-poster img,
+  .tmdb-poster-empty {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 2 / 3;
+    max-height: 320px;
+
+  }
+}
+
+/* Batch D 入口收敛：卡片内互链 */
+.ms-link { color: var(--au-accent); font-weight: 700; text-decoration: none; }
+.ms-link:hover { text-decoration: underline; }

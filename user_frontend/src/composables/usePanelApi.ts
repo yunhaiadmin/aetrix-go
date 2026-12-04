@@ -1,0 +1,105 @@
+import api from '@/api/index'
+import { toUserMessage } from '@/utils/toUserMessage'
+
+/**
+ * v4 面板 API 封装（PR-2 地基）
+ * 后端 envelope 为 {code: 0, msg, data}（与老接口 {code: 200} 不同，
+ * 全局拦截器只解 code===200，这里单独处理 code===0）。
+ * 全部接口需要登录（Bearer token 由全局拦截器自动带）。
+ */
+
+export interface PanelEnvelope<T> {
+  code: number
+  msg: string
+  data: T
+}
+
+function unwrap<T>(res: unknown): T {
+  const r = res as PanelEnvelope<T> | T | null
+  if (r && typeof r === 'object' && 'code' in r) {
+    if ((r as PanelEnvelope<T>).code !== 0) {
+      throw new Error((r as PanelEnvelope<T>).msg || 'panel api error')
+    }
+    return (r as PanelEnvelope<T>).data
+  }
+  return r as T
+}
+
+/** 服务器页：连接状态 / 任务 / 媒体库 / 入库趋势 */
+export interface ServerVitals {
+  status?: string
+  level?: string
+  backlog?: number
+  version?: string
+  [k: string]: unknown
+}
+
+export interface EcoItem {
+  library_id: number
+  name: string
+  count: number
+  [k: string]: unknown
+}
+
+export interface RadarTask {
+  key: string
+  name: string
+  active: boolean
+  [k: string]: unknown
+}
+
+export interface GrowthDay {
+  date: string
+  weekday: string
+  count: number
+  [k: string]: unknown
+}
+
+export interface ServerData {
+  vitals?: ServerVitals
+  eco?: EcoItem[]
+  radar_tasks?: RadarTask[]
+  growth?: GrowthDay[]
+  is_admin?: boolean
+  [k: string]: unknown
+}
+
+async function get<T>(url: string): Promise<T> {
+  const res = await api.get(url)
+  return unwrap<T>(res)
+}
+
+async function post<T>(url: string, body?: unknown): Promise<T> {
+  const res = await api.post(url, body)
+  return unwrap<T>(res)
+}
+
+async function put<T>(url: string, body?: unknown): Promise<T> {
+  const res = await api.put(url, body)
+  return unwrap<T>(res)
+}
+
+export const panelApi = {
+  /** 通知偏好：三类 TG 私聊开关（只管 Telegram，站内信照常） */
+  notifyPrefsGet: () => get<{ seek: boolean; expiry: boolean }>('/api/panel/notify-prefs'),
+  /** 通知偏好：更新一类（其余类别不传即不变） */
+  notifyPrefsSet: (patch: Partial<{ seek: boolean; expiry: boolean }>) =>
+    put<{ seek: boolean; expiry: boolean }>('/api/panel/notify-prefs', patch),
+  /** 服务器状态 */
+  server: () => get<ServerData>('/api/panel/server'),
+}
+
+/**
+ * 错误文案人话化（Batch G 收敛：横切能力只许一套实现）
+ *
+ * 本函数保留签名做兼容壳，实际翻译全部收敛到 `toUserMessage`：
+ * 后端人话 detail 透传、英文技术信息按场景映射、其余走加载兜底。
+ */
+export function humanizeError(e: unknown): string {
+  return toUserMessage(e, 'loadFailed')
+}
+
+/** 特性开关：VITE_PANEL_V4_ENABLED=0 时回退老首页；默认开 */
+export function isPanelV4Enabled(): boolean {
+  return import.meta.env.VITE_PANEL_V4_ENABLED !== '0'
+}
