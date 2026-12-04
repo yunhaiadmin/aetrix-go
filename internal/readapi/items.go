@@ -610,6 +610,43 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 	}
 
+	// ---- 投影分支·DatePlayed（后端长期优化第三步） ----
+	// 只接管 B/D 形态的库内子集：普通库 ParentId＋递归＋类型恰为
+	// Episode＋SortBy=DatePlayed 降序单键＋无搜索/无 id 集/无 facet
+	// 与用户态过滤。live 语义见 projectionDatePlayedPage 的注释：
+	// 已播段按 last_played_at DESC、未播段按 item_id ASC（不是
+	// SortName——未播行排序键全 NULL、只剩 i.id ASC 决胜）。
+	// 形态外的请求一律走下方原分支，逐字不变；形态内投影不可用
+	// 时回 ok=false 同样回落。
+	if projLibID != nil && recursive && explicitTypes && desc && !randomSort &&
+		len(includeTypes) == 1 && len(mapTypes(includeTypes)) == 1 &&
+		mapTypes(includeTypes)[0] == "episode" &&
+		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
+		search == "" && len(ids) == 0 && !hasProv &&
+		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
+		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
+		len(ratingValues) == 0 && len(tagNames) == 0 && len(filters) == 0 &&
+		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" &&
+		dynamicJoin == "" && !dynamicRankOrder {
+		if pageIDs, ptotal, phasMore, ok := s.projectionDatePlayedPage(ctx, *projLibID, user.ID, start, limit, wantTotal); ok {
+			page := make([]*Item, 0, len(pageIDs))
+			if len(pageIDs) > 0 {
+				byID, err := s.store.itemsByIDs(ctx, pageIDs)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				for _, id := range pageIDs {
+					if it := byID[id]; it != nil {
+						page = append(page, it)
+					}
+				}
+			}
+			res := buildResult(page, ptotal, phasMore)
+			s.fillListMediaSources(ctx, r, user, dc, res)
+			return res, nil
+		}
+	}
+
 	// ---- 搜索分支 ----
 	if search != "" && !randomSort {
 		var total int64
