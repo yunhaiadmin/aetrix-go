@@ -402,7 +402,7 @@ func (e *Env) playSignal(ctx context.Context, it *Item) bool {
 		var followed bool
 		err = e.Pool.QueryRow(ctx, `
 			SELECT EXISTS(SELECT 1 FROM emby_series_follows
-				WHERE series_id=$1 AND status='active')`, sid).Scan(&followed)
+				WHERE series_item_id=$1 AND status='active')`, sid).Scan(&followed)
 		return err == nil && followed
 	default:
 		has, err := signal(it.ID())
