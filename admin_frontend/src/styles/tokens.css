@@ -1,0 +1,249 @@
+/**
+ * Aetrix Admin —— 设计令牌 v6（暗房影院别名层）
+ *
+ * v6：颜色 / 表面 / 文字 / 边框 / 圆角 / 阴影 / 字体**不再在本文件定义值**，
+ * 全部映射到 aurora.css 的 --au-*（与用户端同名同值），只保留历史名字做兼容；
+ * 间距、字号、字重、z-index、尺寸等与主题无关的刻度仍是字面量。
+ * 新代码请直接用 --au-*；下面是 v5 时代的说明，保留备查。
+ *
+ * —— 以下为 v5 原注释 ——
+ *
+ * v5 的三条原则（对应上一版被吐槽的问题）：
+ * 1. **文字一律用实色**，不再用「半透明白」叠在深色上——透明叠色会让小字号标签
+ *    （小字号 form-hint 类标签）实际对比度掉到 2~3:1，就是「字体看不清」的根因。
+ *    下面每个文字色都按 WCAG AA（正文 ≥4.5:1）挑过，注释里标了大致对比度。
+ * 2. **表面（surface）分层**：app → surface → card → elevated → inset，各层都有
+ *    明确用途，页面不再各自调 rgba 背景色，视觉才会统一。
+ * 3. **旧变量名全部保留**（--bg-card / --text-muted / --border-subtle …）作为别名，
+ *    历史页面的样式不会因为这次重命名而失效。
+ */
+
+:root {
+  /* ==================== 间距（4pt 栅格） ==================== */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+
+  /* ==================== 圆角（v2.42.4 对齐用户端：卡片统一 16px） ==================== */
+  --radius-xs: 6px;
+  --radius-sm: var(--au-r-sm);
+  --radius-md: var(--au-r-md);
+  --radius-lg: var(--au-r-lg);
+  --radius-xl: var(--au-r-xl);
+  --radius-full: var(--au-r-full);
+
+  /* ==================== 字体 ==================== */
+  --font-sans: var(--au-font-sans);
+  /* 衬线展示字（页标题 / 区块标题 / 品牌字）：系统宋体栈，与用户端一致，不外链 */
+  --font-serif: var(--au-font-serif);
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
+    'Liberation Mono', monospace;
+
+  /* 字阶（批 0 地基，2026-11-18）：与用户端 --ax-fs-* 梯队同值的档改走令牌，
+     本层只保留历史名做别名。与梯队对不上的三档暂留字面量（后续批次逐处归档）：
+     xl 17px（梯队只有 16/18）、2xl 20px（只有 18/24）、4xl 30px（只有 32）；
+     3xl 24px 虽与 --ax-fs-h3 同值，但该令牌带用户端移动阶梯覆盖
+     （≤768px 变 20px），后台不跟随移动阶梯，故同样留字面量。 */
+  --font-size-xs: var(--ax-fs-aux-sm);
+  --font-size-sm: var(--ax-fs-aux);
+  --font-size-md: var(--ax-fs-caption);
+  --font-size-lg: var(--ax-fs-body);
+  --font-size-xl: 17px;
+  --font-size-2xl: 20px;
+  --font-size-3xl: 24px;
+  --font-size-4xl: 30px;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.55;
+  --line-height-relaxed: 1.7;
+
+  /* 中文小字行高要留够，否则字挤在一起显得很脏 */
+  --tracking-wide: 0.02em;
+
+  /* ==================== 表面层（→ Aurora） ==================== */
+  --bg-app: var(--au-bg);             /* 最底层画布：暖黑 / 奶油纸 */
+  --bg-surface: var(--au-bg-soft);    /* 侧边栏 / 弹窗页脚 */
+  --bg-card: var(--au-surface);       /* 卡片 */
+  --bg-elevated: var(--au-surface-2); /* 弹层 / 抽屉 / 默认按钮 */
+  --bg-inset: var(--au-bg-soft);      /* 内嵌区（表头、代码块、空状态） */
+  --bg-hover: var(--au-violet-soft);  /* 中性暖灰悬停底 */
+  --bg-active: var(--au-primary-soft);
+  --bg-overlay: var(--au-scrim);
+
+  /* 名称兼容（历史页面大量引用） */
+  --bg-primary: var(--bg-app);
+  --bg-glass: var(--au-violet-soft);
+  --bg-glass-light: var(--au-violet-soft);
+  --bg-glass-hover: var(--au-track);
+  --bg-input: var(--au-input-bg);
+
+  /* ==================== 边框（发丝线） ==================== */
+  --border-subtle: var(--au-border);
+  --border-default: var(--au-border);
+  --border-strong: var(--au-border-strong);
+  --border-focus: var(--au-border-focus);
+  --border-color: var(--border-default);
+  --border-color-light: var(--border-subtle);
+
+  /* ==================== 文字（暖白 / 深墨） ==================== */
+  --text-primary: var(--au-text);
+  --text-secondary: var(--au-text-2);
+  --text-tertiary: var(--au-text-3);
+  --text-muted: var(--au-text-3);
+  --text-faint: var(--au-text-4);
+  --text-inverse: var(--au-on-primary);
+
+  /* ==================== 主色：放映机琥珀 ==================== */
+  /* Batch D 深链色：各页「去唯一写入口」的跳转链接统一用色（与各处 fallback #b45309 同值，定义后契约检查通过） */
+  --au-accent: #b45309;
+  --primary: var(--au-primary);
+  --primary-hover: var(--au-primary-strong);
+  --primary-active: var(--au-primary-deep);
+  --primary-bg: var(--au-primary-soft);
+  --primary-soft: var(--au-primary-soft);
+  --primary-border: var(--au-primary-border);
+  --primary-glow: var(--au-primary-glow);
+  --primary-on: var(--au-on-primary);
+
+  /* 暗房影院只有一支强调色：紫 / 粉收成中性暖灰与深琥珀 */
+  --violet: var(--au-violet);
+  --pink: var(--au-pink);
+  --gradient-brand: var(--au-primary);
+  --gradient-brand-hover: var(--au-primary-strong);
+  --gradient-warm: var(--au-warning);
+
+  /* ==================== 语义色（降饱和暖调） ==================== */
+  --success: var(--au-success);
+  --success-strong: var(--au-success);
+  --success-bg: var(--au-success-soft);
+  --success-border: var(--au-success-border);
+  --success-on: var(--au-on-primary);
+  --warning: var(--au-warning);
+  --warning-strong: var(--au-primary-strong);
+  --warning-bg: var(--au-warning-soft);
+  --warning-border: var(--au-warning-border);
+  --warning-on: var(--au-on-warning);
+  --danger: var(--au-danger);
+  --danger-strong: var(--au-danger);
+  --danger-bg: var(--au-danger-soft);
+  --danger-border: var(--au-danger-border);
+  --danger-on: var(--au-on-primary);
+  --info: var(--au-info);
+  --info-strong: var(--au-info);
+  --info-bg: var(--au-info-soft);
+  --info-border: var(--au-info-border);
+  --info-on: var(--au-on-primary);
+
+  /* 兼容旧命名 */
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-error: var(--danger);
+  --color-info: var(--info);
+
+  /* ==================== 阴影（克制，无发光） ==================== */
+  --shadow-xs: var(--au-shadow-1);
+  --shadow-sm: var(--au-shadow-1);
+  --shadow-md: var(--au-shadow-2);
+  --shadow-lg: var(--au-shadow-2);
+  --shadow-card: none;
+  --shadow-glow: var(--au-shadow-glow);
+
+  /* ==================== 过渡 ==================== */
+  --ease: var(--au-ease);
+  --transition-fast: 0.14s var(--ease);
+  --transition-base: 0.2s var(--ease);
+  --transition-normal: 0.2s var(--ease);
+  --transition-slow: 0.3s var(--ease);
+
+  /* ==================== 尺寸 ==================== */
+  /* 侧栏宽钉死（批 0 收口 P8）：原字面量 240px 与 ax-admin.css 的 250px 双值
+     并存、靠引入顺序定胜负；现两处同走统一令牌 --ax-sidebar-w（250px，
+     即此前实际生效值，零视觉变化） */
+  --sidebar-w: var(--ax-sidebar-w);
+  --header-h: 56px;
+  --control-h: 36px;
+  --touch-target-min: 44px;
+  --list-item-min: 52px;
+
+  /* ==================== Z-index ==================== */
+  --z-base: 0;
+  --z-float: 20;
+  --z-dropdown: 40;
+  --z-sticky: 60;
+  --z-overlay: 80;
+  --z-modal: 100;
+  --z-toast: 120;
+
+  /* ==================== 兼容别名 ==================== */
+  --brand-primary: var(--primary);
+  --brand-primary-hover: var(--primary-hover);
+  --brand-primary-dark: var(--primary-active);
+  --brand-primary-light: var(--primary-bg);
+  --brand-secondary: var(--violet);
+  --brand-secondary-dark: var(--au-primary-deep);
+
+  --color-bg-primary: var(--bg-app);
+  --color-bg-secondary: var(--bg-surface);
+  --color-bg-card: var(--bg-card);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-text-muted: var(--text-muted);
+  --color-border: var(--border-default);
+
+  --glass-gradient: linear-gradient(var(--bg-glass), var(--bg-glass));
+  --glass-gradient-strong: linear-gradient(var(--bg-glass-hover), var(--bg-glass-hover));
+}
+
+/* ==================== 仪表数字（v2.42.4，纸片人做法） ====================
+   KPI/统计类数字统一走 .stat-num：等宽字体 + tabular-nums + 800 字重，
+   「仪表感」全站一致；各视图只负责套自己的字号与功能色 */
+.stat-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+/* ==================== 语义工具类 ==================== */
+.bg-success { background-color: var(--success-bg); }
+.bg-warning { background-color: var(--warning-bg); }
+.bg-danger { background-color: var(--danger-bg); }
+.bg-info { background-color: var(--info-bg); }
+.bg-primary { background-color: var(--primary-bg); }
+
+.text-success { color: var(--success); }
+.text-warning { color: var(--warning); }
+.text-danger { color: var(--danger); }
+.text-info { color: var(--info); }
+.text-primary { color: var(--primary); }
+
+.muted { color: var(--text-muted); }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+.touch-feedback {
+  transition: transform var(--transition-fast), opacity var(--transition-fast);
+}
+
+.touch-feedback:active {
+  transform: scale(0.98);
+  opacity: 0.9;
+}
+
+/* ==================== 白日模式 ====================
+   不再在这里单独调色：上面每个变量都映射到 --au-*，而 aurora.css 的
+   html[data-theme='light'] 块整体切成「影院大厅」奶油纸色——与用户端同一套值。 */

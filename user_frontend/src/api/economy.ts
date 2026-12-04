@@ -1,0 +1,396 @@
+/**
+ * 经济系统与邀请返利 API（backend/api/economy.py + invitation.py）
+ */
+import api from './index'
+import type {
+  MySubscription, Announcement, WatchStats, MediaSeekRequest, MediaSeekQuota,
+  Ticket, MyPlaybackSession,
+} from './index'
+import type { EmbyItem } from './emby'
+
+/**
+ * 首页聚合接口：一次请求取回首屏 9 项数据（backend/api/home_summary.py）
+ *
+ * 原来是 9 个并发请求，浏览器同源 HTTP/1.1 只有 6 条并发上限，要分两波排队，
+ * 骨架屏要熬两轮 RTT。合并成一个后首屏只剩一轮往返。
+ *
+ * 字段与原 9 个接口逐一对应（types 直接复用），服务端逐项独立容错：
+ * 任一项失败只把该字段置 null，其余照常，前端各归各的降级。
+ */
+export interface HomeSummary {
+  invite: MyInviteInfo | null
+  subscriptions: MySubscription[] | null
+  announcements: Announcement[] | null
+  stats: WatchStats | null
+  media_seek: { requests: MediaSeekRequest[]; quota: MediaSeekQuota } | null
+  tickets: Ticket[] | null
+  sessions: { sessions: MyPlaybackSession[] } | null
+}
+
+export const homeApi = {
+  summary: () => api.get<never, HomeSummary>('/api/user/home/summary'),
+}
+
+// ==================== 类型 ====================
+
+
+export interface SubscriptionPlan {
+  id: number
+  name: string
+  description: string | null
+  price: number
+  duration_days: number
+  /** 按月售卖口径（2026-11-14）：月价＝总价÷基准月数，后端下发 */
+  monthly_price?: number
+  base_months?: number
+  features: string[] | null
+  /** 订阅分档权益（后端经 parse 归一下发，未声明为 {}）；商店权益文案行据此自动生成 */
+  entitlements?: Record<string, number | string> | null
+  is_popular: boolean
+  /** 套餐属于哪个服（一个服一个）：买哪份就开哪个服的会员 */
+  realm_id?: number | null
+  realm_name?: string
+  /** 线路展示名（订阅页分组/对比表用）：后端按服配置下发，未配时与 realm_name 相同 */
+  line_name?: string
+  /** 该套餐所属服的购买开关（逐服下发）：false 时前端禁用购买钮并明示暂未开放 */
+  purchase_enabled?: boolean
+}
+
+export interface PaymentMethod {
+  id: string
+  name: string
+  enabled: boolean
+}
+
+export interface OrderRow {
+  order_id: string
+  kind: 'subscription'
+  item_name: string
+  /** 实付金额（用券后就是折后价） */
+  amount: number
+  status: string
+  created_at: string | null
+  paid_at: string | null
+  // 退款留痕（v2.9.0）：用户端要能直接看到「为什么退了」，否则只会来问客服
+  refunded_at?: string | null
+  refund_reason?: string
+  // 优惠快照（v2.10.0）：原价 / 优惠金额 / 用的哪个码，用户要能自己对账
+  list_price?: number
+  discount_amount?: number
+  coupon_code?: string
+}
+
+/** 返利口径（钱包配置键现读）：mode=tiered 时按每位好友累计付费分档 */
+export interface InviteRebateConfig {
+  mode: 'flat' | 'tiered'
+  percent: number
+  cap_fen: number
+  tier_threshold_fen: number
+  tier_percent: number
+}
+
+/** 福利邀请（送好友试用）口径：天数 0 / 次数 0 = 不实际发放 */
+export interface InviteTrialConfig {
+  enabled: boolean
+  days: number
+  monthly_limit: number
+  min_paid_fen: number
+}
+
+export interface InviteConfig {
+  enabled: boolean
+  rebate: InviteRebateConfig
+  trial: InviteTrialConfig
+}
+
+export interface InviteWelfareStatus extends InviteTrialConfig {
+  /** 本月已生成码数（生成即占次数，含待使用/已使用/已过期） */
+  used_this_month: number
+  /** 本月生成码里待使用的张数 */
+  pending_this_month: number
+  /** 本月生成码里已被领取的张数 */
+  used_codes_this_month: number
+  /** 本月还可生成的张数 */
+  remaining_this_month: number
+  inviter_paid_fen: number
+  eligible: boolean
+  /** 试用选卡摘要：套餐名 + 月流量字节（未指定套餐时流量为 null） */
+  plan: { plan_id: number | null; plan_name: string; monthly_traffic_bytes: number | null }
+}
+
+/** 福利试用码（2026-11-15 生成码机制）：邀请人生成、好友凭码领取 */
+export interface TrialCodeRow {
+  id: number
+  code: string
+  creator_id: number
+  plan_id: number | null
+  /** 生成时的天数快照 */
+  days: number
+  status: 'pending' | 'used' | 'expired'
+  used_by: number | null
+  used_by_username?: string | null
+  created_at: string | null
+  used_at: string | null
+  expires_at: string | null
+  /** 分享链接路径（生成接口回包才有，拼 origin 即完整链接） */
+  link_path?: string
+}
+
+export interface MyInviteInfo {
+  code: string
+  use_count: number
+  max_uses: number
+  invited_count: number
+  username: string
+  config: InviteConfig
+  /** 累计返利汇总（美元，字符串保精度）：已入账 + 待入账 */
+  rebate_totals: { credited: string; pending: string; count: number }
+  welfare: InviteWelfareStatus
+}
+
+export interface InvitationRecordRow {
+  id: number
+  /** 脱敏后的好友名（后端打码，只露首尾） */
+  invitee_username: string
+  reward_points: number
+  /** 是否已付费（有已支付订阅订单） */
+  paid: boolean
+  /** 该好友累计产生的返利（美元，计提台账口径） */
+  rebate_total: number
+  created_at: string | null
+}
+
+/** 返利明细一笔（计提台账）：金额为美元的字符串 */
+export interface RebateRow {
+  id: number
+  invitee_username: string
+  source: string
+  source_ref: string
+  paid_amount: string
+  rebate_amount: string
+  percent: number
+  status: 'pending' | 'credited'
+  created_at: string | null
+  credited_at: string | null
+}
+
+// ==================== 会员卡码（续期码 / 白名单码） ====================
+
+export interface CodePreview {
+  valid: boolean
+  // coupon（v2.10.1）：优惠券与卡码共用同一个入口，由后端预检识别来源
+  kind: 'code' | 'invite' | 'coupon' | 'unknown'
+  code_type?: number
+  type_name?: string
+  days?: number
+  days_text?: string
+  discount_text?: string
+  is_named?: boolean
+  target_username?: string | null
+  remaining_uses?: number
+  /** 这张卡码开通哪个服的会员（一个服一个） */
+  realm_id?: number
+  realm_name?: string
+  message: string
+}
+
+export const membershipApi = {
+  /** 预检卡码：仅识别类型与天数，不核销（POST 以免卡码进访问日志） */
+  preview: (code: string) =>
+    api.post<never, CodePreview>('/api/user/membership/redeem/preview', { code }),
+  /** 核销卡码：成功后直接开通或叠加会员 */
+  redeem: (code: string) =>
+    api.post<never, {
+      success: boolean
+      message: string
+      code_type?: number
+      days?: number
+      realm_id?: number
+      realm_name?: string
+      end_date?: string
+    }>(
+      '/api/user/membership/redeem', { code }),
+}
+
+// ==================== 我的设备（第三方播放器登录设备） ====================
+
+export interface MyDevice {
+  device_id: string
+  name: string | null
+  client: string | null
+  app_version: string | null
+  ip: string | null
+  is_blocked: boolean
+  first_seen_at: string | null
+  last_seen_at: string | null
+  is_online_recent: boolean
+}
+
+export interface MyDevicesResponse {
+  limit: number
+  count: number
+  active_count: number
+  remaining: number | null
+  auto_evict: boolean
+  active_days: number
+  devices: MyDevice[]
+}
+
+export const deviceApi = {
+  mine: () => api.get<never, MyDevicesResponse>('/api/user/emby/devices'),
+  remove: (deviceId: string) =>
+    api.delete<never, { success: boolean; message: string }>(
+      `/api/user/emby/devices/${encodeURIComponent(deviceId)}`),
+}
+
+// ==================== 追剧订阅（全自动追剧，账号页） ====================
+// 后端口径（backend/api/series_follow_api.py，前缀 /api/user/series-follows）：
+// GET → { follows: [...] }；POST { series_item_id } → 订阅结果；
+// DELETE /{series_item_id} → 取消结果。开关关时后端 404，前端按未启用隐藏。
+// 订阅只建订阅行，转存任务由工人循环扫集建；状态只读，不触发转存。
+export interface SeriesFollowEpisode {
+  episode_id: number
+  season_number: number | null
+  episode_number: number | null
+  name: string
+  state: string
+  error_kind: string | null
+  error_detail: string | null
+  queue_reason: string | null
+  job_id: number | null
+}
+
+export interface SeriesFollow {
+  follow_id: number
+  series_item_id: number
+  series_name: string | null
+  status: string
+  episodes: SeriesFollowEpisode[]
+}
+
+export interface SeriesFollowsResponse {
+  follows: SeriesFollow[]
+}
+
+export const seriesFollowApi = {
+  list: () =>
+    api.get<never, SeriesFollowsResponse>('/api/user/series-follows'),
+  subscribe: (seriesItemId: number) =>
+    api.post<never, { subscribed: boolean; reason: string; follow_id: number | null }>(
+      '/api/user/series-follows',
+      { series_item_id: seriesItemId },
+    ),
+  unsubscribe: (seriesItemId: number) =>
+    api.delete<never, { subscribed: boolean; reason: string; follow_id: number | null }>(
+      `/api/user/series-follows/${seriesItemId}`,
+    ),
+}
+
+// ==================== 追新日历（2026-11-15 前端接线，后端早已实现） ====================
+// 后端口径（backend/emby_server/portal.py user_emby_router，前缀 /api/user/emby）：
+// GET /calendar?start&end&item_type&library_id → 按入库日（Asia/Shanghai 自然日）
+// 分组的新增条目；days[].count 是当天全部条数（含未回详情的），items 每日至多
+// 24 条 DTO（多出只计 count）；types 是区间内分类型计数（不受 item_type 筛选
+// 影响，前端拿它给类型筛选写角标）。区间不传默认当月，跨度上限 93 天。
+export interface ChaseCalendarItem extends EmbyItem {
+  LibraryName?: string
+}
+export interface ChaseCalendarDay {
+  date: string
+  count: number
+  items: ChaseCalendarItem[]
+}
+export interface ChaseCalendarResponse {
+  start: string
+  end: string
+  total: number
+  days: ChaseCalendarDay[]
+  types: Record<string, number>
+}
+export const chaseCalendarApi = {
+  get: (params?: { start?: string; end?: string; item_type?: string; library_id?: string }) =>
+    api.get<never, ChaseCalendarResponse>('/api/user/emby/calendar', { params }),
+}
+
+// ==================== 优惠券（v2.10.0） ====================
+
+/** 试算结果：能不能用、省多少、实付多少（与真正下单同一套口径） */
+export interface CouponQuote {
+  valid: boolean
+  code: string
+  coupon_id: number
+  item_name: string
+  list_price: number
+  discount_amount: number
+  paid_amount: number
+  discount_type: 'percent' | 'fixed'
+  value: number
+  /** 后端同口径附带下发：会员等级折扣（订阅+付费服才有），已含在 discount_amount 内 */
+  member_discount_pct?: number
+  member_discount_amount?: number
+  /** 兑换码折扣权益（没填优惠码时自动用最优一张），已含在 discount_amount 内 */
+  exchange_discount_pct?: number
+  /** 按月试算（带 months 时后端附带）：购买月数与月价 */
+  months?: number
+  monthly_price?: number
+  /** 换套餐抵扣（带 months 时后端附带）：旧套餐剩余价值抵扣额 */
+  switch_credit?: number
+  /** new=新开通 / renew=同档续费 / switch=换套餐 */
+  switch_type?: 'new' | 'renew' | 'switch'
+  /** 最终应付＝券后价 − 换套餐抵扣（带 months 时后端附带） */
+  payable_amount?: number
+}
+
+export const couponApi = {
+  /** 功能开关：关闭时钱包页不展示优惠码输入框（不让用户白填） */
+  config: () =>
+    api.get<never, { enabled: boolean }>('/api/user/economy/payment/coupon/config'),
+  /** 试算：POST 以免优惠码进访问日志/浏览器历史；code 可空＝按自动权益口径试算 */
+  quote: (data: { code: string; kind: 'subscription'; item_id: number; months?: number }) =>
+    api.post<never, CouponQuote>('/api/user/economy/payment/coupon/quote', data),
+}
+
+export interface DiscountCredit {
+  has_credit: boolean
+  discount_pct?: number
+  expires_at?: string | null
+}
+/** 折扣权益：用户核销 discount 型卡码后获得，订阅下单自动抵扣 */
+export const discountCreditApi = {
+  get: () => api.get<never, DiscountCredit>('/api/user/economy/exchange/discount-credit'),
+}
+
+// ==================== 支付 ====================
+
+export const paymentApi = {
+  methods: () => api.get<never, PaymentMethod[]>('/api/user/economy/payment/methods'),
+  // realmId 传 0 = 拉全部服套餐（后端按 realm 分组下发 realm_name）；不传只回当前服
+  plans: (realmId?: number) =>
+    api.get<never, { enabled: boolean; wallet_purchase_enabled?: boolean; plans: SubscriptionPlan[]; device_limit?: number; download_allowed?: boolean }>(
+      '/api/user/economy/payment/plans',
+      realmId != null ? { params: { realm_id: realmId } } : undefined,
+    ),
+  createOrder: (data: { kind: 'subscription'; item_id?: number; payment_method: string; coupon_code?: string; custom_amount?: number }) =>
+    api.post<never, { success: boolean; order_id: string; amount: number; list_price?: number; discount_amount?: number; coupon_code?: string; exchange_discount_pct?: number; pay_url?: string; message: string }>('/api/user/economy/payment/order', data),
+  orders: (params?: { kind?: string; limit?: number }) =>
+    api.get<never, { orders: OrderRow[] }>('/api/user/economy/payment/orders', { params }),
+}
+
+// ==================== 邀请返利 ====================
+
+export const inviteApi = {
+  config: () => api.get<never, InviteConfig>('/api/user/invite/config'),
+  myCode: () => api.get<never, MyInviteInfo>('/api/user/invite/my-code'),
+  /** 换一个邀请码：旧码即刻失效（已建关系不受影响），返回新码全量信息 */
+  regenerate: () => api.post<never, MyInviteInfo>('/api/user/invite/my-code/regenerate'),
+  records: (params?: { limit?: number }) =>
+    api.get<never, { total: number; records: InvitationRecordRow[] }>('/api/user/invite/records', { params }),
+  rebates: (params?: { limit?: number }) =>
+    api.get<never, { total_rebate: number; credited: string; pending: string; rebates: RebateRow[] }>('/api/user/invite/rebates', { params }),
+  /** 我生成的福利试用码 + 最新福利资格（福利邀请页签数据源） */
+  trialCodes: (params?: { limit?: number }) =>
+    api.get<never, { codes: TrialCodeRow[]; welfare: InviteWelfareStatus }>('/api/user/invite/trial-codes', { params }),
+  /** 生成一张福利试用码（生成即占当月次数；子账号后端 403） */
+  generateTrialCode: () =>
+    api.post<never, { code: TrialCodeRow; welfare: InviteWelfareStatus }>('/api/user/invite/trial-codes'),
+}

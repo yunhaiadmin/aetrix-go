@@ -1,0 +1,180 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import type { RouteRecordRaw } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+import { adminTitle } from '@/composables/branding'
+import { setupStatus } from '@/api/admin'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'Login',
+    component: () => import('@/views/Login.vue'),
+    meta: { title: '管理员登录', requiresAuth: false },
+  },
+  {
+    // 首次运行向导：setup_completed 为 false 时进这里建第一个管理员，
+    // 完成后入口永久关闭（守卫见下方 beforeEach）
+    path: '/setup',
+    name: 'Setup',
+    component: () => import('@/views/Setup.vue'),
+    meta: { title: '初始化向导', requiresAuth: false },
+  },
+  {
+    path: '/',
+    component: () => import('@/views/Layout.vue'),
+    meta: { requiresAuth: true },
+    children: [
+      // 页面标题与侧边栏分组保持一致（v2.25.0 按交付链重组信息架构）
+      { path: '', name: 'Dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '仪表盘' } },
+      { path: 'users', name: 'Users', component: () => import('@/views/Users.vue'), meta: { title: '用户' } },
+      // 用户收藏查看（二期缺口项 6）：按用户只读查看作品＋人员收藏
+      { path: 'user-favorites', name: 'UserFavorites', component: () => import('@/views/UserFavorites.vue'), meta: { title: '用户收藏' } },
+      { path: 'subscriptions', name: 'Subscriptions', component: () => import('@/views/Subscriptions.vue'), meta: { title: '订阅与权益' } },
+      { path: 'goods', name: 'Goods', component: () => import('@/views/Goods.vue'), meta: { title: '订阅套餐' } },
+      { path: 'orders', name: 'Orders', component: () => import('@/views/Orders.vue'), meta: { title: '订单' } },
+      // 优惠券（v2.10.0）：与卡码分工不同——卡码不花钱拿东西，优惠券是付费时抵扣
+      { path: 'coupons', name: 'Coupons', component: () => import('@/views/Coupons.vue'), meta: { title: '优惠券' } },
+      { path: 'invitations', name: 'Invitations', component: () => import('@/views/Invitations.vue'), meta: { title: '邀请管理' } },
+      { path: 'codes', name: 'Codes', component: () => import('@/views/Codes.vue'), meta: { title: '码管理' } },
+      { path: 'devices', name: 'Devices', component: () => import('@/views/Devices.vue'), meta: { title: '设备与安全' } },
+      { path: 'login-logs', name: 'LoginLogs', component: () => import('@/views/LoginLogs.vue'), meta: { title: '登录日志' } },
+      // v2.43.0：防共享（跨城市轨迹 + 同播检测）。默认关闭，「处置」档仅超管可开。
+      { path: 'share-guard', name: 'ShareGuard', component: () => import('@/views/ShareGuard.vue'), meta: { title: '防共享' } },
+      // 访问拦截：UA 关键词 + IP 归属地。全站级开关，默认全关，仅超管可改。
+      { path: 'access-guard', name: 'AccessGuard', component: () => import('@/views/AccessGuard.vue'), meta: { title: '访问拦截' } },
+      // 播放器登录黑名单：命中规则的播放器在客户端登录环节被拒（403），只拦登录
+      { path: 'player-blacklist', name: 'PlayerBlacklist', component: () => import('@/views/PlayerBlacklist.vue'), meta: { title: '播放器黑名单' } },
+      { path: 'plugins', name: 'Plugins', component: () => import('@/views/Plugins.vue'), meta: { title: '插件管理' } },
+      { path: 'announcements', name: 'Announcements', component: () => import('@/views/Announcements.vue'), meta: { title: '公告管理' } },
+      { path: 'tickets', name: 'Tickets', component: () => import('@/views/Tickets.vue'), meta: { title: '工单' } },
+      // 等级治理 Step 2：举报终审队列 + 治理停权（一页两标签，?tab=suspensions 落到停权）
+      { path: 'governance', name: 'Governance', component: () => import('@/views/Governance.vue'), meta: { title: '举报与停权' } },
+      { path: 'media-seek', name: 'MediaSeek', component: () => import('@/views/MediaSeek.vue'), meta: { title: '求片管理' } },
+      // 一起看管理（二期缺口）：房间列表/详情（只读）+ 强制关房
+      { path: 'watch-together', name: 'WatchTogether', component: () => import('@/views/WatchTogether.vue'), meta: { title: '一起看管理' } },
+      // 追剧订阅管理（二期缺口项 2）：全站追剧订阅列表＋管理员代取消
+      { path: 'series-follows', name: 'SeriesFollows', component: () => import('@/views/SeriesFollows.vue'), meta: { title: '追剧订阅' } },
+      // 热搜管理（二期缺口「搜索排序/热搜管理」）：生效榜预览＋置顶/下榜/删词
+      { path: 'search-hot', name: 'SearchHot', component: () => import('@/views/SearchHot.vue'), meta: { title: '热搜管理' } },
+      // 弹幕治理（内容治理面）：弹幕列表/删除＋用户禁言；规则设置仍在系统设置的弹幕设置组
+      { path: 'danmaku-admin', name: 'DanmakuAdmin', component: () => import('@/views/DanmakuAdmin.vue'), meta: { title: '弹幕治理' } },
+      // 代理分销（2026-11-06 完整版）：等级 / 指定 / 余额 / 统计一页三标签
+      { path: 'agents', name: 'Agents', component: () => import('@/views/Agents.vue'), meta: { title: '代理分销' } },
+      // 团队管理（2026-11-18 重建批 3）：购买制团队列表＋开通播放权限＋配置
+      { path: 'teams', name: 'Teams', component: () => import('@/views/Teams.vue'), meta: { title: '团队管理' } },
+      { path: 'wallet', name: 'WalletAdmin', component: () => import('@/views/WalletAdmin.vue'), meta: { title: '钱包管理' } },
+      { path: 'emby', name: 'EmbyAdmin', component: () => import('@/views/EmbyAdmin.vue'), meta: { title: '媒体库' } },
+      { path: 'media-library', name: 'MediaLibraryAdmin', component: () => import('@/views/MediaLibraryAdmin.vue'), meta: { title: '图片与顺序' } },
+      // 合集管理：不占导航位置（见 Layout.vue OFF_NAV_GROUP，归属“媒体”分组），入口在媒体库页
+      // 媒体库可见范围（v2.43.0）：服务器默认范围 + 指定用户单独覆盖，默认关闭
+      { path: 'library-scope', name: 'LibraryScope', component: () => import('@/views/LibraryScope.vue'), meta: { title: '媒体库可见范围' } },
+      // 元数据来源（Phase 6）：条目级的元数据纠偏与补全进度，从「媒体库」页迁到这里
+      { path: 'metadata-sources', name: 'MetadataSources', component: () => import('@/views/MetadataSources.vue'), meta: { title: '元数据来源' } },
+      // 识别审查（批二 #15）：低置信识别的人工处置队列，与元数据来源同组
+      { path: 'identify-review', name: 'IdentifyReview', component: () => import('@/views/IdentifyReview.vue'), meta: { title: '识别审查' } },
+      // 人物条目管理（二期部分缺）：credits 聚合人物的改名 / 合并，与元数据来源同组
+      { path: 'people', name: 'PeopleAdmin', component: () => import('@/views/PeopleAdmin.vue'), meta: { title: '人物管理' } },
+      // 缺集清单（缺集全套）：核算工人台账的只读面，管理员对着清单补源
+      { path: 'missing-episodes', name: 'MissingEpisodes', component: () => import('@/views/MissingEpisodes.vue'), meta: { title: '缺集清单' } },
+      // 字幕管理（二期全缺第 7 项）：已入库字幕轨的只读盘点面
+      { path: 'subtitles', name: 'Subtitles', component: () => import('@/views/Subtitles.vue'), meta: { title: '字幕管理' } },
+      { path: 'transfer-variants', name: 'TransferVariants', component: () => import('@/views/TransferVariants.vue'), meta: { title: '转存变体' } },
+      // 双盘审计台账已并入「操作日志」页的双盘审计标签（Logs.vue ?tab=audit）：旧地址跳到对应标签，收藏不会 404
+      { path: 'audit', redirect: { path: '/logs', query: { tab: 'audit' } } },
+      { path: 'settings', name: 'Settings', component: () => import('@/views/Settings.vue'), meta: { title: '系统设置' } },
+      // v2.26.0：管理员与权限（角色 super / operator / viewer）与播放、客户端策略
+      { path: 'admins', name: 'Admins', component: () => import('@/views/Admins.vue'), meta: { title: '管理员与权限' } },
+      { path: 'client-policy', name: 'ClientPolicy', component: () => import('@/views/ClientPolicy.vue'), meta: { title: '客户端策略' } },
+      { path: 'logs', name: 'Logs', component: () => import('@/views/Logs.vue'), meta: { title: '操作日志' } },
+      { path: 'health', name: 'SystemHealth', component: () => import('@/views/SystemHealth.vue'), meta: { title: '系统健康' } },
+      // 4K 探针结果（二期缺口）：探针页真机回传记录的只读查看面
+      { path: 'probe-4k', name: 'Probe4kResults', component: () => import('@/views/Probe4kResults.vue'), meta: { title: '4K 探针结果' } },
+      { path: 'landing-content', name: 'LandingContent', component: () => import('@/views/LandingContent.vue'), meta: { title: '官网内容' } },
+      // v2.56.0：任务总览——所有后台任务一页看完（状态/进度/开关）
+      { path: 'tasks', name: 'TaskOverview', component: () => import('@/views/TaskOverview.vue'), meta: { title: '任务总览' } },
+      // 专线 B 第二阶段 · 只读观测口（GET，仅展示）
+      { path: 'sample-hash-progress', redirect: '/tasks' },
+      // v2.56.0 健康一页：十个子系统红黄绿灯同屏（原 Health.vue 已并入「系统健康」）
+      // Batch E（健康体系合并）：旧「健康总览」地址保留为跳转，收藏与外部链接不会落到 404
+      { path: 'health-board', redirect: '/health' },
+      // v2.57.0 一键体检：只读诊断规则引擎，大白话结论 + 检查步骤
+      // v2.58.0 API Key 管理：第三方 Service Token（创建/列表/吊销）
+      { path: 'api-keys', name: 'ApiKeys', component: () => import('@/views/ApiKeys.vue'), meta: { title: 'API Key' } },
+      // 服管理以绝对路径声明：跳转契约检查要求跳转目标与声明的 path 完全一致
+      { path: '/realms', name: 'Realms', component: () => import('@/views/Realms.vue'), meta: { title: '服管理' } },
+      // 线路管理（2026-11-19 独立成页）：按服 → 大类（线路分类）分组管全部播放线路的配额/用量
+      { path: '/lines', name: 'Lines', component: () => import('@/views/Lines.vue'), meta: { title: '线路管理' } },
+      { path: 'servers', name: 'Servers', component: () => import('@/views/Servers.vue'), meta: { title: '服务器' } },
+    ],
+  },
+  { path: '/:pathMatch(.*)*', redirect: '/' },
+]
+
+const router = createRouter({
+  history: createWebHistory('/admin/'),
+  routes,
+  // 换页回到顶部（浏览器前进 / 后退仍回到原来的滚动位置）；同页只改 query（筛选深链）不跳
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    if (to.path === from.path) return false
+    return { top: 0 }
+  },
+})
+
+/**
+ * 懒加载分块失效兜底：页面全部按路由懒加载，发版后旧标签页里的 chunk 文件名已经不存在，
+ * 点侧边栏会抛「Failed to fetch dynamically imported module」，表现是「点了没反应」。
+ * 遇到这类错误整页跳到目标地址拿新的入口；sessionStorage 节流，避免文件真缺失时无限刷新。
+ */
+const CHUNK_RELOAD_KEY = 'admin_chunk_reload_at'
+router.onError((err, to) => {
+  const msg = err instanceof Error ? err.message : String(err)
+  const isChunkError = /dynamically imported module|Importing a module script failed|Loading chunk .* failed/i.test(msg)
+  if (!isChunkError) return
+  const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
+  if (Date.now() - last < 10000) return
+  sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+  window.location.assign(router.resolve(to.fullPath).href)
+})
+
+// 首次运行向导状态（setup_completed）：一次页面加载只问后端一次。
+// 问失败时按「已完成」处理——别把正常管理员挡在向导页外面；
+// POST /api/admin/setup 本身也会 403 兜底，这里只是分流。
+let setupCompletedPromise: Promise<boolean> | null = null
+function isSetupCompleted(): Promise<boolean> {
+  if (!setupCompletedPromise) {
+    setupCompletedPromise = setupStatus()
+      .then((st) => st.setup_completed)
+      .catch(() => true)
+  }
+  return setupCompletedPromise
+}
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+
+  // 首次运行向导分流：没初始化 → 只能去向导页；已初始化 → 向导页不再可进
+  const setupCompleted = await isSetupCompleted()
+  if (!setupCompleted && to.name !== 'Setup') {
+    return { name: 'Setup' }
+  }
+  if (setupCompleted && to.name === 'Setup') {
+    return { name: 'Login' }
+  }
+
+  // 进入后台前先把会话敲定：本地票据也要向服务端核对一次（幂等，一次页面加载只做一次），
+  // 再决定放行还是去登录页。门户免登（管理员在用户端已登录时直接接管会话）也在这一步。
+  // 以前是「本地有 token 就放行」：过期/失效的票据会让页面先渲染一遍、再 401 重载，
+  // 表现就是「点进后台刷新两次」。
+  await auth.ensureSession()
+
+  if (to.meta.requiresAuth !== false && !auth.isAuthenticated) {
+    return { name: 'Login', query: { redirect: to.fullPath } }
+  }
+  if (to.name === 'Login' && auth.isAuthenticated) {
+    return { path: '/' }
+  }
+  document.title = adminTitle(to.meta.title as string | undefined)
+})
+
+export default router

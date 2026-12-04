@@ -1,0 +1,262 @@
+/* ========================================
+   Neo-Noir 2.0 Design System — 别名层
+   ========================================
+
+   SYS-1 收敛：Aurora（aurora.css）是全站唯一的权威 token。
+   本文件不再定义任何新的颜色 / 背景 / 文字 / 边框 / 圆角 / 阴影值，
+   所有变量一律映射到 --au-*，只保留名字做兼容。
+   与 Aurora 无语义冲突的刻度（间距 / 字号 / 字重 / z-index / 动效时长）
+   保留字面量——它们不参与主题，只是刻度尺。
+   ======================================== */
+
+/* ⚠ 动效令牌冻结宣告（2026-11-14 批 B）：本文件的动效令牌（时长与
+   缓动一族）自即日起冻结：存量引用保留，新代码禁止新增引用；全站
+   动效统一走 ax-tokens.css 第 1.6 节动效手册。存量逐页收编是
+   批 C 的事（本体系整体只许退场、不许扩张，另有令牌契约冻结名单守着）。 */
+
+:root {
+  /* ==================== 色彩系统 ==================== */
+
+  /* 主色 - 放映机琥珀 */
+  --neo-primary: var(--au-primary);
+  --neo-primary-hover: var(--au-primary-strong);
+  --neo-primary-active: var(--au-primary-deep);
+  --neo-primary-dim: var(--au-primary-soft);
+  --neo-primary-glow: var(--au-primary-glow);
+
+  /* 语义色 —— 指向 Aurora 令牌，全站同一个「成功 / 警告 / 错误 / 信息」一个颜色 */
+  --neo-success: var(--au-success);
+  --neo-success-bg: var(--au-success-soft);
+  --neo-warning: var(--au-warning);
+  --neo-warning-bg: var(--au-warning-soft);
+  --neo-danger: var(--au-danger);
+  --neo-danger-bg: var(--au-danger-soft);
+  --neo-info: var(--au-info);
+  --neo-info-bg: var(--au-info-soft);
+
+  /* ==================== 背景系统 ==================== */
+
+  --neo-bg-base: var(--au-bg);
+  --neo-bg-surface: var(--au-surface);
+
+  /* 卡片层级背景 */
+  --neo-bg-surface-1: var(--au-surface);
+  --neo-bg-surface-2: var(--au-surface-2);
+  --neo-bg-surface-3: var(--au-surface-3);
+
+  /* 交互反馈背景（按下态，替代 opacity） */
+  --neo-bg-surface-hover: var(--au-surface-2);
+  --neo-bg-surface-active: var(--au-surface-3);
+
+  /* 遮罩层 */
+  --neo-bg-overlay: var(--au-overlay);
+  --neo-bg-modal: var(--au-overlay-strong);
+
+  /* ==================== 文字系统 ==================== */
+
+  --neo-text-primary: var(--au-text);
+  --neo-text-secondary: var(--au-text-2);
+  --neo-text-tertiary: var(--au-text-3);
+  --neo-text-inverse: var(--au-on-primary);
+
+  /* 链接文字 */
+  --neo-text-link: var(--au-primary);
+  --neo-text-link-hover: var(--au-primary-strong);
+
+  /* ==================== 边框系统 ==================== */
+
+  --neo-border-subtle: var(--au-border);
+  --neo-border-default: var(--au-border);
+  --neo-border-strong: var(--au-border-strong);
+  --neo-border-focus: var(--au-border-focus);
+
+  /* 分割线 */
+  --neo-divider: var(--au-border);
+
+  /* ==================== 圆角系统 ==================== */
+
+  --neo-radius-xs: var(--au-r-sm);    /* 小标签/Badge */
+  --neo-radius-sm: var(--au-r-md);    /* 输入框 */
+  --neo-radius-md: var(--au-r-md);    /* 小卡片 */
+  --neo-radius-lg: var(--au-r-lg);    /* 卡片/弹窗 */
+  --neo-radius-xl: var(--au-r-xl);    /* 大卡片 */
+  --neo-radius-full: var(--au-r-full); /* Pill/胶囊 */
+
+  /* ==================== 阴影系统 ==================== */
+
+  --neo-shadow-sm: var(--au-shadow-1);
+  --neo-shadow-lg: var(--au-shadow-2);
+
+  /* 内阴影（用于卡片边框感）：形状保留，颜色走 Aurora 边框 */
+  --neo-shadow-inset: inset 0 0 0 1px var(--au-border);
+
+  /* 发光效果（仅用于主CTA） */
+  --neo-glow-primary: var(--au-shadow-glow);
+
+  /* ==================== 间距系统（8pt 栅格，与 Aurora 无冲突，保留刻度） ==================== */
+
+  --neo-space-0: 0;
+  --neo-space-1: 4px;
+  --neo-space-2: 8px;
+  --neo-space-3: 12px;
+  --neo-space-4: 16px;
+  --neo-space-5: 20px;
+  --neo-space-6: 24px;
+  --neo-space-8: 32px;
+  --neo-space-10: 40px;
+  --neo-space-12: 48px;
+
+  /* ==================== 字体系统（与 Aurora 无冲突，保留刻度） ==================== */
+
+  /* 字号：暗房影院 正文下限 13px（移动端可读性） */
+  --neo-font-size-xs: 13px;
+  --neo-font-size-sm: 13px;
+  --neo-font-size-md: 14px;
+  --neo-font-size-lg: 16px;
+  --neo-font-size-xl: 18px;
+  --neo-font-size-2xl: 20px;
+  --neo-font-size-3xl: 24px;
+
+  /* 字重 */
+  --neo-font-weight-normal: 400;
+  --neo-font-weight-medium: 500;
+  --neo-font-weight-semibold: 600;
+  --neo-font-weight-bold: 700;
+
+  /* 行高 */
+  --neo-line-height-tight: 1.25;
+  --neo-line-height-normal: 1.5;
+  --neo-line-height-relaxed: 1.75;
+
+  /* ==================== Z-index 层级系统（保留刻度） ==================== */
+
+  --neo-z-base: 0;         /* 普通内容 */
+  --neo-z-float: 20;       /* 浮动按钮 */
+  --neo-z-dropdown: 40;    /* 下拉菜单 */
+  --neo-z-overlay: 80;     /* 遮罩层 */
+  --neo-z-modal: 100;      /* 弹窗 */
+  --neo-z-toast: 120;      /* 提示消息 */
+
+  /* ==================== 触控规范 ==================== */
+
+  --neo-touch-min: 44px;      /* 最小触控区域 */
+  --neo-touch-comfort: 48px;  /* 舒适触控区域 */
+
+  /* ==================== 动画（保留刻度） ==================== */
+
+  --neo-duration-fast: 150ms;
+  --neo-duration-normal: 200ms;
+  --neo-duration-slow: 300ms;
+
+  --neo-ease-default: cubic-bezier(0.4, 0, 0.2, 1);
+  --neo-ease-in-out: cubic-bezier(0.4, 0, 0.6, 1);
+
+  /* 交互反馈 */
+  --neo-scale-press: 0.98;
+
+  /* ==================== 组件专用变量 ==================== */
+
+  /* 按钮 */
+  --neo-btn-height-sm: 36px;
+  --neo-btn-height-md: 44px;
+  --neo-btn-height-lg: 52px;
+
+  --neo-btn-radius-sm: var(--au-r-sm);
+  --neo-btn-radius-md: var(--au-r-md);
+  --neo-btn-radius-lg: var(--au-r-lg);
+
+  /* 输入框 */
+  --neo-input-height: 44px;
+  --neo-input-radius: var(--au-r-md);
+  --neo-input-padding: 0 16px;
+
+  /* 卡片 */
+  --neo-card-radius: var(--au-r-lg);
+  --neo-card-padding: 16px;
+
+  /* Chip/筛选标签 */
+  --neo-chip-height: 32px;
+  --neo-chip-radius: var(--au-r-full);
+  --neo-chip-padding: 0 14px;
+
+  /* Badge/徽章 */
+  --neo-badge-height: 20px;
+  --neo-badge-radius: var(--au-r-full);
+  --neo-badge-padding: 0 8px;
+  --neo-badge-font-size: 13px;
+
+  /* Segmented Control */
+  --neo-segment-height: 44px;
+  --neo-segment-radius: var(--au-r-sm);
+
+  /* Icon Button */
+  --neo-icon-btn-sm: 32px;
+  --neo-icon-btn-md: 44px;
+  --neo-icon-btn-lg: 48px;
+  --neo-icon-btn-radius: var(--au-r-sm);
+
+  /* Safe Area */
+  /* 已冻结（home-refactor §5）：底部安全区唯一路线是 --au-dock-space（aurora.css），
+     --neo-safe-bottom 不再新增使用，存量页面（mobile.css 的三处）逐步迁移后删除。 */
+  --neo-safe-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+/* ==================== 向后兼容映射：全部指向 Aurora ==================== */
+
+:root {
+  /* 背景 */
+  --bg-primary: var(--au-bg);
+  --bg-elevated: var(--au-surface);
+  --bg-card: var(--au-surface);
+  --bg-glass: var(--au-surface);
+
+  /* 文字 */
+  --text-primary: var(--au-text);
+  --text-secondary: var(--au-text-2);
+  --text-tertiary: var(--au-text-3);
+
+  /* 边框 */
+  --border-default: var(--au-border);
+  --border-subtle: var(--au-border);
+
+  /* 圆角 */
+  --radius-sm: var(--au-r-sm);
+  --radius-md: var(--au-r-md);
+  --radius-lg: var(--au-r-lg);
+  --radius-full: var(--au-r-full);
+
+  /* 阴影 */
+  --shadow-sm: var(--au-shadow-1);
+  --shadow-md: var(--au-shadow-2);
+  --shadow-card: var(--au-shadow-1);
+
+  /* 品牌色 */
+  --brand-primary: var(--au-primary);
+  --brand-primary-hover: var(--au-primary-strong);
+  --brand-primary-light: var(--au-primary-soft);
+  --accent-glow: var(--au-primary-glow);
+
+  /* Z-index */
+  --z-dropdown: var(--neo-z-dropdown);
+  --z-modal: var(--neo-z-modal);
+  --z-modal-backdrop: var(--neo-z-overlay);
+}
+
+/* ==================== 高对比度模式 ==================== */
+
+@media (prefers-contrast: high) {
+  :root {
+    --neo-text-tertiary: var(--au-text-2);
+  }
+}
+
+/* ==================== 减少动画 ==================== */
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --neo-duration-fast: 0ms;
+    --neo-duration-normal: 0ms;
+    --neo-duration-slow: 0ms;
+    --neo-scale-press: 1;
+  }
+}

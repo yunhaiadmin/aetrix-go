@@ -1,0 +1,334 @@
+/**
+ * 管理端页面原语（Console v5）
+ *
+ * 为什么带 `.admin-layout .admin-content` 前缀：
+ * 各页面自己的 `<style scoped>` 会把规则编译成 `.toolbar[data-v-xxx]`（权重 0,2,0），
+ * 全局 `.toolbar`（0,1,0）永远赢不了它——这就是以前「每个页面的过滤条、徽标、
+ * 卡片标题长得都不太一样」的原因。这里用三 class 前缀（0,3,0）把**跨页面的公共外观**
+ * 统一钉死（间距、字号、圆角、颜色、状态色），页面级样式仍然可以覆盖尺寸与结构。
+ *
+ * 只统一「外观与节奏」，不强行改页面自己的布局尺寸，避免把页面搞坏。
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==================== 页面骨架 ==================== */
+.admin-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.admin-page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.admin-page-title {
+  font-family: var(--au-font-serif);
+  font-size: var(--font-size-3xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  /* ui/beautify-20261018：字距 0.02em + 下方琥珀装饰线 */
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+  margin: 0;
+}
+.admin-page-title::after {
+  content: '';
+  display: block;
+  width: 28px;
+  height: 2px;
+  background: var(--au-primary);
+  border-radius: 999px;
+  margin-top: 8px;
+  opacity: 0.6;
+}
+
+/* 页面副标题：它是一段说明文，不是第二个大标题。
+   旧版用 --font-size-2xl（20px），句子一长就在手机上排成「一堵墙」
+   ——「服务器」页最典型。统一到正文 14px + 次要文字色（v2.42.6） */
+.admin-page-desc {
+  font-size: var(--font-size-md);
+  color: var(--text-secondary);
+  line-height: var(--line-height-relaxed);
+  margin: 8px 0 0;
+  max-width: 74ch;
+}
+
+/* 页面头右侧的操作区 */
+.admin-page-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* ==================== 卡片 ==================== */
+.admin-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  /* 暗房影院：实色表面 + 发丝线 + 14px 圆角 + 顶缘高光，不靠阴影分层（同用户端 .au-card） */
+  border-radius: var(--au-r-lg);
+  padding: var(--space-5);
+  box-shadow: var(--au-card-highlight);
+  transition: transform var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease),
+    box-shadow var(--au-fast) var(--au-ease);
+}
+/* P3-5：悬停提升只在桌面（hover 可用 + 精确指针）生效，避免移动端触摸 :hover 粘滞 */
+@media (hover: hover) and (pointer: fine) {
+  .admin-card:hover {
+    border-color: var(--au-border-strong);
+    transform: translateY(-1px);
+  }
+}
+
+.admin-layout .admin-content .admin-card {
+  padding: var(--space-5);
+}
+
+/* 卡片标题行（各页面叫法不一，统一外观） */
+.admin-layout .admin-content .card-header,
+.admin-layout .admin-content .block-head,
+.admin-layout .admin-content .acc-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 卡片标题本身走衬线（h2/h3 已由 base.css 统一；这里兜住写成 div 的标题） */
+.admin-layout .admin-content .card-header h2,
+.admin-layout .admin-content .card-header h3 {
+  font-family: var(--au-font-serif);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  margin: 0;
+}
+
+.admin-layout .admin-content .card-header:not(:last-child),
+.admin-layout .admin-content .block-head:not(:last-child) {
+  margin-bottom: var(--space-3);
+}
+
+.admin-layout .admin-content .block + .block { margin-top: var(--space-4); }
+
+/* ==================== 统计瓦片 ==================== */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.stat-tile {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--au-r-lg);
+  padding: var(--space-4);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+/* P3：悬停提升只在桌面（hover 可用 + 精确指针）生效，避免移动端触摸 :hover 粘滞 */
+@media (hover: hover) and (pointer: fine) {
+  .stat-tile:hover {
+    border-color: var(--au-border-strong);
+  }
+}
+
+.stat-tile .stat-label,
+.stat-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-tertiary);
+  letter-spacing: var(--tracking-wide);
+}
+
+.stat-tile .stat-value,
+.stat-value {
+  font-size: var(--font-size-4xl);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.15;
+  margin-top: 6px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.stat-tile .stat-accent,
+.stat-accent { color: var(--primary); }
+
+.stat-hint {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  line-height: var(--line-height-normal);
+  margin-top: 4px;
+}
+
+.stat-foot {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* 页面上少数几张「大统计卡」 */
+.admin-layout .admin-content .stat-card,
+.admin-layout .admin-content .stat-item {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--au-r-lg);
+}
+
+/* ==================== 过滤 / 工具条 ==================== */
+.admin-layout .admin-content .toolbar,
+.admin-layout .admin-content .filter-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.admin-layout .admin-content .toolbar > .el-input,
+.admin-layout .admin-content .toolbar > .el-select,
+.admin-layout .admin-content .filter-bar > .el-input,
+.admin-layout .admin-content .filter-bar > .el-select { width: 200px; }
+
+.admin-layout .admin-content .head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* 分页行 */
+.admin-layout .admin-content .pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  flex-wrap: wrap;
+}
+
+/* ==================== 文字工具 ==================== */
+.admin-layout .admin-content .form-hint,
+.form-hint {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  line-height: var(--line-height-normal);
+}
+
+.admin-layout .admin-content .empty-hint,
+.empty-hint {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  text-align: center;
+  padding: var(--space-6) var(--space-2);
+}
+
+.admin-layout .admin-content .user-sub,
+.admin-layout .admin-content .meta-label,
+.admin-layout .admin-content .ds-label,
+.admin-layout .admin-content .line-desc,
+.admin-layout .admin-content .lib-time { color: var(--text-muted); }
+
+.admin-layout .admin-content .mono,
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* 用户名：多个页面都写这个类名但一直没有定义（操作日志 / 设备 / 邀请 / 订阅 / 媒体库），
+   于是它只是个无声的标记。收敛成全局一处，别让同一个语义在不同页看起来不一样。 */
+.admin-layout .admin-content .user-name,
+.user-name { font-weight: var(--font-weight-semibold); color: var(--text-primary); }
+
+/* ==================== 徽标 ==================== */
+.mini-badge,
+.admin-layout .admin-content .mini-badge,
+.admin-layout .admin-content .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  background: var(--au-violet-soft);
+  color: var(--text-secondary);
+  font-size: var(--ax-fs-micro);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mini-badge.vip,
+.mini-badge.ok,
+.mini-badge.success,
+.mini-badge.running { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
+
+.mini-badge.staff,
+.mini-badge.virtual,
+.mini-badge.info,
+.mini-badge.pin { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+
+.mini-badge.warn,
+.mini-badge.warning,
+.mini-badge.scanning { background: var(--warning-bg); color: var(--warning); border-color: var(--warning-border); }
+
+/* 免费服（v2.7.0）：免费开放，用主色区分于付费服与状态类徽标 */
+.mini-badge.free { background: var(--primary-bg); color: var(--primary); border-color: var(--primary-border); }
+
+.mini-badge.danger,
+.mini-badge.disabled,
+.mini-badge.off { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+
+.mini-badge.type,
+.mini-badge.muted { background: var(--au-violet-soft); color: var(--text-tertiary); border-color: var(--border-subtle); }
+
+/* ==================== 空状态 ==================== */
+.admin-layout .admin-content .empty-state,
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+/* ==================== 行内键值对（详情 / 手机端列表复用）==================== */
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.kv-row .kv-key { color: var(--text-tertiary); flex-shrink: 0; }
+.kv-row .kv-value { color: var(--text-primary); text-align: right; word-break: break-word; }
+
+/* ==================== 主色渐变文字（标题点缀）==================== */
+/* 暗房影院没有流光渐变：强调文字就是纯琥珀（类名保留兼容） */
+.gradient-text {
+  color: var(--au-primary);
+}

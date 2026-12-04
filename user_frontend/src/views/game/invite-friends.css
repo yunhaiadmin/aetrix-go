@@ -1,0 +1,588 @@
+/* 邀请好友页本地主题变量（--iv-*）：缺省深色，html[data-theme='light'] 时
+   整套换浅（与「我的」页/团队页同口径）。定义放在独立样式表供设计令牌
+   契约核查，由 InviteFriendsView.vue 引入。
+   版式照 参考站 邀请页截图（2026-11-14 定版）：扁平排布、无卡片，
+   大标题＋换码钮、双页签分段、码面大字、彩虹玻璃双钮、统计大数字、
+   规则段、记录双子页签。 */
+
+.iv-page {
+  --iv-line: rgba(255, 255, 255, 0.1);
+  --iv-card: #17181c;
+  --iv-chip: rgba(255, 255, 255, 0.08);
+  --iv-chip-on: rgba(255, 255, 255, 0.16);
+  --iv-text-2: rgba(255, 255, 255, 0.62);
+  --iv-text-3: rgba(255, 255, 255, 0.42);
+  --iv-glass-bg: rgba(255, 255, 255, 0.06);
+  --iv-glass-line: rgba(255, 255, 255, 0.16);
+
+  min-height: 100dvh;
+  background: #050505;
+  color: #ffffff;
+  font-family: var(--ax-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-theme='light'] .iv-page {
+  --iv-line: #e7e7e7;
+  --iv-card: #ffffff;
+  --iv-chip: rgba(17, 17, 17, 0.05);
+  --iv-chip-on: #ffffff;
+  --iv-text-2: #55575c;
+  --iv-text-3: #9a9da3;
+  --iv-glass-bg: rgba(255, 255, 255, 0.65);
+  --iv-glass-line: rgba(17, 17, 17, 0.1);
+
+  background: #f8f8f8;
+  color: #111111;
+}
+
+/* 页头已收口到 App.vue 统一顶栏子页模式（2026-11-18），本页不再自带
+   返回顶栏；原 .iv-topbar/.iv-back 样式随之删除。 */
+
+.iv-body {
+  max-width: 760px;
+  margin: 0 auto;
+  /* 手机端左右 16px（友站实测）；桌面维持原 20px */
+  padding: 22px 16px 120px;
+  box-sizing: border-box;
+}
+
+@media (min-width: 769px) {
+  .iv-body {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+}
+
+/* ---------- 标题行 ---------- */
+
+.iv-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.iv-title {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: 0.01em;
+}
+
+.iv-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 中和全局 mobile.css 的 button{min-height:44px}（同 DetailTopPill 口径） */
+  min-height: 0;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--iv-text-2);
+  cursor: pointer;
+}
+
+.iv-icon-btn:active {
+  opacity: 0.6;
+}
+
+.iv-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.iv-icon-btn--sm {
+  width: 30px;
+  height: 30px;
+}
+
+/* ---------- 分段页签 ---------- */
+
+.iv-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 16px;
+  padding: 3px;
+  border: 1px solid var(--iv-line);
+  border-radius: 999px;
+  background: var(--iv-chip);
+}
+
+.iv-seg__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* 中和全局 mobile.css 的 button{min-height:44px}：页签高由内边距+行高定
+     （普通 34 / 记录 28，照友站实测），不被触控下限撑高 */
+  min-height: 0;
+  border: none;
+  border-radius: 999px;
+  padding: 7px 12px;
+  background: transparent;
+  color: var(--iv-text-2);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--ax-fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.iv-seg__item--on {
+  background: var(--iv-chip-on);
+  color: inherit;
+  font-weight: var(--ax-fw-semibold);
+  box-shadow: var(--ax-shadow-seg);
+}
+
+.iv-seg--small {
+  margin-top: 0;
+}
+
+.iv-seg--small .iv-seg__item {
+  padding: 4px 12px;
+  font-size: 14px;
+}
+
+/* ---------- 码面 ---------- */
+
+.iv-code-label {
+  margin: 28px 0 0;
+  font-size: 13px;
+  color: var(--iv-text-2);
+}
+
+.iv-code-big {
+  margin: 12px 0 0;
+  font-size: 34px;
+  line-height: 1.1;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: 0.06em;
+  word-break: break-all;
+}
+
+.iv-actions {
+  display: flex;
+  gap: 8px;
+  /* 友站实测：码墨迹底→钮顶 ≈35px；码行高含留白，margin 取 32 补齐 */
+  margin-top: 32px;
+  flex-wrap: wrap;
+}
+
+/* 双钮：彩虹玻璃（主）＋玻璃（次）。玻璃栈照招牌口径：
+   blur+saturate＋半透底＋内高光＋边缘光＋大柔影，缺一不算。 */
+.iv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 15px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: var(--ax-fw-semibold);
+  color: inherit;
+  cursor: pointer;
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+
+.iv-btn:active {
+  transform: scale(var(--ax-press-scale));
+}
+
+.iv-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.iv-btn--rainbow {
+  position: relative;
+  border: 1.5px solid transparent;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  color: #ffffff;
+  box-shadow: var(--ax-shadow-sheet);
+}
+/* 彩虹环切（texture-tokens-3）：彩虹只走 1.5px 细环（::before mask 环切），
+   钮面只留玻璃层；浅色覆盖只换面背景，环由本处继承。 */
+.iv-btn--rainbow::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--ax-rainbow-border-w);
+  background: var(--ax-rainbow);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+/* 禁用态彩虹退场：环随之一并隐藏 */
+.iv-btn--rainbow:disabled::before {
+  display: none;
+}
+
+html[data-theme='light'] .iv-btn--rainbow {
+  background: var(--ax-rainbow-soft);
+  color: #111111;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+}
+
+.iv-btn--glass {
+  border: 1px solid var(--iv-glass-line);
+  background: var(--iv-glass-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), var(--ax-shadow-card-d);
+}
+
+html[data-theme='light'] .iv-btn--glass {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), var(--ax-shadow-card-l);
+}
+
+/* ---------- 统计与规则 ---------- */
+
+.iv-stats {
+  display: flex;
+  gap: 36px;
+  margin-top: 27px;
+}
+
+.iv-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.iv-stat__label {
+  font-size: 13px;
+  color: var(--iv-text-2);
+}
+
+.iv-stat__value {
+  font-size: 26px;
+  line-height: 1.1;
+  font-weight: var(--ax-fw-extrabold);
+}
+
+.iv-stat__value small {
+  font-size: 14px;
+  font-weight: var(--ax-fw-semibold);
+}
+
+.iv-note {
+  margin: 14px 0 0;
+  font-size: 14px;
+  color: var(--iv-text-2);
+}
+
+.iv-note--ok {
+  color: #4caf7d;
+}
+
+.iv-rule {
+  margin: 16px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--iv-text-2);
+}
+
+.iv-divider {
+  margin: 32px 0 0;
+  border: none;
+  border-top: 1px solid var(--iv-line);
+}
+
+/* ---------- 记录 ---------- */
+
+.iv-rec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 52px;
+  flex-wrap: wrap;
+}
+
+.iv-rec-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: var(--ax-fw-extrabold);
+}
+
+.iv-rec-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  /* 友站实测：记录标题墨迹底→计数行墨迹顶 ≈29px；本行高由 30px 刷新钮
+     决定、标题行高含留白，margin 取 14 补齐墨迹口径（渲染图复量校准） */
+  margin-top: 14px;
+  font-size: 14px;
+  color: var(--iv-text-2);
+}
+
+.iv-none {
+  margin: 26px 0 0;
+  font-size: 14px;
+  color: var(--iv-text-3);
+}
+
+.iv-rows {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.iv-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 0;
+  border-top: 1px solid var(--iv-line);
+  font-size: 15px;
+}
+
+.iv-row__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: var(--ax-fw-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iv-badge {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--iv-chip);
+  font-size: 12px;
+  color: var(--iv-text-2);
+}
+
+.iv-badge--pending {
+  color: #e8a13a;
+}
+
+.iv-row__date {
+  flex: 0 0 auto;
+  font-size: 13.5px;
+  color: var(--iv-text-3);
+  white-space: nowrap;
+}
+
+.iv-row__amt {
+  flex: 0 0 auto;
+  font-weight: var(--ax-fw-semibold);
+  white-space: nowrap;
+}
+
+/* ---------- 换码确认弹窗 ---------- */
+
+.iv-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.iv-modal {
+  width: 100%;
+  max-width: 380px;
+  padding: 24px;
+  border-radius: 22px;
+  background: var(--iv-card);
+  border: 1px solid var(--iv-line);
+  box-shadow: var(--ax-shadow-panel-lg);
+}
+
+.iv-modal__title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: var(--ax-fw-bold);
+}
+
+.iv-modal__text {
+  margin: 12px 0 0;
+  font-size: 14.5px;
+  line-height: 1.75;
+  color: var(--iv-text-2);
+}
+
+.iv-modal__actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.iv-modal__actions .iv-btn {
+  flex: 1 1 0;
+  min-height: 46px;
+  font-size: 15px;
+  padding: 0 12px;
+}
+
+/* ---------- 状态 ---------- */
+
+.iv-empty {
+  margin: 24px 0 0;
+  padding: 28px 20px;
+  background: var(--iv-card);
+  border: 1px solid var(--iv-line);
+  border-radius: 20px;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--iv-text-2);
+  text-align: center;
+}
+
+.iv-err {
+  padding: 16px 18px;
+  background: var(--iv-card);
+  border: 1px solid var(--iv-line);
+  border-radius: 16px;
+  font-size: 14.5px;
+  color: var(--iv-text-2);
+}
+
+.iv-retry {
+  margin-left: 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: var(--ax-fw-semibold);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ---------- 福利邀请：送好友一份试用（2026-11-15 生成码机制，照友站帧） ---------- */
+
+.iv-whead {
+  margin-top: 30px;
+}
+
+.iv-wtitle {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: 0.01em;
+}
+
+.iv-wsub {
+  margin: 10px 0 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--iv-text-2);
+}
+
+.iv-wcount {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 20px 0 0;
+  font-size: 15px;
+  color: var(--iv-text-2);
+}
+
+.iv-wcount__num {
+  font-size: 30px;
+  line-height: 1;
+  font-weight: var(--ax-fw-extrabold);
+}
+
+.iv-wcount__dim {
+  color: var(--iv-text-2);
+}
+
+.iv-wcount__split {
+  margin-left: 10px;
+  color: var(--iv-text-2);
+}
+
+/* 试用选卡：选中态填充卡 + 左侧白色竖条指示（友站帧形态） */
+.iv-tcard {
+  display: flex;
+  gap: 14px;
+  margin-top: 22px;
+  padding: 20px 18px;
+  border-radius: 20px;
+  background: var(--iv-chip);
+  border: 1px solid var(--iv-line);
+}
+
+.iv-tcard__bar {
+  flex: 0 0 auto;
+  width: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.9;
+}
+
+.iv-tcard__main {
+  min-width: 0;
+}
+
+.iv-tcard__name {
+  margin: 0;
+  font-size: 19px;
+  font-weight: var(--ax-fw-bold);
+}
+
+.iv-tcard__desc {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--iv-text-2);
+}
+
+.iv-tcard__meta {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--iv-text-3);
+}
+
+.iv-btn--wide {
+  width: 100%;
+  margin-top: 22px;
+  min-height: 54px;
+  font-size: 17px;
+}
+
+/* 刚生成结果块 */
+.iv-gen {
+  margin-top: 22px;
+  padding: 18px;
+  border-radius: 20px;
+  background: var(--iv-card);
+  border: 1px solid var(--iv-line);
+}
+
+.iv-gen__code {
+  margin: 0;
+  font-size: 30px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: 0.12em;
+  word-break: break-all;
+}
+
+.iv-gen__actions {
+  margin-top: 16px;
+}
+
+.iv-row__code {
+  font-weight: var(--ax-fw-semibold);
+  letter-spacing: 0.08em;
+  word-break: break-all;
+}

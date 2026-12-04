@@ -1,0 +1,664 @@
+/* ========================================
+   Aurora 设计系统 v4 — Aetrix Portal
+   「暗房影院」主题：暖黑底 · 实色表面 · 放映机琥珀单一强调色 ·
+   衬线标题 · 胶片颗粒。令牌名沿用 --au-*，组件零改名。
+   ======================================== */
+
+/* ⚠ 动效令牌冻结宣告（2026-11-14 批 B）：本文件的动效令牌（--au-ease、
+   --au-dur-* 一族与 au-* 关键帧）自即日起冻结：存量引用保留，新代码
+   禁止新增引用；全站动效统一走 ax-tokens.css 第 1.6 节动效手册。
+   存量逐页收编是批 C 的事。本宣告只冻动效，颜色/字体/布局令牌不在内。 */
+
+/* ==================== 命名断点（全项目唯一真源，home-refactor §3） ====================
+   CSS 变量不能用于 @media，改用 PostCSS @custom-media（postcss-custom-media，
+   构建期展开，零运行时成本）。组件内写法：@media (--au-bp-md) { … }。
+   断点值只在这里出现一次，不许在组件里手写 px；900px 是 App 壳层专用，不在表内。 */
+@custom-media --au-bp-xs (max-width: 360px);
+@custom-media --au-bp-sm (max-width: 640px);
+@custom-media --au-bp-md (max-width: 768px);
+@custom-media --au-bp-lg (max-width: 1024px);
+
+:root {
+  /* 布局 — 内容区 gutter（与 .container 内边距对齐，横滑 bleed 用） */
+  /* 8pt 网格：20px → 24px */
+  --gutter: 1.5rem;
+  /* 数字等宽：统计数字纵向对齐，"用户说不出来但感觉贵" */
+  --au-nums: tabular-nums;
+  /* 字重铁律：一屏不超过 2 种字重（400 正文 / 500 标题 / 600 强调三选二） */
+
+  /* 字体（暗房影院）：标题走衬线（片名 / 页标题 / 大数字说明），正文保持系统无衬线 */
+  --au-font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', serif;
+  --au-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+
+  /* 主色 — 放映机琥珀（全站唯一强调色） */
+  --au-primary: #e8a84a;
+  --au-primary-strong: #d4923a;
+  --au-primary-deep: #a86f24;
+  --au-primary-soft: rgba(232, 168, 74, 0.12);
+  /* 中间档：hover 底色，比 soft 明显、比 border 温柔 */
+  --au-primary-mid: rgba(232, 168, 74, 0.2);
+  --au-primary-border: rgba(232, 168, 74, 0.28);
+  /* 暗房里没有霓虹：发光一律取消（保留令牌名只为兼容，值为透明） */
+  --au-primary-glow: transparent;
+  /* 琥珀底上的文字：深棕墨 */
+  --au-on-primary: #1a1205;
+
+  /* 旧的「极光紫粉」辅助色：暗房影院只有一支强调色，紫 / 粉一律收成中性暖灰或琥珀 */
+  --au-violet: rgba(243, 237, 228, 0.72);
+  --au-pink: var(--au-primary-deep);
+  /* 渐变令牌保留名字做兼容，实际是纯色琥珀（不再有青→紫流光） */
+  --au-gradient: linear-gradient(var(--au-primary), var(--au-primary));
+  --au-gradient-warm: linear-gradient(var(--au-primary), var(--au-primary));
+
+  /* 语义色（降饱和，贴合暗房的暖调）。每种都有 soft（底色）/ border（描边）两档 */
+  --au-success: #8fbf8a;
+  --au-success-soft: rgba(143, 191, 138, 0.12);
+  --au-success-border: rgba(143, 191, 138, 0.28);
+  --au-warning: #e8a84a;
+  --au-warning-soft: rgba(232, 168, 74, 0.12);
+  --au-warning-border: rgba(232, 168, 74, 0.28);
+  /* 签到按钮（原金币系三档）：并入琥珀家族 */
+  --au-gold-a: #e8a84a;
+  --au-gold-b: #d4923a;
+  --au-gold-edge: #a86f24;
+  /* 预警色底上的文字（同 --au-on-primary 的思路） */
+  --au-on-warning: #1a1205;
+  --au-danger: #d9776b;
+  --au-danger-soft: rgba(217, 119, 107, 0.12);
+  --au-danger-border: rgba(217, 119, 107, 0.28);
+  --au-info: #9db4c8;
+  --au-info-soft: rgba(157, 180, 200, 0.12);
+  --au-info-border: rgba(157, 180, 200, 0.28);
+  /* 旧紫色的 soft 档：中性暖灰底 */
+  --au-violet-soft: rgba(245, 235, 220, 0.06);
+
+  /* 背景层级：暖黑底 + 实色表面（不再是半透明玻璃） */
+  --au-bg: #0c0a09;
+  --au-bg-soft: #11100e;
+  --au-surface: #171412;
+  --au-surface-2: #1e1a17;
+  --au-surface-3: #26211d;
+  --au-overlay: rgba(12, 10, 9, 0.86);
+  /* 恒暗表面：视频黑边、Hero 银幕等，两套主题都保持暗色（设计意图，非遗漏） */
+  --au-always-dark: #0c0a09;
+  --au-always-dark-soft: #11100e;
+  --au-always-dark-surface: #171412;
+  --au-always-dark-surface-2: #1e1a17;
+  --au-always-light: #f3ede4;
+  --au-video-black: #000;
+  /* 图片上方的叠加层（Hero 遮罩 / 封面进度槽）：都是 --au-bg 的透明版本 */
+  --au-overlay-soft: rgba(12, 10, 9, 0.35);
+  --au-overlay-mid: rgba(12, 10, 9, 0.55);
+  --au-overlay-strong: rgba(12, 10, 9, 0.8);
+  /* 下拉菜单 / 浮层：实色 */
+  --au-overlay-menu: rgba(23, 20, 18, 0.98);
+  /* 顶栏 / 底部坞的底色：页面底色 0.96，再叠 backdrop-filter——滚过去的内容不再透字 */
+  --au-chrome: rgba(12, 10, 9, 0.96);
+  /* 弹窗背后的整屏遮罩 */
+  --au-scrim: rgba(0, 0, 0, 0.7);
+  /* 纯装饰网格线（已不再用于背景，保留令牌） */
+  --au-grid-line: rgba(245, 235, 220, 0.04);
+  /* 图片上的中性叠加与文字（不跟主题走冷暖，只保证在任意封面上可读） */
+  --au-on-image: rgba(255, 255, 255, 0.12);
+  --au-on-image-strong: rgba(255, 255, 255, 0.2);
+  --au-track: rgba(245, 235, 220, 0.1);
+
+  /* 文字：暖白 */
+  --au-text: #f3ede4;
+  --au-text-2: rgba(243, 237, 228, 0.75);
+  --au-text-3: rgba(243, 237, 228, 0.55);
+  --au-text-4: rgba(243, 237, 228, 0.38);
+
+  /* 边框：发丝线 */
+  --au-border: rgba(245, 235, 220, 0.08);
+  --au-border-strong: rgba(245, 235, 220, 0.14);
+  --au-border-focus: rgba(232, 168, 74, 0.55);
+
+  /* 间距：8pt 网格。区块之间只用 24/32/48，不许出现 18px、22px 这种"差不多"的值 */
+  --au-space-xs: 4px;
+  --au-space-sm: 8px;
+  --au-space-md: 16px;
+  --au-space-lg: 24px;
+  --au-space-xl: 32px;
+  --au-space-2xl: 48px;
+
+  /* 圆角：收敛，不再有 22px 的大圆角 */
+  --au-r-sm: 6px;
+  --au-r-md: 12px;
+  --au-r-lg: 16px;
+  /* U0 阶梯缺陷修复：xl 与 lg 重值 14px → 20px（对齐 --paper-r-2xl；
+     实测 --au-r-xl/--neo-radius-xl 当前零引用，零视觉差） */
+  --au-r-xl: 20px;
+  --au-r-full: 999px;
+
+  /* 阴影：克制，无发光 */
+  --au-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --au-shadow-2: 0 12px 32px rgba(0, 0, 0, 0.5);
+  /* 只取颜色，给 filter: drop-shadow(…) 用（那里没法直接写 box-shadow） */
+  --au-shadow-color: rgba(0, 0, 0, 0.45);
+  /* 封面上的标题阴影：让白字在浅色海报上也能读 */
+  --au-shadow-text: 0 2px 12px rgba(0, 0, 0, 0.6);
+  --au-shadow-glow: none;
+
+  /* 动效：入场 = 从黑场淡入（只动透明度） */
+  --au-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --au-fast: 0.16s;
+  --au-med: 0.26s;
+  --au-fade-in: 0.7s;
+  /* 动效时长档（装修计划）：只动 transform/opacity */
+  --au-dur-instant: 120ms;
+  --au-dur-fast: 180ms;
+  --au-dur-normal: 240ms;
+  --au-dur-slow: 400ms;
+
+  /* 页面底部安全留白：≤768px 底部导航坞（AppDock，约 58px + 安全区）悬在内容之上，
+     全站页面靠这个变量让出高度，不需要各自写一份媒体查询 */
+  --au-dock-space: 0px;
+
+  /* ==================== 主题语义层（v2.42.2，双主题） ====================
+     组件只允许消费语义别名，不直接消费 --au-primary 这类「原料」。默认值 = 深色
+     体系（现为「暗房影院」）；白日模式在下方 [data-theme="light"] 独立调色。
+     切换只改 html[data-theme] 一个属性，三档：自动跟随系统 / 浅色 / 深色。 */
+  --bg-canvas: var(--au-bg);
+  --bg-surface: var(--au-surface);
+  --bg-surface-2: var(--au-surface-2);
+  --text-main: var(--au-text);
+  --text-muted: var(--au-text-3);
+  --border-subtle: var(--au-border);
+  --accent-primary: var(--au-primary);
+
+  /* 输入框（v2.42.6 双主题）：.au-input 以前直接写死一个深色半透明底，
+     白日模式下就是一块「深灰底 + 浅灰字」——浅色主题里最刺眼的串色。
+     收敛成语义 token，深浅两套各自调色，组件与页面零改动。 */
+  --au-input-bg: #11100e;
+  --au-input-bg-focus: #0c0a09;
+  --au-input-border: var(--au-border);
+
+  /* 兼容旧 token（媒体库等页面依赖） */
+  --brand-primary: var(--au-primary);
+  --brand-primary-hover: var(--au-primary-strong);
+  --brand-primary-light: var(--au-primary-soft);
+  --bg-primary: var(--au-bg);
+  --bg-glass: var(--au-surface);
+  --bg-glass-hover: var(--au-surface-2);
+  --bg-glass-light: var(--au-surface-2);
+  --text-primary: var(--au-text);
+  --text-secondary: var(--au-text-2);
+  --text-tertiary: var(--au-text-3);
+  --text-muted: var(--au-text-3);
+  --border-glass: var(--au-border);
+  --border-glass-light: var(--au-border);
+  --border-default: var(--au-border);
+  --border-subtle: var(--au-border);
+  --accent-red: var(--au-danger);
+  --accent-yellow: var(--au-warning);
+  --color-error: var(--au-danger);
+  --color-warning: var(--au-warning);
+  --radius-sm: var(--au-r-sm);
+  --radius-md: var(--au-r-md);
+  --radius-lg: var(--au-r-lg);
+  /* 原 design-tokens.css 里仍有引用的几项（其余别名与上面重复或无人使用，文件已删） */
+  --font-size-small: 13px;   /* 暗房影院：正文下限 13px */
+  --z-tooltip: var(--neo-z-toast);
+}
+
+@media (--au-bp-md) {
+  :root {
+    /* 坞本体约 62px（图标 26 + 标签 + 上下内距）+ iOS 底部安全区 */
+    --au-dock-space: calc(62px + env(safe-area-inset-bottom));
+  }
+}
+
+/* ==================== 基础 ==================== */
+
+body {
+  background: var(--au-bg);
+  color: var(--au-text);
+  font-family: var(--au-font-sans);
+  font-variant-numeric: tabular-nums;
+  min-height: 100vh;
+  min-height: 100dvh; /* R27：移动端地址栏收放高度不跳 */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 胶片颗粒：默认几乎关掉。保留一层 ≤0.02 的静态噪点，不再 overlay 混合，避免整屏像套了滤镜。 */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0.02;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
+}
+
+/* 播放页不叠颗粒：画面本身就是影像，叠一层噪点只会脏画质 */
+body:has(.watch-view)::after {
+  display: none;
+}
+
+/* ==================== 排版：衬线标题 ====================
+   片名 / 页标题 / 区块标题 / 大数字说明走衬线（宋体系），正文仍是系统无衬线。
+   2026-11-13（D1-09）：裸 h1/h2/h3 元素不再被全局压成衬线——ax 换皮后全站标题
+   走无衬线特粗，裸标题回退继承的无衬线；显式类名（.pane-title 等）保留衬线。 */
+.pane-title,
+.modal-title,
+.empty-state__title,
+.brand-title {
+  font-family: var(--au-font-serif);
+  letter-spacing: 0.01em;
+}
+
+/* 小号眉题：琥珀色，字距收到 0.1em（中文不再拉开成生成器标签） */
+.au-eyebrow {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: var(--au-primary);
+}
+
+/* ==================== 通用卡片 ==================== */
+
+.au-card {
+  background: var(--au-surface);
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+}
+
+/* 暗房影院：卡片是实色表面，不再有毛玻璃（backdrop-blur 也是 GPU 重负载滤镜） */
+
+.au-card-pad { padding: 1.25rem; }
+
+/* 强调卡片：琥珀发丝描边（不再是渐变边框） */
+
+/* ==================== 按钮 ==================== */
+
+.au-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  height: 44px;
+  padding: 0 1.125rem;
+  border: none;
+  border-radius: var(--au-r-md);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  /* R32：按该类实际 hover/active/disabled 变化列明（background/border-color/filter/transform/opacity/color/box-shadow），禁用 transition:all；R33：:disabled 加了 inset box-shadow，补进列表 */
+  transition: background var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease), filter var(--au-fast) var(--au-ease), transform var(--au-fast) var(--au-ease), opacity var(--au-fast) var(--au-ease), box-shadow var(--au-fast) var(--au-ease);
+  white-space: nowrap;
+}
+
+.au-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 主按钮的禁用态：不做「褪色琥珀」（看起来像坏了），统一成中性表面 + 三级字 */
+.au-btn-primary:disabled {
+  opacity: 1;
+  background: var(--au-surface-2);
+  color: var(--au-text-3);
+  box-shadow: inset 0 0 0 1px var(--au-border);
+  filter: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* 禁用态彩虹退场：环随之一并隐藏 */
+.au-btn-primary:disabled::before {
+  display: none;
+}
+
+/* 主按钮 —— ax 口径（2026-11-13 用户亲点补齐七彩＋玻璃，与 .btn-primary 同一套外观）：
+   彩虹渐变边框 + 玻璃栈（backdrop blur+saturate + 内高光 + 柔影）。
+   默认（深色面）：深色毛玻璃底 + 白字；浅色面（html[data-theme='light']）：淡彩粉彩底 + 黑字。 */
+.au-btn-primary {
+  position: relative;
+  border: 1.5px solid transparent;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  color: #ffffff;
+  box-shadow: var(--ax-shadow-sheet);
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+/* 彩虹环切（texture-tokens-3）：彩虹只走 1.5px 细环（::before mask 环切），
+   钮面只留玻璃层；浅色覆盖只换面背景，环由本处继承。 */
+.au-btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--ax-rainbow-border-w);
+  background: var(--ax-rainbow);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+html[data-theme='light'] .au-btn-primary {
+  background: var(--ax-rainbow-soft);
+  color: #111111;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    var(--ax-shadow-card-l);
+}
+
+/* v4 纸面页（.v4-scope 恒浅色纸面、不依赖 html 主题）：一律浅色配方，同 .btn-primary */
+.v4-scope .au-btn-primary {
+  background: var(--ax-rainbow-soft);
+  color: #111111;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    var(--ax-shadow-card-l);
+}
+/* v4 内禁用仍须压过上面的浅色配方（同特异性靠顺序，这里再钉一遍中性灰） */
+.v4-scope .au-btn-primary:disabled {
+  background: var(--au-surface-2);
+  color: var(--au-text-3);
+  box-shadow: inset 0 0 0 1px var(--au-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.au-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.au-btn-primary:active:not(:disabled) { transform: scale(var(--ax-press-scale)); }
+
+.au-btn-ghost {
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
+  color: var(--au-text);
+}
+.au-btn-ghost:hover:not(:disabled) { background: var(--au-surface-3); border-color: var(--au-border-strong); }
+
+/* ==================== 输入框 ==================== */
+
+.au-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 0.875rem;
+  background: var(--au-input-bg);
+  border: 1px solid var(--au-input-border);
+  border-radius: var(--au-r-md);
+  color: var(--au-text);
+  font-size: 0.875rem;
+  outline: none;
+  transition: border-color var(--au-fast), box-shadow var(--au-fast),
+    background var(--au-fast);
+  box-sizing: border-box;
+}
+
+.au-input::placeholder { color: var(--au-text-4); }
+.au-input:focus {
+  background: var(--au-input-bg-focus);
+  border-color: var(--au-border-focus);
+  box-shadow: 0 0 0 3px var(--au-primary-soft);
+}
+
+/* ==================== 徽章 ==================== */
+
+.au-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.5625rem;
+  border-radius: var(--au-r-full);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.au-badge-cyan { background: var(--au-primary-soft); color: var(--au-primary); border: 1px solid var(--au-primary-border); }
+
+/* ==================== 动画 ==================== */
+
+/* 入场：从黑场淡入（只动透明度，不再上浮） */
+@keyframes au-fade-up {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.au-anim-up { animation: au-fade-up var(--au-fade-in) var(--au-ease) both; }
+
+/* 入场动画跟随系统「减少动态效果」降级：区块默认 opacity 本就是 1，
+   关掉动画不会消失（animate-* 那批在 index.css 里各自处理） */
+@media (prefers-reduced-motion: reduce) {
+  .au-anim-up { animation: none; }
+}
+
+/* 强调文字（原「流光文字」）：纯琥珀 */
+
+/* ==================== 页面骨架（全站唯一一处定义） ====================
+   用户端的页面外壳此前散落在 6 个组件的 scoped 样式里，宽度各写各的：
+   首页 / 媒体库 / 详情 1080，.au-page 类页面 960，个人中心 680——同一个用户
+   从首页走到钱包，内容宽度会跳一次；WatchView 的 .container 更是**没有定义**，
+   桌面端正文两侧直接贴着屏幕边。这里收敛成一套：
+
+   - `.au-page`  整页容器（自带上下留白），页面级视图用
+   - `.container` 只做水平居中与左右留白（顶部贴 hero / 播放器时用，垂直留白交给各自区块）
+   - `.is-narrow` 窄栏内容（个人中心这类信息卡 + 表单），只是宽度收窄，留白仍然一致
+*/
+.au-page,
+.container {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.au-page {
+  /* 底部留白带 --au-dock-space：≤768px 底部导航坞悬在内容之上，整页让位 */
+  padding: 1.5rem 1.25rem calc(4rem + var(--au-dock-space));
+}
+
+.container {
+  padding: 0 1.25rem;
+}
+
+.au-page.is-narrow,
+.container.is-narrow {
+  max-width: 720px;
+}
+
+@media (--au-bp-sm) {
+  .au-page { padding: 1.125rem 1rem calc(5rem + var(--au-dock-space)); }
+}
+
+/* ==================== 页面根容器（home-refactor §5） ====================
+   .page 只做一件事：统一消费 --au-dock-space，让内容永不压住底部导航坞。
+   页面级的底部留白基数仍由各自的 .main / .au-page 负责，这里只加坞的高度；
+   组件禁止各自加 padding-bottom 魔数。--neo-safe-bottom 是野路线，已冻结。 */
+.page {
+  padding-bottom: var(--au-dock-space);
+}
+
+/* 空状态 */
+.au-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 3rem 1rem;
+  text-align: center;
+  color: var(--au-text-3);
+}
+.au-empty svg { color: var(--au-text-4); }
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--au-border-strong); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(245, 235, 220, 0.24); }
+
+::selection { background: var(--au-primary-soft); color: var(--au-text); }
+
+:focus-visible { outline: 2px solid var(--au-primary); outline-offset: 2px; }
+
+/* ==================== 点按反馈（SYS-3） ==================== */
+/* 移动端没有 hover，:active 是用户唯一的"我点中了"确认。
+   用 filter 压暗而不用 transform 缩放——不与各组件已有的 hover 位移
+   （如 .poster-wrap 的 translateY）打架，两个效果可叠加。
+   已有自定义 :active 的组件（.au-btn-primary 等）不受影响——类选择器优先级更高。 */
+
+/* 卡片 / 行级可点击元素：压暗 */
+.media-card:active .poster-wrap,
+.lib-card:active,
+.acct-cell:active,
+.todo-row:active,
+.help-row:active,
+.quick-link:active,
+.panel-more:active {
+  filter: brightness(0.85);
+}
+
+/* 原生按钮 / 链接：压暗闪一下（无位移，不破坏布局） */
+button:not(:disabled):active,
+a:active {
+  filter: brightness(0.9);
+}
+
+/* ==================== 白日模式「影院大厅」（暗房影院） ====================
+   不是反色，是一套独立调过的奶油纸色：底 #f5f1ea、表面近白、文字深墨；
+   琥珀在白底上压深到 #b9802f 保证文字对比度。 */
+
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* ==================== 纸厅转正（ui/beautify-20261018） ====================
+     按 DESIGN.md v1.0 纸厅口径重写浅色令牌（羊皮纸 #faf8f5 + 深青 #016a71 唯一彩色）。
+     深色 :root 保持不变（播放沉浸页与系统回退用）。
+     口径说明：--au-border 取 DESIGN.md 的 #d1d1cd（说明书 U1 的 rgba(39,37,30,0.09) 与之冲突，以 DESIGN.md 为准）。 */
+  --au-bg: #faf8f5;
+  --au-bg-soft: #efe9df;
+  --au-input-bg: var(--paper-input-bg);
+  --au-input-bg-focus: #ffffff;
+  --au-input-border: var(--paper-line);
+  --au-surface: #fdfbfa;
+  --au-surface-2: #f0ebe3;
+  --au-surface-3: #e8e0d4;
+  --au-overlay: var(--paper-overlay);
+  --au-overlay-soft: rgba(28, 25, 21, 0.16);
+  --au-overlay-mid: rgba(28, 25, 21, 0.3);
+  --au-overlay-strong: rgba(28, 25, 21, 0.55);
+  --au-overlay-menu: var(--paper-overlay-menu);
+  --au-chrome: rgba(250, 248, 245, 0.96);
+  --au-scrim: rgba(39, 37, 30, 0.32);
+  --au-grid-line: rgba(28, 25, 21, 0.05);
+  --au-track: rgba(28, 25, 21, 0.1);
+
+  --au-text: #27251e;
+  --au-text-2: #6d675c;
+  --au-text-3: rgba(39, 37, 30, 0.68); /* P2-1: 三级文字在 #faf8f5 上对比度 ≥4.5:1（WCAG AA 小字），实测 5.21:1 */
+  --au-text-4: rgba(28, 25, 21, 0.42);
+
+  --au-border: #d1d1cd;
+  --au-border-strong: rgba(39, 37, 30, 0.14);
+  --au-border-focus: rgba(1, 106, 113, 0.35);
+
+  --au-primary: #016a71;
+  --au-primary-strong: #015a60;
+  --au-primary-deep: #01404a;
+  --au-primary-soft: rgba(1, 106, 113, 0.08);
+  --au-primary-mid: rgba(1, 106, 113, 0.14);
+  --au-primary-border: rgba(1, 106, 113, 0.22);
+  --au-primary-glow: transparent;
+  --au-on-primary: #fff;
+
+  --au-violet: rgba(28, 25, 21, 0.72);
+  --au-violet-soft: rgba(28, 25, 21, 0.05);
+
+  --au-success: var(--paper-success);
+  --au-success-soft: var(--paper-success-soft);
+  --au-success-border: var(--paper-success-border);
+  --au-warning: var(--paper-warning);
+  --au-warning-soft: var(--paper-warning-soft);
+  --au-warning-border: var(--paper-warning-border);
+  --au-on-warning: var(--paper-on-warning);
+  --au-gold-a: #c58a36;
+  --au-gold-b: #b9802f;
+  --au-gold-edge: #8a5c1f;
+  --au-danger: var(--paper-danger);
+  --au-danger-soft: var(--paper-danger-soft);
+  --au-danger-border: var(--paper-danger-border);
+  --au-info: var(--paper-info);
+  --au-info-soft: var(--paper-info-soft);
+  --au-info-border: var(--paper-info-border);
+
+  --au-shadow-1: 0 1px 2px rgba(28, 25, 21, 0.06);
+  --au-shadow-2: var(--paper-shadow-2);
+  --au-shadow-color: rgba(28, 25, 21, 0.14);
+  --au-shadow-text: 0 2px 12px rgba(28, 25, 21, 0.35);
+
+  /* 语义别名随之切换（组件零改动） */
+  --bg-canvas: var(--au-bg);
+  --bg-surface: var(--au-surface);
+  --bg-surface-2: var(--au-surface-2);
+  --text-main: var(--au-text);
+  --text-muted: var(--au-text-3);
+  --border-subtle: var(--au-border);
+  --accent-primary: var(--au-primary);
+}
+
+html[data-theme='light'] body {
+  background: var(--au-bg);
+  color: var(--au-text);
+}
+
+/* 纸面颗粒与暗色同一上限，不再叠混合模式 */
+html[data-theme='light'] body::after {
+  opacity: 0.02;
+}
+
+/* 浅色模式下滚动条里写死的中性色跟过来 */
+html[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(28, 25, 21, 0.16);
+}
+
+html[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(28, 25, 21, 0.28);
+}
+
+
+/* ==================== iOS 触摸反馈修复（2026-10-10） ==================== */
+/* 去掉 iOS Safari 默认的灰色 tap 高亮，用我们自己的 :active 反馈代替 */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 去掉 300ms 点击延迟，按压反馈即时 */
+a, button, .dock-item, .poster-card {
+  touch-action: manipulation;
+}
+
+/* ==================== 精致化：排版（2026-10-10） ==================== */
+/* 深色下衬线标题字重 500（比浅色粗半档，防发虚） */
+.title {
+  font-family: var(--au-font-serif);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+/* 数字等宽对齐 */
+.stat-value, .meta-item, .count, [data-nums] {
+  font-variant-numeric: var(--au-nums);
+}
+
+
+/* ==================== 世界地图重构（2026-10-18）：深青纸厅令牌 ==================== */
+/* 只追加、不改动既有令牌块的值（美化分支 ui/beautify-20261018 正在并行改同一文件）。
+   DESIGN.md v1.0 唯一彩色 #016a71；画布/卡片/发丝边/墨色按 v1.0 定版值。
+   美化分支转正后可与 --paper-* 主令牌合并，此处为过渡期的加法块。 */
+:root {
+  --paper-teal: #016a71;
+  --paper-teal-strong: #015a60;
+  --paper-teal-deep: #01404a;
+  --paper-teal-soft: rgba(1, 106, 113, 0.08);
+  --paper-teal-mid: rgba(1, 106, 113, 0.14);
+  --paper-teal-border: rgba(1, 106, 113, 0.22);
+  --paper-teal-focus: rgba(1, 106, 113, 0.35);
+  --paper-canvas: #faf8f5;
+  --paper-card-soft: #fdfbfa;
+  --paper-hairline: #d1d1cd;
+  --paper-ink-deep: #27251e;
+  --paper-ink-soft: #6d675c;
+  --paper-badge: #d9482b;
+}

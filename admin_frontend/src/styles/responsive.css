@@ -1,0 +1,152 @@
+/**
+ * 管理端窄屏适配层（在 main.ts 里最后引入）
+ *
+ * 断点：≤1024px 平板（侧边栏在 Layout.vue 里变抽屉）· ≤768px 窄屏 · ≤640px 手机
+ *
+ * 权重说明：各页面 `<style scoped>` 会编译成 `.toolbar[data-v-xxx]`（0,2,0），
+ * 所以这里统一用 `.admin-layout .admin-content`（0,3,0）前缀才压得住。
+ * 只有**必须压住 inline 声明**的地方（模板里写死的 `style="width:220px"`、
+ * Element Plus 写在元素上的 dialog 宽度）才用 `!important`，其余一律不用。
+ *
+ * 表格类页面（已迁移到 DataTable 组件的）在 ≤640px 会变成卡片列表，不在这里处理；
+ * 这里针对的是尚未迁移、仍用原始 el-table 的页面，只把字号与内边距收紧。
+ */
+
+/* ==================== ≤1024px：留白与卡片节奏收一档 ==================== */
+@media (max-width: 1024px) {
+  .admin-layout .admin-content .admin-page { gap: 14px; }
+  .admin-layout .admin-content .admin-card { padding: 16px; }
+  .admin-layout .admin-content .stat-grid {
+    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+  .admin-layout .admin-content .stat-tile { padding: 14px; }
+  .admin-layout .admin-content .stat-value { font-size: 26px; }
+}
+
+/* ==================== ≤768px：页面头竖排、过滤条铺满 ==================== */
+@media (max-width: 768px) {
+  .admin-layout .admin-content .admin-page-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .admin-layout .admin-content .admin-page-title { font-size: 20px; }
+
+  .admin-layout .admin-content .admin-page-actions,
+  .admin-layout .admin-content .toolbar,
+  .admin-layout .admin-content .filter-bar,
+  .admin-layout .admin-content .head-actions { width: 100%; }
+
+  .admin-layout .admin-content .toolbar > .el-input,
+  .admin-layout .admin-content .toolbar > .el-select,
+  .admin-layout .admin-content .filter-bar > .el-input,
+  .admin-layout .admin-content .filter-bar > .el-select,
+  .admin-layout .admin-content .head-actions > .el-button {
+    flex: 1 1 150px;
+    width: auto;
+  }
+
+  /* 这些「一行放几个东西」的区块在窄屏都要能换行（它们原本是单行 flex） */
+  .admin-layout .admin-content .acc-head,
+  .admin-layout .admin-content .block-head,
+  .admin-layout .admin-content .card-header,
+  .admin-layout .admin-content .browse-bar,
+  .admin-layout .admin-content .browser-bar,
+  .admin-layout .admin-content .parse-row,
+  .admin-layout .admin-content .lib-foot,
+  .admin-layout .admin-content .mount-foot { flex-wrap: wrap; }
+
+  .admin-layout .admin-content .pager { justify-content: center; margin-top: 14px; }
+  .admin-layout .admin-content .detail-actions { width: 100%; }
+
+  .admin-layout .admin-content .el-pagination {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 8px;
+  }
+}
+
+/* ==================== ≤640px：手机 ==================== */
+@media (max-width: 640px) {
+  /* ---------- 1. 控件铺满整行（模板里写死的宽度在手机上只会把页面撑出横向滚动） ---------- */
+  .admin-layout .admin-content .el-input,
+  .admin-layout .admin-content .el-select,
+  .admin-layout .admin-content .el-date-editor,
+  .admin-layout .admin-content .el-input-number,
+  .el-dialog .el-input,
+  .el-dialog .el-select,
+  .el-dialog .el-date-editor,
+  .el-dialog .el-input-number,
+  .el-drawer .el-input,
+  .el-drawer .el-select,
+  .el-drawer .el-date-editor,
+  .el-drawer .el-input-number {
+    width: 100% !important;
+  }
+
+  /* 分页里的跳页 / 每页条数控件保持小尺寸 */
+  .admin-layout .admin-content .el-pagination .el-input,
+  .admin-layout .admin-content .el-pagination .el-select { width: auto !important; }
+
+  /* ---------- 2. 表单 label 上移（label-width 是写在元素上的宽度，窄屏输入框只剩百来像素） ---------- */
+  .el-form-item { display: block; }
+
+  /* 注意：Element Plus 用 `.el-form--label-right .el-form-item__label`（0,2,0）把标签
+     推到右边，只写 `.el-form-item__label` 是压不住的——这就是以前手机上标签依然右对齐的原因 */
+  .el-form .el-form-item__label,
+  .el-form--label-right .el-form-item__label,
+  .el-form--label-left .el-form-item__label {
+    display: block;
+    width: auto !important;
+    float: none;
+    text-align: left;
+    justify-content: flex-start;
+    padding: 0 0 5px;
+    min-height: 0;
+    line-height: var(--line-height-normal);
+  }
+
+  .el-form-item__content { margin-left: 0 !important; }
+
+  /* ---------- 3. 未迁移的表格：字号与内边距收紧，横向滚动交给 Element Plus 的滚动容器 ---------- */
+  .admin-layout .admin-content .el-table { font-size: 12.5px; }
+  .admin-layout .admin-content .el-table .cell { padding: 0 8px; }
+  .admin-layout .admin-content .el-table th.el-table__cell { font-size: 12px; }
+  .admin-layout .admin-content .el-table .el-button--small { padding: 5px 8px; }
+
+  /* ---------- 4. 卡片 / 统计瓦片 ---------- */
+  .admin-layout .admin-content .admin-card { padding: 14px; border-radius: var(--radius-md); }
+  .admin-layout .admin-content .stat-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .admin-layout .admin-content .stat-tile { padding: 13px; }
+  .admin-layout .admin-content .stat-value { font-size: 22px; }
+
+  /* ---------- 5. 浮层（dialog / drawer / message 都被 teleport 到 body，不能用内容区作用域）---------- */
+  .el-overlay-dialog .el-dialog,
+  .el-dialog {
+    width: 94vw !important;
+    max-width: 94vw !important;
+    margin: 4vh auto 16px !important;
+    border-radius: var(--radius-md);
+  }
+
+  .el-dialog__header { padding: 14px 16px; }
+  .el-dialog__body { padding: 14px 16px; }
+  .el-dialog__footer { padding: 12px 16px calc(14px + env(safe-area-inset-bottom)); }
+
+  .el-drawer.rtl,
+  .el-drawer.ltr { width: 92vw !important; }
+  .el-drawer__body { padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); }
+
+  .el-message-box { width: 92vw !important; max-width: 92vw; }
+  .el-message { min-width: 0; max-width: 92vw; }
+}
+
+/* ==================== 触屏：扩大可点区域 ==================== */
+@media (hover: none) and (pointer: coarse) {
+  .admin-layout .admin-content .el-button--small { min-height: 32px; }
+  .admin-layout .admin-content .el-table .el-button--small { min-height: 32px; }
+  .admin-layout .sidebar .nav-item,
+  .admin-layout .sidebar .nav-group-head { min-height: 46px; }
+}
