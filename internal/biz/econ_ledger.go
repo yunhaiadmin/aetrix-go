@@ -485,8 +485,8 @@ func (s *Server) resolvePlan(ctx context.Context, q bizcfg.Querier, target int64
 	var newID int64
 	err = q.QueryRow(ctx,
 		`INSERT INTO subscription_plans
-		 (name, description, price, duration_days, is_active, sort_order, realm_id, created_at, updated_at)
-		 VALUES ('卡码开通', '卡码开通/续期自动创建（不在商店展示）', 0, 30, false, 999, $1, $2, $2)
+		 (name, description, price, duration_days, is_active, is_popular, sort_order, realm_id, created_at, updated_at)
+		 VALUES ('卡码开通', '卡码开通/续期自动创建（不在商店展示）', 0, 30, false, false, 999, $1, $2, $2)
 		 RETURNING id`, target, now).Scan(&newID)
 	if err != nil {
 		return nil, err

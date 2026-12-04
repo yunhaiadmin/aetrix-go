@@ -513,7 +513,7 @@ func (b *Bot) resolveScopeIDs(ctx context.Context, ids []int64) []int64 {
 		return nil
 	}
 	rows, err := b.Pool.Query(ctx,
-		`SELECT id FROM libraries WHERE id = ANY($1)`, ids)
+		`SELECT id FROM emby_libraries WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil
 	}

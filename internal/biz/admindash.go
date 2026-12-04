@@ -1545,7 +1545,7 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 			var failed, scanning int64
 			var failedNames []string
 			rows, err := s.pool.Query(ctx,
-				`SELECT name, scan_status, is_scanning FROM emby_libraries ORDER BY id`)
+				`SELECT name, scan_status, COALESCE(is_scanning,false) FROM emby_libraries ORDER BY id`)
 			if err == nil {
 				for rows.Next() {
 					var name string

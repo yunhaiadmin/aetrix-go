@@ -1100,8 +1100,8 @@ func (s *Server) hCreateLibrary(w http.ResponseWriter, r *http.Request, _ map[st
 			cover_template, cover_title, cover_subtitle,
 			cover_auto_regen, cover_refresh_mode, incremental_scan, fs_watch,
 			merge_same, enable_merge, direct_play, metadata_language,
-			poster_language, poster_textless_first)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+			poster_language, poster_textless_first, is_scanning)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,false)
 		RETURNING id`,
 		guid, in.name, in.collectionType, strings.Join(paths, ","), backendsField,
 		mountIDsField(in.mountIDs), isEnabled, normalizeScrapePolicyBiz(scrapePolicy),
@@ -2765,8 +2765,8 @@ func (s *Server) hCreateDynamicLibrary(w http.ResponseWriter, r *http.Request, _
 	var libID int64
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO emby_libraries (guid, name, collection_type, paths, kind,
-			is_enabled, dynamic_rule, realm_id)
-		VALUES ($1,$2,$3,'','dynamic',$4,$5,$6) RETURNING id`,
+			is_enabled, dynamic_rule, realm_id, cover_auto_regen, is_scanning)
+		VALUES ($1,$2,$3,'','dynamic',$4,$5,$6,false,false) RETURNING id`,
 		guid, name, collectionTypeFor(rule), isEnabled,
 		dumpPyJSON(ruleToPyObj(rule)), realmID).Scan(&libID)
 	if err != nil {
@@ -3011,8 +3011,9 @@ func (s *Server) hGenerateVirtualLibraries(w http.ResponseWriter, r *http.Reques
 			guid := newGUID32()
 			if err := s.pool.QueryRow(ctx, `
 				INSERT INTO emby_libraries (guid, name, collection_type, paths,
-					is_enabled, is_virtual, platform, scrape_policy)
-				VALUES ($1,$2,'mixed','',$3,true,$4,'missing_only') RETURNING id`,
+					is_enabled, is_virtual, platform, scrape_policy,
+					cover_auto_regen, is_scanning)
+				VALUES ($1,$2,'mixed','',$3,true,$4,'missing_only',false,false) RETURNING id`,
 				guid, label, enabled, platform).Scan(&libID); err != nil {
 				s.acctSecDetail(w, err)
 				return
