@@ -808,12 +808,55 @@ func validAccelDomain(domain string) bool {
 	return strings.Contains(domain, ".")
 }
 
+// healthyStreamNodes 对齐 node_health.pick_node 的候选集：先按
+// 健康表过滤（无记录默认健康），全不健康时降级回全部节点。
+func healthyStreamNodes(nodes []streamNode, health map[string]bool) []streamNode {
+	if len(health) == 0 || len(nodes) == 0 {
+		return nodes
+	}
+	out := make([]streamNode, 0, len(nodes))
+	for _, n := range nodes {
+		if h, known := health[n.url]; known && !h {
+			continue
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 {
+		return nodes
+	}
+	return out
+}
+
+// streamNodeHealth 读 nodehealth 工人发布的探活表（s5Redis）；
+// 读不到回 nil（全默认健康）。
+func (s *Server) streamNodeHealth(ctx context.Context) map[string]bool {
+	if s.s5Redis == nil {
+		return nil
+	}
+	raw, ok, err := s.s5Redis.Get(ctx, workers.StreamNodeHealthKey)
+	if err != nil || !ok {
+		return nil
+	}
+	var states map[string]struct {
+		Healthy bool `json:"healthy"`
+	}
+	if err := json.Unmarshal([]byte(raw), &states); err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(states))
+	for url, st := range states {
+		out[url] = st.Healthy
+	}
+	return out
+}
+
 // rewriteViaStreamNode 对齐 stream_nodes.rewrite_playback_urls：
 // 节点配置（SystemConfig stream_nodes JSON）默认本机单节点，
 // pick 后须公网可达才改写；多节点加权随机（两侧同为随机，不可对拍
-// 钉死——夹具不配节点时恒未命中）。
+// 钉死——夹具不配节点时恒未命中）。候选先经探活表过滤（对齐
+// pick_node 的 healthy_nodes，全不健康降级回全部）。
 func (s *Server) rewriteViaStreamNode(ctx context.Context, streamURL, base string) (string, bool) {
-	nodes := s.streamNodes(ctx)
+	nodes := healthyStreamNodes(s.streamNodes(ctx), s.streamNodeHealth(ctx))
 	if len(nodes) == 0 {
 		return streamURL, false
 	}

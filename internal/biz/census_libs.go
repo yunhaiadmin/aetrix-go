@@ -10,13 +10,13 @@
 //     position 查 Redis 列表）；非桥接/Redis 不可用时 Python 桥接
 //     会抛 RuntimeError → 500，本实现同样回 500。
 //   - fs-watch/status：Python 回面板进程内 watcher 的实时状态；
-//     Go 侧 watcher 在 worker 进程内、没有跨进程状态发布通道，
-//     biz 读不到真状态——这里回全形状的空状态（available=false），
-//     待 parent 定夺是否给 fswatcher 加状态发布。
+//     Go 侧 watcher 在 worker 进程——fswatcher 把 Status() 快照
+//     发布到 Redis（workers.FSWatchStatusKey，45 秒心跳），本端点
+//     读键组装真状态；键缺失/过期才回未运行的空状态。
 //   - thumbs/webp status 的 pil/vips/engine：Python 影像栈事实
-//     （Pillow/libvips），Go 侧是标准库 imaging 管线、无对应概念；
-//     暂按能力等价映射 pil=true、vips=false、engine="pillow"，
-//     待 parent 定夺。
+//     （Pillow/libvips）；Go 侧 pil/vips 仍按能力等价映射
+//     （pil=true、vips=false），engine 已改为 Go 真实管线描述
+//     （标准库 image＋x/image＋gen2brain/webp），不再回假值。
 //   - 条目删除的两处进程内缓存失效（drive exists / resolve cache）
 //     在 proto 进程内、biz 够不着，跳过；Python 本身亦为尽力而为
 //     （try/except 吞错＋TTL 兜底），不构成响应差异。
@@ -28,6 +28,7 @@ package biz
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,6 +44,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/scan"
 	seeksvc "github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/dynamiclibrary"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/thumbbackfill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
@@ -3115,10 +3117,15 @@ func (s *Server) hGenerateVirtualLibraries(w http.ResponseWriter, r *http.Reques
 // ---------- fs-watch / 图片回填 ----------
 
 // hFSWatchStatus 对齐 fs_watch_status（GET /emby/fs-watch/status）。
-// 注：Python 回的是面板进程内 watcher 的实时状态；Go 的 watcher 在
-// worker 进程内且无跨进程状态发布，biz 只能回全形状空状态（见文件头）。
+// 状态源是 fswatcher 工人发布的 Redis 快照（Status() 同形状 JSON，
+// 见 workers.FSWatchStatusKey）；键缺失/过期/过期未更新时回未运行
+// 的空状态（available=false），与 watcher 没起时的 Python 形状一致。
 func (s *Server) hFSWatchStatus(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, ok := s.staffGuard(w, r); !ok {
+		return
+	}
+	if snap, ok := s.fsWatchPublished(r.Context()); ok {
+		writeJSON(w, http.StatusOK, fsWatchStatusObj(snap))
 		return
 	}
 	out := newPyObj()
@@ -3135,6 +3142,82 @@ func (s *Server) hFSWatchStatus(w http.ResponseWriter, r *http.Request, _ map[st
 	out.Set("pending_retries", []any{})
 	out.Set("stats", newPyObj())
 	writeJSON(w, http.StatusOK, out)
+}
+
+// fsWatchPublished 读 fswatcher 发布的状态快照；ts 超过 60 秒未
+// 更新视为已停跑（键 TTL 45 秒是第一道闸，这里是双保险）。
+func (s *Server) fsWatchPublished(ctx context.Context) (map[string]any, bool) {
+	rm := censusRedisMini()
+	if rm == nil {
+		return nil, false
+	}
+	raw, ok, err := rm.Get(ctx, workers.FSWatchStatusKey)
+	if err != nil || !ok {
+		return nil, false
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var snap map[string]any
+	if err := dec.Decode(&snap); err != nil {
+		return nil, false
+	}
+	tsNum, isNum := snap["ts"].(json.Number)
+	if !isNum {
+		return nil, false
+	}
+	ts, err := tsNum.Int64()
+	if err != nil || time.Now().Unix()-ts > 60 {
+		return nil, false
+	}
+	delete(snap, "ts")
+	return snap, true
+}
+
+// fsWatchStatusObj 把发布快照组装成端点响应（字段与 Python
+// watcher_status 逐一对应；数字保原文精度走 PyNum）。
+func fsWatchStatusObj(snap map[string]any) *PyObj {
+	out := newPyObj()
+	out.Set("available", snap["available"] == true)
+	out.Set("running", snap["running"] == true)
+	out.Set("sync_running", snap["sync_running"] == true)
+	out.Set("debounce_sec", jsonValToPy(snap["debounce_sec"]))
+	out.Set("min_interval_sec", jsonValToPy(snap["min_interval_sec"]))
+	out.Set("reconcile_interval_sec", jsonValToPy(snap["reconcile_interval_sec"]))
+	out.Set("last_reconcile_at", jsonValToPy(snap["last_reconcile_at"]))
+	out.Set("last_reconcile_changed", jsonValToPy(snap["last_reconcile_changed"]))
+	out.Set("watched_libraries", jsonValToPy(snap["watched_libraries"]))
+	out.Set("degraded", jsonValToPy(snap["degraded"]))
+	out.Set("pending_retries", jsonValToPy(snap["pending_retries"]))
+	out.Set("stats", jsonValToPy(snap["stats"]))
+	return out
+}
+
+// jsonValToPy 把 UseNumber 解出的 JSON 值转成本包的响应值形态
+// （数字 → PyNum、对象 → PyObj 按键排序、其余原样）。
+func jsonValToPy(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		return PyNum{Raw: t.String()}
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		obj := newPyObj()
+		for _, k := range keys {
+			obj.Set(k, jsonValToPy(t[k]))
+		}
+		return obj
+	case []any:
+		out := make([]any, 0, len(t))
+		for _, e := range t {
+			out = append(out, jsonValToPy(e))
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // fsReconcileInterval 对齐 fs_watcher 的 reconcile 间隔 env 口径：
@@ -3228,10 +3311,13 @@ func (s *Server) hThumbsStatus(w http.ResponseWriter, r *http.Request, _ map[str
 	out.Set("success", true)
 	out.Set("last_id", PyNum{Raw: itoa64(s.configIntBiz(ctx, "thumb_backfill_last_id"))})
 	out.Set("widths", widths)
-	// pil/vips/engine 是 Python 影像栈事实，Go 侧按能力等价映射（见文件头注记）。
+	// pil/vips 仍按能力等价映射（Go 无对应概念）；engine 如实回
+	// Go 影像管线（thumbbackfill 用标准库 image＋x/image 缩放、
+	// webpbackfill 用 gen2brain/webp 编码），不再回 Python 的
+	// pillow 假值（审计 #94 标红项）。
 	out.Set("pil", true)
 	out.Set("vips", false)
-	out.Set("engine", "pillow")
+	out.Set("engine", "go:image+x/image+gen2brain/webp")
 	out.Set("enabled", envFlagBiz("EMBY_LOCALIZE_IMAGES", false))
 	writeJSON(w, http.StatusOK, out)
 }

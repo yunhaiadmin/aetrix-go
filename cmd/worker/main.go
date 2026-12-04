@@ -45,6 +45,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/listprojection"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/mergeversions"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/nodehealth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/refreshperson"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/scanqueue"
@@ -417,8 +418,11 @@ func main() {
 		if redis != nil {
 			enq = drivechanges.NewRedisBridge(redis)
 		}
-		sup.Register(fswatcher.New(
-			pool, enq, fswatcher.ConfigFromEnv(getenv), log))
+		fsRunner := fswatcher.New(
+			pool, enq, fswatcher.ConfigFromEnv(getenv), log)
+		// 状态发布：biz 的 fs-watch/status 端点跨进程读真状态。
+		fsRunner.SetStatusRedis(redis)
+		sup.Register(fsRunner)
 	}
 
 	// A5 追新变更监听：快照 diff 发现新增/变更后定向入队。
@@ -452,6 +456,20 @@ func main() {
 		sup.Register(mergeversions.New(
 			pool, tmdbClient, redis,
 			mergeversions.Config{Getenv: getenv}, log))
+	}
+
+	// 节点探活（node_health.py 移植）：每 30 秒探 stream_nodes 的
+	// /api/health 并把健康表发布到 Redis，供 biz 的 stream-nodes
+	// healthy 与 proto 的节点改写读真状态。无 Redis 时发布无处落，
+	// 不注册（读方回落默认健康，与 Python 从未检查过时一致）。
+	if taskEnabled(cfg, "NODE_HEALTH") && redis != nil {
+		pool, err := runnerPool(ctx, dbURL, cfg, "NODE_HEALTH")
+		if err != nil {
+			log.Error("node_health pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(nodehealth.New(pool, redis, log))
 	}
 
 	// D1 动态库刷新：到期动态库按规则重算成员并原子换代。
