@@ -222,8 +222,9 @@ func splitComma(raw *string, strip bool) []string {
 
 var pinyinInputRe = regexp.MustCompile(`^[A-Za-z ]+$`)
 
-// searchTSQuery 取字元预筛 tsquery（函数族由 cedar database.py 的
-// _SEARCH_GRAM_FUNCTION_DDLS 迁移建）。函数缺失（迁移未跑先行部署）
+// searchTSQuery 取字元预筛 tsquery（函数族由 internal/biz/searchgram.go
+// 的 ensureSearchGramFunctions 在 biz 启动时刷回，存档见
+// deploy/migrations/20261205_l063_search_func_qualify.sql）。函数缺失
 // 或任一变体提不出字元（纯符号词，函数返回 NULL）时 ok=false，调用
 // 方不预筛、回落原 ILIKE 扫描——与 Python 侧
 // _apply_search_gram_prefilter 同口径。
