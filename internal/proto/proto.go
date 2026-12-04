@@ -386,8 +386,8 @@ func (s *Server) Handler() http.Handler {
 		writeDetail(w, http.StatusNotFound, "Not Found")
 	})
 	// 全局横切装配（httpx 全站共用一份，三服务同序）：CORS 最外层，
-	// 其内依次是全局限流、请求耗时打点、请求体上限、安全响应头，
-	// 最内层是 S7 乱码包装（wrapS7Mangled）。
+	// 其内依次是全局限流、前台活跃打点、请求耗时打点、请求体上限、
+	// 安全响应头，最内层是 S7 乱码包装（wrapS7Mangled）。
 	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RateLimit(
 		rateLimitStore(s.cfg),
 		httpx.RateLimitOptions{
@@ -396,17 +396,18 @@ func (s *Server) Handler() http.Handler {
 			IsAuthenticated: func(r *http.Request) bool {
 				return httpx.IsAuthenticatedRequest([]byte(jwtSecretRaw(s.cfg)), r)
 			},
-		}, httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
-			httpx.SecurityHeaders(s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// 去尾斜杠口径与 readapi 一致（见包注释）。
-				if len(r.URL.Path) > 1 {
-					if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
-						r.URL.Path = p
-						r.URL.RawPath = ""
+		}, httpx.ForegroundActivity(foregroundWriter(s.cfg),
+			httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+				httpx.SecurityHeaders(s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					// 去尾斜杠口径与 readapi 一致（见包注释）。
+					if len(r.URL.Path) > 1 {
+						if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+							r.URL.Path = p
+							r.URL.RawPath = ""
+						}
 					}
-				}
-				mux.ServeHTTP(w, r)
-			})))))))
+					mux.ServeHTTP(w, r)
+				}))))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
@@ -448,6 +449,25 @@ func jwtSecretRaw(cfg *config.Config) string {
 		secret = strings.TrimSpace(cfg.Get("SECRET_KEY", ""))
 	}
 	return secret
+}
+
+// foregroundWriter 装配前台活跃打点的 Redis 写方（对齐 EA 的
+// database.redis_client 存在条件：REDIS_ENABLED=true 才构造；
+// REDIS_URL 缺省 redis://localhost:6379/0）。不可用时回 nil＝
+// 中间件静默不打点。
+func foregroundWriter(cfg *config.Config) httpx.ForegroundWriter {
+	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.Get("REDIS_ENABLED", "")), "true") {
+		return nil
+	}
+	raw := strings.TrimSpace(cfg.Get("REDIS_URL", ""))
+	if raw == "" {
+		raw = "redis://localhost:6379/0"
+	}
+	rm, err := workers.RedisFromURL(raw)
+	if err != nil {
+		return nil
+	}
+	return rm
 }
 
 // ---- 响应写入（FastAPI 形状） ----

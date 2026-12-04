@@ -31,6 +31,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
 // identityClauseSQL 是 identity_gate.identity_clause 的物化列口径。
@@ -321,7 +322,8 @@ func (s *Server) Handler() http.Handler {
 		writeDetail(w, 404, "Not Found")
 	})
 	// 全局横切装配（httpx 全站共用一份，三服务同序）：CORS 最外层，
-	// 其内依次是全局限流、请求耗时打点、请求体上限、安全响应头。
+	// 其内依次是全局限流、前台活跃打点、请求耗时打点、请求体上限、
+	// 安全响应头。
 	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RateLimit(
 		rateLimitStore(s.cfg),
 		httpx.RateLimitOptions{
@@ -330,20 +332,21 @@ func (s *Server) Handler() http.Handler {
 			IsAuthenticated: func(r *http.Request) bool {
 				return httpx.IsAuthenticatedRequest([]byte(s.jwtSecret), r)
 			},
-		}, httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
-			httpx.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
-				// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
-				// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
-				// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
-				if len(r.URL.Path) > 1 {
-					if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
-						r.URL.Path = p
-						r.URL.RawPath = ""
+		}, httpx.ForegroundActivity(foregroundWriter(s.cfg),
+			httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+				httpx.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					// 旧自研路由 trim 首尾斜杠：尾斜杠不影响匹配（/Items/Counts/
+					// 与 /Items/Counts 同路由；Python 侧是 307，Go 现行口径是
+					// 直接 200，迁移保持 Go 口径，不跟 Python 的 307）。
+					// ServeMux 不做该归一，入口处统一去尾斜杠再分发。
+					if len(r.URL.Path) > 1 {
+						if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+							r.URL.Path = p
+							r.URL.RawPath = ""
+						}
 					}
-				}
-				mux.ServeHTTP(w, r)
-			}))))))
+					mux.ServeHTTP(w, r)
+				})))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
@@ -371,6 +374,25 @@ func rateLimitStore(cfg *config.Config) *httpx.RateLimitStore {
 		return httpx.NewRateLimitStore(false, nil)
 	}
 	return httpx.NewRateLimitStoreFromConfig(cfg.Get("REDIS_ENABLED", ""), cfg.Get("REDIS_URL", ""))
+}
+
+// foregroundWriter 装配前台活跃打点的 Redis 写方（对齐 EA 的
+// database.redis_client 存在条件：REDIS_ENABLED=true 才构造；
+// REDIS_URL 缺省 redis://localhost:6379/0）。不可用时回 nil＝
+// 中间件静默不打点。
+func foregroundWriter(cfg *config.Config) httpx.ForegroundWriter {
+	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.Get("REDIS_ENABLED", "")), "true") {
+		return nil
+	}
+	raw := strings.TrimSpace(cfg.Get("REDIS_URL", ""))
+	if raw == "" {
+		raw = "redis://localhost:6379/0"
+	}
+	rm, err := workers.RedisFromURL(raw)
+	if err != nil {
+		return nil
+	}
+	return rm
 }
 
 // writeJSON 输出 JSON（不转义 HTML，对齐 orjson 的 UTF-8 直出）。
