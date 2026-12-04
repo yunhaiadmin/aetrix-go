@@ -3,8 +3,9 @@
  * 媒体库设置（/library/settings，学习规格）
  * 两区块：①默认主题——主题逐行，选中态为大圆角卡（粗竖条＋粗标题）、
  * 未选态为裸行（细竖线＋常规字重），点卡即切换并保存，下方集合清单
- * 随主题换；②集合——当前主题的集合逐行（显隐开关＋上移/下移），
- * 每次变更即保存。数据走 /api/user/media-library/settings
+ * 随主题换；②集合——当前主题的分区与片库合并清单（统一 sort 混排，
+ * 同一种行形态：显隐开关＋上移/下移；片库行仅在标题后带一个极小的
+ * 「片库」字样区分），每次变更即保存。数据走 /api/user/media-library/settings
  * （GET 读整包、PUT 存整包并回最新完整结果，以回包为准回填）。
  * 保存失败：回滚到上次已确认状态并弹错提示，不静默吞。
  * 数值全走站内既有令牌：圆角 --ax-radius-card、时长/缓动
@@ -163,12 +164,16 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
           <p v-else class="ls-empty">暂无可设置的主题</p>
         </section>
 
-        <!-- 集合 -->
+        <!-- 集合：分区与片库的合并清单 -->
         <section class="ls-group">
           <h2 class="ls-gtitle">集合</h2>
+          <p class="ls-note">关掉的只是不在首页出现，片库本身还在，从片库页照样能进。</p>
           <div v-if="sections.length" class="ls-sections">
             <div v-for="(section, idx) in sections" :key="section.key" class="ls-row">
-              <span class="ls-row__title">{{ section.title }}</span>
+              <span class="ls-row__name">
+                <span class="ls-row__title">{{ section.title }}</span>
+                <span v-if="section.kind === 'library'" class="ls-row__kind">片库</span>
+              </span>
               <span class="ls-row__moves">
                 <button
                   type="button"
@@ -334,8 +339,19 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
 .ls-row + .ls-row {
   border-top: 1px solid var(--ax-s-divider);
 }
-.ls-row__title {
+.ls-note {
+  margin: -6px 0 14px;
+  font-size: 15px;
+  color: var(--ax-s-text-2);
+}
+.ls-row__name {
+  display: flex;
   flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  gap: 7px;
+}
+.ls-row__title {
   min-width: 0;
   font-size: 16px;
   font-weight: var(--ax-fw-medium);
@@ -343,6 +359,12 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 片库行的小字样标记：只用既有弱文字令牌，不造徽章 */
+.ls-row__kind {
+  flex: none;
+  font-size: 12px;
+  color: var(--ax-s-text-2);
 }
 .ls-row__moves {
   display: flex;
