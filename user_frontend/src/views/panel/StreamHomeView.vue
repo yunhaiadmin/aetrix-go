@@ -534,7 +534,9 @@ async function load(opts?: { silent?: boolean }) {
       if (my !== loadSeq) return
       raw.views = views
       raw.viewItems = {}
-      const viewList = (views || []).slice(0, 8)
+      /* 全量成行：Views 有多少库就出多少行，不许截断（2026-12-04 用户实锤
+         15 个库只露 8 行；契约 scripts/check_home_view_rows.py 守住） */
+      const viewList = views || []
       if (!silent) {
         viewRows.value = viewList.map(
           (view): RowEntry => ({
@@ -642,7 +644,7 @@ async function retryViews() {
   viewRows.value = viewRows.value.filter((r) => r.status === 'ready')
   try {
     const views = await fetchHome(() => embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS }))
-    const viewList = (views || []).slice(0, 8)
+    const viewList = views || []
     const pending = viewList.filter(
       (v) => !viewRows.value.some((r) => r.key === `view-${v.Id}` && r.status === 'ready'),
     )
@@ -736,7 +738,7 @@ function paintFromCache(payload: HomeCachePayload) {
     sectionsStatus.value = 'ready'
   }
   if (d.views) {
-    viewRows.value = d.views.slice(0, 8).map((view) => {
+    viewRows.value = d.views.map((view) => {
       const res = d.viewItems?.[view.Id]
       return res
         ? {
