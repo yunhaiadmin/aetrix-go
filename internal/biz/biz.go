@@ -1030,6 +1030,10 @@ func (s *Server) Handler() http.Handler {
 			fgWriter = rm
 		}
 	}
+	// 访问拦截（对齐 main.py 的 AccessGuardMiddleware 装配位：
+	// 写审计之内侧——Python 序为 CORS → … → AdminWriteAudit →
+	// AccessGuard → 路由）。默认全关＝零行为变化；判定复用
+	// adminops2 既有移植，执行点见 accessguard.go。
 	return httpx.CORS(rawCORS, httpx.RateLimit(rlStore, httpx.RateLimitOptions{
 		ClientIP: func(r *http.Request) string {
 			return webauth.ClientIP(r, s.trustedProxiesEnv())
@@ -1044,7 +1048,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		},
 	}, httpx.RequestTiming(httpx.BodyLimit(rawBodyMB,
-		httpx.SecurityHeaders(s.withEmbyWriteAudit(r))))))
+		httpx.SecurityHeaders(s.withEmbyWriteAudit(s.accessGuardHandler(r)))))))
 }
 
 // handleHealth 对齐 main.health_check：未授权只回最小存活体
