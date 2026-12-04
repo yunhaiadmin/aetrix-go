@@ -385,17 +385,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeDetail(w, http.StatusNotFound, "Not Found")
 	})
-	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
-		httpx.SecurityHeaders(s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// 去尾斜杠口径与 readapi 一致（见包注释）。
-			if len(r.URL.Path) > 1 {
-				if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
-					r.URL.Path = p
-					r.URL.RawPath = ""
+	// 全局横切装配（httpx 全站共用一份，三服务同序）：CORS 最外层，
+	// 其内依次是全局限流、请求耗时打点、请求体上限、安全响应头，
+	// 最内层是 S7 乱码包装（wrapS7Mangled）。
+	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RateLimit(
+		rateLimitStore(s.cfg),
+		httpx.RateLimitOptions{
+			Namespace: "ea",
+			ClientIP:  s.realClientIP,
+			IsAuthenticated: func(r *http.Request) bool {
+				return httpx.IsAuthenticatedRequest([]byte(jwtSecretRaw(s.cfg)), r)
+			},
+		}, httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+			httpx.SecurityHeaders(s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 去尾斜杠口径与 readapi 一致（见包注释）。
+				if len(r.URL.Path) > 1 {
+					if p := strings.TrimRight(r.URL.Path, "/"); p != "" {
+						r.URL.Path = p
+						r.URL.RawPath = ""
+					}
 				}
-			}
-			mux.ServeHTTP(w, r)
-		}))))))
+				mux.ServeHTTP(w, r)
+			})))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
@@ -414,6 +425,29 @@ func bodyLimitRawMB(cfg *config.Config) string {
 		return ""
 	}
 	return cfg.Get("MAX_REQUEST_BODY_MB", "")
+}
+
+// rateLimitStore 按配置装配全局限流计数存储（httpx 一份实现；
+// cfg 缺失时回未启用＝不限流）。
+func rateLimitStore(cfg *config.Config) *httpx.RateLimitStore {
+	if cfg == nil {
+		return httpx.NewRateLimitStore(false, nil)
+	}
+	return httpx.NewRateLimitStoreFromConfig(cfg.Get("REDIS_ENABLED", ""), cfg.Get("REDIS_URL", ""))
+}
+
+// jwtSecretRaw 取门户 JWT 验签密钥原文（与 readapi 的 jwtSecret
+// 推导同口径：JWT_SECRET_KEY，缺省回落 SECRET_KEY）。限流的认证档
+// 判定用（对齐 EA 的 _ea_is_auth → resolve_jwt_user_id）。
+func jwtSecretRaw(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	secret := strings.TrimSpace(cfg.Get("JWT_SECRET_KEY", ""))
+	if secret == "" {
+		secret = strings.TrimSpace(cfg.Get("SECRET_KEY", ""))
+	}
+	return secret
 }
 
 // ---- 响应写入（FastAPI 形状） ----

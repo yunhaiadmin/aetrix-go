@@ -11,6 +11,11 @@ import (
 // foreground_activity.FOREGROUND_REDIS_KEY 逐字一致）。
 const ForegroundKey = "aetrix:foreground:last_api_ts"
 
+// ForegroundTTLSeconds 是打点键的 TTL 秒数（与 Python
+// foreground_activity.FOREGROUND_REDIS_TTL_S 一致）。写方每次打点
+// 都 SETEX 刷新：键在最后一次前台请求后 300 秒自动消失。
+const ForegroundTTLSeconds = 300
+
 // ForegroundActive 判「最近 within 内是否有前台用户请求」：
 //   - within<=0：检查关闭，恒 false；
 //   - redis 为 nil / 键不存在 / 值非法 / 读失败：false
