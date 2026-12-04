@@ -329,8 +329,14 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 		for rows.Next() {
 			var g claimGroup
 			var gate int
-			if err := rows.Scan(&g.GID, &g.Latest, &g.Lib, &gate); err != nil {
+			// MAX(date_added) 可空口径：组内 date_added 全 NULL 时
+			// 聚合为 NULL，指针中转扫，NULL 按零值时间落值（R7 硬化）。
+			var latest *time.Time
+			if err := rows.Scan(&g.GID, &latest, &g.Lib, &gate); err != nil {
 				return out
+			}
+			if latest != nil {
+				g.Latest = *latest
 			}
 			g.Gate = gate == 1
 			out = append(out, g)

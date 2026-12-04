@@ -62,10 +62,15 @@ func (s *Server) pan115Cookie(ctx context.Context, p *pan115Provider) (string, e
 	}
 	// 默认账号（is_default && is_enabled，第一行）。
 	var acc pan115Account
+	// is_enabled 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+	var isEnabled *bool
 	err := s.pool.QueryRow(ctx, `SELECT id, COALESCE(name,''),
 		is_enabled, COALESCE(cookie,'') FROM pan115_accounts
 		WHERE is_default AND is_enabled ORDER BY id LIMIT 1`).
-		Scan(&acc.ID, &acc.Name, &acc.IsEnabled, &acc.Cookie)
+		Scan(&acc.ID, &acc.Name, &isEnabled, &acc.Cookie)
+	if isEnabled != nil {
+		acc.IsEnabled = *isEnabled
+	}
 	if err == nil {
 		return s.pan115AccountCookie(ctx, &acc)
 	}
@@ -77,9 +82,14 @@ func (s *Server) pan115Cookie(ctx context.Context, p *pan115Provider) (string, e
 
 func (s *Server) pan115AccountByID(ctx context.Context, id int64) (*pan115Account, bool, error) {
 	var acc pan115Account
+	// is_enabled 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+	var isEnabled *bool
 	err := s.pool.QueryRow(ctx, `SELECT id, COALESCE(name,''),
 		is_enabled, COALESCE(cookie,'') FROM pan115_accounts WHERE id=$1`, id).
-		Scan(&acc.ID, &acc.Name, &acc.IsEnabled, &acc.Cookie)
+		Scan(&acc.ID, &acc.Name, &isEnabled, &acc.Cookie)
+	if isEnabled != nil {
+		acc.IsEnabled = *isEnabled
+	}
 	if err != nil {
 		return nil, false, nil
 	}

@@ -379,8 +379,13 @@ func (s *Server) latestJob(ctx context.Context, itemID, userID int64, statuses [
 	}
 	q += ` ORDER BY id DESC LIMIT 1`
 	var j transferJob
+	// created_at 可空口径：指针中转扫，NULL 按零值时间落值（R7 硬化）。
+	var createdAt *time.Time
 	err := s.pool.QueryRow(ctx, q, args...).Scan(&j.ID, &j.Status, &j.Trigger, &j.ErrorKind,
-		&j.ErrorDetail, &j.DestDriveID, &j.Provider, &j.GateRebuild, &j.CreatedAt, &j.CooldownTill)
+		&j.ErrorDetail, &j.DestDriveID, &j.Provider, &j.GateRebuild, &createdAt, &j.CooldownTill)
+	if createdAt != nil {
+		j.CreatedAt = *createdAt
+	}
 	if err != nil {
 		return nil
 	}
@@ -402,9 +407,14 @@ func (s *Server) recentUserJobs(ctx context.Context, itemID, userID int64) []tra
 	var out []transferJob
 	for rows.Next() {
 		var j transferJob
+		// created_at 可空口径：指针中转扫，NULL 按零值时间落值（R7 硬化）。
+		var createdAt *time.Time
 		if err := rows.Scan(&j.ID, &j.Status, &j.Trigger, &j.ErrorKind, &j.ErrorDetail,
-			&j.DestDriveID, &j.Provider, &j.GateRebuild, &j.CreatedAt, &j.CooldownTill); err != nil {
+			&j.DestDriveID, &j.Provider, &j.GateRebuild, &createdAt, &j.CooldownTill); err != nil {
 			return out
+		}
+		if createdAt != nil {
+			j.CreatedAt = *createdAt
 		}
 		out = append(out, j)
 	}
@@ -542,7 +552,7 @@ func (s *Server) createUserJob(ctx context.Context, it *s5Item, userID int64, pr
 		it.ID, trigger, nullableStr(sourceDrive), provider, strconv.FormatInt(userID, 10),
 		dest, gateRebuild, now, now.Add(throttleWindowSec*time.Second)).Scan(&jobID)
 	if err != nil {
-			return 0, &transferError{Kind: "internal", Detail: err.Error()}
+		return 0, &transferError{Kind: "internal", Detail: err.Error()}
 	}
 	if useWaiver {
 		_, _ = s.pool.Exec(ctx, `INSERT INTO emby_transfer_throttle_waivers (user_id, item_id, from_scheme, to_scheme, job_id, created_at)
@@ -602,7 +612,7 @@ func (s *Server) createCrossProviderJob(ctx context.Context, it *s5Item, userID 
 		it.ID, trigger, nullableStr(sourceDrive), sourceProvider, strconv.FormatInt(userID, 10),
 		dest, gateRebuild, now, now.Add(throttleWindowSec*time.Second)).Scan(&jobID)
 	if err != nil {
-			return 0, &transferError{Kind: "internal", Detail: err.Error()}
+		return 0, &transferError{Kind: "internal", Detail: err.Error()}
 	}
 	if useWaiver {
 		_, _ = s.pool.Exec(ctx, `INSERT INTO emby_transfer_throttle_waivers (user_id, item_id, from_scheme, to_scheme, job_id, created_at)
@@ -743,11 +753,16 @@ func (s *Server) recentJobExists(ctx context.Context, itemID, userID int64) bool
 // latestJobForDest 对齐 _latest_job_for_dest。
 func (s *Server) latestJobForDest(ctx context.Context, itemID, userID int64, dest string) *transferJob {
 	var j transferJob
+	// created_at 可空口径：指针中转扫，NULL 按零值时间落值（R7 硬化）。
+	var createdAt *time.Time
 	err := s.pool.QueryRow(ctx, `SELECT id, status, COALESCE(trigger,''), COALESCE(error_kind,''), COALESCE(error_detail,''),
 		COALESCE(dest_drive_id,''), COALESCE(provider,''), COALESCE(gate_rebuild,false), created_at, cooldown_until
 		FROM emby_transfer_jobs WHERE item_id=$1 AND owner_scope='user' AND owner_ref=$2 AND dest_drive_id=$3
 		ORDER BY id DESC LIMIT 1`, itemID, strconv.FormatInt(userID, 10), dest).
-		Scan(&j.ID, &j.Status, &j.Trigger, &j.ErrorKind, &j.ErrorDetail, &j.DestDriveID, &j.Provider, &j.GateRebuild, &j.CreatedAt, &j.CooldownTill)
+		Scan(&j.ID, &j.Status, &j.Trigger, &j.ErrorKind, &j.ErrorDetail, &j.DestDriveID, &j.Provider, &j.GateRebuild, &createdAt, &j.CooldownTill)
+	if createdAt != nil {
+		j.CreatedAt = *createdAt
+	}
 	if err != nil {
 		return nil
 	}

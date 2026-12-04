@@ -495,9 +495,18 @@ func (s *Server) queryServerRows(ctx context.Context, kind string, scopeRealm *i
 	out := []*serverRowLite{}
 	for rows.Next() {
 		r := &serverRowLite{}
-		if err := rows.Scan(&r.ID, &r.Name, &r.Kind, &r.URL, &r.IsEnabled,
-			&r.IsActive, &r.LastCheckOK, &r.NodeKey, &r.RealmID); err != nil {
+		// is_enabled/is_active 可空口径：指针中转扫，NULL 按
+		// falsy 落 false（R7 硬化）。
+		var isEnabled, isActive *bool
+		if err := rows.Scan(&r.ID, &r.Name, &r.Kind, &r.URL, &isEnabled,
+			&isActive, &r.LastCheckOK, &r.NodeKey, &r.RealmID); err != nil {
 			return nil, err
+		}
+		if isEnabled != nil {
+			r.IsEnabled = *isEnabled
+		}
+		if isActive != nil {
+			r.IsActive = *isActive
 		}
 		out = append(out, r)
 	}
@@ -519,8 +528,13 @@ func (s *Server) queryMountRows(ctx context.Context, scopeRealm *int64) ([]*moun
 	out := []*mountRowLite{}
 	for rows.Next() {
 		m := &mountRowLite{}
-		if err := rows.Scan(&m.ID, &m.Name, &m.MountType, &m.IsEnabled, &m.RealmID); err != nil {
+		// is_enabled 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+		var isEnabled *bool
+		if err := rows.Scan(&m.ID, &m.Name, &m.MountType, &isEnabled, &m.RealmID); err != nil {
 			return nil, err
+		}
+		if isEnabled != nil {
+			m.IsEnabled = *isEnabled
 		}
 		out = append(out, m)
 	}
@@ -1414,9 +1428,18 @@ func (s *Server) serversSummaryBuilder(ctx context.Context) (*PyObj, error) {
 	all := []srow{}
 	for rows.Next() {
 		var r srow
-		if err := rows.Scan(&r.id, &r.kind, &r.enabled, &r.active, &r.ok,
+		// is_enabled/is_active 可空口径：指针中转扫，NULL 按
+		// falsy 落 false（R7 硬化）。
+		var isEnabled, isActive *bool
+		if err := rows.Scan(&r.id, &r.kind, &isEnabled, &isActive, &r.ok,
 			&r.name, &r.url); err != nil {
 			return nil, err
+		}
+		if isEnabled != nil {
+			r.enabled = *isEnabled
+		}
+		if isActive != nil {
+			r.active = *isActive
 		}
 		all = append(all, r)
 	}
@@ -1511,9 +1534,14 @@ func (s *Server) realmsOverviewBuilder(ctx context.Context) (*PyObj, error) {
 	realms := []rrow{}
 	for rows.Next() {
 		var r rrow
-		if err := rows.Scan(&r.id, &r.name, &r.slug, &r.url, &r.isActive); err != nil {
+		// is_active 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+		var isActive *bool
+		if err := rows.Scan(&r.id, &r.name, &r.slug, &r.url, &isActive); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if isActive != nil {
+			r.isActive = *isActive
 		}
 		realms = append(realms, r)
 	}

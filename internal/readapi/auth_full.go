@@ -475,12 +475,18 @@ func (s *Server) rotateWebPortalToken(ctx context.Context, userID int64, current
 	now := nowWall()
 	if currentKey != "" {
 		var row tokenRowFull
+		// device_id 可空口径：指针中转扫，NULL 按空串落值（R7 硬化，
+		// 与 tokenRowByDigest 同口径）。
+		var deviceID *string
 		err := s.store.pool.QueryRow(ctx,
 			`SELECT id, user_id, device_id, last_used_at, expires_at
 			 FROM emby_api_tokens
 			 WHERE user_id = $1 AND device_id = $2 AND token = $3 AND is_revoked = false`,
 			userID, webPortalDeviceID, hashTokenHex(currentKey)).
-			Scan(&row.ID, &row.UserID, &row.DeviceID, &row.LastUsedAt, &row.ExpiresAt)
+			Scan(&row.ID, &row.UserID, &deviceID, &row.LastUsedAt, &row.ExpiresAt)
+		if deviceID != nil {
+			row.DeviceID = *deviceID
+		}
 		if err == nil && tokenUsable(&row, now) &&
 			(row.ExpiresAt == nil || row.ExpiresAt.After(now.Add(webPortalReuseMinRemaining))) {
 			return currentKey, nil

@@ -1088,11 +1088,13 @@ func (s *Server) hLoginHistory(w http.ResponseWriter, r *http.Request, _ map[str
 	for rows.Next() {
 		var createdAt *time.Time
 		var ip, region, ua, reason *string
-		var success bool
-		if err := rows.Scan(&createdAt, &ip, &region, &ua, &success, &reason); err != nil {
+		// success 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+		var successPtr *bool
+		if err := rows.Scan(&createdAt, &ip, &region, &ua, &successPtr, &reason); err != nil {
 			s.acctSecDetail(w, err)
 			return
 		}
+		success := successPtr != nil && *successPtr
 		o := newPyObj()
 		o.Set("created_at", isoOrNil(createdAt))
 		o.Set("ip", strOrNil(ip))

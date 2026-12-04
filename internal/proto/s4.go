@@ -368,16 +368,22 @@ func (s *Server) deriveSessionKey(userID int64, dev, itemRef string) string {
 func (s *Server) resolveSessionKey(ctx context.Context, userID int64, body map[string]any, deviceID string) (string, error) {
 	raw := strings.TrimSpace(pyStrOrEmpty(body["PlaySessionId"]))
 	if raw != "" && sessionKeyRE.MatchString(raw) {
-		var owner int64
+		// user_id 可空口径：指针中转扫，NULL 视为他人占用（与
+		// Python None != user_id 同义），走派生新键（R7 硬化）。
+		var owner *int64
 		err := s.pool.QueryRow(ctx,
 			`SELECT user_id FROM emby_playback_sessions WHERE session_key = $1`, raw).Scan(&owner)
 		switch {
 		case err == nil:
-			if owner == userID {
+			if owner != nil && *owner == userID {
 				return raw, nil
 			}
+			ownerVal := int64(0)
+			if owner != nil {
+				ownerVal = *owner
+			}
 			s.log.Warn("session key occupied by another user, deriving fresh key",
-				"session_key", raw, "owner", owner, "user_id", userID)
+				"session_key", raw, "owner", ownerVal, "user_id", userID)
 		case errors.Is(err, pgx.ErrNoRows):
 			return raw, nil
 		default:

@@ -337,10 +337,15 @@ func (s *Server) hAdminEmbyTokenRevoke(w http.ResponseWriter, r *http.Request, p
 	tokenID, _ := strconv.ParseInt(params["token_id"], 10, 64)
 	ctx := r.Context()
 	var userID int64
-	var deviceID string
+	// device_id 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+	var deviceIDPtr *string
 	err := s.pool.QueryRow(ctx,
 		`SELECT user_id, device_id FROM emby_api_tokens WHERE id = $1`,
-		tokenID).Scan(&userID, &deviceID)
+		tokenID).Scan(&userID, &deviceIDPtr)
+	deviceID := ""
+	if deviceIDPtr != nil {
+		deviceID = *deviceIDPtr
+	}
 	if err == pgx.ErrNoRows {
 		writeDetail(w, http.StatusNotFound, "令牌不存在")
 		return

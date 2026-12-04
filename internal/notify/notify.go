@@ -465,10 +465,24 @@ func (s *Service) GetMessages(ctx context.Context, userID int64, limit int, unre
 	var out []StationMessage
 	for rows.Next() {
 		var m StationMessage
+		// message_type/is_read/created_at 可空口径：指针中转扫，
+		// NULL 分别按空串/false/零值时间落值（R7 硬化）。
+		var msgType *string
+		var isRead *bool
+		var createdAt *time.Time
 		if err := rows.Scan(&m.ID, &m.FromUserID, &m.ToUserID, &m.Title,
-			&m.Content, &m.MessageType, &m.RelatedID, &m.IsRead,
-			&m.ReadAt, &m.CreatedAt); err != nil {
+			&m.Content, &msgType, &m.RelatedID, &isRead,
+			&m.ReadAt, &createdAt); err != nil {
 			continue
+		}
+		if msgType != nil {
+			m.MessageType = *msgType
+		}
+		if isRead != nil {
+			m.IsRead = *isRead
+		}
+		if createdAt != nil {
+			m.CreatedAt = *createdAt
 		}
 		out = append(out, m)
 	}

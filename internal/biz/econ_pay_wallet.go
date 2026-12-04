@@ -219,11 +219,16 @@ type topupOrderRow struct {
 
 func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo string) (*topupOrderRow, error) {
 	o := &topupOrderRow{}
+	// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+	var status *string
 	err := q.QueryRow(ctx,
 		`SELECT id, order_no, user_id, amount_usd_fen, amount_cny_fen,
 		 credit_usd_fen, status FROM wallet_topup_orders
 		 WHERE order_no = $1`, orderNo).Scan(&o.ID, &o.OrderNo, &o.UserID,
-		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &o.Status)
+		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &status)
+	if status != nil {
+		o.Status = *status
+	}
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}

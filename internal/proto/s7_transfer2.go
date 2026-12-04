@@ -486,12 +486,17 @@ func (s *Server) ensureUserCopyPublic(ctx context.Context, userID int64, fileID 
 		return false
 	}
 	var binding byosBinding
+	// oauth_client 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+	var oauthClient *string
 	err := s.pool.QueryRow(ctx, `SELECT id, user_id, provider, status,
 		credential_id, oauth_client FROM user_storage_bindings
 		WHERE user_id=$1 AND provider='drive' AND status='active'
 		ORDER BY id LIMIT 1`, userID).Scan(&binding.ID, &binding.UserID,
 		&binding.Provider, &binding.Status, &binding.CredentialID,
-		&binding.OAuthClient)
+		&oauthClient)
+	if oauthClient != nil {
+		binding.OAuthClient = *oauthClient
+	}
 	if err != nil {
 		return false
 	}

@@ -1181,9 +1181,14 @@ func (s *Server) refundExpiredGiftCodes(ctx context.Context, q bizcfg.Querier, u
 	var gifts []giftRow
 	for rows.Next() {
 		var g giftRow
-		if err := rows.Scan(&g.id, &g.useCount, &g.maxUses, &g.isActive, &g.balance); err != nil {
+		// is_active 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+		var isActive *bool
+		if err := rows.Scan(&g.id, &g.useCount, &g.maxUses, &isActive, &g.balance); err != nil {
 			rows.Close()
 			return false, err
+		}
+		if isActive != nil {
+			g.isActive = *isActive
 		}
 		gifts = append(gifts, g)
 	}
@@ -1284,10 +1289,12 @@ func (s *Server) hWalletGiftCodes(w http.ResponseWriter, r *http.Request, _ map[
 		var code string
 		var balance *string
 		var useCount, maxUses *int64
-		var isActive bool
+		// is_active 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+		// 注：本 handler 与 Python 原口径一致，is_active 只扫不读。
+		var isActivePtr *bool
 		var createdAt, expiresAt *time.Time
 		if err := rows.Scan(&id, &code, &balance, &useCount, &maxUses,
-			&isActive, &createdAt, &expiresAt); err != nil {
+			&isActivePtr, &createdAt, &expiresAt); err != nil {
 			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 			return
 		}

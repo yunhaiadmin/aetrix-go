@@ -281,10 +281,11 @@ func (s *Server) activeRealmID(ctx context.Context) *int64 {
 	raw := strings.TrimSpace(s.store.configString(ctx, "active_realm_id", ""))
 	if raw != "" {
 		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			var active bool
+			// is_active 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+			var active *bool
 			err := s.store.pool.QueryRow(ctx,
 				`SELECT is_active FROM server_realms WHERE id = $1`, id).Scan(&active)
-			if err == nil && active {
+			if err == nil && active != nil && *active {
 				return &id
 			}
 		}

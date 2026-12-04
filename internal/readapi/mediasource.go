@@ -521,9 +521,14 @@ func (dc *dtoCtx) winningSegments(it *Item) []*Segment {
 	best := map[string]*Segment{}
 	for rows.Next() {
 		var seg Segment
+		// is_suppressed 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+		var isSuppressed *bool
 		if err := rows.Scan(&seg.ID, &seg.ItemID, &seg.SegmentType, &seg.StartTicks,
-			&seg.EndTicks, &seg.Source, &seg.IsSuppressed); err != nil {
+			&seg.EndTicks, &seg.Source, &isSuppressed); err != nil {
 			return nil
+		}
+		if isSuppressed != nil {
+			seg.IsSuppressed = *isSuppressed
 		}
 		if seg.IsSuppressed {
 			continue

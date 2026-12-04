@@ -95,10 +95,11 @@ func (s *Server) scopedRealmID(ctx context.Context) *int64 {
 	raw, found := s.gateConfigValue(ctx, "active_realm_id")
 	if found {
 		if id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
-			var active bool
+			// is_active 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+			var active *bool
 			err := s.pool.QueryRow(ctx,
 				`SELECT is_active FROM server_realms WHERE id = $1`, id).Scan(&active)
-			if err == nil && active {
+			if err == nil && active != nil && *active {
 				return &id
 			}
 		}

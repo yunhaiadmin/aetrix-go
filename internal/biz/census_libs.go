@@ -3646,15 +3646,20 @@ func (s *Server) hAdminSessions(w http.ResponseWriter, r *http.Request, _ map[st
 	defer rows.Close()
 	sessions := []any{}
 	for rows.Next() {
+		// session_key 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
+		var sessionKeyPtr *string
 		var sessionKey, username, itemType string
 		var itemName, device, client, remoteAddr, playMethod *string
 		var position, duration *int64
 		var isPaused bool
 		var startTime *time.Time
-		if err := rows.Scan(&sessionKey, &username, &itemName, &itemType, &device,
+		if err := rows.Scan(&sessionKeyPtr, &username, &itemName, &itemType, &device,
 			&client, &remoteAddr, &playMethod, &position, &duration, &isPaused, &startTime); err != nil {
 			s.acctSecDetail(w, err)
 			return
+		}
+		if sessionKeyPtr != nil {
+			sessionKey = *sessionKeyPtr
 		}
 		o := newPyObj()
 		o.Set("session_key", sessionKey)
