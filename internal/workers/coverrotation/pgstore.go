@@ -38,7 +38,7 @@ func (s *PgStore) SetLastRunDate(ctx context.Context, day string) error {
 
 const libraryCols = `id, guid, name, collection_type, kind,
 	cover_path, cover_template, cover_title, cover_subtitle,
-	cover_source, cover_refresh_mode, cover_auto_regen`
+	cover_source, cover_refresh_mode, COALESCE(cover_auto_regen,false)`
 
 func scanLibrary(row pgx.Row) (*Library, error) {
 	var lib Library

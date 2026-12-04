@@ -856,8 +856,8 @@ func (s *Server) applyCoverMirror(ctx context.Context, lib *libraryCoverRow, res
 	}
 	if _, err := s.pool.Exec(ctx,
 		`INSERT INTO emby_cover_mirrors
-			(source_hash, source_url, source, backend, status, local_path_hint, attempts)
-		 VALUES ($1, $2, $3, 'local', 'pending', $4, 0)
+			(source_hash, source_url, source, backend, status, local_path_hint, attempts, created_at)
+		 VALUES ($1, $2, $3, 'local', 'pending', $4, 0, NOW())
 		 ON CONFLICT (source_hash) DO NOTHING`,
 		h, *result.url, result.source, hint); err != nil {
 		s.log.Warn("cover mirror enqueue failed", "error", err)

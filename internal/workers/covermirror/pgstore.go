@@ -244,10 +244,16 @@ func (s *PgStore) ClaimDueRows(ctx context.Context, limit int) ([]Row, error) {
 	var candidates []Row
 	for rows.Next() {
 		var r Row
+		// created_at 可空（审计二轮 R1）：指针中转扫，NULL 落
+		// 零值，不许一行坏数据让整批认领失败。
+		var createdAt *time.Time
 		if err := rows.Scan(&r.SourceHash, &r.SourceURL, &r.Source, &r.Backend,
 			&r.Status, &r.MirrorRel, &r.ContentType, &r.LocalPathHint,
-			&r.Attempts, &r.LastErrorKind, &r.NextAttemptAt, &r.CreatedAt); err != nil {
+			&r.Attempts, &r.LastErrorKind, &r.NextAttemptAt, &createdAt); err != nil {
 			return nil, err
+		}
+		if createdAt != nil {
+			r.CreatedAt = *createdAt
 		}
 		candidates = append(candidates, r)
 	}

@@ -106,7 +106,7 @@ func (b *Bot) itemName(ctx context.Context, itemID *int64) string {
 
 func (b *Bot) userJobs(ctx context.Context, userID int64, trigger *string) []*transferJob {
 	q := `SELECT id, item_id, coalesce(status, ''), error_kind, dest_drive_id, created_at
-	        FROM transfer_jobs
+	        FROM emby_transfer_jobs
 	       WHERE owner_scope = 'user' AND owner_ref = $1`
 	args := []any{strconv.FormatInt(userID, 10)}
 	if trigger != nil {
@@ -256,7 +256,7 @@ func (b *Bot) latestJob(ctx context.Context, userID, itemID int64) *transferJob 
 	j := &transferJob{}
 	err := b.Pool.QueryRow(ctx,
 		`SELECT id, item_id, coalesce(status, ''), error_kind, dest_drive_id, created_at
-		   FROM transfer_jobs
+		   FROM emby_transfer_jobs
 		  WHERE item_id = $1 AND owner_scope = 'user' AND owner_ref = $2
 		  ORDER BY id DESC LIMIT 1`,
 		itemID, strconv.FormatInt(userID, 10)).Scan(
@@ -330,7 +330,7 @@ type readyVariant struct {
 func (b *Bot) NewestReadyVariant(ctx context.Context, itemID int64, scope, ref string) *readyVariant {
 	if scope == "user" {
 		rows, err := b.Pool.Query(ctx,
-			`SELECT share_revoked_at, variant_drive_id FROM transfer_variants
+			`SELECT share_revoked_at, variant_drive_id FROM emby_transfer_variants
 			  WHERE item_id = $1 AND owner_scope = 'user' AND owner_ref = $2
 			    AND status = 'ready'
 			  ORDER BY id DESC LIMIT 20`, itemID, ref)
@@ -357,7 +357,7 @@ func (b *Bot) NewestReadyVariant(ctx context.Context, itemID int64, scope, ref s
 	}
 	v := &readyVariant{}
 	err := b.Pool.QueryRow(ctx,
-		`SELECT share_revoked_at FROM transfer_variants
+		`SELECT share_revoked_at FROM emby_transfer_variants
 		  WHERE item_id = $1 AND owner_scope = $2 AND owner_ref = $3
 		    AND status = 'ready'
 		  ORDER BY id DESC LIMIT 1`, itemID, scope, ref).Scan(&v.ShareRevokedAt)

@@ -208,9 +208,15 @@ const planCols = `id, name, description, price::text, duration_days, features::t
 
 func scanPlan(row interface{ Scan(...any) error }) (*planRow, error) {
 	p := &planRow{}
+	// is_popular 可空（审计二轮 R2）：指针中转扫，NULL 按 Python
+	// falsy 落 false，口径同 scanSub 的 auto_renew。
+	var isPopular *bool
 	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.Price, &p.DurationDays,
-		&p.Features, &p.Entitlements, &p.RealmID, &p.IsActive, &p.IsPopular,
+		&p.Features, &p.Entitlements, &p.RealmID, &p.IsActive, &isPopular,
 		&p.SortOrder)
+	if err == nil && isPopular != nil {
+		p.IsPopular = *isPopular
+	}
 	return p, err
 }
 
