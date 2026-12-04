@@ -343,7 +343,8 @@ func (s *Server) Handler() http.Handler {
 					}
 				}
 				mux.ServeHTTP(w, r)
-			})))))))
+			}))))))
+}
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
 // 与进程环境、进程环境优先；cfg 缺失时回空＝httpx 缺省清单）。
