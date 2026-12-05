@@ -854,10 +854,15 @@ func (s *Server) itemAnchorOf(ctx context.Context, itemID int64) s7ItemAnchor {
 // ---- _play_target（api._play_target + mounts.resolve_play_target） -------------
 
 // playTargetFor 对齐 api._play_target：MountError → 404、MountAuthError → 503。
-func (s *Server) playTargetFor(ctx context.Context, it *readapi.Item, variant string) (playTarget, *gateError) {
-	// _play_target 的起播打点在此收口：事件不带 user_id；错误一律
-	// method=resolve + error_kind 三分（auth / mount_unavailable /
-	// resolve_error）；成功时 mount_relay/local_file 变体按变体名记。
+// userID 是已认证播放上下文的用户（调用方从鉴权结果传入），写进
+// 起播事件的 user_id 列；事件的 total_ms 与 resolve_ms 同一计时
+// 起点（本函数入口 t0），终点取解析结论落定、事件入队的一刻——
+// 本写入点之后字节流才由后续服务环节送出，首字节时刻在此不可达，
+// 这是现结构里离「响应写出前」最近的落点。
+func (s *Server) playTargetFor(ctx context.Context, userID *int64, it *readapi.Item, variant string) (playTarget, *gateError) {
+	// _play_target 的起播打点在此收口：错误一律 method=resolve +
+	// error_kind 三分（auth / mount_unavailable / resolve_error）；
+	// 成功时 mount_relay/local_file 变体按变体名记。
 	t0 := time.Now()
 	anchor := s.itemAnchorOf(ctx, it.ID)
 	anchorMount, _ := s.resolveAnchorMount(ctx, it, anchor)
@@ -876,8 +881,8 @@ func (s *Server) playTargetFor(ctx context.Context, it *readapi.Item, variant st
 			ge = &gateError{Status: 500, Detail: "Internal Server Error"}
 		}
 		s.notePlayStartSafe(it, playStartEvent{
-			Method: "resolve", Variant: variant, Result: "error",
-			ErrorKind: kind, ResolveMs: msPtr(t0)})
+			UserID: userID, Method: "resolve", Variant: variant, Result: "error",
+			ErrorKind: kind, ResolveMs: msPtr(t0), TotalMs: msPtr(t0)})
 		return playTarget{}, ge
 	}
 	method := "resolve"
@@ -885,8 +890,8 @@ func (s *Server) playTargetFor(ctx context.Context, it *readapi.Item, variant st
 		method = variant
 	}
 	s.notePlayStartSafe(it, playStartEvent{
-		Method: method, Variant: variant, Result: "ok",
-		ResolveMs: msPtr(t0)})
+		UserID: userID, Method: method, Variant: variant, Result: "ok",
+		ResolveMs: msPtr(t0), TotalMs: msPtr(t0)})
 	return t, nil
 }
 
