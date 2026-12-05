@@ -520,9 +520,14 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	}
 	if maxPending := s.maxPendingOrders(ctx); maxPending > 0 {
 		var pending int64
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM subscription_orders
-			 WHERE user_id = $1 AND status = 'pending'`, u.ID).Scan(&pending)
+			 WHERE user_id = $1 AND status = 'pending'`, u.ID).Scan(&pending); err != nil {
+			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
+			s.log.Error("biz: pending subscription order count failed", "err", err, "user_id", u.ID)
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
 		if pending >= maxPending {
 			writeDetail(w, http.StatusTooManyRequests,
 				fmt.Sprintf("待支付订单过多（%d 笔），请先完成或取消后再下单", pending))
