@@ -22,10 +22,12 @@ import (
 // canonical 排序口径都在 internal/libsettings 一处实现，
 // readapi/proto 的 Views 供数共用同一份，不另造第二套。
 //
-// 生效面只有首页呈现：分区经 home/sections 应用（见
-// usermedialib.go），片库经 Emby 协议 Views 在请求带
-// ApplyLibrarySettings 时应用（见 readapi）。隐藏≠禁用：
-// 片库索引页、库内页、直达链接与第三方客户端都不受影响。
+// 生效面：分区与片库的主题/显隐只在首页呈现生效（分区经
+// home/sections、片库经 Emby 协议 Views 在请求带
+// ApplyLibrarySettings 时应用，见 readapi）；片库排序已
+// 合并为全 Views 出口统一生效（用户存序在前、其余默认
+// 序，见 readapi library_settings.go）。隐藏≠禁用：隐藏
+// 只影响首页呈现，不改任何库的可用性。
 // 鉴权与本组其余 /api/user/media-library/* 一致
 // （requirePortalUser）。
 
@@ -59,8 +61,8 @@ func themeSections(canonical []*homeSectionRow, theme string) []*homeSectionRow 
 }
 
 // canonicalLibraries 取 enabled 片库的 canonical 清单：DB 序
-// （id 升序）之上叠 libsettings.SortCanonical（readapi Views
-// 的 L4 库设序），保证设置页默认序与首页默认呈现序一致。
+// （id 升序）之上叠 libsettings.SortCanonical（默认序），
+// 保证设置页默认序与 Views 默认呈现序一致。
 func (s *Server) canonicalLibraries(ctx context.Context) ([]libsettings.LibraryRef, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, name, COALESCE(kind, ''), COALESCE(is_virtual, false),

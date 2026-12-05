@@ -8,37 +8,68 @@ import (
 )
 
 // 本文件是「媒体库设置」在 Views 供数面的应用（设置口径与
-// 分类/排序的唯一实现在 internal/libsettings，biz 设置端点
+// 分类/排序的共享实现在 internal/libsettings，biz 设置端点
 // 共用同一份；本文件不另造第二套设置读取）。
 //
-// 生效条件：请求带 ApplyLibrarySettings=true（首页片库行专用
-// 的显式 opt-in，前端 embyProtocol.getViews 在首页腿传此参）。
-// 不带参的请求——片库索引页、库内页、第三方 Emby 客户端——
-// 与现状逐字一致。隐藏≠禁用：本应用只滤本请求的库行并按
-// 用户 sort 排序，不改任何库的可用性。
+// 排序合并后口径（全 Views 出口只有这一处排序逻辑）：
+//   - 默认序（canonical）＝ sort_order→id（sort_order 为零
+//     者殿后、全零时保持快照序），即原库设序冻结值，由
+//     libsettings.SortCanonical 一处实现；
+//   - 生效排序 ＝ 用户存序在前：用户在 user_library_settings
+//     里给某库存了 sort（存于该库所属主题的清单），该库按
+//     存的 sort 升序排到前面（同值按默认序）；没存 sort 的
+//     库按默认序跟在后面；用户完全没存过 → 整表默认序。
+//     该排序对全部 Views 出口统一生效（首页片库行、片库
+//     索引页、第三方 Emby 客户端同一出口同序）。
+//   - 主题过滤与隐藏仍只在请求带 ApplyLibrarySettings=true
+//     （首页片库行专用 opt-in）时应用：只保留用户默认主题
+//     的片库、滤掉 visible=false，段内排序与全局生效排序
+//     同口径。隐藏≠禁用：只滤本请求的库行，不改库可用性。
 //
-// 应用口径（与 biz 设置页合并清单同构）：只保留用户默认主题
-// 的片库（主题分类见 libsettings.Classifier）、滤掉
-// visible=false、按有效 sort 升序；有效 sort 缺省 = 主题内
-// 分区数 + 主题内片库 canonical 序号（与设置页「分区在前、
-// 片库在后」的默认合并序一致）。分区行走 home/sections 另一
-// 条路径，两段各自段内生效（首页模板固定前后两段）。
-// 任一步失败（设置读取/分类/分区计数）只记日志并原样返回
-// 未应用的清单——Views 是首页主供数，绝不因设置陪葬。
+// 任一步失败（设置读取/分类）只记日志并回落默认序/未应用
+// 状态——Views 是首页主供数，绝不因设置陪葬。
 
-// applyUserLibrarySettings 把用户媒体库设置应用到 Views 的
-// 可见库清单。libs 是 enabled 且已按 L4 库设序排好的 canonical
-// 清单（visible 的来源全集）；visible 是其经过权限/开关过滤
-// 后的子集，本函数保持 viewLib 的其余字段不变。
-func (s *Server) applyUserLibrarySettings(ctx context.Context, user *User,
-	libs []*Library, visible []viewLib) []viewLib {
+// canonicalLibraryOrder 把启用库清单整理成默认序（入参
+// 顺序不作假设；SortCanonical 全零不排时保持入参序，与
+// 合并前的库设序行为逐字一致）。
+func canonicalLibraryOrder(libs []*Library) []*Library {
+	refs := make([]libsettings.LibraryRef, len(libs))
+	for i, lib := range libs {
+		refs[i] = libsettings.LibraryRef{ID: lib.ID, SortOrder: lib.SortOrder}
+	}
+	libsettings.SortCanonical(refs)
+	byID := make(map[int64]*Library, len(libs))
+	for _, lib := range libs {
+		byID[lib.ID] = lib
+	}
+	out := make([]*Library, 0, len(libs))
+	for _, ref := range refs {
+		out = append(out, byID[ref.ID])
+	}
+	return out
+}
+
+// userLibOrder 是用户口径的预取结果：设置本体、各库主题
+// 分类、各库的用户存序（只有存了 pref 的库进 sorts）。
+type userLibOrder struct {
+	st      *libsettings.Settings
+	classOf map[int64]string
+	sorts   map[int64]int64
+}
+
+// loadUserLibOrder 预取用户设置与片库分类。设置不存在
+// （Found=false）时返回 sorts 为空的口径（排序不生效、
+// opt-in 不应用）；读取或分类失败返回 nil，调用方一律
+// 回落默认序。
+func (s *Server) loadUserLibOrder(ctx context.Context, user *User, libs []*Library) *userLibOrder {
 	st, err := libsettings.Load(ctx, s.store.pool, user.ID)
 	if err != nil {
 		s.log.Error("views library settings load failed", "error", err)
-		return visible
+		return nil
 	}
+	uo := &userLibOrder{st: st, sorts: map[int64]int64{}}
 	if !st.Found {
-		return visible
+		return uo
 	}
 	refs := make([]libsettings.LibraryRef, 0, len(libs))
 	for _, lib := range libs {
@@ -50,79 +81,67 @@ func (s *Server) applyUserLibrarySettings(ctx context.Context, user *User,
 	classOf, err := s.libClass.Themes(ctx, s.store.pool, refs)
 	if err != nil {
 		s.log.Error("views library settings classify failed", "error", err)
-		return visible
+		return nil
 	}
-	sectionCount, err := s.themeSectionCount(ctx, st.DefaultTheme)
-	if err != nil {
-		s.log.Error("views library settings section count failed", "error", err)
-		return visible
-	}
-	// 主题内片库的有效（显隐, sort）：序号按 canonical 序。
-	type libPref struct {
-		vis  bool
-		sort int64
-		idx  int
-	}
-	prefs := st.Doc[st.DefaultTheme]
-	byID := map[int64]libPref{}
-	themeIdx := 0
+	uo.classOf = classOf
 	for _, lib := range libs {
-		if classOf[lib.ID] != st.DefaultTheme {
+		prefs, ok := st.Doc[classOf[lib.ID]]
+		if !ok {
 			continue
 		}
-		vis, srt := libsettings.EffectivePref(prefs,
-			libsettings.LibraryKey(lib.ID), int64(sectionCount+themeIdx))
-		byID[lib.ID] = libPref{vis: vis, sort: srt, idx: themeIdx}
-		themeIdx++
-	}
-	type entry struct {
-		vl   viewLib
-		sort int64
-		idx  int
-	}
-	entries := []entry{}
-	for _, vl := range visible {
-		p, ok := byID[vl.lib.ID]
-		if !ok || !p.vis {
-			continue
+		key := libsettings.LibraryKey(lib.ID)
+		for _, p := range prefs {
+			if p.Key == key {
+				uo.sorts[lib.ID] = p.Sort
+				break
+			}
 		}
-		entries = append(entries, entry{vl: vl, sort: p.sort, idx: p.idx})
 	}
-	sort.SliceStable(entries, func(a, b int) bool {
-		if entries[a].sort != entries[b].sort {
-			return entries[a].sort < entries[b].sort
-		}
-		return entries[a].idx < entries[b].idx
-	})
-	out := make([]viewLib, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, e.vl)
-	}
-	return out
+	return uo
 }
 
-// themeSectionCount 数某主题下的 enabled 分区数（默认合并序
-// 里片库排在分区之后，偏移即此数）。只读查询，不做 biz
-// ensureSections 的种子补齐（readapi/proto 是只读服务）。
-func (s *Server) themeSectionCount(ctx context.Context, theme string) (int, error) {
-	rows, err := s.store.pool.Query(ctx,
-		`SELECT key FROM emby_home_sections WHERE enabled IS TRUE`)
-	if err != nil {
-		if libsettings.IsUndefinedTable(err) {
-			return 0, nil
-		}
-		return 0, err
+// orderViewLibsByUser 就地应用生效排序：visible 须已按默认
+// 序排好（稳定排序以默认序作同值/未存序的相对序）。用户
+// 没有任何存序时原样返回。
+func orderViewLibsByUser(visible []viewLib, uo *userLibOrder) []viewLib {
+	if uo == nil || len(uo.sorts) == 0 {
+		return visible
 	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return 0, err
+	sort.SliceStable(visible, func(i, j int) bool {
+		si, iok := uo.sorts[visible[i].lib.ID]
+		sj, jok := uo.sorts[visible[j].lib.ID]
+		if iok != jok {
+			return iok // 存了 sort 的库在前
 		}
-		if libsettings.SectionInTheme(key, theme) {
-			n++
+		if iok && si != sj {
+			return si < sj
 		}
+		return false // 同组：保持默认序
+	})
+	return visible
+}
+
+// applyUserLibrarySettings 是 ApplyLibrarySettings opt-in
+// 路径的应用：只保留用户默认主题的片库、滤掉
+// visible=false，再按与全局相同的生效排序定序。用户无
+// 设置（或口径预取失败）时原样返回。
+func applyUserLibrarySettings(visible []viewLib, uo *userLibOrder) []viewLib {
+	if uo == nil || !uo.st.Found {
+		return visible
 	}
-	return n, rows.Err()
+	theme := uo.st.DefaultTheme
+	prefs := uo.st.Doc[theme]
+	out := make([]viewLib, 0, len(visible))
+	for _, vl := range visible {
+		if uo.classOf[vl.lib.ID] != theme {
+			continue
+		}
+		vis, _ := libsettings.EffectivePref(prefs,
+			libsettings.LibraryKey(vl.lib.ID), 0)
+		if !vis {
+			continue
+		}
+		out = append(out, vl)
+	}
+	return orderViewLibsByUser(out, uo)
 }
