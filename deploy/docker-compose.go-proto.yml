@@ -3,7 +3,7 @@
 # 部署位置：本文件复制到生产机 portal 目录
 # （/opt/aetrix-backend-stage/portal/）后执行：
 #   docker compose -p aetrix-portal -f docker-compose.go-proto.yml up -d --no-build
-# （镜像 tag aetrix-go-proto:step5 以当时的 aetrix-go main tip
+# （镜像 tag aetrix-go-proto:step6 以当时的 aetrix-go main tip
 # 构建，落地记录写明来源 commit；本文件保留 build 段仅作来源
 # 说明与应急重建用，日常落地走 --no-build 用既有镜像。）
 #
@@ -38,7 +38,7 @@ services:
       # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
       context: ../aetrix-go-src
       dockerfile: deploy/Dockerfile.proto
-    image: aetrix-go-proto:step5
+    image: aetrix-go-proto:step6
     container_name: aetrix-go-proto
     restart: unless-stopped
     env_file:
