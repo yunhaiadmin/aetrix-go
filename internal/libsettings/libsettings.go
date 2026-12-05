@@ -163,7 +163,7 @@ func ParseLibraryKey(key string) (int64, bool) {
 	return id, true
 }
 
-// SortCanonical 按 readapi Views 的 L4 库设序就地排序：任一库
+// SortCanonical 按默认序（原 readapi Views 库设序）就地排序：任一库
 // sort_order 非零才排；排序键 =（sort_order 为零者殿后、
 // sort_order、id）。全零时保持入参顺序（与 Views 现行为一致）。
 // biz 设置清单与 readapi Views 共用这一口径，保证设置页的默认序

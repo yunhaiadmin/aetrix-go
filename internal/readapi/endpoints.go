@@ -41,33 +41,10 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 			libs = append(libs, lib)
 		}
 	}
-	// L4 库设序：任一库 sort_order 非零才排。
-	anyOrder := false
-	for _, lib := range libs {
-		if lib.SortOrder != 0 {
-			anyOrder = true
-		}
-	}
-	if anyOrder {
-		sort.SliceStable(libs, func(i, j int) bool {
-			oi, oj := libs[i].SortOrder, libs[j].SortOrder
-			ki := [3]int64{1, 0, libs[i].ID}
-			if oi != 0 {
-				ki = [3]int64{0, int64(oi), libs[i].ID}
-			}
-			kj := [3]int64{1, 0, libs[j].ID}
-			if oj != 0 {
-				kj = [3]int64{0, int64(oj), libs[j].ID}
-			}
-			if ki[0] != kj[0] {
-				return ki[0] < kj[0]
-			}
-			if ki[1] != kj[1] {
-				return ki[1] < kj[1]
-			}
-			return ki[2] < kj[2]
-		})
-	}
+	// 默认序（canonical：sort_order→id，零值殿后）是唯一
+	// 排序底，计算在 library_settings.go 一处；用户存序在
+	// 其上叠加（见下方生效排序），不再有第二套排序机制。
+	libs = canonicalLibraryOrder(libs)
 	virtualOn := envFlag(s.cfg, "ENABLE_VIRTUAL_LIBRARIES", true)
 	allowed := s.effectiveIDsSafe(ctx, user)
 	// created_at 为空的库：库内最早 movie/series 的 date_added。
@@ -123,12 +100,16 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 		}
 		visible = append(visible, viewLib{lib: lib, isVirtual: isVirtual, isDynamic: isDynamic})
 	}
-	// 媒体库设置（library_settings.go）：仅请求显式 opt-in
-	// （ApplyLibrarySettings=true，首页片库行专用）时应用——
-	// 按用户默认主题过滤、隐藏与排序。不带参的请求（片库
-	// 索引页、第三方客户端）不走这里，与现状逐字一致。
+	// 媒体库设置（library_settings.go）：生效排序对全部
+	// Views 出口统一应用——用户存了 sort 的库按用户 sort
+	// 在前、没存的按默认序跟随（片库索引页、第三方客户端
+	// 同一出口同序）。主题过滤与隐藏仍只在请求显式 opt-in
+	// （ApplyLibrarySettings=true，首页片库行专用）时应用，
+	// 语义与合并前一致。
+	uo := s.loadUserLibOrder(ctx, user, libs)
+	visible = orderViewLibsByUser(visible, uo)
 	if truthy(qget(r, "ApplyLibrarySettings")) {
-		visible = s.applyUserLibrarySettings(ctx, user, libs, visible)
+		visible = applyUserLibrarySettings(visible, uo)
 	}
 	type viewFacet struct {
 		coverTag      string

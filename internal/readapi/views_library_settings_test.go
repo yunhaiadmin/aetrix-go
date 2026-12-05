@@ -18,11 +18,13 @@ import (
 
 // 本文件覆盖「媒体库设置」在 Views 供数面的应用（真库，
 // MB_TEST_DATABASE_URL 门控）：
-//   - 不带 ApplyLibrarySettings 的 Views 与现状一致（canonical
-//     L4 序、全库）；
+//   - 不带 ApplyLibrarySettings 的 Views：全库呈现、主题
+//     过滤与隐藏不应用，但排序走生效排序（用户存序在前、
+//     其余默认序）——排序合并后的口径，全量序证据在
+//     views_library_order_test.go；
 //   - 带参且用户有设置：按默认主题过滤片库、滤掉隐藏库、
-//     按用户 sort 排序（段内生效）；
-//   - 带参但用户无设置：与现状一致。
+//     段内按同一生效排序；
+//   - 带参但用户无设置：整表默认序。
 // 设置/分类口径与 biz 共用 internal/libsettings，本测试只钉
 // Views 这一条供数路径的行为。
 
@@ -163,9 +165,10 @@ func TestViewsLibrarySettingsApplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
-	// 不带参：仍是 canonical 全量（索引页/客户端不受影响）。
-	if got := strings.Join(viewsIDs(t, s, tokens[1], ""), ","); got != wantBase {
-		t.Fatalf("with-settings plain Views = %s, want %s", got, wantBase)
+	// 不带参：全量呈现（主题过滤不应用），但排序已生效——
+	// 存了 sort 的 23/22 按存序在前，21 无存序按默认序跟随。
+	if got := strings.Join(viewsIDs(t, s, tokens[1], ""), ","); got != "lib-guid-23,lib-guid-22,lib-guid-21" {
+		t.Fatalf("with-settings plain Views = %s, want lib-guid-23,lib-guid-22,lib-guid-21", got)
 	}
 	// 带参：动漫库 21 被主题过滤、22/23 按用户 sort 换序。
 	if got := strings.Join(viewsIDs(t, s, tokens[1], "?ApplyLibrarySettings=true"), ","); got != "lib-guid-23,lib-guid-22" {
@@ -186,9 +189,9 @@ func TestViewsLibrarySettingsApplication(t *testing.T) {
 	if got := strings.Join(viewsIDs(t, s, tokens[1], "?ApplyLibrarySettings=true"), ","); got != "lib-guid-23" {
 		t.Fatalf("opt-in Views after hide = %s, want lib-guid-23", got)
 	}
-	// 隐藏≠禁用：不带参仍全量可见。
-	if got := strings.Join(viewsIDs(t, s, tokens[1], ""), ","); got != wantBase {
-		t.Fatalf("plain Views after hide = %s, want %s", got, wantBase)
+	// 隐藏≠禁用：不带参仍全量可见（隐藏不应用、排序照常）。
+	if got := strings.Join(viewsIDs(t, s, tokens[1], ""), ","); got != "lib-guid-23,lib-guid-22,lib-guid-21" {
+		t.Fatalf("plain Views after hide = %s, want lib-guid-23,lib-guid-22,lib-guid-21", got)
 	}
 
 	// 切到动漫主题（该主题无已存条目 → 默认全显默认序）：只剩 21。
