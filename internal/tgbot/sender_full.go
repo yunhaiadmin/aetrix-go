@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // PMNone 表示 parse_mode 显式为 None（不带字段）。
@@ -65,6 +67,8 @@ func pmField(payload map[string]any, pm *string) {
 
 // doCall 是 _call / _call_ex 的共用执行体：回 (ok, errText, result)。
 // result 只在响应 result 为 JSON 对象时非 nil（对齐 _call_ex）。
+// errText 先脱敏（L-069）：网络错误原样含 token URL，调用方把 errText
+// 原样记日志或回给上游。
 func (s *Sender) doCall(ctx context.Context, client *http.Client, method string, reqBody []byte, contentType string) (bool, string, map[string]any) {
 	token := s.token(ctx)
 	if token == "" {
@@ -73,7 +77,7 @@ func (s *Sender) doCall(ctx context.Context, client *http.Client, method string,
 	url := fmt.Sprintf("%s/bot%s/%s", APIBase, token, method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqBody))
 	if err != nil {
-		return false, fmt.Sprintf("网络请求失败: %v", err), nil
+		return false, httpx.RedactBotToken(fmt.Sprintf("网络请求失败: %v", err)), nil
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -83,7 +87,7 @@ func (s *Sender) doCall(ctx context.Context, client *http.Client, method string,
 		if isTimeoutErr(err) {
 			return false, "请求超时", nil
 		}
-		return false, fmt.Sprintf("网络请求失败: %v", err), nil
+		return false, httpx.RedactBotToken(fmt.Sprintf("网络请求失败: %v", err)), nil
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -796,7 +800,7 @@ func (b *Bot) GetBotUsername(ctx context.Context) string {
 	}
 	resp, err := HTTPClientShort.Do(req)
 	if err != nil {
-		b.log().Debug("getMe 调用失败", "error", err)
+		b.log().Debug("getMe 调用失败", "error", httpx.RedactBotTokenErr(err))
 		return ""
 	}
 	defer resp.Body.Close()

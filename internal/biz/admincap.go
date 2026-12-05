@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 )
 
@@ -842,12 +843,14 @@ func (s *Server) capTestTelegram(ctx context.Context, payload *PyObj) *PyObj {
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
 		apiBase+"/bot"+tok+"/getMe", nil)
 	if err != nil {
-		return capTestResult(false, fmt.Sprintf("Telegram 不可达：ValueError: %v", err), nil)
+		return capTestResult(false, httpx.RedactBotToken(fmt.Sprintf("Telegram 不可达：ValueError: %v", err)), nil)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		// Python 侧是 httpx 异常类型名，跨运行时不可逐字对齐（DV）。
-		return capTestResult(false, fmt.Sprintf("Telegram 不可达：%T: %v", err, err), nil)
+		// 文案先脱敏（L-069）：网络错误原样含 token URL，该 message
+		// 经管理端 API 返回给管理员。
+		return capTestResult(false, httpx.RedactBotToken(fmt.Sprintf("Telegram 不可达：%T: %v", err, err)), nil)
 	}
 	defer resp.Body.Close()
 	body := newPyObj()

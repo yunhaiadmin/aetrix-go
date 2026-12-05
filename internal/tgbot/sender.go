@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // APIBase 是 Telegram Bot API 根（测试/对拍可覆盖到本地桩）。
@@ -53,6 +54,8 @@ func telegramErrorDescription(body []byte) string {
 }
 
 // Call 调 Telegram Bot API（对齐 sender._call）：回 (ok, errText)。
+// errText 先脱敏（L-069）：网络错误原样含 token URL，而调用方把 errText
+// 原样记日志（announce/digest/playrank/router/scopes 等）。
 func (s *Sender) Call(ctx context.Context, method string, payload map[string]any) (bool, string) {
 	token := s.token(ctx)
 	if token == "" {
@@ -61,11 +64,11 @@ func (s *Sender) Call(ctx context.Context, method string, payload map[string]any
 	url := fmt.Sprintf("%s/bot%s/%s", APIBase, token, method)
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return false, fmt.Sprintf("网络请求失败: %v", err)
+		return false, httpx.RedactBotToken(fmt.Sprintf("网络请求失败: %v", err))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return false, fmt.Sprintf("网络请求失败: %v", err)
+		return false, httpx.RedactBotToken(fmt.Sprintf("网络请求失败: %v", err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := HTTPClient.Do(req)
@@ -73,7 +76,7 @@ func (s *Sender) Call(ctx context.Context, method string, payload map[string]any
 		if os.IsTimeout(err) {
 			return false, "请求超时"
 		}
-		return false, fmt.Sprintf("网络请求失败: %v", err)
+		return false, httpx.RedactBotToken(fmt.Sprintf("网络请求失败: %v", err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)

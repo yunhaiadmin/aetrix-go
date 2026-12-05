@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // 本文件是 tg_bot/login_token.py（一次性 TG 登录令牌，Redis
@@ -289,6 +291,10 @@ func (s *Server) consumeLoginToken(ctx context.Context, token string) map[string
 
 // ---- tg_bind 服务 ----
 
+// tgAPIBase 是 Telegram Bot API 根（测试可覆盖到本地桩；与
+// tgbot.APIBase、admincap 的 TG_API_BASE 同源口径）。
+var tgAPIBase = "https://api.telegram.org"
+
 func (s *Server) tgCfg(ctx context.Context, key, def string) string {
 	return s.configWithEnv(ctx, s.pool, key, def)
 }
@@ -319,9 +325,9 @@ func (s *Server) botUsername(ctx context.Context) string {
 		return ""
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get("https://api.telegram.org/bot" + token + "/getMe")
+	resp, err := client.Get(tgAPIBase + "/bot" + token + "/getMe")
 	if err != nil {
-		s.log.Warn("biz: telegram getMe failed", "err", err)
+		s.log.Warn("biz: telegram getMe failed", "err", httpx.RedactBotTokenErr(err))
 		return ""
 	}
 	defer resp.Body.Close()
@@ -407,8 +413,11 @@ func parseISODateTime(raw string) (time.Time, error) {
 
 var errTgBind = errors.New("tg bind")
 
+// tgBindErr 构造绑定错误（端点以 HTTP 400 detail 原文返回给正在绑定的
+// 登录用户）。文案先脱敏（L-069）：getUpdates/getMe 的网络错误原样含
+// token URL，%T 形态保留、token 段清掉。
 func tgBindErr(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", errTgBind, fmt.Sprintf(format, args...))
+	return fmt.Errorf("%w: %s", errTgBind, httpx.RedactBotToken(fmt.Sprintf(format, args...)))
 }
 
 // verifyBind 对齐 verify_bind：返回结果对象；ValueError 形态
@@ -451,8 +460,8 @@ func (s *Server) verifyBind(ctx context.Context, user *fullUser) (*PyObj, error)
 		}
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	reqURL := fmt.Sprintf("https://api.telegram.org/bot%s/getUpdates?offset=%d&timeout=0&limit=100",
-		token, offset)
+	reqURL := fmt.Sprintf("%s/bot%s/getUpdates?offset=%d&timeout=0&limit=100",
+		tgAPIBase, token, offset)
 	resp, err := client.Get(reqURL)
 	if err != nil {
 		return nil, tgBindErr("Telegram 不可达：%T: %v", err, err)
