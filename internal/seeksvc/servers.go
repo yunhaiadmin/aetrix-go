@@ -394,7 +394,36 @@ func friendlyServiceError(err error) string {
 }
 
 // probeEA 对齐 registry.probe_ea。
+// EA 体检的连续失败阈值（2026-12 单服收口连带）：改前单次探活
+// 失败即把结论落库标红——2026-12-05 12:17 一次手动体检正撞服务
+// 重启窗口，节点被记「未通过」而同期播放一直正常，且红牌会一直
+// 挂到下次手动体检。改为一次体检内连续 eaProbeAttempts 次探活
+// 都失败才判不通（间隔 eaProbeRetryWait），任一次通过即通过。
+const (
+	eaProbeAttempts  = 3
+	eaProbeRetryWait = time.Second
+)
+
 func (s *Service) probeEA(ctx context.Context, rawURL string) *Obj {
+	var res *Obj
+	for attempt := 1; attempt <= eaProbeAttempts; attempt++ {
+		res = s.probeEAOnce(ctx, rawURL)
+		if okVal, _ := res.Get("ok"); pyTruthy(okVal) {
+			return res
+		}
+		if attempt < eaProbeAttempts {
+			select {
+			case <-ctx.Done():
+				return res
+			case <-time.After(eaProbeRetryWait):
+			}
+		}
+	}
+	return res
+}
+
+// probeEAOnce 单次 EA 探活（probeEA 的重试单元）。
+func (s *Service) probeEAOnce(ctx context.Context, rawURL string) *Obj {
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)

@@ -881,42 +881,17 @@ export const pushMediaSeek = (id: number, data: { target?: string; link?: string
     data
   )
 
-// ==================== 多服运营（/api/admin/realms） =============
+// ==================== 服与线路（/api/admin/realms） =============
 const R = '/realms'
 
-/** 服清单（含每服的运营数据）+ 当前服 + 跨服汇总 */
+/** 服清单（含运营数据）+ 当前服 + 汇总。单服收口后全站只有一个服，
+ * 各页仍从这里取作用域与节点状态；建服/改名/删服/切换的写口已下线。 */
 export const fetchRealms = () => get<RealmsResponse>(R)
 
-/** 只取各服的运营数据：给「数据概览」的服卡片用 */
+/** 只取运营数据：给「数据概览」的服卡片用 */
 export const fetchRealmOverview = () => get<RealmOverview>(`${R}/overview`)
 
-export interface RealmPayload {
-  name: string
-  slug?: string
-  url?: string
-  description?: string
-  is_active?: boolean
-  /** 下载策略：不传 = 跟随全局 */
-  allow_download?: boolean | null
-}
-
-export const createRealm = (data: RealmPayload) =>
-  post<{ success: boolean; realm: RealmRow; summary: RealmSummary }>(R, data)
-
-export interface RealmUpdateData {
-  name?: string
-  url?: string
-  description?: string
-  is_active?: boolean
-  sort_order?: number
-  /** 三态：follow = 跟随全局 / allow / deny */
-  download_policy?: 'follow' | 'allow' | 'deny'
-}
-
-export const updateRealm = (id: number, data: RealmUpdateData) =>
-  put<{ success: boolean; realm: RealmRow; summary: RealmSummary }>(`${R}/${id}`, data)
-
-// ==================== 线路（服下的播放线路，配额按线路计） ====================
+// ==================== 线路（播放线路，配额按线路计） ====================
 
 export interface RealmLinePayload {
   /** 名字留空 = 按形态自动给（首条主线路、其后副线路） */
@@ -962,24 +937,11 @@ export const resetRealmLineTraffic = (realmId: number, lineId: number) =>
   post<{ success: boolean; line: RealmLine; realm: RealmRow; summary: RealmSummary }>(
     `${R}/${realmId}/lines/${lineId}/reset-traffic`, {})
 
-/** 切换面板当前操作的服：后台各页的作用域跟着切（服务端落库，多管理员一致） */
-export const activateRealm = (id: number) =>
-  post<{ success: boolean; active_realm_id: number; realm: RealmRow; summary: RealmSummary }>(
-    `${R}/${id}/activate`
-  )
-
-/** 重新体检该服的所有播放节点（顺便带回节点自称的服与负责的库） */
+/** 重新体检播放节点（顺便带回节点自称的服与负责的库） */
 export const syncRealmNodes = (id: number) =>
   post<{ success: boolean; nodes: RealmNodeSync[]; realm: RealmRow }>(`${R}/${id}/sync`)
 
-/** 删除服；服里还有数据时必须传 move_to 指定数据移交给谁 */
-export const deleteRealm = (id: number, moveTo?: number | null) =>
-  del<{ success: boolean; deleted: number; moved_to: number | null; summary: RealmSummary }>(
-    `${R}/${id}`,
-    moveTo ? { move_to: moveTo } : undefined
-  )
-
-/** 某个服的订阅清单（`realmId=0` = 全部服）—— 订阅一个服一个，默认只看当前服 */
+/** 订阅清单（`realmId=0` = 全部） */
 export const fetchRealmSubscriptions = (
   realmId: number,
   params: { status_filter?: string; search?: string; limit?: number; offset?: number } = {}

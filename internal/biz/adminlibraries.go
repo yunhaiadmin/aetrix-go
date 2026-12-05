@@ -68,25 +68,10 @@ func round2Even(f float64) float64 {
 	return pyRoundEven(f*100) / 100
 }
 
-// activeRealmIDBiz 对齐 realms.active_realm_id（只读版：空库不建默认服，
-// 回 0；夹具恒有服行）。
+// activeRealmIDBiz 单服口径（2026-12 收口）：恒回默认服
+// DefaultRealmID（只读版，不查配置、不建服）。
 func (s *Server) activeRealmIDBiz(ctx context.Context) int64 {
-	raw := s.cfgFresh(ctx, "active_realm_id", "")
-	if raw != "" && isAllDigitsStr(strings.TrimSpace(raw)) {
-		if id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
-			var active *bool
-			err := s.pool.QueryRow(ctx,
-				`SELECT is_active FROM server_realms WHERE id=$1`, id).Scan(&active)
-			if err == nil && active != nil && *active {
-				return id
-			}
-		}
-	}
-	id, err := s.legacyRealmID(ctx, s.pool)
-	if err != nil {
-		return 0
-	}
-	return id
+	return DefaultRealmID
 }
 
 func isAllDigitsStr(v string) bool {

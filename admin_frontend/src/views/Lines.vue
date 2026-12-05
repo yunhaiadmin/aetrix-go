@@ -5,12 +5,11 @@
  * 三个维度分清（用户二次纠正）：服是服务器本身（如 Aetrix）；
  * 大类是线路自己的分类（category，如「国际线路」「国内线路」，
  * 可自建）；每个大类下面挂多条线路（如一条「主线路」＋一条
- * 「副线路」）。本页按「服 → 大类」两级分组列出全部线路——
+ * 「副线路」）。本页按大类分组列出全部线路——
  * 名称（主/副）、地址、已用/配额/剩余/状态；线路的增、删、改
- * （名称/地址/配额/排序/启停/所属大类/所属服）与逐线重置用量
- * 都在这页办。改所属大类只改线路的分类；改所属服才是把线路
- * 挪到另一个服（线路 id 不变，流量记录与配额随线路走）——
- * 两个字段互不相干。服管理页只留线路摘要与到本页的入口。
+ * （名称/地址/配额/排序/启停/所属大类）与逐线重置用量
+ * 都在这页办。播放节点的体检与在线状态也挂在本页
+ * （原服管理页已随 2026-12 单服收口删除，节点状态迁到这里）。
  *
  * 大类与订阅打通：套餐在「商品管理」里声明大类
  * （entitlements.line_category），买了哪个大类的套餐，用户端就
@@ -23,17 +22,17 @@
  * 回落正常分配，不断播。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { formatServerDate } from '@/utils/serverTime'
+import { formatServerDate, formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Gauge, Pencil, Plus, RefreshCw, RotateCcw, Route, Trash2,
+  AlertTriangle, Gauge, Network, Pencil, Plus, RefreshCw, RotateCcw, Route, Server, Trash2, Wifi,
 } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
 import {
-  createRealmLine, deleteRealmLine, resetRealmLineTraffic, updateRealmLine,
+  createRealmLine, deleteRealmLine, resetRealmLineTraffic, syncRealmNodes, updateRealmLine,
 } from '@/api/admin'
 import { useRealmStore } from '@/stores/realm'
-import type { RealmLine, RealmRow } from '@/types'
+import type { RealmLine, RealmNodeSync, RealmRow } from '@/types'
 
 const realm = useRealmStore()
 const realms = computed(() => realm.realms)
@@ -102,6 +101,58 @@ function categoryGroups(row: RealmRow): { category: string; lines: RealmLine[] }
     byCategory.get(category)!.push(line)
   }
   return groups
+}
+
+// ==================== 播放节点（原服管理页迁入） ====================
+
+const nodeRealm = computed(() => realms.value[0] ?? null)
+
+function nodesText(row: RealmRow): string {
+  if (row.nodes.length === 0) return '还没有播放节点'
+  return `${row.stats.nodes_online} / ${row.nodes.length} 台在线`
+}
+
+function nodeBadge(node: RealmRow['nodes'][number]): string {
+  if (!node.is_enabled) return 'au-badge-muted'
+  if (node.online) return 'au-badge-green'
+  return 'badge-warn'
+}
+
+function nodeText(node: RealmRow['nodes'][number]): string {
+  if (!node.is_enabled) return '已停用'
+  return node.online ? '在线' : '未通过'
+}
+
+function shortDate(s: string | null): string {
+  return formatServerTime(s) || '未体检'
+}
+
+const syncing = ref(false)
+const syncVisible = ref(false)
+const syncResults = ref<RealmNodeSync[]>([])
+
+async function runSync() {
+  const row = nodeRealm.value
+  if (!row) return
+  syncing.value = true
+  try {
+    const res = await syncRealmNodes(row.id)
+    syncResults.value = res.nodes
+    syncVisible.value = true
+    const online = res.nodes.filter((n) => n.ok).length
+    if (res.nodes.length === 0) {
+      ElMessage.warning('还没有播放节点：去「服务器」页加一台 EA 节点')
+    } else if (online === res.nodes.length) {
+      ElMessage.success(`${res.nodes.length} 台播放节点全部在线`)
+    } else {
+      ElMessage.warning(`${res.nodes.length - online} / ${res.nodes.length} 台播放节点没通过体检`)
+    }
+    await realm.refresh()
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    syncing.value = false
+  }
 }
 
 // ==================== 线路编辑 ====================
@@ -256,7 +307,7 @@ function trafficPct(line: RealmLine): number {
     <PageHeader
       eyebrow="媒体"
       title="线路管理"
-      description="全站播放线路一页看完：按服 → 大类（线路自己的分类，如国际线路/国内线路）分组，每个大类下面挂多条线路。配额、用量、重置都按线路计——用量按用户实际进来的入口域名归属，用尽的线路在用户端显示「暂停服务」、新播放自动避开，全部用尽时自动回落正常分配，不断播。买了哪个大类的套餐，用户端就只显示那个大类的线路。"
+      description="全站播放线路一页看完：按大类（线路自己的分类，如国际线路/国内线路）分组，每个大类下面挂多条线路。配额、用量、重置都按线路计——用量按用户实际进来的入口域名归属，用尽的线路在用户端显示「暂停服务」、新播放自动避开，全部用尽时自动回落正常分配，不断播。买了哪个大类的套餐，用户端就只显示那个大类的线路。播放节点的在线状态与体检也在本页。"
     >
       <template #actions>
         <el-button :icon="RefreshCw" :loading="loading" @click="load">刷新</el-button>
@@ -264,15 +315,38 @@ function trafficPct(line: RealmLine): number {
     </PageHeader>
 
     <section class="stat-row" aria-label="线路总览">
-      <StatTile label="线路" :value="allLines.length" :icon="Route" :hint="`分布在 ${realms.length} 个服下`" />
+      <StatTile label="线路" :value="allLines.length" :icon="Route" hint="全站播放线路总数" />
       <StatTile label="已用尽" :value="exhaustedCount" :icon="Gauge" :tone="exhaustedCount ? 'warn' : 'plain'" hint="这些线路在用户端显示「暂停服务」" />
       <StatTile label="全站线路已用" :value="fmtBytes(totalUsed)" :icon="Gauge" hint="各线路当前周期已用合计（不限额线路也计）" />
     </section>
 
+    <SectionCard v-if="nodeRealm" title="播放节点" :icon="Network" class="nodes-card">
+      <template #actions>
+        <el-button size="small" :icon="Wifi" :loading="syncing" @click="runSync">节点体检</el-button>
+      </template>
+      <div class="realm-nodes">
+        <div class="nodes-head">
+          <Network :size="13" /> 播放节点 · {{ nodesText(nodeRealm) }}
+        </div>
+        <ul v-if="nodeRealm.nodes.length" class="node-list">
+          <li v-for="node in nodeRealm.nodes" :key="node.id">
+            <Server :size="12" class="node-icon" />
+            <span class="node-name">{{ node.name }}</span>
+            <span class="au-badge" :class="nodeBadge(node)">{{ nodeText(node) }}</span>
+            <span class="node-time">{{ shortDate(node.last_checked_at) }}</span>
+          </li>
+        </ul>
+        <p v-else class="nodes-empty">
+          还没有认领的节点：在「服务器」页加一台后端服（EA），
+          再给那台机器配 <code>NODE_KEY</code> 启动即可
+        </p>
+      </div>
+    </SectionCard>
+
     <EmptyState
       v-if="!loading && !realms.length"
-      title="还没有服"
-      description="先去服管理新建一个服，再回到这里给它加线路。"
+      title="还没有线路"
+      description="先去「服务器」页确认 EA 节点已添加，再回到这里加线路。"
     />
 
     <div v-else class="line-groups">
@@ -288,13 +362,10 @@ function trafficPct(line: RealmLine): number {
           <span class="group-icon"><Route :size="16" /></span>
           <span class="group-title">
             <span class="group-name">{{ row.name }}</span>
-            <span class="group-slug mono">{{ row.slug }}</span>
           </span>
         </template>
         <template #actions>
           <div class="group-badges">
-            <span v-if="row.id === activeId" class="au-badge au-badge-amber">当前服</span>
-            <span v-if="row.is_default" class="au-badge au-badge-info">默认服</span>
             <span v-if="!row.is_active" class="au-badge au-badge-rose">已停用</span>
             <el-button size="small" type="primary" :icon="Plus" @click="openCreate(row)">
               新增线路
@@ -303,7 +374,7 @@ function trafficPct(line: RealmLine): number {
         </template>
 
         <p v-if="!(row.lines && row.lines.length)" class="group-empty">
-          这个服还没有线路：用户端拿不到这个服的连接地址。点「新增线路」加第一条（主线路）。
+          还没有线路：用户端拿不到连接地址。点「新增线路」加第一条（主线路）。
         </p>
 
         <div v-else class="cat-groups">
@@ -408,7 +479,7 @@ function trafficPct(line: RealmLine): number {
             就只显示那个大类的线路（套餐大类在「商品管理」里设）。
           </p>
         </el-form-item>
-        <el-form-item label="所属服">
+        <el-form-item v-if="realms.length > 1" label="所属服">
           <el-select v-model="form.realm_id" placeholder="选择这条线路属于哪个服" style="width: 100%">
             <el-option v-for="r in realms" :key="r.id" :label="r.name" :value="r.id" />
           </el-select>
@@ -462,10 +533,77 @@ function trafficPct(line: RealmLine): number {
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 节点体检结果 -->
+    <el-dialog v-model="syncVisible" title="节点体检结果" width="min(680px, 92vw)">
+      <p class="sync-lead">
+        体检会逐台连接播放节点，核对 <code>NODE_KEY</code>（哪台机器）
+        与它负责的媒体库数量。
+      </p>
+      <ul class="sync-list">
+        <li v-for="n in syncResults" :key="n.id" :class="n.ok ? 'ok' : 'bad'">
+          <span class="sync-name">{{ n.name }}</span>
+          <span class="sync-url">{{ n.url }}</span>
+          <span class="au-badge" :class="n.ok ? 'au-badge-green' : 'au-badge-rose'">{{ n.ok ? '可达' : '不可达' }}</span>
+          <span class="au-badge au-badge-muted">{{ n.libraries }} 个库</span>
+          <span v-if="n.node_key_claimed" class="au-badge au-badge-muted">key: {{ n.node_key_claimed }}</span>
+          <div v-if="n.realm_mismatch" class="sync-warn">
+            <AlertTriangle :size="13" />
+            该节点自称属于「{{ n.realm_slug_reported }}」，与本站登记的服不一致：
+            检查那台机器的 <code>REALM</code> 配置
+          </div>
+          <div v-else-if="!n.ok && n.message" class="sync-msg">{{ n.message }}</div>
+        </li>
+      </ul>
+      <EmptyState v-if="!syncResults.length" compact :icon="Network" title="还没有播放节点" />
+      <template #footer>
+        <el-button type="primary" @click="syncVisible = false">知道了</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.nodes-card { margin-bottom: 16px; }
+.realm-nodes { display: flex; flex-direction: column; gap: 6px; }
+.nodes-head { display: flex; align-items: center; gap: 6px; font-size: var(--ax-fs-aux-sm); font-weight: 500; color: var(--au-text-3); }
+.node-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.node-list li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); }
+.node-icon { color: var(--au-text-4); flex-shrink: 0; }
+.node-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--au-text); }
+.node-time { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--au-text-4); }
+.nodes-empty { margin: 0; font-size: var(--ax-fs-aux-sm); line-height: 1.65; color: var(--au-text-3); }
+.badge-warn { background: var(--au-warning-soft); color: var(--au-warning); border-color: var(--au-warning-border); }
+
+.sync-lead { margin: 0 0 10px; font-size: var(--ax-fs-aux); line-height: 1.7; color: var(--au-text-2); }
+.sync-lead code { color: var(--au-text); }
+.sync-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sync-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--ax-glass-d);
+  border: 1px solid var(--ax-glass-border);
+  border-radius: var(--au-r-md);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+html[data-theme='light'] .sync-list li {
+  background: var(--ax-glass-l);
+  border-color: var(--ax-glass-border-l);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+}
+.sync-list li.ok { border-color: var(--au-success-border); }
+.sync-list li.bad { border-color: var(--au-danger-border); }
+.sync-name { font-size: var(--ax-fs-aux); font-weight: 500; color: var(--au-text); }
+.sync-url { font-size: var(--ax-fs-aux-sm); word-break: break-all; color: var(--au-text-3); }
+.sync-warn, .sync-msg { flex-basis: 100%; display: flex; align-items: center; gap: 6px; font-size: var(--ax-fs-aux-sm); line-height: 1.6; }
+.sync-warn { color: var(--au-danger); }
+.sync-msg { color: var(--au-text-3); }
+
 .line-groups { display: flex; flex-direction: column; gap: 16px; }
 .group-icon {
   display: inline-flex; align-items: center; justify-content: center;
