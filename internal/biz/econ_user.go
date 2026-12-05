@@ -525,10 +525,14 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 	}
 	if c.PerUserLimit != nil && *c.PerUserLimit != 0 {
 		var cnt int64
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM coupon_usages
 			 WHERE coupon_id = $1 AND user_id = $2 AND status IN ('reserved','consumed')`,
-			c.ID, userID).Scan(&cnt)
+			c.ID, userID).Scan(&cnt); err != nil {
+			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
+			s.log.Error("biz: coupon per-user usage count failed", "err", err, "coupon_id", c.ID, "user_id", userID)
+			return &httpError{status: 500, detail: "服务器内部错误"}
+		}
 		if cnt >= *c.PerUserLimit {
 			return &httpError{status: 400, detail: fmt.Sprintf(
 				"该券每人限用 %d 次，你已用完", *c.PerUserLimit)}
@@ -536,10 +540,14 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 	}
 	if c.MaxUses != nil && *c.MaxUses != 0 {
 		var cnt int64
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM coupon_usages
 			 WHERE coupon_id = $1 AND status IN ('reserved','consumed')`,
-			c.ID).Scan(&cnt)
+			c.ID).Scan(&cnt); err != nil {
+			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
+			s.log.Error("biz: coupon total usage count failed", "err", err, "coupon_id", c.ID)
+			return &httpError{status: 500, detail: "服务器内部错误"}
+		}
 		if cnt >= *c.MaxUses {
 			return &httpError{status: 400, detail: "该优惠券已被领用完"}
 		}

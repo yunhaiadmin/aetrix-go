@@ -778,31 +778,39 @@ func (c *GovernanceCap) AdminDecide(ctx context.Context, q Querier, reportID, ad
 	r.UpdatedAt = &now
 	var susp *GovSuspension
 	if decision == "rejected" {
-		susp = c.maybeAutoSuspend(ctx, q, r.ReporterID, now)
+		var serr *GovError
+		susp, serr = c.maybeAutoSuspend(ctx, q, r.ReporterID, now)
+		if serr != nil {
+			return nil, nil, nil, serr
+		}
 	}
 	pending := c.buildReportNotification(ctx, q, r, decision, &adminID)
 	return r, susp, pending, nil
 }
 
 // maybeAutoSuspend 对齐 governance_report._maybe_auto_suspend。
-func (c *GovernanceCap) maybeAutoSuspend(ctx context.Context, q Querier, reporterID int64, now time.Time) *GovSuspension {
+func (c *GovernanceCap) maybeAutoSuspend(ctx context.Context, q Querier, reporterID int64, now time.Time) (*GovSuspension, *GovError) {
 	if ActiveSuspension(ctx, q, reporterID) != nil {
-		return nil
+		return nil, nil
 	}
 	window := govGetInt(ctx, q, "governance_abuse_window_days", 30)
 	needed := govGetInt(ctx, q, "governance_abuse_reject_count", 5)
 	days := govGetInt(ctx, q, "governance_abuse_suspend_days", 30)
 	if window <= 0 || needed <= 0 || days <= 0 {
-		return nil
+		return nil, nil
 	}
 	since := now.AddDate(0, 0, -int(window))
 	var count int64
-	_ = q.QueryRow(ctx,
+	if err := q.QueryRow(ctx,
 		`SELECT count(*) FROM governance_reports
 		  WHERE reporter_id = $1 AND status = 'rejected' AND decided_at >= $2`,
-		reporterID, since).Scan(&count)
+		reporterID, since).Scan(&count); err != nil {
+		// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
+		c.f.log.Error("bizcore: governance abuse reject count failed", "err", err, "reporter_id", reporterID)
+		return nil, &GovError{500, "终审失败"}
+	}
 	if count < needed {
-		return nil
+		return nil, nil
 	}
 	note := fmt.Sprintf("%d 天内终审驳回 %d 次，自动暂停治理权限 %d 天", window, count, days)
 	ends := now.AddDate(0, 0, int(days))
@@ -813,11 +821,11 @@ func (c *GovernanceCap) maybeAutoSuspend(ctx context.Context, q Querier, reporte
 		 VALUES ($1, 'auto_abuse', $2, NULL, $3, $4, $3) RETURNING id`,
 		reporterID, note, now, ends).Scan(&id)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	return &GovSuspension{ID: id, UserID: reporterID,
 		Reason: "auto_abuse", Note: &note, StartsAt: &now,
-		EndsAt: &ends, CreatedAt: &now}
+		EndsAt: &ends, CreatedAt: &now}, nil
 }
 
 // AdminListSuspensions 对齐 governance_report.admin_list_suspensions。

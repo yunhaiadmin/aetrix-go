@@ -627,11 +627,16 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	limit := int64PtrVal(team.PlanMemberLimit)
 	var activeCount int64
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM team_members tm
 		 JOIN web_users wu ON wu.id = tm.user_id
 		 WHERE tm.team_id = $1 AND tm.role = 'member' AND wu.is_active`,
-		team.ID).Scan(&activeCount)
+		team.ID).Scan(&activeCount); err != nil {
+		// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
+		s.log.Error("biz: team member count failed", "err", err, "team_id", team.ID)
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if activeCount >= limit {
 		writeTeamError(w, "limit_reached",
 			fmt.Sprintf("团队成员已达上限（%d 个子账号）", limit))
