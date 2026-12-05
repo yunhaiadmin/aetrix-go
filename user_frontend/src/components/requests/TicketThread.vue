@@ -242,7 +242,39 @@ html[data-theme='light'] .rf-closed-hint { color: #6b7280; }
 .rf-confirm__row { display: flex; gap: 10px; }
 .rf-confirm__btn { flex: 1; min-height: 44px; border-radius: 10px; font-size: 14px; font-weight: 700; cursor: pointer; }
 .rf-confirm__btn--ghost { background: #1e1f21; border: 1.5px solid #333336; color: #9ca3af; }
-.rf-confirm__btn--go { background: #fbfcfd; border: none; color: #111111; }
+/* 主钮收敛正典配方（ax 口径：彩虹细环 + 玻璃栈；浅色面换淡彩粉彩底，
+   环由 ::before 继承——本弹窗是全局样式的旧 alert 形态，挂不上组件，
+   按站内既有先例在本处按同一套令牌收敛外观） */
+.rf-confirm__btn--go {
+  position: relative;
+  border: 1.5px solid transparent;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  color: #ffffff;
+  box-shadow: var(--ax-shadow-sheet);
+  backdrop-filter: var(--ax-glass-filter);
+  -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+.rf-confirm__btn--go::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--ax-rainbow-border-w);
+  background: var(--ax-rainbow);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.rf-confirm__btn--go:disabled {
+  background: var(--au-surface-2);
+  color: var(--au-text-3);
+  box-shadow: inset 0 0 0 1px var(--au-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.rf-confirm__btn--go:disabled::before { display: none; }
 .rf-confirm__btn:disabled { opacity: 0.5; cursor: wait; }
 html[data-theme='light'] .rf-confirm .modal-content-wrapper { background: #ffffff; border-color: #e5e5e5; color: #111111; }
 html[data-theme='light'] .rf-confirm .modal-header { border-bottom-color: #e5e5e5; }
@@ -251,5 +283,11 @@ html[data-theme='light'] .rf-confirm .modal-close { color: #6b7280; }
 html[data-theme='light'] .rf-confirm .modal-footer { border-top-color: #e5e5e5; }
 html[data-theme='light'] .rf-confirm__text { color: #111111; }
 html[data-theme='light'] .rf-confirm__btn--ghost { background: #f9f9f9; border-color: #e5e5e5; color: #6b7280; }
-html[data-theme='light'] .rf-confirm__btn--go { background: #111111; color: #ffffff; }
+html[data-theme='light'] .rf-confirm__btn--go {
+  background: var(--ax-rainbow-soft);
+  color: #111111;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    var(--ax-shadow-card-l);
+}
 </style>

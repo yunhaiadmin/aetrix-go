@@ -106,9 +106,9 @@
                   rows="3"
                   placeholder="把新的情况补在这里，处理的人能直接看到"
                 ></textarea>
-                <button type="button" class="rmd-supform__btn" :disabled="supplementing" @click="submitSupplement(row)">
+                <AxButton variant="primary" size="sm" :dark="themeResolved === 'dark'" class="rmd-supform__btn" :disabled="supplementing" @click="submitSupplement(row)">
                   {{ supplementing ? '提交中…' : '提交补充' }}
-                </button>
+                </AxButton>
               </div>
               <div v-if="!row.mine && isActive(row)" class="rmd-card__foot">
                 <span class="rmd-card__votes">{{ row.vote_count > 0 ? row.vote_count + ' 人附议' : '还没有人附议' }}</span>
@@ -150,6 +150,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ChevronLeft } from 'lucide-vue-next'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
+import AxButton from '@/components/ax/AxButton.vue'
 import RequestSubmitModal, { type SubmitWork } from '@/components/requests/RequestSubmitModal.vue'
 import {
   mediaSeekApi,
@@ -157,11 +158,13 @@ import {
 } from '@/api'
 import { imageAuthUrl } from '@/api/emby'
 import { useToast } from '@/composables/useToast'
+import { useTheme } from '@/composables/useTheme'
 import { humanizeError } from '@/composables/usePanelApi'
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const { resolved: themeResolved } = useTheme()
 
 const tmdbId = computed(() => (typeof route.query.tmdb === 'string' ? route.query.tmdb : ''))
 const mediaName = computed(() => (typeof route.query.name === 'string' ? route.query.name : ''))
@@ -437,12 +440,10 @@ onMounted(() => { void loadAll() })
   background: #101012; border: 1px solid #26262a; border-radius: 12px; outline: none;
 }
 .rmd-supform__area:focus { border-color: #6b7280; }
+/* 提交钮本体走正典 AxButton，本类只管它在表单里的对齐 */
 .rmd-supform__btn {
-  align-self: flex-end; min-height: 36px; padding: 0 16px; border-radius: 999px; cursor: pointer;
-  background: #fbfcfd; color: #111111; border: none;
-  font-size: 13px; font-weight: 700; font-family: inherit;
+  align-self: flex-end;
 }
-.rmd-supform__btn:disabled { opacity: 0.5; cursor: default; }
 .rmd-card__foot { margin-top: 10px; display: flex; align-items: center; gap: 10px; }
 .rmd-card__votes { flex: 1; font-size: 12px; color: #9ca3af; }
 .rmd-vote {
@@ -516,7 +517,6 @@ html[data-theme='light'] .rmd-actbtn { border-color: #c9ccd1; color: #111111; }
 html[data-theme='light'] .rmd-actbtn--danger { border-color: rgba(220, 38, 38, 0.5); color: #dc2626; }
 html[data-theme='light'] .rmd-supform__area { background: #f8f8f8; border-color: #e5e5e5; color: #111111; }
 html[data-theme='light'] .rmd-supform__area:focus { border-color: #9ca3af; }
-html[data-theme='light'] .rmd-supform__btn { background: #111111; color: #ffffff; }
 html[data-theme='light'] .rmd-vote { background: #111111; color: #ffffff; }
 html[data-theme='light'] .rmd-vote--done { background: #16a34a; color: #ffffff; }
 html[data-theme='light'] .rmd-more { background: #ffffff; border-color: #e5e5e5; }

@@ -235,7 +235,7 @@
             <!-- 家庭空态照友站 f33：整卡居中一行字＋卡内白钮，无图标 -->
             <div v-else-if="familyMode && !members.length" class="tm-empty">
               <p class="tm-empty__text">还没有成员账号</p>
-              <button type="button" class="tm-fam-empty-btn" @click="openMember">添加成员</button>
+              <AxButton variant="primary" size="sm" :dark="themeResolved === 'dark'" @click="openMember">添加成员</AxButton>
             </div>
             <AxEmptyState
               v-else-if="!members.length"
@@ -643,9 +643,9 @@
 
             <p v-if="memberError" class="tm-buy-error tm-member__error" role="alert">{{ memberError }}</p>
 
-            <button type="submit" class="tm-member__create" :disabled="memberBusy">
+            <AxButton type="submit" variant="primary" size="mid" block :dark="themeResolved === 'dark'" :disabled="memberBusy" class="tm-member__create">
               {{ memberBusy ? '创建中…' : '创建成员账号' }}
-            </button>
+            </AxButton>
           </form>
         </div>
       </Transition>
@@ -1649,20 +1649,7 @@ onMounted(() => {
   color: var(--tm-text-2);
 }
 /* 家庭空态卡里的白钮（友站同款）：浅色/深色两态均为实色白底＋深字 */
-.tm-fam-empty-btn {
-  height: 40px;
-  padding: 0 20px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: var(--ax-radius-pill);
-  background: #ffffff;
-  color: #17181c;
-  font-size: var(--ax-fs-caption);
-  font-weight: var(--ax-fw-semibold);
-  font-family: var(--ax-font-sans);
-  cursor: pointer;
-}
-
-/* ---------- 团队信息条 ---------- */
+/* 团队信息条 */
 .tm-teambar {
   display: flex;
   align-items: center;
@@ -2506,27 +2493,8 @@ html[data-theme='light'] .tm-member__cap--on { background: #ececf0; }
 .tm-member__error { margin: 14px 0 0; }
 /* 主按钮照友站 f35：整宽彩虹渐变（粉彩填充＋彩虹描边），深色字；
    按压走 AxButton 同款令牌 */
+/* 创建成员主钮本体走正典 AxButton，本类只管它与表单的间距 */
 .tm-member__create {
-  width: 100%;
-  height: 42px;
   margin-top: 14px;
-  border: var(--ax-rainbow-border-w) solid transparent;
-  border-radius: var(--ax-radius-pill);
-  background:
-    linear-gradient(90deg, #f7dcbc 0%, #f6ccd8 45%, #c7dcf7 100%) padding-box,
-    var(--ax-rainbow) border-box;
-  color: #17181c;
-  font-size: var(--ax-fs-body);
-  font-weight: var(--ax-fw-semibold);
-  font-family: var(--ax-font-sans);
-  cursor: pointer;
-  transition:
-    transform var(--ax-press-dur) var(--ax-ease-spring),
-    filter var(--ax-press-dur) ease;
 }
-.tm-member__create:not(:disabled):active {
-  transform: scale(var(--ax-press-scale));
-  filter: brightness(var(--ax-press-brightness));
-}
-.tm-member__create:disabled { opacity: 0.55; cursor: not-allowed; }
 </style>

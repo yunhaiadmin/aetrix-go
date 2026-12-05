@@ -21,7 +21,7 @@
       <!-- 未开通态：诚实提示，不假接支付 -->
       <template v-if="!info?.enabled">
         <p class="tp-note tp-note--lead">在线充值暂未开通，可以先通过兑换码给余额入账。</p>
-        <button type="button" class="btn-primary tp-confirm" @click="close">知道了</button>
+        <AxButton variant="primary" block :dark="themeResolved === 'dark'" class="tp-confirm" @click="close">知道了</AxButton>
       </template>
 
       <template v-else>
@@ -57,14 +57,15 @@
         </p>
         <p v-else class="tp-hint">最低充值 ${{ info.min_usd }}</p>
 
-        <!-- 金额档位：点了把金额填进输入框并收起键盘；无常驻选中态，
-             仅金额有效且不等于任一档位时「自定义」呈浅灰填充 -->
+        <!-- 金额档位：打开默认选中第一档 $10；点了把金额填进输入框并收起
+             键盘；选中档位（含「自定义」）呈浅灰填充选中态 -->
         <div class="tp-tiers" role="radiogroup" aria-label="充值金额">
           <button
             v-for="t in tiers"
             :key="t"
             type="button"
             class="tp-tier"
+            :class="{ 'tp-tier--on': activeTier === t }"
             role="radio"
             :aria-checked="activeTier === t"
             @click="pickTier(t)"
@@ -95,22 +96,24 @@
             @click="method = m"
           >
             <span class="tp-method__radio" aria-hidden="true"></span>
-            <span class="tp-method__badge" :class="`tp-method__badge--${m}`" aria-hidden="true">{{ methodBadge(m) }}</span>
+            <PayMethodIcon v-if="m === 'alipay' || m === 'wxpay'" :method="m" />
+            <span v-else class="tp-method__badge" :class="`tp-method__badge--${m}`" aria-hidden="true">{{ methodBadge(m) }}</span>
             <span class="tp-method__name">{{ methodLabel(m) }}</span>
           </button>
         </div>
 
         <p v-if="formError" class="tp-err" role="alert">{{ formError }}</p>
-        <button
-          type="button"
-          class="btn-primary tp-confirm"
-          :class="{ 'tp-confirm--busy': submitting }"
+        <AxButton
+          variant="primary"
+          block
+          :dark="themeResolved === 'dark'"
+          class="tp-confirm"
           :disabled="!canSubmit"
           @click="submit"
         >
           <span v-if="submitting" class="tp-spinner" aria-hidden="true"></span>
-          <template v-else>{{ confirmText }}</template>
-        </button>
+          <template v-else>生成支付单</template>
+        </AxButton>
       </template>
       </template>
       <!-- 等待屏：与表单共用同一张卡片，同卡片内切换 -->
@@ -133,12 +136,15 @@
  * TopupSheet —— 在线充值弹窗（钱包批 3，形态照友站 recharge-dialog
  * 录屏逐帧量测口径）：底部浮卡；标题「账户充值」+ 退款提示副文；
  * 余额行（居中）+ 常驻金额行（居中成组、打开即聚焦，金额唯一
- * 来源），档位 $10/$30/$50/$70 点了把金额填进输入框并收起键盘、
- * 「自定义」只聚焦输入框（无常驻选中态，仅金额有效且不等于任一
- * 档位时「自定义」浅灰填充）；提示行三态（最低额 / 超限红字 /
+ * 来源），档位 $10/$30/$50/$70，打开默认选中第一档 $10（金额行
+ * 强样式 + 折算提示行打开即在），点了把金额填进输入框并收起键盘、
+ * 「自定义」只聚焦输入框；选中档位（含金额不等于任一档位时的
+ * 「自定义」）呈浅灰填充选中态；提示行三态（最低额 / 超限红字 /
  * ≈¥折算行，居中）；支付方式按服务端 info 下发列表渲染成单选行
- * （列表上下细线、radio 在左；本期只有法币方式，数字货币不做、
- * 不留假入口）；确认钮文案「确认支付 ¥X.XX」、提交中只剩转圈。
+ * （列表上下细线、radio 在左；支付宝/微信用官方品牌图标，其余
+ * 方式回落首字徽标；本期只有法币方式，数字货币不做、
+ * 不留假入口）；主钮走正典 AxButton primary，文案「生成支付单」
+ * （点它生成支付单后跳网关），提交中只剩转圈。
  * 金额校验、费率、汇率、限额全读 info（钱包信息接口的 topup
  * 块），前端不写死；应付预览与后端同一公式（美元 × 生效汇率 ×
  * (1+费率%)，到分取整），入账以后端订单为准。下单成功后在同卡片内切等待屏
@@ -149,6 +155,9 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { walletApi, type WalletTopupInfo } from '@/api/wallet'
+import { useTheme } from '@/composables/useTheme'
+import AxButton from '@/components/ax/AxButton.vue'
+import PayMethodIcon from '@/components/profile/PayMethodIcon.vue'
 import TopupWaiting from '@/components/profile/TopupWaiting.vue'
 import '../../styles/traffic-view.css'
 import { toUserMessage } from '@/utils/toUserMessage'
@@ -166,8 +175,12 @@ const emit = defineEmits<{
   paid: [creditUsd: string]
 }>()
 
+const { resolved: themeResolved } = useTheme()
+
 const tiers = [10, 30, 50, 70]
-const amountText = ref('')
+/** 初始即第一档（$10）：弹窗若以 open=true 直接挂载（watch 不触发）
+ * 也要是默认选中态；重开时 watch 里同样重置到第一档 */
+const amountText = ref(String(tiers[0]))
 const amountInputRef = ref<HTMLInputElement | null>(null)
 const method = ref('alipay')
 const formError = ref('')
@@ -316,19 +329,17 @@ const canSubmit = computed(() =>
   !!props.info && usdFen.value !== null && hintState.value !== 'over'
   && usdFen.value >= props.info.min_usd_fen && !submitting.value)
 
-/** 确认钮文案：金额有效时带应付人民币预览，无效时只留「确认支付」 */
-const confirmText = computed(() =>
-  canSubmit.value && payableText.value ? `确认支付 ¥${payableText.value}` : '确认支付')
-
-/** 「自定义」胶囊填充态（友站帧口径）：金额有效且不等于任一档位
- * 时才浅灰填充；金额无效（如 0）不填充，数字档位永不填充 */
+/** 「自定义」胶囊填充态：金额有效且不等于任一档位时才填充；
+ * 金额无效（如清空）不填充 */
 const customTierOn = computed(() => hintState.value === 'valid' && activeTier.value === 'custom')
 
 watch(
   () => props.open,
   (open) => {
     if (open) {
-      amountText.value = ''
+      // 打开默认选中第一档（$10）：金额行强样式、折算提示行、主钮
+      // 可用态都打开即在，不再是空金额＋灰钮＋只有最低额提示的默认态
+      amountText.value = String(tiers[0])
       formError.value = ''
       inputFocused.value = false
       // 重开即全新一单：阶段回表单、订单状态清掉、轮询停掉
@@ -353,7 +364,8 @@ function methodLabel(m: string): string {
   return { alipay: '支付宝', wxpay: '微信支付', qqpay: 'QQ 钱包' }[m] ?? m
 }
 
-/** 品牌徽标字（仓内无品牌图标资源，用首字徽标与站内文字片口径一致） */
+/** 品牌徽标字（回落用）：支付宝/微信走 PayMethodIcon 官方图标，
+ * 只有暂无官方图标资源的方式（如 qqpay）才回落到首字徽标 */
 function methodBadge(m: string): string {
   return { alipay: '支', wxpay: '微', qqpay: 'Q' }[m] ?? m.slice(0, 1).toUpperCase()
 }
@@ -540,12 +552,15 @@ html[data-theme='light'] .tp-sheet {
 .tp-amount--dim { color: var(--tq-dim); }
 .tp-amount::placeholder { color: var(--tq-dim); }
 
-.tp-hint { margin: 8px 0 0; font-size: 12px; text-align: center; color: var(--tq-dim); }
+/* 字号 14：参照图提示行字形墨高实测 ≈13 CSS px、按本站 12px 字
+   墨高 11 校准推得 ≈14px（推定值，量法见本单回传） */
+.tp-hint { margin: 8px 0 0; font-size: 14px; text-align: center; color: var(--tq-dim); }
 .tp-hint--over { color: #f87171; }
 html[data-theme='light'] .tp-hint--over { color: #dc2626; }
 
-/* 档位胶囊：整行高 ≈43、白底细边全圆角；无常驻选中态，仅
-   「自定义」在金额有效且不等于任一档位时浅灰填充（友站帧口径） */
+/* 档位胶囊：整行高 ≈43、白底细边全圆角；选中态浅灰填充——
+   数字档位在金额正好等于该档时亮，「自定义」在金额有效且不等于
+   任一档位时亮 */
 .tp-tiers { display: flex; gap: 8px; margin-top: 16px; }
 .tp-tier {
   flex: 1;
@@ -629,27 +644,17 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
 
 .tp-err { margin: 12px 0 0; font-size: 13px; color: #f87171; }
 html[data-theme='light'] .tp-err { color: #dc2626; }
+/* 主钮本体走正典 AxButton（彩虹边＋玻璃栈），本类只管它在卡片里的间距 */
 .tp-confirm {
-  width: 100%;
-  height: 50px;
   margin-top: 20px;
-  border-radius: 25px;
-  font-size: 15.5px;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
-/* 提交中：只剩居中转圈、整钮变淡禁用（友站帧口径） */
-.tp-confirm--busy { opacity: 0.55; }
+/* 提交中：只剩居中转圈（AxButton 禁用态自带变淡，环色随当前文字色） */
 .tp-spinner {
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.45);
-  border-top-color: #ffffff;
+  border: 2px solid rgba(140, 140, 150, 0.35);
+  border-top-color: currentColor;
   animation: tp-spin 0.7s linear infinite;
   flex: none;
 }
