@@ -38,7 +38,7 @@
           打开浏览器菜单，选<strong>「添加到主屏幕」</strong>（或「安装应用」），Aetrix 就会以独立 app 的形态出现在桌面。
         </p>
 
-        <button type="button" class="uir-sheet__ok" @click="sheetOpen = false">知道了</button>
+        <AxButton variant="primary" block :dark="themeResolved === 'dark'" class="uir-sheet__ok" @click="sheetOpen = false">知道了</AxButton>
       </section>
     </div>
   </Teleport>
@@ -47,7 +47,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { Check, ChevronRight, Download, Plus, Share, X } from 'lucide-vue-next'
+import AxButton from './AxButton.vue'
 import { isIOS, isStandalone, promptInstall, useInstallPrompt } from '@/composables/useInstallPrompt'
+import { useTheme } from '@/composables/useTheme'
+
+const { resolved: themeResolved } = useTheme()
 
 // 已按 app 形态打开时整行不渲染（没有可安装的东西了）
 const hidden = ref(false)
@@ -218,18 +222,9 @@ async function onTap() {
   line-height: 1.6;
   color: var(--ax-d-text-2);
 }
+/* 主钮本体走正典 AxButton，本类只管它与步骤列表的间距 */
 .uir-sheet__ok {
-  width: 100%;
   margin-top: 20px;
-  padding: 13px 16px;
-  border: none;
-  border-radius: 999px;
-  background: var(--ax-d-surface-raised);
-  color: var(--ax-d-text);
-  font-family: var(--ax-font-sans);
-  font-size: var(--ax-fs-body);
-  font-weight: var(--ax-fw-bold);
-  cursor: pointer;
 }
 
 /* 浅色变体（批 1 补齐）：面板换浅色玻璃底/边，文字与抬升面
@@ -259,9 +254,5 @@ html[data-theme='light'] .uir-hint strong {
 }
 html[data-theme='light'] .uir-hint {
   color: var(--ax-l-text-2);
-}
-html[data-theme='light'] .uir-sheet__ok {
-  background: var(--ax-l-seg-bg);
-  color: var(--ax-l-text);
 }
 </style>

@@ -232,20 +232,22 @@
       </div>
       <template #footer>
         <button type="button" class="cfm-btn cfm-btn--ghost" :disabled="orderBusy" @click="confirmOpen = false">返回修改</button>
-        <button
+        <AxButton
           v-if="balanceAfter < 0"
-          type="button"
-          class="cfm-btn cfm-btn--main"
+          variant="primary"
+          size="sm"
+          :dark="themeResolved === 'dark'"
           @click="goRecharge"
-        >前往充值</button>
-        <button
+        >前往充值</AxButton>
+        <AxButton
           v-else
-          type="button"
-          class="cfm-btn cfm-btn--main"
+          variant="primary"
+          size="sm"
+          :dark="themeResolved === 'dark'"
           :disabled="orderBusy || !selectedPlan"
           :aria-busy="orderBusy"
           @click="confirmBuy"
-        >{{ orderBusy ? '处理中…' : '确认支付' }}</button>
+        >{{ orderBusy ? '处理中…' : '确认支付' }}</AxButton>
       </template>
     </AxModal>
   </div>
@@ -280,8 +282,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChevronLeft, Tag } from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
+import AxButton from '@/components/ax/AxButton.vue'
 import AxModal from '@/components/ax/AxModal.vue'
 import { useToast } from '@/composables/useToast'
+import { useTheme } from '@/composables/useTheme'
 import { humanizeError } from '@/composables/usePanelApi'
 import {
   couponApi,
@@ -296,6 +300,7 @@ import { subscriptionApi, type MySubscription } from '@/api'
 
 const toast = useToast()
 const router = useRouter()
+const { resolved: themeResolved } = useTheme()
 
 const loading = ref(true)
 const loadError = ref(false)
@@ -1136,11 +1141,6 @@ onMounted(() => {
   border: 1px solid rgba(128, 128, 140, 0.35);
   background: transparent;
   color: var(--ax-l-text);
-}
-.cfm-btn--main {
-  border: none;
-  color: #fff;
-  background: var(--ax-rainbow-fill, linear-gradient(100deg, #2f8fe0, #c46c90 55%, #f2a45a));
 }
 .cfm-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
