@@ -25,6 +25,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ArrowDown, ArrowUp, ArrowUpDown, Check } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
+import AxPullRefresh from '@/components/ax/AxPullRefresh.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import {
@@ -472,6 +473,12 @@ async function load(reset = true, silent = false) {
   }
 }
 
+/** 下拉刷新：与保活过期刷新同路径（分类 + 列表静默重拉），不新造接口 */
+async function refreshForPull(): Promise<void> {
+  await loadCategories()
+  await load(true, true)
+}
+
 /* 保活切回：数据还新鲜（< 5 分钟）不重拉；过期才静默刷新，不闪骨架 */
 onActivated(() => {
   if (lastLoadedAt && Date.now() - lastLoadedAt > VIEW_REFRESH_TTL_MS) {
@@ -546,6 +553,7 @@ function retryCategories() {
 
 <template>
   <StreamShell>
+    <AxPullRefresh :on-refresh="refreshForPull">
     <div class="lb-wrap">
       <p class="lb-eyebrow">媒体库</p>
       <div class="lb-head">
@@ -700,6 +708,7 @@ function retryCategories() {
         </div>
       </template>
     </div>
+    </AxPullRefresh>
   </StreamShell>
 </template>
 

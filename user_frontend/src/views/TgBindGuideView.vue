@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Send, Check } from 'lucide-vue-next'
 import { tgApi, type TgBindStatus } from '@/api/tg'
 import { useUserStore } from '@/stores/user'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { useToast } from '@/composables/useToast'
 
 const route = useRoute()
@@ -139,27 +140,8 @@ async function refreshCode() {
   }
 }
 
-async function copyCommand() {
-  const text = commandText.value
-  try {
-    await navigator.clipboard.writeText(text)
-    showCopyHint('已复制到剪贴板')
-  } catch {
-    try {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.readOnly = true
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-      showCopyHint('已复制到剪贴板')
-    } catch {
-      showCopyHint('复制失败，请手动复制')
-    }
-  }
+function onCommandCopied(ok: boolean) {
+  showCopyHint(ok ? '已复制到剪贴板' : '复制失败，请手动复制')
 }
 
 function showCopyHint(msg: string) {
@@ -268,7 +250,7 @@ onUnmounted(() => {
               <h2 class="step-title">发送绑定指令</h2>
               <div class="command-box">{{ commandText }}</div>
               <div class="step-actions">
-                <button class="btn btn-secondary btn-sm" :disabled="codeExpired" @click="copyCommand">复制指令</button>
+                <AxCopyButton class="btn btn-secondary btn-sm" silent :text="commandText" label="绑定指令" done-text="已复制" :disabled="codeExpired" @copied="onCommandCopied">复制指令</AxCopyButton>
                 <p v-if="copyHint" class="copy-hint" aria-live="polite">{{ copyHint }}</p>
               </div>
             </div>

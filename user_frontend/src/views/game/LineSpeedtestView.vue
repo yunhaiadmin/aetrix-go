@@ -27,10 +27,11 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  Check, ChevronDown, Copy, Gauge, Globe, HardDrive,
+  ChevronDown, Gauge, Globe, HardDrive,
   Info, LoaderCircle, MapPin, Radio, Wifi,
 } from 'lucide-vue-next'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import AxButton from '@/components/ax/AxButton.vue'
 import AxEmptyState from '@/components/ax/AxEmptyState.vue'
 import { embyApi } from '@/api'
@@ -69,9 +70,6 @@ interface Sample { t: number; mbps: number }
 const samples = ref<Sample[]>([])
 
 const netInfo = ref<MyNetworkInfo | null>(null)
-
-const copied = ref<'proxy' | 'direct' | null>(null)
-let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
 let abortCtrl: AbortController | null = null
 let sampleTimer: ReturnType<typeof setInterval> | null = null
@@ -293,25 +291,6 @@ function stopTest() {
   abortCtrl?.abort()
 }
 
-/* ---------- 复制 ---------- */
-async function copyText(kind: 'proxy' | 'direct', text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-  }
-  copied.value = kind
-  if (copiedTimer) clearTimeout(copiedTimer)
-  copiedTimer = setTimeout(() => { copied.value = null }, 1600)
-}
-
 onMounted(() => {
   loadLines()
   getMyNetworkInfo().then(v => { netInfo.value = v })
@@ -319,7 +298,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopTimers()
   abortCtrl?.abort()
-  if (copiedTimer) clearTimeout(copiedTimer)
 })
 </script>
 
@@ -512,11 +490,9 @@ onBeforeUnmount(() => {
         <div class="st-rule">
           <div class="st-rule__head">
             <span class="st-rule__title">代理规则（Surge / Clash.Meta）</span>
-            <button type="button" class="st-copy" @click="copyText('proxy', proxyRules)">
-              <Check v-if="copied === 'proxy'" :size="13" />
-              <Copy v-else :size="13" />
-              {{ copied === 'proxy' ? '已复制' : '复制' }}
-            </button>
+            <AxCopyButton class="st-copy" silent :text="proxyRules" label="代理规则" done-text="已复制" :icon-size="13">
+              复制
+            </AxCopyButton>
           </div>
           <pre class="st-rule__body">{{ proxyRules }}</pre>
         </div>
@@ -524,11 +500,9 @@ onBeforeUnmount(() => {
         <div class="st-rule">
           <div class="st-rule__head">
             <span class="st-rule__title">直连规则（Surge / Clash.Meta）</span>
-            <button type="button" class="st-copy" @click="copyText('direct', directRules)">
-              <Check v-if="copied === 'direct'" :size="13" />
-              <Copy v-else :size="13" />
-              {{ copied === 'direct' ? '已复制' : '复制' }}
-            </button>
+            <AxCopyButton class="st-copy" silent :text="directRules" label="直连规则" done-text="已复制" :icon-size="13">
+              复制
+            </AxCopyButton>
           </div>
           <pre class="st-rule__body">{{ directRules }}</pre>
         </div>

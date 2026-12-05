@@ -16,15 +16,15 @@
                （2026-11-15 假空态根治：与概览同一单一数据源同口径；
                占位条已按用户口径删除，2026-11-18） -->
           <p v-if="subsLoaded" class="am-status">{{ statusLine }}</p>
-          <button
+          <AxCopyButton
             v-if="publicId"
-            type="button"
             class="am-copy"
+            icon-only
+            :icon-size="14"
+            :text="publicId ?? ''"
+            label="用户 ID"
             aria-label="复制用户 ID"
-            @click="copyUserId"
-          >
-            <Copy :size="14" aria-hidden="true" />
-          </button>
+          />
         </div>
       </div>
     </div>
@@ -95,8 +95,9 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { ChevronRight, Copy, ArrowUpRight } from 'lucide-vue-next'
+import { ChevronRight, ArrowUpRight } from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { useUserStore } from '@/stores/user'
 import { useSubscriptionStore } from '@/stores/subscription'
 import { useTheme } from '@/composables/useTheme'
@@ -201,16 +202,6 @@ async function goAdmin() {
   } catch {
     toast.error('进入失败，请重新登录后再试')
     adminBusy.value = false
-  }
-}
-
-async function copyUserId() {
-  if (!publicId.value) return
-  try {
-    await navigator.clipboard.writeText(publicId.value)
-    toast.success('用户 ID 已复制')
-  } catch {
-    toast.error('复制失败，请手动复制')
   }
 }
 

@@ -139,9 +139,17 @@
                          金黄描边小胶囊，挂在工具圆钮左侧（卡片中右区域）；
                          只拦 Dolby Vision，判定见 playable 字段口径 -->
                     <span v-if="!v.playable" class="psp-ver__dv-badge">不支持网页播放</span>
-                    <button type="button" class="psp-tool" aria-label="复制该版本的播放链接" title="复制播放链接" @click.stop="copyVersionLink(v)">
-                      <Copy :size="16" />
-                    </button>
+                    <AxCopyButton
+                      class="psp-tool"
+                      icon-only
+                      :icon-size="16"
+                      :text="() => versionLink(v)"
+                      :guard="() => guardVersionLink(v)"
+                      label="播放链接"
+                      aria-label="复制该版本的播放链接"
+                      title="复制播放链接"
+                      @click.stop
+                    />
                     <button
                       v-if="v.details.length || v.audios.length || v.subs.length"
                       type="button"
@@ -357,8 +365,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronDown, Copy, Eye, Play, RotateCcw, Trash2, X } from 'lucide-vue-next'
+import { ChevronDown, Eye, Play, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { useToast } from '@/composables/useToast'
 import PlayStatusBar from '@/components/panel/PlayStatusBar.vue'
 import '../../styles/modal-glass.css'
@@ -1058,7 +1067,7 @@ function onPlayStatusReady() {
 /** 版本卡复制钮（友站形态 = 复制链接）：复制该版本的网页播放链接
     （站内 /play 路由 + 版本参数）。链接不带任何凭据，打开仍走登录与
     订阅门禁，不外泄流地址/令牌。 */
-async function copyVersionLink(v: VersionCard) {
+function versionLink(v: VersionCard): string {
   const target = playedTargetId.value
   const path =
     v.kind === 'version'
@@ -1066,16 +1075,13 @@ async function copyVersionLink(v: VersionCard) {
       : target
         ? `/play/${target}?ms=${encodeURIComponent(v.id)}`
         : ''
-  if (!path) {
-    toast.info('这个版本暂时没有可复制的播放链接')
-    return
-  }
-  try {
-    await navigator.clipboard.writeText(`${window.location.origin}${path}`)
-    toast.success('已复制该版本的播放链接')
-  } catch {
-    toast.info('复制失败，请稍后再试')
-  }
+  return path ? `${window.location.origin}${path}` : ''
+}
+
+function guardVersionLink(v: VersionCard): boolean {
+  if (versionLink(v)) return true
+  toast.info('这个版本暂时没有可复制的播放链接')
+  return false
 }
 
 /**

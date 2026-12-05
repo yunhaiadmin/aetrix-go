@@ -22,6 +22,7 @@ import StreamRow from '@/components/stream/StreamRow.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import PlayerSchemeSheet from '@/components/panel/PlayerSchemeSheet.vue'
+import AxPullRefresh from '@/components/ax/AxPullRefresh.vue'
 import { embyApi, type HomeSection, type PortalResumeItem } from '@/api'
 import {
   embyApi as embyProtocol,
@@ -767,6 +768,15 @@ function paintFromCache(payload: HomeCachePayload) {
   lastLoadedAt = payload.ts
 }
 
+/** 下拉刷新：走既有静默重拉路径（不重置状态、不闪占位），等五条腿全 settle */
+async function refreshForPull(): Promise<void> {
+  if (!loadInFlight) void load({ silent: true })
+  const began = Date.now()
+  while (loadInFlight && Date.now() - began < 35_000) {
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
+
 onMounted(() => {
   const cached = readHomeCache()
   if (cached) {
@@ -791,6 +801,7 @@ onActivated(() => {
   <StreamShell>
     <!-- 加载中不渲染任何占位（骨架屏已按用户口径删除，2026-11-18）：
          五条腿各自数据到位各自出，失败给行级重试（不挡其他行） -->
+    <AxPullRefresh :on-refresh="refreshForPull">
     <div class="sl-content">
       <StreamHero v-if="heroItems.length" :items="heroItems" @play="onHeroPlay" />
       <div v-else-if="heroStatus === 'error' && !showFatalError" class="sl-rowerror">
@@ -988,6 +999,7 @@ onActivated(() => {
       </div>
       <div style="height: 40px"></div>
     </div>
+    </AxPullRefresh>
 
     <PlayerSchemeSheet v-model:open="pickerOpen" :title="pickerTitle" :item-id="pickerItemId" />
   </StreamShell>

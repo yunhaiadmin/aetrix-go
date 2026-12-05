@@ -39,6 +39,8 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check, Copy, KeyRound, LoaderCircle, Trash2, X } from 'lucide-vue-next'
 import AxButton from '@/components/ax/AxButton.vue'
+import AxLongPressButton from '@/components/ax/AxLongPressButton.vue'
+import { useClipboard } from '@/composables/useClipboard'
 import { toUserMessage } from '@/utils/toUserMessage'
 import {
   createDanmuToken,
@@ -175,12 +177,21 @@ async function selectLine(line: DanmuLine) {
   }
 }
 
+const { writeToClipboard } = useClipboard()
+const copied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+
 async function onCopy() {
   if (!address.value) return
-  try {
-    await navigator.clipboard.writeText(address.value)
+  const res = await writeToClipboard(address.value)
+  if (res.ok) {
+    copied.value = true
     showToast('success', '弹幕 API 地址已复制')
-  } catch {
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      copied.value = false
+    }, 1600)
+  } else {
     showToast('error', '复制失败，请长按地址手动复制')
   }
 }
@@ -220,6 +231,7 @@ watch(
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
   if (toastTimer) clearTimeout(toastTimer)
+  if (copyTimer) clearTimeout(copyTimer)
 })
 </script>
 
@@ -313,14 +325,13 @@ onBeforeUnmount(() => {
                 >
                   取消
                 </button>
-                <button
-                  type="button"
+                <AxLongPressButton
                   class="dms-confirm__btn dms-confirm__btn--danger"
                   :disabled="deleting"
-                  @click="onConfirmDelete"
+                  @confirm="onConfirmDelete"
                 >
-                  {{ deleting ? '正在删除...' : '确认删除' }}
-                </button>
+                  {{ deleting ? '正在删除...' : '长按确认删除' }}
+                </AxLongPressButton>
               </div>
             </div>
             <div v-else class="dms-tokenblock">
@@ -391,8 +402,9 @@ onBeforeUnmount(() => {
                   :disabled="!address"
                   @click="onCopy"
                 >
-                  <Copy :size="17" aria-hidden="true" />
-                  复制弹幕 API 地址
+                  <Check v-if="copied" :size="17" aria-hidden="true" />
+                  <Copy v-else :size="17" aria-hidden="true" />
+                  {{ copied ? '已复制' : '复制弹幕 API 地址' }}
                 </AxButton>
               </div>
             </template>

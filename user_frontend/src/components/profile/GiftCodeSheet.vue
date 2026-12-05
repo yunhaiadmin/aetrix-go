@@ -67,9 +67,9 @@
         </div>
         <div class="gc-code-row">
           <span class="gc-code">{{ created.code }}</span>
-          <button type="button" class="gc-copy" @click="copyCode">
-            <Copy :size="15" /> 复制
-          </button>
+          <AxCopyButton class="gc-copy" :text="created?.code ?? ''" label="兑换码" done-text="已复制">
+            复制
+          </AxCopyButton>
         </div>
         <p class="gc-note">把这张码发给好友，对方在钱包页输入这张码，就能把面值存进自己的余额。</p>
         <button type="button" class="btn-primary gc-confirm" @click="close">完成</button>
@@ -88,7 +88,8 @@
  * 后端 detail 原样展示，不在前端假算。
  */
 import { ref, watch } from 'vue'
-import { Check, Copy, X } from 'lucide-vue-next'
+import { Check, X } from 'lucide-vue-next'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { walletApi, type GiftCodeCreateResult } from '@/api/wallet'
 import '../../styles/traffic-view.css'
 import { useToast } from '@/composables/useToast'
@@ -172,31 +173,6 @@ async function submit() {
     formError.value = toUserMessage(e)
   } finally {
     submitting.value = false
-  }
-}
-
-async function copyCode() {
-  if (!created.value) return
-  const text = created.value.code
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success('兑换码已复制')
-  } catch {
-    // 剪贴板不可用时退回老办法（隐藏 textarea + execCommand）
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    try {
-      document.execCommand('copy')
-      toast.success('兑换码已复制')
-    } catch {
-      toast.error('复制失败，请长按兑换码手动复制')
-    } finally {
-      document.body.removeChild(ta)
-    }
   }
 }
 </script>

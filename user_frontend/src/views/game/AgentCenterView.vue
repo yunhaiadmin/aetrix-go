@@ -65,7 +65,7 @@
                 <span class="acct-row-text mono">{{ c.code }}</span>
                 <span class="acct-row-meta">{{ c.code_type_name }} · {{ c.days_text }} · {{ stateText(c.state) }}</span>
               </span>
-              <button type="button" class="v4-mini-btn" @click="copyCode(c.code)">复制</button>
+              <AxCopyButton class="v4-mini-btn" :text="c.code" label="卡码" done-text="已复制">复制</AxCopyButton>
             </div>
           </div>
         </section>
@@ -134,13 +134,15 @@
           <div v-if="buyError" class="v4-err">{{ buyError }}</div>
           <div v-if="boughtCodes.length" class="bought">
             <div class="v4-sec-sub">已生成，点任意一张复制：</div>
-            <button
+            <AxCopyButton
               v-for="c in boughtCodes"
               :key="c.id"
-              type="button"
               class="bought-code mono"
-              @click="copyCode(c.code)"
-            >{{ c.code }}</button>
+              :text="c.code"
+              label="卡码"
+              done-text="已复制"
+              :icon="false"
+            >{{ c.code }}</AxCopyButton>
           </div>
           <div class="agent-modal-actions">
             <button type="button" class="v4-mini-btn" @click="buyTarget = null">关闭</button>
@@ -161,6 +163,7 @@
 <script setup lang="ts">
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
 import AxEmptyState from '@/components/ax/AxEmptyState.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useToast } from '@/composables/useToast'
 import {
@@ -234,14 +237,6 @@ async function reload() {
   }
 }
 
-async function copyCode(code: string) {
-  try {
-    await navigator.clipboard.writeText(code)
-    toast.success('卡码已复制')
-  } catch {
-    toast.error('复制失败，请长按手动复制')
-  }
-}
 
 // ===== 进货 =====
 const buyTarget = ref<AgentProduct | null>(null)

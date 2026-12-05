@@ -8,24 +8,20 @@
     <section class="set-group">
       <div class="set-ghead">
         <h2 class="set-gtitle">账户</h2>
-        <button type="button" class="set-copy-all" @click="copyAccountInfo">
-          <Copy :size="14" aria-hidden="true" /> 复制账户信息
-        </button>
+        <AxCopyButton class="set-copy-all" :text="accountInfoText" label="账户信息" done-text="已复制" :icon-size="14">
+          复制账户信息
+        </AxCopyButton>
       </div>
       <div class="set-rows">
         <div class="set-row">
           <span class="set-row-name">用户名</span>
           <span class="set-row-value">{{ username }}</span>
-          <button type="button" class="set-copy-btn" aria-label="复制用户名" @click="copyUsername">
-            <Copy :size="16" aria-hidden="true" />
-          </button>
+          <AxCopyButton class="set-copy-btn" icon-only :icon-size="16" :text="username" label="用户名" aria-label="复制用户名" />
         </div>
         <div v-if="publicId" class="set-row">
           <span class="set-row-name">用户 ID</span>
           <span class="set-row-value">{{ publicId }}</span>
-          <button type="button" class="set-copy-btn" aria-label="复制用户 ID" @click="copyPublicId">
-            <Copy :size="16" aria-hidden="true" />
-          </button>
+          <AxCopyButton class="set-copy-btn" icon-only :icon-size="16" :text="publicId ?? ''" label="用户 ID" aria-label="复制用户 ID" />
         </div>
       </div>
     </section>
@@ -173,7 +169,7 @@
  */
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Bell, Copy, LogOut } from 'lucide-vue-next'
+import { Bell, LogOut } from 'lucide-vue-next'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
 import PcEntryRow from '@/components/profile/PcEntryRow.vue'
 import ChangePasswordModal from '@/components/profile/ChangePasswordModal.vue'
@@ -188,7 +184,7 @@ import TgBindModal from '@/components/TgBindModal.vue'
 import { tgApi } from '@/api/tg'
 import SeriesFollowsPanel from '@/components/profile/SeriesFollowsPanel.vue'
 import { panelApi, humanizeError } from '@/composables/usePanelApi'
-import { useClipboard } from '@/composables/useClipboard'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { useUserStore } from '@/stores/user'
 import { useToast } from '@/composables/useToast'
 
@@ -205,21 +201,13 @@ const emailOpen = ref(false)
 const recoveryEmailMasked = computed(() => maskEmail(userStore.user?.email))
 
 // ── 账户组：用户名/公开 ID 行与复制（公开 ID 缺失回落不显示，不拿数字 id 兜底） ──
-const clipboard = useClipboard()
 const username = computed(() => userStore.user?.username || '')
 const publicId = computed(() => userStore.user?.public_id || null)
-function copyUsername() {
-  if (username.value) void clipboard.copy(username.value, '用户名')
-}
-function copyPublicId() {
-  if (publicId.value) void clipboard.copy(publicId.value, '用户 ID')
-}
-function copyAccountInfo() {
+function accountInfoText(): string {
   const lines = [`用户名：${username.value}`]
   if (publicId.value) lines.push(`用户 ID：${publicId.value}`)
-  void clipboard.copy(lines.join('\n'), '账户信息')
+  return lines.join('\n')
 }
-
 // ── 登录与恢复组·Telegram 行：状态查 tgApi，落点接既有 TgBindModal 绑定流程 ──
 const tgBindOpen = ref(false)
 const tgBound = ref(false)

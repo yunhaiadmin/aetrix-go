@@ -56,14 +56,12 @@
             <p class="iv-code-label">{{ displayName }} 的邀请码</p>
             <p class="iv-code-big">{{ myCode }}</p>
             <div class="iv-actions">
-              <button type="button" class="iv-btn iv-btn--rainbow" @click="copyText(inviteLink, '邀请链接已复制')">
-                <Share2 :size="18" aria-hidden="true" />
+              <AxCopyButton class="iv-btn iv-btn--rainbow" :text="inviteLink" label="邀请链接" done-text="已复制" :icon-size="18">
                 <span>复制邀请链接</span>
-              </button>
-              <button type="button" class="iv-btn iv-btn--glass" @click="copyText(myCode, '邀请码已复制')">
-                <Copy :size="18" aria-hidden="true" />
+              </AxCopyButton>
+              <AxCopyButton class="iv-btn iv-btn--glass" :text="myCode" label="邀请码" done-text="已复制" :icon-size="18">
                 <span>复制邀请码</span>
-              </button>
+              </AxCopyButton>
             </div>
             <div class="iv-stats">
               <div class="iv-stat">
@@ -130,14 +128,12 @@
               <div v-if="lastGenerated" class="iv-gen">
                 <p class="iv-gen__code">{{ lastGenerated.code }}</p>
                 <div class="iv-actions iv-gen__actions">
-                  <button type="button" class="iv-btn iv-btn--rainbow" @click="copyText(trialLink(lastGenerated), '试用链接已复制')">
-                    <Share2 :size="18" aria-hidden="true" />
+                  <AxCopyButton class="iv-btn iv-btn--rainbow" :text="trialLink(lastGenerated)" label="试用链接" done-text="已复制" :icon-size="18">
                     <span>复制试用链接</span>
-                  </button>
-                  <button type="button" class="iv-btn iv-btn--glass" @click="copyText(lastGenerated.code, '福利码已复制')">
-                    <Copy :size="18" aria-hidden="true" />
+                  </AxCopyButton>
+                  <AxCopyButton class="iv-btn iv-btn--glass" :text="lastGenerated.code" label="福利码" done-text="已复制" :icon-size="18">
                     <span>复制福利码</span>
-                  </button>
+                  </AxCopyButton>
                 </div>
               </div>
 
@@ -152,15 +148,15 @@
                     {{ c.status === 'used' ? '已使用' : c.status === 'expired' ? '已过期' : '待使用' }}
                   </span>
                   <span class="iv-row__date">{{ formatDate(c.created_at) }}</span>
-                  <button
+                  <AxCopyButton
                     v-if="c.status === 'pending'"
-                    type="button"
                     class="iv-icon-btn iv-icon-btn--sm"
+                    icon-only
+                    :text="trialLink(c)"
+                    label="试用链接"
+                    :icon-size="16"
                     aria-label="复制试用链接"
-                    @click="copyText(trialLink(c), '试用链接已复制')"
-                  >
-                    <Copy :size="16" aria-hidden="true" />
-                  </button>
+                  />
                 </li>
               </ul>
             </template>
@@ -264,7 +260,7 @@
  * 注册不发可变现奖励，邀请注册也不再自动发试用。
  */
 import { computed, onMounted, ref } from 'vue'
-import { Copy, Gift, RefreshCw, Share2 } from 'lucide-vue-next'
+import { Gift, RefreshCw } from 'lucide-vue-next'
 import {
   inviteApi,
   type InvitationRecordRow,
@@ -276,6 +272,7 @@ import {
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import './invite-friends.css'
 
 const toast = useToast()
@@ -409,30 +406,6 @@ function formatDate(iso: string | null): string {
   if (Number.isNaN(d.getTime())) return '—'
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-async function copyText(text: string, okMsg: string) {
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success(okMsg)
-    return
-  } catch {
-    // 剪贴板 API 不可用（非安全上下文等）时退回 execCommand 兜底
-  }
-  try {
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-    toast.success(okMsg)
-  } catch {
-    toast.error('复制失败，请手动复制')
-  }
 }
 
 async function doRegenerate() {
