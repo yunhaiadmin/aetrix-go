@@ -507,6 +507,9 @@ SystemConfig）、play_sign 四旋钮 + 旧键 + 防盗链两键（第 12 节）
   （上游 rcd 在宿主机，上游 URL 必须同样可达）。
 - 镜像 `deploy/Dockerfile.relay`：多阶段构建静态二进制 +
   alpine 运行层（ca-certificates 供 Drive 腿 https 上游）。
+  > 现状注记（2026-12-05）：五个 Go 服务与前端已合入全合一
+  > 镜像 `deploy/Dockerfile.app`（aetrix-app，角色由容器
+  > command 选择），单服务 Dockerfile 已删除；本节为当时记录。
 
 ### 16.2 灰度开关（cedar-stack 侧，emby_server/go_relay.py）
 

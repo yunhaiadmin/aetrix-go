@@ -682,6 +682,10 @@ blurhash.go／pgstore.go／episodestill_test.go／testdata/），
   均在 /usr/bin）。镜像体积会涨，正确性优先。
 - 验收：新镜像 `docker run --rm <image> sh -c 'which ffmpeg ffprobe mediainfo'`
   三者均在位；切换后首轮 episode_still 有 landed 计数再算通。
+  > 现状注记（2026-12-05）：五个 Go 服务与前端已合入全合一
+  > 镜像 `deploy/Dockerfile.app`（aetrix-app，角色由容器
+  > command 选择，运行层并集含 ffmpeg/mediainfo），单服务
+  > Dockerfile 已删除；本节为当时记录。
 
 ## 12. 缩略图补生成（thumb_backfill，第四个工人）
 
@@ -800,6 +804,8 @@ Python 源：`backend/emby_server/image_store.py` 的
 - 无新增系统依赖：纯 Go 解码/编码，不调 ffmpeg 子进程；
   `deploy/Dockerfile.worker` 无需改动（§11.6 的 ffmpeg 要求
   属 episode_still/probe，与本工人无关）。
+  > 现状注记（2026-12-05）：单服务 Dockerfile 已删除，工人
+  > 镜像口径见全合一镜像 `deploy/Dockerfile.app`；本节为当时记录。
 - 切换闸门已由 cedar-stack PR #589 备好：
   `EMBY_THUMB_BACKFILL_IN_JANITOR`（默认开，关即停 Python
   钩子）；Go 侧开关 `GO_WORKER_THUMB_BACKFILL_ENABLED`

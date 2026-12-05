@@ -21,8 +21,9 @@ services:
       # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
       # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
       context: ../aetrix-go-src
-      dockerfile: deploy/Dockerfile.relay
-    image: aetrix-go-relay:step1
+      dockerfile: deploy/Dockerfile.app
+    image: aetrix-app:step1
+    command: ["relay"]
     container_name: aetrix-go-relay
     restart: unless-stopped
     env_file:

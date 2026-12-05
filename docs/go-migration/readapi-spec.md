@@ -550,6 +550,9 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
   端口**。镜像 `deploy/Dockerfile.readapi`：多阶段构建静态
   二进制 + alpine 运行层（ca-certificates 供图片代理腿 https
   上游校验）。
+  > 现状注记（2026-12-05）：五个 Go 服务与前端已合入全合一
+  > 镜像 `deploy/Dockerfile.app`（aetrix-app，角色由容器
+  > command 选择），单服务 Dockerfile 已删除；本节为当时记录。
 - 本步**零用户流量**：容器只待命 + 内网对拍抽查。灰度接线
   （cedar-stack 侧开关把一部分只读请求转 Go）是后半段·下，
   须另行定夺开关家族与落点，本节不含、生产不预置任何开关行。
