@@ -32,7 +32,7 @@ import { toAdminError } from '@/utils/errorMessage'
 import {
   LayoutDashboard, Users, Package, Ticket, Settings, Server,
   Menu, X, ChevronDown, ChevronUp, RefreshCw, LogOut, KeyRound, ExternalLink,
-  CheckCircle2, Route as RealmIcon, Lock, Search, Wallet, Crown, MessageSquareDashed, Link2,
+  Lock, Search, Wallet, Crown, MessageSquareDashed, Link2,
   TriangleAlert, ScrollText, Smartphone, MonitorCog, MonitorOff, ShieldAlert, Ban, Library, Eye,
   Image as ImageIcon,
   Database, Megaphone, Receipt, TicketPercent, UserPlus, KeySquare,
@@ -270,11 +270,9 @@ const navGroups: NavGroup[] = [
 
 /**
  * 不占导航位置、但仍要归属到某个分组的页面（只负责面包屑归属与分组展开）：
- * - 服管理 = 媒体里的一条支线。放进导航就会让「多服」又变成要先理解的一级概念——
- *   它的入口在「服务器」页里。
  * - 图片与顺序 = 媒体里的支线。页保留、导航不占位，入口只剩直接地址与命令面板。
  */
-const OFF_NAV_GROUP: Record<string, string> = { '/realms': '媒体', '/media-library': '媒体' }
+const OFF_NAV_GROUP: Record<string, string> = { '/media-library': '媒体' }
 
 /** 某个路径归哪个分组（含不占导航位置的页面，见 OFF_NAV_GROUP） */
 function groupOf(path: string): NavGroup | undefined {
@@ -429,11 +427,10 @@ const QUICK_JUMPS: PaletteItem[] = [
 
 /** 不占导航位置的页面在命令面板里的显示（label / 图标按路径给，不许硬编码成某一页） */
 const OFF_NAV_META: Record<string, { label: string; icon: unknown; keywords?: string }> = {
-  '/realms': { label: '服管理', icon: RealmIcon, keywords: 'realm 服 切换' },
   '/media-library': { label: '图片与顺序', icon: ImageIcon },
 }
 
-/** 侧边栏的页面清单（含不占导航位置的 /realms 与 /media-library）——命令面板不维护第二份 */
+/** 侧边栏的页面清单（含不占导航位置的 /media-library）——命令面板不维护第二份 */
 const pageCommands = computed<PaletteItem[]>(() => {
   const items: PaletteItem[] = []
   for (const group of navGroups) {
@@ -674,25 +671,6 @@ async function copyMagicUrl() {
   }
 }
 
-// ==================== 当前服（多服运营）====================
-
-/** 切换当前服：各页的作用域跟着切，所以切完整页重载一次，避免停在旧服的数据上 */
-async function onRealmCommand(cmd: number | string) {
-  if (cmd === '__manage') {
-    router.push('/realms')
-    return
-  }
-  const id = Number(cmd)
-  if (!id || id === realm.activeId) return
-  try {
-    await realm.switchTo(id)
-    ElMessage.success(`已切换到「${realm.activeName() || id}」`)
-    window.setTimeout(() => window.location.reload(), 400)
-  } catch {
-    /* 拦截器已提示 */
-  }
-}
-
 const initial = computed(() => (auth.admin?.username || 'A').charAt(0).toUpperCase())
 
 /**
@@ -714,7 +692,7 @@ onMounted(() => {
     const s = states['aetrix.tickets']
     if (s) ticketsPluginEnabled.value = s.enabled
   })
-  // 当前服（服务端 active_realm_id 是权威来源）；失败不阻断后台，只是顶栏不显示服名
+  // 服信息（单服：各页作用域都取这唯一一个服）；失败不阻断后台
   realm.load().catch(() => undefined)
   // 管理员身份已由路由守卫里的 auth.ensureSession() 向 /auth/me 核对过（一次页面加载一次），
   // 这里不再重复请求一遍
@@ -857,35 +835,6 @@ onUnmounted(() => {
             <span class="cmd-btn-text">搜索页面或操作</span>
             <kbd class="cmd-btn-kbd">⌘K</kbd>
           </button>
-
-          <!-- 当前服：面板可以同时运营多个服，切完各页的作用域跟着走 -->
-          <el-dropdown v-if="realm.realms.length" trigger="click" @command="onRealmCommand">
-            <button class="realm-chip" aria-label="切换当前服">
-              <RealmIcon :size="15" />
-              <span class="realm-chip-name">{{ realm.activeName() || '当前服' }}</span>
-              <ChevronDown :size="14" class="chip-chev" />
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item
-                  v-for="r in realm.realms"
-                  :key="r.id"
-                  :command="r.id"
-                  :disabled="!r.is_active && r.id !== realm.activeId"
-                >
-                  <CheckCircle2
-                    v-if="r.id === realm.activeId"
-                    :size="14"
-                    style="margin-right: 6px"
-                  />
-                  <span v-else style="display: inline-block; width: 20px" />
-                  {{ r.name }}
-                  <span v-if="!r.is_active" class="realm-off">（已停用）</span>
-                </el-dropdown-item>
-                <el-dropdown-item divided command="__manage">管理服…</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
 
           <!-- 外观：图标即当前档（跟随系统 / 白日 / 黑暗），点一下轮换一档；
                手动指定档 = 彩虹主按钮缩小版，跟随系统 = 中性底 + 主色细环 -->
@@ -1471,33 +1420,6 @@ html[data-theme='light'] .cmd-btn {
   line-height: 1.8;
 }
 
-/* 当前服：玻璃胶囊（批 1 · ax 口径，同 .cmd-btn） */
-.realm-chip {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: var(--au-r-full);
-  border: 1px solid var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-  color: var(--au-text-2);
-  font-size: var(--ax-fs-aux);
-  font-weight: 500;
-  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .realm-chip {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-}
-.realm-chip svg:first-child { color: var(--au-primary); }
-.realm-chip:hover { border-color: var(--au-primary-border); color: var(--au-text); }
-.realm-chip-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip-chev { color: var(--au-text-4); }
-.realm-off { color: var(--au-text-4); font-size: var(--ax-fs-aux-sm); }
-
 /* 管理员菜单头（下拉是 Teleport 出去的，这里用 :global 才能命中） */
 :global(.admin-menu-head) {
   display: flex;
@@ -1590,13 +1512,11 @@ html[data-theme='light'] .realm-chip {
   .topbar-crumb { display: none; }
   .topbar-actions { gap: 6px; }
   .round-btn { width: 36px; height: 36px; }
-  /* 手机：搜索只留放大镜图标；刷新收起（浏览器自己就能刷新），顶栏留给服切换与账号 */
+  /* 手机：搜索只留放大镜图标；刷新收起（浏览器自己就能刷新），顶栏留给账号 */
   .cmd-btn { width: 36px; height: 36px; padding: 0; justify-content: center; }
   .cmd-btn-text,
   .cmd-btn-kbd,
   .refresh-btn { display: none; }
-  .realm-chip { height: 36px; padding: 0 10px; }
-  .realm-chip-name { max-width: 84px; }
   .content { padding: 12px 12px calc(28px + env(safe-area-inset-bottom)); }
   .nav-item { padding: 10px 12px; }
 }

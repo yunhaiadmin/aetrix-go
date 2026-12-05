@@ -276,6 +276,14 @@ type realmRow struct {
 
 const realmCols = `id, name, slug, allow_download, is_active, sort_order`
 
+// DefaultRealmID 是单服运营下全站唯一的服 id（2026-12 单服收口）：
+// 本站自始只有一个服（server_realms id=1，生产实查订阅/媒体库等
+// 全部数据都在 1 上），biz 侧「当前服」解析恒回这个常量，不再读
+// active_realm_id 配置。server_realms 表与各表的 realm_id 列保留
+// 不动；proto/readapi 的只读解析仍读那份配置——它的写入方（切换
+// 当前服）已下线，值冻结在 1，与本常量恒一致。
+const DefaultRealmID int64 = 1
+
 func scanRealm(row interface{ Scan(dest ...any) error }) (*realmRow, error) {
 	r := &realmRow{}
 	var name, slug *string
@@ -361,34 +369,17 @@ func (s *Server) ensureDefaultRealm(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-// activeRealmID 对齐 realms.active_realm_id：配置 active_realm_id
-// （strip 后全为数字才用）指向且 is_active 的服，否则默认服
-// （无服时创建）。返回 int（Python 恒有值）。
+// activeRealmID 单服口径（2026-12 收口）：恒回默认服
+// DefaultRealmID，不再读 active_realm_id 配置。默认服行不存在
+// （全新库）时仍走 ensureDefaultRealm 补建——空库补建出的第一个
+// 服即默认服；行已在时不查配置、不写库。
 func (s *Server) activeRealmID(ctx context.Context, q webauth.Querier) (int64, error) {
-	v, err := s.configValueDirect(ctx, q, "active_realm_id")
+	r, err := s.realmByID(ctx, q, DefaultRealmID)
 	if err != nil {
 		return 0, err
 	}
-	if v != nil {
-		t := webauth.PyStrip(*v)
-		allDigits := t != ""
-		for _, c := range t {
-			if !unicode.IsDigit(c) {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
-			if id, ok := webauth.PyIntFromString(t); ok {
-				r, err := s.realmByID(ctx, q, id)
-				if err != nil {
-					return 0, err
-				}
-				if r != nil && r.IsActive {
-					return r.ID, nil
-				}
-			}
-		}
+	if r != nil {
+		return DefaultRealmID, nil
 	}
 	return s.ensureDefaultRealm(ctx)
 }

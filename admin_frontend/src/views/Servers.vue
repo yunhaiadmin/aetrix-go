@@ -178,10 +178,9 @@ async function runMountHealth() {
   }
 }
 
-/** 页头「更多」下拉：服管理 / 存储来源 / 媒体库（原来是三颗并排按钮，行为不变） */
+/** 页头「更多」下拉：存储来源 / 媒体库（原来是并排按钮，行为不变） */
 function onHeaderCommand(cmd: string) {
-  if (cmd === 'realms') router.push({ name: 'Realms' })
-  else if (cmd === 'emby') router.push({ name: 'EmbyAdmin' })
+  if (cmd === 'emby') router.push({ name: 'EmbyAdmin' })
   else if (cmd === 'mounts') openMountsForServer()
 }
 
@@ -560,23 +559,6 @@ function realmWarningText(card: ServerOverviewRealm, rows: ServerOverviewRow[]):
 
 // ==================== 对话框 ====================
 
-/**
- * 切换当前服：与顶栏那个切换器同一份状态（stores/realm），切完就地刷新本页
- *
- * 「多服」在导航里不再是一个模块，所以作用域的选择就放在这一页——
- * 先选服，再看这个服下的服务器。
- */
-async function switchRealm(id: number) {
-  if (!id || id === realm.activeId) return
-  try {
-    await realm.switchTo(id)
-    ElMessage.success(`已切换到「${realm.activeName() || id}」`)
-    await load()
-  } catch {
-    /* 拦截器已提示 */
-  }
-}
-
 function resetForm(kind: ServerKind = 'ea', realmId: number | null = null) {
   editingId.value = null
   unsavedResult.value = null
@@ -853,7 +835,7 @@ function opsStateText(state: string): string {
     <PageHeader
       eyebrow="媒体"
       title="服务器"
-      description="接了几台后端服、几台已有 Emby、库归谁、这台机器碰不碰得到存储 —— 都在这一页（范围在「概况」右侧切，不用先理解「多服」是个什么模块）"
+      description="接了几台后端服、几台已有 Emby、库归谁、这台机器碰不碰得到存储 —— 都在这一页"
     >
       <template #actions>
         <el-button :loading="liveRunning" @click="runLive">
@@ -867,9 +849,6 @@ function opsStateText(state: string): string {
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="realms">
-                <RealmIcon :size="14" style="margin-right: 6px" />服管理
-              </el-dropdown-item>
               <el-dropdown-item command="mounts">
                 <HardDrive :size="14" style="margin-right: 6px" />存储来源
               </el-dropdown-item>
@@ -940,26 +919,6 @@ function opsStateText(state: string): string {
 
     <!-- 汇总：一眼看出「接了多少、多少可用、多少要处理」 -->
     <SectionCard title="概况" :icon="Server" class="ov-card">
-      <template #actions>
-        <span class="ov-scope">
-        <!-- 当前服与范围都在这一页选：多服不是一个要单独学的模块，只是这里的一个筛选条件 -->
-        <span class="ov-scope-label">当前服</span>
-        <el-select
-          :model-value="realm.activeId ?? undefined"
-          size="small"
-          placeholder="当前服"
-          class="scope-realm"
-          @change="switchRealm"
-        >
-          <el-option v-for="r in realm.realms" :key="r.id" :label="r.name" :value="r.id" />
-        </el-select>
-        <span class="ov-scope-label">范围</span>
-        <el-radio-group v-model="scopeAll" size="small" @change="load">
-          <el-radio-button :value="true">全部服</el-radio-button>
-          <el-radio-button :value="false">仅当前服</el-radio-button>
-        </el-radio-group>
-        </span>
-      </template>
       <div class="ov-grid">
         <StatTile label="Emby 出流入口" :value="totals?.entry ?? 0" />
         <StatTile label="连接正常" :value="totals?.online ?? 0" />
@@ -1024,13 +983,9 @@ function opsStateText(state: string): string {
         <EmptyState
           v-if="!loading && !realmCards.length"
           :icon="RealmIcon"
-          title="还没有可显示的服"
-          description="先到「服管理」建一个服，再回来给它加 EA 或已有 Emby 作为出流入口。"
-        >
-          <template #actions>
-            <RouterLink to="/realms" class="au-btn au-btn-ghost au-btn-sm">去服管理</RouterLink>
-          </template>
-        </EmptyState>
+          title="还没有可显示的服务器"
+          description="先添加一台 EA 或已有 Emby 作为出流入口。"
+        />
         <SectionCard
           v-for="{ card, rows: entryRows } in realmCards"
           :key="card.id"
@@ -1041,14 +996,11 @@ function opsStateText(state: string): string {
           <template #title>
             <span class="realm-name">
               {{ card.name }}
-              <span v-if="card.is_default" class="mini-badge muted">默认服</span>
               <span v-if="!card.is_active" class="mini-badge warn">已停用</span>
-              <em class="realm-slug">{{ card.slug }}</em>
             </span>
           </template>
           <template #actions>
             <span class="realm-actions">
-              <RouterLink :to="`/realms`" class="muted link">服管理</RouterLink>
               <RouterLink :to="`/emby`" class="muted link">媒体库</RouterLink>
               <el-button size="small" @click="openCreate('ea', card.id)">
                 <Plus :size="13" style="margin-right: 3px" />加 EA
@@ -1251,23 +1203,25 @@ function opsStateText(state: string): string {
         <el-form-item label="地址">
           <el-input v-model="form.url" placeholder="必须以 http:// 或 https:// 开头" />
         </el-form-item>
-        <el-form-item label="归属服">
-          <el-select
-            v-model="form.realm_id"
-            :disabled="isSharedKind && form.shared"
-            style="width: 100%"
-            placeholder="选择这台服务器属于哪个服"
-          >
-            <el-option v-for="r in realm.realms" :key="r.id" :label="r.name" :value="r.id" />
-          </el-select>
-          <p class="field-help">
-            EA / Emby 是「一个服一个」的入口：用户看到的地址、能播的内容都按归属服判定。
-          </p>
-          <template v-if="isSharedKind">
-            <el-checkbox v-model="form.shared" label="全服共用（不属于某个服）" border style="margin-top: 8px" />
+        <el-form-item v-if="realm.realms.length > 1 || isSharedKind" label="归属服">
+          <template v-if="realm.realms.length > 1">
+            <el-select
+              v-model="form.realm_id"
+              :disabled="isSharedKind && form.shared"
+              style="width: 100%"
+              placeholder="选择这台服务器属于哪个服"
+            >
+              <el-option v-for="r in realm.realms" :key="r.id" :label="r.name" :value="r.id" />
+            </el-select>
             <p class="field-help">
-              MoviePilot / qBittorrent 属于内容自动化：勾上以后每个服都能用它求片，
-              多服运营通常只需要接一套。
+              EA / Emby 是本站的出流入口：用户看到的地址、能播的内容都按它判定。
+            </p>
+          </template>
+          <template v-if="isSharedKind">
+            <el-checkbox v-model="form.shared" label="全站共用" border style="margin-top: 8px" />
+            <p class="field-help">
+              MoviePilot / qBittorrent 属于内容自动化：勾上以后本站都能用它求片，
+              通常只需要接一套。
             </p>
           </template>
         </el-form-item>

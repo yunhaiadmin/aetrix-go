@@ -285,36 +285,13 @@ func scanSub(row interface{ Scan(...any) error }) (*subRow, error) {
 }
 
 // grantRealmForKey 对齐 economy._grant_realm_for_key：锁 key 用的
-// 服 id，纯读快照（不建服）。target 非空用之；否则读
-// active_realm_id 配置指向且启用的服；再回退 legacy（最小 id）；
-// 都没有回 0。
+// 服 id。target 非空用之；否则单服口径（2026-12 收口）恒回默认服
+// DefaultRealmID，不再读 active_realm_id 配置、不回退 legacy。
 func (s *Server) grantRealmForKey(ctx context.Context, q bizcfg.Querier, target *int64) (int64, error) {
 	if target != nil {
 		return *target, nil
 	}
-	v, err := s.configValueDirect(ctx, q, "active_realm_id")
-	if err != nil {
-		return 0, err
-	}
-	if v != nil {
-		t := strings.TrimSpace(*v)
-		if t != "" && isAllDigits(t) {
-			if id, perr := strconv.ParseInt(t, 10, 64); perr == nil {
-				r, rerr := s.realmByID(ctx, q, id)
-				if rerr != nil {
-					return 0, rerr
-				}
-				if r != nil && r.IsActive {
-					return r.ID, nil
-				}
-			}
-		}
-	}
-	legacy, err := s.legacyRealmID(ctx, q)
-	if err != nil {
-		return 0, err
-	}
-	return legacy, nil
+	return DefaultRealmID, nil
 }
 
 func isAllDigits(t string) bool {

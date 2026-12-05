@@ -84,10 +84,12 @@ func TestMB1318StaticSQLTimestampGuard(t *testing.T) {
 	for _, f := range files {
 		mbCheckStatements(t, f, mbReadSrc(t, f))
 	}
-	// 动态拼 SET 的两处（updateRealm / updateLine）：函数体必须
-	// 出现 updated_at 赋值。
+	// 动态拼 SET 处（updateLine）：函数体必须出现 updated_at
+	// 赋值。updateRealm 原也在此列，2026-12 单服收口后改服写路径
+	// 已整体下线（服不再可改），该断言随之移除；服表其余静态
+	// UPDATE 仍由上面的字面量扫描覆盖。
 	src := mbReadSrc(t, "adminrealms.go")
-	for _, fn := range []string{"func (s *Server) updateRealm(", "func (s *Server) updateLine("} {
+	for _, fn := range []string{"func (s *Server) updateLine("} {
 		i := strings.Index(src, fn)
 		if i < 0 {
 			t.Fatalf("未找到 %s", fn)

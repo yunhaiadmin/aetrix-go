@@ -594,20 +594,22 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/homepage/sections/order", s.hHomepageOrderGet)
 	r.Handle([]string{"PUT"}, "/api/homepage/sections/order", s.hHomepageOrderPut)
 
-	// F10 外部服务/节点（realms 多服 + emby 连接 + license）。
+	// F10 外部服务/节点（服与线路 + emby 连接 + license）。2026-12
+	// 单服收口：建服/改名/删服/切换当前服四个写口恒 410 下线
+	// （hAdminRealmWriteGone），其余读口与线路、节点体检保留。
 	r.Handle([]string{"GET"}, "/api/admin/realms", s.hAdminRealmsList)
 	r.Handle([]string{"GET"}, "/api/admin/realms/overview", s.hAdminRealmsOverview)
-	r.Handle([]string{"POST"}, "/api/admin/realms", s.hAdminRealmCreate)
+	r.Handle([]string{"POST"}, "/api/admin/realms", s.hAdminRealmWriteGone)
 	r.Handle([]string{"GET"}, "/api/admin/realms/{realm_id}/subscriptions", s.hAdminRealmSubscriptions)
-	r.Handle([]string{"PUT"}, "/api/admin/realms/{realm_id}", s.hAdminRealmUpdate)
+	r.Handle([]string{"PUT"}, "/api/admin/realms/{realm_id}", s.hAdminRealmWriteGone)
 	r.Handle([]string{"GET"}, "/api/admin/realms/{realm_id}/lines", s.hAdminRealmLinesList)
 	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/lines", s.hAdminRealmLineCreate)
 	r.Handle([]string{"PUT"}, "/api/admin/realms/{realm_id}/lines/{line_id}", s.hAdminRealmLineUpdate)
 	r.Handle([]string{"DELETE"}, "/api/admin/realms/{realm_id}/lines/{line_id}", s.hAdminRealmLineDelete)
 	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/lines/{line_id}/reset-traffic", s.hAdminRealmLineResetTraffic)
-	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/activate", s.hAdminRealmActivate)
+	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/activate", s.hAdminRealmWriteGone)
 	r.Handle([]string{"POST"}, "/api/admin/realms/{realm_id}/sync", s.hAdminRealmSync)
-	r.Handle([]string{"DELETE"}, "/api/admin/realms/{realm_id}", s.hAdminRealmDelete)
+	r.Handle([]string{"DELETE"}, "/api/admin/realms/{realm_id}", s.hAdminRealmWriteGone)
 	r.Handle([]string{"GET"}, "/api/admin/emby/servers", s.hAdminEmbyServersGet)
 	r.Handle([]string{"PUT"}, "/api/admin/emby/servers", s.hAdminEmbyServersPut)
 	r.Handle([]string{"PUT"}, "/api/admin/emby/server-name", s.hAdminEmbyServerNamePut)
