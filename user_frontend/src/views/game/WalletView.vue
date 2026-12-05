@@ -122,12 +122,14 @@
           <ul v-else class="w-code-list">
             <li v-for="item in giftCodes" :key="item.id" class="w-code-row">
               <div class="w-code-main">
-                <button
-                  type="button"
+                <AxCopyButton
                   class="w-code-text"
                   title="点击复制兑换码"
-                  @click="copyGiftCode(item.code)"
-                >{{ item.code }}</button>
+                  :text="item.code"
+                  label="兑换码"
+                  done-text="已复制"
+                  :icon="false"
+                >{{ item.code }}</AxCopyButton>
                 <span class="w-code-meta">{{ fmtTime(item.created_at) }} 生成 · {{ fmtTime(item.expires_at) }} 到期</span>
               </div>
               <div class="w-code-side">
@@ -202,6 +204,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ChevronDown, RefreshCw } from 'lucide-vue-next'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import GiftCodeSheet from '@/components/profile/GiftCodeSheet.vue'
 import TopupSheet from '@/components/profile/TopupSheet.vue'
 import {
@@ -373,14 +376,6 @@ function onRecharge() {
   topupOpen.value = true
 }
 
-async function copyGiftCode(code: string) {
-  try {
-    await navigator.clipboard.writeText(code)
-    toast.success('兑换码已复制')
-  } catch {
-    toast.error('复制失败，请长按兑换码手动复制')
-  }
-}
 
 onMounted(() => {
   void loadWallet()

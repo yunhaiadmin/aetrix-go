@@ -28,6 +28,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ArrowUpRight, Check, RefreshCw, X } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
+import { writeToClipboard } from '@/composables/useClipboard'
 import './server-lines-sheet.css'
 import '../../styles/modal-glass.css'
 
@@ -169,13 +170,14 @@ const copiedKey = ref('')
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 async function copyLine(line: ServerLine) {
   if (line.exhausted) return // 用尽线路不可选（钮已禁用，这里兜底）
-  try {
-    await navigator.clipboard.writeText(line.url)
+  // 剪贴板走全站唯一封装（含 execCommand 兜底）；钮的形态与文案保持实测口径不动
+  const res = await writeToClipboard(line.url)
+  if (res.ok) {
     copiedKey.value = line.key
     if (copiedTimer) clearTimeout(copiedTimer)
     copiedTimer = setTimeout(() => { copiedKey.value = '' }, 1600)
     toast.success('线路地址已复制，去播放器里添加服务器时粘贴它')
-  } catch {
+  } else {
     toast.error('复制失败，请长按地址手动复制')
   }
 }

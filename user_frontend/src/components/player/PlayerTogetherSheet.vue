@@ -94,6 +94,7 @@ import { Check, Copy, Crown, Square } from 'lucide-vue-next'
 import PlayerSheet from '@/components/player/PlayerSheet.vue'
 import WtSyncSettings from '@/components/player/WtSyncSettings.vue'
 import type { WtMember } from '@/composables/useWatchTogether'
+import { writeToClipboard } from '@/composables/useClipboard'
 import type { WtSyncParams } from '@/utils/wtSyncParams'
 
 const props = defineProps<{
@@ -132,23 +133,8 @@ watch(
 async function copyLink(): Promise<void> {
   const link = props.inviteLink
   if (!link) return
-  try {
-    await navigator.clipboard.writeText(link)
-  } catch {
-    // 剪贴板不可用时退回临时输入框拷贝
-    const ta = document.createElement('textarea')
-    ta.value = link
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    try {
-      document.execCommand('copy')
-    } catch {
-      /* 复制不了就让用户长按链接手动复制 */
-    }
-    ta.remove()
-  }
+  // 剪贴板走全站唯一封装（含 execCommand 兜底）；反馈态时长与形态保持实测口径不动
+  await writeToClipboard(link)
   copied.value = true
   window.clearTimeout(copyTimer)
   // 友站实录反馈态持续至少 3 帧（1fps 抽帧≈3 秒），按 3000ms 落定

@@ -138,11 +138,9 @@
           <div class="ia-addr-card">
             <template v-if="serverAddress">
               <span class="ia-addr">{{ serverAddress }}</span>
-              <button type="button" class="ia-copy" @click="copyAddress">
-                <Check v-if="copied" :size="15" aria-hidden="true" />
-                <Copy v-else :size="15" aria-hidden="true" />
-                {{ copied ? '已复制' : '复制' }}
-              </button>
+              <AxCopyButton class="ia-copy" silent :text="serverAddress ?? ''" label="服务器地址" done-text="已复制" :icon-size="15">
+                复制
+              </AxCopyButton>
             </template>
             <span v-else class="ia-addr ia-addr--locked">开通订阅后显示服务器地址</span>
           </div>
@@ -220,13 +218,13 @@
 import { computed, onMounted, ref, type Component } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
-  Check, ChevronDown, ChevronLeft, Copy, Download, Ellipsis, EllipsisVertical,
+  Check, ChevronDown, ChevronLeft, Download, Ellipsis, EllipsisVertical,
   MonitorDown, Plus, Share, SquarePlus,
 } from 'lucide-vue-next'
 import AxInstallRow from '@/components/ax/AxInstallRow.vue'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { getInstallApp, type InstallAppPayload } from '@/api/installApp'
-import { writeToClipboard } from '@/composables/useClipboard'
 import { isStandalone } from '@/composables/useInstallPrompt'
 import { branding } from '@/composables/useBranding'
 import {
@@ -395,8 +393,6 @@ const downloadPlatforms = computed(() =>
 const serverAddress = computed(() => payload.value?.server_address ?? null)
 const loading = ref(true)
 const loadError = ref(false)
-const copied = ref(false)
-let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
 async function load() {
   loading.value = true
@@ -407,17 +403,6 @@ async function load() {
     loadError.value = true
   } finally {
     loading.value = false
-  }
-}
-
-async function copyAddress() {
-  const addr = serverAddress.value
-  if (!addr) return
-  const res = await writeToClipboard(addr)
-  if (res.ok) {
-    copied.value = true
-    if (copiedTimer) clearTimeout(copiedTimer)
-    copiedTimer = setTimeout(() => { copied.value = false }, 2000)
   }
 }
 

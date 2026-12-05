@@ -14,8 +14,9 @@ import { useUserStore } from '@/stores/user'
 import { useToast } from '@/composables/useToast'
 import { toUserMessage } from '@/utils/toUserMessage'
 import { toastFallback } from '@/constants/toastMessages'
-import { User, Lock, Mail, Eye, EyeOff, Gift, Send, Menu, Sun, Moon, Fingerprint, ShieldCheck } from 'lucide-vue-next'
+import { User, Lock, Mail, Eye, EyeOff, Gift, Send, Menu, Sun, Moon, Fingerprint } from 'lucide-vue-next'
 import BrandMark from '@/components/BrandMark.vue'
+import AxCodeInput from '@/components/ax/AxCodeInput.vue'
 import { useTheme } from '@/composables/useTheme'
 // 站名来自「站点与品牌」能力（未配置时用默认值）
 import { branding } from '@/composables/useBranding'
@@ -550,23 +551,10 @@ onMounted(() => {
         </label>
 
         <!-- 动态验证码：仅在该账号已启用时出现（失焦探测或提交被后端要求时补出） -->
-        <label v-if="loginFactors.totp_required" class="field">
+        <div v-if="loginFactors.totp_required" class="field">
           <span class="field-label">动态验证码</span>
-          <div class="field-box">
-            <ShieldCheck :size="16" class="field-icon" aria-hidden="true" />
-            <input
-              v-model="loginForm.totpCode"
-              type="text"
-              name="totp-code"
-              inputmode="numeric"
-              autocomplete="one-time-code"
-              maxlength="6"
-              placeholder="验证器 App 里的 6 位码"
-              :aria-invalid="!!error"
-              aria-describedby="login-form-error"
-            />
-          </div>
-        </label>
+          <AxCodeInput v-model="loginForm.totpCode" :length="6" aria-label="动态验证码" />
+        </div>
 
         <!-- 找回密码入口：展开小表单，填用户名或邮箱申请重置邮件 -->
         <div class="forgot-row">

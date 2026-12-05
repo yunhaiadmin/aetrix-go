@@ -11,13 +11,13 @@
         <input id="em-new" v-model="form.newEmail" type="email" autocomplete="email" placeholder="以后找回密码就靠它" />
       </div>
       <div class="acct-field">
-        <label class="acct-label" for="em-code">验证码</label>
-        <div class="acct-code-row">
-          <input id="em-code" v-model="form.code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位验证码" />
+        <div class="acct-code-head">
+          <span class="acct-label">验证码</span>
           <button type="button" class="acct-btn ghost acct-code-btn" :disabled="codeSending || countdown > 0" @click="sendCode">
             {{ countdown > 0 ? `${countdown} 秒后重发` : '发送验证码' }}
           </button>
         </div>
+        <AxCodeInput v-model="form.code" :length="6" aria-label="验证码" />
         <p class="acct-hint">验证码会发到新邮箱，10 分钟内有效；换好后旧邮箱会收到一封提醒。</p>
       </div>
       <p v-if="error" class="acct-error" role="alert">{{ error }}</p>
@@ -42,6 +42,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { authApi } from '@/api'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
+import AxCodeInput from '@/components/ax/AxCodeInput.vue'
 import { toUserMessage } from '@/utils/toUserMessage'
 import '../../styles/modal-glass.css'
 
@@ -240,8 +241,8 @@ async function submit() {
 }
 .acct-field input:focus { border-color: var(--ink); }
 .acct-field input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
-.acct-code-row { display: flex; gap: 10px; }
-.acct-code-row input { flex: 1; min-width: 0; }
+.acct-code-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.acct-code-head .acct-label { margin-bottom: 0; }
 .acct-code-btn { flex-shrink: 0; white-space: nowrap; }
 .acct-hint { margin: 6px 0 0; font-size: 12px; color: var(--ink2); }
 .acct-error {

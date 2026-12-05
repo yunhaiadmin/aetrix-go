@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount, onMounted } from 'vue'
-import { Send, RefreshCw, Check, X, Copy } from 'lucide-vue-next'
+import { Send, RefreshCw, Check, X } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { tgApi } from '@/api/tg'
 import { useToast } from '@/composables/useToast'
 import { toUserMessage } from '@/utils/toUserMessage'
@@ -24,7 +25,6 @@ const expiresIn = ref(0)
 const countdown = ref(0)
 const verifyError = ref('')
 const success = ref(false)
-const copied = ref(false)
 // 已绑定状态：弹窗打开时先查 /status，避免已绑定用户仍看到绑定码对话框
 const alreadyBound = ref(false)
 const boundTelegramId = ref<number | null>(null)
@@ -99,18 +99,9 @@ async function onVerify() {
   }
 }
 
-async function copyCode() {
-  if (!code.value) return
-  try {
-    await navigator.clipboard.writeText(code.value)
-    copied.value = true
-    toast.success('已复制到剪贴板')
-    setTimeout(() => {
-      copied.value = false
-    }, 1500)
-  } catch {
-    toast.error('复制失败，请手动复制')
-  }
+function onCodeCopied(ok: boolean) {
+  if (ok) toast.success('已复制到剪贴板')
+  else toast.error('复制失败，请手动复制')
 }
 
 async function onUnbind() {
@@ -246,10 +237,9 @@ onBeforeUnmount(() => {
 
         <div class="tg-code-row">
           <div class="tg-code">{{ code || '------' }}</div>
-          <button class="tg-copy" type="button" title="复制验证码" @click="copyCode">
-            <Copy :size="16" />
-            <span>{{ copied ? '已复制' : '复制' }}</span>
-          </button>
+          <AxCopyButton class="tg-copy" silent :text="code" label="验证码" done-text="已复制" :icon-size="16" title="复制验证码" @copied="onCodeCopied">
+            复制
+          </AxCopyButton>
         </div>
 
         <div class="tg-countdown" :class="{ expired: countdown <= 0 }">

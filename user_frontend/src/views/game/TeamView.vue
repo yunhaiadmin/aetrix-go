@@ -526,9 +526,7 @@
                 aria-label="用户名"
               />
               <span class="tm-member__icons">
-                <button type="button" class="tm-member__icon-btn" aria-label="复制用户名" @click="copyText(memberForm.username)">
-                  <Copy :size="17" aria-hidden="true" />
-                </button>
+                <AxCopyButton class="tm-member__icon-btn" icon-only :icon-size="17" :text="memberForm.username" label="用户名" aria-label="复制用户名" />
               </span>
             </div>
 
@@ -543,9 +541,7 @@
                 aria-label="初始密码"
               />
               <span class="tm-member__icons">
-                <button type="button" class="tm-member__icon-btn" aria-label="复制密码" @click="copyText(memberForm.password)">
-                  <Copy :size="17" aria-hidden="true" />
-                </button>
+                <AxCopyButton class="tm-member__icon-btn" icon-only :icon-size="17" :text="memberForm.password" label="密码" aria-label="复制密码" />
                 <button
                   type="button"
                   class="tm-member__icon-btn"
@@ -659,9 +655,9 @@
       <p v-if="removeError" class="tm-buy-error" role="alert">{{ removeError }}</p>
       <template #footer>
         <button type="button" class="tm-btn tm-btn--ghost" :disabled="removeBusy" @click="removeOpen = false">取消</button>
-        <button type="button" class="tm-btn tm-btn--danger" :disabled="removeBusy" @click="doRemoveMember">
-          {{ removeBusy ? '处理中…' : '确认移除' }}
-        </button>
+        <AxLongPressButton class="tm-btn tm-btn--danger" :disabled="removeBusy" @confirm="doRemoveMember">
+          {{ removeBusy ? '处理中…' : '长按确认移除' }}
+        </AxLongPressButton>
       </template>
     </AxModal>
 
@@ -720,11 +716,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import './team-view.css'
 import '../../styles/modal-glass.css'
-import { ArrowLeft, ArrowRight, CalendarDays, ChevronDown, Copy, Eye, EyeOff, Gauge, Plus, RefreshCw, Search, ShieldCheck, UserPlus, X, Zap } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, CalendarDays, ChevronDown, Eye, EyeOff, Gauge, Plus, RefreshCw, Search, ShieldCheck, UserPlus, X, Zap } from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
 import AxButton from '@/components/ax/AxButton.vue'
 import AxEmptyState from '@/components/ax/AxEmptyState.vue'
 import AxModal from '@/components/ax/AxModal.vue'
+import AxLongPressButton from '@/components/ax/AxLongPressButton.vue'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
@@ -1228,15 +1225,6 @@ watch(memberOpen, (open) => {
   else document.removeEventListener('keydown', onMemberKeydown)
 })
 
-async function copyText(text: string) {
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success('已复制')
-  } catch {
-    toast.error('复制失败，请手动复制')
-  }
-}
 
 /** 成员表单校验（规格口径：用户名 3–16 位、密码 8–64 字节——只在
  * 本表单层收紧；全站注册与后端服务层仍是 3–32 位 / 至少 6 位的

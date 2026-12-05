@@ -8,13 +8,13 @@
       </div>
       <!-- G-53：有恢复邮箱时改密要过邮箱验证码；无邮箱不渲染本字段，只验当前密码 -->
       <div v-if="emailMode" class="acct-field">
-        <label class="acct-label" for="pwd-code">邮箱验证码</label>
-        <div class="acct-code-row">
-          <input id="pwd-code" v-model="form.emailCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位验证码" />
+        <div class="acct-code-head">
+          <span class="acct-label">邮箱验证码</span>
           <button type="button" class="acct-btn ghost acct-code-btn" :disabled="codeSending || countdown > 0" @click="sendCode">
             {{ countdown > 0 ? `${countdown} 秒后重发` : '发送验证码' }}
           </button>
         </div>
+        <AxCodeInput v-model="form.emailCode" :length="6" aria-label="邮箱验证码" />
         <p class="acct-hint">验证码会发到你的恢复邮箱 {{ maskedEmail }}，10 分钟内有效。</p>
       </div>
       <div class="acct-field">
@@ -49,6 +49,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { authApi } from '@/api'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
+import AxCodeInput from '@/components/ax/AxCodeInput.vue'
 import { toastCopy } from '@/constants/toastMessages'
 import { toUserMessage } from '@/utils/toUserMessage'
 import { maskEmail } from '@/utils/maskEmail'
@@ -254,8 +255,8 @@ async function submit() {
 .acct-field input:focus { border-color: var(--ink); }
 .acct-field input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 /* G-53 验证码行：输入框＋发送钮同排，几何沿用本弹窗既有 44px 控件高 */
-.acct-code-row { display: flex; gap: 10px; }
-.acct-code-row input { flex: 1; min-width: 0; }
+.acct-code-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.acct-code-head .acct-label { margin-bottom: 0; }
 .acct-code-btn { flex-shrink: 0; white-space: nowrap; }
 .acct-hint { margin: 6px 0 0; font-size: 12px; color: var(--ink2); }
 .acct-error {

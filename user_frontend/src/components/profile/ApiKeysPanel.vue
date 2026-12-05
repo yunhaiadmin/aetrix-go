@@ -40,7 +40,7 @@
       <div v-if="newKeyPlaintext" class="sec-once">
         <p class="sec-once-title">新 Key 已生成——只显示这一次，关掉就再也看不到：</p>
         <code class="sec-once-code">{{ newKeyPlaintext }}</code>
-        <button type="button" class="v4-mini-btn" @click="copyNewKey">复制</button>
+        <AxCopyButton class="v4-mini-btn" silent :text="newKeyPlaintext" label="新密钥" done-text="已复制" @copied="onKeyCopied">复制</AxCopyButton>
       </div>
       <div class="sec-form-row">
         <input
@@ -72,6 +72,7 @@ import { computed, onMounted, ref } from 'vue'
 import { KeyRound } from 'lucide-vue-next'
 import { securityApi, type PlatformApiKeyItem } from '@/api/security'
 import { useToast } from '@/composables/useToast'
+import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { humanizeError } from '@/composables/usePanelApi'
 import { fmtSecurityDate as fmtDate, useSecurityOverview } from './useSecurityOverview'
 
@@ -106,13 +107,9 @@ async function createApiKey() {
   }
 }
 
-async function copyNewKey() {
-  try {
-    await navigator.clipboard.writeText(newKeyPlaintext.value)
-    toast.success('已复制，请妥善保存')
-  } catch {
-    toast.error('复制失败，请手动选中复制')
-  }
+function onKeyCopied(ok: boolean) {
+  if (ok) toast.success('已复制，请妥善保存')
+  else toast.error('复制失败，请手动选中复制')
 }
 
 async function revokeApiKey(k: PlatformApiKeyItem) {
