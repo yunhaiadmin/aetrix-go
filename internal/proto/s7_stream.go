@@ -407,7 +407,11 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 	}
 
 	// _play_target 回落 + 变体不变量。
-	target, ge := s.playTargetFor(ctx, it, vs.requestedVariant)
+	var streamUserID *int64
+	if user != nil {
+		streamUserID = &user.ID
+	}
+	target, ge := s.playTargetFor(ctx, streamUserID, it, vs.requestedVariant)
 	if ge != nil {
 		vs.failGate(ge)
 		return

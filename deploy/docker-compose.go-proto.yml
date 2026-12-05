@@ -30,6 +30,10 @@
 #   算错总账），独立中继容器已用 -go 目录；proto 用独立的
 #   /data/relay-hot-cache-proto，经 environment 的
 #   RELAY_HOT_CACHE_DIR 落值。
+# - 信号预存内部口 POST /internal/prefetch：env
+#   PROTO_PREFETCH_TOKEN 未配时恒 404（关闭）；启用时放
+#   .env.go-proto 并与 worker 侧配同一值（值不入仓）。该口只在
+#   容器网络内可达，公网 nginx 不路由 /internal/。
 # - extra_hosts 与 api 同款，保持上游 URL 可达性口径一致。
 services:
   aetrix-go-proto:

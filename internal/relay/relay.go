@@ -142,12 +142,15 @@ func (rl *Relay) tryHotCache(w http.ResponseWriter, identity, rangeHeader, media
 	if reader := hot.OpenSegments(identity, meta, start, end); reader != nil {
 		rl.writeCacheBody(w, reader, meta, start, end, rangeHeader != "", mediaType)
 		hot.NoteHit(end - start + 1)
+		// 信号预存命中转正：服务区间内的 prefetch 类段转 played 并计数。
+		hot.NoteServed(identity, start/SegmentSize, end/SegmentSize)
 		return true
 	}
 	if rangeHeader != "" && rl.cfg.HotCachePartialEnabled && !RangeIsSuffix(rangeHeader) {
 		if reader, coveredEnd := hot.OpenCoveredPrefix(identity, meta, start, end); reader != nil {
 			rl.writeCacheBody(w, reader, meta, start, coveredEnd, true, mediaType)
 			hot.NotePartial(coveredEnd - start + 1)
+			hot.NoteServed(identity, start/SegmentSize, coveredEnd/SegmentSize)
 			return true
 		}
 	}

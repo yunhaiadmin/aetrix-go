@@ -26,6 +26,13 @@
 #   已落盘的图（第 2 步 §19.5 差异 1/2 的同款教训）。
 # - 数据卷与 api 共用 aetrix_data（/data）：图片本地目录
 #   EMBY_IMAGE_DIR=/data/images 在卷内，WebP 存量转换要读写它。
+# - 信号预存工人（GO_WORKER_PREFETCH_ENABLED）：启用前必须先给
+#   proto 与 worker 配同一份 PROTO_PREFETCH_TOKEN（放 .env.go-proto
+#   与 .env.go-worker，值不入仓）；可选旋钮 PREFETCH_PROTO_URL
+#   （默认 http://aetrix-go-proto:18083）、PREFETCH_INTERVAL_SEC
+#   （默认 900）、PREFETCH_BATCH（默认 40）、PREFETCH_BUSY_PLAYS_5MIN
+#   （默认 5）、PREFETCH_LOAD_RATIO（默认 0.7）。档位开关与日额度在
+#   system_configs 的 relay_hot_cache_prefetch_* 键，不走 env。
 # - 健康检查：工人无 HTTP 端口，以进程存活为准（kill -0 1）；
 #   运行心跳看日志（启动行，以及任务启用后的 worker_stats
 #   周期行；零启用时不应出现任何 worker_stats）。
