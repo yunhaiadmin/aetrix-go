@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // ---------------- InAppChannel（E7 站内信） ----------------
@@ -382,12 +383,14 @@ func (c *TelegramChannel) postJSON(ctx context.Context, method string, payload o
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost,
 		fmt.Sprintf("%s/bot%s/%s", c.base(), c.BotToken, method), bytes.NewReader(raw))
 	if err != nil {
-		return false, fmt.Sprintf("TypeError: %v", err)
+		return false, httpx.RedactBotToken(fmt.Sprintf("TypeError: %v", err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return false, fmt.Sprintf("%T: %v", err, err)
+		// errText 先脱敏（L-069）：网络错误原样含 token URL，该串进
+		// 日志（Telegram 消息发送失败）与通知历史落库。
+		return false, httpx.RedactBotToken(fmt.Sprintf("%T: %v", err, err))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

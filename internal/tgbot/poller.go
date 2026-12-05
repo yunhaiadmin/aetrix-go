@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 const (
@@ -56,9 +58,11 @@ func (b *Bot) beat(ctx context.Context) {
 	})
 }
 
-// recordPollError 对齐 poller._record_poll_error。
+// recordPollError 对齐 poller._record_poll_error。错误字符串先脱敏
+// （L-069）：getUpdates 的 URL 含 token，截断截不断，必须先清 token
+// 再写配置（该值经 BotStatus 进管理端 API 与 /server 卡片）。
 func (b *Bot) recordPollError(ctx context.Context, err error) {
-	summary := truncRunes(isoFormatPython(wallNow())+" "+err.Error(), 300)
+	summary := truncRunes(isoFormatPython(wallNow())+" "+httpx.RedactBotToken(err.Error()), 300)
 	b.WriteCfg(ctx, map[string]string{lastErrorKey: summary})
 }
 
@@ -125,7 +129,10 @@ func (b *Bot) saveOffset(ctx context.Context, offset int64) {
 	})
 }
 
-// PollOnce 对齐 poller._poll_once（单次 getUpdates）。
+// PollOnce 对齐 poller._poll_once（单次 getUpdates）。返回的 error
+// 一律先脱敏（L-069）：请求 URL 含 token，Go http 错误原样带完整 URL；
+// 调用方（PollForever 日志、recordPollError、ParityPollLoop）均原样
+// 透传该 error，脱敏落在本函数即覆盖全部去向。
 func (b *Bot) PollOnce(ctx context.Context, token string, offset int64, timeout int) ([]map[string]any, error) {
 	// allowed_updates 与 httpx 的 list 参数同形：重复参数逐个带
 	// （Python poller 传 list，httpx 编码为重复 query 参数）。
@@ -143,19 +150,19 @@ func (b *Bot) PollOnce(ctx context.Context, token string, offset int64, timeout 
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, httpx.RedactBotTokenErr(err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, httpx.RedactBotTokenErr(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("getUpdates HTTP %d", resp.StatusCode)
+		return nil, httpx.RedactBotTokenErr(fmt.Errorf("getUpdates HTTP %d", resp.StatusCode))
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, httpx.RedactBotTokenErr(err)
 	}
 	var parsed struct {
 		OK          bool             `json:"ok"`
@@ -165,10 +172,10 @@ func (b *Bot) PollOnce(ctx context.Context, token string, offset int64, timeout 
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	dec.UseNumber()
 	if err := dec.Decode(&parsed); err != nil {
-		return nil, err
+		return nil, httpx.RedactBotTokenErr(err)
 	}
 	if !parsed.OK {
-		return nil, fmt.Errorf("getUpdates API error: %s", parsed.Description)
+		return nil, httpx.RedactBotTokenErr(fmt.Errorf("getUpdates API error: %s", parsed.Description))
 	}
 	if parsed.Result == nil {
 		return nil, nil
