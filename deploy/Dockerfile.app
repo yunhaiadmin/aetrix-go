@@ -1,0 +1,82 @@
+# syntax=docker/dockerfile:1
+# aetrix-app 全合一镜像（2026-12-05 用户点选「全合：Go 服务＋前端一个镜像」）。
+#
+# 五个 Go 服务二进制＋双前端静态＋nginx 装进一个镜像；六个容器仍按
+# 原角色分开跑、共用同一 tag，角色由容器 command 第一个参数选
+# （deploy/entrypoint.sh 分发）。原 deploy/Dockerfile.<svc> 五个与
+# Dockerfile.frontend 已删除，各自的构建/运行口径全部并入本文件——
+# 改任一服务的构建参数或运行依赖，先看这里的逐项注释，不要另起镜像。
+#
+# ---- Go 构建阶段（口径与原单服务 Dockerfile 逐项一致）----
+# 五个二进制同一阶段编出：biz/readapi/proto/relay 用
+# CGO_ENABLED=0 go build -trimpath（静态、无 cgo、可移植）；
+# worker 额外 -tags nodynamic（WebP 编码器钉死纯 Go 后端，规格
+# §8，避免部署机恰好装有不同版本系统 libwebp 时行为漂移）。
+FROM golang:1.27-alpine AS go-build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/aetrix-biz ./cmd/biz \
+ && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-readapi ./cmd/readapi \
+ && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-proto ./cmd/proto \
+ && CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-worker ./cmd/worker \
+ && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-relay ./cmd/relay
+
+# ---- 前端构建阶段（与原 Dockerfile.frontend 逐字一致）----
+# 用 node:22-slim（glibc）而不是 alpine（musl）：实测在 alpine 上
+# 构建 admin_frontend 会直接失败（vite 解析 index.html 阶段报
+# modulepreload-polyfill 必须 external），而同一 lockfile 在 CI
+# （ubuntu + node 22）是通过的——构建环境与 CI 对齐，行为可预期。
+# 只改构建阶段；vite 产物是纯静态文件，不受 libc 影响。
+FROM node:22-slim AS user-build
+WORKDIR /src/user_frontend
+COPY user_frontend/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY user_frontend/ ./
+RUN npm run build-only
+
+FROM node:22-slim AS admin-build
+WORKDIR /src/admin_frontend
+COPY admin_frontend/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY admin_frontend/ ./
+RUN npm run build
+
+# ---- 运行阶段 ----
+# 基础与原 web 镜像同系（nginx:1.30.7-alpine）：web 角色经分发
+# 入口走官方 /docker-entrypoint.sh，启动路径与原前端镜像逐字
+# 一致。运行依赖取五个服务的并集：
+#   ca-certificates —— 五个服务全部 https 上游校验要用（TG/通知、
+#     图片代理、协议面回源与 TMDB、Drive 腿）
+#   ffmpeg（含 ffprobe）—— proto 的 G6 stream 封字幕抽取走
+#     ffmpeg 子进程（缺了恒 503）；worker 的 episode_still 截帧
+#     与 probe 的 ffprobe 兜底同样调子进程（缺了静默失败、耗
+#     尝试次数）——原 proto/worker Dockerfile 的事故注释，不要
+#     为了省体积拆掉
+#   mediainfo —— worker probe 的 MediaInfo 兜底子进程
+FROM nginx:1.30.7-alpine
+RUN apk add --no-cache ca-certificates ffmpeg mediainfo
+COPY --from=go-build /out/aetrix-biz /usr/local/bin/aetrix-biz
+COPY --from=go-build /out/aetrix-readapi /usr/local/bin/aetrix-readapi
+COPY --from=go-build /out/aetrix-proto /usr/local/bin/aetrix-proto
+COPY --from=go-build /out/aetrix-worker /usr/local/bin/aetrix-worker
+COPY --from=go-build /out/aetrix-relay /usr/local/bin/aetrix-relay
+COPY --from=user-build /src/user_frontend/dist /usr/share/nginx/html/
+COPY --from=admin-build /src/admin_frontend/dist /usr/share/nginx/html/admin/
+# nginx.conf 是模板：${BACKEND_HOST} 由启动钩子渲染（见 docker/web-entrypoint.sh）。
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf.template
+COPY docker/web-entrypoint.sh /docker-entrypoint.d/15-backend-host.sh
+RUN chmod +x /docker-entrypoint.d/15-backend-host.sh
+COPY deploy/entrypoint.sh /usr/local/bin/aetrix-entrypoint
+RUN chmod +x /usr/local/bin/aetrix-entrypoint
+# relay 热缓存目录（原 Dockerfile.relay 同款）：生产以 aetrix_data
+# 卷覆盖 /data，本行只保证镜像单独跑时目录也在。
+RUN mkdir -p /data/relay-hot-cache-go
+EXPOSE 80 18081 18082 18083 18084
+ENTRYPOINT ["/usr/local/bin/aetrix-entrypoint"]
+CMD ["web"]
+# 镜像级健康检查只对 web 角色成立（与原前端镜像同款）；五个 Go
+# 角色的健康检查各自写在 compose 里、覆盖本行。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1

@@ -1,0 +1,46 @@
+# 前端 web 容器（全合一镜像 aetrix-app 的 web 角色）。
+#
+# 部署位置：本文件复制到生产机 portal 目录
+# （/opt/aetrix-backend-stage/portal/）后执行：
+#   docker compose -p aetrix-portal -f docker-compose.frontend.yml \
+#     -f docker-compose.frontend.override.yml up -d --no-build
+# （override 是生产侧文件：额外发布 80:80，本文件只发 8081:80。）
+#
+# 形态要点：
+# - 镜像与五个 Go 服务共用 aetrix-app（deploy/Dockerfile.app），
+#   本容器以 command ["web"] 走 nginx 角色（官方入口＋BACKEND_HOST
+#   渲染钩子，启动路径与原前端镜像逐字一致）；构建一次、全滚的
+#   完整流程见 deploy/DEPLOY.md。
+# - 后端地址：默认 aetrix-api:8000；跨服务器部署时在环境或 .env
+#   里设置 BACKEND_HOST=主机:8000（nginx.conf 模板渲染口径不变；
+#   现行 /api/、/emby/ 等上游按服务名直达 Go 容器，本键只剩
+#   aetrix_backend 占位渲染）。
+# - 网络随 compose 项目 aetrix-portal 的默认网络
+#   （aetrix-portal_default），与主栈及五个 Go 容器同网。
+services:
+  aetrix-web:
+    build:
+      # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
+      # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
+      context: ../aetrix-go-src
+      dockerfile: deploy/Dockerfile.app
+    image: aetrix-app:step1
+    command: ["web"]
+    container_name: aetrix-web
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    # 后端地址：默认 aetrix-api:8000；跨服务器部署时在环境或 .env 里设置 BACKEND_HOST=主机:8000
+    environment:
+      - BACKEND_HOST=${BACKEND_HOST:-aetrix-api:8000}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

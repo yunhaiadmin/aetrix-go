@@ -3,9 +3,10 @@
 # 部署位置：本文件复制到生产机 portal 目录
 # （/opt/aetrix-backend-stage/portal/）后执行：
 #   docker compose -p aetrix-portal -f docker-compose.go-biz.yml up -d --no-build
-# （镜像 tag aetrix-go-biz:step6 以当时的 aetrix-go main tip
-# 构建，落地记录写明来源 commit；本文件保留 build 段仅作来源
-# 说明与应急重建用，日常落地走 --no-build 用既有镜像。）
+# （镜像为全合一 aetrix-app:step1，五个 Go 服务与前端共用同一
+# tag、以当时的 aetrix-go main tip 构建，落地记录写明来源
+# commit；本文件保留 build 段仅作来源说明与应急重建用，日常
+# 落地走 --no-build 用既有镜像。构建一次、全滚见 deploy/DEPLOY.md。）
 #
 # 形态要点：
 # - 与主栈同项目名（aetrix-portal）→ 同网络 aetrix-portal_default；
@@ -42,8 +43,9 @@ services:
       # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
       # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
       context: ../aetrix-go-src
-      dockerfile: deploy/Dockerfile.biz
-    image: aetrix-go-biz:step7
+      dockerfile: deploy/Dockerfile.app
+    image: aetrix-app:step1
+    command: ["biz"]
     container_name: aetrix-go-biz
     restart: unless-stopped
     env_file:

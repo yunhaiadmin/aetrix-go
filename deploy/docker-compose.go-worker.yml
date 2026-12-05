@@ -43,8 +43,9 @@ services:
       # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
       # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
       context: ../aetrix-go-src
-      dockerfile: deploy/Dockerfile.worker
-    image: aetrix-go-worker:step5
+      dockerfile: deploy/Dockerfile.app
+    image: aetrix-app:step1
+    command: ["worker"]
     container_name: aetrix-go-worker
     restart: unless-stopped
     env_file:
