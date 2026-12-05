@@ -85,6 +85,8 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(httpserver.NewHealthResponse())
 	})
+	// 信号预存内部口（worker → proto）：令牌未配时处理器恒 404。
+	mux.HandleFunc("POST /internal/prefetch", svc.PrefetchInternalHandler())
 	mux.Handle("/", svc.Handler())
 
 	addr := cfg.Get("PROTO_GO_ADDR", "")

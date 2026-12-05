@@ -730,3 +730,17 @@ func (rl *Relay) ScheduleDriveWarmup(driveID, fileID string, totalSizeHint int64
 	}
 	rl.hot.scheduleWarmup(identity, fetcher, totalSizeHint)
 }
+
+// PrefetchMountWindow 是信号预存（预见层第三层）对挂载腿的预取
+// 入口：用与播放同一条取流链（fetchMountRangeStream，挂载池＋
+// forward 头）把 [firstSeg, lastSeg] 段窗口写进热缓存的 prefetch
+// 类。只供后台预存路径（proto 内部口）调用，不在播放请求路径上。
+func (rl *Relay) PrefetchMountWindow(identity, rawurl string, headers http.Header, firstSeg, lastSeg int64) PrefetchWindowResult {
+	if rl.hot == nil {
+		return PrefetchWindowResult{Reason: "disabled"}
+	}
+	stream := func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
+		return rl.fetchMountRangeStream(ctx, rawurl, headers, start, end, onMeta, emit)
+	}
+	return rl.hot.PrefetchWindow(identity, firstSeg, lastSeg, stream)
+}

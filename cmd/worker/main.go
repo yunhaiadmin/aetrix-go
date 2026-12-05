@@ -46,6 +46,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/mergeversions"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/nodehealth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/prefetch"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/refreshperson"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/scanqueue"
@@ -266,6 +267,23 @@ func main() {
 			missingepisodes.ConfigFromEnv(cfg),
 			missingepisodes.NewPgStore(pool, sharedSys),
 			tmdbClient, redis, log))
+	}
+
+	// 信号预存（预见层第三层）：闲时经 proto 内部口把预测要播的
+	// 条目头部/续播窗提前取进 relay 热缓存。令牌与 proto 侧
+	// PROTO_PREFETCH_TOKEN 同值，未配时内部口恒 404、本工人只会
+	// 记 proto_http_404 的空转日志——启用前先配令牌。
+	if taskEnabled(cfg, "PREFETCH") {
+		pool, err := runnerPool(ctx, dbURL, cfg, "PREFETCH")
+		if err != nil {
+			log.Error("prefetch pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		sup.Register(prefetch.New(
+			prefetch.ConfigFromEnv(cfg),
+			prefetch.NewPgStore(pool, workers.NewSysConfig(pool)),
+			log))
 	}
 
 	// 人物刷新（规格 §13.3）。

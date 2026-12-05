@@ -48,6 +48,10 @@ type hotStats struct {
 	PrefetchFetchMs atomic.Int64
 	PartialRequests atomic.Int64
 	PartialBytes    atomic.Int64
+	// 信号预存（预见层第三层）：命中转正与子额度丢弃计数。
+	PrefetchHitRequests atomic.Int64
+	PrefetchHitSegments atomic.Int64
+	PrefetchCapDrops    atomic.Int64
 }
 
 // Stats 是进程内统计快照，键与 Python stats() 一致。
@@ -64,6 +68,10 @@ type Stats struct {
 	PrefetchFetchMs int64 `json:"prefetch_fetch_ms"`
 	PartialRequests int64 `json:"partial_requests"`
 	PartialBytes    int64 `json:"partial_bytes"`
+	// 信号预存命中（prefetch 类段被真实播放服务并转正）。
+	PrefetchHitRequests int64 `json:"prefetch_hit_requests"`
+	PrefetchHitSegments int64 `json:"prefetch_hit_segments"`
+	PrefetchCapDrops    int64 `json:"prefetch_cap_drops"`
 }
 
 // MaxBytesStore 是 SystemConfig 字符串读口（relay_hot_cache_max_bytes）。
@@ -82,6 +90,9 @@ type writeItem struct {
 	data     []byte
 	total    int64
 	gen      int64
+	// prefetch=true 表示信号预存类（淘汰优先、子额度记账）；
+	// false 是真播写穿类（played）。
+	prefetch bool
 	barrier  chan struct{} // 非 nil 时是 flush 栅栏
 }
 
@@ -122,18 +133,36 @@ type HotCache struct {
 	// 在飞的冷启句柄，并发冷请求共用同一条流（single-flight）。
 	coldMu     sync.Mutex
 	coldStarts map[string]*coldStart
+
+	// 预存子额度热读缓存（relay_hot_cache_prefetch_max_bytes，
+	// 与 MaxBytes 同款 60 秒进程内缓存）。
+	pfCapMu     sync.Mutex
+	pfCapValue  int64
+	pfCapAt     time.Time
+	pfCapCached bool
+
+	// 分段类别记账（hotcache_class.go）：prefetch 类段集合
+	// （identity → idx → 预存时刻 unix 秒），落盘 segclass.json；
+	// pfBytes 是 prefetch 类在盘总字节（懒扫描初始化后纯增量）。
+	classMu     sync.Mutex
+	classByID   map[string]map[int64]int64
+	classLoaded map[string]bool
+	pfBytes     int64
+	pfBytesInit bool
 }
 
 // NewHotCache 建池。store 为 nil 时 max_bytes 恒回默认 20GiB。
 func NewHotCache(cfg Config, store MaxBytesStore) *HotCache {
 	return &HotCache{
-		cfg:        cfg,
-		store:      store,
-		gens:       make(map[string]genEntry),
-		pfInflight: make(map[string]*prefetchTask),
-		pfSem:      make(chan struct{}, cfg.PrefetchConcurrency),
-		segClaims:  make(map[string][]*segClaim),
-		coldStarts: make(map[string]*coldStart),
+		cfg:         cfg,
+		store:       store,
+		gens:        make(map[string]genEntry),
+		pfInflight:  make(map[string]*prefetchTask),
+		pfSem:       make(chan struct{}, cfg.PrefetchConcurrency),
+		segClaims:   make(map[string][]*segClaim),
+		coldStarts:  make(map[string]*coldStart),
+		classByID:   make(map[string]map[int64]int64),
+		classLoaded: make(map[string]bool),
 	}
 }
 
@@ -177,18 +206,21 @@ func (h *HotCache) MaxBytes() int64 {
 // Stats 返回统计快照。
 func (h *HotCache) Stats() Stats {
 	return Stats{
-		HitRequests:     h.stats.HitRequests.Load(),
-		HitBytes:        h.stats.HitBytes.Load(),
-		MissRequests:    h.stats.MissRequests.Load(),
-		SegmentsWritten: h.stats.SegmentsWritten.Load(),
-		SegmentsDropped: h.stats.SegmentsDropped.Load(),
-		SegmentsEvicted: h.stats.SegmentsEvicted.Load(),
-		PrefetchFetched: h.stats.PrefetchFetched.Load(),
-		PrefetchBytes:   h.stats.PrefetchBytes.Load(),
-		PrefetchBlocks:  h.stats.PrefetchBlocks.Load(),
-		PrefetchFetchMs: h.stats.PrefetchFetchMs.Load(),
-		PartialRequests: h.stats.PartialRequests.Load(),
-		PartialBytes:    h.stats.PartialBytes.Load(),
+		HitRequests:         h.stats.HitRequests.Load(),
+		HitBytes:            h.stats.HitBytes.Load(),
+		MissRequests:        h.stats.MissRequests.Load(),
+		SegmentsWritten:     h.stats.SegmentsWritten.Load(),
+		SegmentsDropped:     h.stats.SegmentsDropped.Load(),
+		SegmentsEvicted:     h.stats.SegmentsEvicted.Load(),
+		PrefetchFetched:     h.stats.PrefetchFetched.Load(),
+		PrefetchBytes:       h.stats.PrefetchBytes.Load(),
+		PrefetchBlocks:      h.stats.PrefetchBlocks.Load(),
+		PrefetchFetchMs:     h.stats.PrefetchFetchMs.Load(),
+		PartialRequests:     h.stats.PartialRequests.Load(),
+		PartialBytes:        h.stats.PartialBytes.Load(),
+		PrefetchHitRequests: h.stats.PrefetchHitRequests.Load(),
+		PrefetchHitSegments: h.stats.PrefetchHitSegments.Load(),
+		PrefetchCapDrops:    h.stats.PrefetchCapDrops.Load(),
 	}
 }
 
@@ -424,11 +456,13 @@ func (h *HotCache) NoteValidators(identity string, totalSize int64, etag, lastMo
 }
 
 // Invalidate 对齐 invalidate()：代际 +1 ＋删整个身份目录。
+// 预存类别记账随目录一并清（hotcache_class.go 的 clearClass）。
 func (h *HotCache) Invalidate(identity string) {
 	if identity == "" {
 		return
 	}
 	h.bumpGeneration(identity)
+	h.clearClass(identity)
 	_ = os.RemoveAll(h.identityDir(identity))
 }
 
@@ -831,9 +865,23 @@ func diskFreeBytes(path string) (uint64, error) {
 	return st.Bavail * uint64(st.Bsize), nil
 }
 
-// SubmitSegment 对齐 submit_segment()：非阻塞投递；未启用/容量 0/
-// 长度不符/磁盘护栏/队列满 → 丢弃计数回 false。gen<0 表示用当前代际。
+// SubmitSegment 对齐 submit_segment()：真播写穿类（played）。
 func (h *HotCache) SubmitSegment(identity string, idx int64, data []byte, totalSize, gen int64) bool {
+	return h.submitSegmentClass(identity, idx, data, totalSize, gen, false)
+}
+
+// SubmitSegmentPrefetch 是信号预存类的投递口：在 SubmitSegment 的
+// 全部守卫之外再过预存子额度（relay_hot_cache_prefetch_max_bytes，
+// 0=停写预存）；超额丢弃并记 PrefetchCapDrops。played 类不经此口、
+// 不受子额度影响。
+func (h *HotCache) SubmitSegmentPrefetch(identity string, idx int64, data []byte, totalSize, gen int64) bool {
+	return h.submitSegmentClass(identity, idx, data, totalSize, gen, true)
+}
+
+// submitSegmentClass 是两类共用的投递实现（原 submit_segment
+// 口径）：非阻塞投递；未启用/容量 0/长度不符/磁盘护栏/队列满 →
+// 丢弃计数回 false。gen<0 表示用当前代际。
+func (h *HotCache) submitSegmentClass(identity string, idx int64, data []byte, totalSize, gen int64, prefetch bool) bool {
 	if identity == "" || len(data) == 0 {
 		return false
 	}
@@ -842,6 +890,17 @@ func (h *HotCache) SubmitSegment(identity string, idx int64, data []byte, totalS
 	}
 	if int64(len(data)) != SegmentExpectedLen(totalSize, idx) {
 		return false
+	}
+	if prefetch {
+		capBytes := h.PrefetchMaxBytes()
+		if capBytes <= 0 {
+			h.stats.PrefetchCapDrops.Add(1)
+			return false
+		}
+		if h.PrefetchBytesTotal()+int64(len(data)) > capBytes {
+			h.stats.PrefetchCapDrops.Add(1)
+			return false
+		}
 	}
 	if free, err := diskFreeBytes(h.cfg.HotCacheDir); err == nil {
 		if free < h.cfg.HotCacheMinFreeBytes {
@@ -856,7 +915,7 @@ func (h *HotCache) SubmitSegment(identity string, idx int64, data []byte, totalS
 	}
 	cp := make([]byte, len(data))
 	copy(cp, data)
-	item := writeItem{identity: identity, idx: idx, data: cp, total: totalSize, gen: gen}
+	item := writeItem{identity: identity, idx: idx, data: cp, total: totalSize, gen: gen, prefetch: prefetch}
 	select {
 	case h.writeCh <- item:
 		return true
@@ -924,11 +983,15 @@ func (h *HotCache) writeOne(item writeItem) {
 	_ = os.Chtimes(path, now, now)
 	h.addTotal(int64(len(item.data)) - oldSize)
 	h.stats.SegmentsWritten.Add(1)
+	// 类别记账在段落盘后、淘汰前：淘汰要按本段的最新类别决策。
+	h.noteSegmentClass(item.identity, item.idx, int64(len(item.data)), item.prefetch)
 	h.evictIfNeeded()
 }
 
-// evictIfNeeded 对齐 _evict_if_needed()：仅写路径串行调用；按 mtime
-// 从旧到新 unlink 到 cap 的 95%。
+// evictIfNeeded 对齐 _evict_if_needed() 的触发与目标（超 cap 淘到
+// 95%），但淘汰顺序按信号预存的类别口径改两段式：先淘 prefetch 类
+// （mtime 旧→新），不够再淘 played 类（mtime 旧→新）——预存段绝不
+// 挤掉真播过的段。仅写路径串行调用。
 func (h *HotCache) evictIfNeeded() {
 	capBytes := h.MaxBytes()
 	if capBytes <= 0 {
@@ -940,22 +1003,55 @@ func (h *HotCache) evictIfNeeded() {
 	}
 	target := capBytes * evictTargetPercent / 100
 	type entry struct {
-		mtime time.Time
-		size  int64
-		path  string
+		mtime    time.Time
+		size     int64
+		path     string
+		identity string
+		idx      int64
+		prefetch bool
 	}
 	var entries []entry
 	root := h.cfg.HotCacheDir
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err == nil && !info.IsDir() {
-			name := info.Name()
-			if strings.HasPrefix(name, "seg-") && strings.HasSuffix(name, ".bin") {
-				entries = append(entries, entry{mtime: info.ModTime(), size: info.Size(), path: path})
-			}
+	dirs, _ := os.ReadDir(root)
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
 		}
-		return nil
+		dirPath := filepath.Join(root, d.Name())
+		// 本目录的 prefetch 类集合（segclass.json 自带身份串）。
+		pf := h.readClassFile(dirPath)
+		files, _ := os.ReadDir(dirPath)
+		for _, f := range files {
+			name := f.Name()
+			if f.IsDir() || !strings.HasPrefix(name, "seg-") || !strings.HasSuffix(name, ".bin") {
+				continue
+			}
+			info, err := f.Info()
+			if err != nil {
+				continue
+			}
+			idx, perr := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(name, "seg-"), ".bin"), 10, 64)
+			if perr != nil {
+				continue
+			}
+			e := entry{mtime: info.ModTime(), size: info.Size(),
+				path: filepath.Join(dirPath, name), idx: idx}
+			if pf != nil {
+				if _, ok := pf.segs[idx]; ok {
+					e.prefetch = true
+					e.identity = pf.identity
+				}
+			}
+			entries = append(entries, e)
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].prefetch != entries[j].prefetch {
+			return entries[i].prefetch // prefetch 类整组在前
+		}
+		return entries[i].mtime.Before(entries[j].mtime)
 	})
-	sort.Slice(entries, func(i, j int) bool { return entries[i].mtime.Before(entries[j].mtime) })
+	affected := map[string]bool{}
 	for _, e := range entries {
 		if total <= target {
 			break
@@ -964,6 +1060,13 @@ func (h *HotCache) evictIfNeeded() {
 			total -= e.size
 			h.addTotal(-e.size)
 			h.stats.SegmentsEvicted.Add(1)
+			if e.prefetch && e.identity != "" {
+				h.noteEvictedPrefetch(e.identity, e.idx, e.size)
+				affected[e.identity] = true
+			}
 		}
+	}
+	for identity := range affected {
+		h.persistClass(identity)
 	}
 }
