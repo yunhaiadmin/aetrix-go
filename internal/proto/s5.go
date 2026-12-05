@@ -1020,7 +1020,12 @@ func (s *Server) eligibleTeamRow(ctx context.Context, userID int64) (*teamTraffi
 	if err == nil && ownerTeamExists {
 		return nil, false
 	}
-	return scan(`SELECT `+cols+` FROM teams t JOIN team_members m ON m.team_id = t.id
+	// L-062：JOIN 形态下 id 在 teams/team_members 两表都有，裸 id
+	// 二义 100% 报错（错误被吞→成员误判无团队）；列一律 t. 限定。
+	// 其余列（owner_id/status/plan_*）逐字核对仅 teams 有，不二义，
+	// 一并限定防 team_members 后续加列再撞名。
+	return scan(`SELECT t.id, t.owner_id, t.status, t.plan_traffic_bytes, t.plan_period_anchor_day, t.plan_started_at, t.plan_expires_at
+		FROM teams t JOIN team_members m ON m.team_id = t.id
 		WHERE m.user_id = $1 AND t.status != 'dissolved' LIMIT 1`, userID)
 }
 
