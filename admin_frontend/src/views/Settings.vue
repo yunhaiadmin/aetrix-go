@@ -3519,23 +3519,15 @@ watch(
   align-items: center;
   gap: 6px;
   padding: 5px 12px;
-  /* ax 口径 · 玻璃胶囊（同 SectionCard 玻璃栈）：半透底 + blur/saturate + 玻璃边 + 内高光 */
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-full);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  background: var(--au-surface-2);
   color: var(--au-text-2);
   font: inherit;
   font-size: var(--ax-fs-aux-sm);
   cursor: pointer;
   transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .group-chip {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 .group-chip:hover { border-color: var(--au-border-strong); color: var(--au-text); }
 .group-chip:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
@@ -3553,18 +3545,10 @@ html[data-theme='light'] .group-chip {
   line-height: 1;
   padding: 2px 6px;
   border-radius: var(--au-r-full);
-  /* ax 口径 · 玻璃胶囊（同 SectionCard 玻璃栈）：半透底 + blur/saturate + 玻璃边 + 内高光 */
-  border: 1px solid var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
+  background: var(--au-surface-2);
   color: var(--au-text-3);
-}
-html[data-theme='light'] .chip-adv {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 /* 全局保存条：吸顶容器内，有未保存改动时才出现；改了任何一处只在这里点一次 */
 .savebar {
@@ -3576,15 +3560,8 @@ html[data-theme='light'] .chip-adv {
   margin-bottom: 6px;
   border: 1px solid var(--au-primary-border);
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈：底走玻璃、描边保留主色（语义不变） */
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .savebar {
-  background: var(--ax-glass-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  /* 设计稿口径 · 实色平面：实色底、描边保留主色（语义不变） */
+  background: var(--au-surface-2);
 }
 .savebar-text { font-size: var(--ax-fs-aux); color: var(--au-text-2); }
 .savebar-text strong { color: var(--au-primary); }
@@ -3699,22 +3676,14 @@ html[data-theme='light'] .savebar {
   width: 100%;
   text-align: left;
   padding: 16px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-lg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
   cursor: pointer;
   font: inherit;
   color: inherit;
   transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .cap-card {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .cap-card:hover { border-color: var(--au-border-strong); }
 .cap-card:active { transform: scale(0.98); }

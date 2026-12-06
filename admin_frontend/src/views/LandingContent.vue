@@ -375,7 +375,7 @@ onMounted(load)
 .landing-status {
   margin: 0;
   font-size: var(--ax-fs-caption);
-  color: var(--el-text-color-secondary);
+  color: var(--au-text-3);
 }
 
 .fld {
@@ -392,7 +392,7 @@ onMounted(load)
 .fld-label {
   font-size: var(--ax-fs-caption);
   font-weight: 600;
-  color: var(--el-text-color-regular);
+  color: var(--au-text-2);
 }
 
 .fld-narrow {
@@ -417,7 +417,7 @@ onMounted(load)
 }
 
 .card-block {
-  border-top: 1px solid var(--el-border-color-lighter);
+  border-top: 1px solid #252831;
   padding-top: 16px;
   margin-top: 8px;
 }

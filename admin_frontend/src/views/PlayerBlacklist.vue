@@ -365,7 +365,7 @@ async function restoreDefault() {
 .pb-rule {
   padding-bottom: 16px;
   margin-bottom: 16px;
-  border-bottom: 1px solid var(--au-border);
+  border-bottom: 1px solid #252831;
 }
 .pb-rule-head {
   display: flex;

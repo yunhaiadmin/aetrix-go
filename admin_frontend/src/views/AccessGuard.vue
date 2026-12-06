@@ -473,7 +473,7 @@ const testSummary = computed(() => {
 .ag-block {
   padding-bottom: 18px;
   margin-bottom: 18px;
-  border-bottom: 1px solid var(--au-border);
+  border-bottom: 1px solid #252831;
 }
 .ag-block:last-of-type { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
 .ag-block-head {
@@ -519,15 +519,8 @@ const testSummary = computed(() => {
   padding: 8px 12px;
   border-radius: var(--au-r-md);
   border: 1px solid var(--au-warning-border);
-  /* ax 口径 · 玻璃栈：底走玻璃、描边保留警告色（语义不变） */
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .ag-risk {
-  background: var(--ax-glass-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  /* 设计稿口径 · 实色平面：实色底、描边保留警告色（语义不变） */
+  background: var(--au-surface-2);
 }
 .ag-hint-inline { margin: 0; }
 .ag-mode {
@@ -564,18 +557,10 @@ html[data-theme='light'] .ag-risk {
 .ag-result {
   margin-top: 12px;
   padding: 12px 14px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .ag-result {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  background: var(--au-surface-2);
 }
 .ag-result.is-blocked { border-color: var(--au-danger-border); }
 .ag-result-head {
