@@ -9,6 +9,7 @@ package enrich
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -748,6 +749,88 @@ func (e *Env) FieldRefillRecovery(ctx context.Context) int {
 	return n
 }
 
+// studiosBackfillKey 是 studios 存量回填的 id 水位键
+// （system_configs）：只前进不后退，每条候选至多被本通道翻
+// 一次；运维把该键置 0 可整表重跑一轮。
+const studiosBackfillKey = "studios_backfill_max_id"
+
+// studiosBackfillBatch 是单轮回捞上限（与 FieldRefillRecovery
+// 的 2000 同口径）：翻 pending 后由认领批（ENRICH_BATCH）与
+// TMDB 客户端限流自然定速，本处不再另造节流。
+const studiosBackfillBatch = 2000
+
+// StudiosBackfillRecovery 是 2026-12-07 播出平台治本的存量
+// 回填通道。病根：TMDB production_companies 此前从不落
+// studios 列（全站仅 NFO 来源的百余条有值），存量里「有
+// tmdb_id、studios 为空」的 done 条目靠本通道按 id 水位分批
+// 翻回 pending，让常规 enrich 一轮把公司名只填空写回（详情
+// 落库门 detailsNeededFor 已含 studios 缺失；写入 FillStudios）。
+// 写回经 SaveItem bump date_modified，facet 同步（janitor 的
+// FacetsResyncModified 按 date_modified 水位重扫分类列）随之
+// 重建 kind='studio' 的 facet 行，无需另加触发点。
+//
+// 开关 enrich_studios_backfill 默认关：上线后由运维置 1 触发，
+// 按「studios 有值条数 / studio facet 行数」前后计数验收。
+// 水位与翻状态同事务提交：TMDB 侧确无公司的条目也只会被翻
+// 一次，不会轮轮重捞烧配额；翻状态的 UPDATE 再叠一层
+// done+studios 空的守卫，水位万一回退也不会重复翻已入队条目。
+// 不动 enrich_field_refill_done（那是字段完整度回填的一次性
+// 标记，本通道的候选八成已置 true，借用会漏掉大半存量）。
+func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
+	if e.Sys == nil || !e.Tuning.Flag(ctx, "enrich_studios_backfill") {
+		return 0
+	}
+	var watermark int64
+	if raw, err := e.Sys.Get(ctx, studiosBackfillKey, "0"); err == nil {
+		watermark, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	}
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE id > $1 AND enrich_status='done' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE
+		  AND item_type IN ('movie','series')
+		  AND tmdb_id IS NOT NULL AND btrim(tmdb_id) <> ''
+		  AND (studios IS NULL OR btrim(studios) = '')
+		ORDER BY id ASC LIMIT $2`, watermark, studiosBackfillBatch)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tx, err := e.Pool.Begin(ctx)
+	if err != nil {
+		return 0
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=-10
+		WHERE id = ANY($1) AND enrich_status='done'
+		  AND (studios IS NULL OR btrim(studios)='')`, ids)
+	if err != nil {
+		return 0
+	}
+	if err := e.Sys.SetTx(ctx, tx, studiosBackfillKey,
+		strconv.FormatInt(ids[len(ids)-1], 10),
+		"studios 存量回填 id 水位（enrich janitor）"); err != nil {
+		return 0
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich studios 存量回填入队", "n", n,
+			"watermark", ids[len(ids)-1])
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
 // ---------- 启动洪水抑制 ----------
 
 // SuppressFlood 对应 _suppress_flood：已绑定但从未真刮的 pending 行翻 done。
@@ -821,6 +904,12 @@ func (e *Env) JanitorRound(ctx context.Context, round int64) {
 			defer func() { _ = recover() }()
 			if n := e.FieldRefillRecovery(ctx); n > 0 {
 				e.Log.Info("enrich janitor P5 回捞", "n", n)
+			}
+		}()
+		func() {
+			defer func() { _ = recover() }()
+			if n := e.StudiosBackfillRecovery(ctx); n > 0 {
+				e.Log.Info("enrich janitor studios 回填", "n", n)
 			}
 		}()
 	}

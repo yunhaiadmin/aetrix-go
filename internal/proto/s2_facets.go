@@ -165,6 +165,15 @@ func (s *Server) namedItems(ctx context.Context, kind string, names []string) na
 		if tag, ok := s.shared.FacetCoverTag(ctx, kind, name); ok {
 			imageTags["Primary"] = tag
 		}
+		// Backdrop 同口径宣告（2026-12-07 治本补）：派生得出
+		// 横图时发 BackdropImageTags，宽卡客户端据此向图片
+		// 端点取服务端借图（facetCoverItem 对 Backdrop 按
+		// backdropID 出图）；此前恒发空数组，宽卡只能拿分区
+		// 条目自行拼贴。无可用横图时维持空数组。
+		backdropTags := []any{}
+		if tag, ok := s.shared.FacetCoverBackdropTag(ctx, kind, name); ok {
+			backdropTags = []any{tag}
+		}
 		items = append(items, namedItem{
 			Name:              name,
 			ServerID:          serverID,
@@ -172,7 +181,7 @@ func (s *Server) namedItems(ctx context.Context, kind string, names []string) na
 			Type:              kind,
 			MediaType:         "Unknown",
 			ImageTags:         imageTags,
-			BackdropImageTags: []any{},
+			BackdropImageTags: backdropTags,
 			ImageBlurHashes:   map[string]any{},
 			UserData: namedUserData{
 				PlaybackPositionTicks: 0,

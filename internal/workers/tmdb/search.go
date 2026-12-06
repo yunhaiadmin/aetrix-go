@@ -547,3 +547,30 @@ func GenresFromDetails(data map[string]any) []string {
 	}
 	return out
 }
+
+// StudiosFromDetails 从详情载荷提取出品公司名
+// （production_companies[].name）：strip、去空、去重保序。
+// 详情主载荷自带该字段，不需要 append_to_response 追加请求。
+// 与 GenresFromDetails 的差异：公司无本地 id→名映射表，不做
+// id 回退；数量不设上限（落库侧按整名粒度截断总长）。
+func StudiosFromDetails(data map[string]any) []string {
+	if data == nil {
+		return nil
+	}
+	raw, _ := data["production_companies"].([]any)
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range raw {
+		cm, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := cm["name"].(string)
+		name = strings.TrimSpace(name)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}

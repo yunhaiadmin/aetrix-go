@@ -44,6 +44,7 @@ var tuningSpecs = []tuningSpec{
 	{"enrich_failed_max_reschedules", "", "3", "int", intp(1), false},
 	{"enrich_failed_auto_reschedule", "", "1", "flag1", nil, false},
 	{"enrich_field_completeness", "", "1", "flag1", nil, false},
+	{"enrich_studios_backfill", "", "0", "flag1", nil, false},
 }
 
 // Tuning 是参数面的带缓存读取器。

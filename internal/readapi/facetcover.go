@@ -2,6 +2,8 @@ package readapi
 
 import (
 	"context"
+	"os"
+	"strconv"
 	"strings"
 )
 
@@ -35,17 +37,24 @@ func (r *facetCoverRow) hasBackdrop() bool {
 }
 
 // facetCover 是挑选结果：primary/backdrop 各自的借图条目 id
-// （0 = 无），tag 是 Primary 的 ImageTag（primaryID > 0 时非空）。
+// （0 = 无），tag 是 Primary 的 ImageTag（primaryID > 0 时非空），
+// backdropTag 是 Backdrop 的 ImageTag（backdropID > 0 时非空，
+// 由 backdrop 借图条目自身的横图资产派生，与图片端点对
+// Backdrop 的挑选（facetCoverItem 按 backdropID 出图）对齐——
+// 此前命名项从不宣告 BackdropImageTags，宽卡客户端拿不到
+// 服务端宽图只能自行拼贴，2026-12-02 的派生封面在宽卡路径
+// 上从未生效，2026-12-07 治本补齐）。
 type facetCover struct {
-	primaryID  int64
-	backdropID int64
-	tag        string
+	primaryID   int64
+	backdropID  int64
+	tag         string
+	backdropTag string
 }
 
 // pickFacetCoverRows 从成员行（已按分区口径排序）挑派生封面。
 // 纯函数：合并副本（merged_into_id 指向同集内条目）不作代表；
 // 副本的原条不在集内时副本自己可以作代表。
-func pickFacetCoverRows(rows []*facetCoverRow, tagOf func(*facetCoverRow) string) facetCover {
+func pickFacetCoverRows(rows []*facetCoverRow, tagOf, backdropTagOf func(*facetCoverRow) string) facetCover {
 	inSet := make(map[int64]bool, len(rows))
 	for _, r := range rows {
 		inSet[r.id] = true
@@ -61,12 +70,33 @@ func pickFacetCoverRows(rows []*facetCoverRow, tagOf func(*facetCoverRow) string
 		}
 		if out.backdropID == 0 && r.hasBackdrop() {
 			out.backdropID = r.id
+			out.backdropTag = backdropTagOf(r)
 		}
 		if out.primaryID != 0 && out.backdropID != 0 {
 			break
 		}
 	}
 	return out
+}
+
+// backdropKey 对齐 posterKey 的横图版：本地落盘横图按文件
+// mtime、否则远程 URL，作为 facetBackdropTag 的派生输入。
+func (s *Server) backdropKey(r *facetCoverRow) string {
+	backdropPath := strings.TrimSpace(strVal(r.backdropPath))
+	remote := strings.TrimSpace(strVal(r.backdropImageURL))
+	if backdropPath != "" && s.isCachedPath(backdropPath) {
+		if st, err := os.Stat(backdropPath); err == nil && st.Mode().IsRegular() {
+			return "file:" + strconv.FormatInt(st.ModTime().Unix(), 10)
+		}
+	}
+	return "url:" + remote
+}
+
+// facetBackdropTag 是 Backdrop 的 ImageTag：与 Primary 的
+// virtualCoverTag("borrow", …) 同形态（vb- 前缀 + md5 前 12
+// 位），派生输入换成借图条目的横图资产（guid|backdropKey）。
+func (s *Server) facetBackdropTag(r *facetCoverRow) string {
+	return "vb-" + md5hex(r.guid+"|"+s.backdropKey(r))[:12]
 }
 
 // facetCoverFor 解析并缓存 facet 项的派生封面（TTL 与库派生
@@ -127,6 +157,8 @@ func (s *Server) resolveFacetCover(ctx context.Context, kind, name string) facet
 	}
 	return pickFacetCoverRows(list, func(r *facetCoverRow) string {
 		return s.virtualCoverTag("borrow", &r.coverRow)
+	}, func(r *facetCoverRow) string {
+		return s.facetBackdropTag(r)
 	})
 }
 
