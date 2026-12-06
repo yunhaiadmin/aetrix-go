@@ -219,7 +219,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 /* 面板：弹窗面板一律实色（用户定版）——实色底 var(--au-surface)、普通边与柔影，
-   不用半透玻璃、不加 backdrop-filter；遮罩只留半透暗色 --au-scrim、不加 blur。 */
+   不用半透玻璃、不加背景模糊；遮罩只留半透暗色 --au-scrim。 */
 .cmd-panel {
   width: min(620px, 100%);
   max-height: 70vh;

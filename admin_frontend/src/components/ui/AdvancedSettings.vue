@@ -77,15 +77,10 @@ const chevronCls = computed(() => ({ 'is-open': open.value }))
 <style scoped>
 .au-advanced {
   margin-top: 12px;
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-lg);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .au-advanced {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
 }
 
 .au-advanced__head {

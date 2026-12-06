@@ -147,6 +147,4 @@
 @media (hover: none) and (pointer: coarse) {
   .admin-layout .admin-content .el-button--small { min-height: 32px; }
   .admin-layout .admin-content .el-table .el-button--small { min-height: 32px; }
-  .admin-layout .sidebar .nav-item,
-  .admin-layout .sidebar .nav-group-head { min-height: 46px; }
 }

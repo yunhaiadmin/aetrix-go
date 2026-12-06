@@ -15,11 +15,14 @@
  * - 已支付订单 = economy 的 today_paid_count，注脚待支付 = orders.pending；
  * - 当前播放 = playback.now_playing 条数，注脚活跃会话 = overview.emby.active_sessions；
  * - 待办四行：工单 open / 求片 pending / 订单 pending 走 overview+economy，
- *   识别审查 pending 走审查队列接口的 total；
+ *   识别审查 pending 走审查队列接口的 total；每行「最早等待」由各队列列表
+ *   接口按创建时间倒序分页取末行聚合（求片列表有 200 条上限且计数口径
+ *   对不上时不下结论），拿不到就不显示，绝不编数；
  * - 系统状态：ops.health + probe（扫描队列）/ enrich（刮削任务）/ disk（存储）。
  *   扫描与刮削队列接口只给待处理数与速率、没有总量分母，量表条无真实
  *   比例可画，故这两条只显数字不画条；存储有真实百分比，照稿画条；
- * - 最近动态 = 操作日志最近 4 条（fetchLogs）。
+ * - 最近动态 = 操作日志最近 4 条（fetchLogs）；操作列走前端中文映射表
+ *   （ACTION_LABELS，未知动作码回退原文），对象列走 TARGET_TYPE_LABELS。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -27,8 +30,9 @@ import { AlertTriangle, ListChecks, Search } from 'lucide-vue-next'
 import {
   fetchOverview, fetchPlaybackStats,
   fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
+  fetchTickets, fetchMediaSeeks,
   type DashboardAggregate, type DashboardOps } from '@/api/admin'
-import { fetchEconomyStats, type EconomyStats } from '@/api/economy'
+import { fetchEconomyStats, fetchEconomyOrders, type EconomyStats } from '@/api/economy'
 import type { OverviewStats, PlaybackStats, TrendStats, AdminLogRow } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { parseServerTime } from '@/utils/serverTime'
@@ -118,6 +122,102 @@ async function loadIdentifyCount() {
   }
 }
 
+// ==================== 待办「最早等待」（前端聚合，只用真值） ====================
+
+/** 四个队列各自最老一条的创建时间（原始字符串）；拿不到 / 无待办为 null */
+const oldestByKey = ref<Record<string, string | null>>({})
+
+function minCreatedAt(values: (string | null | undefined)[]): string | null {
+  let best: string | null = null
+  let bestMs = Number.POSITIVE_INFINITY
+  for (const v of values) {
+    if (!v) continue
+    const ms = parseServerTime(v).getTime()
+    if (Number.isNaN(ms)) continue
+    if (ms < bestMs) {
+      bestMs = ms
+      best = v
+    }
+  }
+  return best
+}
+
+/** 工单：列表按 created_at DESC, id DESC 全序分页，末行（offset = total-1）即最老 */
+async function oldestOpenTicket(): Promise<string | null> {
+  try {
+    const first = await fetchTickets({ status_filter: 'open', limit: 1, offset: 0 })
+    if (Array.isArray(first)) return minCreatedAt(first.map((t) => t.created_at))
+    if (!first.total) return null
+    const last = await fetchTickets({ status_filter: 'open', limit: 1, offset: first.total - 1 })
+    const rows = Array.isArray(last) ? last : last.tickets
+    return rows[0]?.created_at ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 求片：管理列表不带状态过滤、按创建时间倒序且有 200 条硬上限（全服口径
+ * realm_id=0）。只有未触上限（返回不足 200 条 = 集合完整）且前端过滤出的
+ * pending 数与总览计数一致时，min(created_at) 才是真值；否则不下结论。
+ */
+async function oldestPendingSeek(): Promise<string | null> {
+  try {
+    const list = await fetchMediaSeeks({ realm_id: 0 })
+    if (!Array.isArray(list) || list.length >= 200) return null
+    const pending = list.filter((s) => s.status === 'pending')
+    const expected = overview.value?.media_seeks.pending ?? null
+    if (expected != null && expected !== pending.length) return null
+    return minCreatedAt(pending.map((s) => s.created_at))
+  } catch {
+    return null
+  }
+}
+
+/** 订单：列表按 created_at DESC NULLS LAST 分页，末行 created_at 即最小值（同刻并列同值） */
+async function oldestPendingOrder(): Promise<string | null> {
+  try {
+    const first = await fetchEconomyOrders({ status_filter: 'pending', limit: 1, offset: 0 })
+    if (!first.total) return null
+    const last = await fetchEconomyOrders({ status_filter: 'pending', limit: 1, offset: first.total - 1 })
+    return last.orders[0]?.created_at ?? null
+  } catch {
+    return null
+  }
+}
+
+/** 识别审查：列表按 created_at DESC, id DESC 分页，最后一页末条即最老 */
+async function oldestPendingIdentify(): Promise<string | null> {
+  try {
+    const first = await fetchIdentifyReviewTasks('pending', 1, 1)
+    if (!first.total) return null
+    const last = await fetchIdentifyReviewTasks('pending', first.total, 1)
+    return last.items[0]?.created_at ?? null
+  } catch {
+    return null
+  }
+}
+
+/** 四个队列互相独立：任一失败只让自己那行不显示「最早等待」 */
+async function loadOldest() {
+  const [tickets, seeks, orders, identify] = await Promise.all([
+    oldestOpenTicket(),
+    oldestPendingSeek(),
+    oldestPendingOrder(),
+    oldestPendingIdentify(),
+  ])
+  oldestByKey.value = { tickets, seeks, orders, identify }
+}
+
+/** 待办行描述：有计数且拿到最老时间时补「· 最早 x 前」（设计稿行形态） */
+function todoDesc(key: string, base: string, count: number | null): string {
+  if (count == null || count <= 0) return base
+  const oldest = oldestByKey.value[key]
+  if (!oldest) return base
+  const rel = relTime(oldest)
+  return rel ? `${base} · 最早 ${rel}` : base
+}
+
 /**
  * 首屏：优先走聚合接口，失败则回退逐个调用（概览/播放/经营/趋势）。
  * 任一形态下各区块的失败兜底语义保持一致：失败的那几项在顶部点名并给「重试」。
@@ -128,6 +228,7 @@ async function loadAll() {
   void loadIdentifyCount()
   if (await loadAggregate()) {
     updatedAt.value = new Date()
+    void loadOldest()
     return
   }
   const failed: string[] = []
@@ -146,6 +247,7 @@ async function loadAll() {
     failedParts.value = failed
     loading.value = false
     updatedAt.value = new Date()
+    void loadOldest()
   }
 }
 
@@ -237,22 +339,22 @@ const todoRows = computed<TodoRow[]>(() => {
   return [
     {
       key: 'tickets', title: '用户工单', glyph: '!',
-      desc: t == null ? '工单数据暂未拿到' : t > 0 ? '有用户等待回复' : '暂无待回复工单',
+      desc: todoDesc('tickets', t == null ? '工单数据暂未拿到' : t > 0 ? '有用户等待回复' : '暂无待回复工单', t),
       count: t, to: '/tickets?status=open', iconTone: 'red',
     },
     {
       key: 'seeks', title: '求片审核', useIcon: 'search',
-      desc: s == null ? '求片数据暂未拿到' : s > 0 ? '新请求等待审核' : '暂无待审求片',
+      desc: todoDesc('seeks', s == null ? '求片数据暂未拿到' : s > 0 ? '新请求等待审核' : '暂无待审求片', s),
       count: s, to: '/media-seek?status=pending', iconTone: 'amber',
     },
     {
       key: 'orders', title: '待支付订单', glyph: '$',
-      desc: o == null ? '订单数据暂未拿到' : o > 0 ? '尚未完成支付' : '暂无待支付订单',
+      desc: todoDesc('orders', o == null ? '订单数据暂未拿到' : o > 0 ? '尚未完成支付' : '暂无待支付订单', o),
       count: o, to: '/orders?status=pending', iconTone: 'blue',
     },
     {
       key: 'identify', title: '媒体识别审查', useIcon: 'list',
-      desc: identifyCount.value == null ? '审查数据暂未拿到' : identifyCount.value > 0 ? '有条目需要人工确认' : '暂无待确认条目',
+      desc: todoDesc('identify', identifyCount.value == null ? '审查数据暂未拿到' : identifyCount.value > 0 ? '有条目需要人工确认' : '暂无待确认条目', identifyCount.value),
       count: identifyCount.value, to: '/identify-review', iconTone: 'blue',
     },
   ]
@@ -342,6 +444,230 @@ const axisDates = computed(() => {
 
 // ==================== 最近动态 ====================
 
+/**
+ * 操作列中文映射：后端动作码 → 大白话。与操作日志页 ACTION_LABELS 同源
+ * （那边未导出，这里同值镜像并补齐后端审计动作全集与点号写法）；
+ * 未知动作码回退原文，不吞数据。
+ */
+const ACTION_LABELS: Record<string, string> = {
+  // 操作日志页既有口径
+  admin_change_password: '修改管理员密码',
+  update_user: '更新用户',
+  reset_user_password: '重置用户密码',
+  send_user_message: '发送用户消息',
+  broadcast_message: '全站广播',
+  create_registration_codes: '生成注册码',
+  update_registration_code: '更新注册码',
+  set_registration_mode: '设置注册模式',
+  create_announcement: '发布公告',
+  update_announcement: '更新公告',
+  delete_announcement: '删除公告',
+  update_ticket: '更新工单',
+  reply_ticket: '回复工单',
+  update_media_seek: '审核求片',
+  grant_subscription: '授予订阅',
+  extend_subscription: '延长订阅',
+  economy_create_plan: '新建套餐',
+  economy_update_plan: '修改套餐',
+  economy_delete_plan: '删除套餐',
+  economy_create_package: '新建充值包',
+  economy_update_package: '修改充值包',
+  economy_delete_package: '删除充值包',
+  economy_create_exchange_codes: '生成兑换码',
+  economy_update_exchange_code: '修改兑换码',
+  economy_mark_order_paid: '人工补单',
+  economy_update_settings: '修改经济设置',
+  // 经济 / 订单 / 钱包
+  economy_refund_order: '订单退款',
+  economy_close_order: '关闭订单',
+  economy_create_coupons: '生成优惠券',
+  economy_update_coupon: '修改优惠券',
+  economy_delete_coupon: '删除优惠券',
+  economy_coupon_settings: '修改优惠券设置',
+  wallet_adjust: '钱包调账',
+  wallet_update_settings: '更新钱包设置',
+  wallet_retry_rebate_reversal: '重试返利撤回',
+  wallet_waive_rebate_reversal: '免除返利撤回',
+  invite_promoter_update: '更新邀请推广设置',
+  invite_rebate_settle: '结算邀请返利',
+  invite_trial_policy_update: '更新邀请试用策略',
+  generate_invitation_codes: '生成邀请码',
+  update_invitation_code: '更新邀请码',
+  revoke_invitation_codes: '吊销邀请码',
+  // 管理员 / 账号 / 安全
+  admin_grant: '授予管理员',
+  admin_update: '更新管理员',
+  admin_revoke: '撤销管理员',
+  admin_logout: '管理员退出登录',
+  admin_magic_login: '免登链接登录',
+  admin_magic_link_generate: '生成免登链接',
+  admin_magic_link_disable: '停用免登链接',
+  admin_magic_frontend_handoff: '免登交接',
+  login_lockout_update_config: '更新登录锁定配置',
+  user_passkey_revoke: '吊销用户 Passkey',
+  user_totp_reset: '重置用户两步验证',
+  create_api_key: '创建 API Key',
+  update_api_key: '更新 API Key',
+  revoke_api_key: '吊销 API Key',
+  capability_update: '更新功能开关',
+  capability_test: '测试功能开关',
+  // 媒体库（emby 写操作审计中间件）
+  emby_create_library: '新建媒体库',
+  emby_update_library: '更新媒体库',
+  emby_delete_library: '删除媒体库',
+  emby_scan_library: '扫描媒体库',
+  emby_upload_library_cover: '上传库封面',
+  emby_remove_library_cover: '移除库封面',
+  emby_generate_virtual_libraries: '生成虚拟库',
+  emby_run_repair: '运行媒体库修复',
+  emby_scan_cancel: '取消扫描',
+  emby_delete_item: '删除媒体条目',
+  emby_stop_session: '停止播放会话',
+  emby_probe_queue_reset: '重置探测队列',
+  emby_create_mount: '新建挂载',
+  emby_update_mount: '更新挂载',
+  emby_delete_mount: '删除挂载',
+  emby_admin_write: '媒体库写操作',
+  save_emby_server_connection: '保存服务器连接',
+  save_emby_server_name: '保存服务器名称',
+  refresh_ea_mounts_health: '刷新节点健康',
+  // 线路 / 可见范围
+  create_realm_line: '新建线路',
+  update_realm_line: '更新线路',
+  delete_realm_line: '删除线路',
+  reset_realm_line_traffic: '重置线路流量',
+  sync_realm_nodes: '同步线路节点',
+  update_library_scope_default: '更新默认可见范围',
+  update_library_scope_user: '更新用户可见范围',
+  remove_library_scope_user: '移除用户可见范围',
+  // 注册码 / 设备 / 日志
+  generate_registration_codes: '生成注册码',
+  disable_registration_code_batch: '停用整批注册码',
+  delete_registration_code: '删除注册码',
+  update_device: '更新设备',
+  remove_device: '移除设备',
+  revoke_emby_token: '吊销播放令牌',
+  revoke_whitelist_account: '撤销白名单账号',
+  purge_login_logs: '清理登录日志',
+  gdrive_sa_rotate: '轮换云盘子账号',
+  // 内容 / 人物 / 封面
+  person_merge: '合并人物',
+  person_rename: '人物改名',
+  merge_episode_versions: '合并剧集版本',
+  unmerge_version: '拆分版本',
+  unmerge_all_versions: '拆分全部版本',
+  artwork_override_set: '设置图墙覆盖',
+  artwork_override_delete: '删除图墙覆盖',
+  cover_strategy_save: '保存封面策略',
+  cover_mirror_retry: '重试封面镜像',
+  // 治理
+  governance_report_decide: '处置举报',
+  governance_suspension_create: '停权处理',
+  governance_suspension_revoke: '撤销停权',
+  governance_freeze: '冻结账号',
+  governance_freeze_release: '解除冻结',
+  share_guard_policy_update: '更新防共享策略',
+  purge_share_guard_events: '清理防共享事件',
+  access_guard_policy_update: '更新访问拦截策略',
+  access_guard_preview: '预览访问拦截',
+  player_blacklist_update_config: '更新播放器黑名单',
+  // 告警 / 提醒
+  update_alert_rule: '更新告警规则',
+  update_alert_settings: '更新告警设置',
+  ack_alert: '确认告警',
+  send_test_alert: '发送测试告警',
+  run_expiry_reminders: '发送到期提醒',
+  update_expiry_reminder_settings: '更新到期提醒设置',
+  // 插件 / 官网 / 配置
+  plugin_config: '更新插件配置',
+  plugin_install: '安装插件',
+  plugin_uninstall: '卸载插件',
+  plugin_reinstall: '重装插件',
+  plugin_purge_data: '清除插件数据',
+  landing_content_update: '更新官网内容',
+  landing_content_reset: '重置官网内容',
+  privacy_policy_update: '更新隐私政策',
+  site_drawer_config_update: '更新站点抽屉配置',
+  license_update_config: '更新授权配置',
+  license_verify_now: '立即校验授权',
+  // 弹幕 / 热搜 / 其他配置
+  danmaku_update_config: '更新弹幕配置',
+  danmaku_delete_comment: '删除弹幕',
+  danmaku_mute_user: '禁言弹幕用户',
+  danmaku_unmute_user: '解除弹幕禁言',
+  danmu_api_update_lines: '更新弹幕接口线路',
+  search_hot_override_set: '设置热搜覆盖',
+  search_hot_override_reorder: '热搜覆盖排序',
+  search_hot_override_remove: '移除热搜覆盖',
+  search_hot_stats_delete: '删除热搜统计',
+  series_follow_admin_cancel: '取消追剧订阅',
+  team_update_config: '更新团队配置',
+  team_activate_playback: '开通团队播放',
+  transfer_variant_transfer: '转存变体转移',
+  transfer_variant_unbind: '解绑转存变体',
+  stream_path_policies_import: '导入播放路径策略',
+  delivery_plan_update_config: '更新交付计划配置',
+  drive_api_update_config: '更新云盘接口配置',
+  hotlink_update_config: '更新防盗链配置',
+  mount_serving_update_config: '更新挂载供给配置',
+  transfer_update_config: '更新转存配置',
+  softdecode_update_config: '更新软解配置',
+  install_app_update_config: '更新装机应用配置',
+  items_dedup_cache_update_config: '更新去重缓存配置',
+  welfare_config_update: '更新福利配置',
+  // 点号写法（历史数据）
+  'order.refund': '完成退款',
+}
+
+/** 对象列类型中文：与操作日志页 TARGET_TYPE_LABEL 同源，未知回退原文 */
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  user: '用户',
+  web_user: '用户',
+  admin: '管理员',
+  subscription: '订阅',
+  plan: '套餐',
+  package: '充值包',
+  order: '订单',
+  code: '码',
+  registration_code: '注册码',
+  invitation_code: '邀请码',
+  exchange_code: '兑换码',
+  invitation: '邀请',
+  coupon: '优惠券',
+  announcement: '公告',
+  ticket: '工单',
+  media_seek: '求片',
+  media_item: '媒体条目',
+  media_request: '媒体请求',
+  device: '设备',
+  user_device: '用户设备',
+  realm: '服',
+  server: '服务器',
+  library: '媒体库',
+  member_level: '会员等级',
+  system: '系统',
+  system_config: '系统配置',
+  config: '配置',
+  gdrive_sa: 'Google 子账号',
+  emby: 'Emby',
+  all_users: '全部用户',
+  alert: '告警',
+  alert_rule: '告警规则',
+  api_key: 'API Key',
+  client: '客户端',
+  share_guard_event: '防共享事件',
+  login_log: '登录日志',
+  capability: '功能开关',
+  self: '自己',
+  plugin: '插件',
+  playback_session: '播放会话',
+  storage_mount: '存储挂载',
+  pan115_account: '115 账号',
+  probe: '探测队列',
+  emby_api_token: '播放令牌',
+}
+// ==================== 最近动态 ====================
+
 /** 相对时间：x 分钟前 / x 小时前 / 昨天 / M月D日 HH:mm */
 function relTime(raw: string): string {
   const d = parseServerTime(raw)
@@ -358,15 +684,16 @@ function relTime(raw: string): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-/** 对象列：类型 + #编号（缺什么省什么） */
+/** 对象列：类型中文 + #编号（缺什么省什么，未知类型回退原文） */
 function logTarget(log: AdminLogRow): string {
   if (!log.target_type) return '—'
-  return log.target_id != null ? `${log.target_type} #${log.target_id}` : log.target_type
+  const label = TARGET_TYPE_LABELS[log.target_type] ?? log.target_type
+  return log.target_id != null ? `${label} #${log.target_id}` : label
 }
 
-/** 操作列：后端给了大白话标题（error_hint）时优先用它，否则原样显示动作码 */
+/** 操作列：后端大白话标题（error_hint）优先，其次前端中文映射，未知回退动作码原文 */
 function logAction(log: AdminLogRow): string {
-  return log.error_hint?.title || log.action
+  return log.error_hint?.title || ACTION_LABELS[log.action] || log.action
 }
 </script>
 
