@@ -25,7 +25,9 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
     children: [
       // 页面标题与侧边栏分组保持一致（v2.25.0 按交付链重组信息架构）
-      { path: '', name: 'Dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '仪表盘' } },
+      { path: '', name: 'Dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '运营总览' } },
+      // 待处理队列（Signal Desk 改版批 1 新增）：四队列计数 + 最近条目，点行跳对应管理页
+      { path: 'queue', name: 'Queue', component: () => import('@/views/Queue.vue'), meta: { title: '待处理队列' } },
       { path: 'users', name: 'Users', component: () => import('@/views/Users.vue'), meta: { title: '用户' } },
       // 用户收藏查看（二期缺口项 6）：按用户只读查看作品＋人员收藏
       { path: 'user-favorites', name: 'UserFavorites', component: () => import('@/views/UserFavorites.vue'), meta: { title: '用户收藏' } },
