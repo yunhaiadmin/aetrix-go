@@ -157,3 +157,20 @@ func TestDiffRowSetsOtherTablesNotRedacted(t *testing.T) {
 		t.Fatalf("明细内容不对: %v", diffs)
 	}
 }
+
+// L-070：代理分销已全删（#137），其五张表不许再留在影子比对
+// 登记里——表已不存在，留着只会走 Missing 跳过、将来影子侧
+// 若重建出非 0 行还会对账面产假差异。
+func TestLedgerShadowTablesExcludeDeletedAgentTables(t *testing.T) {
+	deleted := []string{
+		"agents", "agent_levels", "agent_balance_logs",
+		"agent_purchases", "agent_sales",
+	}
+	for _, tbl := range LedgerShadowTables {
+		for _, d := range deleted {
+			if tbl.Name == d {
+				t.Errorf("LedgerShadowTables 仍登记已删表 %q", d)
+			}
+		}
+	}
+}
