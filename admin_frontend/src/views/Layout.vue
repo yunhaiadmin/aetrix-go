@@ -3,13 +3,13 @@
  * 管理后台外壳（Signal Desk 改版批 1，2026-12-07）
  *
  * 结构按设计稿：左侧栏 238px（品牌区 + 两直达 + 可折叠分组 + 管理员卡贴底，
- * ≤940px 收窄 205px、≤650px 变抽屉 + 遮罩）+ 顶栏 58px（面包屑 / 日期 /
- * ⌘K 搜索 / 刷新）+ 内容区 max-width 1220px。壳的全部样式在
+ * ≤940px 收窄 205px、≤650px 变抽屉 + 遮罩）+ 顶栏 58px（面包屑 /
+ * ⌘K 搜索）+ 内容区 max-width 1220px。壳的全部样式在
  * styles/ax-admin.css 的 sd- 一节（设计稿令牌与组件形态），本文件不写
  * 字号字面量（契约脚本规则 6）。
  *
- * 分组按新信息架构：用户与经营 / 内容与交付 / 平台管理 / 安全与治理，
- * 现有页面全部可达、路径不变。无独立路由的页面挂宿主页标签：
+ * 分组按新信息架构：用户与经营 / 内容与交付 / 平台管理（守卫 / 治理类
+ * 页面并入平台管理组尾部），现有页面全部可达、路径不变。无独立路由的页面挂宿主页标签：
  * 云盘账号 = 服务器页 ?tab=storage、双盘审计 = 操作日志页 ?tab=audit、
  * 会员码已并入码管理页（Codes 本页即会员卡码）。
  *
@@ -105,8 +105,9 @@ const directItems: NavItem[] = [
 ]
 
 /**
- * 导航分组（Signal Desk 信息架构）：用户与经营 / 内容与交付 / 平台管理 /
- * 安全与治理。路径与权限标记与旧壳一致，一个不少；归属按新架构重排。
+ * 导航分组（Signal Desk 信息架构）：用户与经营 / 内容与交付 / 平台管理。
+ * 路径与权限标记与旧壳一致，一个不少；归属按新架构重排。守卫 / 治理类
+ * 页面按设计稿的三组结构并入平台管理组尾部，不单列一组。
  */
 const navGroups: NavGroup[] = [
   {
@@ -182,12 +183,8 @@ const navGroups: NavGroup[] = [
       { path: '/landing-content', label: '官网内容', icon: MonitorSmartphone },
       // 客户端能做什么（转码 / 清晰度 / 准入 / 下载与设备）
       { path: '/client-policy', label: '客户端策略', icon: MonitorCog, superOnly: true },
-    ],
-  },
-  {
-    // 稿外新增组：收编守卫 / 治理类页面（防共享、拦截、黑名单、举报停权与内容治理）
-    title: '安全与治理',
-    items: [
+      // —— 守卫 / 治理类页面（防共享、拦截、黑名单、举报停权与内容治理）：
+      // 按设计稿三组结构并入本组尾部，不单列一组 ——
       // 防共享：跨城市轨迹 + 同播检测。默认关闭，但「处置」档会停用账号 → 仅超管可改
       { path: '/share-guard', label: '防共享', icon: ShieldAlert, superOnly: true },
       // 访问拦截：UA 关键词 + IP 归属地。默认全关，但一旦打开就直接影响所有人能否访问 → 仅超管可改
@@ -272,13 +269,6 @@ async function loadQueueCount() {
 // ==================== 当前页与面包屑 ====================
 
 const pageTitle = computed(() => (route.meta.title as string) || '管理后台')
-
-/** 顶栏日期（本地日期 + 星期） */
-const todayText = computed(() => {
-  const d = new Date()
-  const week = '日一二三四五六'[d.getDay()]
-  return `${d.getMonth() + 1}月${d.getDate()}日 星期${week}`
-})
 
 /**
  * 当前路由的「规范路径」：别名按命中的路由记录取声明的 path，
@@ -674,8 +664,10 @@ onUnmounted(() => {
         </section>
       </nav>
 
-      <!-- 管理员卡贴底：点开是账号菜单（改密 / 免登 / 回前台 / 退出） -->
-      <el-dropdown trigger="click" @command="onAdminCommand">
+      <!-- 管理员卡贴底：点开是账号菜单（改密 / 免登 / 回前台 / 退出）。
+           贴底的 margin-top:auto 挂在下拉包裹层上（.sd-admin-dropdown）：
+           aside 是 flex 列，真正的 flex 子元素是包裹层而非卡片本身 -->
+      <el-dropdown class="sd-admin-dropdown" trigger="click" @command="onAdminCommand">
         <div class="sd-admin-card" role="button" tabindex="0" :title="`${auth.admin?.username || '管理员'} · 账号菜单`">
           <span class="sd-avatar">{{ initial }}</span>
           <span style="min-width: 0">
@@ -718,7 +710,6 @@ onUnmounted(() => {
           <span>工作台　/　<strong>{{ pageTitle }}</strong></span>
         </div>
         <div class="sd-top-actions">
-          <span class="sd-date">{{ todayText }}</span>
           <!-- 命令搜索：点开既有命令面板（⌘K / Ctrl+K 同效） -->
           <button
             class="sd-kbd"
@@ -728,9 +719,6 @@ onUnmounted(() => {
           >
             <span>⌘ K</span>
             <span>搜索页面或操作</span>
-          </button>
-          <button class="sd-iconbtn" title="刷新当前页" aria-label="刷新当前页" @click="refreshPage">
-            <RefreshCw />
           </button>
         </div>
       </header>
