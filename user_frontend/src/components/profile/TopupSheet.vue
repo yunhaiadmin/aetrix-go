@@ -759,7 +759,7 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   border-radius: 999px;
   border: 1px solid var(--tq-border);
   background: var(--tq-card);
-  color: var(--tq-title);
+  color: var(--tq-fg);
   font: inherit;
   font-size: 14px;
   font-weight: 600;
@@ -773,7 +773,7 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
 }
 :global(html[data-theme='light']) .tp-tab { border-color: var(--line); }
 :global(html[data-theme='light']) .tp-tab--on {
-  background: var(--seg-on);
+  background: var(--tq-seg-on);
   border-color: transparent;
 }
 
@@ -788,7 +788,7 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   border-radius: 999px;
   border: 1px solid var(--tq-border);
   background: var(--tq-card);
-  color: var(--tq-title);
+  color: var(--tq-fg);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
@@ -801,7 +801,7 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
 }
 :global(html[data-theme='light']) .tp-net { border-color: var(--line); }
 :global(html[data-theme='light']) .tp-net--on {
-  background: var(--seg-on);
+  background: var(--tq-seg-on);
   border-color: transparent;
 }
 
