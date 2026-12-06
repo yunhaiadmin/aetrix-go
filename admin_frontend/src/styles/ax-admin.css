@@ -561,7 +561,7 @@ html:root {
   color: #858b99;
 }
 
-.sd-ico svg { width: 15px; height: 15px; }
+.sd-ico svg { width: 14px; height: 14px; }
 
 .sd-navlink.active .sd-ico { color: var(--blue); }
 
@@ -605,8 +605,11 @@ html:root {
 
 .sd-group-sign { font-size: 13px; color: #666c77; }
 
+/* 管理员卡贴底：aside 是 flex 列，flex 子元素是下拉包裹层，
+   margin-top:auto 必须挂在包裹层上，挂在卡片本身不生效 */
+.sd-admin-dropdown { margin-top: auto; }
+
 .sd-admin-card {
-  margin-top: auto;
   border-top: 1px solid var(--line);
   padding: 14px 6px 0;
   display: flex;
@@ -665,8 +668,6 @@ html:root {
 .sd-iconbtn svg { width: 14px; height: 14px; }
 
 .sd-kbd { cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
-
-.sd-date { color: var(--dim); font-size: 11px; white-space: nowrap; }
 
 .sd-avatar-btn {
   border: 0;
@@ -921,7 +922,6 @@ html:root {
   .sd-mobile-toggle { display: inline-grid; }
   .sd-topbar { height: 54px; padding: 0 13px; }
   .sd-top-actions .sd-kbd { display: none; }
-  .sd-date { display: none; }
   .sd-wrap { padding: 20px 14px 30px; }
   .sd-stat { padding: 12px; min-height: 92px; }
   .sd-stat-value { font-size: 23px; }
