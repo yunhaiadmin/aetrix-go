@@ -57,7 +57,7 @@
         <p v-else-if="hintState === 'valid'" class="tp-hint">
           <template v-if="isCryptoSel && selectedCrypto?.asset === 'usdt'">支付 {{ payableUsdText }} USDT</template>
           <template v-else-if="isCryptoSel">按下单时实时价折算</template>
-          <template v-else>≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ info.usd2cny }}</template>
+          <template v-else>≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ rateText }}</template>
         </p>
         <p v-else class="tp-hint">最低充值 ${{ info.min_usd }}</p>
 
@@ -198,9 +198,10 @@
 <script setup lang="ts">
 /**
  * TopupSheet —— 在线充值弹窗（钱包批 3，形态照友站 recharge-dialog
- * 录屏逐帧量测口径）：底部浮卡；标题「账户充值」+ 退款提示副文；
- * 余额行（居中）+ 常驻金额行（居中成组、打开即聚焦，金额唯一
- * 来源），档位 $10/$30/$50/$70，打开默认选中第一档 $10（金额行
+ * 录屏逐帧量测口径）：居中弹窗（2026-12-06 用户亲点，原底部浮
+ * 卡改居中）；标题「账户充值」+ 退款提示副文；
+ * 余额行（居中）+ 常驻金额行（居中成组、打开不自动聚焦、键盘
+ * 只在用户点入时起，金额唯一来源），档位 $10/$30/$50/$70，打开默认选中第一档 $10（金额行
  * 强样式 + 折算提示行打开即在），点了把金额填进输入框并收起键盘、
  * 「自定义」只聚焦输入框；选中档位（含金额不等于任一档位时的
  * 「自定义」）呈浅灰填充选中态；提示行三态（最低额 / 超限红字 /
@@ -221,7 +222,7 @@
  * 同步调用，故先同步开空白页再写地址）、二维码扫码同付、每 3 秒轮询订单状态
  * 到账/失败/10 分钟超时；paid 即停轮询并通知钱包页刷新余额。
  */
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { walletApi, type CryptoPayOption, type WalletTopupInfo } from '@/api/wallet'
 import { useTheme } from '@/composables/useTheme'
@@ -408,6 +409,14 @@ const payableText = computed<string>(() => {
 const payableUsdText = computed<string>(() =>
   usdFen.value === null ? '' : (usdFen.value / 100).toFixed(2))
 
+/** 汇率展示文本（两位小数）：info.usd2cny 是后端下发的原始值，
+ * 计算（payableText）仍用原值保精度，上屏只修约——原样直出曾在
+ * 生产出现「汇率 6.804012」六位小数 */
+const rateText = computed<string>(() => {
+  const r = Number(props.info?.usd2cny)
+  return r > 0 ? r.toFixed(2) : ''
+})
+
 /** 通道页签与数字货币选项：全部由服务端下发的 crypto_options
  * 驱动（管理员在后台启用哪个「资产.网络」就显示哪个，前端不
  * 写死币种/网络）。当前页签由 method 派生（命中任一 crypto
@@ -509,10 +518,8 @@ watch(
         : (methods[0] ?? props.info?.crypto_options?.[0]?.type ?? 'alipay')
       if (!methodIsCrypto(method.value)) lastFiatMethod.value = method.value
       selectedNetwork.value = networks.value[0] ?? ''
-      // 打开即聚焦金额框、键盘随起（友站帧口径）
-      if (props.info?.enabled) {
-        void nextTick(() => amountInputRef.value?.focus())
-      }
+      // 打开不自动聚焦金额框：键盘只在用户点「自定义」或点进
+      // 输入框时才起（2026-12-06 用户亲点，对齐友站）
     }
   },
 )
@@ -621,17 +628,18 @@ async function submit() {
 </script>
 
 <style scoped>
-/* 底部实色浮卡（2026-11-19 友站录屏逐帧量测口径：左右/底部
-   间距 10、圆角 16、遮罩黑 50%；深色底走我方令牌对应面）。 */
+/* 居中实色弹窗（2026-12-06 用户亲点改居中，对齐友站
+   recharge-dialog；圆角 16、遮罩黑 50% 沿 2026-11-19 友站录屏
+   逐帧量测口径；深色底走我方令牌对应面）。 */
 .tp-mask {
   position: fixed;
   inset: 0;
   z-index: 120;
   background: rgba(0, 0, 0, 0.5);
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
-  padding: 0 10px 10px;
+  padding: 10px;
   animation: tp-fade-in 0.22s ease both;
 }
 @keyframes tp-fade-in {
@@ -656,8 +664,8 @@ html[data-theme='light'] .tp-sheet {
   border-color: var(--ax-glass-border-l);
 }
 @keyframes tp-pop-in {
-  from { transform: translateY(24px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
+  from { transform: scale(0.96); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tp-mask, .tp-sheet { animation: none; }
@@ -772,8 +780,11 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   border-color: transparent;
 }
 :global(html[data-theme='light']) .tp-tab { border-color: var(--line); }
+/* 浅色选中态不能用 --tq-seg-on（纯白，与白面板同色＋边框透明
+   ＝选中胶囊不可见、未选中反而更显眼，生产截图实证）；改用与
+   档位胶囊 .tp-tier--on 浅色选中态同一填充，选中清晰可见 */
 :global(html[data-theme='light']) .tp-tab--on {
-  background: var(--tq-seg-on);
+  background: rgba(17, 17, 20, 0.07);
   border-color: transparent;
 }
 
@@ -800,8 +811,10 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   border-color: transparent;
 }
 :global(html[data-theme='light']) .tp-net { border-color: var(--line); }
+/* 浅色选中态同 .tp-tab--on：不用纯白的 --tq-seg-on，改与档位
+   胶囊浅色选中态同一填充 */
 :global(html[data-theme='light']) .tp-net--on {
-  background: var(--tq-seg-on);
+  background: rgba(17, 17, 20, 0.07);
   border-color: transparent;
 }
 
