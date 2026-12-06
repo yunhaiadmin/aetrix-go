@@ -88,10 +88,19 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		return
 	}
 	method, _ := fields["payment_method"].(string)
-	if method != "alipay" && method != "wxpay" && method != "qqpay" {
+	// 法币三路固定；数字货币方式＝管理员在 crypto_pay_options
+	// 里启用的「资产.网络」type（配置驱动，代码不写死币种）。
+	isCrypto := false
+	for _, opt := range s.cryptoPayOptions(ctx) {
+		if opt.Type == method {
+			isCrypto = true
+			break
+		}
+	}
+	if method != "alipay" && method != "wxpay" && method != "qqpay" && !isCrypto {
 		writeFieldErrors(w, []fieldError{{loc: []any{"body", "payment_method"},
-			msg: "String should match pattern '^(alipay|wxpay|qqpay)$'",
-			typ: "string_pattern_mismatch"}})
+			msg: "不支持的支付方式",
+			typ: "value_error"}})
 		return
 	}
 	if allowed, _ := s.limiter.Check(fmt.Sprintf("wallet_topup_order:%d", u.ID), 10, 60); !allowed {
@@ -108,6 +117,10 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		return
 	}
 	gateway, pid, key, siteURL := s.payConfig(ctx)
+	if isCrypto {
+		// 数字货币走自建网关（EPUSDT/GM Pay），三键独立配置。
+		gateway, pid, key = s.cryptoPayConfig(ctx)
+	}
 	if gateway == "" || pid == "" || key == "" {
 		writeDetail(w, http.StatusServiceUnavailable, "支付通道未配置，请联系管理员")
 		return
@@ -135,6 +148,11 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		return
 	}
 	if cfg.TopupMaxAmount > 0 && amountUsdFen > cfg.TopupMaxAmount {
+		if isCrypto {
+			writeDetail(w, http.StatusBadRequest,
+				fmt.Sprintf("单笔充值不能超过 $%s", fenToUSDText(cfg.TopupMaxAmount)))
+			return
+		}
 		writeDetail(w, http.StatusBadRequest,
 			fmt.Sprintf("法币单笔充值不能超过 $%s", fenToUSDText(cfg.TopupMaxAmount)))
 		return
@@ -155,37 +173,64 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 			return
 		}
 	}
-	rate, err := s.topupEffectiveRate(ctx, s.pool)
-	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
-		return
-	}
-	cnyFen, _, creditFen, cerr := computeTopup(amountUsdFen, rate, cfg.TopupFeePct)
-	if cerr != nil {
-		if we, isWE := cerr.(*walletErr); isWE {
-			writeDetailCode(w, http.StatusBadRequest, we.msg, we.code)
+	orderNo := newTopupOrderNo()
+	var cnyFen, creditFen int64
+	var rate, payURL string
+	feeSnapshot := cfg.TopupFeePct
+	if isCrypto {
+		// 数字货币免手续费（2026-12-06 用户亲令）：下单 money
+		// 恒为充值美元额（两位小数）——USDT 与美元 1:1；其余
+		// 资产由网关按下单时实时价折算并锁定币额，我方不自算
+		// 币价。fee 快照记 0、rate 快照记 "1"；amount_cny_fen
+		// 列复用作美元应付额快照，notify 按此逐分对账（不按
+		// 币额对账）。type 即订单的「资产.网络」配置值，统一
+		// 拼装、无币种专属分支；走网关 EPay 兼容面 submit.php，
+		// 签名与回调验签共用 yipaySign/yipayVerify 唯一实现，
+		// 只是换网关 key。
+		cnyFen = amountUsdFen
+		creditFen = amountUsdFen
+		rate = "1"
+		feeSnapshot = 0
+		payURL = buildPayURL(gateway, [][2]string{
+			{"pid", pid}, {"type", method}, {"out_trade_no", orderNo},
+			{"notify_url", siteURL + "/api/user/wallet/topup/notify/crypto"},
+			{"return_url", siteURL + "/wallet?topup=1"},
+			{"name", "钱包充值"}, {"money", fenToYuanText(cnyFen)},
+		}, key)
+	} else {
+		var err error
+		rate, err = s.topupEffectiveRate(ctx, s.pool)
+		if err != nil {
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
-		return
+		var cerr error
+		cnyFen, _, creditFen, cerr = computeTopup(amountUsdFen, rate, cfg.TopupFeePct)
+		if cerr != nil {
+			if we, isWE := cerr.(*walletErr); isWE {
+				writeDetailCode(w, http.StatusBadRequest, we.msg, we.code)
+				return
+			}
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		payURL = buildPayURL(gateway, [][2]string{
+			{"pid", pid}, {"type", method}, {"out_trade_no", orderNo},
+			{"notify_url", siteURL + "/api/user/wallet/topup/notify"},
+			{"return_url", siteURL + "/wallet?topup=1"},
+			{"name", "钱包充值"}, {"money", fenToYuanText(cnyFen)},
+		}, key)
 	}
 	cnyText := fenToYuanText(cnyFen)
-	orderNo := newTopupOrderNo()
-	payURL := buildPayURL(gateway, [][2]string{
-		{"pid", pid}, {"type", method}, {"out_trade_no", orderNo},
-		{"notify_url", siteURL + "/api/user/wallet/topup/notify"},
-		{"return_url", siteURL + "/wallet?topup=1"},
-		{"name", "钱包充值"}, {"money", cnyText},
-	}, key)
 	now := shanghaiNowNaive()
-	_, err = s.pool.Exec(ctx,
+	_, err := s.pool.Exec(ctx,
 		`INSERT INTO wallet_topup_orders
 		 (order_no, user_id, amount_usd_fen, amount_cny_fen,
 		  credit_usd_fen, rate_snapshot, fee_pct_snapshot,
 		  payment_method, status, payment_url, created_at)
 		 VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, 'pending', $9, $10)`,
 		orderNo, u.ID, amountUsdFen, cnyFen, creditFen, rate,
-		cfg.TopupFeePct, method, payURL, now)
+		feeSnapshot, method, payURL, now)
 	if err != nil {
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 		return
@@ -199,7 +244,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	out.Set("amount_cny_fen", cnyFen)
 	out.Set("credit_usd", fenToYuanText(creditFen))
 	out.Set("rate", decNormalizeF(rate))
-	out.Set("fee_pct", cfg.TopupFeePct)
+	out.Set("fee_pct", feeSnapshot)
 	out.Set("pay_url", payURL)
 	out.Set("message", "订单已创建，正在跳转支付")
 	writeJSON(w, http.StatusOK, out)
@@ -213,26 +258,31 @@ func fenToYuanText(fen int64) string {
 // ---------- 充值回调 ----------
 
 type topupOrderRow struct {
-	ID           int64
-	OrderNo      string
-	UserID       int64
-	AmountUsdFen int64
-	AmountCnyFen int64
-	CreditUsdFen int64
-	Status       string
+	ID            int64
+	OrderNo       string
+	UserID        int64
+	AmountUsdFen  int64
+	AmountCnyFen  int64
+	CreditUsdFen  int64
+	Status        string
+	PaymentMethod string
 }
 
 func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo string) (*topupOrderRow, error) {
 	o := &topupOrderRow{}
 	// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
 	var status *string
+	var method *string
 	err := q.QueryRow(ctx,
 		`SELECT id, order_no, user_id, amount_usd_fen, amount_cny_fen,
-		 credit_usd_fen, status FROM wallet_topup_orders
+		 credit_usd_fen, status, payment_method FROM wallet_topup_orders
 		 WHERE order_no = $1`, orderNo).Scan(&o.ID, &o.OrderNo, &o.UserID,
-		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &status)
+		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &status, &method)
 	if status != nil {
 		o.Status = *status
+	}
+	if method != nil {
+		o.PaymentMethod = *method
 	}
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -245,9 +295,22 @@ func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo s
 
 // hTopupNotify GET+POST /api/user/wallet/topup/notify
 func (s *Server) hTopupNotify(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	_, _, key, _ := s.payConfig(r.Context())
+	s.topupNotifyHandle(w, r, key, false)
+}
+
+// hTopupNotifyCrypto GET+POST /api/user/wallet/topup/notify/crypto：
+// 数字货币网关回调入口，验签换网关 key，入账与幂等仍走
+// topupNotifyCore（viaCrypto=true 时核心强制订单通道为数字
+// 货币，防跨通道回调串单）。
+func (s *Server) hTopupNotifyCrypto(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	_, _, key := s.cryptoPayConfig(r.Context())
+	s.topupNotifyHandle(w, r, key, true)
+}
+
+func (s *Server) topupNotifyHandle(w http.ResponseWriter, r *http.Request, key string, viaCrypto bool) {
 	ctx := r.Context()
 	raw := collectNotifyParams(r)
-	_, _, key, _ := s.payConfig(ctx)
 	if key == "" {
 		writePlain(w, "fail")
 		return
@@ -261,13 +324,19 @@ func (s *Server) hTopupNotify(w http.ResponseWriter, r *http.Request, _ map[stri
 		writePlain(w, "success")
 		return
 	}
-	reply, pending := s.topupNotifyCore(ctx, raw)
+	reply, pending := s.topupNotifyCore(ctx, raw, viaCrypto)
 	s.sendFulfillNotifications(ctx, pending)
 	writePlain(w, reply)
 }
 
 // topupNotifyCore 对齐 _topup_notify_core（整核失败回 fail）。
-func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string) (string, []pendingNotify) {
+// viaCrypto 标记回调入口：订单通道必须与入口一致（数字货币单
+// 只能从数字货币入口凭网关 key 验签入账，法币单反之），不
+// 一致直接 fail，防跨通道串单。验额口径不变：回调 money 必须
+// 与订单快照逐分相等（法币＝amount_cny_fen 的人民币额；数字
+// 货币＝同列存的美元应付额快照——下单 money 恒为美元额，
+// 网关折算的币额不进对账）。
+func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, viaCrypto bool) (string, []pendingNotify) {
 	outTradeNo := raw["out_trade_no"]
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -276,6 +345,9 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string) (st
 	defer tx.Rollback(ctx)
 	order, err := s.topupOrderByNo(ctx, tx, outTradeNo)
 	if err != nil || order == nil {
+		return "fail", nil
+	}
+	if isCryptoPayMethod(order.PaymentMethod) != viaCrypto {
 		return "fail", nil
 	}
 	expected := fenToYuanText(order.AmountCnyFen)
@@ -319,12 +391,16 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string) (st
 		"recharge", &refID, &note, nil, order.OrderNo); err != nil {
 		return "fail", nil
 	}
+	paidDesc := fmt.Sprintf("实付 ¥%s", expected)
+	if isCryptoPayMethod(order.PaymentMethod) {
+		asset, _, _ := strings.Cut(order.PaymentMethod, ".")
+		paidDesc = fmt.Sprintf("实付 $%s · %s", expected, cryptoAssetLabel(asset))
+	}
 	pending := []pendingNotify{{
 		EventType: "economy.wallet_topup_success",
 		UserID:    order.UserID,
 		Title:     "💰 充值到账",
-		Content: fmt.Sprintf("充值已到账：余额增加 $%s（实付 ¥%s）。",
-			creditText, expected),
+		Content:   fmt.Sprintf("充值已到账：余额增加 $%s（%s）。", creditText, paidDesc),
 	}}
 	if _, err := tx.Exec(ctx, `SAVEPOINT sp_topup_rebate`); err != nil {
 		return "fail", nil

@@ -177,6 +177,10 @@ const GROUPS: Group[] = [
       { key: 'payment_gateway_url', label: '网关地址', type: 'str', hint: '例如 https://pay.example.com/' },
       { key: 'payment_partner_id', label: '商户 ID', type: 'str', hint: '易支付后台「商户信息」里的商户号' },
       { key: 'payment_partner_key', label: '商户密钥', type: 'secret', hint: '已配置时显示为 ******，留空不修改' },
+      { key: 'usdt_gateway_url', label: '数字货币网关地址', type: 'str', hint: 'EPUSDT（GM Pay）地址：填到 /payments/epay/v1/order/create-transaction 为止，下单时自动拼 /submit.php' },
+      { key: 'usdt_gateway_pid', label: '数字货币商户 ID', type: 'str', hint: 'EPUSDT 后台 API Key 的 PID（默认 1000）' },
+      { key: 'usdt_gateway_key', label: '数字货币商户密钥', type: 'secret', hint: '已配置时显示为 ******，留空不修改；三键齐备且下方至少启用一项收款选项，用户端充值才出现数字货币页签' },
+      { key: 'crypto_pay_options', label: '数字货币收款选项', type: 'str', hint: '逗号分隔的「资产.网络」列表，如 usdt.tron,usdt.ton,ton.ton（即网关 EPay 的 type 值）；收款地址在网关后台维护，这里只启用币种与网络，留空不启用数字货币' },
       { key: 'site_url', label: '站点地址', type: 'str', hint: '用于支付回调，必须是外网可访问地址' },
       { key: 'max_pending_orders_per_user', label: '待支付订单上限', type: 'int', suffix: '单/人', hint: '每人同时未支付的订单上限，默认 5，r40 补后台入口' },
       // 钱包（批 1，2026-11-14）：余额/流水在「钱包管理」页，这里只放配置；

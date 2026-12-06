@@ -225,6 +225,10 @@ var economyConfigKeys = []struct{ Key, Type string }{
 	{"payment_gateway_url", "str"},
 	{"payment_partner_id", "str"},
 	{"payment_partner_key", "secret"},
+	{"usdt_gateway_url", "str"},
+	{"usdt_gateway_pid", "str"},
+	{"usdt_gateway_key", "secret"},
+	{"crypto_pay_options", "str"},
 	{"payment_qqpay_enabled", "bool"},
 	{"site_url", "str"},
 	{"subscription_required", "bool"},
@@ -477,6 +481,53 @@ func (s *Server) hAdminEconomySettingsPut(w http.ResponseWriter, r *http.Request
 			writeDetail(w, http.StatusBadRequest,
 				"支付网关地址格式异常：请填写以 http:// 或 https:// 开头的完整 URL 地址。")
 			return
+		}
+	}
+	// usdt_gateway_key 格式校验（口径同 payment_partner_key）。
+	if v, has := get("usdt_gateway_key"); has {
+		isMask := false
+		if sv, isStr := v.(string); isStr && (sv == "" || sv == "******") {
+			isMask = true
+		}
+		if !isMask {
+			pk := PyStr(v)
+			bad := pk != strings.TrimSpace(pk) ||
+				strings.IndexFunc(pk, func(c rune) bool {
+					return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+				}) >= 0 ||
+				utf8.RuneCountInString(pk) > 128
+			if bad {
+				writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
+					"USDT 商户密钥格式异常（当前 %d 字符），请到 USDT 网关后台核对后重新粘贴，不要把整段无关文本粘进来。",
+					utf8.RuneCountInString(pk)))
+				return
+			}
+		}
+	}
+	// usdt_gateway_url 格式校验（口径同 payment_gateway_url）。
+	if v, has := get("usdt_gateway_url"); has && pyTruthy(v) {
+		gw := strings.TrimSpace(PyStr(v))
+		if gw != "" && !strings.HasPrefix(gw, "http://") && !strings.HasPrefix(gw, "https://") {
+			writeDetail(w, http.StatusBadRequest,
+				"USDT 网关地址格式异常：请填写以 http:// 或 https:// 开头的完整 URL 地址。")
+			return
+		}
+	}
+	// crypto_pay_options 格式校验：逗号分隔的「资产.网络」列表
+	// （如 usdt.tron,ton.ton），词元非法直接打回，不许静默吞掉
+	// 管理员的笔误；留空＝不启用数字货币。
+	if v, has := get("crypto_pay_options"); has && pyTruthy(v) {
+		for _, tok := range strings.Split(PyStr(v), ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if !validCryptoTypeToken(tok) {
+				writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
+					"数字货币收款配置格式异常：「%s」不是「资产.网络」形式（如 usdt.tron、ton.ton），请核对后重新填写。",
+					tok))
+				return
+			}
 		}
 	}
 	// 过滤 + 落库。

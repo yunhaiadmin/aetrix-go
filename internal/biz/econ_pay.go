@@ -439,6 +439,95 @@ func (s *Server) payConfig(ctx context.Context) (gateway, pid, key, siteURL stri
 	return
 }
 
+// cryptoPayConfig 读取数字货币网关（EPUSDT/GM Pay）三键，
+// 与易支付三键独立配置、互不回退。gateway 口径与 buildPayURL
+// 一致：填到 submit.php 之前为止（EPUSDT 为
+// …/payments/epay/v1/order/create-transaction）。
+func (s *Server) cryptoPayConfig(ctx context.Context) (gateway, pid, key string) {
+	gateway = strings.TrimRight(strings.TrimSpace(s.ecfg(ctx, "usdt_gateway_url", "")), "/")
+	pid = strings.TrimSpace(s.ecfg(ctx, "usdt_gateway_pid", ""))
+	key = strings.TrimSpace(s.ecfg(ctx, "usdt_gateway_key", ""))
+	return
+}
+
+// cryptoPayOption 是一个启用的数字货币收款选项：EPay 的 type
+// 值即「资产.网络」（usdt.tron / usdt.ton / ton.ton 同一拼装
+// 规则），由管理员在 crypto_pay_options 里配置——新增网络或
+// 币种只改配置、不改代码，代码不写死任何具体币种/网络/地址。
+type cryptoPayOption struct {
+	Type    string // 资产.网络，即 EPay type 值
+	Asset   string // 资产标识（如 usdt、ton）
+	Network string // 网络标识（如 tron、ton）
+}
+
+// validCryptoTypeToken 校验单个「资产.网络」词元：恰两段、
+// 每段为小写字母数字。
+func validCryptoTypeToken(tok string) bool {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 2 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for _, c := range p {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// parseCryptoPayOptions 解析 crypto_pay_options 配置串
+// （逗号分隔的「资产.网络」列表）：非法词元跳过、去重、
+// 保序。空串/全非法 → 空列表（数字货币不启用）。
+func parseCryptoPayOptions(raw string) []cryptoPayOption {
+	out := []cryptoPayOption{}
+	seen := map[string]bool{}
+	for _, tok := range strings.Split(raw, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" || seen[tok] || !validCryptoTypeToken(tok) {
+			continue
+		}
+		seen[tok] = true
+		parts := strings.SplitN(tok, ".", 2)
+		out = append(out, cryptoPayOption{Type: tok, Asset: parts[0], Network: parts[1]})
+	}
+	return out
+}
+
+func (s *Server) cryptoPayOptions(ctx context.Context) []cryptoPayOption {
+	return parseCryptoPayOptions(s.ecfg(ctx, "crypto_pay_options", ""))
+}
+
+// cryptoGatewayReady 网关三键齐备且至少启用一个收款选项。
+func (s *Server) cryptoGatewayReady(ctx context.Context) bool {
+	gateway, pid, key := s.cryptoPayConfig(ctx)
+	return gateway != "" && pid != "" && key != "" &&
+		len(s.cryptoPayOptions(ctx)) > 0
+}
+
+// isCryptoPayMethod 订单 payment_method 是否为数字货币 type
+// （「资产.网络」形态；法币三名不含点号，天然可分）。
+func isCryptoPayMethod(m string) bool {
+	return validCryptoTypeToken(m)
+}
+
+// cryptoAssetLabel 资产展示名（仅展示口径，不决定可用性——
+// 可用性一律由 crypto_pay_options 配置决定）：网关内标识
+// ton 的资产对外名 GRAM，usdt 即 USDT，其余回落大写标识。
+func cryptoAssetLabel(asset string) string {
+	switch asset {
+	case "usdt":
+		return "USDT"
+	case "ton":
+		return "GRAM"
+	}
+	return strings.ToUpper(asset)
+}
+
 func (s *Server) maxPendingOrders(ctx context.Context) int64 {
 	raw := s.ecfg(ctx, "max_pending_orders_per_user", "5")
 	n, err := parsePyIntStrict(raw)
