@@ -46,7 +46,6 @@ import {
   type CodeRedemptionRow,
   type WhitelistAccount,
 } from '@/api/admin'
-import { fetchAgents } from '@/api/agents'
 import type { CodeBatch, CodeStats, RegistrationCode } from '@/types'
 import { useRealmStore } from '@/stores/realm'
 import DataTable from '@/components/DataTable.vue'
@@ -76,7 +75,7 @@ const PAGE_SIZE = 50
 /** 码表加载失败（区别于「还没有生成过会员卡码」） */
 const loadError = ref(false)
 
-/** 筛选（改版批 1）：类型 / 状态 / 关键词 + 来源 / 批次 / 出品人 / 代理 */
+/** 筛选（改版批 1）：类型 / 状态 / 关键词 + 来源 / 批次 / 出品人 */
 const filters = ref({
   code_type: 0,
   state: '',
@@ -84,7 +83,6 @@ const filters = ref({
   source: '',
   batch_id: '',
   created_by: 0,
-  agent_id: 0,
 })
 /** 最近一次发出查询时用的关键字：防抖 watch 据此跳过「已经查过」的值 */
 let lastKeyword = ''
@@ -92,8 +90,6 @@ let lastKeyword = ''
 /** 批次列表（按批筛选的下拉选项；随服作用域走） */
 const batches = ref<CodeBatch[]>([])
 const batchesLoading = ref(false)
-/** 代理列表（agent_id 筛选的下拉选项） */
-const agentOptions = ref<{ id: number; username: string }[]>([])
 /** 出品人远程搜索（created_by 筛选）：复用用户搜索接口 */
 const creatorOptions = ref<{ id: number; username: string }[]>([])
 const creatorSearching = ref(false)
@@ -121,15 +117,6 @@ async function loadBatches() {
     batches.value = []
   } finally {
     batchesLoading.value = false
-  }
-}
-
-async function loadAgents() {
-  try {
-    const res = await fetchAgents({ limit: 100 })
-    agentOptions.value = res.agents.map((a) => ({ id: a.id, username: a.username }))
-  } catch {
-    agentOptions.value = []
   }
 }
 
@@ -217,14 +204,14 @@ const columns = computed<DataColumn[]>(() => [
   { key: 'actions', label: '操作', width: 280, fixed: 'right', align: 'right' },
 ])
 
-/** 来源展示名（后端 source 只有 admin 在写，invite/agent 是给以后留的口径，未知值原样显示） */
-const SOURCE_LABEL: Record<string, string> = { admin: '管理员', agent: '代理', invite: '邀请' }
+/** 来源展示名（后端 source 只有 admin 在写，invite 是给以后留的口径，未知值原样显示） */
+const SOURCE_LABEL: Record<string, string> = { admin: '管理员', invite: '邀请' }
 function sourceLabel(row: RegistrationCode): string {
   return SOURCE_LABEL[row.source] ?? row.source ?? '—'
 }
-/** 出品人展示名：管理员直发看 created_by，代理出品看 agent_id */
+/** 出品人展示名：看 created_by */
 function creatorLabel(row: RegistrationCode): string {
-  return row.created_by_name || row.agent_name || '—'
+  return row.created_by_name || '—'
 }
 
 /** 核销流水小表（批 2 收编 DataTable：列与空态文案沿原裸表口径） */
@@ -275,7 +262,6 @@ async function load() {
         source: filters.value.source || undefined,
         batch_id: filters.value.batch_id || undefined,
         created_by: filters.value.created_by || undefined,
-        agent_id: filters.value.agent_id || undefined,
         realm_id: scopeId,
         limit: PAGE_SIZE,
         offset: (page.value - 1) * PAGE_SIZE,
@@ -336,16 +322,15 @@ onMounted(() => {
   load()
   loadWhitelist()
   loadBatches()
-  loadAgents()
 })
 
 const hasFilter = computed(() => !!(
   filters.value.code_type || filters.value.state || filters.value.keyword
-  || filters.value.source || filters.value.batch_id || filters.value.created_by || filters.value.agent_id
+  || filters.value.source || filters.value.batch_id || filters.value.created_by
 ))
 
 function resetFilters() {
-  filters.value = { code_type: 0, state: '', keyword: '', source: '', batch_id: '', created_by: 0, agent_id: 0 }
+  filters.value = { code_type: 0, state: '', keyword: '', source: '', batch_id: '', created_by: 0 }
   creatorName.value = ''
   selection.clear()
   page.value = 1
@@ -384,7 +369,6 @@ const codeFilterConfigs = computed<FilterConfig[]>(() => [
     options: [
       { value: '', label: '全部来源' },
       { value: 'admin', label: '管理员' },
-      { value: 'agent', label: '代理' },
       { value: 'invite', label: '邀请' },
     ],
   },
@@ -396,13 +380,6 @@ const codeFilterConfigs = computed<FilterConfig[]>(() => [
         value: b.batch_id,
         label: `${b.batch_name || b.batch_id.slice(0, 8)}（${b.total} 张）`,
       })),
-    ],
-  },
-  {
-    key: 'agent_id', label: '代理', type: 'select', value: filters.value.agent_id, placeholder: '全部代理',
-    options: [
-      { value: 0, label: '全部代理' },
-      ...agentOptions.value.map((a) => ({ value: a.id, label: a.username })),
     ],
   },
   /** 出品人：远程搜用户名（custom 插槽，见模板 #filter-created_by） */
@@ -433,10 +410,6 @@ const appliedFilters = computed<AppliedFilter[]>(() => {
   if (filters.value.created_by) {
     items.push({ key: 'created_by', label: '出品人', text: creatorName.value || `#${filters.value.created_by}` })
   }
-  if (filters.value.agent_id) {
-    const a = agentOptions.value.find((x) => x.id === filters.value.agent_id)
-    items.push({ key: 'agent_id', label: '代理', text: a?.username ?? `#${filters.value.agent_id}` })
-  }
   return items
 })
 
@@ -450,7 +423,6 @@ function onFilterChange(key: string, value: string | number | boolean) {
   else if (key === 'state') filters.value.state = String(value)
   else if (key === 'source') filters.value.source = String(value)
   else if (key === 'batch_id') filters.value.batch_id = String(value)
-  else if (key === 'agent_id') filters.value.agent_id = value === '' ? 0 : Number(value)
   else return
   page.value = 1
   selection.clear()
@@ -474,7 +446,6 @@ function onRemoveChip(key: string) {
   else if (key === 'source') filters.value.source = ''
   else if (key === 'batch_id') filters.value.batch_id = ''
   else if (key === 'created_by') { filters.value.created_by = 0; creatorName.value = '' }
-  else if (key === 'agent_id') filters.value.agent_id = 0
   else return
   page.value = 1
   selection.clear()

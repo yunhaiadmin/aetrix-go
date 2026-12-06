@@ -36,7 +36,7 @@ import {
   TriangleAlert, ScrollText, Smartphone, MonitorCog, MonitorOff, ShieldAlert, Ban, Library, Eye,
   Image as ImageIcon,
   Database, Megaphone, Receipt, TicketPercent, UserPlus, KeySquare,
-  UserCog, Activity, HandCoins,
+  UserCog, Activity,
   Sun, Moon, MonitorSmartphone, ListChecks, Flag, Gauge, Heart, Clapperboard, Flame, Captions,
   PanelLeftClose, PanelLeftOpen, MonitorPlay, Copy, Puzzle } from 'lucide-vue-next'
 import {
@@ -194,7 +194,6 @@ const navGroups: NavGroup[] = [
       { path: '/orders', label: '订单', icon: Receipt },
       { path: '/coupons', label: '优惠券', icon: TicketPercent },
       { path: '/invitations', label: '邀请管理', icon: UserPlus },
-      { path: '/agents', label: '代理分销', icon: HandCoins },
       // 团队管理（2026-11-18 重建批 3）：购买制团队列表＋开通＋配置
       { path: '/teams', label: '团队管理', icon: Users },
       { path: '/wallet', label: '钱包管理', icon: Wallet },
@@ -287,12 +286,12 @@ const activeGroup = computed(() => groupOf(canonicalPath.value))
 
 // ==================== 侧栏常驻 + 组内展开（改版批 0+1，2026-11-29 用户亲点） ====================
 
-/** 常驻项：默认显示在侧栏的 16 项；其余 29 项收进组底「展开全部」。
+/** 常驻项：默认显示在侧栏的 15 项；其余 29 项收进组底「展开全部」。
  * 用户亲点的常驻 15 项 + 「设备与安全」（两边都没列出，放常驻），
- * 16 常驻 + 29 展开 = 45 项，页面与路由一个不少。 */
+ * 15 常驻 + 29 展开 = 44 项，页面与路由一个不少。 */
 const RESIDENT_PATHS = new Set([
   '/', '/users', '/subscriptions', '/devices', '/orders', '/goods',
-  '/wallet', '/invitations', '/agents', '/teams', '/tickets',
+  '/wallet', '/invitations', '/teams', '/tickets',
   '/media-seek', '/emby', '/servers', '/settings', '/health',
 ])
 

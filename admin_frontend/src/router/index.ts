@@ -58,8 +58,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'search-hot', name: 'SearchHot', component: () => import('@/views/SearchHot.vue'), meta: { title: '热搜管理' } },
       // 弹幕治理（内容治理面）：弹幕列表/删除＋用户禁言；规则设置仍在系统设置的弹幕设置组
       { path: 'danmaku-admin', name: 'DanmakuAdmin', component: () => import('@/views/DanmakuAdmin.vue'), meta: { title: '弹幕治理' } },
-      // 代理分销（2026-11-06 完整版）：等级 / 指定 / 余额 / 统计一页三标签
-      { path: 'agents', name: 'Agents', component: () => import('@/views/Agents.vue'), meta: { title: '代理分销' } },
       // 团队管理（2026-11-18 重建批 3）：购买制团队列表＋开通播放权限＋配置
       { path: 'teams', name: 'Teams', component: () => import('@/views/Teams.vue'), meta: { title: '团队管理' } },
       { path: 'wallet', name: 'WalletAdmin', component: () => import('@/views/WalletAdmin.vue'), meta: { title: '钱包管理' } },

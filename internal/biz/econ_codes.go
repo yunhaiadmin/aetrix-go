@@ -18,8 +18,7 @@ import (
 // 只读分类 classify_invalid_code。码行结构与生成件复用
 // adminops.go 的 regCodeRow / renderCode / newBatchID（S5b 已对
 // 拍）；发放走 econ_ledger.go 的 grantMembershipDays，钱包入账走
-// walletApply，代理销售归属走 econ_agents_write.go 的
-// recordSale——横切只许一套。
+// walletApply——横切只许一套。
 
 const (
 	codeTypeRegister  = 1
@@ -84,7 +83,7 @@ func scanRegCodeRow(row interface{ Scan(...any) error }) (*regCodeRow, error) {
 		&c.note, &c.usedBy, &c.expiresAt, &c.createdBy, &c.createdAt,
 		&c.realmID, &c.codeType, &c.days, &c.targetUsername, &c.source,
 		&c.rewardType, &c.pointsValue, &c.balanceValue, &c.discountPct,
-		&c.agentID, &c.agentPurchaseID, &c.batchID, &c.batchName,
+		&c.batchID, &c.batchName,
 		&c.startsAt, &c.perUserLimit)
 	if err != nil {
 		return nil, err
@@ -650,11 +649,6 @@ func (s *Server) redeemFoundCode(ctx context.Context, tx pgx.Tx, user *fullUser,
 			return redeemFail(codeBatchMessage, codeErrBatchLimit), false, nil
 		}
 		return redeemFail(codeUsedUpMessage, codeErrUsedUp), false, nil
-	}
-	if code.agentID != nil {
-		if err := s.recordSale(ctx, tx, code, user.ID); err != nil {
-			return nil, false, err
-		}
 	}
 	typeName, okName := codeTypeNames[codeTypeOf(code)]
 	if !okName || code.codeType == nil {

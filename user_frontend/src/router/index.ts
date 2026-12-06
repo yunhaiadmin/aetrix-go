@@ -140,13 +140,6 @@ const router = createRouter({
             path: '/game/signal',
             redirect: (to: RouteLocationNormalizedLoaded) => ({ path: '/game/requests', query: { ...to.query, tab: 'mine' } }),
           },
-          // 代理中心（2026-11-06 代理分销）：入口只在账号设置里、且仅代理可见，不占导航
-          {
-            path: '/game/agent',
-            name: 'game-agent',
-            component: () => import('@/views/game/AgentCenterView.vue'),
-            meta: { title: '代理中心', requiresAuth: true },
-          },
           // v4 游戏化：「我的」个人中心（身份卡 / 状态总览 / 分组入口行）；
           // 设置类功能在子页 /game/account/settings（「我的订阅」页已随 2026-11-14 删除单整页删除）
           {

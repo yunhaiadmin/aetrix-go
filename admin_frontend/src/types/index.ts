@@ -214,11 +214,9 @@ export interface RegistrationCode {
   is_decoy: boolean
   target_username: string
   source: string
-  /** 出品人：管理员直发看 created_by（含展示名），代理出品看 agent_id（含展示名） */
+  /** 出品人：看 created_by（含展示名） */
   created_by?: number | null
   created_by_name?: string
-  agent_id?: number | null
-  agent_name?: string
   max_uses: number
   use_count: number
   is_active: boolean

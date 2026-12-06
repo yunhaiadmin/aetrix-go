@@ -104,7 +104,6 @@ import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLinks'
 import { authApi } from '@/api'
-import { getAgentMe } from '@/api/agent'
 import { teamsApi } from '@/api/team'
 import { walletApi } from '@/api/wallet'
 
@@ -139,7 +138,6 @@ const { preference, setPreference } = useTheme()
 const subStore = useSubscriptionStore()
 const subsLoaded = computed(() => subStore.loaded)
 const activeSub = computed(() => subStore.activeSub)
-const isAgent = ref(false)
 /** 当前用户类别：团队入口判定的唯一输入。none＝user 尚未就绪 */
 const userKind = computed<'none' | 'main' | 'sub'>(() => {
   const u = userStore.user
@@ -235,11 +233,8 @@ const groups = computed<MenuGroup[]>(() => {
   if (showTeam.value) {
     account.push({ key: 'team', label: '团队管理', to: '/game/account/team' })
   }
-  if (isAgent.value) {
-    account.push({ key: 'agent', label: '代理中心', to: '/game/agent' })
-  }
   // 管理后台（2026-11-17 用户亲点）：仅管理员账号（is_staff）渲染，
-  // 与代理中心同为条件行；点按走 action 免密交接，不走站内路由
+  // 点按走 action 免密交接，不走站内路由
   if (isStaff.value) {
     account.push({
       key: 'admin',
@@ -287,12 +282,8 @@ onMounted(async () => {
     const w = await walletApi.get()
     if (w && w.wallet_enabled !== false) walletBalance.value = w.balance
   } catch { /* 钱包拿不到不显金额 */ }
-  // 代理可见性按 api/agent 契约取 is_agent（getAgentMe 永不 reject，
-  // 失败时回 { is_agent: false }，不能用「请求成功」当可见判据）
-  const me = await getAgentMe()
-  isAgent.value = me.is_agent === true
   // 团队入口判定已移至 setup 期（见 showTeam）：同步判定＋子账号
-  // 独立核查，不再排在本函数的钱包/代理请求之后
+  // 独立核查，不再排在本函数的钱包请求之后
 })
 </script>
 
