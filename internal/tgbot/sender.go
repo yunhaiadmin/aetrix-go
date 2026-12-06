@@ -101,16 +101,15 @@ func (s *Sender) Call(ctx context.Context, method string, payload map[string]any
 	return true, ""
 }
 
-// SendMessage 对齐 sender.send_message：parse_mode / reply_markup /
-// reply_parameters 为 nil 时不带该字段。
+// SendMessage 对齐 sender.send_message：parse_mode 走全仓统一约定
+// （pmField）：nil 回缺省 "HTML"、PMNone 不带字段、显式值原样带；
+// reply_markup 为 nil 时不带该字段。
 func (s *Sender) SendMessage(ctx context.Context, chatID int64, text string, replyMarkup any, parseMode *string) (bool, string) {
 	payload := map[string]any{
 		"chat_id": chatID,
 		"text":    text,
 	}
-	if parseMode != nil {
-		payload["parse_mode"] = *parseMode
-	}
+	pmField(payload, parseMode)
 	if replyMarkup != nil {
 		payload["reply_markup"] = replyMarkup
 	}

@@ -51,6 +51,28 @@ func (c *captureTGServer) last(t *testing.T) map[string]any {
 	return c.bodies[len(c.bodies)-1]
 }
 
+// TestSendMessagePayloadParseModeConvention 是不需要真库的约定守卫
+// （CI 无 MB_TEST_DATABASE_URL 时也跑）：sendMessagePayload 是
+// SendMessageFull/Ex 的载荷构造点，与 SendMessage 共用 pmField 约定。
+func TestSendMessagePayloadParseModeConvention(t *testing.T) {
+	// nil → 缺省 HTML。
+	body := sendMessagePayload(int64(1), "<b>x</b>", nil, nil, nil)
+	if got, _ := body["parse_mode"].(string); got != "HTML" {
+		t.Fatalf("nil pm: parse_mode = %q, want \"HTML\"", got)
+	}
+	// PMNone → 不带字段。
+	body = sendMessagePayload(int64(1), "x", nil, PMNone, nil)
+	if _, present := body["parse_mode"]; present {
+		t.Fatalf("PMNone: parse_mode present (%v), want absent", body["parse_mode"])
+	}
+	// 显式值 → 原样带。
+	mdv := "MarkdownV2"
+	body = sendMessagePayload(int64(1), "x", nil, &mdv, nil)
+	if got, _ := body["parse_mode"].(string); got != "MarkdownV2" {
+		t.Fatalf("explicit pm: parse_mode = %q, want \"MarkdownV2\"", got)
+	}
+}
+
 func TestSendMessageParseModeConvention(t *testing.T) {
 	pool := l069TestPool(t)
 	l069SetToken(t, pool)
