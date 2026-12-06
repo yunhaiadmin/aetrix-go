@@ -1,9 +1,13 @@
 # syntax=docker/dockerfile:1
-# aetrix-app 全合一镜像（2026-12-05 用户点选「全合：Go 服务＋前端一个镜像」）。
+# aetrix-app 全合一镜像（2026-12-05 用户点选「全合：Go 服务＋前端一个镜像」；
+# 2026-12-07 再进一步：六个角色合进一个容器，用户对标自建项目形态拍板）。
 #
-# 五个 Go 服务二进制＋双前端静态＋nginx 装进一个镜像；六个容器仍按
-# 原角色分开跑、共用同一 tag，角色由容器 command 第一个参数选
-# （deploy/entrypoint.sh 分发）。原 deploy/Dockerfile.<svc> 五个与
+# 五个 Go 服务二进制＋双前端静态＋nginx 装进一个镜像；2026-12-07 起
+# 六个角色在同一个容器里跑：容器入口是看护进程 cmd/conductor
+# （PID 1，拉起 nginx＋五个 Go 二进制、单角色崩溃只重启该角色、
+# 聚合健康检查），编排见 deploy/docker-compose.app.yml。单角色直跑
+# 仍可经 deploy/entrypoint.sh（--entrypoint 覆盖或 conductor 的
+# 角色名子命令）。原 deploy/Dockerfile.<svc> 五个与
 # Dockerfile.frontend 已删除，各自的构建/运行口径全部并入本文件——
 # 改任一服务的构建参数或运行依赖，先看这里的逐项注释，不要另起镜像。
 #
@@ -21,7 +25,8 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/aetrix-biz ./cmd/biz \
  && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-readapi ./cmd/readapi \
  && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-proto ./cmd/proto \
  && CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-worker ./cmd/worker \
- && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-relay ./cmd/relay
+ && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-relay ./cmd/relay \
+ && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-conductor ./cmd/conductor
 
 # ---- 前端构建阶段（与原 Dockerfile.frontend 逐字一致）----
 # 用 node:22-slim（glibc）而不是 alpine（musl）：实测在 alpine 上
@@ -62,6 +67,7 @@ COPY --from=go-build /out/aetrix-readapi /usr/local/bin/aetrix-readapi
 COPY --from=go-build /out/aetrix-proto /usr/local/bin/aetrix-proto
 COPY --from=go-build /out/aetrix-worker /usr/local/bin/aetrix-worker
 COPY --from=go-build /out/aetrix-relay /usr/local/bin/aetrix-relay
+COPY --from=go-build /out/aetrix-conductor /usr/local/bin/aetrix-conductor
 # 封面渲染字体（assets/fonts，NotoSansSC 子集，OFL 1.1）：封面渲染器
 # 的默认查找路径第一位是 /usr/local/share/aetrix/fonts——生产该路径
 # 有宿主机 bind-mount（阶段目录 assets/fonts），2026-12-03 阶段目录
@@ -82,9 +88,11 @@ RUN chmod +x /usr/local/bin/aetrix-entrypoint
 # 卷覆盖 /data，本行只保证镜像单独跑时目录也在。
 RUN mkdir -p /data/relay-hot-cache-go
 EXPOSE 80 18081 18082 18083 18084
-ENTRYPOINT ["/usr/local/bin/aetrix-entrypoint"]
-CMD ["web"]
-# 镜像级健康检查只对 web 角色成立（与原前端镜像同款）；五个 Go
-# 角色的健康检查各自写在 compose 里、覆盖本行。
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1
+# 容器入口＝看护进程（无参数＝看护六角色；health/status/角色名
+# 子命令见 cmd/conductor）。aetrix-entrypoint 保留在镜像里，
+# --entrypoint 覆盖时仍可按旧口径单角色直跑。
+ENTRYPOINT ["/usr/local/bin/aetrix-conductor"]
+# 镜像级健康检查＝看护的聚合健康（六角色存活＋五个 HTTP 健康
+# 端点现场探测），与 compose 里的 healthcheck 同口径。
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+  CMD ["/usr/local/bin/aetrix-conductor", "health"]

@@ -1,45 +1,69 @@
-# 部署：全合一镜像（构建一次、全滚）
+# 部署：全合一镜像＋单容器（构建一次、一容器全滚）
 
-2026-12-05 起，自建服务只有一个镜像 **aetrix-app**
+2026-12-05 起自建服务只有一个镜像 **aetrix-app**
 （`deploy/Dockerfile.app`）：五个 Go 二进制＋双前端静态＋nginx
-全在里面，六个容器（web/biz/readapi/proto/worker/relay）仍按
-原角色分开跑、共用同一 tag，角色由容器 command 第一个参数选
-（`deploy/entrypoint.sh` 分发）。postgres/redis/tls-bridge 不是
-自建镜像，不在此列。原五个 `deploy/Dockerfile.<svc>` 与
-`Dockerfile.frontend` 已删除。
+全在里面。2026-12-07 起六个角色（web/biz/readapi/proto/
+worker/relay）合进**一个容器**跑：容器入口是看护进程
+`cmd/conductor`（PID 1），它拉起 nginx＋五个 Go 二进制、单
+角色崩溃只重启该角色（退避 1s→30s，不连带整容器）、SIGTERM
+转发＋孤儿回收、六角色状态落 /run/aetrix/status.json 并提供
+聚合健康检查。服务代码零改动，合并只动镜像入口、nginx 上游
+（三个 Go 上游改 127.0.0.1 回环，见 docker/nginx.conf 内注释）
+与编排。postgres/redis/tls-bridge 不是自建镜像，不在此列。
+单容器合并前的六服务编排留档在 `deploy/archive/`（回滚用）。
 
 ## 一版的完整流程
 
 以下在生产机执行（检出目录 /opt/aetrix-go-src，compose 文件在
 /opt/aetrix-backend-stage/portal，项目名 aetrix-portal）：
 
-1. **定版**：六份 compose（deploy/docker-compose.go-*.yml 五份
-   ＋ deploy/docker-compose.frontend.yml）的 `image:` tag 同步
+0. **首次切换前置**（仅从六容器形态切过来这一次）：生产侧
+   `docker-compose.frontend.override.yml` 里发布 80:80 的服务
+   键须从 `aetrix-web` 改名为 `aetrix-app`（发布面逐项不变）；
+   portal 目录放新版 `docker-compose.app.yml`。切换上线并验收
+   后，旧六个容器用各自旧 compose `down` 摘除（顺序：先起新
+   单容器验通，再摘旧的；摘除前确认没有流量还打在旧 web 上）。
+1. **定版**：`deploy/docker-compose.app.yml` 的 `image:` tag
    改为新版号 `aetrix-app:step<N>`（N 每发一版递增），随代码
    PR 一起合入；portal 侧副本同步换成新版文件。
 2. **构建一次**：在目标 commit 的检出根目录：
    `docker build -f deploy/Dockerfile.app -t aetrix-app:step<N> .`
-3. **全滚**：六个服务逐个用各自 compose 重建（--no-build，
-   一律带 `-p aetrix-portal`；web 另带 frontend override）：
-   `docker compose -p aetrix-portal -f docker-compose.go-<svc>.yml up -d --no-build`
-   web：`docker compose -p aetrix-portal -f docker-compose.frontend.yml -f docker-compose.frontend.override.yml up -d --no-build --force-recreate aetrix-web`
-4. **验收**（三项齐才算生效）：逐容器 `docker inspect` 镜像 ID
-   已变为新镜像；各 Go 服务内网 /api/health 与 web 本地
-   /api/health 200；**公网** https://cdn.aetrix.love/api/health
-   200（只验本地不算完——web 的 nginx 上游在后端容器换 IP 时
-   靠动态解析自愈，公网口径是唯一全链证据）。
-5. **回滚**：六份 compose 的 tag 改回上一版 step 号、重复第 3
-   步。上一版镜像至少保留一版再清（清镜像缓存时注意别删在用
-   与上一版）。
+   候选先行（首次切换或大改时）：先打 `aetrix-app:candidate`
+   在生产机以独立容器名/独立网络试拉，验「六进程都在＋聚合
+   健康 healthy＋/api/health 200」再转正发版。
+3. **发版**：单服务重建：
+   `docker compose -p aetrix-portal -f docker-compose.app.yml -f docker-compose.frontend.override.yml up -d --no-build`
+4. **验收**（齐才算生效）：`docker inspect` 镜像 ID 已变为新
+   镜像；容器 health 为 healthy（聚合健康）；`docker exec
+   aetrix-app aetrix-conductor status` 六角色均为 running；
+   本地经 web 的 /api/health 200；**公网**
+   https://cdn.aetrix.love/api/health 200（只验本地不算完）。
+   角色级抽查：`docker exec aetrix-app aetrix-conductor health`
+   退出码 0；日志 `docker logs aetrix-app` 带 [role] 前缀六角色
+   俱全。
+5. **回滚**：
+   - 小回滚（单容器形态内）：compose 的 tag 改回上一版 step
+     号、重复第 3 步。上一版镜像至少保留一版再清。
+   - 大回滚（回六容器形态）：用 `deploy/archive/` 的六份
+     compose＋**合并前的镜像 tag**（新镜像的 nginx 上游是回环
+     地址，配旧编排必 502，不许混搭），逐个 up -d；portal 侧
+     override 的服务键改回 `aetrix-web`。
 
 ## 注意
 
-- 六个服务必须同 tag 全滚，不要只滚其中几个：全合一的意义
-  就是版本永不参差（旧形态下 biz step9 与 proto step7 并存
-  这类情况不再出现）。
-- env_file、volumes、healthcheck、GOMEMLIMIT 等都在各自
-  compose 与 .env.go-<svc> 里，本次合并一概未动；改镜像不要
-  顺手改它们。
+- 六个角色必须同版：单容器形态下版本参差在结构上不可能发生
+  （一个镜像一个容器），这正是合并的目的之一。
+- env_file、volumes 与各角色的 env 口径都在
+  `deploy/docker-compose.app.yml` 文件头有与旧六容器的逐项
+  对照表；改编排先对那张表，不要凭记忆拼。多读者须分值的键
+  （EMBY_IMAGE_DIR、RELAY_HOT_CACHE_DIR、ENRICH_WORKER）在
+  conductor 的角色表里（cmd/conductor/main.go 的 roleSpecs，
+  有测试钉住），不在 compose 的 environment 里找。
 - proto/relay 的热缓存目录在 aetrix_data 卷上（/data/
   relay-hot-cache-proto、/data/relay-hot-cache-go），路径一字
-  未变，换镜像不丢缓存。
+  未变，换镜像/换编排不丢缓存。
+- 仓库外提醒：parent 侧的 `~/workspace/bin/deploy-frontend.sh`
+  （不在本仓）仍按六容器全滚编写（六份 compose 改 tag、六个
+  up -d、逐容器 inspect 验收）。切换单容器后该脚本须同步改
+  为单 compose/单服务口径，否则自动发版链会滚错对象——此项
+  不在本仓 PR 范围，发版前由 parent 先行处理。
