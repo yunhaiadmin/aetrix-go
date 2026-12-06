@@ -144,37 +144,35 @@ func decimalQuantize2(text string) (string, bool) {
 // ---- 卡码行与 DTO ----
 
 type regCodeRow struct {
-	id              int64
-	code            string
-	maxUses         *int64
-	useCount        *int64
-	isActive        *bool
-	note            *string
-	usedBy          *string
-	expiresAt       *time.Time
-	createdBy       *int64
-	createdAt       *time.Time
-	realmID         *int64
-	codeType        *int64
-	days            *int64
-	targetUsername  *string
-	source          *string
-	rewardType      *string
-	pointsValue     *int64
-	balanceValue    *string
-	discountPct     *int64
-	agentID         *int64
-	agentPurchaseID *int64
-	batchID         *string
-	batchName       *string
-	startsAt        *time.Time
-	perUserLimit    *int64
+	id             int64
+	code           string
+	maxUses        *int64
+	useCount       *int64
+	isActive       *bool
+	note           *string
+	usedBy         *string
+	expiresAt      *time.Time
+	createdBy      *int64
+	createdAt      *time.Time
+	realmID        *int64
+	codeType       *int64
+	days           *int64
+	targetUsername *string
+	source         *string
+	rewardType     *string
+	pointsValue    *int64
+	balanceValue   *string
+	discountPct    *int64
+	batchID        *string
+	batchName      *string
+	startsAt       *time.Time
+	perUserLimit   *int64
 }
 
 const regCodeCols = `id, code, max_uses, use_count, is_active, note,
 	used_by, expires_at, created_by, created_at, realm_id, code_type,
 	days, target_username, source, reward_type, points_value,
-	balance_value::text, discount_pct, agent_id, agent_purchase_id,
+	balance_value::text, discount_pct,
 	batch_id, batch_name, starts_at, per_user_limit`
 
 func scanRegCode(rows pgx.Rows) (*regCodeRow, error) {
@@ -183,7 +181,7 @@ func scanRegCode(rows pgx.Rows) (*regCodeRow, error) {
 		&c.note, &c.usedBy, &c.expiresAt, &c.createdBy, &c.createdAt,
 		&c.realmID, &c.codeType, &c.days, &c.targetUsername, &c.source,
 		&c.rewardType, &c.pointsValue, &c.balanceValue, &c.discountPct,
-		&c.agentID, &c.agentPurchaseID, &c.batchID, &c.batchName,
+		&c.batchID, &c.batchName,
 		&c.startsAt, &c.perUserLimit)
 	return c, err
 }
@@ -254,23 +252,6 @@ func (s *Server) codeUsedByList(ctx context.Context, csv *string) []any {
 	return out
 }
 
-func (s *Server) resolveAgentName(ctx context.Context, agentID *int64) string {
-	if agentID == nil {
-		return ""
-	}
-	var userID *int64
-	err := s.pool.QueryRow(ctx,
-		`SELECT user_id FROM agents WHERE id = $1`, *agentID).Scan(&userID)
-	if err != nil || userID == nil {
-		return fmt.Sprintf("代理 #%d", *agentID)
-	}
-	name := s.usernameOf(ctx, *userID)
-	if name == "" {
-		return fmt.Sprintf("代理 #%d", *agentID)
-	}
-	return name
-}
-
 func (s *Server) usernameOf(ctx context.Context, userID int64) string {
 	var name string
 	err := s.pool.QueryRow(ctx,
@@ -284,7 +265,7 @@ func (s *Server) usernameOf(ctx context.Context, userID int64) string {
 // codeDTO 组装 code_dto（realmNames/creatorNames/agentNames 由
 // 调用方批量预取；usedByList 已解析）。
 func (s *Server) codeDTO(c *regCodeRow, now time.Time, realmNames map[int64]string,
-	usedByList []any, creatorName, agentName string) *PyObj {
+	usedByList []any, creatorName string) *PyObj {
 	out := newPyObj()
 	out.Set("id", c.id)
 	out.Set("code", c.code)
@@ -316,8 +297,6 @@ func (s *Server) codeDTO(c *regCodeRow, now time.Time, realmNames map[int64]stri
 	out.Set("source", strOrDefault(c.source, "admin"))
 	out.Set("created_by", c.createdBy)
 	out.Set("created_by_name", creatorName)
-	out.Set("agent_id", c.agentID)
-	out.Set("agent_name", agentName)
 	out.Set("reward_type", strOrDefault(c.rewardType, "subscription"))
 	if c.balanceValue != nil {
 		// code_dto 的 balance_value 是 f"{v:.2f}" 字符串形态。
@@ -457,11 +436,6 @@ func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[s
 			where = append(where, "created_by = "+addArg(n))
 		}
 	}
-	if raw := q.Get("agent_id"); raw != "" {
-		if n, perr := strconv.ParseInt(raw, 10, 64); perr == nil {
-			where = append(where, "agent_id = "+addArg(n))
-		}
-	}
 	if raw := q.Get("batch_id"); raw != "" {
 		where = append(where, "batch_id = "+addArg(raw))
 	}
@@ -508,32 +482,20 @@ func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[s
 	rows.Close()
 	names := s.realmNamesAll(ctx)
 	creatorSet := map[int64]bool{}
-	agentSet := map[int64]bool{}
 	for _, c := range codes {
 		if c.createdBy != nil {
 			creatorSet[*c.createdBy] = true
 		}
-		if c.agentID != nil {
-			agentSet[*c.agentID] = true
-		}
 	}
 	creators := s.usernameMap(ctx, creatorSet)
-	agents := map[int64]string{}
-	for id := range agentSet {
-		agents[id] = s.resolveAgentName(ctx, &id)
-	}
 	items := []any{}
 	for _, c := range codes {
 		creatorName := ""
 		if c.createdBy != nil {
 			creatorName = creators[*c.createdBy]
 		}
-		agentName := ""
-		if c.agentID != nil {
-			agentName = agents[*c.agentID]
-		}
 		items = append(items, s.codeDTO(c, now, names,
-			s.codeUsedByList(ctx, c.usedBy), creatorName, agentName))
+			s.codeUsedByList(ctx, c.usedBy), creatorName))
 	}
 	realmsArr := []any{}
 	realmRows, rerr := s.listRealmsFull(ctx, nil)
@@ -1273,7 +1235,7 @@ func (s *Server) regCodeByID(ctx context.Context, q interface {
 		&c.note, &c.usedBy, &c.expiresAt, &c.createdBy, &c.createdAt,
 		&c.realmID, &c.codeType, &c.days, &c.targetUsername, &c.source,
 		&c.rewardType, &c.pointsValue, &c.balanceValue, &c.discountPct,
-		&c.agentID, &c.agentPurchaseID, &c.batchID, &c.batchName,
+		&c.batchID, &c.batchName,
 		&c.startsAt, &c.perUserLimit)
 	if err != nil {
 		return nil
@@ -1373,8 +1335,7 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("code", s.codeDTO(updated, now, names,
-		s.codeUsedByList(ctx, updated.usedBy), creatorName,
-		s.resolveAgentName(ctx, updated.agentID)))
+		s.codeUsedByList(ctx, updated.usedBy), creatorName))
 	writeJSON(w, http.StatusOK, out)
 }
 

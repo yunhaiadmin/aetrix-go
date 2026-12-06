@@ -394,7 +394,6 @@ export const fetchCodeList = (params: {
   keyword?: string
   source?: string
   created_by?: number
-  agent_id?: number
   /** 按批筛选（2026-11-29 参数补全）：batch_id 精确匹配 */
   batch_id?: string
   realm_id?: number

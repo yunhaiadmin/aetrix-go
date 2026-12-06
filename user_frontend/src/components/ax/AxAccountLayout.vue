@@ -10,17 +10,14 @@
  *   默认深色、html[data-theme='light'] 时浅色；非 scoped 样式块再把
  *   .v4-scope / .ax-shell-scope 的纸色令牌映射到同一套壳面令牌，
  *   各页原有结构与业务逻辑一字不动，卡片/行/按钮随令牌自动换皮。
- * - 代理中心只对代理可见：getAgentMe 成功才显示入口（失败静默隐藏，
- *   与 PersonalCenterView 同口径；模块级缓存，一次会话只查一次）。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  BookOpen, Briefcase, Compass, CreditCard, Download, Gauge,
+  BookOpen, Compass, CreditCard, Download, Gauge,
   Megaphone, ReceiptText, Settings, Sun, Moon, User, UserPlus, Users, Wallet,
 } from 'lucide-vue-next'
 import AxSidebar, { type AxSidebarGroup } from './AxSidebar.vue'
-import { getAgentMe } from '@/api/agent'
 import { teamsApi } from '@/api/team'
 import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLinks'
 import { useTheme } from '@/composables/useTheme'
@@ -48,18 +45,6 @@ const userStore = useUserStore()
 const { preference: themePreference, resolved: themeResolved, setPreference: setThemePreference } = useTheme()
 
 const active = computed(() => props.activeKey || route.path)
-
-/* 代理入口可见性（模块级缓存） */
-let agentChecked: Promise<boolean> | null = null
-function checkAgent(): Promise<boolean> {
-  if (!agentChecked) {
-    agentChecked = getAgentMe()
-      .then((me) => me.is_agent)
-      .catch(() => false)
-  }
-  return agentChecked
-}
-const showAgent = ref(false)
 
 /* 团队入口可见性：普通用户与团长同步可知，setup 期直接判定、
    首帧即显示，不等任何请求；子账号分两类——团队成员（凭团队
@@ -100,8 +85,7 @@ onMounted(async () => {
   // 使用说明外链（后台「官网社区渠道」可配 docs_url）：模块级单次拉取，
   // 与手机菜单同口径；未配时侧栏不渲染该行。
   void initCommunityLinks()
-  showAgent.value = await checkAgent()
-  // 团队入口判定已移至 setup 期（见 showTeam），不再排在代理核查之后
+  // 团队入口判定已移至 setup 期（见 showTeam）
 })
 
 const groups = computed<AxSidebarGroup[]>(() => {
@@ -131,9 +115,6 @@ const groups = computed<AxSidebarGroup[]>(() => {
       title: '服务',
       items: [
         { key: '/game/requests', label: '求片反馈', icon: Megaphone },
-        ...(showAgent.value
-          ? [{ key: '/game/agent', label: '代理中心', icon: Briefcase }]
-          : []),
       ],
     },
     {

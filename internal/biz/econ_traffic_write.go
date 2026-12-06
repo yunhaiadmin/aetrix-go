@@ -14,7 +14,7 @@ import (
 
 // 本文件是第 6 步 S7 的流量写面（traffic_quota 的 exchange /
 // buy-balance）。读面（usage_summary / packages / period）复用
-// econ_agent.go 既有实现，写账走 econ_ledger.go 的 walletApply。
+// econ_traffic_read.go 既有实现，写账走 econ_ledger.go 的 walletApply。
 
 type trafficErr struct {
 	msg  string

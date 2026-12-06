@@ -760,14 +760,6 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/user/invite/records", s.hInviteRecords)
 	r.Handle([]string{"GET"}, "/api/user/invite/rebates", s.hInviteRebates)
 	r.Handle([]string{"GET"}, "/api/user/invite/trial-codes", s.hInviteTrialCodes)
-	// 代理中心（agent_center.py 读面）。
-	r.Handle([]string{"GET"}, "/api/user/agent/me", s.hAgentMe)
-	r.Handle([]string{"GET"}, "/api/user/agent/products", s.hAgentProducts)
-	r.Handle([]string{"GET"}, "/api/user/agent/codes", s.hAgentCodes)
-	r.Handle([]string{"GET"}, "/api/user/agent/ledger", s.hAgentLedger)
-	r.Handle([]string{"GET"}, "/api/user/agent/purchases", s.hAgentPurchases)
-	r.Handle([]string{"GET"}, "/api/user/agent/sales", s.hAgentSales)
-	r.Handle([]string{"GET"}, "/api/user/agent/stats", s.hAgentStats)
 	// 团队（teams.py 读面＋preview 试算）。
 	r.Handle([]string{"GET"}, "/api/user/teams", s.hTeamsDetail)
 	r.Handle([]string{"GET"}, "/api/user/teams/members", s.hTeamsMembers)
@@ -825,14 +817,6 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/teams/config", s.hAdminTeamsConfig)
 	r.Handle([]string{"GET"}, "/api/admin/teams", s.hAdminTeamsList)
 	r.Handle([]string{"GET"}, "/api/admin/teams/{team_id}", s.hAdminTeamDetail)
-	// 管理端代理（agents_admin.py 读面；静态段先于 {agent_id}）。
-	r.Handle([]string{"GET"}, "/api/admin/agents/levels", s.hAdminAgentLevels)
-	r.Handle([]string{"GET"}, "/api/admin/agents/sales/all", s.hAdminAgentSalesAll)
-	r.Handle([]string{"GET"}, "/api/admin/agents/overview/stats", s.hAdminAgentOverview)
-	r.Handle([]string{"GET"}, "/api/admin/agents", s.hAdminAgentsList)
-	r.Handle([]string{"GET"}, "/api/admin/agents/{agent_id}/ledger", s.hAdminAgentLedger)
-	r.Handle([]string{"GET"}, "/api/admin/agents/{agent_id}/purchases", s.hAdminAgentPurchases)
-	r.Handle([]string{"GET"}, "/api/admin/agents/{agent_id}/sales", s.hAdminAgentSales)
 	// 观测读面（parent 追加归组）。
 	r.Handle([]string{"GET"}, "/api/admin/quota-dashboard", s.hAdminQuotaDashboard)
 	r.Handle([]string{"GET"}, "/api/admin/stats/overview", s.hAdminStatsOverview)
@@ -865,8 +849,6 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"POST"}, "/api/user/invite/trial-codes", s.hInviteTrialGenerate)
 	r.Handle([]string{"POST"}, "/api/user/invite/trial-codes/claim", s.hInviteTrialClaim)
 	r.Handle([]string{"POST"}, "/api/user/invite/my-code/regenerate", s.hInviteMyCodeRegenerate)
-	// 代理进货（agent_center.py）。
-	r.Handle([]string{"POST"}, "/api/user/agent/purchase", s.hAgentPurchase)
 	// 团队写面（teams.py）。
 	r.Handle([]string{"POST"}, "/api/user/teams/purchase", s.hTeamsPurchase)
 	r.Handle([]string{"POST"}, "/api/user/teams/members", s.hTeamsCreateMember)
@@ -892,13 +874,6 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"DELETE"}, "/api/admin/economy/coupons/{coupon_id}", s.hAdminCouponDelete)
 	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/subscriptions", s.hAdminGrantSubscription)
 	r.Handle([]string{"POST"}, "/api/admin/subscriptions/{sub_id}/extend", s.hAdminExtendSubscription)
-	// 管理端代理写面（agents_admin.py；levels 静态段先于 {agent_id}）。
-	r.Handle([]string{"POST"}, "/api/admin/agents/levels", s.hAdminLevelCreate)
-	r.Handle([]string{"PATCH"}, "/api/admin/agents/levels/{level_id}", s.hAdminLevelUpdate)
-	r.Handle([]string{"DELETE"}, "/api/admin/agents/levels/{level_id}", s.hAdminLevelDelete)
-	r.Handle([]string{"POST"}, "/api/admin/agents", s.hAdminAgentAssign)
-	r.Handle([]string{"PATCH"}, "/api/admin/agents/{agent_id}", s.hAdminAgentUpdate)
-	r.Handle([]string{"POST"}, "/api/admin/agents/{agent_id}/balance", s.hAdminAgentBalance)
 	// 管理端团队与边界五件。
 	r.Handle([]string{"PUT"}, "/api/admin/teams/config", s.hAdminTeamsConfigPut)
 	r.Handle([]string{"POST"}, "/api/admin/teams/{team_id}/activate", s.hAdminTeamActivate)
