@@ -202,6 +202,18 @@ func (e *Env) ApplySeasonPostersWrite(ctx context.Context, q Querier, posters ma
 	return n
 }
 
+// detailsNeededFor 详情落库门（EnrichApply 两处 TMDB 分支共用）：
+// 修复请求 / 缺海报 / 缺 imdb / 缺 studios 任一成立，就需要把
+// 已取到的详情过一遍 ApplyTmdbDetails（其内部各项均只填空）。
+// studios 一项是 2026-12-07 播出平台治本补的：此前存量条目
+// 海报与 imdb 齐全时详情永不落库，production_companies 随
+// 详情取回来也写不进 studios 列（全站仅 NFO 来源的百余条
+// 有值），回捞入队了也白跑。
+func detailsNeededFor(it *Item, needsRepair, hasPosterPair bool) bool {
+	return needsRepair || !hasPosterPair || it.ImdbID() == "" ||
+		strings.TrimSpace(it.Str("studios")) == ""
+}
+
 // EnrichApply 对应 _enrich_apply 全文。返回父级新获 tmdb_id 的 series item id
 // （0=无），供 commit 后联动纯继承子集；err 仅来自审查入队写失败（整轮回滚）。
 func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) (int64, error) {
@@ -267,7 +279,7 @@ func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) 
 			it.SetTmdbID(f.TMDBID)
 		}
 		if details != nil && !manualUnbound {
-			needsDetails := needsRepair || !hasPosterPair() || it.ImdbID() == ""
+			needsDetails := detailsNeededFor(it, needsRepair, hasPosterPair())
 			if (nfo == nil || nfo.ImdbID == "") && needsDetails {
 				e.ApplyTmdbDetails(ctx, it, details)
 			}
@@ -280,7 +292,7 @@ func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) 
 		}
 	case f.TMDBHit != nil:
 		e.ApplyTmdbHit(ctx, it, f.TMDBHit, kind)
-		needsDetails := needsRepair || !hasPosterPair() || it.ImdbID() == ""
+		needsDetails := detailsNeededFor(it, needsRepair, hasPosterPair())
 		if details != nil && needsDetails && !manualUnbound {
 			e.ApplyTmdbDetails(ctx, it, details)
 		}

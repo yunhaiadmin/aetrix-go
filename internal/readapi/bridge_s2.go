@@ -188,6 +188,19 @@ func (s *Server) LibraryMergeSame(ctx context.Context, libraryID *int64) bool {
 // FacetsReady 对齐 facets.ready（水位口径，只读不回填）。
 func (s *Server) FacetsReady(ctx context.Context) bool { return s.facetsReady(ctx) }
 
+// facetKindOf 把命名项 kind（Genre/Studio）映射到 facet 关联
+// 表 kind；其余 kind 无派生封面。
+func facetKindOf(kind string) (string, bool) {
+	switch kind {
+	case "Genre":
+		return "genre", true
+	case "Studio":
+		return "studio", true
+	default:
+		return "", false
+	}
+}
+
 // FacetCoverTag 返回合成 facet 项（Genre/Studio）的派生封面
 // ImageTag（只借有海报的成员条目，口径见 facetcover.go）；
 // 无可用封面时 ok=false，命名项维持空 ImageTags。与 Python
@@ -195,13 +208,8 @@ func (s *Server) FacetsReady(ctx context.Context) bool { return s.facetsReady(ct
 // 在客户端首页拼贴翻车（2026-12-02 实证）后 Go 侧先行补派生
 // 封面，Python 冻结期不跟。
 func (s *Server) FacetCoverTag(ctx context.Context, kind, name string) (string, bool) {
-	var fk string
-	switch kind {
-	case "Genre":
-		fk = "genre"
-	case "Studio":
-		fk = "studio"
-	default:
+	fk, ok := facetKindOf(kind)
+	if !ok {
 		return "", false
 	}
 	cover := s.facetCoverFor(ctx, fk, name)
@@ -209,6 +217,24 @@ func (s *Server) FacetCoverTag(ctx context.Context, kind, name string) (string, 
 		return "", false
 	}
 	return cover.tag, true
+}
+
+// FacetCoverBackdropTag 返回派生封面的 Backdrop ImageTag
+// （借有横图的成员条目，挑选与图片端点 facetCoverItem 对
+// Backdrop 的出图同源）；无可用横图时 ok=false，命名项维持
+// 空 BackdropImageTags。2026-12-07 治本补：此前命名项从不
+// 宣告 Backdrop，宽卡客户端拿不到服务端宽图、只能拿分区
+// 条目自行拼贴（派拉蒙池多为花絮条目，拼出大半灰格）。
+func (s *Server) FacetCoverBackdropTag(ctx context.Context, kind, name string) (string, bool) {
+	fk, ok := facetKindOf(kind)
+	if !ok {
+		return "", false
+	}
+	cover := s.facetCoverFor(ctx, fk, name)
+	if cover.backdropID == 0 || cover.backdropTag == "" {
+		return "", false
+	}
+	return cover.backdropTag, true
 }
 
 // KindValues 对齐 facets.kind_values（visible=false）/

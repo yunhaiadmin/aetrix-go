@@ -771,7 +771,7 @@ func (e *Env) ApplyIdentity(ctx context.Context, q Querier, it *Item, f *Fetched
 
 // ---- 补资料段（apply_fill） ----
 
-var fillFields = []string{"overview", "poster_path", "backdrop_path", "community_rating", "genres"}
+var fillFields = []string{"overview", "poster_path", "backdrop_path", "community_rating", "genres", "studios"}
 var frodoFillFields = []string{"overview", "community_rating", "poster_path"}
 
 // fillCandidates 是 fill_candidates_from_fetched。
@@ -811,6 +811,9 @@ func fillCandidates(f *Fetched) map[string]any {
 	}
 	if g := genresCandidate(f, details); g != "" {
 		out["genres"] = g
+	}
+	if names := tmdb.StudiosFromDetails(details); len(names) > 0 {
+		out["studios"] = joinStudios(names)
 	}
 	return out
 }
@@ -963,7 +966,7 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 	}
 	var filled []string
 	candidates := fillCandidates(f)
-	for _, field := range []string{"overview", "community_rating", "genres"} {
+	for _, field := range []string{"overview", "community_rating", "genres", "studios"} {
 		v, ok := candidates[field]
 		if !ok {
 			continue
@@ -976,6 +979,8 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 			it.SetOverview(v.(string))
 		case "genres":
 			it.SetGenres(v.(string))
+		case "studios":
+			it.Set("studios", v.(string))
 		case "community_rating":
 			if fv := mFloatVal(v); fv != nil {
 				it.SetRating(*fv)

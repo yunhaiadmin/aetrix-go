@@ -70,6 +70,40 @@ func (e *Env) ApplyTmdbImages(ctx context.Context, it *Item, data map[string]any
 	return len(specs) > 0
 }
 
+// joinStudios 公司名拼接：裸逗号连接，总长按整名粒度钳 500
+// （与 ApplyTmdbDetails 里 countries / languages 的 500 上限
+// 同口径，但不切半个公司名——studios 是 facet 来源，半截名
+// 会变成假工作室）。
+func joinStudios(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	joined := names[0]
+	for _, n := range names[1:] {
+		if len(joined)+1+len(n) > 500 {
+			break
+		}
+		joined += "," + n
+	}
+	return joined
+}
+
+// FillStudios 把详情的出品公司落 studios（只填空，绝不覆盖
+// 已有值——含 NFO 来源的存量）。拼接口径与 NFO 写入
+// （ApplyNFO 的 strings.Join(data.Studios, ",")）及存量文本
+// 逐字一致（裸逗号）。返回是否写入。
+func FillStudios(it *Item, data map[string]any) bool {
+	if data == nil || strings.TrimSpace(it.Str("studios")) != "" {
+		return false
+	}
+	names := tmdb.StudiosFromDetails(data)
+	if len(names) == 0 {
+		return false
+	}
+	it.Set("studios", joinStudios(names))
+	return true
+}
+
 // ApplyTmdbDetails 把详情落到条目（apply_details，只补缺项）。
 func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]any) {
 	if data == nil {
@@ -85,6 +119,7 @@ func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]an
 			it.SetGenres(strings.Join(names, ","))
 		}
 	}
+	FillStudios(it, data)
 	imdb := mStr(mMap(data, "external_ids"), "imdb_id")
 	if imdb == "" {
 		imdb = mStr(data, "imdb_id")
