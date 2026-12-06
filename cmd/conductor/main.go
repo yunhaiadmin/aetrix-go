@@ -149,6 +149,19 @@ func mergeEnv(base, overrides []string) []string {
 	return out
 }
 
+// exitDesc 把 WaitStatus 渲染成一行可读的退出原因（WaitStatus
+// 本身没有 String 方法）。
+func exitDesc(ws syscall.WaitStatus) string {
+	switch {
+	case ws.Exited():
+		return fmt.Sprintf("exit status %d", ws.ExitStatus())
+	case ws.Signaled():
+		return "signal: " + ws.Signal().String()
+	default:
+		return fmt.Sprintf("wait status %d", int(ws))
+	}
+}
+
 // nextBackoff 第 consecutive 次连续短命退出后的重启等待：
 // 1s,2s,4s,8s,16s,30s,30s…（consecutive 从 1 起）。
 func nextBackoff(consecutive int) time.Duration {
@@ -291,7 +304,7 @@ func (s *supervisor) onRoleExit(rt *roleRuntime, ws syscall.WaitStatus) {
 	s.mu.Lock()
 	ran := time.Since(rt.startedAt)
 	rt.pid = 0
-	rt.lastExit = ws.String()
+	rt.lastExit = exitDesc(ws)
 	if s.stopping.Load() {
 		rt.state = "stopped"
 		s.mu.Unlock()
@@ -308,7 +321,7 @@ func (s *supervisor) onRoleExit(rt *roleRuntime, ws syscall.WaitStatus) {
 	rt.timer = time.AfterFunc(delay, func() { s.launch(rt) })
 	s.mu.Unlock()
 	slog.Warn("conductor: role exited, restarting after backoff",
-		"role", rt.spec.name, "exit", ws.String(), "ran", ran.Round(time.Millisecond), "backoff", delay)
+		"role", rt.spec.name, "exit", exitDesc(ws), "ran", ran.Round(time.Millisecond), "backoff", delay)
 	s.writeStatus()
 }
 
