@@ -572,9 +572,8 @@ async function submit() {
 }
 
 .tile-btn :deep(.au-stat) { height: 100%; transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease); }
-/* 悬停：StatTile 本体已是玻璃栈，这里只换玻璃底色档（不回实色面） */
-.tile-btn:hover :deep(.au-stat) { border-color: var(--au-border-strong); background: var(--ax-glass-d); }
-html[data-theme='light'] .tile-btn:hover :deep(.au-stat) { background: var(--ax-glass-l); }
+/* 悬停：StatTile 本体是实色平面，这里只提描边（不换底色、不回玻璃） */
+.tile-btn:hover :deep(.au-stat) { border-color: var(--au-border-strong); }
 /* 选中：主色描边＋主色淡底（筛选态提示色，保留淡底不玻璃化，避免与悬停混同） */
 .tile-btn.is-active :deep(.au-stat) { border-color: var(--au-primary-border); background: var(--au-primary-soft); }
 .tile-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }

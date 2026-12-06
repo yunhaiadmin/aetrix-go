@@ -189,101 +189,44 @@ html[data-theme='light'] {
   --au-lift-shadow: 0 8px 24px rgba(17, 17, 17, 0.1);
 }
 
-/* ==================== 管理后台外壳模具（说明书 2.9） ==================== */
-/* 批 1 · 壳（2026-11-18，后台重设计）：本节字号/圆角凡有 --ax-* 同值令牌的
-   一律引令牌（契约脚本规则 6 兜底）；没有同值令牌的保留字面量并逐处注明。
-   44px 导航项高、20px 顶栏标题是说明书 2.9 的模具基线（--ax-fs-* 梯队里
-   没有 20px 档、--ax-row-h 52px 是列表行高不是导航项高），不在本批收口。 */
+/* ==================== 管理后台外壳模具 ==================== */
+/* 旧壳模具（.sidebar / .nav-item / .topbar-title / .main .content 等）已随
+   新壳（sd-shell）退场：标记层零命中，本批删除，不留死样式。壳的样式一律
+   走文件后段的 sd- 段。 */
 
-/* 品牌字：无衬线 16px 粗，不再大写拉字距 */
-.admin-layout .sidebar .brand-name {
-  font-size: var(--ax-fs-lead);
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  text-transform: none;
-}
-
-/* 分组眉题：13px 灰 */
-.admin-layout .nav .nav-eyebrow {
-  font-size: var(--ax-fs-aux);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: var(--au-text-3);
-}
-
-/* 菜单项：高 44px、圆角 12px、图标 18px＋文字 15px */
-.admin-layout .nav .nav-item {
-  min-height: 44px;
-  padding: 8px 12px;
-  border-radius: var(--ax-radius-navitem);
-  font-size: var(--ax-fs-body);
-}
-.admin-layout .nav .nav-item .nav-icon { color: var(--au-text-3); }
-
-/* 激活态：玻璃胶囊（同用户端 AxNavPill 配方：半透底 + blur/saturate + 玻璃边）+
-   左侧一颗彩虹指示点（取代旧琥珀实心点，与用户端主导航小圆点同位）。
-   阴影保留字面量：--ax-shadow-* 里没有同值档（最接近的 --ax-shadow-knob
-   是 rgba(0,0,0,0.35)，alpha 不同，换了会改两档观感），不在本批动。 */
-.admin-layout .nav .nav-item.active {
-  background: var(--ax-glass-d);
-  border-color: var(--ax-glass-border);
-  box-shadow: 0 1px 4px rgba(17, 17, 17, 0.08);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .admin-layout .nav .nav-item.active {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-}
-.admin-layout .nav .nav-item.active .nav-icon { color: var(--au-primary); }
-/* 彩虹指示点：--ax-rainbow-fill 是不透明九停点渐变，5px 点上取一格彩色切片 */
-.admin-layout .nav .nav-item.active::after {
-  background: var(--ax-rainbow-fill);
-}
-
-/* 顶栏标题：无衬线 20px 超粗（壳标题，不是内容区 H1）；20px 无 --ax-fs 同档，留字面量 */
-.admin-layout .topbar .topbar-title h1 {
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-}
-
-/* 内容区：约 1000px（说明书 2.9；原 1440px） */
-.admin-layout .main .content { max-width: 1000px; }
-
-/* ==================== 表格模具（说明书 2.9：表头 14px 灰＋行 48–64px） ==================== */
+/* ==================== 表格模具（设计稿口径：10px 表格、行分隔 #252831） ==================== */
 .admin-layout .el-table {
+  font-size: 10px;
   --el-table-header-bg-color: transparent;
   --el-table-header-text-color: var(--au-text-2);
   --el-table-text-color: var(--au-text);
-  --el-table-border-color: var(--au-border);
+  --el-table-border-color: #252831;
   --el-table-row-hover-bg-color: var(--au-bg-soft);
 }
 .admin-layout .el-table th.el-table__cell {
-  font-size: var(--ax-fs-caption);
-  font-weight: 600;
-  color: var(--au-text-2);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--dim);
 }
 .admin-layout .el-table td.el-table__cell {
-  /* 14px 正文＋上下 12px 内边距 → 行高约 48px */
-  padding-top: 12px;
-  padding-bottom: 12px;
+  /* 10px 正文＋9px 5px 内边距（设计稿 td 口径） */
+  padding: 9px 5px;
 }
-/* DataTable 手机卡片：圆角 24px、标题 16px 粗（2.6 状态行口径；批 0 卡片圆角对齐） */
-.admin-layout .dt-wrap .dt-card { border-radius: var(--ax-radius-card); }
-.admin-layout .dt-wrap .dt-title { font-size: 16px; font-weight: 700; }
+/* DataTable 手机卡片：圆角 13px、标题 11px/600（设计稿平面口径） */
+.admin-layout .dt-wrap .dt-card { border-radius: 13px; }
+.admin-layout .dt-wrap .dt-title { font-size: 11px; font-weight: 600; }
 
-/* ==================== 筛选栏模具（FilterBar：控件 40px 高、输入框 12px 圆角、查询钮胶囊） ==================== */
+/* ==================== 筛选栏模具（FilterBar：控件 40px 高、输入框 8px 圆角、查询钮胶囊、chip 20px） ==================== */
 .admin-layout .au-filterbar .el-input__wrapper,
 .admin-layout .au-filterbar .el-select .el-input__wrapper {
   min-height: 40px;
-  border-radius: 12px;
+  border-radius: 8px;
 }
 .admin-layout .au-filterbar .fb-query {
   height: 40px;
   border-radius: var(--ax-radius-pill);
 }
-.admin-layout .au-filterbar .fb-chip { border-radius: 12px; }
+.admin-layout .au-filterbar .fb-chip { border-radius: 20px; }
 
 /* ==================== 弹窗模具（说明书 2.7：圆角引 --ax-radius-modal＝24px；
    批 0：标题 24px/700、内边距 32px 与 element-plus-theme.css 的弹窗规则同口径） ==================== */

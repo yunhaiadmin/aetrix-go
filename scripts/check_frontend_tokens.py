@@ -22,8 +22,8 @@ CSS 规范里这是循环引用，变量会变成 invalid at computed-value time
   6. 管理端壳（Layout.vue / CommandPalette.vue / ax-admin.css 壳模具）的
      字号只许引令牌（后台重设计批 1，2026-11-18）：壳文件里曾散着 13.5px /
      11.5px / 10.5px 这类不在 --ax-fs-* 梯队里的分数值与逐处手写的整数值，
-     改一处漏一处；壳模具的导航项圆角/字号、品牌字、眉题钉死引
-     --ax-radius-navitem / --ax-fs-body / --ax-fs-lead / --ax-fs-aux。
+     改一处漏一处。（旧壳模具的令牌在场断言已随旧壳退场：新壳由 sd- 段
+     接管，旧模具 2026-12-07 删除后该断言一并退役。）
   7. 管理端弹层遮罩/圆角只许引令牌（后台重设计批 3，2026-11-19）：
      遮罩双档令牌 --modal-scrim-dark / --modal-scrim-light 在 ax-admin.css
      定义、与用户端 modal-glass.css 同名同值，--au-scrim 深/浅两档必须
@@ -342,8 +342,8 @@ def check_ax_tokens_sync() -> None:
 
 # 后台重设计批 1（2026-11-18）：壳字号口径。Layout.vue / CommandPalette.vue 是
 # 壳本体（侧栏/顶栏/抽屉/命令面板），font-size 不许再写数值字面量，一律引
-# --ax-fs-*（分数值归相邻档）；ax-admin.css 壳模具的导航项/品牌字/眉题同理
-# 钉死引统一令牌，防止模具与真源再次漂移。
+# --ax-fs-*（分数值归相邻档）。旧壳模具（.sidebar / .nav-item 等）的令牌在场
+# 断言已随旧壳退场删除（2026-12-07：新壳 sd- 段接管，旧模具整段删除）。
 SHELL_FONT_LITERAL_RE = re.compile(r"font-size:\s*\d+(?:\.\d+)?(?:px|rem|em)\b")
 SHELL_FONT_FRACTION_RE = re.compile(r"font-size:\s*\d+\.\d+(?:px|rem|em)\b")
 ADMIN_SHELL_VUE = (
@@ -351,12 +351,6 @@ ADMIN_SHELL_VUE = (
     "admin_frontend/src/components/CommandPalette.vue",
 )
 ADMIN_SHELL_FILES = ADMIN_SHELL_VUE + ("admin_frontend/src/styles/ax-admin.css",)
-ADMIN_SHELL_MOLD_TOKENS = (
-    "var(--ax-radius-navitem)",
-    "var(--ax-fs-body)",
-    "var(--ax-fs-lead)",
-    "var(--ax-fs-aux)",
-)
 
 
 def check_admin_shell() -> None:
@@ -390,14 +384,7 @@ def check_admin_shell() -> None:
         )
         failures.extend(bad)
 
-    checks += 1
-    mold = (ROOT / "admin_frontend/src/styles/ax-admin.css").read_text(encoding="utf-8")
-    missing = [t for t in ADMIN_SHELL_MOLD_TOKENS if t not in mold]
-    if missing:
-        failures.append(
-            "admin_frontend: ax-admin.css 壳模具没有引统一令牌（后台重设计批 1："
-            "导航项圆角/字号、品牌字、眉题走 --ax-*）：缺少 " + ", ".join(missing)
-        )
+
 
 
 # 后台重设计批 2（2026-11-18）：带列表筛选/搜索区的页面必须用共享 FilterBar，

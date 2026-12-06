@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * 数据瓦片（ax 口径 · 玻璃栈）：小标签 + 大数字 + 一行脚注，可整块点进明细页。
- * 卡面同 SectionCard（半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影）。
+ * 数据瓦片（设计稿口径 · 实色平面）：小标签 + 大数字 + 一行脚注，可整块点进明细页。
+ * 卡面同 SectionCard（实色面板底 + 1px 细边 + 13px 圆角，无阴影、无模糊）。
  *
- * 配色口径（同用户端资产卡）：数字一律走正文色，**颜色只用来提示「有没有要看的」**——
+ * 配色口径：数字一律走正文色，**颜色只用来提示「有没有要看的」**——
  * tone=warn / danger 时数字与图标染警示色、描边加一档；ok / info 只染图标；accent 让数字
  * 走主色（全页最多一两个，比如「累计营收」）。
- * 传 to 就渲染成 RouterLink（悬停描边提亮），否则是静态 div。用法见 ./README.md。
+ * 传 to 就渲染成 RouterLink（悬停只提描边、不位移），否则是静态 div。用法见 ./README.md。
  */
 import { computed } from 'vue'
 import { RouterLink, type RouteLocationRaw } from 'vue-router'
@@ -68,38 +68,21 @@ const tag = computed(() => (props.to ? RouterLink : 'div'))
   align-items: flex-start;
   gap: 12px;
   min-width: 0;
-  padding: 16px 18px;
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: var(--au-r-lg);
+  min-height: 99px;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 13px;
   color: var(--au-text);
   text-decoration: none;
-  /* 玻璃六件：半透底 + blur/saturate + 内高光 + 柔影；动效只走 transform / border-color / box-shadow */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-  transition: transform var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease),
-    background var(--au-fast) var(--au-ease), box-shadow var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .au-stat {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  transition: border-color var(--au-fast) var(--au-ease);
 }
 
 .au-stat.is-link { cursor: pointer; }
-/* P3：悬停提升只在桌面（hover 可用 + 精确指针）生效，避免移动端触摸 :hover 粘滞 */
+/* 可点卡悬停只提描边、不位移（设计稿平面口径） */
 @media (hover: hover) and (pointer: fine) {
   .au-stat.is-link:hover {
     border-color: var(--au-border-strong);
-    /* 悬停仍走抬升面（玻璃底 + 柔影不变，只换面色） */
-    background: var(--ax-glass-d);
-    transform: translateY(-2px);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--au-lift-shadow);
-  }
-  html[data-theme='light'] .au-stat.is-link:hover {
-    background: var(--ax-glass-l);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--au-lift-shadow);
   }
 }
 .au-stat.is-link:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
@@ -123,20 +106,18 @@ html[data-theme='light'] .au-stat {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--ax-fs-aux-sm);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--au-text-3);
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .au-stat__icon { color: var(--au-text-4); flex-shrink: 0; }
 
 .au-stat__value {
-  margin-top: 6px;
-  font-size: var(--ax-fs-h3);
-  font-weight: 700;
+  margin-top: 7px;
+  font-size: 25px;
+  font-weight: 650;
   line-height: 1.1;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
   color: var(--au-text);
   overflow-wrap: anywhere;
@@ -151,10 +132,10 @@ html[data-theme='light'] .au-stat {
 }
 
 .au-stat__hint {
-  margin-top: 6px;
-  font-size: var(--ax-fs-aux-sm);
+  margin-top: 5px;
+  font-size: 10px;
   line-height: 1.45;
-  color: var(--au-text-3);
+  color: var(--dim);
   overflow-wrap: anywhere;
 }
 
@@ -180,7 +161,7 @@ html[data-theme='light'] .au-stat {
 .tone-danger .au-stat__badge { background: var(--au-danger-soft); border-color: var(--au-danger-border); }
 
 @media (max-width: 640px) {
-  .au-stat { padding: 14px; gap: 10px; }
-  .au-stat__value { font-size: var(--ax-fs-h3); }
+  .au-stat { padding: 12px; min-height: 92px; gap: 10px; }
+  .au-stat__value { font-size: 23px; }
 }
 </style>

@@ -482,19 +482,11 @@ function onPageChange(page: number) {
 
 .dt-card {
   min-width: 0;
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: var(--au-r-md);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 13px;
   padding: 12px 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
   transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .dt-card {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 
 .dt-card.is-clickable { cursor: pointer; }
@@ -534,7 +526,7 @@ html[data-theme='light'] .dt-card {
 .dt-card.is-clickable:active { filter: brightness(1.12); }
 
 .dt-title {
-  font-size: var(--ax-fs-caption);
+  font-size: 11px;
   font-weight: 600;
   color: var(--au-text);
   line-height: 1.5;
@@ -584,19 +576,11 @@ html[data-theme='light'] .dt-card {
   min-width: 0;
   box-sizing: border-box;
   padding: 8px 12px;
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: var(--au-r-md);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
   color: var(--au-text-2);
   pointer-events: none;
-}
-html[data-theme='light'] .dt-bulkbar {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 
 .dt-bulk-count {
