@@ -375,7 +375,7 @@ function riskLevel(row: LoginLogRow): string {
   justify-content: space-between;
   gap: 10px 12px;
   flex-wrap: wrap;
-  padding: 4px 20px 12px;
+  padding: 4px 20px 14px;
 }
 
 .list-bar .fb-grow { flex: 1 1 auto; }
@@ -411,7 +411,7 @@ function riskLevel(row: LoginLogRow): string {
 }
 
 @media (max-width: 768px) {
-  .list-bar { padding: 4px 16px 12px; }
+  .list-bar { padding: 2px 16px 12px; }
 }
 
 @media (max-width: 640px) {

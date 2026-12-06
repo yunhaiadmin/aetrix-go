@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
- * 区块卡片（ax 口径 · 玻璃栈）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影
- * （同用户端玻璃卡配方，见 AxMemberCard / AxNavPill 下拉），可选无衬线标题行。
+ * 区块卡片（设计稿口径 · 实色平面）：实色面板底 + 1px 细边 + 13px 圆角，
+ * 无阴影、无模糊、无悬停抬升，可选标题行。
  *
  * - 标题行：icon（lucide 组件）+ 标题 + 灰色 meta（「近 7 天」之类）+ 右侧 actions 插槽
- * - tone="accent"：主色描边（同用户端 .au-card-accent），给「需要注意」的块用
+ * - tone="accent"：主色描边，给「需要注意」的块用
  * - flush：内容区不留内边距（里面直接放 el-table / 列表时用，表格自己有单元格内距）
  * 用法见 ./README.md。
  */
@@ -56,31 +56,9 @@ withDefaults(
 <style scoped>
 .au-section {
   min-width: 0;
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: var(--au-r-lg);
-  /* 玻璃六件：半透底 + blur/saturate + 内高光 + 柔影（同用户端玻璃卡） */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-  transition: transform var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease),
-    box-shadow var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .au-section {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
-}
-/* P3：悬停提升只在桌面（hover 可用 + 精确指针）生效，避免移动端触摸 :hover 粘滞 */
-@media (hover: hover) and (pointer: fine) {
-  .au-section:hover {
-    border-color: var(--au-border-strong);
-    transform: translateY(-1px);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--au-lift-shadow);
-  }
-  html[data-theme='light'] .au-section:hover {
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--au-lift-shadow);
-  }
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 13px;
 }
 
 .au-section.is-accent { border-color: var(--au-primary-border); }
@@ -91,7 +69,7 @@ html[data-theme='light'] .au-section {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 16px 20px 0;
+  padding: 16px 17px 0;
 }
 
 .au-section__heading { min-width: 0; }
@@ -101,21 +79,17 @@ html[data-theme='light'] .au-section {
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-family: var(--au-font-serif);
-  font-size: var(--ax-fs-body);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: var(--au-text);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
 }
 
 .au-section__icon { color: var(--au-primary); flex-shrink: 0; }
 
 .au-section__meta {
-  font-family: var(--au-font-sans);
-  font-size: var(--ax-fs-aux-sm);
+  font-size: 10px;
   font-weight: 400;
-  letter-spacing: 0;
-  color: var(--au-text-4);
+  color: var(--dim);
 }
 
 .au-section__desc {
@@ -132,19 +106,19 @@ html[data-theme='light'] .au-section {
   flex-wrap: wrap;
 }
 
-.au-section__body { padding: 14px 20px 18px; }
+.au-section__body { padding: 14px 17px 16px; }
 .au-section.is-flush .au-section__body { padding: 10px 0 4px; }
 
 .au-section__foot {
-  padding: 12px 20px;
-  border-top: 1px solid var(--au-border);
+  padding: 12px 17px;
+  border-top: 1px solid var(--line);
   font-size: var(--ax-fs-aux-sm);
   color: var(--au-text-3);
 }
 
 @media (max-width: 640px) {
-  .au-section__head { padding: 14px 16px 0; }
-  .au-section__body { padding: 12px 16px 16px; }
-  .au-section__foot { padding: 10px 16px; }
+  .au-section__head { padding: 14px 14px 0; }
+  .au-section__body { padding: 12px 14px 14px; }
+  .au-section__foot { padding: 10px 14px; }
 }
 </style>

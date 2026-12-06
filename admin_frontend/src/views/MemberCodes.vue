@@ -1262,7 +1262,7 @@ function usedByNames(row: RegistrationCode): string {
   padding: 10px 20px;
   font-size: var(--ax-fs-aux-sm);
 }
-.type-row + .type-row { border-top: 1px solid var(--au-border); }
+.type-row + .type-row { border-top: 1px solid #252831; }
 .type-num { flex: 1 1 auto; color: var(--au-text-2); font-variant-numeric: tabular-nums; }
 .type-num strong { color: var(--au-text); font-weight: 700; }
 .type-used { color: var(--au-text-4); font-variant-numeric: tabular-nums; }
@@ -1315,20 +1315,12 @@ function usedByNames(row: RegistrationCode): string {
   letter-spacing: 0.06em;
   text-align: left;
   color: var(--au-text);
-  /* ax 口径 · 玻璃栈（弹窗内码行，弹窗本体仍实色） */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面（弹窗内码行，弹窗本体仍实色） */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
   cursor: pointer;
   transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .gen-code {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .gen-code:hover { border-color: var(--au-primary-border); background: var(--au-primary-soft); }
 .gen-days { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); white-space: nowrap; }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 页头（ax 口径）：主色眉题 + 无衬线大标题 + 一行说明 + 右侧操作区。
+ * 页头（设计稿口径）：蓝色小眉题 + 26px 无衬线标题 + 一行说明 + 右侧操作区。
  *
  * 顶栏已经显示了路由标题（meta.title），所以页面里的 PageHeader 通常用来写
  * **这一页在干什么**（description）和放主操作（actions 插槽）；标题可以与顶栏
@@ -8,7 +8,7 @@
  */
 withDefaults(
   defineProps<{
-    /** 衬线大标题 */
+    /** 无衬线大标题 */
     title: string
     /** 标题上方的主色小眉题（分组名 / 「概览」之类），可省 */
     eyebrow?: string
@@ -46,19 +46,18 @@ withDefaults(
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
+  margin-bottom: 23px;
 }
 
 .au-page-header__text { min-width: 0; flex: 1 1 320px; }
 
-/* 眉题（改版批 0）：用户端同配方——11px、字距 5px（--ax-ls-eyebrow），
-   不染主色（管理端眉题是分组名，不是卖点），走三级字。 */
+/* 眉题（设计稿口径）：10px 蓝色粗字、字距 .13em（分组名 / 日期之类的小字） */
 .au-page-header__eyebrow {
-  margin: 0 0 6px;
-  font-size: var(--ax-fs-micro);
-  font-weight: 500;
-  letter-spacing: var(--ax-ls-eyebrow);
-  color: var(--au-text-3);
+  margin: 0 0 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  color: var(--blue);
 }
 
 .au-page-header__title {
@@ -66,22 +65,21 @@ withDefaults(
   align-items: center;
   gap: 10px;
   margin: 0;
-  font-family: var(--au-font-serif);
-  font-size: var(--ax-fs-h3);
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: 0.02em;
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
   color: var(--au-text);
 }
 
 .au-page-header__title :deep(svg) { color: var(--au-primary); flex-shrink: 0; }
 
 .au-page-header__desc {
-  margin: 6px 0 0;
+  margin: 5px 0 0;
   max-width: 74ch;
-  font-size: var(--ax-fs-aux);
+  font-size: 12px;
   line-height: 1.6;
-  color: var(--au-text-3);
+  color: var(--muted);
 }
 
 .au-page-header__actions {
@@ -92,7 +90,7 @@ withDefaults(
 }
 
 @media (max-width: 640px) {
-  .au-page-header { margin-bottom: 16px; }
-  .au-page-header__title { font-size: var(--ax-fs-h3); }
+  .au-page-header { margin-bottom: 18px; }
+  .au-page-header__title { font-size: 23px; }
 }
 </style>

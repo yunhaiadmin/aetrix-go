@@ -63,6 +63,6 @@ const MemberCodes = defineAsyncComponent(() => import('./MemberCodes.vue'))
 }
 .division-toggle:hover { color: var(--au-text); border-color: var(--au-border-strong); }
 .division-toggle:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
-.division-list { margin: 10px 0 0; padding: 12px 12px 12px 30px; border: 1px solid var(--au-border); border-radius: var(--au-r-md); background: var(--au-surface-2); display: flex; flex-direction: column; gap: 4px; font-size: var(--ax-fs-aux-sm); line-height: 1.6; }
+.division-list { margin: 10px 0 0; padding: 12px 12px 12px 30px; border: 1px solid var(--au-border); border-radius: 13px; background: var(--au-surface-2); display: flex; flex-direction: column; gap: 4px; font-size: var(--ax-fs-aux-sm); line-height: 1.6; }
 .division-list a { color: var(--au-primary); }
 </style>

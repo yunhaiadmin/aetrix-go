@@ -1119,7 +1119,7 @@ function fmtCount(n: number | null | undefined): string {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 12px 20px;
+  padding: 4px 20px 14px;
   border-bottom: 1px solid var(--au-border);
 }
 .users-toolbar .fb-grow { flex: 1 1 auto; min-width: 0; }
@@ -1222,19 +1222,11 @@ function fmtCount(n: number | null | undefined): string {
 }
 
 .gs-item {
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: var(--au-r-sm);
+  /* 设计稿口径 · 实色平面：抽屉内卡片，实色面 + 1px 线 + 13px 圆角 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
+  border-radius: 13px;
   padding: 8px 10px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .gs-item {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .gs-item.is-warn { border-color: var(--au-warning-border); }
 .gs-item.is-warn .gs-value { color: var(--au-warning); }
@@ -1254,18 +1246,10 @@ html[data-theme='light'] .gs-item {
   flex-direction: column;
   gap: 7px;
   padding: 12px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：抽屉本体已是实色面，卡片走玻璃拉开层次 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: var(--au-r-md);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .grant-card {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  /* 设计稿口径 · 实色平面：抽屉内卡片，实色面 + 1px 线 + 13px 圆角 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
+  border-radius: 13px;
 }
 
 /* 状态色只落在标题行的点上，卡片本体不染色 */
@@ -1350,7 +1334,7 @@ html[data-theme='light'] .grant-card {
 }
 
 @media (max-width: 768px) {
-  .users-toolbar { padding: 10px 16px; }
+  .users-toolbar { padding: 2px 16px 12px; }
   .pager { justify-content: center; }
   .detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grant-metric b { font-size: var(--ax-fs-caption); }
