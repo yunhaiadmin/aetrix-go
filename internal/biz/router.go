@@ -1,9 +1,11 @@
 package biz
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 // 本包是第 6 步起的 biz HTTP 框架（business-spec §2 / parent 裁定）：
@@ -141,6 +143,8 @@ func (rt *Router) servePath(w http.ResponseWriter, r *http.Request, path string)
 		}
 		matched = true
 		if ro.methodsSet[r.Method] {
+			// 分发入口打点：logReqError 的 duration_ms 归因用（L-055）。
+			r = r.WithContext(context.WithValue(r.Context(), reqStartCtxKey{}, time.Now()))
 			ro.handler(w, r, params)
 			return true
 		}

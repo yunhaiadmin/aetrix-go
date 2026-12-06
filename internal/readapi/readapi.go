@@ -289,6 +289,8 @@ func (s *Server) routeHandler(pattern string, h func(http.ResponseWriter, *http.
 			writeDetail(w, 405, "Method Not Allowed")
 			return
 		}
+		// 入口打点：fail() 的 duration_ms 归因用（L-055）。
+		r = r.WithContext(context.WithValue(r.Context(), reqStartCtxKey{}, time.Now()))
 		params := make(map[string]string, len(names))
 		for _, n := range names {
 			params[n] = r.PathValue(n)
@@ -422,13 +424,34 @@ func writeDetail(w http.ResponseWriter, status int, detail string) {
 	writeJSON(w, status, map[string]any{"detail": detail})
 }
 
-func (s *Server) fail(w http.ResponseWriter, err error) {
+// reqStartCtxKey 是 routeHandler 入口打点的 context 键（L-055）：
+// fail() 据此给错误日志补 duration_ms。未经 routeHandler 的调用
+// （如 bridge 直调 handler）无此值，fail() 自动省略该字段。
+type reqStartCtxKey struct{}
+
+// fail 是只读面的中心错误出口（L-055）：httpError 按其状态回；其余
+// 错误记日志后回 500（回客户端行为不变）。客户端中途断开
+// （context.Canceled）不是服务端故障，降级为 Info，避免 ERROR 噪音
+// 淹没真故障；两档日志都带 method/path，入口打点在场时另带
+// duration_ms——慢响应触发的客户端超时与用户正常切走可据此区分。
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	if errors.As(err, &he) {
 		writeDetail(w, he.status, he.detail)
 		return
 	}
-	s.log.Error("internal error", "error", err)
+	args := []any{"error", err}
+	if r != nil {
+		args = append(args, "method", r.Method, "path", r.URL.Path)
+		if st, ok := r.Context().Value(reqStartCtxKey{}).(time.Time); ok {
+			args = append(args, "duration_ms", time.Since(st).Milliseconds())
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		s.log.Info("request canceled", args...)
+	} else {
+		s.log.Error("internal error", args...)
+	}
 	writeDetail(w, 500, "Internal Server Error")
 }
 

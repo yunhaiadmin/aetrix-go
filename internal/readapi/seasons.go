@@ -235,18 +235,18 @@ func (s *Server) handleSeasons(w http.ResponseWriter, r *http.Request, params ma
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	item, herr := s.requireVisibleItem(ctx, user, params["id"])
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	dc := s.newDtoCtx(ctx, user)
 	dtos, err := s.getSeasons(dc, item, r)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	start := qstart(r)

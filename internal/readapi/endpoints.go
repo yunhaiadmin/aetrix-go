@@ -27,12 +27,12 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	allLibs, err := s.store.allLibraries(ctx)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	var libs []*Library
@@ -249,7 +249,7 @@ func (s *Server) handleItemDetail(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	itemID := params["id"]
@@ -264,7 +264,7 @@ func (s *Server) handleItemDetail(w http.ResponseWriter, r *http.Request, params
 	}
 	item, herr := s.requireVisibleItem(ctx, user, itemID)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	// probe/transfer/first_play 三个后台副作用 Go 跳过（规格偏差）。
@@ -281,7 +281,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	limit := qlimit(r, 12, 200)
@@ -301,7 +301,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 		 JOIN emby_items i ON i.id = u.item_id WHERE `+where+
 			` ORDER BY u.last_played_at DESC LIMIT `+strconv.Itoa(limit), b.args...)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	// episode 折叠成 series。
@@ -326,7 +326,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request, params map
 		}
 		srows, err := s.store.queryItems(ctx, `SELECT `+itemCols+` FROM emby_items WHERE `+swhere, b2.args...)
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		for _, sr := range srows {
@@ -446,7 +446,7 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	limit := qlimit(r, 16, 200)
@@ -459,7 +459,7 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 			var err error
 			gen, err = s.currentGeneration(ctx, parent.ID)
 			if err != nil {
-				s.fail(w, err)
+				s.fail(w, r, err)
 				return
 			}
 		}
@@ -467,7 +467,7 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 	plan := s.buildLatestPlan(parent, gen, dynamicOn, s.effectiveIDsSafe(ctx, user), limit)
 	items, err := s.store.queryItems(ctx, plan.sql, plan.args...)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	dc := s.newDtoCtx(ctx, user)
@@ -496,7 +496,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	limit := qlimit(r, 20, 200)
@@ -516,7 +516,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		}
 		series, err := s.store.queryItem(ctx, `SELECT `+itemCols+` FROM emby_items WHERE `+where, b.args...)
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		if series == nil || (allowed != nil && (series.LibraryID == nil || !allowed[*series.LibraryID])) {
@@ -525,7 +525,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		}
 		ep, err := s.nextUnwatchedEpisode(ctx, user.ID, []int64{series.ID})
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		next := ep[series.ID]
@@ -547,7 +547,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		 WHERE user_id = $1 AND (played = true OR playback_position_ticks > 0 OR play_count > 0)`,
 		user.ID)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	lastPlayed := map[int64]*time.Time{}
@@ -557,7 +557,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		var lp *time.Time
 		if err := watched.Scan(&itemID, &lp); err != nil {
 			watched.Close()
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		watchedCount++
@@ -569,7 +569,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	}
 	watched.Close()
 	if err := watched.Err(); err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	if watchedCount == 0 {
@@ -589,7 +589,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	epRows, err := s.store.pool.Query(ctx,
 		`SELECT i.id, i.series_id FROM emby_items i WHERE `+epWhere, b.args...)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	type epSeries struct{ epID, sid int64 }
@@ -600,7 +600,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		var sid *int64
 		if err := epRows.Scan(&eid, &sid); err != nil {
 			epRows.Close()
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		if sid == nil {
@@ -611,7 +611,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 	}
 	epRows.Close()
 	if err := epRows.Err(); err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	seriesIDs := idMapList(seriesSet)
@@ -620,7 +620,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		bound, err := s.store.pool.Query(ctx,
 			`SELECT id FROM emby_items WHERE id = ANY($1) AND `+identityClauseSQL, seriesIDs)
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		boundSet := map[int64]bool{}
@@ -680,7 +680,7 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		chunk := ordered[i:end]
 		nextMap, err := s.nextUnwatchedEpisode(ctx, user.ID, chunk)
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		for _, sid := range chunk {
@@ -805,7 +805,7 @@ func (s *Server) handleUMDList(w http.ResponseWriter, r *http.Request, umdCond, 
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	start := qstart(r)
@@ -819,14 +819,14 @@ func (s *Server) handleUMDList(w http.ResponseWriter, r *http.Request, umdCond, 
 	from := ` FROM emby_user_media_data u JOIN emby_items i ON i.id = u.item_id WHERE ` + where
 	var total int64
 	if err := s.store.pool.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	rows, err := s.store.queryItems(ctx,
 		`SELECT `+itemColsAliased("i")+from+` ORDER BY `+order+
 			` OFFSET `+strconv.Itoa(start)+` LIMIT `+strconv.Itoa(limit), b.args...)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	dc := s.newDtoCtx(ctx, user)
@@ -849,7 +849,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	allowed := s.effectiveIDsSafe(ctx, user)
@@ -867,7 +867,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 	rows, err := s.store.pool.Query(ctx,
 		`SELECT item_type, COUNT(*) FROM emby_items WHERE `+where+` GROUP BY item_type`, b.args...)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	byType := map[string]int64{}
@@ -877,7 +877,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 		var n int64
 		if err := rows.Scan(&t, &n); err != nil {
 			rows.Close()
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		byType[t] = n
@@ -885,7 +885,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	movieC, seriesC, episodeC := byType["movie"], byType["series"], byType["episode"]
@@ -910,7 +910,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 					THEN CAST(library_id AS TEXT) || '|' || TRIM(imdb_id) END)
 			 FROM emby_items WHERE `+gwhere+` GROUP BY item_type`, gb.args...)
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		groups := map[string]int64{}
@@ -919,14 +919,14 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 			var n int64
 			if err := grows.Scan(&t, &n); err != nil {
 				grows.Close()
-				s.fail(w, err)
+				s.fail(w, r, err)
 				return
 			}
 			groups[t] = n
 		}
 		grows.Close()
 		if err := grows.Err(); err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		others := total - movieC - seriesC - episodeC
@@ -947,12 +947,12 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 func (s *Server) handleFilters(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.requireUser(ctx, r); herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	payload, err := s.FiltersPayload(ctx)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, 200, payload)
@@ -963,7 +963,7 @@ func (s *Server) handleFilters(w http.ResponseWriter, r *http.Request, params ma
 func (s *Server) handleIntros(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.requireUser(ctx, r); herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	writeJSON(w, 200, M{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": 0})

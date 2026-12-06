@@ -79,18 +79,18 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	item, herr := s.requireVisibleItem(ctx, user, params["id"])
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	dc := s.newDtoCtx(ctx, user)
 	seriesIDs, err := s.seriesIDsFor(ctx, item)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	delCond := ""
@@ -107,7 +107,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 		if season != nil && (seasonBelongsTo(season, item) || familySeason) {
 			sibs, err := s.seasonSiblingIDs(dc, season, seriesIDs)
 			if err != nil {
-				s.fail(w, err)
+				s.fail(w, r, err)
 				return
 			}
 			where += ` AND parent_id = ANY($3)`
@@ -131,7 +131,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 		`SELECT `+itemCols+` FROM emby_items WHERE `+where+
 			` ORDER BY season_number, episode_number`, args...)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	// 集级去重：(season or 0, episode or 0) 分组、码率取首、首现序。
@@ -154,7 +154,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 	limit := qlimit(r, 100, 200)
 	page := pageSlice(deduped, start, limit)
 	if err := dc.prefetch(page); err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	fields := map[string]bool{}
