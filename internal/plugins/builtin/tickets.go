@@ -20,6 +20,20 @@ import (
 
 const ticketsPluginID = "aetrix.tickets"
 
+// ticketCategories 是建单 category 白名单：与用户端
+// RequestFeedbackView.vue 的 feedbackCategories 五类逐字对齐
+// （emby/account/subscription/payment/other），另含同页 fbOptions
+// 的 correction（修正信息与五类同走本建单链路）。白名单外的值
+// 一律拒绝，不许任意字符串落库污染管理端筛选统计（L-028）。
+var ticketCategories = map[string]bool{
+	"emby": true, "account": true, "subscription": true,
+	"payment": true, "other": true, "correction": true,
+}
+
+func validTicketCategory(category string) bool {
+	return ticketCategories[category]
+}
+
 // ticketError 业务错误 → (status, {"detail": ...})。
 type ticketError struct {
 	status int
@@ -243,6 +257,9 @@ func (m *ticketsModule) hUserCreate(ctx context.Context, req *plugins.Request) (
 		category, categoryKind := bodyStr(body, "category")
 		if categoryKind != kindOK || category == "" {
 			category = "other"
+		}
+		if !validTicketCategory(category) {
+			return 422, map[string]any{"detail": "category 类型不合法"}, nil
 		}
 		userID := userIDOf(req)
 		username := usernameOf(req)
