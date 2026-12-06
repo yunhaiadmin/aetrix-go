@@ -198,7 +198,13 @@ func (s *Server) hCoverPreview(w http.ResponseWriter, r *http.Request, params ma
 	title := truncateRunesBiz(payloadStr(body, "title"), 100)
 	subtitle := truncateRunesBiz(payloadStr(body, "subtitle"), 100)
 	data, err := s.renderCoverBytes(r.Context(), lib, template, title, subtitle)
-	if err != nil || len(data) == 0 {
+	if err != nil {
+		// 渲染器自身的失败（如字体不可用）要把真实原因带给管理员，
+		// 不许再和「无海报」混成一句误导文案。
+		writeDetail(w, http.StatusInternalServerError, "生成失败："+err.Error())
+		return
+	}
+	if len(data) == 0 {
 		writeDetail(w, 422, "生成失败：这个库还没有可用海报（等刮削补完再试）")
 		return
 	}
@@ -255,7 +261,11 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	subtitle := truncateRunesBiz(subtitleRaw, 100)
 	ctx := r.Context()
 	data, err := s.renderCoverBytes(ctx, lib, template, title, subtitle)
-	if err != nil || len(data) == 0 {
+	if err != nil {
+		writeDetail(w, http.StatusInternalServerError, "生成失败："+err.Error())
+		return
+	}
+	if len(data) == 0 {
 		writeDetail(w, 422, "生成失败：这个库还没有可用海报（等刮削补完再试）")
 		return
 	}
@@ -318,7 +328,11 @@ func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params
 	}
 	ctx := r.Context()
 	data, err := s.renderCoverBytes(ctx, lib, *lib.coverTemplate, title, subtitle)
-	if err != nil || len(data) == 0 {
+	if err != nil {
+		writeDetail(w, http.StatusInternalServerError, "生成失败："+err.Error())
+		return
+	}
+	if len(data) == 0 {
 		writeDetail(w, 422, "生成失败：这个库还没有可用海报（等刮削补完再试）")
 		return
 	}

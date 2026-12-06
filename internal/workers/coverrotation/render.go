@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -32,10 +33,12 @@ import (
 
 // 本文件复刻 Python library_cover_render.py 的渲染语义（选图在
 // pgstore.go；这里是拼图与出图）：1920×1080 画布、三种模板
-// （poster/visual/filmstrip）、标题变量替换、字体缺失省略文字、
-// WebP quality=86/method=5 输出。渲染像素不要求与 PIL 逐字一致
-// （Go 图像栈重写，判据见规格 §21.3），但尺寸、版式几何、元素
-// 齐全性逐项对齐。
+// （poster/visual/filmstrip）、标题变量替换、WebP quality=86/
+// method=5 输出。渲染像素不要求与 PIL 逐字一致（Go 图像栈重写，
+// 判据见规格 §21.3），但尺寸、版式几何、元素齐全性逐项对齐。
+// 一处刻意偏离 Python：模板要排字而字体不可用时响亮报错
+// （ErrFontUnavailable），不再静默省略文字出无字图；只有标题与
+// 副标题都为空的显式无字渲染才允许无字体出图。
 
 const (
 	CanvasW = 1920
@@ -182,7 +185,8 @@ func (fr *FileRenderer) RenderCover(ctx context.Context, store Store, lib Librar
 }
 
 // RenderCoverCustom 复刻 render_cover_bytes：模板/标题/副标题由调用
-// 方给定（标题不回退库名，空标题即无字渲染）；拼不出图返回 nil。
+// 方给定（标题不回退库名，空标题即无字渲染）；拼不出图返回 nil；
+// 标题/副标题非空而字体不可用时返回 ErrFontUnavailable。
 func (fr *FileRenderer) RenderCoverCustom(ctx context.Context, store Store,
 	lib Library, template, title, subtitle string) ([]byte, error) {
 	if !validTemplate(template) {
@@ -214,7 +218,31 @@ func (fr *FileRenderer) renderWith(ctx context.Context, store Store,
 	year := fr.now().Year()
 	titleText := RenderText(title, lib.Name, strVal(lib.CollectionType), year)
 	subText := RenderText(subtitle, lib.Name, strVal(lib.CollectionType), year)
+	if err := fr.requireFonts(titleText, subText); err != nil {
+		return nil, err
+	}
 	return fr.renderCollage(ctx, posters, backdrop, template, titleText, subText), nil
+}
+
+// ErrFontUnavailable 模板需要排字但 NotoSansSC 字体加载失败。
+// 2026-12-04 起生产字体文件随阶段目录重建丢失，渲染器按旧口径
+// 静默省略全部文字、三天生成了三代无字封面才被用户发现——从此
+// 缺字体必须让生成失败并把原因带出去（轮换计 failed、管理端
+// 接口回错误详情），不许再产出无字图冒充成功。
+var ErrFontUnavailable = errors.New("封面字体不可用")
+
+// requireFonts 标题/副标题非空时对应粗细的字体必须可用；两者都
+// 为空是显式无字渲染，不要求字体。
+func (fr *FileRenderer) requireFonts(titleText, subText string) error {
+	if titleText != "" && !fr.fonts.available(true) {
+		return fmt.Errorf("%w：粗体 NotoSansSC-Bold.ttf 未能加载（查找目录：%s）",
+			ErrFontUnavailable, strings.Join(fr.fonts.dirs, "、"))
+	}
+	if subText != "" && !fr.fonts.available(false) {
+		return fmt.Errorf("%w：常规体 NotoSansSC-Regular.ttf 未能加载（查找目录：%s）",
+			ErrFontUnavailable, strings.Join(fr.fonts.dirs, "、"))
+	}
+	return nil
 }
 
 func validTemplate(t string) bool {
