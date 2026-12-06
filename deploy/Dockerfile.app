@@ -62,6 +62,14 @@ COPY --from=go-build /out/aetrix-readapi /usr/local/bin/aetrix-readapi
 COPY --from=go-build /out/aetrix-proto /usr/local/bin/aetrix-proto
 COPY --from=go-build /out/aetrix-worker /usr/local/bin/aetrix-worker
 COPY --from=go-build /out/aetrix-relay /usr/local/bin/aetrix-relay
+# 封面渲染字体（assets/fonts，NotoSansSC 子集，OFL 1.1）：封面渲染器
+# 的默认查找路径第一位是 /usr/local/share/aetrix/fonts——生产该路径
+# 有宿主机 bind-mount（阶段目录 assets/fonts），2026-12-03 阶段目录
+# 重建把字体弄丢、三天无字封面无人察觉。镜像里备两份：一份在默认
+# 路径（无挂载的容器直接可用），一份在二进制同目录的 assets/fonts
+# （渲染器查找路径第三位；挂载目录为空时兜底命中，不被空挂载遮住）。
+COPY --from=go-build /src/assets/fonts /usr/local/share/aetrix/fonts
+COPY --from=go-build /src/assets/fonts /usr/local/bin/assets/fonts
 COPY --from=user-build /src/user_frontend/dist /usr/share/nginx/html/
 COPY --from=admin-build /src/admin_frontend/dist /usr/share/nginx/html/admin/
 # nginx.conf 是模板：${BACKEND_HOST} 由启动钩子渲染（见 docker/web-entrypoint.sh）。

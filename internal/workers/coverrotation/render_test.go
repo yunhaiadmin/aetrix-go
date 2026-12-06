@@ -151,7 +151,7 @@ func TestRenderCoverUsesSavedConfig(t *testing.T) {
 		posters:  map[int64][]string{7: {p1, p2, p3}},
 		backdrop: map[int64]string{7: bd},
 	}
-	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: "none"})
+	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: repoFontDir(t)})
 	ct := "movies"
 	lib := Library{ID: 7, GUID: "g7", Name: "电影库", CollectionType: &ct,
 		CoverTemplate: sp("poster"), CoverTitle: sp("{library} · {type}")}

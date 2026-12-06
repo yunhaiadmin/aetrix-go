@@ -66,9 +66,8 @@ func (s *safeStore) SaveCover(ctx context.Context, id int64, rel string) (string
 // 并发压力回归：多个库共享同一批来源图、并发 4 渲染多轮，每轮
 // 必须全部 rendered。曾在并发下偶发丢一个库（opentype.Face 不
 // 支持并发排字，任务 panic 被 FanOut 的 errs 吞掉、结果位落
-// 空）——本测试用真实渲染器压满全路径；字体目录经
-// CR_TEST_FONT_DIR 提供时还覆盖排字路径（CI 无字体时排字自动
-// 省略，其余路径照常覆盖）。
+// 空）——本测试用真实渲染器压满全路径；字体默认用仓库内
+// assets/fonts（排字路径全覆盖），CR_TEST_FONT_DIR 可覆盖。
 func TestRunnerConcurrentRenderStress(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stress test skipped in -short mode")
@@ -102,6 +101,9 @@ func TestRunnerConcurrentRenderStress(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Concurrency = 4
 	cfg.FontDir = os.Getenv("CR_TEST_FONT_DIR")
+	if cfg.FontDir == "" {
+		cfg.FontDir = repoFontDir(t)
+	}
 	cfg.ImageDir = t.TempDir()
 
 	store := &fakeStore{}

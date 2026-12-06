@@ -442,8 +442,10 @@ func drawLineH(img *image.RGBA, x0, x1, y int, c color.RGBA, width int) {
 // ---- 字体 ----
 
 // fontLoader 按 Python _font 的口径加载 NotoSansSC：找得到就缓存，
-// 找不到返回 nil（调用方省略文字、照常出图——与 Python「字体不可
-// 用时自动省略文字」一致）。
+// 找不到返回 nil。注意：nil 只供「显式无字渲染」时省略文字；带标题
+// 的渲染入口（renderWith）会先用 available 校验，缺字体直接报错，
+// 不许再静默出无字图（2026-12-04 字体随阶段目录重建丢失、三天无字
+// 封面无人察觉的教训——此处刻意偏离 Python 的静默省略口径）。
 type fontLoader struct {
 	dirs []string
 
@@ -495,6 +497,14 @@ func (l *fontLoader) fontLocked(bold bool) *sfnt.Font {
 	}
 	l.fonts[bold] = parsed // nil 也缓存：与 Python _font_cache 同口径
 	return parsed
+}
+
+// available 报告指定粗细的字体是否成功加载（缺失/解析失败为
+// false）。渲染入口据此在排字前响亮失败，而不是画完才发现没字。
+func (l *fontLoader) available(bold bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fontLocked(bold) != nil
 }
 
 // face 取一个指定字号的 Face；字体不可用返回 nil。
