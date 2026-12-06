@@ -49,14 +49,15 @@
         </div>
 
         <!-- 提示行三态：默认最低额 / 超限红字 / 有效金额折算行；
-             数字货币选中时有效态文案：USDT 为「支付 X.XX USDT」
-             （1:1），其余资产为「按下单时实时价折算」 -->
+             数字货币选中时有效态文案：USDT 为「支付 X.XX USDT
+             · 另需矿工费」（1:1），其余资产为「按下单时实时价
+             折算 · 另需矿工费」（矿工费由付款方钱包承担） -->
         <p v-if="hintState === 'over'" class="tp-hint tp-hint--over" role="alert">
           {{ isCryptoSel ? `单笔充值不能超过 $${info.max_usd_epay}` : `法币单笔充值不能超过 $${info.max_usd_epay}` }}
         </p>
         <p v-else-if="hintState === 'valid'" class="tp-hint">
-          <template v-if="isCryptoSel && selectedCrypto?.asset === 'usdt'">支付 {{ payableUsdText }} USDT</template>
-          <template v-else-if="isCryptoSel">按下单时实时价折算</template>
+          <template v-if="isCryptoSel && selectedCrypto?.asset === 'usdt'">支付 {{ payableUsdText }} USDT · 另需矿工费</template>
+          <template v-else-if="isCryptoSel">按下单时实时价折算 · 另需矿工费</template>
           <template v-else>≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ rateText }}</template>
         </p>
         <p v-else class="tp-hint">最低充值 ${{ info.min_usd }}</p>
@@ -84,9 +85,11 @@
           >自定义</button>
         </div>
 
-        <!-- 支付通道页签（胶囊横排，友站口径）：左「法币支付」右
-             「数字货币」，默认停法币；仅当服务端下发 crypto_options
-             时出现，未配置不留假入口 -->
+        <!-- 支付通道页签（分段轨道，友站口径）：一轨两段，左
+             「法币支付」右「数字货币」，默认停法币；选中段是
+             轨道里凸起的实色胶囊、未选中段是轨道底上的裸字；
+             仅当服务端下发 crypto_options 时出现，未配置不留
+             假入口 -->
         <div v-if="hasCrypto" class="tp-tabs" role="tablist" aria-label="支付通道">
           <button
             type="button"
@@ -129,10 +132,12 @@
         </div>
         </template>
 
-        <!-- 数字货币方式区：先「网络」横排胶囊、再「币种」竖排
-             单选，全部按服务端下发的 crypto_options 动态渲染
-             （管理员启用哪个就显示哪个）；金额仍填美元，USDT
-             提示 1:1 应付额、其余资产提示按下单时实时价折算 -->
+        <!-- 数字货币方式区：先「网络」横排胶囊（带网络品牌
+             图标）、再「币种」竖排单选（带币种品牌图标），全部
+             按服务端下发的 crypto_options 动态渲染（管理员启用
+             哪个就显示哪个）；金额仍填美元，USDT 提示 1:1 应付
+             额、其余资产提示按下单时实时价折算，均带「另需矿
+             工费」 -->
         <template v-else>
         <span class="tp-label">网络</span>
         <div class="tp-nets">
@@ -144,7 +149,10 @@
             :class="{ 'tp-net--on': selectedNetwork === n }"
             :aria-pressed="selectedNetwork === n"
             @click="selectNetwork(n)"
-          >{{ networkLabel(n) }}</button>
+          >
+            <CryptoBrandIcon :icon="n" :size="15" />
+            {{ networkLabel(n) }}
+          </button>
         </div>
         <span class="tp-label">币种</span>
         <div class="tp-methods" role="radiogroup" aria-label="币种">
@@ -159,7 +167,8 @@
             @click="method = o.type"
           >
             <span class="tp-method__radio" aria-hidden="true"></span>
-            <span class="tp-method__badge" :class="`tp-method__badge--${o.asset}`" aria-hidden="true">{{ coinBadge(o.asset) }}</span>
+            <CryptoBrandIcon v-if="coinIcon(o.asset)" :icon="coinIcon(o.asset)" />
+            <span v-else class="tp-method__badge" :class="`tp-method__badge--${o.asset}`" aria-hidden="true">{{ coinBadge(o.asset) }}</span>
             <span class="tp-method__name">{{ assetLabel(o.asset) }}</span>
           </button>
         </div>
@@ -175,7 +184,7 @@
           @click="submit"
         >
           <span v-if="submitting" class="tp-spinner" aria-hidden="true"></span>
-          <template v-else>生成支付单</template>
+          <template v-else>{{ payTab === 'crypto' ? `确认支付 $${payableUsdText || '0.00'}` : '生成支付单' }}</template>
         </AxButton>
       </template>
       </template>
@@ -205,16 +214,20 @@
  * 强样式 + 折算提示行打开即在），点了把金额填进输入框并收起键盘、
  * 「自定义」只聚焦输入框；选中档位（含金额不等于任一档位时的
  * 「自定义」）呈浅灰填充选中态；提示行三态（最低额 / 超限红字 /
- * ≈¥折算行，居中）；金额区之下是支付通道页签（胶囊横排「法币
- * 支付 / 数字货币」，默认法币，仅服务端下发 crypto_options 时
+ * ≈¥折算行，居中）；金额区之下是支付通道页签（分段轨道「法币
+ * 支付 / 数字货币」：一轨两段、选中段是凸起实色胶囊、未选中
+ * 段是轨道底裸字，默认法币，仅服务端下发 crypto_options 时
  * 出现）；法币页签内支付方式按服务端 info 下发列表渲染成单选行
  * （列表上下细线、radio 在左；支付宝/微信用官方品牌图标，其余
- * 方式回落首字徽标）；数字货币页签内先「网络」横排胶囊、再
- * 「币种」竖排单选，全部按 crypto_options 动态渲染（管理员启
- * 用哪个资产.网络就显示哪个），USDT 提示行「支付 X.XX USDT」
- * （1:1、免手续费）、其余资产提示「按下单时实时价折算」；
- * 主钮走正典 AxButton primary，文案「生成支付单」
- * （点它生成支付单后跳网关），提交中只剩转圈。
+ * 方式回落首字徽标）；数字货币页签内先「网络」横排胶囊（带
+ * 网络品牌图标）、再「币种」竖排单选（带币种品牌图标），全部
+ * 按 crypto_options 动态渲染（管理员启用哪个资产.网络就显示
+ * 哪个），USDT 提示行「支付 X.XX USDT · 另需矿工费」（1:1、
+ * 免手续费）、其余资产提示「按下单时实时价折算 · 另需矿工
+ * 费」；
+ * 主钮走正典 AxButton primary，文案法币「生成支付单」、数字
+ * 货币「确认支付 $X.XX」（带当前金额，点它生成支付单后跳网
+ * 关），提交中只剩转圈。
  * 金额校验、费率、汇率、限额全读 info（钱包信息接口的 topup
  * 块），前端不写死；应付预览与后端同一公式（美元 × 生效汇率 ×
  * (1+费率%)，到分取整），入账以后端订单为准。下单成功后在同卡片内切等待屏
@@ -227,6 +240,7 @@ import { X } from 'lucide-vue-next'
 import { walletApi, type CryptoPayOption, type WalletTopupInfo } from '@/api/wallet'
 import { useTheme } from '@/composables/useTheme'
 import AxButton from '@/components/ax/AxButton.vue'
+import CryptoBrandIcon from '@/components/profile/CryptoBrandIcon.vue'
 import PayMethodIcon from '@/components/profile/PayMethodIcon.vue'
 import TopupWaiting from '@/components/profile/TopupWaiting.vue'
 import '../../styles/traffic-view.css'
@@ -484,6 +498,12 @@ function networkLabel(network: string): string {
 
 function coinBadge(asset: string): string {
   return asset === 'usdt' ? '₮' : assetLabel(asset).charAt(0)
+}
+
+/** 币种品牌图标键：usdt 走泰达币标、ton 资产（对外名 GRAM）
+ * 走钻石标；未收录的资产返回空串，单选行回落首字徽标 */
+function coinIcon(asset: string): string {
+  return asset === 'usdt' ? 'usdt' : asset === 'ton' ? 'gram' : ''
 }
 
 const canSubmit = computed(() =>
@@ -755,46 +775,59 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   color: var(--tq-dim);
   margin: 16px 0 8px;
 }
-/* 支付通道页签：胶囊横排两等分，选中＝浅灰填充（同档位胶囊口径） */
+/* 支付通道页签：分段轨道（友站口径，与购流量弹窗 .tq-tabs 同
+   形态、同令牌、同数值）：轨道底 --tq-seg＋内距 3px，选中段是
+   凸起实色胶囊（--tq-seg-on＋--tq-seg-on-edge 描边＋
+   --ax-shadow-tab），未选中段是轨道底上的裸字（透明底、
+   opacity 0.65）。浅色下轨道浅灰、胶囊纯白，选中天然可见，
+   旧独立胶囊形态的浅色覆盖（白胶囊贴白面板不可见）随之删除；
+   动画沿站内分段控件口径：选中胶囊背景/描边/阴影过渡，无
+   独立滑块元素（AxSegmented、.tq-tabs 均同口径） */
 .tp-tabs {
   display: flex;
-  gap: 8px;
+  gap: 4px;
   margin-top: 18px;
+  background: var(--tq-seg);
+  border-radius: 999px;
+  padding: 3px;
 }
 .tp-tab {
   flex: 1;
-  padding: 10px 0;
+  /* 中和全局 mobile.css 的 button{min-height:44px}（同 .tq-tab 口径） */
+  min-height: 38px;
+  padding: 7px 0;
   border-radius: 999px;
-  border: 1px solid var(--tq-border);
-  background: var(--tq-card);
-  color: var(--tq-fg);
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
+  opacity: 0.65;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
 }
 .tp-tab--on {
   background: var(--tq-seg-on);
-  border-color: transparent;
-}
-:global(html[data-theme='light']) .tp-tab { border-color: var(--line); }
-/* 浅色选中态不能用 --tq-seg-on（纯白，与白面板同色＋边框透明
-   ＝选中胶囊不可见、未选中反而更显眼，生产截图实证）；改用与
-   档位胶囊 .tp-tier--on 浅色选中态同一填充，选中清晰可见 */
-:global(html[data-theme='light']) .tp-tab--on {
-  background: rgba(17, 17, 20, 0.07);
-  border-color: transparent;
+  border-color: var(--tq-seg-on-edge);
+  opacity: 1;
+  box-shadow: var(--ax-shadow-tab);
 }
 
-/* 数字货币网络胶囊：与通道页签同口径、尺寸略小，不等分 */
+/* 数字货币网络胶囊：独立胶囊横排、不等分，图标＋文字 */
 .tp-nets {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
 .tp-net {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 图标＋文字间距与图标尺寸：站内 nav-link 配方（14px 字＋
+     15px 图标＋6px 间距），图标约与文字同高、居左 */
+  gap: 6px;
   padding: 8px 18px;
   border-radius: 999px;
   border: 1px solid var(--tq-border);
