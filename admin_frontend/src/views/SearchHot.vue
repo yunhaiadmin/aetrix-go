@@ -381,12 +381,12 @@ onMounted(() => {
 }
 
 .badge-pin {
-  color: var(--au-success, #2f9e44);
+  color: var(--au-success);
   font-size: var(--ax-fs-aux-sm);
 }
 
 .badge-block {
-  color: var(--au-danger, #d6336c);
+  color: var(--au-danger);
   font-size: var(--ax-fs-aux-sm);
 }
 </style>

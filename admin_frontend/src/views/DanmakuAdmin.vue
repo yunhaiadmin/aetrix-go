@@ -395,7 +395,7 @@ onMounted(() => {
 }
 
 .st-permanent {
-  color: var(--au-danger, #d4380d);
+  color: var(--au-danger);
   font-weight: 600;
 }
 

@@ -406,17 +406,9 @@ async function submitDecision() {
   padding: 12px 14px;
   margin-bottom: 16px;
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  border: 1px solid var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .meta-box {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
+  background: var(--au-surface-2);
 }
 .meta-grid {
   display: grid;
@@ -448,23 +440,15 @@ html[data-theme='light'] .meta-box {
   gap: 10px;
   flex-wrap: wrap;
   padding: 8px 12px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  background: var(--au-surface-2);
   font-size: var(--ax-fs-aux);
-}
-html[data-theme='light'] .vote {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .vote-time { margin-left: auto; }
 
-.decide-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--au-border); }
+.decide-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid #252831; }
 .decide-box :deep(.el-radio-group) { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin: 8px 0; line-height: 1.6; }
 .decide-actions { display: flex; justify-content: flex-end; margin-top: 10px; }

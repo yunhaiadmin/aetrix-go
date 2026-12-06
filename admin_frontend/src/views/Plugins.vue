@@ -485,7 +485,7 @@ onMounted(load)
   padding: 0 14px;
   height: 32px;
   border-radius: 6px;
-  background: var(--el-color-primary);
+  background: var(--au-primary);
   color: #fff;
   font-size: 13px;
   cursor: pointer;
@@ -499,20 +499,20 @@ onMounted(load)
 }
 .plugin-id {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--au-text-3);
 }
 .plugin-desc {
   font-size: 12px;
-  color: var(--el-text-color-regular);
+  color: var(--au-text-2);
   margin-top: 2px;
 }
 .plugin-err {
   font-size: 12px;
-  color: var(--el-color-danger);
+  color: var(--au-danger);
   margin-top: 2px;
 }
 .uninstalled-dash {
-  color: var(--el-text-color-secondary);
+  color: var(--au-text-3);
 }
 .uninstall-copy {
   line-height: 1.6;
@@ -527,7 +527,7 @@ onMounted(load)
 }
 .purge-hint {
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--au-text-3);
 }
 .load-error {
   display: flex;
@@ -539,12 +539,12 @@ onMounted(load)
   margin: 20px 0 12px;
 }
 .no-config {
-  color: var(--el-text-color-secondary);
+  color: var(--au-text-3);
   font-size: 13px;
 }
 .field-help {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--au-text-3);
   line-height: 1.4;
 }
 </style>
