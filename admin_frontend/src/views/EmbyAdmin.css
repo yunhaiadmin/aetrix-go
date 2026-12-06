@@ -140,7 +140,7 @@
 
 .settings-section-title {
   padding-bottom: 8px;
-  border-bottom: 1px solid var(--au-border);
+  border-bottom: 1px solid #252831;
   color: var(--au-text);
   font-family: var(--au-font-serif);
   font-size: var(--ax-fs-aux);
@@ -151,17 +151,9 @@
 .settings-paths {
   padding: 10px 12px;
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .settings-paths {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
 }
 
 .settings-paths > span {
@@ -192,20 +184,12 @@ html[data-theme='light'] .settings-paths {
   color: var(--au-text-3);
   padding: 5px 8px;
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-html[data-theme='light'] .lib-summary {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 
 /* 配置表单里的封面缩略图 */
@@ -346,7 +330,7 @@ html[data-theme='light'] .lib-summary {
 .cover-autogen {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid var(--au-border);
+  border-top: 1px solid #252831;
 }
 
 /* 媒体路径：默认只展示列表，“高级前缀路径”收在折叠块里（绝大多数人用不到） */

@@ -228,7 +228,7 @@ onMounted(() => {
 }
 
 .st-active {
-  color: var(--au-success, #2f9e44);
+  color: var(--au-success);
 }
 
 .st-cancelled {

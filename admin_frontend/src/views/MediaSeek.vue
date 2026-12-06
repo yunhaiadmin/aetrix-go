@@ -695,7 +695,7 @@ function statusLabel(status: string): string {
   justify-content: space-between;
   gap: 10px 12px;
   flex-wrap: wrap;
-  padding: 4px 20px 12px;
+  padding: 4px 20px 14px;
 }
 .list-bar .fb-grow { flex: 1 1 auto; }
 .list-bar .head-actions { width: auto; justify-content: flex-end; }
@@ -727,7 +727,7 @@ function statusLabel(status: string): string {
 .handle-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 @media (max-width: 768px) {
-  .list-bar { padding: 4px 16px 12px; }
+  .list-bar { padding: 2px 16px 12px; }
 }
 
 @media (max-width: 640px) {

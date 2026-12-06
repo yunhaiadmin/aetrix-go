@@ -478,7 +478,7 @@ const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '�
 .dyn-poster-empty {
   width: 84px; height: 126px; border-radius: 4px; display: flex; align-items: center;
   justify-content: center; text-align: center; padding: 4px; font-size: var(--ax-fs-micro);
-  background: var(--el-fill-color-light); color: var(--el-text-color-secondary);
+  background: var(--au-bg-soft); color: var(--au-text-3);
   overflow: hidden;
 }
 .dyn-poster-name {
