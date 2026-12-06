@@ -3165,35 +3165,19 @@ function typeLabel(t: string): string {
 }
 .lib-card {
   display: flex; flex-direction: column; gap: 0; overflow: hidden; min-width: 0;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: var(--au-r-lg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
   transition: border-color var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .lib-card {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .lib-card:hover { border-color: var(--au-border-strong); }
 .lib-skeleton { height: 320px; border-radius: var(--au-r-lg); }
 .lib-empty {
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: var(--au-r-lg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .lib-empty {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .lib-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: nowrap; }
 .lib-name {
@@ -3215,7 +3199,7 @@ html[data-theme='light'] .lib-empty {
   display: flex; align-items: center; justify-content: space-between;
   gap: 10px; flex-wrap: wrap;
   margin-top: 4px; padding-top: 12px;
-  border-top: 1px solid var(--au-border);
+  border-top: 1px solid #252831;
 }
 
 /* 老库的只读挂载回显：说清“还在生效” + “不再能改”，否则看着像残留的破 UI */
@@ -3224,18 +3208,11 @@ html[data-theme='light'] .lib-empty {
   padding: 10px 14px;
   border: 1px solid var(--au-warning-border);
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈：底走玻璃、描边保留警告色（语义不变） */
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 设计稿口径 · 实色平面：描边保留警告色（语义不变） */
+  background: var(--au-surface-2);
   font-size: var(--ax-fs-aux);
   color: var(--au-text-2);
   line-height: 1.6;
-}
-html[data-theme='light'] .legacy-mount-note {
-  background: var(--ax-glass-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .legacy-mount-note b { color: var(--au-warning); }
 .legacy-mount-note p { margin: 6px 0 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
@@ -3250,18 +3227,11 @@ html[data-theme='light'] .legacy-mount-note {
   padding: 8px 10px;
   border: 1px solid var(--au-danger-border);
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈：底走玻璃、描边保留危险色（语义不变） */
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 设计稿口径 · 实色平面：描边保留危险色（语义不变） */
+  background: var(--au-surface-2);
   font-size: var(--ax-fs-aux-sm);
   line-height: 1.7;
   color: var(--au-text-2);
-}
-html[data-theme='light'] .chase-alert {
-  background: var(--ax-glass-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .chase-alert-title { color: var(--au-danger); font-weight: 600; }
 .chase-alert-list { margin: 4px 0 0; padding-left: 16px; overflow-wrap: anywhere; }
@@ -3272,7 +3242,7 @@ html[data-theme='light'] .chase-alert {
   gap: 6px;
   margin: 10px 0 0;
   padding-top: 10px;
-  border-top: 1px solid var(--au-border);
+  border-top: 1px solid #252831;
   font-size: var(--ax-fs-aux-sm);
 }
 .chase-facts > div { display: flex; gap: 10px; min-width: 0; }
@@ -3303,22 +3273,14 @@ html[data-theme='light'] .chase-alert {
 .scrape-block {
   display: flex; flex-direction: column;
   padding: 14px 16px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .scrape-block {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  background: var(--au-surface-2);
 }
 .scrape-block h3 { margin: 0 0 6px; font-size: var(--ax-fs-aux); font-weight: 700; color: var(--au-text); }
 .scrape-block .drawer-hint { margin-bottom: 10px; }
-.scrape-subblock { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--au-border); }
+.scrape-subblock { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #252831; }
 .scrape-subblock h4 { margin: 0 0 6px; font-size: var(--ax-fs-aux); font-weight: 600; color: var(--au-text); }
 .scrape-subblock .drawer-hint { margin-bottom: 10px; }
 .scrape-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -3353,18 +3315,10 @@ html[data-theme='light'] .scrape-block {
 .reach-row {
   display: flex; align-items: flex-start; gap: 10px;
   padding: 8px 10px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .reach-row {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  background: var(--au-surface-2);
 }
 .reach-row-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .reach-row-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--au-text); }
@@ -3385,19 +3339,11 @@ html[data-theme='light'] .reach-row {
 .queue-row {
   display: flex; flex-direction: column; gap: 4px;
   padding: 8px 10px;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  background: var(--au-surface-2);
   min-width: 0;
-}
-html[data-theme='light'] .queue-row {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .queue-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .queue-name {

@@ -430,7 +430,7 @@ function confirmChecked() {
   padding: 8px 12px;
   cursor: pointer;
   font-size: var(--ax-fs-aux);
-  border-bottom: 1px solid var(--au-border);
+  border-bottom: 1px solid #252831;
 }
 .lpd-row:last-child { border-bottom: none; }
 .lpd-row { transition: background-color var(--au-fast) var(--au-ease); }

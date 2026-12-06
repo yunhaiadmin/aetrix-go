@@ -117,7 +117,7 @@ const emit = defineEmits<{
   padding: 8px 10px;
   border: 1px solid var(--au-border);
   border-radius: var(--au-r-md);
-  background: var(--au-bg-soft);
+  background: var(--au-surface-2);
   min-width: 0;
 }
 .queue-row-head { display: flex; align-items: center; gap: 8px; }
@@ -130,7 +130,7 @@ const emit = defineEmits<{
 }
 /* P2-11：旧 .queue-row-sub 规则 + warn/danger 变体（模板在用） */
 .queue-row-sub {
-  font-size: var(--ax-fs-aux-sm); color: var(--el-text-color-secondary);
+  font-size: var(--ax-fs-aux-sm); color: var(--au-text-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .queue-row-sub.warn { color: var(--au-warning); }

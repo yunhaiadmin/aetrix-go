@@ -169,14 +169,14 @@ function onOrderChange() {
   contain-intrinsic-size: auto 320px;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--line);
+  border-radius: var(--au-r-lg);
   overflow: hidden;
-  background: var(--el-bg-color);
+  background: var(--panel);
 }
-.lib-cover { position: relative; aspect-ratio: 16 / 9; background: var(--el-fill-color-light); }
+.lib-cover { position: relative; aspect-ratio: 16 / 9; background: var(--au-bg-soft); }
 .lib-cover img { width: 100%; height: 100%; object-fit: cover; }
-.lib-cover-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--el-text-color-secondary); }
+.lib-cover-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--au-text-3); }
 /* P2-1：删除 scoped .lib-cover-shade 复写，沿用全局 EmbyAdmin.css 的顶部保护层 */
 .lib-cover-badges { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 .mini-badge { padding: 2px 6px; border-radius: 4px; font-size: var(--ax-fs-micro); background: rgba(0,0,0,.55); color: #fff; }
@@ -194,7 +194,7 @@ function onOrderChange() {
   font-weight: 700; font-size: var(--ax-fs-body); color: var(--au-text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.lib-meta { font-size: var(--ax-fs-aux-sm); color: var(--el-text-color-secondary); }
+.lib-meta { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
 .lib-facts { display: flex; flex-wrap: wrap; gap: 8px; font-size: var(--ax-fs-aux-sm); }
 /* P2-9：.fact 基类旧规则全文 */
 .fact {
@@ -202,7 +202,7 @@ function onOrderChange() {
   font-size: var(--ax-fs-aux-sm); color: var(--au-text-2);
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.fact.warn { color: var(--el-color-warning); }
+.fact.warn { color: var(--au-warning); }
 /* P2-6：旧全局芯片规则全文（scoped 覆盖全局，故写完整） */
 .lib-summary {
   font-size: var(--ax-fs-aux-sm);
@@ -210,7 +210,7 @@ function onOrderChange() {
   color: var(--au-text-3);
   padding: 5px 8px;
   border-radius: var(--au-r-md);
-  background: var(--au-bg-soft);
+  background: var(--au-surface-2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* P2-4：旧规则全文（两端对齐 + 顶部发丝线），以旧规则为准 */
@@ -218,7 +218,7 @@ function onOrderChange() {
   display: flex; align-items: center; justify-content: space-between;
   gap: 10px; flex-wrap: wrap;
   margin-top: 4px; padding-top: 12px;
-  border-top: 1px solid var(--au-border);
+  border-top: 1px solid #252831;
 }
 /* P2-7：旧 .lib-live 规则全文 */
 .lib-live {
@@ -228,7 +228,7 @@ function onOrderChange() {
 }
 /* P2-8：旧 .lib-time 规则全文 */
 .lib-time { font-size: var(--ax-fs-aux-sm); color: var(--au-text-4); }
-.scan-error { font-size: var(--ax-fs-aux-sm); color: var(--el-color-danger); }
-.scan-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--el-color-success); margin-right: 4px; }
-.scan-dot.is-queued { background: var(--el-color-warning); }
+.scan-error { font-size: var(--ax-fs-aux-sm); color: var(--au-danger); }
+.scan-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--au-success); margin-right: 4px; }
+.scan-dot.is-queued { background: var(--au-warning); }
 </style>

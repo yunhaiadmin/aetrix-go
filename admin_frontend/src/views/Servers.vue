@@ -1677,19 +1677,11 @@ function opsStateText(state: string): string {
   font: inherit;
   color: inherit;
   cursor: pointer;
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: var(--au-r-lg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
   transition: border-color var(--au-fast) var(--au-ease), background-color var(--au-fast) var(--au-ease);
-}
-html[data-theme='light'] .filter-card {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .filter-card:hover { border-color: var(--au-border-strong); }
 .filter-card:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
@@ -1738,18 +1730,11 @@ html[data-theme='light'] .filter-card {
   padding: 7px 10px;
   border: 1px solid var(--au-danger-border);
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈：底走玻璃、描边保留危险色（语义不变） */
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 设计稿口径 · 实色平面：描边保留危险色（语义不变） */
+  background: var(--au-surface-2);
   color: var(--au-danger);
   font-size: var(--ax-fs-aux-sm);
   line-height: 1.6;
-}
-html[data-theme='light'] .warn-line {
-  background: var(--ax-glass-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .warn-line svg { flex-shrink: 0; margin-top: 2px; }
 .warn-line b { flex: 0 0 auto; white-space: nowrap; }
@@ -1807,17 +1792,9 @@ html[data-theme='light'] .warn-line {
   gap: 6px;
   padding: 10px 12px;
   border-radius: var(--au-r-md);
-  /* ax 口径 · 玻璃栈（同 SectionCard）：半透底 + blur/saturate + 玻璃边 + 内高光 + 柔影 */
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .ops-notes {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
+  /* 设计稿口径 · 实色平面 */
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
 }
 .ops-note {
   display: flex; align-items: flex-start; gap: 6px;
@@ -1827,14 +1804,14 @@ html[data-theme='light'] .ops-notes {
 .ops-card :deep(.au-section__body) { display: flex; flex-direction: column; gap: 10px; }
 .ops-sub {
   font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); font-weight: var(--font-weight-medium);
-  margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--au-border);
+  margin-top: 4px; padding-top: 8px; border-top: 1px solid #252831;
 }
 .ops-table { width: 100%; border-collapse: collapse; font-size: var(--ax-fs-aux-sm); }
 .ops-table th {
   text-align: left; font-weight: var(--font-weight-medium); color: var(--au-text-3); letter-spacing: 0.04em;
-  padding: 6px 8px; border-bottom: 1px solid var(--au-border); white-space: nowrap;
+  padding: 6px 8px; border-bottom: 1px solid #252831; white-space: nowrap;
 }
-.ops-table td { padding: 7px 8px; border-bottom: 1px solid var(--au-border); vertical-align: top; }
+.ops-table td { padding: 7px 8px; border-bottom: 1px solid #252831; vertical-align: top; }
 .ops-table tr:last-child td { border-bottom: none; }
 .ops-err { color: var(--au-danger); margin-top: 3px; }
 .ops-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
