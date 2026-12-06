@@ -1,97 +1,58 @@
 <script setup lang="ts">
 /**
- * 仪表盘 — 经营驾驶舱
+ * 运营总览（Signal Desk 改版批 1，2026-12-07）
  *
- * v2.25.0：顶部换成**交付链数据卡**（用户总数 / 当前播放 / 待处理求片 / 待处理工单 /
- * 扫描状态 / 存储健康）：先看「现在能不能用、有没有要处理的」，再往下才是经营与排行。
- * 每张卡都直接点进对应页面，不用先想「这个数字在哪一页」。
+ * 版式按设计稿：问候标题区（英文日期眉题 + 时段问候 + 更新时间/刷新）、
+ * 「今日经营」4 张统计卡、「需要你处理」待办面板、「系统状态」面板、
+ * 「经营趋势」双线面板、「最近动态」表。样式走 ax-admin.css 的 sd- 组件，
+ * 本页 scoped 只管版式骨架（网格/标题区/趋势图）。
  *
- * v2.42.10（Phase 5·KPI 深链）：**每一个数字都能点**，而且点进去**已经带上筛选**——
- * 「待处理工单 3」进的是 `/tickets?status=open`（只看待处理的那几条），不是全部工单；
- * 「待支付订单」进 `/orders?status=pending`。落地页用 `useQueryFilter` 接这个参数
- * （见 composables/useQueryFilter.ts），所以从仪表盘、待办条、命令面板点过去口径一致。
- *
- * - 顶部「待办」条：待处理工单 / 待审求片 / 待支付订单，一点直达对应页面（带筛选）
- * - 交易概览：今日营收、累计营收、兑换码核销、邀请人数（均可点）
- * - 趋势图：近 7/14/30 天的新增用户 / 播放 / 营收（纯 SVG，无额外依赖）
- * - 播放榜：用户榜 + 热门内容榜
- *
- * v2.54（ax 口径）：整页改用 components/ui 的共享原语（PageHeader / SectionCard /
- * StatTile / EmptyState），是其它页面改造的参考实现——见 components/ui/README.md。
- *
- * v2.55（方便优先重排）：页首新增「全站状态」一眼区（站点健康 / 队列积压 /
- * 起播近况 / 今日数据）与「快捷操作」直达条；新接起播统计口
- * （GET /api/admin/playback/play-start-stats）成卡。原有信息区全部保留、
- * 顺序不动，只在前面加「先看状态、先到地方」的两层。
- *
- * v3（2026-11-19 后台大改造批 A）：13 区块精简为 5——一眼区 / KPI 3 卡 /
- * 待办条 / 趋势 / 起播统计。删去的 8 区（快捷操作、服务接入 tiles、各服概况、
- * 额度驾驶舱、交易概览、媒体服务、排行榜、数据明细）在各自功能页都有全量版，
- * 去向见 ~/workspace/reports/admin-overhaul-plan-20261119.md §1。首屏骨架屏
- * 一并删除（与用户端同口径：无全页骨架/转圈），改为内容直接渲染、各卡沿用
- * 既有空值占位。数据请求与口径不变：队列积压卡仍消费聚合 detail 的刮削
- * pending 与额度口的转存计数。
- *
- * v4（2026-11-19 用户亲点：仪表盘只展示运营数据）：5 区再精简为 4 块——
- * 今日经营（今日营收 / 今日订单 / 今日新增用户 / 今日播放）/ 用户与订阅（用户总数 /
- * 有效订阅数）/ 待办条 / 趋势。运维数据全部拿掉：站点健康、队列积压、
- * 扫描状态、存储健康、起播近况、起播统计表六处删除，随之无人消费的
- * 请求一并摘除（面板健康 / 起播统计 / 额度口，以及回退路径里的媒体库
- * 列表）。今日营收与今日新增用户取趋势序列末点（与趋势图同源同口径：
- * 营收 = 当日已支付订阅订单金额、按 paid_at 上海日界），今日播放沿用
- * 播放统计的 today 口径；今日订单 = economy_stats 的 today_paid_count
- * （今日已支付订单笔数，与今日营收同一 paid_at 上海日界口径，后端计数）；
- * 有效订阅数取自聚合的 realms part 汇总
- * （summary.active_subscriptions，与服管理页同口径）。
- *
- * v5（2026-11-27 用户拍板四块重排）：块1 生意（今日经营 4 卡 + 用户总数 /
- * 有效订阅 / 媒体库条目 3 卡，有效订阅改走聚合新 ops part、hint 带 7 天内
- * 到期数；媒体库条目 hint 带今日新增入库）/ 块2 待处理与异常（待办条 +
- * 新增状态条：健康一句话、探测/刮削积压、磁盘余量，数据走 ops part）/
- * 块3 大家在看什么（当前在播 + 近 7 天观影榜前 5 + 求片最多前 5）/
- * 块4 趋势（指标 tab 新增「新增订阅」）。ops 子项为 null 时各自走占位。
+ * 数据只许真数，全部复用既有接口（口径与旧仪表盘一致）：
+ * - 聚合优先 fetchDashboardAggregate（overview / playback / economy /
+ *   trend / ops 五 part），失败回退逐个调用；
+ * - 今日营收 / 今日新增用户取趋势序列末点（后端按上海日界补零、序列恒
+ *   以今日收尾），涨跌与序列倒数第二点（昨日）同口径计算；
+ * - 已支付订单 = economy 的 today_paid_count，注脚待支付 = orders.pending；
+ * - 当前播放 = playback.now_playing 条数，注脚活跃会话 = overview.emby.active_sessions；
+ * - 待办四行：工单 open / 求片 pending / 订单 pending 走 overview+economy，
+ *   识别审查 pending 走审查队列接口的 total；
+ * - 系统状态：ops.health + probe（扫描队列）/ enrich（刮削任务）/ disk（存储）。
+ *   扫描与刮削队列接口只给待处理数与速率、没有总量分母，量表条无真实
+ *   比例可画，故这两条只显数字不画条；存储有真实百分比，照稿画条；
+ * - 最近动态 = 操作日志最近 4 条（fetchLogs）。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import {
-  MessageSquareDashed, Ticket, Users, Wallet,
-  ArrowRight, TrendingUp,
-  Activity, AlertTriangle, Crown, Library, Play, Receipt, UserPlus,
-} from 'lucide-vue-next'
-import { PageHeader, SectionCard, StatTile } from '@/components/ui'
+import { AlertTriangle, ListChecks, Search } from 'lucide-vue-next'
 import {
   fetchOverview, fetchPlaybackStats,
-  fetchStatsTrend, fetchDashboardAggregate, fetchRealmOverview,
-  type DashboardAggregate, type DashboardOps, type DashboardQueueStat } from '@/api/admin'
+  fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
+  type DashboardAggregate, type DashboardOps } from '@/api/admin'
 import { fetchEconomyStats, type EconomyStats } from '@/api/economy'
-import type {
-  OverviewStats, PlaybackStats, RealmOverview, TrendStats,
-} from '@/types'
+import type { OverviewStats, PlaybackStats, TrendStats, AdminLogRow } from '@/types'
+import { useAuthStore } from '@/stores/auth'
+import { parseServerTime } from '@/utils/serverTime'
+
+const auth = useAuthStore()
 
 const overview = ref<OverviewStats | null>(null)
 const playback = ref<PlaybackStats | null>(null)
 const economy = ref<EconomyStats | null>(null)
 const trend = ref<TrendStats | null>(null)
-/** 聚合 realms part：本页只消费 summary 的有效订阅数（用户与订阅区） */
-const realms = ref<RealmOverview | null>(null)
-/** 聚合 ops part（v5）：订阅到期 / 健康 / 磁盘 / 积压 / 求片热榜 */
+/** 聚合 ops part：健康 / 磁盘 / 探测与刮削积压 */
 const ops = ref<DashboardOps | null>(null)
+/** 识别审查待确认数（审查队列接口 total）；拿不到为 null，待办行计数显「—」 */
+const identifyCount = ref<number | null>(null)
+/** 最近动态：操作日志最近 4 条 */
+const recentLogs = ref<AdminLogRow[] | null>(null)
 const loading = ref(true)
 const trendLoading = ref(false)
 /** 核心三项（概览 / 播放 / 经营）里拿不到的那几项：页面照常渲染其余部分，顶部给一条可重试的提示 */
 const failedParts = ref<string[]>([])
+/** 本次数据加载完成时刻（标题区「数据更新于」与系统状态「最近检查」同源） */
+const updatedAt = ref<Date | null>(null)
 
 const days = ref(14)
-type Metric = 'new_users' | 'plays' | 'revenue' | 'new_subscriptions'
-const metric = ref<Metric>('new_users')
-// 趋势图指标色（ax 口径）：走 --au-* 令牌，随深浅主题与品牌色切换。
-// SVG 的 stroke / stop-color **属性**不认 var()，所以模板里一律写进 style（CSS 属性认）。
-const metricTabs: { key: Metric; label: string; color: string }[] = [
-  { key: 'new_users', label: '新增用户', color: 'var(--au-primary)' },
-  { key: 'plays', label: '播放次数', color: 'var(--au-info)' },
-  { key: 'revenue', label: '营收 ($)', color: 'var(--au-success)' },
-  { key: 'new_subscriptions', label: '新增订阅', color: 'var(--au-warning)' },
-]
 
 async function loadTrend() {
   trendLoading.value = true
@@ -105,8 +66,10 @@ async function loadTrend() {
   }
 }
 
+watch(days, loadTrend)
+
 /**
- * 聚合优先：一次拿回首屏 8 路数据（省 7 次跨洋往返）。
+ * 聚合优先：一次拿回首屏数据（省多次跨洋往返）。
  * 聚合接口本身失败（网络/5xx/鉴权等）时返回 false，调用方回退逐个调用。
  * parts 里为 null 的项按原 soft() 语义点名并给重试。
  */
@@ -130,734 +93,558 @@ async function loadAggregate(): Promise<boolean> {
   economy.value = take('经营数据', parts.economy)
   // 天数在请求途中被用户切换：沿用 watch 触发的新请求数据，不覆盖
   if (days.value === d) trend.value = parts.trend
-  realms.value = parts.realms ?? null
-  // ops 与 realms 同口径：拿不到不点名进 failedParts，各区块自己走占位
+  // ops 拿不到不点名进 failedParts，各区块自己走占位
   ops.value = parts.ops ?? null
   failedParts.value = failed
   loading.value = false
   return true
 }
 
+async function loadLogs() {
+  try {
+    const res = await fetchLogs({ limit: 4 })
+    recentLogs.value = Array.isArray(res) ? res.slice(0, 4) : res.items.slice(0, 4)
+  } catch {
+    recentLogs.value = null
+  }
+}
+
+async function loadIdentifyCount() {
+  try {
+    const res = await fetchIdentifyReviewTasks('pending', 1, 1)
+    identifyCount.value = res.total
+  } catch {
+    identifyCount.value = null
+  }
+}
+
 /**
- * 首屏：优先走聚合接口，失败则回退逐个调用（概览/播放/经营/订阅概览/趋势）。
- * （聚合只是把"逐个调用"搬到服务端一次完成，任一形态下各区块的
- *  失败兜底语义保持一致：失败的那几项在顶部点名并给「重试」。）
+ * 首屏：优先走聚合接口，失败则回退逐个调用（概览/播放/经营/趋势）。
+ * 任一形态下各区块的失败兜底语义保持一致：失败的那几项在顶部点名并给「重试」。
  */
 async function loadAll() {
   loading.value = true
-  if (await loadAggregate()) return  // 内部已收尾 loading/failedParts
+  void loadLogs()
+  void loadIdentifyCount()
+  if (await loadAggregate()) {
+    updatedAt.value = new Date()
+    return
+  }
   const failed: string[] = []
   const soft = <T,>(label: string, p: Promise<T>) => p.catch(() => { failed.push(label); return null })
   try {
-    const [o, p, e, r] = await Promise.all([
+    const [o, p, e] = await Promise.all([
       soft('概览', fetchOverview()),
       soft('播放统计', fetchPlaybackStats()),
       soft('经营数据', fetchEconomyStats()),
-      // 有效订阅数拿不到时卡面走占位，不点名进 failedParts（与聚合路径 realms 为 null 同口径）
-      fetchRealmOverview().catch(() => null),
       loadTrend(),
     ])
     overview.value = o
     playback.value = p
     economy.value = e
-    realms.value = r
   } finally {
     failedParts.value = failed
     loading.value = false
+    updatedAt.value = new Date()
   }
 }
 
 onMounted(() => { loadAll() })
+
+// ==================== 标题区 ====================
+
+const WEEKDAYS_EN = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY']
+const MONTHS_EN = [
+  'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
+  'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER',
+]
+
+/** 眉题英文日期（设计稿形态）：MONDAY, DECEMBER 07 */
+const eyebrowDate = computed(() => {
+  const d = new Date()
+  return `${WEEKDAYS_EN[d.getDay()]}, ${MONTHS_EN[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')}`
+})
+
+/** 问候按本地时段：早上好 / 下午好 / 晚上好 */
+const greeting = computed(() => {
+  const h = new Date().getHours()
+  const word = h < 12 ? '早上好' : h < 18 ? '下午好' : '晚上好'
+  return `${word}，${auth.admin?.username || '管理员'}`
+})
+
+const updatedText = computed(() => {
+  if (!updatedAt.value) return ''
+  const d = updatedAt.value
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+})
 
 // ==================== 今日经营 ====================
 
 /**
  * 趋势序列末点 = 今天（后端按上海日界补零生成，序列恒以今日收尾）：
  * 今日营收 / 今日新增用户都取它，与趋势图同源同口径，不另拉接口。
+ * 倒数第二点 = 昨日，涨跌与它算。
  */
 const todayPoint = computed(() => {
   const s = trend.value?.series ?? []
   return s.length ? s[s.length - 1] : null
 })
+const yesterdayPoint = computed(() => {
+  const s = trend.value?.series ?? []
+  return s.length > 1 ? s[s.length - 2] : null
+})
 const todayRevenue = computed(() => todayPoint.value?.revenue ?? null)
 const todayNewUsers = computed(() => todayPoint.value?.new_users ?? null)
 
-watch(days, loadTrend)
+/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null（注脚改走累计口径） */
+function deltaHint(today: number | null, yesterday: number | null): { text: string; cls: string } | null {
+  if (today == null || yesterday == null || yesterday <= 0) return null
+  if (today === yesterday) return { text: '与昨日持平', cls: '' }
+  const pct = Math.abs(((today - yesterday) / yesterday) * 100).toFixed(1)
+  return today > yesterday
+    ? { text: `↑ ${pct}%`, cls: 'sd-up' }
+    : { text: `↓ ${pct}%`, cls: 'sd-down' }
+}
 
-// ==================== 待办 ====================
+const revenueDelta = computed(() => deltaHint(todayRevenue.value, yesterdayPoint.value?.revenue ?? null))
+const usersDelta = computed(() => deltaHint(todayNewUsers.value, yesterdayPoint.value?.new_users ?? null))
 
-const todos = computed(() => {
-  const list: { label: string; count: number; to: string; icon: unknown; tone: string }[] = []
-  if (overview.value) {
-    list.push({ label: '待处理工单', count: overview.value.tickets.open, to: '/tickets?status=open', icon: Ticket, tone: 'danger' })
-    list.push({ label: '待审求片', count: overview.value.media_seeks.pending, to: '/media-seek?status=pending', icon: MessageSquareDashed, tone: 'warning' })
-  }
-  if (economy.value) {
-    list.push({ label: '待支付订单', count: economy.value.orders.pending, to: '/orders?status=pending', icon: Wallet, tone: 'info' })
-  }
-  return list
-})
+/** 当前播放：正在播的条目数（playback.now_playing），注脚活跃会话数 */
+const nowPlayingCount = computed(() => playback.value?.now_playing.length ?? null)
 
-const todoTotal = computed(() => todos.value.reduce((s, t) => s + t.count, 0))
+function fmtMoney(v: number): string {
+  return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
 
-// ==================== 用户与订阅数据卡 ====================
+// ==================== 需要你处理 ====================
 
-type KpiTone = 'plain' | 'ok' | 'info' | 'warn' | 'danger'
+interface TodoRow {
+  key: string
+  title: string
+  desc: string
+  count: number | null
+  to: string
+  iconTone: 'red' | 'amber' | 'blue'
+  /** 图标位：字形（! / $）或 lucide 组件名标记 */
+  glyph?: string
+  useIcon?: 'search' | 'list'
+}
 
-/**
- * 三张卡：用户总数 → 有效订阅数 → 媒体库条目。
- * 有效订阅优先走 ops part（与订阅总览页 active 筛选同口径，hint 带
- * 7 天内到期数）；ops 没拿到时回退 realms 汇总（v4 口径）。
- * 今日播放只在上方今日经营卡出现，这里不再重复。
- */
-const userTiles = computed<{
-  key: string; label: string; value: number | string; foot: string
-  to: string; icon: unknown; tone: KpiTone; title: string
-}[]>(() => {
-  const sub = ops.value?.subscriptions
-  const items = overview.value?.emby
+const todoRows = computed<TodoRow[]>(() => {
+  const t = overview.value?.tickets.open ?? null
+  const s = overview.value?.media_seeks.pending ?? null
+  const o = economy.value?.orders.pending ?? null
   return [
     {
-      key: 'users', label: '用户总数', value: overview.value?.users.total ?? 0,
-      foot: `活跃 ${overview.value?.users.active ?? 0}`,
-      to: '/users', icon: Users, tone: 'plain', title: '用户与账号',
+      key: 'tickets', title: '用户工单', glyph: '!',
+      desc: t == null ? '工单数据暂未拿到' : t > 0 ? '有用户等待回复' : '暂无待回复工单',
+      count: t, to: '/tickets?status=open', iconTone: 'red',
     },
     {
-      key: 'subs', label: '有效订阅数',
-      value: sub ? sub.active
-        : (realms.value ? realms.value.summary.active_subscriptions : '—'),
-      foot: sub
-        ? `7 天内到期 ${sub.expiring_7d} 份`
-        : (realms.value
-            ? (realms.value.summary.subscribers != null
-                ? `覆盖 ${realms.value.summary.subscribers} 位订阅用户`
-                : '全站有效订阅汇总')
-            : '订阅数据暂未拿到'),
-      to: '/subscriptions', icon: Crown, tone: 'plain', title: '订阅总览',
+      key: 'seeks', title: '求片审核', useIcon: 'search',
+      desc: s == null ? '求片数据暂未拿到' : s > 0 ? '新请求等待审核' : '暂无待审求片',
+      count: s, to: '/media-seek?status=pending', iconTone: 'amber',
     },
     {
-      key: 'items', label: '媒体库条目',
-      value: items ? items.total_items : '—',
-      foot: items ? `今日新增入库 ${items.today_new_items}` : '条目数据暂未拿到',
-      to: '/emby', icon: Library, tone: 'plain', title: '媒体库',
+      key: 'orders', title: '待支付订单', glyph: '$',
+      desc: o == null ? '订单数据暂未拿到' : o > 0 ? '尚未完成支付' : '暂无待支付订单',
+      count: o, to: '/orders?status=pending', iconTone: 'blue',
+    },
+    {
+      key: 'identify', title: '媒体识别审查', useIcon: 'list',
+      desc: identifyCount.value == null ? '审查数据暂未拿到' : identifyCount.value > 0 ? '有条目需要人工确认' : '暂无待确认条目',
+      count: identifyCount.value, to: '/identify-review', iconTone: 'blue',
     },
   ]
 })
 
-// ==================== 状态条（块2：健康 / 积压 / 磁盘，ops part） ====================
-
-const healthText = computed(() => {
-  const h = ops.value?.health
-  if (!h) return '暂未拿到'
-  if (h.status === 'healthy') return '系统正常'
-  return h.reasons.length ? `有异常：${h.reasons.join('；')}` : '有异常'
+/** 待办合计：四项全取到才显示 pill（半截合计会误导） */
+const todoTotal = computed<number | null>(() => {
+  const counts = todoRows.value.map((r) => r.count)
+  if (counts.some((c) => c == null)) return null
+  return counts.reduce((sum: number, c) => sum + (c ?? 0), 0)
 })
 
-function fmtQueue(q: DashboardQueueStat | null): string {
+// ==================== 系统状态 ====================
+
+const health = computed(() => ops.value?.health ?? null)
+
+const healthTone = computed<'ok' | 'warn' | 'bad'>(() => {
+  const h = health.value
+  if (!h) return 'warn'
+  return h.status === 'healthy' ? 'ok' : 'bad'
+})
+
+const healthTitle = computed(() => {
+  const h = health.value
+  if (!h) return '系统状态暂未拿到'
+  return h.status === 'healthy' ? '所有服务运行正常' : '有服务异常，需要关注'
+})
+
+const healthNote = computed(() => {
+  const h = health.value
+  if (!h) return '健康数据暂未拿到，稍后刷新重试'
+  if (h.status === 'healthy') return '服务可用性良好，暂无高优先级告警'
+  return h.reasons.length ? h.reasons.join('；') : '后端报告异常，原因未细化'
+})
+
+/** 队列 meter 文案：待处理数 + 速率（有才带）；已暂停单独标注 */
+function queueMeterText(q: DashboardOps['probe']): string {
   if (!q) return '—'
-  const parts = [`${q.pending_ready} 条`]
+  const parts = [`${q.pending_ready} 条待处理`]
   if (q.rate_per_min != null) parts.push(`${q.rate_per_min} 条/分钟`)
-  if (q.eta_hours != null) parts.push(`预计 ${q.eta_hours} 小时清完`)
   if (q.paused) parts.push('已暂停')
   return parts.join(' · ')
 }
 
+const probeText = computed(() => queueMeterText(ops.value?.probe ?? null))
+const enrichText = computed(() => queueMeterText(ops.value?.enrich ?? null))
+
+/** 存储：已用百分比 = 100 - 剩余百分比（disk part 真实字段） */
+const diskUsedPct = computed<number | null>(() => {
+  const d = ops.value?.disk
+  if (!d || d.free_percent == null) return null
+  return Math.max(0, Math.min(100, Math.round(100 - d.free_percent)))
+})
+
 const diskText = computed(() => {
   const d = ops.value?.disk
   if (!d) return '—'
-  const gb = d.free_bytes != null ? `${(d.free_bytes / 2 ** 30).toFixed(1)} GB 可用` : '余量未知'
-  return d.free_percent != null ? `${gb}（剩 ${d.free_percent}%）` : gb
+  if (diskUsedPct.value != null) return `${diskUsedPct.value}% 已用`
+  if (d.free_bytes != null) return `${(d.free_bytes / 2 ** 30).toFixed(1)} GB 可用`
+  return '余量未知'
 })
 
-// ==================== 大家在看什么（块3） ====================
-
-const topItems = computed(() => (playback.value?.item_ranking ?? []).slice(0, 5))
-const topRequests = computed(() => ops.value?.top_requests ?? [])
-const nowPlaying = computed(() => playback.value?.now_playing ?? [])
-
-type NowPlayingRow = NonNullable<typeof playback.value>['now_playing'][number]
-
-/** 正在看行标题：《剧名》集名（episode）或片名。 */
-function npTitle(np: NowPlayingRow): string {
-  return np.series_name ? `《${np.series_name}》${np.name}` : np.name
-}
-
-/** 正在看行右侧：客户端/设备名 · 进度百分比 · 已暂停（缺什么省什么）。 */
-function npMeta(np: NowPlayingRow): string {
-  const parts: string[] = []
-  const client = np.client_name || np.device_name
-  if (client) parts.push(client)
-  if (np.duration_ticks > 0) {
-    const pct = Math.min(100, Math.max(0, Math.round((np.position_ticks / np.duration_ticks) * 100)))
-    parts.push(`${pct}%`)
-  }
-  if (np.is_paused) parts.push('已暂停')
-  return parts.join(' · ')
-}
-
-// ==================== 趋势图 ====================
-
-const currentMetric = computed(() => metricTabs.find((t) => t.key === metric.value)!)
+// ==================== 经营趋势 ====================
 
 const series = computed(() => trend.value?.series ?? [])
 
-const values = computed(() => series.value.map((p) => Number(p[metric.value]) || 0))
-
-const maxValue = computed(() => Math.max(...values.value, 1))
-
-const CHART_W = 720
-const CHART_H = 150
-const PAD = 14
-
-const points = computed(() => {
-  const list = values.value
-  const n = list.length
-  if (n === 0) return []
-  const step = n > 1 ? CHART_W / (n - 1) : 0
-  return list.map((v, i) => {
-    const x = i * step
-    const y = CHART_H - PAD - (v / maxValue.value) * (CHART_H - PAD * 2)
-    return [x, y] as const
-  })
-})
-
-const linePath = computed(() =>
-  points.value.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' '),
-)
-
-const areaPath = computed(() =>
-  points.value.length ? `${linePath.value} L${CHART_W} ${CHART_H} L0 ${CHART_H} Z` : '',
-)
-
-/** x 轴标签：首 / 中 / 末，避免拥挤 */
-const axisLabels = computed(() => {
-  const list = series.value
-  if (list.length === 0) return []
-  const idx = [0, Math.floor(list.length / 2), list.length - 1]
-  return [...new Set(idx)].map((i) => list[i].date.slice(5))
-})
-
-function fmtMoney(v: number): string {
-  return `$${v.toFixed(2)}`
+/** 一条序列 → SVG polyline 点串（各自按自身最大值归一，viewBox 640×100） */
+function toPoints(values: number[]): string {
+  const n = values.length
+  if (n < 2) return ''
+  const max = Math.max(...values, 1)
+  return values
+    .map((v, i) => `${((i * 640) / (n - 1)).toFixed(1)},${(92 - (v / max) * 84).toFixed(1)}`)
+    .join(' ')
 }
 
+const revenuePoints = computed(() => toPoints(series.value.map((p) => Number(p.revenue) || 0)))
+const usersPoints = computed(() => toPoints(series.value.map((p) => Number(p.new_users) || 0)))
+
+/** x 轴日期：首 / 中 / 末（M/D 形态） */
+const axisDates = computed(() => {
+  const list = series.value
+  if (!list.length) return []
+  const idx = [0, Math.floor(list.length / 2), list.length - 1]
+  return [...new Set(idx)].map((i) => list[i].date.slice(5).replace('-', '/'))
+})
+
+// ==================== 最近动态 ====================
+
+/** 相对时间：x 分钟前 / x 小时前 / 昨天 / M月D日 HH:mm */
+function relTime(raw: string): string {
+  const d = parseServerTime(raw)
+  if (Number.isNaN(d.getTime())) return ''
+  const diffMs = Date.now() - d.getTime()
+  const mins = Math.floor(diffMs / 60000)
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const daysAgo = Math.floor(hours / 24)
+  if (daysAgo === 1) return '昨天'
+  if (daysAgo < 7) return `${daysAgo} 天前`
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/** 对象列：类型 + #编号（缺什么省什么） */
+function logTarget(log: AdminLogRow): string {
+  if (!log.target_type) return '—'
+  return log.target_id != null ? `${log.target_type} #${log.target_id}` : log.target_type
+}
+
+/** 操作列：后端给了大白话标题（error_hint）时优先用它，否则原样显示动作码 */
+function logAction(log: AdminLogRow): string {
+  return log.error_hint?.title || log.action
+}
 </script>
 
 <template>
-  <div class="admin-page dashboard">
-    <PageHeader
-      eyebrow="概览"
-      title="经营驾驶舱"
-      description="先看今天的生意，再处理手边的待办，看看大家在看什么，最后看趋势。每个数字都能点进带好筛选的明细页。"
-    >
-      <template #actions>
-        <RouterLink to="/health" class="au-btn au-btn-ghost au-btn-sm">
-          <Activity :size="14" /> 服务健康
-        </RouterLink>
-      </template>
-    </PageHeader>
+  <div>
+    <!-- 标题区 -->
+    <section class="ov-heading">
+      <div>
+        <div class="sd-eyebrow">{{ eyebrowDate }}</div>
+        <h1 class="ov-h1">{{ greeting }}</h1>
+        <div class="ov-sub">这是今天的运营概况。先处理待办，再看看全站运行状态。</div>
+      </div>
+      <div class="ov-updated">
+        <span v-if="updatedText">数据更新于 {{ updatedText }}　·　</span>
+        <button type="button" class="ov-refresh" @click="loadAll">刷新 ↻</button>
+      </div>
+    </section>
 
-    <!-- 无全页骨架屏（与用户端同口径）：内容直接渲染，加载中各卡走既有空值占位 -->
     <el-alert
       v-if="!loading && failedParts.length"
-        type="warning"
-        :closable="false"
-        show-icon
-        :title="`部分数据没拿到：${failedParts.join('、')}。下面对应的数字暂按 0 显示。`"
-      >
-        <template #default>
-          <el-button size="small" :icon="AlertTriangle" @click="loadAll">重新加载</el-button>
-        </template>
-      </el-alert>
+      type="warning"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 18px"
+      :title="`部分数据没拿到：${failedParts.join('、')}。下面对应的数字暂按占位显示。`"
+    >
+      <template #default>
+        <el-button size="small" :icon="AlertTriangle" @click="loadAll">重新加载</el-button>
+      </template>
+    </el-alert>
 
-      <!--
-        今日经营（v4 只留运营数据）：打开仪表盘先回答今天的生意怎么样——
-        收了多少钱、下了多少单、来了多少新用户、播了多少次。
-        营收/新增取趋势序列末点（与下方趋势图同源），播放沿用播放统计口径；
-        今日订单取 economy_stats 的今日已支付笔数（与营收同一日界口径）。
-        订单页只有状态筛选、无日期筛选，今日订单卡链订单页不带参。
-      -->
-      <section class="glance-grid" aria-label="今日经营">
-        <RouterLink to="/orders?status=paid" class="glance-card">
-          <div class="glance-head">
-            <Wallet :size="15" />
-            <span>今日营收</span>
+    <!-- 今日经营 -->
+    <div class="sd-section-title">今日经营</div>
+    <section class="ov-stats" aria-label="今日经营">
+      <div class="sd-stat">
+        <div class="sd-stat-label">今日营收</div>
+        <div class="sd-stat-value">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
+        <div class="sd-stat-hint">
+          <template v-if="revenueDelta">
+            <span :class="revenueDelta.cls">{{ revenueDelta.text }}</span>　较昨日
+          </template>
+          <template v-else>累计营收 {{ fmtMoney(economy?.orders.revenue ?? 0) }}</template>
+        </div>
+      </div>
+      <div class="sd-stat">
+        <div class="sd-stat-label">已支付订单</div>
+        <div class="sd-stat-value">{{ economy?.orders.today_paid_count ?? '—' }}</div>
+        <div class="sd-stat-hint">
+          其中 <span class="sd-amber">{{ economy?.orders.pending ?? '—' }} 笔</span>待支付
+        </div>
+      </div>
+      <div class="sd-stat">
+        <div class="sd-stat-label">新增用户</div>
+        <div class="sd-stat-value">{{ todayNewUsers ?? '—' }}</div>
+        <div class="sd-stat-hint">
+          <template v-if="usersDelta">
+            <span :class="usersDelta.cls">{{ usersDelta.text }}</span>　较昨日
+          </template>
+          <template v-else>近 {{ days }} 天共新增 {{ trend?.totals.new_users ?? 0 }}</template>
+        </div>
+      </div>
+      <div class="sd-stat">
+        <div class="sd-stat-label">当前播放</div>
+        <div class="sd-stat-value">{{ nowPlayingCount ?? '—' }}</div>
+        <div class="sd-stat-hint">活跃会话　{{ overview?.emby.active_sessions ?? '—' }}</div>
+      </div>
+    </section>
+
+    <div class="ov-mid">
+      <!-- 需要你处理 -->
+      <section class="sd-panel" aria-label="需要你处理">
+        <div class="sd-panel-head">
+          <div>
+            <div class="sd-panel-title">需要你处理</div>
+            <div class="sd-meta">按优先级排列 · 点击进入对应队列</div>
           </div>
-          <div class="glance-value">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
-          <div class="glance-hint">累计营收 {{ fmtMoney(economy?.orders.revenue ?? 0) }}</div>
-        </RouterLink>
-        <RouterLink to="/orders" class="glance-card">
-          <div class="glance-head">
-            <Receipt :size="15" />
-            <span>今日订单</span>
-          </div>
-          <div class="glance-value">{{ economy?.orders.today_paid_count ?? '—' }}</div>
-          <div class="glance-hint">待支付订单 {{ economy?.orders.pending ?? 0 }} 笔</div>
-        </RouterLink>
-        <RouterLink to="/users" class="glance-card">
-          <div class="glance-head">
-            <UserPlus :size="15" />
-            <span>今日新增用户</span>
-          </div>
-          <div class="glance-value">{{ todayNewUsers != null ? todayNewUsers : '—' }}</div>
-          <div class="glance-hint">近 {{ days }} 天共新增 {{ trend?.totals.new_users ?? 0 }}</div>
-        </RouterLink>
-        <div class="glance-card">
-          <div class="glance-head">
-            <Play :size="15" />
-            <span>今日播放</span>
-          </div>
-          <div class="glance-value">{{ playback ? `${playback.today.plays} 次播放` : '—' }}</div>
-          <div class="glance-hint">
-            播放用户 {{ playback?.today.users ?? '—' }} · 当前会话 {{ overview?.emby.active_sessions ?? '—' }}
-          </div>
+          <span v-if="todoTotal != null" class="sd-pill">{{ todoTotal }} 项待办</span>
+        </div>
+        <div>
+          <RouterLink v-for="row in todoRows" :key="row.key" :to="row.to" class="sd-row">
+            <span class="sd-row-icon" :class="row.iconTone === 'amber' ? '' : row.iconTone">
+              <template v-if="row.glyph">{{ row.glyph }}</template>
+              <Search v-else-if="row.useIcon === 'search'" />
+              <ListChecks v-else />
+            </span>
+            <span>
+              <span class="sd-row-title" style="display: block">{{ row.title }}</span>
+              <span class="sd-row-desc" style="display: block">{{ row.desc }}</span>
+            </span>
+            <span class="sd-count">{{ row.count ?? '—' }}</span>
+            <span class="sd-arrow">›</span>
+          </RouterLink>
         </div>
       </section>
 
-      <!--
-        生意数据卡（v5）：用户总数 → 有效订阅数（ops 口径，hint 带 7 天内
-        到期数）→ 媒体库条目（hint 带今日新增入库）。
-        待处理求片/工单的计数不在这里重复，由下方待办条独占。
-      -->
-      <section class="kpi-grid" aria-label="用户、订阅与媒体库">
-        <StatTile
-          v-for="k in userTiles"
-          :key="k.key"
-          layout="icon-left"
-          :label="k.label"
-          :value="k.value"
-          :hint="k.foot"
-          :icon="k.icon"
-          :tone="k.tone"
-          :to="k.to"
-          :title="k.title"
-        />
-      </section>
-
-      <!-- 待办 -->
-      <section v-if="todos.length" class="todo-bar" :class="{ clear: todoTotal === 0 }" aria-label="待办">
-        <div class="todo-lead">
-          <span class="todo-lead-label">{{ todoTotal === 0 ? '全部处理完毕' : '待办事项' }}</span>
-          <span v-if="todoTotal > 0" class="todo-lead-count">{{ todoTotal }}</span>
+      <!-- 系统状态 -->
+      <section class="sd-panel" aria-label="系统状态">
+        <div class="sd-panel-head">
+          <div class="sd-panel-title">系统状态</div>
+          <span class="sd-meta">最近检查 {{ updatedText || '—' }}</span>
         </div>
-        <RouterLink
-          v-for="t in todos"
-          :key="t.label"
-          :to="t.to"
-          class="todo-pill"
-          :class="[t.tone, { zero: t.count === 0 }]"
-        >
-          <component :is="t.icon" :size="14" />
-          <span>{{ t.label }}</span>
-          <strong>{{ t.count }}</strong>
-          <ArrowRight :size="13" class="todo-arrow" />
-        </RouterLink>
-      </section>
-
-
-
-
-
-      <!--
-        状态条（v5 块2 续）：健康一句话 + 探测/刮削积压 + 磁盘余量，
-        数据来自聚合 ops part；健康点进 /health、积压点进 /tasks。
-        ops 没拿到时整条不渲染（fail-soft），子项为 null 各自显示占位。
-      -->
-      <section v-if="ops" class="status-bar" aria-label="系统状态">
-        <RouterLink to="/health" class="status-item" :title="healthText">
-          <span
-            class="status-dot"
-            :class="ops.health ? (ops.health.status === 'healthy' ? 'ok' : 'warn') : 'none'"
-          />
-          <span class="status-label">健康</span>
-          <span class="status-text">{{ healthText }}</span>
-        </RouterLink>
-        <RouterLink to="/tasks" class="status-item">
-          <span class="status-label">探测积压</span>
-          <span class="status-text">{{ fmtQueue(ops.probe) }}</span>
-        </RouterLink>
-        <RouterLink to="/tasks" class="status-item">
-          <span class="status-label">刮削积压</span>
-          <span class="status-text">{{ fmtQueue(ops.enrich) }}</span>
-        </RouterLink>
-        <RouterLink to="/health" class="status-item" :class="{ warn: ops.disk?.warn }">
-          <span class="status-label">磁盘</span>
-          <span class="status-text">{{ diskText }}</span>
-        </RouterLink>
-      </section>
-
-      <!--
-        大家在看什么（v5 块3）：近 7 天观影榜前 5（playback.item_ranking）
-        + 求片最多前 5（ops.top_requests）；当前在播路数在卡头 meta。
-        今日播放次数只在上方今日经营卡出现，这里不重复。
-      -->
-      <SectionCard title="大家在看什么" :icon="Play" :meta="`当前在播 ${overview?.emby.active_sessions ?? '—'} 路`">
-        <div class="watch-col now-playing">
-          <div class="watch-sub">正在看</div>
-          <ol v-if="nowPlaying.length" class="rank-list">
-            <li v-for="(np, i) in nowPlaying" :key="`np-${np.username}-${np.start_time}-${i}`">
-              <span class="rank-name">{{ np.username }} · {{ npTitle(np) }}</span>
-              <span v-if="npMeta(np)" class="rank-count">{{ npMeta(np) }}</span>
-            </li>
-          </ol>
-          <p v-else class="rank-empty">当前没人在看</p>
+        <div class="sd-health" :class="healthTone === 'ok' ? '' : healthTone">
+          <b>●</b>{{ healthTitle }}
+          <small>{{ healthNote }}</small>
         </div>
-        <div class="watch-grid">
-          <div class="watch-col">
-            <div class="watch-sub">近 7 天观影榜</div>
-            <ol v-if="topItems.length" class="rank-list">
-              <li v-for="(it, i) in topItems" :key="`${it.name}-${i}`">
-                <span class="rank-name">{{ it.series_name ? `《${it.series_name}》${it.name}` : it.name }}</span>
-                <span class="rank-count">{{ it.plays }} 次</span>
-              </li>
-            </ol>
-            <p v-else class="rank-empty">暂无数据</p>
-          </div>
-          <div class="watch-col">
-            <div class="watch-sub">求片最多</div>
-            <ol v-if="topRequests.length" class="rank-list">
-              <li v-for="(r, i) in topRequests" :key="`${r.title}-${i}`">
-                <span class="rank-name">{{ r.title }}</span>
-                <span class="rank-count">{{ r.count }} 人在求</span>
-              </li>
-            </ol>
-            <p v-else class="rank-empty">暂无数据</p>
+        <div class="sd-meter">
+          媒体扫描队列 <span class="sd-meter-val">{{ probeText }}</span>
+        </div>
+        <div class="sd-meter">
+          刮削任务 <span class="sd-meter-val">{{ enrichText }}</span>
+        </div>
+        <div class="sd-meter">
+          存储空间 <span class="sd-meter-val">{{ diskText }}</span>
+          <div v-if="diskUsedPct != null" class="sd-track">
+            <div class="sd-fill amber" :style="{ width: `${diskUsedPct}%` }" />
           </div>
         </div>
-      </SectionCard>
+      </section>
+    </div>
 
-      <!-- 趋势 -->
-      <SectionCard title="趋势" :icon="TrendingUp" :meta="`近 ${days} 天`">
-        <template #actions>
-          <div class="metric-tabs" role="tablist" aria-label="趋势指标">
+    <div class="ov-bottom">
+      <!-- 经营趋势 -->
+      <section class="sd-panel" aria-label="经营趋势">
+        <div class="sd-panel-head">
+          <div>
+            <div class="sd-panel-title">经营趋势</div>
+            <div class="sd-meta">营收与新增用户 · 近 {{ days }} 天</div>
+          </div>
+          <span class="ov-ranges">
             <button
-              v-for="t in metricTabs"
-              :key="t.key"
-              class="metric-tab"
-              role="tab"
-              :aria-selected="metric === t.key"
-              :class="{ active: metric === t.key }"
-              @click="metric = t.key"
+              v-for="d in [7, 14, 30]"
+              :key="d"
+              type="button"
+              class="ov-range"
+              :class="{ active: days === d }"
+              @click="days = d"
             >
-              <span class="metric-dot" :style="{ background: t.color }" aria-hidden="true" />
-              {{ t.label }}
+              {{ d }}天
             </button>
-          </div>
-          <el-radio-group v-model="days" size="small">
-            <el-radio-button :value="7">7 天</el-radio-button>
-            <el-radio-button :value="14">14 天</el-radio-button>
-            <el-radio-button :value="30">30 天</el-radio-button>
-          </el-radio-group>
-        </template>
-
-        <div class="trend-total">
-          <span class="trend-total-label">近 {{ days }} 天合计</span>
-          <span class="trend-total-value" :style="{ color: currentMetric.color }">
-            {{ metric === 'revenue' ? fmtMoney(trend?.totals.revenue ?? 0) : (trend?.totals[metric] ?? 0) }}
           </span>
         </div>
-
-        <div class="chart-wrap" v-loading="trendLoading">
-          <svg class="chart" :viewBox="`0 0 ${CHART_W} ${CHART_H}`" preserveAspectRatio="none" role="img" :aria-label="`${currentMetric.label}趋势`">
-            <defs>
-              <linearGradient :id="`grad-${metric}`" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" :style="{ stopColor: currentMetric.color, stopOpacity: 0.28 }" />
-                <stop offset="100%" :style="{ stopColor: currentMetric.color, stopOpacity: 0 }" />
-              </linearGradient>
-            </defs>
-            <path :d="areaPath" :fill="`url(#grad-${metric})`" />
-            <path
-              :d="linePath"
-              fill="none"
-              :style="{ stroke: currentMetric.color }"
-              stroke-width="2"
-              vector-effect="non-scaling-stroke"
-              stroke-linejoin="round"
-              stroke-linecap="round"
-            />
-          </svg>
-          <div class="chart-axis">
-            <span v-for="(l, i) in axisLabels" :key="l + i">{{ l }}</span>
-          </div>
+        <svg class="ov-spark" viewBox="0 0 640 100" preserveAspectRatio="none" role="img" aria-label="经营趋势">
+          <line x1="0" y1="20" x2="640" y2="20" />
+          <line x1="0" y1="50" x2="640" y2="50" />
+          <line x1="0" y1="80" x2="640" y2="80" />
+          <polyline v-if="revenuePoints" :points="revenuePoints" style="stroke: var(--blue)" />
+          <polyline v-if="usersPoints" :points="usersPoints" style="stroke: var(--green)" />
+        </svg>
+        <div class="sd-legend">
+          <span style="color: var(--blue)">●</span> 营收　
+          <span style="color: var(--green)">●</span> 新增用户
+          <span style="float: right">{{ axisDates.join('　　') }}</span>
         </div>
-      </SectionCard>
+        <div v-if="!trendLoading && !series.length" class="sd-empty">趋势数据暂未拿到</div>
+      </section>
 
-
-
+      <!-- 最近动态 -->
+      <section class="sd-panel" aria-label="最近动态">
+        <div class="sd-panel-head">
+          <div class="sd-panel-title">最近动态</div>
+          <RouterLink to="/logs" class="sd-meta" style="text-decoration: none">全部记录 →</RouterLink>
+        </div>
+        <table v-if="recentLogs && recentLogs.length" class="sd-table">
+          <thead>
+            <tr><th>操作</th><th>对象</th><th>时间</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="log in recentLogs" :key="log.id">
+              <td>{{ logAction(log) }}</td>
+              <td>{{ logTarget(log) }}</td>
+              <td>{{ relTime(log.created_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else class="sd-empty">{{ recentLogs == null ? '动态暂未拿到' : '暂无记录' }}</div>
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
-/* 页面节奏：区块之间统一 16px（各区块自己不再写 margin） */
-.dashboard { gap: 16px; }
-.dashboard :deep(.au-page-header) { margin-bottom: 4px; }
-
-
-/* ===== 网格 =====
- * 用户与订阅 2 张卡：宽屏 2 列一行排完；手机 2 列（见文末媒体查询）。 */
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-.kpi-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
-/* ===== 今日经营一眼区（v4，沿用 v2.55 一眼区卡面）===== */
-.glance-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-.glance-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.glance-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 13px 16px;
-  border-radius: var(--au-r-lg);
-  border: 1px solid var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-  color: inherit;
-  text-decoration: none;
-  min-width: 0;
-}
-html[data-theme='light'] .glance-card {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
-}
-a.glance-card { transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease); }
-a.glance-card:hover { border-color: var(--au-border-strong); }
-.glance-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
-}
-.glance-head svg { color: var(--au-text-3); flex-shrink: 0; }
-.glance-value {
-  font-family: var(--au-font-serif);
-  font-size: var(--ax-fs-title);
-  font-weight: 700;
-  color: var(--au-text);
-  line-height: 1.25;
-  font-variant-numeric: tabular-nums;
-}
-.glance-hint {
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
-  line-height: 1.5;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-@media (max-width: 1180px) {
-  .glance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-/* ===== 待办条（玻璃栈，同 SectionCard 配方） ===== */
-.todo-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: var(--au-r-lg);
-  border: 1px solid var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .todo-bar {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
-}
-
-.todo-bar.clear { border-color: var(--au-success-border); }
-
-.todo-lead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-right: 6px;
-  font-family: var(--au-font-serif);
-  font-size: var(--ax-fs-caption);
-  font-weight: 700;
-  color: var(--au-text);
-}
-
-.todo-bar.clear .todo-lead { color: var(--au-success); }
-
-.todo-lead-count {
-  font-family: var(--au-font-sans);
-  background: var(--au-danger-soft);
-  border: 1px solid var(--au-danger-border);
-  color: var(--au-danger);
-  border-radius: var(--au-r-full);
-  padding: 0 8px;
-  font-size: var(--ax-fs-aux-sm);
-  line-height: 20px;
-}
-
-.todo-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--au-r-full);
-  border: 1px solid var(--au-border);
-  background: var(--au-surface-2);
-  color: var(--au-text-2);
-  font-size: var(--ax-fs-aux-sm);
-  text-decoration: none;
-  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
-}
-
-.todo-pill:hover { border-color: var(--au-border-strong); color: var(--au-text); }
-.todo-pill strong { color: var(--au-text); font-size: var(--ax-fs-aux); font-variant-numeric: tabular-nums; }
-.todo-pill.zero { opacity: 0.55; }
-.todo-pill.zero strong { color: var(--au-text-3); }
-.todo-pill.danger:not(.zero) strong { color: var(--au-danger); }
-.todo-pill.warning:not(.zero) strong { color: var(--au-warning); }
-.todo-pill.info:not(.zero) strong { color: var(--au-info); }
-.todo-arrow { opacity: 0; transition: opacity var(--au-fast) var(--au-ease); }
-.todo-pill:hover .todo-arrow { opacity: 1; }
-
-/* ===== 趋势 ===== */
-.metric-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
-
-.metric-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--au-r-full);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--au-text-3);
-  font-size: var(--ax-fs-aux-sm);
-  cursor: pointer;
-  transition: color var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease),
-    background var(--au-fast) var(--au-ease);
-}
-
-.metric-dot { width: 6px; height: 6px; border-radius: 50%; opacity: 0.5; }
-.metric-tab:hover { color: var(--au-text); }
-/* 激活的指标签：玻璃胶囊（同 AxNavPill 导航项配方） */
-.metric-tab.active {
-  color: var(--au-text);
-  border-color: var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-  font-weight: 600;
-}
-html[data-theme='light'] .metric-tab.active {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-}
-.metric-tab.active .metric-dot { opacity: 1; }
-.metric-tab:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
-
-.trend-total { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
-.trend-total-label { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
-.trend-total-value { font-size: var(--ax-fs-h3); font-weight: 700; font-variant-numeric: tabular-nums; }
-
-.chart-wrap { position: relative; }
-.chart { width: 100%; height: 160px; display: block; }
-
-.chart-axis {
+/* 版式骨架（设计稿数值）；组件形态走 ax-admin.css 的 sd- 一节 */
+.ov-heading {
   display: flex;
   justify-content: space-between;
-  font-size: var(--ax-fs-micro);
-  color: var(--au-text-4);
-  margin-top: 6px;
-  font-variant-numeric: tabular-nums;
+  align-items: flex-end;
+  gap: 18px;
+  margin-bottom: 23px;
 }
 
-/* ===== 状态条（v5 块2，玻璃栈同待办条配方） ===== */
-.status-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px 22px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: var(--au-r-lg);
-  border: 1px solid var(--ax-glass-border);
-  background: var(--ax-glass-d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-html[data-theme='light'] .status-bar {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
-}
-.status-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  color: var(--au-text-2);
-  font-size: var(--ax-fs-aux-sm);
-  text-decoration: none;
-}
-.status-label { color: var(--au-text-3); flex-shrink: 0; }
-.status-text { color: var(--au-text); font-variant-numeric: tabular-nums; }
-.status-item.warn .status-text { color: var(--au-warning); }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--au-text-4); flex-shrink: 0; }
-.status-dot.ok { background: var(--au-success); }
-.status-dot.warn { background: var(--au-warning); }
-
-/* ===== 大家在看什么（v5 块3） ===== */
-.watch-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; }
-.now-playing { margin-bottom: 14px; }
-.watch-sub { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin-bottom: 8px; }
-.rank-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; counter-reset: rank; }
-.rank-list li {
-  display: flex; align-items: baseline; gap: 8px;
-  font-size: var(--ax-fs-aux); color: var(--au-text-2); min-width: 0;
-}
-.rank-list li::before {
-  counter-increment: rank; content: counter(rank);
-  color: var(--au-text-4); font-variant-numeric: tabular-nums; flex-shrink: 0;
-}
-.rank-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rank-count {
-  margin-left: auto; color: var(--au-text-3); font-size: var(--ax-fs-aux-sm);
-  font-variant-numeric: tabular-nums; flex-shrink: 0;
-}
-.rank-empty { font-size: var(--ax-fs-aux-sm); color: var(--au-text-4); margin: 0; }
-
-@media (max-width: 640px) {
-  .watch-grid { grid-template-columns: minmax(0, 1fr); }
-  .status-bar { padding: 10px 12px; gap: 8px 14px; }
+.ov-h1 {
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  margin: 8px 0 5px;
+  font-weight: 650;
+  color: var(--text);
 }
 
-/* ===== 手机 ===== */
-@media (max-width: 640px) {
-  .dashboard { gap: 12px; }
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .kpi-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
-  .todo-bar { padding: 10px 12px; gap: 8px; }
-  .todo-lead { width: 100%; padding-right: 0; }
-  .chart { height: 132px; }
-  /* 7-30 个日期标签在窄屏会挤成一团，隔一个显示一个 */
-  .chart-axis span:nth-child(even) { display: none; }
-  .trend-total-value { font-size: var(--ax-fs-title); }
-  .glance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .glance-card { padding: 11px 12px; }
-  .glance-value { font-size: var(--ax-fs-title); }
+.ov-sub { color: var(--muted); font-size: 12px; }
+
+.ov-updated {
+  color: var(--dim);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ov-refresh {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ov-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 11px;
+  margin-bottom: 18px;
+}
+
+.ov-mid,
+.ov-bottom {
+  display: grid;
+  gap: 12px;
+}
+
+.ov-mid {
+  grid-template-columns: minmax(0, 1.3fr) minmax(260px, 0.8fr);
+  margin-bottom: 12px;
+}
+
+.ov-bottom {
+  grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr);
+}
+
+.ov-ranges { display: inline-flex; gap: 10px; }
+
+.ov-range {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 10px;
+  font-family: inherit;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.ov-range.active { color: var(--text); font-weight: 650; }
+
+.ov-spark {
+  width: 100%;
+  height: 90px;
+  display: block;
+  margin: 9px 0;
+}
+
+.ov-spark line { stroke: #2a2d35; }
+
+.ov-spark polyline {
+  fill: none;
+  stroke-width: 2;
+}
+
+@media (max-width: 940px) {
+  .ov-mid,
+  .ov-bottom { grid-template-columns: 1fr; }
+  .ov-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 650px) {
+  .ov-heading { display: block; margin-bottom: 18px; }
+  .ov-h1 { font-size: 23px; }
+  .ov-updated { margin-top: 10px; }
+  .ov-stats { gap: 8px; }
+  .ov-mid,
+  .ov-bottom { gap: 9px; }
 }
 </style>
