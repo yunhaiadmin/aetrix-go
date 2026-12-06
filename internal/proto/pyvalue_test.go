@@ -283,6 +283,10 @@ func TestBlockedReason(t *testing.T) {
 		{sp("super"), "POST", "/api/admin/system/backup", false},
 		{sp("viewer"), "GET", "/api/admin/license", true},
 		{sp("operator"), "POST", "/api/admin/servers/1/rclone-conf", true}, // 后缀
+		{sp("operator"), "POST", "/api/admin/economy/wallet/settings", true},  // L-029 前缀
+		{sp("operator"), "GET", "/api/admin/economy/wallet/settings", false}, // L-029 读放行
+		{sp("operator"), "POST", "/api/admin/teams/config", true},             // L-029 前缀
+		{sp("operator"), "GET", "/api/admin/teams/config", false},             // L-029 读放行
 	}
 	for _, c := range cases {
 		u := &readapi.User{AdminRole: c.role}
