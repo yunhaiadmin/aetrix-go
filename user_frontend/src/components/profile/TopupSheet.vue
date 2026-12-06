@@ -839,16 +839,25 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
+/* 选中态只加深填充、边框保留（与档位胶囊 .tp-tier--on 同口径）。
+   2026-12-06 生产实证的真因有两层，缺一不可：
+   ① .tp-net--on 把边框设 transparent，选中胶囊在白面板上轮廓
+      消失，看起来反而不如带边框的未选中胶囊像按钮；
+   ② 浅色覆盖原先写成 :global(html[...]) .tp-net 形态，构建产物
+      里类名被吞、规则只命中 html 元素本身，浅色覆盖从未生效——
+      浅色下选中实际吃的是 --tq-seg-on 纯白填充＋无边框，完全
+      隐形。用户点 TON 后状态与币种列表都已切换、高亮看不出移
+      动，误报「网络点不动」。
+   故浅色覆盖改与 .tp-tier 完全同写法（普通后代选择器，构建后
+   正常带 scope 落到胶囊上），且选中不再清边框。 */
 .tp-net--on {
   background: var(--tq-seg-on);
-  border-color: transparent;
 }
-:global(html[data-theme='light']) .tp-net { border-color: var(--line); }
-/* 浅色选中态同 .tp-tab--on：不用纯白的 --tq-seg-on，改与档位
-   胶囊浅色选中态同一填充 */
-:global(html[data-theme='light']) .tp-net--on {
+html[data-theme='light'] .tp-net { border-color: var(--line); }
+/* 浅色选中态：不用纯白的 --tq-seg-on，改与档位胶囊浅色选中态
+   同一填充；边框保留上方 --line，不再清掉 */
+html[data-theme='light'] .tp-net--on {
   background: rgba(17, 17, 20, 0.07);
-  border-color: transparent;
 }
 
 /* 支付方式单选行：列表上下各一条细线，行高 54；左 radio 圆 +
