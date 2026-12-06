@@ -181,6 +181,19 @@ func (s *Scanner) ScanLibrarySync(ctx context.Context, libID int64, snap *Snapsh
 	return stats, s.finishScan(ctx, lib, snap, runID, started, stats)
 }
 
+// scanCleanupDue 本轮是否执行缺失清理。定向轮不清理（既有
+// 口径）；全量降频轮（walkDeferred）也不清理：本轮没 walk，
+// SeenGUIDs 必然为空，进清理只会必然触发 removal 的零文件
+// 守卫，把降频预期跳过误判成「来源整体不可用」partial
+// （2026-12-07 生产 run 2265 实证：walk_deferred=true、
+// walk_list_calls=0 却落 partial＋守卫文案）。跳过清理后
+// deriveScanOutcome 的既有豁免（降频＋无真实失败＋无守卫
+// 原因）成立，降频轮终态落 success；真实 walk 零文件的守卫
+// 路径不受影响（walkDeferred=false 时照常进清理）。
+func scanCleanupDue(snap *Snapshot, walkDeferred bool) bool {
+	return !snap.Targeted && !walkDeferred
+}
+
 // scanBody 扫描主体（来源迭代 + 清理 + 对账）。
 func (s *Scanner) scanBody(ctx context.Context, lib *Library, snap *Snapshot, override []Source, stats *ScanStats) error {
 	if lib.IsVirtual {
@@ -265,7 +278,7 @@ func (s *Scanner) scanBody(ctx context.Context, lib *Library, snap *Snapshot, ov
 		}
 		stats.AddSourceEntry(entry)
 	}
-	if !snap.Targeted {
+	if scanCleanupDue(snap, walkDeferred) {
 		s.progress(lib.ID, "cleanup", stats)
 		// 清理进度心跳：按批把查行数喂进 stats 的真实产出计数，
 		// 看门狗据此区分清理「慢但在动」与「真僵死」。
