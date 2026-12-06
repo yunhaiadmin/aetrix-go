@@ -107,12 +107,12 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request, params map[
 	ctx := r.Context()
 	user, herr := s.requireUser(ctx, r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	result, herr := s.queryItems(ctx, r, user)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	// 热搜统计（MB-14）：对齐 get_items 在 _query_items 成功后

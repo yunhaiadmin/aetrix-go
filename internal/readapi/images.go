@@ -521,7 +521,7 @@ func (s *Server) virtualSeasonSeries(ctx context.Context, guid string) *Item {
 func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.optionalUser(r.Context(), r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	resp, herr := s.itemImageImpl(r, params, user)
@@ -530,7 +530,7 @@ func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params 
 		if user == nil && herr.status != 429 {
 			herr = errNotFound("Image not found")
 		}
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	s.emitImage(w, r, resp)
@@ -539,7 +539,7 @@ func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params 
 func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.requireUser(r.Context(), r)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	_ = user
@@ -551,7 +551,7 @@ func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request, param
 	}
 	resp, herr := s.servePersonImage(r.Context(), params["name"], ew, eh, imgFmt)
 	if herr != nil {
-		s.fail(w, herr)
+		s.fail(w, r, herr)
 		return
 	}
 	s.emitImage(w, r, resp)

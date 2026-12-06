@@ -1089,7 +1089,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 	}
 	sections, err := s.ensureSections(ctx)
 	if err != nil {
-		s.log.Error("home sections ensure failed", "error", err)
+		s.logReqError(r, "home sections ensure failed", err)
 		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 		return
 	}
@@ -1097,7 +1097,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 	// 默认主题＋显隐/排序呈现；无记录的用户不走此路、与现状逐字
 	// 一致。设置读取失败只记日志回退默认呈现，不让首页陪葬。
 	if st, lerr := s.loadLibrarySettings(ctx, user.ID); lerr != nil {
-		s.log.Error("home sections load library settings failed", "error", lerr)
+		s.logReqError(r, "home sections load library settings failed", lerr)
 	} else if st.Found {
 		sections = applyUserSections(sections, st)
 	}
@@ -1109,7 +1109,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 		case "continue_watching":
 			resume, err := s.resumeItems(ctx, user, 12)
 			if err != nil {
-				s.log.Error("home sections resume failed", "error", err)
+				s.logReqError(r, "home sections resume failed", err)
 				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 				return
 			}
@@ -1117,7 +1117,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 		case "recently_updated":
 			recent, err := s.recentlyUpdatedItems(ctx, 20)
 			if err != nil {
-				s.log.Error("home sections recent failed", "error", err)
+				s.logReqError(r, "home sections recent failed", err)
 				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
 				return
 			}
