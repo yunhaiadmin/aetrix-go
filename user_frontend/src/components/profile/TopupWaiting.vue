@@ -16,7 +16,11 @@
     <template v-if="phase === 'waiting'">
       <div class="tw-bank" aria-hidden="true"><Landmark :size="22" /></div>
       <h3 class="tw-title">安全充值</h3>
-      <p class="tw-amount"><span class="tw-amount__yen">¥</span> {{ amountCny }}</p>
+      <p class="tw-amount">
+        <span v-if="amountUnit === '¥' || amountUnit === '$'" class="tw-amount__yen">{{ amountUnit }}</span>
+        {{ amountCny }}
+        <span v-if="amountUnit !== '¥' && amountUnit !== '$'" class="tw-amount__yen">{{ amountUnit }}</span>
+      </p>
       <p class="tw-note">请在新窗口完成付款，支付成功后余额会自动到账。</p>
       <div class="tw-deadline"><Clock :size="12" /> 请在 10 分钟之内完成付款</div>
       <div class="tw-qr-card">
@@ -49,17 +53,19 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Check, CircleAlert, Clock, Landmark, X } from 'lucide-vue-next'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   phase: 'waiting' | 'paid' | 'failed'
   /** waiting/failed 才有意义：'failed' 支付失败 / 'expired' 订单过期 / 'timeout' 10 分钟未到账 */
   failKind: 'failed' | 'expired' | 'timeout'
-  /** 应付人民币（两位小数串，下单返回的权威值） */
+  /** 应付金额（两位小数串，下单返回的权威值） */
   amountCny: string
+  /** 应付金额单位：'¥'/'$' 为前缀符号，'USDT' 等币种名为后缀 */
+  amountUnit?: string
   /** 到账美元（两位小数串，paid 态用） */
   creditUsd: string
   /** 支付跳转地址：二维码内容，只含 pay_url，不含任何令牌或用户信息 */
   payUrl: string
-}>()
+}>(), { amountUnit: '¥' })
 
 const emit = defineEmits<{
   close: []

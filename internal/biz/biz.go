@@ -830,6 +830,7 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/user/economy/payment/return", s.hPaymentReturn)
 	r.Handle([]string{"POST"}, "/api/user/wallet/topup/orders", s.hTopupCreate)
 	r.Handle([]string{"GET", "POST"}, "/api/user/wallet/topup/notify", s.hTopupNotify)
+	r.Handle([]string{"GET", "POST"}, "/api/user/wallet/topup/notify/crypto", s.hTopupNotifyCrypto)
 	r.Handle([]string{"POST"}, "/api/user/wallet/pay-subscription", s.hPaySubscription)
 	r.Handle([]string{"POST"}, "/api/user/wallet/redeem", s.hWalletRedeem)
 	r.Handle([]string{"POST"}, "/api/user/wallet/gift-codes", s.hGiftCodesCreate)

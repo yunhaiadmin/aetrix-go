@@ -48,12 +48,16 @@
           />
         </div>
 
-        <!-- 提示行三态：默认最低额 / 超限红字 / 有效金额折算行 -->
+        <!-- 提示行三态：默认最低额 / 超限红字 / 有效金额折算行；
+             数字货币选中时有效态文案：USDT 为「支付 X.XX USDT」
+             （1:1），其余资产为「按下单时实时价折算」 -->
         <p v-if="hintState === 'over'" class="tp-hint tp-hint--over" role="alert">
-          法币单笔充值不能超过 ${{ info.max_usd_epay }}
+          {{ isCryptoSel ? `单笔充值不能超过 $${info.max_usd_epay}` : `法币单笔充值不能超过 $${info.max_usd_epay}` }}
         </p>
         <p v-else-if="hintState === 'valid'" class="tp-hint">
-          ≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ info.usd2cny }}
+          <template v-if="isCryptoSel && selectedCrypto?.asset === 'usdt'">支付 {{ payableUsdText }} USDT</template>
+          <template v-else-if="isCryptoSel">按下单时实时价折算</template>
+          <template v-else>≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ info.usd2cny }}</template>
         </p>
         <p v-else class="tp-hint">最低充值 ${{ info.min_usd }}</p>
 
@@ -80,20 +84,42 @@
           >自定义</button>
         </div>
 
-        <!-- 支付方式（按服务端下发列表渲染）：单选行＝品牌徽标 +
-             名称 + radio 圆圈，整行可点；本期只有法币方式，
-             数字货币不做、不留假入口 -->
+        <!-- 支付通道页签（胶囊横排，友站口径）：左「法币支付」右
+             「数字货币」，默认停法币；仅当服务端下发 crypto_options
+             时出现，未配置不留假入口 -->
+        <div v-if="hasCrypto" class="tp-tabs" role="tablist" aria-label="支付通道">
+          <button
+            type="button"
+            class="tp-tab"
+            :class="{ 'tp-tab--on': payTab === 'fiat' }"
+            role="tab"
+            :aria-selected="payTab === 'fiat'"
+            @click="selectTab('fiat')"
+          >法币支付</button>
+          <button
+            type="button"
+            class="tp-tab"
+            :class="{ 'tp-tab--on': payTab === 'crypto' }"
+            role="tab"
+            :aria-selected="payTab === 'crypto'"
+            @click="selectTab('crypto')"
+          >数字货币</button>
+        </div>
+
+        <!-- 法币方式（按服务端下发列表渲染）：单选行＝品牌徽标 +
+             名称 + radio 圆圈，整行可点 -->
+        <template v-if="payTab === 'fiat'">
         <span class="tp-label">支付方式</span>
         <div class="tp-methods" role="radiogroup" aria-label="支付方式">
           <button
-            v-for="m in info.methods"
+            v-for="m in fiatMethods"
             :key="m"
             type="button"
             class="tp-method"
             :class="{ 'tp-method--on': method === m }"
             role="radio"
             :aria-checked="method === m"
-            @click="method = m"
+            @click="pickFiatMethod(m)"
           >
             <span class="tp-method__radio" aria-hidden="true"></span>
             <PayMethodIcon v-if="m === 'alipay' || m === 'wxpay'" :method="m" />
@@ -101,6 +127,43 @@
             <span class="tp-method__name">{{ methodLabel(m) }}</span>
           </button>
         </div>
+        </template>
+
+        <!-- 数字货币方式区：先「网络」横排胶囊、再「币种」竖排
+             单选，全部按服务端下发的 crypto_options 动态渲染
+             （管理员启用哪个就显示哪个）；金额仍填美元，USDT
+             提示 1:1 应付额、其余资产提示按下单时实时价折算 -->
+        <template v-else>
+        <span class="tp-label">网络</span>
+        <div class="tp-nets">
+          <button
+            v-for="n in networks"
+            :key="n"
+            type="button"
+            class="tp-net"
+            :class="{ 'tp-net--on': selectedNetwork === n }"
+            :aria-pressed="selectedNetwork === n"
+            @click="selectNetwork(n)"
+          >{{ networkLabel(n) }}</button>
+        </div>
+        <span class="tp-label">币种</span>
+        <div class="tp-methods" role="radiogroup" aria-label="币种">
+          <button
+            v-for="o in coinsForNetwork"
+            :key="o.type"
+            type="button"
+            class="tp-method"
+            :class="{ 'tp-method--on': method === o.type }"
+            role="radio"
+            :aria-checked="method === o.type"
+            @click="method = o.type"
+          >
+            <span class="tp-method__radio" aria-hidden="true"></span>
+            <span class="tp-method__badge" :class="`tp-method__badge--${o.asset}`" aria-hidden="true">{{ coinBadge(o.asset) }}</span>
+            <span class="tp-method__name">{{ assetLabel(o.asset) }}</span>
+          </button>
+        </div>
+        </template>
 
         <p v-if="formError" class="tp-err" role="alert">{{ formError }}</p>
         <AxButton
@@ -122,6 +185,7 @@
         :phase="waitPhase"
         :fail-kind="failKind"
         :amount-cny="payCny"
+        :amount-unit="payUnit"
         :credit-usd="creditUsd"
         :pay-url="payUrl"
         @close="close"
@@ -140,10 +204,15 @@
  * 强样式 + 折算提示行打开即在），点了把金额填进输入框并收起键盘、
  * 「自定义」只聚焦输入框；选中档位（含金额不等于任一档位时的
  * 「自定义」）呈浅灰填充选中态；提示行三态（最低额 / 超限红字 /
- * ≈¥折算行，居中）；支付方式按服务端 info 下发列表渲染成单选行
+ * ≈¥折算行，居中）；金额区之下是支付通道页签（胶囊横排「法币
+ * 支付 / 数字货币」，默认法币，仅服务端下发 crypto_options 时
+ * 出现）；法币页签内支付方式按服务端 info 下发列表渲染成单选行
  * （列表上下细线、radio 在左；支付宝/微信用官方品牌图标，其余
- * 方式回落首字徽标；本期只有法币方式，数字货币不做、
- * 不留假入口）；主钮走正典 AxButton primary，文案「生成支付单」
+ * 方式回落首字徽标）；数字货币页签内先「网络」横排胶囊、再
+ * 「币种」竖排单选，全部按 crypto_options 动态渲染（管理员启
+ * 用哪个资产.网络就显示哪个），USDT 提示行「支付 X.XX USDT」
+ * （1:1、免手续费）、其余资产提示「按下单时实时价折算」；
+ * 主钮走正典 AxButton primary，文案「生成支付单」
  * （点它生成支付单后跳网关），提交中只剩转圈。
  * 金额校验、费率、汇率、限额全读 info（钱包信息接口的 topup
  * 块），前端不写死；应付预览与后端同一公式（美元 × 生效汇率 ×
@@ -154,7 +223,7 @@
  */
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
-import { walletApi, type WalletTopupInfo } from '@/api/wallet'
+import { walletApi, type CryptoPayOption, type WalletTopupInfo } from '@/api/wallet'
 import { useTheme } from '@/composables/useTheme'
 import AxButton from '@/components/ax/AxButton.vue'
 import PayMethodIcon from '@/components/profile/PayMethodIcon.vue'
@@ -200,6 +269,9 @@ const waitPhase = computed<'waiting' | 'paid' | 'failed'>(() =>
 /** 本次订单：单号 / 应付人民币（下单返回权威值）/ 支付地址 / 到账美元 */
 const orderNo = ref('')
 const payCny = ref('')
+/** 等待屏金额单位：法币单 '¥'、USDT 单 'USDT'、其余数字货币
+ * 单 '$'（金额恒为美元额，币额由网关折算不在我方展示） */
+const payUnit = ref('¥')
 const payUrl = ref('')
 const creditUsd = ref('')
 /** 轮询：3 秒一轮、10 分钟墙钟截止；组件已卸载/弹窗已关即不启动 */
@@ -306,12 +378,19 @@ const activeTier = computed<number | 'custom'>(() => {
 
 
 
+/** method 是否为数字货币 type（命中下发的 crypto_options 任一项） */
+function methodIsCrypto(m: string): boolean {
+  return (props.info?.crypto_options ?? []).some((o) => o.type === m)
+}
+
 type HintState = 'default' | 'over' | 'valid'
 const hintState = computed<HintState>(() => {
   const info = props.info
   if (!info || usdFen.value === null) return 'default'
   if (info.max_usd_fen > 0 && usdFen.value > info.max_usd_fen) return 'over'
-  if (usdFen.value >= info.min_usd_fen && info.usd2cny) return 'valid'
+  // 数字货币不看汇率：金额达最低额即有效（USDT 提示 1:1 应付额、
+  // 其余资产提示按下单时实时价折算）
+  if (usdFen.value >= info.min_usd_fen && (methodIsCrypto(method.value) || info.usd2cny)) return 'valid'
   return 'default'
 })
 
@@ -324,6 +403,79 @@ const payableText = computed<string>(() => {
   const cnyFen = Math.round((usdFen.value * rate * (100 + info.fee_rate)) / 100)
   return (cnyFen / 100).toFixed(2)
 })
+
+/** 美元额文本（两位小数）：USDT 提示行 1:1 应付额用 */
+const payableUsdText = computed<string>(() =>
+  usdFen.value === null ? '' : (usdFen.value / 100).toFixed(2))
+
+/** 通道页签与数字货币选项：全部由服务端下发的 crypto_options
+ * 驱动（管理员在后台启用哪个「资产.网络」就显示哪个，前端不
+ * 写死币种/网络）。当前页签由 method 派生（命中任一 crypto
+ * type ⇔ 数字货币），切回法币时恢复上次选中的法币方式 */
+const fiatMethods = computed<string[]>(() => props.info?.methods ?? [])
+const cryptoOptions = computed<CryptoPayOption[]>(() =>
+  props.info?.crypto_options ?? [])
+const hasCrypto = computed<boolean>(() => cryptoOptions.value.length > 0)
+const selectedCrypto = computed<CryptoPayOption | undefined>(() =>
+  cryptoOptions.value.find((o) => o.type === method.value))
+const isCryptoSel = computed<boolean>(() => selectedCrypto.value !== undefined)
+const payTab = computed<'fiat' | 'crypto'>(() =>
+  isCryptoSel.value ? 'crypto' : 'fiat')
+const lastFiatMethod = ref('alipay')
+
+/** 网络胶囊：下发清单里出现的网络（保序去重）；选中网络决定
+ * 币种单选的候选行 */
+const networks = computed<string[]>(() => {
+  const out: string[] = []
+  for (const o of cryptoOptions.value) {
+    if (!out.includes(o.network)) out.push(o.network)
+  }
+  return out
+})
+const selectedNetwork = ref('')
+const coinsForNetwork = computed<CryptoPayOption[]>(() =>
+  cryptoOptions.value.filter((o) => o.network === selectedNetwork.value))
+
+function selectTab(tab: 'fiat' | 'crypto') {
+  if (tab === 'crypto') {
+    if (!isCryptoSel.value) {
+      method.value = coinsForNetwork.value[0]?.type
+        ?? cryptoOptions.value[0]?.type
+        ?? method.value
+    }
+  } else {
+    method.value = fiatMethods.value.includes(lastFiatMethod.value)
+      ? lastFiatMethod.value
+      : (fiatMethods.value[0] ?? 'alipay')
+  }
+}
+
+function selectNetwork(n: string) {
+  selectedNetwork.value = n
+  if (selectedCrypto.value?.network !== n) {
+    const first = cryptoOptions.value.find((o) => o.network === n)
+    if (first) method.value = first.type
+  }
+}
+
+function pickFiatMethod(m: string) {
+  method.value = m
+  lastFiatMethod.value = m
+}
+
+/** 资产/网络展示名（仅展示：网关标识 ton 的资产对外名 GRAM，
+ * 其余回落大写标识；可用性一律以后端下发清单为准） */
+function assetLabel(asset: string): string {
+  return { usdt: 'USDT', ton: 'GRAM' }[asset] ?? asset.toUpperCase()
+}
+
+function networkLabel(network: string): string {
+  return network.toUpperCase()
+}
+
+function coinBadge(asset: string): string {
+  return asset === 'usdt' ? '₮' : assetLabel(asset).charAt(0)
+}
 
 const canSubmit = computed(() =>
   !!props.info && usdFen.value !== null && hintState.value !== 'over'
@@ -348,10 +500,15 @@ watch(
       failKind.value = 'failed'
       orderNo.value = ''
       payCny.value = ''
+      payUnit.value = '¥'
       payUrl.value = ''
       creditUsd.value = ''
       const methods = props.info?.methods ?? []
-      method.value = methods.includes('alipay') ? 'alipay' : (methods[0] ?? 'alipay')
+      method.value = methods.includes('alipay')
+        ? 'alipay'
+        : (methods[0] ?? props.info?.crypto_options?.[0]?.type ?? 'alipay')
+      if (!methodIsCrypto(method.value)) lastFiatMethod.value = method.value
+      selectedNetwork.value = networks.value[0] ?? ''
       // 打开即聚焦金额框、键盘随起（友站帧口径）
       if (props.info?.enabled) {
         void nextTick(() => amountInputRef.value?.focus())
@@ -361,13 +518,13 @@ watch(
 )
 
 function methodLabel(m: string): string {
-  return { alipay: '支付宝', wxpay: '微信支付', qqpay: 'QQ 钱包' }[m] ?? m
+  return { alipay: '支付宝', wxpay: '微信支付', qqpay: 'QQ 钱包', usdt: 'USDT' }[m] ?? m
 }
 
 /** 品牌徽标字（回落用）：支付宝/微信走 PayMethodIcon 官方图标，
  * 只有暂无官方图标资源的方式（如 qqpay）才回落到首字徽标 */
 function methodBadge(m: string): string {
-  return { alipay: '支', wxpay: '微', qqpay: 'Q' }[m] ?? m.slice(0, 1).toUpperCase()
+  return { alipay: '支', wxpay: '微', qqpay: 'Q', usdt: '₮' }[m] ?? m.slice(0, 1).toUpperCase()
 }
 
 /** 点档位：把金额填进输入框并收起键盘（友站帧口径） */
@@ -392,6 +549,7 @@ function retryTopup() {
   failKind.value = 'failed'
   orderNo.value = ''
   payCny.value = ''
+  payUnit.value = '¥'
   payUrl.value = ''
   creditUsd.value = ''
 }
@@ -447,6 +605,9 @@ async function submit() {
     // 回来走 /wallet?topup=1 的既有落点
     if (!alive || !props.open) return
     payCny.value = res.amount_cny
+    payUnit.value = selectedCrypto.value
+      ? (selectedCrypto.value.asset === 'usdt' ? 'USDT' : '$')
+      : '¥'
     payUrl.value = res.pay_url
     orderNo.value = res.order_no
     phase.value = 'waiting'
@@ -586,6 +747,64 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   color: var(--tq-dim);
   margin: 16px 0 8px;
 }
+/* 支付通道页签：胶囊横排两等分，选中＝浅灰填充（同档位胶囊口径） */
+.tp-tabs {
+  display: flex;
+  gap: 8px;
+  margin-top: 18px;
+}
+.tp-tab {
+  flex: 1;
+  padding: 10px 0;
+  border-radius: 999px;
+  border: 1px solid var(--tq-border);
+  background: var(--tq-card);
+  color: var(--tq-title);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.tp-tab--on {
+  background: var(--tq-seg-on);
+  border-color: transparent;
+}
+:global(html[data-theme='light']) .tp-tab { border-color: var(--line); }
+:global(html[data-theme='light']) .tp-tab--on {
+  background: var(--seg-on);
+  border-color: transparent;
+}
+
+/* 数字货币网络胶囊：与通道页签同口径、尺寸略小，不等分 */
+.tp-nets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tp-net {
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--tq-border);
+  background: var(--tq-card);
+  color: var(--tq-title);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tp-net--on {
+  background: var(--tq-seg-on);
+  border-color: transparent;
+}
+:global(html[data-theme='light']) .tp-net { border-color: var(--line); }
+:global(html[data-theme='light']) .tp-net--on {
+  background: var(--seg-on);
+  border-color: transparent;
+}
+
 /* 支付方式单选行：列表上下各一条细线，行高 54；左 radio 圆 +
    品牌首字徽标 + 名称，整行可点；选中只看 radio、不变底色字重 */
 .tp-methods {
@@ -624,6 +843,8 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
 .tp-method__badge--alipay { background: #1677ff; }
 .tp-method__badge--wxpay { background: #07c160; }
 .tp-method__badge--qqpay { background: #12b7f5; }
+/* USDT 品牌绿 */
+.tp-method__badge--usdt { background: #26a17b; }
 .tp-method__name { flex: 1; min-width: 0; }
 .tp-method__radio {
   position: relative;

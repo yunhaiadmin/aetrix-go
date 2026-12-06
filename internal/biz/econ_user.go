@@ -1098,12 +1098,26 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 		s.econConfig(ctx, "payment_qqpay_enabled", "false"))) == "true" {
 		methods = append(methods, "qqpay")
 	}
+	// 数字货币通道：网关三键齐备且 crypto_pay_options 至少启用
+	// 一项才下发 crypto_options（缺失不留假入口）；清单即管理员
+	// 启用的「资产.网络」列表，前端按此动态渲染网络/币种。
+	cryptoOK := s.cryptoGatewayReady(ctx)
+	cryptoOptions := []any{}
+	if cryptoOK {
+		for _, opt := range s.cryptoPayOptions(ctx) {
+			o := newPyObj()
+			o.Set("type", opt.Type)
+			o.Set("asset", opt.Asset)
+			o.Set("network", opt.Network)
+			cryptoOptions = append(cryptoOptions, o)
+		}
+	}
 	var rate any
 	if eff, err := s.topupEffectiveRate(ctx, s.pool); err == nil {
 		rate = decNormalizeF(eff)
 	}
 	out := newPyObj()
-	out.Set("enabled", cfg.Enabled && gateway != "" && pid != "" && key != "")
+	out.Set("enabled", cfg.Enabled && ((gateway != "" && pid != "" && key != "") || cryptoOK))
 	out.Set("usd2cny", rate)
 	out.Set("fee_rate", cfg.TopupFeePct)
 	out.Set("min_usd_fen", cfg.MinTopupAmount)
@@ -1115,6 +1129,7 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 	}
 	out.Set("max_usd_epay", maxUSD)
 	out.Set("methods", methods)
+	out.Set("crypto_options", cryptoOptions)
 	return out
 }
 

@@ -42,6 +42,16 @@ export interface WalletTopupInfo {
   min_usd: string
   max_usd_epay: string | null
   methods: string[]
+  /** 数字货币收款选项（管理员启用的「资产.网络」列表，后端
+   * 配置齐备才下发；缺省/空数组＝不显示数字货币页签） */
+  crypto_options?: CryptoPayOption[]
+}
+
+/** 数字货币收款选项：type 即下单 payment_method（资产.网络） */
+export interface CryptoPayOption {
+  type: string
+  asset: string
+  network: string
 }
 
 export interface WalletTopupCreateResult {
