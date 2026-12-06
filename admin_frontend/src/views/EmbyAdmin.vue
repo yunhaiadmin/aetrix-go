@@ -3326,44 +3326,17 @@ function typeLabel(t: string): string {
 .reach-node { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
 .reach-row-fix { font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); }
 
-/* ==================== 扫描队列：正在跑 / 排队中 / 最近完成 ==================== */
+/* ==================== 扫描队列：正在跑 / 排队中 / 最近完成 ====================
+   队列三列的活 UI 在 components/emby/ScanQueueCard.vue（自带 scoped 样式）；
+   本页模板只用 .queue-facts 与 .queue-row-sub（可达性行），其余同名旧样式
+   （.queue-grid/.queue-col/.queue-row 等）在本页零命中，已删除不留死样式。 */
 .queue-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.queue-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
-}
-.queue-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.queue-col-title { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); letter-spacing: 0.04em; }
-.queue-col-title--split { display: flex; align-items: center; justify-content: space-between; }
-.queue-row {
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 8px 10px;
-  /* 设计稿口径 · 实色平面 */
-  border: 1px solid var(--au-border);
-  border-radius: var(--au-r-md);
-  background: var(--au-surface-2);
-  min-width: 0;
-}
-.queue-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.queue-name {
-  font-size: var(--ax-fs-aux); font-weight: 500; color: var(--au-text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.queue-row-head :deep(.el-button) { margin-left: auto; padding: 0 4px; }
 .queue-row-sub {
   font-size: var(--ax-fs-aux-sm); color: var(--au-text-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .queue-row-sub.warn { color: var(--au-warning); }
 .queue-row-sub.danger { color: var(--au-danger); }
-.queue-empty {
-  padding: 14px 10px;
-  border: 1px dashed var(--au-border);
-  border-radius: var(--au-r-md);
-  text-align: center;
-  font-size: var(--ax-fs-aux-sm); color: var(--au-text-4);
-}
 
 /* ==================== 手机（≤768px） ==================== */
 @media (max-width: 768px) {

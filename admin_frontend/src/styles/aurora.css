@@ -4,7 +4,7 @@
    本文件是基线层：--au-* 令牌的初始值（历史暗房影院口径）与 .au-btn / .au-card 等
    原子类。管理端的实际视觉口径由 styles/ax-admin.css 在后重映射 --au-*（ax 链接蓝、
    深/浅两档令牌）并叠加壳/表格/弹层模具——改主色、改底色先看 ax-admin.css，
-   不要只改这里的值。主按钮 .au-btn-primary 已是 ax 口径（细彩虹环＋玻璃，见下）。
+   不要只改这里的值。主按钮 .au-btn-primary 为设计稿实色口径（见下）。
 
    管理端只消费 --au-* / --ax-*：tokens.css 把历史变量（--bg-card / --primary /
    --text-muted …）全部映射到这里（别名层，同用户端 neo-noir-tokens.css 的做法），
@@ -72,7 +72,7 @@
   --au-overlay-strong: rgba(12, 10, 9, 0.8);
   /* 下拉菜单 / 浮层：实色 */
   --au-overlay-menu: rgba(23, 20, 18, 0.98);
-  /* 顶栏 / 底部坞的底色：页面底色 0.96，再叠 backdrop-filter——滚过去的内容不再透字 */
+  /* 顶栏 / 底部坞的底色：页面底色 0.96 的近实色面（滚过去的内容不再透字） */
   --au-chrome: rgba(12, 10, 9, 0.96);
   /* 弹窗背后的整屏遮罩 */
   --au-scrim: rgba(0, 0, 0, 0.7);
@@ -243,58 +243,25 @@ html[data-theme='light'] {
 }
 .au-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-/* 主按钮 —— ax 口径（与用户端 user_frontend/src/styles/aurora.css .au-btn-primary
-   同一套外观，逐字照搬）：彩虹渐变边框 + 玻璃栈（backdrop blur+saturate + 内高光 + 柔影）。
-   默认（深色面）：深色毛玻璃底 + 白字；浅色面（html[data-theme='light']）：淡彩粉彩底 + 黑字。 */
+/* 主按钮 —— 设计稿口径（Signal Desk 改版批 5）：实色主色底 + 深色字，
+   与 .el-button--primary 同色系；不再用彩虹环 + 玻璃栈。 */
 .au-btn-primary {
-  position: relative;
-  border: 1.5px solid transparent;
-  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
-  color: #ffffff;
-  box-shadow: var(--ax-shadow-sheet);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-}
-/* 彩虹环切：彩虹只走 1.5px 细环（::before mask 环切），钮面只留玻璃层；
-   浅色覆盖只换面背景，环由本处继承。 */
-.au-btn-primary::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: var(--ax-rainbow-border-w);
-  background: var(--ax-rainbow);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-}
-
-html[data-theme='light'] .au-btn-primary {
-  background: var(--ax-rainbow-soft);
-  color: #111111;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    var(--ax-shadow-card-l);
+  border: 1px solid var(--au-primary);
+  background: var(--au-primary);
+  color: var(--au-on-primary);
+  box-shadow: none;
 }
 
 /* 主按钮的禁用态：不做「褪色主色」，统一成中性表面 + 三级字 */
 .au-btn-primary:disabled {
   opacity: 1;
   background: var(--au-surface-2);
+  border-color: var(--au-border);
   color: var(--au-text-3);
-  box-shadow: inset 0 0 0 1px var(--au-border);
   filter: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
-/* 禁用态彩虹退场：环随之一并隐藏 */
-.au-btn-primary:disabled::before {
-  display: none;
-}
-.au-btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
-.au-btn-primary:active:not(:disabled) { transform: scale(var(--ax-press-scale)); }
+.au-btn-primary:hover:not(:disabled) { background: var(--au-primary-strong); border-color: var(--au-primary-strong); }
+.au-btn-primary:active:not(:disabled) { background: var(--au-primary-deep); border-color: var(--au-primary-deep); }
 .au-btn-ghost { background: var(--au-surface-2); border: 1px solid var(--au-border); color: var(--au-text); }
 .au-btn-ghost:hover:not(:disabled) { background: var(--au-surface-3); border-color: var(--au-border-strong); color: var(--au-text); }
 .au-btn-danger { background: var(--au-danger-soft); border: 1px solid var(--au-danger-border); color: var(--au-danger); }
