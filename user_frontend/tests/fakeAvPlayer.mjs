@@ -1,18 +1,45 @@
 // libmedia AVPlayer 的最小假实现，供 softSeekResume.test.mjs 驱动
-// createSoftPlayer 的 seek 看门狗接线。只实现接线用到的那几个方法与
-// 事件；不触 DOM、不拉流、不读 wasm。
+// createSoftPlayer 的 seek 看门狗接线与 softDecodeSubtitlesStart.test.mjs
+// 驱动字幕起播接线。只实现接线用到的那几个方法与事件；不触 DOM、
+// 不拉流、不读 wasm。
 // 行为由测试用例直接操控：
 //   - seek(ts)：定位器立刻落到目标（与真机 demux 定位一致），但不发
 //     'seeked'、不发 'time'——模拟「到了目标但解码再也不恢复」的卡死；
 //   - tick(seconds)：手动推进播放头并补发 'time' 事件——模拟正常播放；
 //   - emit(event, arg)：测试可随时补发任意事件（如 'seeked'、'paused'）。
+// 字幕面（1.3.1 产物实证的最小建模）：
+//   - load(source, options)：options.externalSubtitles 逐条 await
+//     loadExternalSubtitle 后才落定（注册与媒体加载重叠）；状态守卫
+//     只许 stopped(0)/loaded(4)/paused(6)/played(7)/ended(8) 进
+//     load，余者抛错；失败时状态停在 loading(3)，须 stop() 复位
+//     回 0 才能重载；
+//   - loadExternalSubtitle(ext)：同 source 去重（不追加新流）；
+//     nextLoadExternalSubtitleError（一次）抛错；
+//     nextLoadExternalSubtitleDelayMs（一次）模拟慢注册；
+//   - play({ subtitle: true })：有字幕流时经 createSubtitleRender
+//     选出首条字幕流（findBestStream 最小建模）；
+//     nextPlaySelectsNoSubtitle（一次）模拟「没选出任何字幕流」
+//     （selected  stays -1、渲染层未建）；
+//   - selectSubtitle(id)：无已选流时无操作（只记调用）；
+//   - setSubtitleEnable/setSubtitleDelay：只记调用（渲染层未建时
+//     真产物也是无操作）。
 export const instances = []
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export default class FakeAVPlayer {
   // 测试预置：下一实例的 useMSE。true = 平台走了 MSE 管线；
   // false = libmedia 内部否回解码管线（否决看门狗须判失败）；
   // undefined（缺省）= 旧行为（wasm 路，useMSE 不定）。
   static nextUseMSE = undefined
+  // 字幕注册注入（均为一次有效，用后清空）：
+  //   nextLoadExternalSubtitleDelayMs：loadExternalSubtitle 耗时（毫秒）；
+  //   nextLoadExternalSubtitleError：loadExternalSubtitle 抛的错
+  //     （Error 实例，或 true = 默认错）；
+  //   nextPlaySelectsNoSubtitle：play({ subtitle: true }) 不选任何字幕流。
+  static nextLoadExternalSubtitleDelayMs = undefined
+  static nextLoadExternalSubtitleError = undefined
+  static nextPlaySelectsNoSubtitle = undefined
   constructor(options) {
     this.options = options
     this.handlers = new Map()
@@ -21,6 +48,24 @@ export default class FakeAVPlayer {
     this.seekCalls = []
     this.destroyed = false
     this.useMSE = FakeAVPlayer.nextUseMSE
+    // 状态机（产物实证的最小建模）：0 stopped / 3 loading / 4 loaded / 7 played
+    this.status = 0
+    // 流表：load() 先放媒体流（video id 1、audio id 2），外挂字幕
+    // 后追加（id 自增）；load 前为空。
+    this.streams = []
+    this.nextStreamId = 1
+    this.externalSubtitleSources = new Set()
+    this.selectedSubtitleStreamId = -1
+    this.subtitleRenderBuilt = false
+    // 调用记录（测试断言用）
+    this.loadCalls = []
+    this.loadExternalSubtitleCalls = []
+    this.playCalls = []
+    this.selectSubtitleCalls = []
+    this.setSubtitleEnableCalls = []
+    this.setSubtitleDelayCalls = []
+    // 顺序事件：'ext-sub-done'（外挂字幕注册完成）、'play'
+    this.events = []
     instances.push(this)
   }
 
@@ -33,9 +78,96 @@ export default class FakeAVPlayer {
     for (const h of this.handlers.get(event) || []) h(arg)
   }
 
-  async load() {}
+  async load(source, options = {}) {
+    if (![0, 4, 6, 7, 8].includes(this.status)) {
+      throw new Error(
+        'cannot call load on player status without (stopped, ended, paused, played, loaded)',
+      )
+    }
+    this.loadCalls.push({ source, options })
+    this.status = 3
+    // 新 formatContext：媒体流先到位，外挂字幕后追加。
+    this.streams = [
+      { id: 1, kind: 'video' },
+      { id: 2, kind: 'audio' },
+    ]
+    this.nextStreamId = 3
+    this.externalSubtitleSources = new Set()
+    this.selectedSubtitleStreamId = -1
+    this.subtitleRenderBuilt = false
+    for (const ext of options.externalSubtitles ?? []) {
+      await this.loadExternalSubtitle(ext)
+    }
+    this.status = 4
+  }
 
-  async play() {
+  async stop() {
+    this.status = 0
+    this.selectedSubtitleStreamId = -1
+    this.subtitleRenderBuilt = false
+  }
+
+  async loadExternalSubtitle(ext) {
+    // 同 URL 去重：已注册过的直接回 0，不追加新流。
+    if (this.externalSubtitleSources.has(ext.source)) return 0
+    const error = FakeAVPlayer.nextLoadExternalSubtitleError
+    FakeAVPlayer.nextLoadExternalSubtitleError = undefined
+    if (error) {
+      throw error instanceof Error ? error : new Error('mock subtitle registration failed')
+    }
+    const delay = FakeAVPlayer.nextLoadExternalSubtitleDelayMs
+    FakeAVPlayer.nextLoadExternalSubtitleDelayMs = undefined
+    if (typeof delay === 'number' && delay > 0) await sleep(delay)
+    this.loadExternalSubtitleCalls.push(ext)
+    const id = this.nextStreamId
+    this.nextStreamId += 1
+    this.streams.push({ id, kind: 'subtitle', source: ext.source })
+    this.externalSubtitleSources.add(ext.source)
+    this.events.push('ext-sub-done')
+    return 0
+  }
+
+  createSubtitleRender(stream) {
+    this.subtitleRenderBuilt = true
+    this.selectedSubtitleStreamId = stream.id
+    return stream.id
+  }
+
+  getStreams() {
+    return this.streams.map((s) => ({ ...s }))
+  }
+
+  getSelectedSubtitleStreamId() {
+    return this.selectedSubtitleStreamId
+  }
+
+  async selectSubtitle(id) {
+    this.selectSubtitleCalls.push(id)
+    // 无已选流时 libmedia 内部只记错、不抛、不切：无操作。
+    if (this.selectedSubtitleStreamId === -1) return
+    this.selectedSubtitleStreamId = id
+  }
+
+  setSubtitleEnable(enable) {
+    this.setSubtitleEnableCalls.push(enable)
+  }
+
+  setSubtitleDelay(delay) {
+    this.setSubtitleDelayCalls.push(delay)
+  }
+
+  async play(options = {}) {
+    this.playCalls.push(options)
+    this.events.push('play')
+    this.status = 7
+    if (options.subtitle) {
+      const noSelect = FakeAVPlayer.nextPlaySelectsNoSubtitle
+      FakeAVPlayer.nextPlaySelectsNoSubtitle = undefined
+      if (!noSelect) {
+        const first = this.streams.find((s) => s.kind === 'subtitle')
+        if (first) this.createSubtitleRender(first)
+      }
+    }
     this.emit('playing')
   }
 
