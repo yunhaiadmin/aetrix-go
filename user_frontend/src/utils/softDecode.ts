@@ -1182,6 +1182,14 @@ export interface SoftPlayerHooks {
    */
   onAudioBlocked?: () => void
   /**
+   * 起播后字幕渲染层未建（getSelectedSubtitleStreamId() === -1）：
+   * 字幕轨已注册但渲染层没选出任何流。调用方给用户可见提示
+   * （如「字幕没能加载出来」）或记一次可观测事件。与控制台的
+   * '[softDecode] 字幕渲染层未建: selected=-1' 共用一次门，
+   * 同一实例只报一次。
+   */
+  onSubtitleMissing?: () => void
+  /**
    * seek 看门狗状态变迁上报（可选）：begin/arrive/complete/retry/
    * timeout 时以状态串回调（格式见 seekGuardStateString），调用
    * 方写进播放器根元素的 data-seek-guard 属性——复测不打开控制
@@ -1318,10 +1326,12 @@ export interface CreateSoftPlayerOptions {
   onReceivedBytes?: (bytes: number) => void
   /**
    * 软解字幕：当前源的文本字幕轨（与原生 <track> 同源的
-   * DeliveryUrl 列表）。起播时把初始选中轨以 loadExternalSubtitle
-   * 注册为外挂字幕；运行中选轨/延时经 handle 的 setSubtitleSelection
-   * / setSubtitleDelayMs 同步。内嵌字幕流不经这里（见 createSoftPlayer
-   * 内 applySubtitleSelection 的注释）。
+   * DeliveryUrl 列表）。起播时把初始选中轨随 load() 的
+   * externalSubtitles 一并注册（注册与媒体加载重叠，见
+   * createSoftPlayer 起播段）；运行中选轨/延时经 handle 的
+   * setSubtitleSelection / setSubtitleDelayMs 同步。内嵌字幕流
+   * 不经这里（见 createSoftPlayer 内 applySubtitleSelection
+   * 的注释）。
    */
   subtitles?: SoftSubtitleTrack[]
   /** 初始主字幕（Emby 流 Index，null/缺省=关闭） */
@@ -1333,7 +1343,12 @@ export interface CreateSoftPlayerOptions {
 }
 
 type AVPlayerInstance = {
-  load(source: string, options?: { ext?: string }): Promise<void>
+  load(
+    source: string,
+    options?: { ext?: string; externalSubtitles?: SoftExternalSubtitle[] },
+  ): Promise<void>
+  /** 停止并把状态复位回 stopped（status 0）：带字幕 load 失败后回退重载前调用 */
+  stop(force?: boolean): Promise<void>
   play(options?: { subtitle?: boolean }): Promise<void>
   pause(): Promise<void>
   seek(timestamp: bigint): Promise<void>
@@ -1714,6 +1729,15 @@ export async function createSoftPlayer(
   let subtitleDestroyed = false
   let playerDestroyed = false
   const subtitleLoads = new Map<number, Promise<number | null>>()
+  // 字幕渲染层未建的响亮上报：起播后核查与选轨 -1 分支共用一次门，
+  // 同一实例只记一次（console.error + onSubtitleMissing 钩子同发）。
+  let subtitleMissingReported = false
+  function reportSubtitleMissing(): void {
+    if (subtitleMissingReported) return
+    subtitleMissingReported = true
+    console.error('[softDecode] 字幕渲染层未建: selected=-1')
+    hooks.onSubtitleMissing?.()
+  }
   function loadSoftSubtitleTrack(track: SoftSubtitleTrack): Promise<number | null> {
     let p = subtitleLoads.get(track.index)
     if (!p) {
@@ -1775,9 +1799,12 @@ export async function createSoftPlayer(
       }
     }
     // selected === streamId：已是目标轨。selected === -1：渲染层
-    // 还没建——起播前注册的轨由 play({ subtitle: true }) 建层时
-    // 选中，播中注册的轨由 loadExternalSubtitle 在播放稳态自建
-    // 渲染层并绑定该流（均为 1.3.1 产物实现口径），都不必再切。
+    // 还没建——play 时没选出任何字幕流（见起播后核查）：这不是
+    // 「稍后会自动选中」，setSubtitleEnable(true) 在渲染层未建
+    // 时是无操作，必须响亮上报（只报一次），不许静默当作有字幕。
+    if (selected === -1) {
+      reportSubtitleMissing()
+    }
     // 最后统一补开渲染、补上期望延时（setSubtitleDelay 在渲染层
     // 未建时是无操作，靠 desired 值在每次 apply 时重下，不丢）。
     try {
@@ -1816,15 +1843,51 @@ export async function createSoftPlayer(
   try {
     await Promise.race([
       (async () => {
-        await player.load(playUrl, options.ext ? { ext: options.ext } : undefined)
         if (initialSubtitleTrack) {
-          // 起播前注册初始外挂字幕，play 的 findBestStream 才选得到
-          // 它；注册慢/失败不挡起播（5 秒未回先起播，play 后由
-          // applySubtitleSelection 等同一个加载承诺兜底纠正）
-          await Promise.race([
-            loadSoftSubtitleTrack(initialSubtitleTrack),
-            new Promise<void>((resolve) => setTimeout(resolve, 5000)),
-          ])
+          // 初始外挂字幕随 load() 的 externalSubtitles 一并注册：
+          // load() 内在 formatContext 赋值后逐条 await
+          // loadExternalSubtitle（1.3.1 产物实证），注册与媒体
+          // 加载重叠，play() 时 externalSubtitleTasks 已就位、
+          // demux 端口连接循环正常执行——旧代码「load 完再注册 +
+          // 5 秒 race」的竞态就此消失（2026-12-08 真机字幕不
+          // 显示诊断 M1：中继慢、注册超 5 秒，端口永不连接）。
+          const streamIdsBefore = new Set<number>()
+          try {
+            for (const s of player.getStreams()) streamIdsBefore.add(s.id)
+          } catch {
+            // load 前 formatContext 未赋值，getStreams() 会抛：
+            // 差集基线为空集即可（外挂流必为新增）。
+          }
+          try {
+            await player.load(playUrl, {
+              ...(options.ext ? { ext: options.ext } : {}),
+              externalSubtitles: [softExternalSubtitleOf(initialSubtitleTrack)],
+            })
+            // 注册成功：差集认出外挂流 id，写入 subtitleLoads
+            // 缓存，起播后 applySubtitleSelection 直接复用、不
+            // 再重注册（loadExternalSubtitle 对同 URL 去重）。
+            const added = player
+              .getStreams()
+              .filter((s) => !streamIdsBefore.has(s.id))
+            subtitleLoads.set(
+              initialSubtitleTrack.index,
+              Promise.resolve(added.length ? added[added.length - 1].id : null),
+            )
+          } catch (e) {
+            // 字幕注册失败（IO/开流/分析走 fatal 抛错）会把整个
+            // load() 拖垮：记错 → stop() 把状态复位回 stopped →
+            // 无字幕重载一次。注册失败不挡起播；两次都失败才走
+            // 外层 failOnce/销毁路径。
+            console.error('[softDecode] 带字幕起播失败，回退无字幕重载:', e)
+            try {
+              await player.stop()
+            } catch {
+              /* stop 失败：重载仍按 load 的状态守卫处理 */
+            }
+            await player.load(playUrl, options.ext ? { ext: options.ext } : undefined)
+          }
+        } else {
+          await player.load(playUrl, options.ext ? { ext: options.ext } : undefined)
         }
         await player.play(initialSubtitleTrack ? { subtitle: true } : undefined)
       })(),
@@ -1834,6 +1897,16 @@ export async function createSoftPlayer(
     // 起播落定后再核一次：轮询间隙里刚翻成 false 的同样算被否回
     if (options.mse === true && player.useMSE === false) {
       throw new Error('mse pipeline vetoed: platform fell back to decoder pipeline')
+    }
+    // 起播落定后核查字幕渲染层：初始字幕已定、play 却没选出任何
+    // 字幕流（selected === -1）时响亮上报，不许静默当作有字幕。
+    // 诊断读数本身不许拖垮已成的起播。
+    if (initialSubtitleTrack) {
+      try {
+        if (player.getSelectedSubtitleStreamId() === -1) reportSubtitleMissing()
+      } catch {
+        /* 读数失败：不掩盖起播成功 */
+      }
     }
   } catch (e) {
     failOnce(e instanceof Error ? e.message : String(e))
