@@ -223,6 +223,14 @@ const canRemoveRecord = computed(() => {
   return false
 })
 
+/** 续看/状态行是否渲染（移动端构成，见模板 .md-resume-row）：
+    续看文本、已看完、观看记录、追剧入口任一在场即渲染；
+    桌面端本行只承续看文本（状态与副钮仍在动作行）。 */
+const resumeRowVisible = computed(() => {
+  const ud = item.value?.UserData
+  return !!resumeText.value || !!ud?.Played || canRemoveRecord.value || (followVisible.value && !canRemoveRecord.value)
+})
+
 async function removeWatchRecord() {
   const it = item.value
   if (!it || removeBusy.value) return
@@ -700,26 +708,62 @@ watch(itemId, () => {
           </div>
 
           <div class="md-info">
-            <!-- 信息行（友站形态）：年份 · 季数 · 时长 · ★评分纯文字一行；
-                 其下类型与规格描边胶囊同流排布、同款 .md-chip（友站形态） -->
-            <p class="md-meta">
-              <template v-for="(p, i) in metaParts" :key="i">{{ i ? ' · ' : '' }}{{ p }}</template>
-            </p>
-            <div v-if="genreChips.length || specChips.length" class="md-chips">
-              <span v-for="g in genreChips" :key="`g-${g}`" class="md-chip">{{ g }}</span>
-              <span v-for="c in specChips" :key="c" class="md-chip">{{ c }}</span>
+            <!-- 信息行（友站 f0073 形态）：年份 · 季数 · ★评分纯文字，
+                 类型与规格描边胶囊与信息行同行排布（超宽换行），同款 .md-chip -->
+            <div class="md-meta-row">
+              <p class="md-meta">
+                <template v-for="(p, i) in metaParts" :key="i">{{ i ? ' · ' : '' }}{{ p }}</template>
+              </p>
+              <div v-if="genreChips.length || specChips.length" class="md-chips">
+                <span v-for="g in genreChips" :key="`g-${g}`" class="md-chip">{{ g }}</span>
+                <span v-for="c in specChips" :key="c" class="md-chip">{{ c }}</span>
+              </div>
             </div>
-            <p v-if="resumeText" class="md-resume">
-              <!-- 实心三角 SVG：原 ▶ 字符在移动端渲染成蓝色 emoji 方块，已换掉 -->
-              <svg class="md-resume__tri" width="9" height="10" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M2 1.3v9.4c0 .8.9 1.3 1.6.9l7.2-4.7c.6-.4.6-1.4 0-1.8L3.6.4C2.9-.1 2 .5 2 1.3Z" fill="currentColor" />
-              </svg>
-              {{ resumeText }}
-            </p>
+            <!-- 续看/状态行（移动端，友站动作行构成）：状态 pill 与第二副钮
+                 已移出动作行——状态并入本行（续看文本即“正在观看”，已看完
+                 同理只保留一处表达），第二副钮挂本行右端：有观看记录→
+                 垃圾桶（删的就是本行这条记录），无记录→追剧订阅铃铛
+                 （G-103/G-105 互斥不变；电影无铃铛）。桌面端本行只承续看
+                 文本，状态与副钮仍在动作行（见 .md-actions 注释）。 -->
+            <div v-if="resumeRowVisible" class="md-resume-row">
+              <p v-if="resumeText" class="md-resume">
+                <!-- 实心三角 SVG：原 ▶ 字符在移动端渲染成蓝色 emoji 方块，已换掉 -->
+                <svg class="md-resume__tri" width="9" height="10" viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M2 1.3v9.4c0 .8.9 1.3 1.6.9l7.2-4.7c.6-.4.6-1.4 0-1.8L3.6.4C2.9-.1 2 .5 2 1.3Z" fill="currentColor" />
+                </svg>
+                {{ resumeText }}
+              </p>
+              <p v-else-if="item.UserData?.Played" class="md-resume md-resume--done">已看完</p>
+              <span v-if="canRemoveRecord || followVisible" class="md-resume-row__slot">
+                <button
+                  v-if="canRemoveRecord"
+                  type="button"
+                  class="md-resume-row__icon md-resume-row__icon--danger"
+                  aria-label="移除观看记录"
+                  @click="removeOpen = true"
+                >
+                  <Trash2 :size="15" />
+                </button>
+                <button
+                  v-else-if="followVisible"
+                  type="button"
+                  class="md-resume-row__icon"
+                  :class="{ 'md-resume-row__icon--on': followSubscribed }"
+                  :disabled="followBusy"
+                  :aria-label="followSubscribed ? '已追剧订阅' : '追剧订阅'"
+                  @click="toggleFollow"
+                >
+                  <BellPlus :size="15" :fill="followSubscribed ? 'currentColor' : 'none'" />
+                </button>
+              </span>
+            </div>
 
-            <!-- 按钮行高 52：主胶囊（文案见脚本 playButtonKindOf，
+            <!-- 按钮行：主胶囊（文案见脚本 playButtonKindOf，
                  G-99 三态判定不变；批 C 统一文案：续播与立即播放同为
-                 「立即播放」，起播定位不变）+ 收藏 + 第二副钮 + 状态。
+                 「立即播放」，起播定位不变）。
+                 移动端构成照友站 f0073（主钮 flex-1 彩虹＋收藏圆钮）：
+                 第二副钮与状态 pill 已移入续看行，本行内的副本在移动端
+                 隐藏（见媒体查询），桌面端仍在本行显示。
                  第二副钮互斥状态机（2026-11-18 垃圾桶语义族定案 G-103/G-105）：
                  有观看记录→垃圾桶（移除观看记录）、无记录→追剧订阅铃铛，
                  二者永不同时出现；电影无铃铛（追剧是剧集专属），无记录时
@@ -748,7 +792,7 @@ watch(itemId, () => {
               <button
                 v-if="followVisible && !canRemoveRecord"
                 type="button"
-                class="md-btn md-btn--fav"
+                class="md-btn md-btn--fav md-btn--follow"
                 :class="{ 'md-btn--fav-on': followSubscribed }"
                 :disabled="followBusy"
                 @click="toggleFollow"
@@ -1125,6 +1169,11 @@ watch(itemId, () => {
   font-weight: var(--ax-fw-semibold);
   color: var(--ax-s-text);
 }
+/* 元信息＋胶囊同行容器：桌面 display:contents（保持现有两行布局），
+   移动端 flex 同行（见下方媒体查询）。 */
+.md-meta-row {
+  display: contents;
+}
 .md-rating {
   font-weight: var(--ax-fw-bold);
 }
@@ -1170,6 +1219,47 @@ watch(itemId, () => {
   display: block;
   flex: none;
 }
+/* 续看/状态行：桌面只承续看文本（与现有一致，副钮与状态仍在动作行）；
+   移动端见下方媒体查询（状态并入本行、副钮挂右端）。已看完 pill 与
+   右端副钮槽默认隐藏（只在移动端显示）。 */
+.md-resume-row {
+  display: block;
+}
+.md-resume--done {
+  display: none;
+}
+.md-resume-row__slot {
+  display: none;
+}
+/* 右端小图标钮（32px 圆钮，配续看 pill 高）：垃圾桶危险色、铃铛中性色。
+   min-height:32px 用于压过全局 button/a min-height:44px（mobile.css），
+   否则圆钮会被顶成 32×44 的竖椭圆。 */
+.md-resume-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--ax-s-border);
+  background: var(--ax-s-pill-active-bg);
+  color: var(--ax-s-text);
+  cursor: pointer;
+  flex: none;
+}
+.md-resume-row__icon--danger {
+  background: transparent;
+  color: var(--ax-danger);
+}
+.md-resume-row__icon--on {
+  border-color: var(--ax-s-text);
+}
+.md-resume-row__icon:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
 .md-actions {
   display: flex;
   /* 动作钮增至四颗（播放/收藏/想看/追剧订阅），窄屏允许换行不挤压 */
@@ -1199,11 +1289,17 @@ watch(itemId, () => {
   font-family: inherit;
 }
 /* 播放主胶囊：高 52/圆角 26 + 彩虹渐变边框 + 玻璃栈（2026-11-13 补齐七彩＋玻璃，
-   做法同 Hero 播放胶囊：浅色淡彩粉彩底黑字、深色黑毛玻璃白字） */
+   做法同 Hero 播放胶囊：浅色淡彩粉彩底黑字、深色黑毛玻璃白字）。
+   彩虹边走双层 background（padding-box 淡彩底＋border-box 彩虹）：
+   与 AxButton 浅色主钮同机制，真机 iOS 已验证彩虹可见；
+   旧 ::before mask 环切在 iOS 真机上不渲染（2026-12-09 本站详情截图
+   实测：钮边零饱和像素），只留给深色版（见下）。 */
 .md-btn--play {
   position: relative;
   border: 2px solid transparent;
-  background: var(--ax-rainbow-soft);
+  background:
+    var(--ax-rainbow-soft) padding-box,
+    var(--ax-rainbow) border-box;
   color: #111111;
   cursor: pointer;
   min-width: 135px;
@@ -1214,10 +1310,10 @@ watch(itemId, () => {
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
 }
-/* 彩虹环切（texture-tokens-3）：彩虹只走 2px 细环（::before mask 环切，
+/* 深色版彩虹环切（texture-tokens-3）：彩虹只走 2px 细环（::before mask 环切，
    padding 取本钮边框宽 2px），流光位移改走 ::before；钮面只留淡彩底。
    深色覆盖只换面背景，环与流光由本处继承。 */
-.md-btn--play::before {
+.stream-scope[data-stream-theme="dark"] .md-btn--play::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -1751,6 +1847,27 @@ watch(itemId, () => {
     margin-top: 10px;
     font-size: 14px;
   }
+  /* 元信息＋胶囊同行（友站 f0073：信息与胶囊同一行，超宽换行） */
+  .md-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 10px;
+  }
+  .md-meta-row .md-meta {
+    margin-top: 0;
+  }
+  .md-meta-row .md-chips {
+    margin-top: 0;
+  }
+  /* 胶囊照友站约 47×26：两字囊约 48 宽（字 13px＋边距 10px×2＋边 1px×2） */
+  .md-chip {
+    min-width: 0;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 13px;
+  }
   .md-sec-title {
     font-size: 21px;
     line-height: 1.3;
@@ -1842,6 +1959,27 @@ watch(itemId, () => {
     padding: 7px 14px;
     font-size: 13.5px;
   }
+  /* 续看/状态行（移动端）：状态并入本行、副钮挂右端（见模板注释） */
+  .md-resume-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .md-resume-row .md-resume {
+    margin-top: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .md-resume--done {
+    display: inline-flex;
+  }
+  .md-resume-row__slot {
+    display: flex;
+    flex: none;
+    margin-left: auto;
+    align-items: center;
+  }
   /* 底部留白避开全站玻璃坞 */
   .md-tail {
     height: 120px;
@@ -1855,7 +1993,8 @@ watch(itemId, () => {
     margin-top: 14px;
     margin-left: -20px;
     margin-right: -20px;
-    padding: 8px 20px;
+    /* 内边距 14px：主钮 flex-1 后 302 宽，贴近友站 302.4（行宽 390−28−50−10） */
+    padding: 8px 14px;
     background: var(--ax-s-pill-bg);
     backdrop-filter: blur(18px) saturate(160%);
     -webkit-backdrop-filter: blur(18px) saturate(160%);
@@ -1866,7 +2005,9 @@ watch(itemId, () => {
     flex: 1 1 auto;
     min-width: 0;
     border: 2px solid transparent;
-    background: var(--ax-rainbow-soft);
+    background:
+      var(--ax-rainbow-soft) padding-box,
+      var(--ax-rainbow) border-box;
     color: var(--ax-s-pill-active-text);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.65),
@@ -1886,14 +2027,21 @@ watch(itemId, () => {
       var(--ax-s-shadow-pill);
   }
   .md-btn--fav {
-    flex: 0 0 48px;
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
+    flex: 0 0 50px;
+    width: 50px;
+    min-width: 50px;
+    height: 50px;
     padding: 0;
     border-radius: 50%;
     font-size: 0;
     gap: 0;
+  }
+  /* 第二副钮与状态 pill 已移入续看行：本行内的副本移动端隐藏
+     （桌面端仍在本行显示，见上方 .md-actions 注释） */
+  .md-actions .md-btn--follow,
+  .md-actions .md-btn--state,
+  .md-actions .md-btn--remove {
+    display: none;
   }
   /* 移除钮在吸顶条里与收藏钮同形：圆形图标钮（设施与桌面一致，只变排版） */
   .md-btn--remove {
@@ -1913,14 +2061,8 @@ watch(itemId, () => {
   .md-btn--remove-txt {
     display: none;
   }
-  /* 状态标手机端恢复显示（FE-26）：设施与桌面一致（同色板同形态），
-     只按小尺度收成小字胶囊并入动作行，不再整件隐藏 */
-  .md-btn--state {
-    height: 34px;
-    padding: 0 12px;
-    border-radius: 999px;
-    font-size: 12.5px;
-  }
+  /* 状态 pill 已移入续看行（见 .md-resume-row）：动作行内副本移动端隐藏，
+     本条移动端覆盖随之删除；桌面端仍走上方 .md-btn--state 基规则 */
   /* 集数条全幅出血量随页边距 20px 同步（基规则按 24px 写） */
   .md-episodes :deep(.ep-strip) {
     width: calc(100% + 40px);
