@@ -32,6 +32,9 @@ export default class FakeAVPlayer {
   // false = libmedia 内部否回解码管线（否决看门狗须判失败）；
   // undefined（缺省）= 旧行为（wasm 路，useMSE 不定）。
   static nextUseMSE = undefined
+  // MSE 首帧补发回归用（一次）：play() 不发 'playing'，模拟开播
+  // 信号未到、只靠时间推进补发首帧的情形。
+  static nextPlaySilent = undefined
   // 字幕注册注入（均为一次有效，用后清空）：
   //   nextLoadExternalSubtitleDelayMs：loadExternalSubtitle 耗时（毫秒）；
   //   nextLoadExternalSubtitleError：loadExternalSubtitle 抛的错
@@ -200,7 +203,9 @@ export default class FakeAVPlayer {
         if (first) this.createSubtitleRender(first)
       }
     }
-    this.emit('playing')
+    const silent = FakeAVPlayer.nextPlaySilent
+    FakeAVPlayer.nextPlaySilent = undefined
+    if (!silent) this.emit('playing')
   }
 
   async pause() {

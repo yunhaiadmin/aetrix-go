@@ -1720,12 +1720,18 @@ async function startSoftPlayerInstance(
           window.clearTimeout(probeTimer2)
           prepSlow.value = false
           const h = softHandle.value
-          if (!h) return
-          const d = h.durationSeconds()
-          if (Number.isFinite(d) && d > 0) duration.value = d
-          if (atSeconds > 0 && !seekDone) {
-            seekDone = true
-            void h.seek(atSeconds).catch(() => {})
+          // 句柄未到也先撤卡：MSE 补发可能在 createSoftPlayer 还没
+          // 返回（softHandle 未赋值）时就到达，旧代码 `if (!h) return`
+          // 会把这次撤卡吞掉、卡继续挡画面；时长与起播定位只在句
+          // 柄在位时做，未做的定位由后续的补发调用补上（seekDone
+          // 未置位）。wasm 模式首帧总在句柄在位后才到，行为不变。
+          if (h) {
+            const d = h.durationSeconds()
+            if (Number.isFinite(d) && d > 0) duration.value = d
+            if (atSeconds > 0 && !seekDone) {
+              seekDone = true
+              void h.seek(atSeconds).catch(() => {})
+            }
           }
           if (phase.value === 'preparing') {
             phase.value = 'playing'

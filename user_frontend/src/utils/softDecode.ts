@@ -1665,6 +1665,41 @@ export async function createSoftPlayer(
   }
 
   player.on('firstVideoRendered', () => hooks.onFirstVideo())
+  // MSE 首帧补发（2026-12-08 真机事故：《疾风劲草》S01E01 4K 走 MSE
+  // 管线时，视频帧由浏览器经 MSE 硬解渲染，不走 libmedia 视频渲染
+  // 器，'firstVideoRendered' 永不触发，准备卡（只看 phase）就永远
+  // 挡在画面上——画面背后已在放、有声音，卡 73 秒不消失。MSE 模式
+  // 下以播放器自己的开播信号补发 onFirstVideo：'playing' /
+  // 'played'（MSE 侧 <video> 元素开播）与首个推进的 'time'（播放
+  // 头往前走即证明画面已在走）各发一次、先到先算；调用方
+  // onFirstVideo 本身幂等（phase 判定＋seekDone 门），两次调用
+  // 无害。只在 MSE 模式启用：wasm 模式仍只认 firstVideoRendered，
+  // 首帧语义不动。
+  if (options.mse === true) {
+    let msePlayingFired = false
+    const fireMseFirstVideoOnPlaying = () => {
+      if (msePlayingFired) return
+      msePlayingFired = true
+      hooks.onFirstVideo()
+    }
+    player.on('playing', fireMseFirstVideoOnPlaying)
+    player.on('played', fireMseFirstVideoOnPlaying)
+    let lastTimeMs: number | null = null
+    let mseTimeFired = false
+    player.on('time', (pts) => {
+      const ms = typeof pts === 'bigint' ? Number(pts) : Number(pts ?? 0)
+      if (!Number.isFinite(ms)) return
+      if (lastTimeMs === null) {
+        lastTimeMs = ms
+        return
+      }
+      if (ms > lastTimeMs && !mseTimeFired) {
+        mseTimeFired = true
+        hooks.onFirstVideo()
+      }
+      lastTimeMs = ms
+    })
+  }
   player.on('firstAudioRendered', () => hooks.onFirstAudio())
   player.on('playing', () => {
     softPlaying = true
