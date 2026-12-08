@@ -2066,7 +2066,12 @@ function onLoadedMetadata(): void {
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
   prepSlow.value = false
-  duration.value = v.duration || ticksToSeconds(item.value?.RunTimeTicks)
+  // 总时长：增长中的 HLS 清单无 ENDLIST 时 Safari 报 v.duration
+  // 为 Infinity（真值，|| 回退永不触发），formatClock(Infinity)
+  // 归零 → 0:00（2026-12-08《古乐风华录》S01E01 一案）；只在
+  // 有限正数时用浏览器值，否则回退库里已知时长。
+  const d = v.duration
+  duration.value = Number.isFinite(d) && d > 0 ? d : ticksToSeconds(item.value?.RunTimeTicks)
   if (phase.value === 'preparing') prepStepIndex.value = 3
 }
 function onCanPlay(): void {

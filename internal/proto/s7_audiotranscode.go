@@ -129,11 +129,17 @@ func browserUndecodableAudio(codec string) bool {
 	return false
 }
 
-// browserDecodableVideo 是浏览器有解码器的视频编码（只转音频的
-// 前提：画面必须能解，否则转码也救不了，交给软解/原生原路）。
+// browserDecodableVideo 是 HLS 只转音频的前提：画面原样复制进
+// MPEG-TS 分片，浏览器必须能在 TS 里解出画面。只认 H.264——
+// H.264 在 TS 与 fMP4 两种容器里 Safari 都有硬解；HEVC 按 Apple
+// HLS 制作规范规则 1.5 必须装 fMP4，装进 TS 后 Safari 原生 HLS
+// 只出音频、不出画面（2026-12-08《古乐风华录》S01E01 黑屏事故：
+// 4K HEVC＋EAC3 走只转音频 HLS-TS，声音在播、画面全黑）；AV1/VP9
+// 在 Safari HLS 里同样无解。HEVC/AV1/VP9 不再进这条路，改走
+// 软解/MSE（4K 第一顺位本就是 MSE）。
 func browserDecodableVideo(codec string) bool {
 	switch normTranscodeVideoCodec(codec) {
-	case "h264", "hevc", "av1", "vp9", "vp8":
+	case "h264":
 		return true
 	}
 	return false
@@ -142,15 +148,18 @@ func browserDecodableVideo(codec string) bool {
 // ---- 资格判定（纯函数） ----------------------------------------------------
 
 // audioTranscodeEligible 判断一个 MediaSource 是否值得追加转码源：
-// 默认音频轨浏览器解不了、且视频轨浏览器能解。返回音频轨在音频流
-// 中的序号（ffmpeg -map 0:a:N 用）与是否符合。默认音频轨取
-// DefaultAudioStreamIndex，缺失时取第一条音频轨。
-func audioTranscodeEligible(source map[string]any) (audioOrdinal int, ok bool) {
+// 默认音频轨浏览器解不了、且视频轨能在 HLS 的 MPEG-TS 里被浏览器
+// 解出。返回被选中音频流的绝对流序号（Index，ffmpeg -map 0:N 用）
+// 与是否符合。默认音频轨取 DefaultAudioStreamIndex，缺失时取第一
+// 条音频轨。
+// 注意：返回的是绝对流序号 Index，不是音频流中的序号——DTO 按
+// ORDER BY id 写入、今天与文件顺序一致，但无强制约束；-map 0:a:N
+// 按文件顺序消费，静默错轨的风险由绝对序号杜绝（见 runAudioTranscodeJob）。
+func audioTranscodeEligible(source map[string]any) (audioStreamIndex int, ok bool) {
 	streams, _ := source["MediaStreams"].([]any)
 	var videoCodec string
 	audioIdx := -1
 	defAudioIdx := streamIndexVal(source["DefaultAudioStreamIndex"])
-	audioPos := -1
 	for _, raw := range streams {
 		st, _ := raw.(map[string]any)
 		if st == nil {
@@ -165,10 +174,8 @@ func audioTranscodeEligible(source map[string]any) (audioOrdinal int, ok bool) {
 				videoCodec = codec
 			}
 		case "audio":
-			audioPos++
 			if audioIdx < 0 || idx == defAudioIdx {
 				audioIdx = idx
-				audioOrdinal = audioPos
 			}
 		}
 	}
@@ -178,7 +185,7 @@ func audioTranscodeEligible(source map[string]any) (audioOrdinal int, ok bool) {
 	if videoCodec == "" || !browserDecodableVideo(videoCodec) {
 		return 0, false
 	}
-	return audioOrdinal, true
+	return audioIdx, true
 }
 
 func audioCodecOf(streams []any, idx int) string {
@@ -221,8 +228,8 @@ func streamIndexVal(v any) int {
 // audioTranscodePlaylistURL 从主源的 DirectStreamUrl 派生 HLS 播放
 // 列表地址：只换路径段、保留其余查询串（api_key / play_sign 鉴权
 // 与加速改写都在里面），并把 MediaSourceId 换成转码源 Id、追加
-// audio_index（ffmpeg 音频序号）。
-func audioTranscodePlaylistURL(streamURL, guid string, audioOrdinal int) (string, bool) {
+// audio_index（被选中音频流的绝对流序号 Index，ffmpeg -map 0:N 用）。
+func audioTranscodePlaylistURL(streamURL, guid string, audioStreamIndex int) (string, bool) {
 	u, err := url.Parse(streamURL)
 	if err != nil || u.Path == "" {
 		return "", false
@@ -237,7 +244,7 @@ func audioTranscodePlaylistURL(streamURL, guid string, audioOrdinal int) (string
 	u.Path = u.Path[:slash+1] + "audio-transcode.m3u8"
 	q := u.Query()
 	q.Set("MediaSourceId", guid+":"+audioTranscodeVariant)
-	q.Set("audio_index", strconv.Itoa(audioOrdinal))
+	q.Set("audio_index", strconv.Itoa(audioStreamIndex))
 	u.RawQuery = q.Encode()
 	return u.String(), true
 }
@@ -245,7 +252,7 @@ func audioTranscodePlaylistURL(streamURL, guid string, audioOrdinal int) (string
 // buildAudioTranscodeSource 从主源深拷贝出转码源：Id/名/容器/音频
 // 轨改写为转码后形态，字幕轨与 DeliveryUrl 原样保留（原生 <track>
 // 与主源同口径出字幕）；地址指向 HLS 播放列表。
-func buildAudioTranscodeSource(base map[string]any, guid, playlistURL string, audioOrdinal int) map[string]any {
+func buildAudioTranscodeSource(base map[string]any, guid, playlistURL string, audioStreamIndex int) map[string]any {
 	src := deepCopyMap(base)
 	src["Id"] = guid + ":" + audioTranscodeVariant
 	if name, _ := base["Name"].(string); name != "" {
@@ -268,12 +275,11 @@ func buildAudioTranscodeSource(base map[string]any, guid, playlistURL string, au
 	src["SupportsTranscoding"] = true
 	src["Readiness"] = "ready"
 	delete(src, "Path")
-	// 音频轨改写为转码后形态：只改默认音频轨（ffmpeg 只转这一轨，
-	// HLS 里也只有这一轨）。其余音频轨保留原样——播放器只认默认轨，
-	// 探测也只看默认轨，不误导。
+	// 音频轨改写为转码后形态：只改被选中的那条音频流（按绝对流序号
+	// Index 匹配——audioTranscodeEligible 选中的本就是默认音频轨的
+	// Index，或缺失时的第一条音频轨的 Index）。其余音频轨保留原样——
+	// 播放器只认默认轨，探测也只看默认轨，不误导。
 	if streams, _ := src["MediaStreams"].([]any); len(streams) > 0 {
-		defIdx := streamIndexVal(src["DefaultAudioStreamIndex"])
-		audioPos := -1
 		for _, raw := range streams {
 			st, _ := raw.(map[string]any)
 			if st == nil {
@@ -282,8 +288,7 @@ func buildAudioTranscodeSource(base map[string]any, guid, playlistURL string, au
 			if t, _ := st["Type"].(string); !strings.EqualFold(t, "audio") {
 				continue
 			}
-			audioPos++
-			if audioPos != audioOrdinal && streamIndexVal(st["Index"]) != defIdx {
+			if streamIndexVal(st["Index"]) != audioStreamIndex {
 				continue
 			}
 			st["Codec"] = "aac"
@@ -316,15 +321,15 @@ func (s *Server) audioTranscodeSource(ctx context.Context, r *http.Request, item
 	if strings.TrimSpace(streamURL) == "" {
 		return nil
 	}
-	audioOrdinal, ok := audioTranscodeEligible(base)
+	audioStreamIndex, ok := audioTranscodeEligible(base)
 	if !ok {
 		return nil
 	}
-	playlistURL, ok := audioTranscodePlaylistURL(streamURL, item.GUID, audioOrdinal)
+	playlistURL, ok := audioTranscodePlaylistURL(streamURL, item.GUID, audioStreamIndex)
 	if !ok {
 		return nil
 	}
-	return buildAudioTranscodeSource(base, item.GUID, playlistURL, audioOrdinal)
+	return buildAudioTranscodeSource(base, item.GUID, playlistURL, audioStreamIndex)
 }
 
 // ---- 缓存与任务 ------------------------------------------------------------
@@ -355,11 +360,13 @@ func audioTranscodeSourceID(it *readapi.Item) string {
 	return "path:" + derefStr(it.FilePath) + "|" + strconv.FormatInt(size, 10)
 }
 
-// audioTranscodeFingerprint 是缓存/任务的键：条目 + 音频序号 +
-// 源文件身份。指纹文件落盘，进程重启后仍可复用已完成缓存。
-func audioTranscodeFingerprint(guid string, audioOrdinal int, sourceID string) string {
-	sum := sha256.Sum256([]byte(guid + "|" + strconv.Itoa(audioOrdinal) + "|" + sourceID))
-	return guid + "-a" + strconv.Itoa(audioOrdinal) + "-" + hex.EncodeToString(sum[:])[:12]
+// audioTranscodeFingerprint 是缓存/任务的键：条目 + 音频流绝对序号
+// + 源文件身份。指纹文件落盘，进程重启后仍可复用已完成缓存。
+// 注意：2026-12-09 前键里是音频流中的序号，改绝对序号后旧指纹
+// 对应的缓存目录成孤儿，由 5GiB 淘汰兜底清理，不手动删。
+func audioTranscodeFingerprint(guid string, audioStreamIndex int, sourceID string) string {
+	sum := sha256.Sum256([]byte(guid + "|" + strconv.Itoa(audioStreamIndex) + "|" + sourceID))
+	return guid + "-a" + strconv.Itoa(audioStreamIndex) + "-" + hex.EncodeToString(sum[:])[:12]
 }
 
 type audioTranscodeJob struct {
@@ -369,6 +376,10 @@ type audioTranscodeJob struct {
 	err         error
 	startedAt   time.Time
 	finishedMs  int64
+	// audioIn 是被选中音频流的实际编码（日志用）：启动任务时从
+	// emby_media_streams 按绝对流序号取到，不用条目级 AudioCodec
+	// 摘要字段（见 audioTranscodeAudioIn）。
+	audioIn string
 }
 
 // state 加锁读任务终态（写侧在 finishAudioTranscodeJob 与任务收尾
@@ -417,8 +428,8 @@ func audioTranscodeCacheComplete(dir, fingerprint string) bool {
 // ensureAudioTranscodeJob 取到或启动转码任务：内存里有活任务直接
 // 复用；磁盘有完整缓存则不启动；否则起一个 ffmpeg 后台任务。
 // 调用方只读任务状态，不阻塞等转码完成。
-func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, audioOrdinal int) (*audioTranscodeJob, string, error) {
-	fingerprint := audioTranscodeFingerprint(it.GUID, audioOrdinal, audioTranscodeSourceID(it))
+func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, audioStreamIndex int) (*audioTranscodeJob, string, error) {
+	fingerprint := audioTranscodeFingerprint(it.GUID, audioStreamIndex, audioTranscodeSourceID(it))
 	dir := audioTranscodeJobDir(fingerprint)
 	audioTranscodeJobsMu.Lock()
 	if job, ok := audioTranscodeJobs[fingerprint]; ok {
@@ -432,6 +443,12 @@ func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, 
 	job := &audioTranscodeJob{fingerprint: fingerprint, dir: dir, startedAt: time.Now()}
 	audioTranscodeJobs[fingerprint] = job
 	audioTranscodeJobsMu.Unlock()
+
+	// 被选中音频流的实际编码随任务带上（日志用）：此时请求上下文
+	// 仍在，直接从库里按绝对流序号取；查不到留空，不编造。
+	// 写在 go 启动前——go 语句是 happens-before 边，任务内读安全；
+	// 除转码任务收尾外无人读该字段。
+	job.audioIn = s.audioTranscodeAudioIn(ctx, it, audioStreamIndex)
 
 	// 启动前先腾空间：超 5GiB 时淘汰最旧的已完成项（不含本任务）。
 	audioTranscodeEvictIfNeeded(dir)
@@ -448,7 +465,7 @@ func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, 
 	}
 	_ = os.Remove(audioTranscodeFingerprintPath(dir))
 
-	go s.runAudioTranscodeJob(ctx, it, audioOrdinal, job)
+	go s.runAudioTranscodeJob(ctx, it, audioStreamIndex, job)
 	return job, dir, nil
 }
 
@@ -464,11 +481,14 @@ func (s *Server) finishAudioTranscodeJob(job *audioTranscodeJob, err error, stag
 	}
 }
 
-// runAudioTranscodeJob 在后台跑 ffmpeg：视频原样复制、只转默认音频
+// runAudioTranscodeJob 在后台跑 ffmpeg：视频原样复制、只转被选中音频
 // 轨为 AAC 立体声，写 HLS（6 秒分片、全量列表）。输入与直放同源：
 // resolvePlayTarget 的解析结果（挂载 rc 地址或本地路径）；带鉴权
 // 头的远端地址经 -headers 传入。
-func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, audioOrdinal int, job *audioTranscodeJob) {
+// 音频映射用绝对流序号 -map 0:N（N 是 emby_media_streams 的
+// stream_index）：-map 0:a:M 按文件顺序消费，DTO 顺序与文件顺序
+// 今天一致只因写入按 ORDER BY id、无强制约束，绝对序号杜绝静默错轨。
+func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, audioStreamIndex int, job *audioTranscodeJob) {
 	start := time.Now()
 	ffmpeg, err := audioTranscodeFFmpegPath()
 	if err != nil {
@@ -500,7 +520,7 @@ func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, aud
 	args = append(args,
 		"-i", input,
 		"-map", "0:v:0", "-c:v", "copy",
-		"-map", fmt.Sprintf("0:a:%d", audioOrdinal), "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+		"-map", fmt.Sprintf("0:%d", audioStreamIndex), "-c:a", "aac", "-b:a", "192k", "-ac", "2",
 		"-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
 		"-hls_flags", "+independent_segments",
 		"-hls_segment_filename", filepath.Join(job.dir, "seg-%05d.ts"),
@@ -521,16 +541,25 @@ func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, aud
 	job.finishedMs = ms
 	delete(audioTranscodeJobs, job.fingerprint)
 	audioTranscodeJobsMu.Unlock()
-	s.log.Info("audio_transcode done", "guid", it.GUID, "audio_ordinal", audioOrdinal,
-		"audio_in", audioTranscodeAudioIn(it), "audio_out", "aac", "ms", ms)
+	s.log.Info("audio_transcode done", "guid", it.GUID, "audio_stream_index", audioStreamIndex,
+		"audio_in", job.audioIn, "audio_out", "aac", "ms", ms)
 }
 
-// audioTranscodeAudioIn 取条目默认音频轨编码名（日志用）。
-func audioTranscodeAudioIn(it *readapi.Item) string {
-	if it == nil || it.AudioCodec == nil {
+// audioTranscodeAudioIn 取被选中音频流的实际编码（日志用）：按绝对
+// 流序号从 emby_media_streams 里取。不再用条目级 AudioCodec 摘要
+// 字段——多轨文件里摘要只取了其中一条轨，2026-12-08《古乐风华录》
+// S01E01 一案即因此把真实 EAC3→AAC 转码误读为 AAC→AAC 白转。
+// 无库连接（测试 Server）或查不到时返回 ""（日志留空，不编造）。
+func (s *Server) audioTranscodeAudioIn(ctx context.Context, it *readapi.Item, audioStreamIndex int) string {
+	if s == nil || s.pool == nil || it == nil {
 		return ""
 	}
-	return strings.TrimSpace(*it.AudioCodec)
+	for _, st := range s.itemStreams(ctx, it.ID) {
+		if strings.EqualFold(st.StreamType, "audio") && st.StreamIndex == int64(audioStreamIndex) {
+			return strings.TrimSpace(st.Codec)
+		}
+	}
+	return ""
 }
 
 // audioTranscodeFFmpegPath 取 ffmpeg 可执行路径（与字幕抽取同口径：
@@ -685,13 +714,13 @@ func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request,
 		writeS7Error(w, gateToS7(ge))
 		return
 	}
-	audioOrdinal, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("audio_index")))
-	if err != nil || audioOrdinal < 0 {
-		writeDetail(w, http.StatusBadRequest, "缺少音频轨序号")
+	audioStreamIndex, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("audio_index")))
+	if err != nil || audioStreamIndex < 0 {
+		writeDetail(w, http.StatusBadRequest, "缺少音频流序号")
 		return
 	}
 	if tp == "audio-transcode.m3u8" {
-		s.serveAudioTranscodePlaylist(w, r, user, it, audioOrdinal)
+		s.serveAudioTranscodePlaylist(w, r, user, it, audioStreamIndex)
 		return
 	}
 	if strings.HasPrefix(tp, "audio-transcode/") && strings.HasSuffix(tp, ".ts") {
@@ -700,7 +729,7 @@ func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request,
 			writeDetail(w, http.StatusBadRequest, "分片路径不合法")
 			return
 		}
-		s.serveAudioTranscodeSegment(w, r, user, it, audioOrdinal, seg)
+		s.serveAudioTranscodeSegment(w, r, user, it, audioStreamIndex, seg)
 		return
 	}
 	writeDetail(w, http.StatusNotFound, "转码流不存在")
@@ -709,9 +738,9 @@ func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request,
 // serveAudioTranscodePlaylist  serve 播放列表：任务未起则起任务；
 // 首分片未出时最多等 20 秒；分片行改写为带鉴权查询串的绝对地址
 // （相对引用会丢查询串，鉴权随之丢失）。
-func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Request, user *readapi.User, it *readapi.Item, audioOrdinal int) {
+func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Request, user *readapi.User, it *readapi.Item, audioStreamIndex int) {
 	ctx := r.Context()
-	job, dir, err := s.ensureAudioTranscodeJob(ctx, it, audioOrdinal)
+	job, dir, err := s.ensureAudioTranscodeJob(ctx, it, audioStreamIndex)
 	if err != nil {
 		writeDetail(w, http.StatusBadGateway, "转码启动失败："+err.Error())
 		return
@@ -800,8 +829,8 @@ func rewriteAudioTranscodePlaylist(raw []byte, segBase, query string) []byte {
 
 // serveAudioTranscodeSegment serve 单个分片（已落盘的静态文件；
 // 未生成返回 404，播放器按 HLS 语义重试）。
-func (s *Server) serveAudioTranscodeSegment(w http.ResponseWriter, r *http.Request, user *readapi.User, it *readapi.Item, audioOrdinal int, seg string) {
-	fingerprint := audioTranscodeFingerprint(it.GUID, audioOrdinal, audioTranscodeSourceID(it))
+func (s *Server) serveAudioTranscodeSegment(w http.ResponseWriter, r *http.Request, user *readapi.User, it *readapi.Item, audioStreamIndex int, seg string) {
+	fingerprint := audioTranscodeFingerprint(it.GUID, audioStreamIndex, audioTranscodeSourceID(it))
 	path := filepath.Join(audioTranscodeJobDir(fingerprint), seg)
 	f, err := os.Open(path)
 	if err != nil {
