@@ -412,6 +412,12 @@ import {
   type DecodeVerdict,
 } from '@/utils/decodeSupport'
 import {
+  canPlayHlsNatively,
+  findAudioTranscodeAlt,
+  isAudioTranscodeSource,
+  isHlsUrl,
+} from '@/utils/audioTranscode'
+import {
   createSoftPlayer,
   fetchSoftDecodeEnabled,
   humanizeSoftError,
@@ -1555,6 +1561,23 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   softFailReason.value = ''
   const verdict = verdictCache.value.get(source.Id)
   if (verdict?.status === 'unsupported' && (verdict.badVideo || verdict.badAudio)) {
+    // 音频转码兜底（2026-12-08 用户亲点“开”）：只坏音频（画面能解）
+    // 时，服务端转码源（HLS：画面原码 + AAC）优先于 wasm 软解——
+    // 软解 1080p 在 iOS 上是半速的根因，硬解才有满速。画面也坏
+    // 时不适用（转码源不转视频），维持原路；浏览器播不了 HLS
+    // 或转码源探测未过时 findAudioTranscodeAlt 返回 null，同样
+    // 维持原路。
+    if (verdict.badAudio && !verdict.badVideo) {
+      const alt = findAudioTranscodeAlt(
+        playbackInfo.value?.MediaSources,
+        verdictCache.value,
+        canPlayHlsNatively(videoEl.value),
+      )
+      if (alt) {
+        await openSource(alt, atSeconds)
+        return
+      }
+    }
     if (await startSoftDecode(source, verdict, atSeconds)) return
     if (verdict.hardBlock) {
       showDecodeUnsupported(source, verdict)
@@ -1930,10 +1953,25 @@ function decodeNoticeText(verdict: DecodeVerdict, hasAlt: boolean): string {
   return head + tail
 }
 
-function showDecodeUnsupported(source: EmbyMediaSource, verdict: DecodeVerdict): void {
-  const alt = (playbackInfo.value?.MediaSources || []).find(
-    (s) => s.Id !== source.Id && verdictCache.value.get(s.Id)?.status === 'supported',
+/** 提示卡上的可换版本：探测结论为 supported，且 HLS 源只在浏览器
+    能原生播 HLS 时才算（Chrome 上切过去只会撞 HLS 不支持卡）。
+    两张提示卡（解码不支持 / 4K 软解拦截）共用。 */
+function findPlayableAlt(excludeId: string): EmbyMediaSource | null {
+  const canHls = canPlayHlsNatively(videoEl.value)
+  return (
+    (playbackInfo.value?.MediaSources || []).find(
+      (s) =>
+        s.Id !== excludeId &&
+        verdictCache.value.get(s.Id)?.status === 'supported' &&
+        !(isHlsUrl(s.DirectStreamUrl) && !canHls),
+    ) || null
   )
+}
+
+function showDecodeUnsupported(source: EmbyMediaSource, verdict: DecodeVerdict): void {
+  // 先找探测通过的其他版本（转码源也在内：其 DirectStreamUrl 是
+  // .m3u8，浏览器播不了 HLS 时 findPlayableAlt 会把它排除）。
+  const alt = findPlayableAlt(source.Id)
   decodeVerdict.value = verdict
   decodeAlt.value = alt || null
   noticeText.value = decodeNoticeText(verdict, !!alt)
@@ -1943,9 +1981,9 @@ function showDecodeUnsupported(source: EmbyMediaSource, verdict: DecodeVerdict):
 /** 4K 软解护栏命中：与解码提示卡同一套样式与出路（能播的替代版本/
     返回详情），正文换成护栏的人话文案，不让用户对着崩溃页循环重进 */
 function showSoft4kBlocked(source: EmbyMediaSource, verdict: DecodeVerdict): void {
-  const alt = (playbackInfo.value?.MediaSources || []).find(
-    (s) => s.Id !== source.Id && verdictCache.value.get(s.Id)?.status === 'supported',
-  )
+  // 4K 被拦截时同样找可播版本（与 showDecodeUnsupported 共用 helper，
+  // HLS 源只在浏览器能原生播 HLS 时才算）。
+  const alt = findPlayableAlt(source.Id)
   decodeVerdict.value = verdict
   decodeAlt.value = alt || null
   noticeText.value = SOFT_4K_BLOCK_MESSAGE
@@ -2102,7 +2140,10 @@ function reportPayload() {
   return {
     itemId: item.value?.Id || itemId.value,
     positionSeconds: videoEl.value?.currentTime || currentTime.value,
-    playMethod: 'DirectPlay',
+    // 转码源走服务端音频转码（画面原码 + AAC，HLS）：上报给服务端
+    // 的 PlayMethod 必须如实标 Transcode，服务端起播事件与统计按
+    // 此口径记；其余源维持 DirectPlay。
+    playMethod: isAudioTranscodeSource(currentSource.value) ? 'Transcode' : 'DirectPlay',
     mediaSourceId: currentSource.value?.Id,
     playSessionId: playbackInfo.value?.PlaySessionId,
   }

@@ -328,7 +328,13 @@ func (s *Server) handleVideoHLS(w http.ResponseWriter, r *http.Request,
 	}
 	// Python video_hls 的鉴权/可见性依赖在分支之前：未过先回
 	// 401/403/条目 404，过了才回转码文案。
-	if _, _, ok := s.s7AuthItem(w, r, params["item_id"]); !ok {
+	user, it, ok := s.s7AuthItem(w, r, params["item_id"])
+	if !ok {
+		return
+	}
+	// 网页播放器音频转码 HLS（2026-12-08）：播放列表与分片。
+	if tp == "audio-transcode.m3u8" || strings.HasPrefix(tp, "audio-transcode/") {
+		s.handleAudioTranscodeHLS(w, r, params, user, it)
 		return
 	}
 	writeDetail(w, http.StatusNotFound, "服务端转码已移除，请使用直连播放")

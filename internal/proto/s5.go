@@ -1461,6 +1461,12 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	if copies := s.copyVersionSources(ctx, r, user, item, baseURL, apiKey, maxBitrate); len(copies) > 0 {
 		sources = append(sources, copies...)
 	}
+	// 网页播放器音频转码兜底（2026-12-08）：只转音频、画面原码。
+	// 追加在副本源之后、转存门禁之前——preparing/failed 与额度改道
+	// 对全部源一视同仁，转码源不特殊。条件不满足时返回 nil，原样跳过。
+	if ts := s.audioTranscodeSource(ctx, r, item, sources); ts != nil {
+		sources = append(sources, ts)
+	}
 	// PlaySessionId。
 	playSessionID := tokenHex(8)
 	if s.s5.firstClass {

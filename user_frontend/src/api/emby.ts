@@ -291,6 +291,9 @@ export interface EmbyMediaSource {
     DeliveryUrl?: string
   }>
   DefaultSubtitleStreamIndex?: number | null
+  /** 默认音频轨 Index（后端 mediaSource 已下发）：解码探测以实际
+      播放的轨为准（见 decodeSupport.ts）。 */
+  DefaultAudioStreamIndex?: number | null
 }
 
 export interface EmbyQuery {

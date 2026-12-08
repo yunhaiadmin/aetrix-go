@@ -34,6 +34,9 @@ export interface DecodeSourceLike {
   Id: string
   Container?: string
   MediaStreams?: DecodeStreamLike[]
+  /** 默认音频轨 Index（后端已下发）：探测以实际播放的轨为准，
+      缺失时回落第一条音频轨。 */
+  DefaultAudioStreamIndex?: number | null
 }
 
 export type DecodeStatus = 'supported' | 'unsupported' | 'unknown'
@@ -189,7 +192,15 @@ export function probeDecodeSync(source: DecodeSourceLike): DecodeVerdict {
   }
   const streams = source.MediaStreams || []
   const vs = streams.find((s) => s.Type === 'Video')
-  const as = streams.find((s) => s.Type === 'Audio')
+  // 音频以默认轨为准（DefaultAudioStreamIndex）：播的哪轨就探哪轨；
+  // 字段缺失时回落第一条音频轨（行为与原来一致）。此前探第一条音
+  // 轨，默认轨是 EAC3 而首轨是 AAC 的片子会被误判为“能播”，原生
+  // 播出来却是无声的默认轨。
+  const defAudioIdx = source.DefaultAudioStreamIndex
+  const as =
+    (defAudioIdx !== undefined && defAudioIdx !== null
+      ? streams.find((s) => s.Type === 'Audio' && s.Index === defAudioIdx)
+      : undefined) ?? streams.find((s) => s.Type === 'Audio')
   const vCodec = normalizeVideoCodec(vs?.Codec)
   const aCodec = normalizeAudioCodec(as?.Codec)
   // 平台级无解的编码先定案（与容器无关：mkv/ts 里装 MPEG-2 同样
