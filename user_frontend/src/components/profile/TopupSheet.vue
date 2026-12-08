@@ -920,11 +920,12 @@ html[data-theme='light'] .tp-net--on {
 
 .tp-err { margin: 12px 0 0; font-size: 13px; color: #f87171; }
 html[data-theme='light'] .tp-err { color: #dc2626; }
-/* 主钮本体走正典 AxButton（玻璃栈），本类只管它在卡片里的间距；
-   注意：AxButton 浅色 primary 的 background 简写首层是颜色值（非图
-   片），属无效声明、浏览器整条丢弃，浅色下彩虹边实际不生效（2026-12-09
-   渲染实测＋最小复现双证）；移动端确认钮的环＋淡黄底见下方媒体查询内
-   scoped 补环，桌面端与 AxButton 全局改动另议，不在本单碰。 */
+/* 主钮本体走正典 AxButton（玻璃栈＋全局 ::before 彩虹环），本类只管它在
+   卡片里的间距；注意：AxButton 浅色 primary 的彩虹环已于 2026-12-09
+   走全局 ::before 环切修复（旧 background 简写首层颜色值属无效声明、
+   整条丢弃，环从未生效；见 AxButton.vue）；移动端确认钮仍保留 2px
+   局部补环（友站实测核心约 2px，粗于全局 1.5px 令牌值）＋淡黄底，
+   见下方媒体查询内 scoped 补环；桌面端该钮走全局环。 */
 .tp-confirm {
   margin-top: 20px;
 }
