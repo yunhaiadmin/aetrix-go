@@ -2,8 +2,10 @@
 # aetrix-app 全合一镜像的角色分发入口（deploy/Dockerfile.app）。
 #
 # 背景：2026-12-05 起五个 Go 服务镜像与前端 web 镜像合为一个
-# aetrix-app 镜像，六个容器仍按原角色分开跑、共用同一 tag，
-# 角色由容器 command 的第一个参数选：
+# aetrix-app 镜像；2026-12-07 起六个角色合进一个容器、默认入口
+# 改为看护进程 cmd/conductor。本脚本保留为单角色直跑的兼容/调试
+# 路径（docker run --entrypoint aetrix-entrypoint 或旧六容器编排
+# 配合旧 tag 时用），角色由第一个参数选：
 #   web     → 走 nginx 官方入口 /docker-entrypoint.sh，与原
 #             Dockerfile.frontend 镜像的启动路径逐字一致（含
 #             /docker-entrypoint.d/15-backend-host.sh 渲染钩子）

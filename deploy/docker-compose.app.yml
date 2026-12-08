@@ -1,0 +1,130 @@
+# aetrix 应用单容器编排（2026-12-07 用户对标自建项目形态拍板「全合」）。
+#
+# 部署位置：本文件复制到生产机 portal 目录
+# （/opt/aetrix-backend-stage/portal/）后执行：
+#   docker compose -p aetrix-portal -f docker-compose.app.yml \
+#     -f docker-compose.frontend.override.yml up -d --no-build
+# （override 是生产侧文件：原给 aetrix-web 服务加发 80:80，切换时
+# 服务键须改名为 aetrix-app，发布面逐项不变。）
+#
+# 形态：六个角色（web/biz/readapi/proto/relay/worker）合进一个
+# 容器，容器入口＝看护进程 cmd/conductor（PID 1）：拉起 nginx＋
+# 五个 Go 二进制、单角色崩溃只重启该角色（退避 1s→30s）、信号
+# 转发与孤儿回收、六角色聚合健康。服务代码零改动；旧六服务
+# compose 留档在 deploy/archive/（回滚用，见 deploy/DEPLOY.md）。
+#
+# 与旧六容器形态的逐项对照（合并的正确性清单，改任一项先改这里）：
+# - 发布端口：仅 8081:80（与旧 frontend compose 逐字一致；生产
+#   override 另加的 80:80 不变）。五个 Go 角色旧形态本就不发布
+#   端口，合并后同样不发布——对外发布面零变化。
+# - env_file：.env＋五个 .env.go-<svc>（全 required:false，与旧
+#   各容器各自的那一份对应合并；DATABASE_URL/SECRET_KEY 等键的
+#   在位要求与旧口径相同，缺键时对应角色进程退出、看护退避
+#   重启并在日志里留痕，不会静默假活）。
+# - environment 并集：下方 environment 只放「只有一个二进制读」
+#   的键（四个 *_GO_ADDR 各读各的、 BIZ_START_TASKS /
+#   ITEM_CURSOR_PAGINATION_ENABLED / AETRIX_APP_VERSION /
+#   AETRIX_TG_* 只 biz 读、BACKEND_HOST 只 web 渲染钩子读）。
+#   多读者须分值的键由 conductor 角色表注入（EMBY_IMAGE_DIR 只
+#   给 readapi/worker；RELAY_HOT_CACHE_DIR proto 与 relay 两份；
+#   ENRICH_WORKER 只给 biz）——见 cmd/conductor/main.go 的
+#   roleSpecs 与其测试，值与旧各 compose 的 environment 逐字一致。
+# - extra_hosts：host.docker.internal 与旧形态一致（rcd 在宿主机，
+#   relay/proto/worker 的上游 URL 要用）；另把五个旧服务名钉到
+#   127.0.0.1——worker 的 PREFETCH_PROTO_URL 默认值
+#   http://aetrix-go-proto:18083、system_configs 里可能存的
+#   go_relay_base_url（http://aetrix-go-relay:18081）等按名寻址的
+#   存量口径在单容器内继续可达（Go 纯解析器读 /etc/hosts）。
+# - volumes 并集：aetrix_data:/data（六角色共用，与旧一致）、
+#   fonts/tg-assets 只读（旧 biz＋worker）、/mnt/mp 与 /mnt/paul
+#   只读（旧 proto）、sa-accounts 与 rclone 配置只读（旧 worker）。
+#   热缓存目录仍是卷内 /data/relay-hot-cache-go 与
+#   /data/relay-hot-cache-proto 两份，路径一字未变。
+# - healthcheck：聚合口径（conductor health＝六角色存活＋五个
+#   HTTP 健康端点现场探测），对应旧六容器各自的 healthcheck；
+#   worker 旧口径 kill -0 1 在单容器里 PID 1 是看护本身，改由
+#   看护状态文件里的 worker 存活状态代替（见 cmd/conductor）。
+# - logging：取旧 web 的 json-file 10m×5（旧 Go 五容器未设、用
+#   docker 默认无限——合并后六角色日志同流，无限会吃满盘，故
+#   统一按 web 口径钳制；这是与旧形态唯一的日志面差异）。
+# - stop_grace_period 30s：看护收到 SIGTERM 后给六角色 25s
+#   优雅退出窗口（旧形态 docker 默认 10s 直接 SIGKILL 单进程；
+#   合并后六个进程串行/并行收尾需要更长窗口，此为有意放宽）。
+services:
+  aetrix-app:
+    build:
+      # 构建上下文＝aetrix-go 仓在宿主机上的克隆（生产机为
+      # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
+      context: ../aetrix-go-src
+      dockerfile: deploy/Dockerfile.app
+    image: aetrix-app:step1
+    container_name: aetrix-app
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    ports:
+      - "8081:80"
+    env_file:
+      - .env
+      - path: .env.go-biz
+        required: false
+      - path: .env.go-readapi
+        required: false
+      - path: .env.go-proto
+        required: false
+      - path: .env.go-relay
+        required: false
+      - path: .env.go-worker
+        required: false
+    environment:
+      # web（旧 frontend compose 逐字）
+      BACKEND_HOST: ${BACKEND_HOST:-aetrix-api:8000}
+      # biz（旧 go-biz compose 的单读者键）
+      BIZ_GO_ADDR: ":18084"
+      BIZ_START_TASKS: "1"
+      ITEM_CURSOR_PAGINATION_ENABLED: "1"
+      # 健康端点 version 字段：与 cedar VERSION 同步（改版号时同步改这里与 portal 副本）。
+      AETRIX_APP_VERSION: "2.54.0"
+      AETRIX_TG_FONT_DIR: /usr/local/share/aetrix/fonts
+      AETRIX_TG_ASSETS_DIR: /usr/local/share/aetrix/tg-assets
+      # readapi / proto / relay 监听（各读各的键）
+      READAPI_GO_ADDR: ":18082"
+      PROTO_GO_ADDR: ":18083"
+      RELAY_GO_ADDR: ":18081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "aetrix-go-biz:127.0.0.1"
+      - "aetrix-go-readapi:127.0.0.1"
+      - "aetrix-go-proto:127.0.0.1"
+      - "aetrix-go-relay:127.0.0.1"
+      - "aetrix-web:127.0.0.1"
+    volumes:
+      - aetrix_data:/data
+      - /opt/aetrix-backend-stage/portal/backend/assets/fonts:/usr/local/share/aetrix/fonts:ro
+      - /opt/aetrix-backend-stage/portal/backend/tg_bot/assets:/usr/local/share/aetrix/tg-assets:ro
+      - /mnt/mp:/mnt/mp:ro
+      - /mnt/paul:/mnt/paul:ro
+      - /root/sa-accounts:/sa-accounts:ro
+      - /opt/aetrix-backend-stage/portal/rclone:/config/rclone:ro
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/aetrix-conductor", "health"]
+      interval: 15s
+      timeout: 10s
+      start_period: 40s
+      retries: 4
+
+volumes:
+  aetrix_data:
+    external: true
+    name: aetrix-portal_aetrix_data
+
+networks:
+  default:
+    external: true
+    name: aetrix-portal_default
