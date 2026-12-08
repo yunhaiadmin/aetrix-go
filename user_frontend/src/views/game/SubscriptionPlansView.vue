@@ -17,9 +17,20 @@
     </header>
 
     <main class="sub-body">
-      <!-- 加载中不渲染任何占位（全页加载层已按用户口径删除，2026-11-18）：
-           数据未到位前不渲染结论性文案或半成品控件，数据到位直接出 -->
-      <div v-if="loadError" class="sub-state">
+      <!-- 加载态（2026-12-08 移动端全量 pass 第一批 P3 补遗 2）：
+           进场加载中只出转圈＋「正在加载…」（站内统一加载态口径，
+           见 ax-tokens.css ax-spin／AxTable）；此前初值 plans=[] 会
+           直接落入下方的「套餐暂未上架」错误分支，进场每次必闪一次
+           错误态（f0023 实证），套餐明明已上架时这句文案本身就是错的。
+           错误态只在加载完成后真无套餐／真失败时出。
+           注：本页 2026-11-18 曾按用户口径删全页加载层，此处转圈是
+           本次修单明令恢复的加载态（友站 f0015 同位置就是转圈）。 -->
+      <div v-if="loading" class="sub-loading" role="status" aria-label="正在加载套餐">
+        <span class="sub-loading__spin" aria-hidden="true"></span>
+        <span>正在加载…</span>
+      </div>
+
+      <div v-else-if="loadError" class="sub-state">
         <p>订阅加载失败，请稍后重试</p>
         <button type="button" class="sub-retry" @click="loadAll">重试</button>
       </div>
@@ -863,6 +874,29 @@ onMounted(() => {
   font-size: 14px;
 }
 .sub-state p { margin: 0; }
+
+/* 加载态（2026-12-08 移动端全量 pass 第一批 P3 补遗 2）：
+   转圈＋「正在加载…」灰字，站内统一口径（AxTable／ActiveSessionsPanel
+   同款，ax-spin 在 ax-tokens.css 全局定义）；骨架屏禁用。
+   本规则不分断点：错误态闪现是全断点 bug（桌面进场同样先落
+   「套餐暂未上架」分支），加载分支修的是文案时序、不是样式。 */
+.sub-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 0;
+  font-size: 13px;
+  color: var(--ax-l-text-2);
+}
+.sub-loading__spin {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--ax-l-divider);
+  border-top-color: var(--ax-l-text-2);
+  animation: ax-spin 0.8s linear infinite;
+}
 .sub-retry {
   padding: 8px 16px;
   border-radius: 999px;
@@ -1348,6 +1382,23 @@ onMounted(() => {
   .sub-sticky__cta { height: 40px; }
   .sub-order__cta { display: none; }
   /* 2026-12-08 移动端全量 pass 第一批 P3（只改移动端，桌面端不动） */
+  /* 订单概要卡（补遗 4）：友站无此卡，移动端整张拿掉；桌面端保留——
+     桌面购买主钮在卡内（.sub-order__cta），整删会断桌面购买链，
+     故只在 ≤768px 隐藏 */
+  .sub-side { display: none; }
+  /* 团体入口（补遗 4）：蓝色文字链 → 白色 pill 钮（移动端） */
+  .sub-team-hint__link {
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    min-height: 36px; /* 压过全站移动端 button{min-height:44px}，照胶囊高 */
+    padding: 0 16px;
+    border-radius: 999px;
+    border: 1px solid var(--ax-l-border);
+    background: var(--ax-l-surface);
+    color: var(--ax-l-text);
+    font-weight: 600;
+  }
   /* 价格写法 $1.20/月 → USD 1.2/月、年付 $13.20 → 年付 USD 13.2 */
   .plan-card__price--std,
   .plan-card__annual--std { display: none; }
