@@ -37,6 +37,17 @@ async function embyBase(override?: string): Promise<string> {
 }
 
 /**
+ * 网页端标记头：服务端只给带它的 PlaybackInfo 追加音频转码源
+ * （2026-12-08 音频转码兜底）。第三方播放器不带、看不到转码源。
+ * 注意：这里只加标记头，X-Emby-Token 仍由 embyAuthConfig() 拼
+ * （鉴权头只许那一套实现，本文件不许自拼，契约脚本钉住）。
+ */
+function withWebPlayerMarker(config: object): object {
+  const c = config as { headers?: Record<string, string> }
+  return { ...c, headers: { ...(c.headers || {}), 'X-Aetrix-Client': 'web-player' } }
+}
+
+/**
  * 取版本/线路清单（会过服务端播放门禁，未就绪/无权限时按服务端错误抛出）。
  * overrideBase：弹层选定的播放线路入口（已经过账号下发清单校验）——
  * 给了就本次播放的 EA 请求都走该入口；不给走账号默认入口。
@@ -47,7 +58,7 @@ export async function fetchPlaybackInfo(itemId: string, overrideBase?: string): 
   return api.post<never, PlaybackInfoResult>(
     `${base}/emby/Items/${encodeURIComponent(itemId)}/PlaybackInfo`,
     {},
-    embyAuthConfig(),
+    withWebPlayerMarker(embyAuthConfig()),
   )
 }
 

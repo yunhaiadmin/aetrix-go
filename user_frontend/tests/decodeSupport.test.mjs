@@ -112,3 +112,33 @@ fakeAnswer = () => 'maybe'
 }
 
 console.log(`\n${passed} 项全过`)
+
+// ---- 回归：探测以默认音频轨为准（2026-12-08 音频转码兜底顺带修） ----
+// 多音轨片子：默认轨是 EAC3、首轨是 AAC 时，播的是默认轨，必须判坏；
+// 以前探首轨会误判为能播，原生播出来却是无声的默认轨。
+// 假浏览器：H264/AAC 能播、EAC3 不能（iPhone Safari 的真实情形）。
+fakeAnswer = (mime) => (mime.includes('ec-3') ? '' : 'maybe')
+{
+  const multi = (defIdx) => ({
+    Id: 's-multi',
+    Container: 'mp4',
+    DefaultAudioStreamIndex: defIdx,
+    MediaStreams: [
+      { Index: 0, Type: 'Video', Codec: 'h264' },
+      { Index: 1, Type: 'Audio', Codec: 'aac' },
+      { Index: 2, Type: 'Audio', Codec: 'eac3' },
+    ],
+  })
+  const v = probeDecodeSync(multi(2))
+  check('默认轨 EAC3 判坏音频', v.badAudio, true)
+  check('默认轨 EAC3 status', v.status, 'unsupported')
+  check('默认轨 EAC3 audioName', v.audioName, 'EAC3')
+  const v2 = probeDecodeSync(multi(1))
+  check('默认轨 AAC 判能播', v2.status, 'supported')
+  check('默认轨 AAC 不坏音频', v2.badAudio, false)
+  // 字段缺失时回落首轨（行为与原来一致）。
+  const noDef = multi(1)
+  delete noDef.DefaultAudioStreamIndex
+  const v3 = probeDecodeSync(noDef)
+  check('无默认轨时回落首轨', v3.status, 'supported')
+}
