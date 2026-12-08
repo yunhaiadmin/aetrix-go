@@ -11,6 +11,9 @@
  * - 深色渲染：只记了深色变量值，未渲染；深色下 --cal-* 中未实测的角色沿用本站深色 token。
  * 另有两处按友站同款式推断（见行内“推断”标注）：一周影历区距 48px（与相邻两区同款）、
  * “新”角标规则（当日首播的剧/电影与 S01E01）。
+ * 桌面 7 列宽按等分推断：友站网格实测 min-w-[1260px] grid-cols-7；本站 ≥1024px
+ * 内容宽 944px 起，原样搬 1260px 最小宽会在 1024–1340px 视口横向溢出，故改 7 等分；
+ * 列头/行/展开口径与实测一致，列宽本身按等分推断。
  * “我在追”＝已收藏的剧＋正在续看的剧（友站空态文案原话：“收藏或开始观看连载中的
  * 作品后，它们的更新会排在这里”——任务书旧版转述句与友站代码不符，已按实测代码改）。
  * 占位行（未播出集，IsAnnounced，后端 W5/PR-2 未合暂无数据）：日历标“预计播出”，
@@ -338,15 +341,33 @@ function weekRows(date: string): WeekRow[] {
   })
   return rows
 }
-const selectedRows = computed(() => weekRows(selectedDate.value))
-const visibleRows = computed(() => {
-  const rows = selectedRows.value
-  if (expandedDays.has(selectedDate.value)) return rows
+/** 单日初始显示＝“在追”条数＋6（友站 ce=6；页签面板与 7 列网格共用） */
+function limitRows(rows: WeekRow[]): WeekRow[] {
   const followed = rows.filter((r) => r.following)
   const others = rows.filter((r) => !r.following)
   return [...followed, ...others.slice(0, 6)]
+}
+const selectedRows = computed(() => weekRows(selectedDate.value))
+const visibleRows = computed(() => {
+  const rows = selectedRows.value
+  return expandedDays.has(selectedDate.value) ? rows : limitRows(rows)
 })
 const hiddenCount = computed(() => selectedRows.value.length - visibleRows.value.length)
+
+/** 7 列网格的列数据（≥1024px）：每列＝一天的全部行＋初始可见行＋隐藏数 */
+interface WeekColumn {
+  date: string
+  rows: WeekRow[]
+  visible: WeekRow[]
+  hidden: number
+}
+const weekColumns = computed<WeekColumn[]>(() =>
+  weekDates.map((date) => {
+    const rows = weekRows(date)
+    const visible = expandedDays.has(date) ? rows : limitRows(rows)
+    return { date, rows, visible, hidden: rows.length - visible.length }
+  }),
+)
 
 function movieMeta(item: ChaseCalendarItem): { text: string; rating: number | null } {
   const parts: string[] = []
@@ -878,6 +899,100 @@ onUnmounted(() => {
             </template>
             <p v-else class="cal-dayempty">这天没有播出日程</p>
           </div>
+          <!-- 7 列网格（仅 ≥1024px；<1024px 用上面页签＋单日面板） -->
+          <div class="cal-weekgrid">
+            <div
+              v-for="col in weekColumns"
+              :key="col.date"
+              class="cal-weekcol"
+              :class="{
+                'cal-weekcol--today': col.date === todayStr,
+                'cal-weekcol--past': col.date < todayStr,
+              }"
+            >
+              <div class="cal-weekcol__head">
+                <span class="cal-weekcol__wd">{{ weekdayLabel(col.date) }}</span>
+                <span class="cal-weekcol__dt">{{ mdLabel(col.date) }}</span>
+                <span class="cal-weekcol__ct">{{ col.rows.length }} 部</span>
+              </div>
+              <div class="cal-weekcol__body">
+                <template v-if="col.rows.length">
+                  <div
+                    v-for="row in col.visible"
+                    :key="row.item.Id"
+                    class="cal-weekrow"
+                    :class="{ 'cal-weekrow--follow': row.following }"
+                    role="link"
+                    tabindex="0"
+                    @click="router.push(detailTo(row.item))"
+                    @keydown.enter="router.push(detailTo(row.item))"
+                  >
+                    <span class="cal-weekrow__thumb">
+                      <img
+                        v-if="itemImage(row.item, 72) && !brokenImgs.has(row.item.Id)"
+                        :src="itemImage(row.item, 72)"
+                        alt=""
+                        loading="lazy"
+                        @error="onImgError(row.item.Id)"
+                      />
+                      <Clapperboard v-else :size="16" :stroke-width="1.5" class="cal-weekrow__ph" aria-hidden="true" />
+                      <span v-if="row.following" class="cal-weekrow__follow">追</span>
+                    </span>
+                    <span class="cal-weekrow__body">
+                      <span class="cal-weekrow__title">{{ row.item.SeriesName || row.item.Name }}</span>
+                      <span class="cal-weekrow__label">
+                        <span v-if="row.isNew" class="cal-weekrow__new">新</span>
+                        <span
+                          v-if="row.item.Type === 'Episode' && row.item.IndexNumber != null && row.labelKind !== 'announced'"
+                          class="cal-weekrow__ep"
+                        >
+                          E{{ row.item.IndexNumber }}
+                        </span>
+                        <span
+                          v-if="row.labelKind === 'online'"
+                          class="cal-weekrow__dot cal-weekrow__dot--solid"
+                          aria-hidden="true"
+                        ></span>
+                        <span
+                          v-else-if="row.labelKind === 'coming'"
+                          class="cal-weekrow__dot cal-weekrow__dot--hollow"
+                          aria-hidden="true"
+                        ></span>
+                        <span :class="row.labelKind === 'online' ? 'cal-weekrow__online' : ''">{{ row.label }}</span>
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      class="cal-weekfav"
+                      :class="{ 'cal-weekfav--on': row.item.UserData?.IsFavorite }"
+                      :aria-label="row.item.UserData?.IsFavorite ? '取消收藏' : '收藏'"
+                      :aria-pressed="!!row.item.UserData?.IsFavorite"
+                      @click.stop="toggleFav(row.item)"
+                    >
+                      <Star
+                        :size="16"
+                        :fill="row.item.UserData?.IsFavorite ? 'currentColor' : 'none'"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                  <button
+                    v-if="col.hidden > 0 || expandedDays.has(col.date)"
+                    type="button"
+                    class="cal-more"
+                    @click="
+                      expandedDays.has(col.date)
+                        ? expandedDays.delete(col.date)
+                        : expandedDays.add(col.date)
+                    "
+                  >
+                    {{ expandedDays.has(col.date) ? '收起' : `还有 ${col.hidden} 部` }}
+                  </button>
+                </template>
+                <p v-else class="cal-dayempty">这天没有播出日程</p>
+              </div>
+            </div>
+          </div>
         </section>
       </template>
 
@@ -1287,7 +1402,7 @@ onUnmounted(() => {
   color: var(--cal-muted);
 }
 
-/* ---------- 一周影历（390px：日期页签＋单日列表；7 列只在 ≥1024px） ---------- */
+/* ---------- 一周影历（<1024px：日期页签＋单日列表；≥1024px：7 列网格） ---------- */
 .cal-week {
   margin-inline: calc(var(--cal-px) * -1);
 }
@@ -1495,6 +1610,60 @@ onUnmounted(() => {
   padding: 6px;
   font-size: 13px;
   color: var(--cal-faint);
+}
+
+/* ---------- 一周影历 7 列网格（仅 ≥1024px；<1024px 用页签＋单日面板） ---------- */
+/* 桌面列宽推断：友站网格实测 min-w-[1260px] grid-cols-7；本站 ≥1024px 内容宽
+   944px 起，原样搬 1260px 最小宽会在 1024–1340px 视口横向溢出，故改 7 等分；
+   列头/行/展开口径与实测一致，列宽本身按等分推断。 */
+.cal-weekgrid {
+  display: none;
+}
+@media (min-width: 1024px) {
+  .cal-tabs,
+  .cal-panel {
+    display: none;
+  }
+  .cal-weekgrid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    border-top: 1px solid rgba(0, 0, 0, 0.1);
+  }
+}
+.cal-weekcol {
+  min-width: 0;
+}
+.cal-weekcol--today {
+  background: rgba(0, 0, 0, 0.04);
+  box-shadow: inset 0 2px 0 var(--cal-strong);
+}
+.cal-weekcol--past {
+  opacity: 0.7;
+}
+.cal-weekcol__head {
+  padding: 12px 12px 10px;
+}
+.cal-weekcol__wd {
+  display: block;
+  font-family: var(--ax-font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--cal-strong);
+}
+.cal-weekcol__dt {
+  display: block;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--cal-muted);
+}
+.cal-weekcol__ct {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--cal-muted);
+}
+.cal-weekcol__body {
+  padding: 0 6px 12px;
 }
 
 /* ---------- 回到顶部 ---------- */
