@@ -570,6 +570,9 @@ const seekGuardShort = computed(() => {
  * <video> 实况，流请求 Range 每 2 秒向服务端拉一次。纯展示，
  * 任何失败都静默，不改播放行为。 */
 const diagLines = ref<string[]>([])
+/** 首声时刻（毫秒时间戳）：软解首帧音频渲染时记下，写进诊断层
+ * （MSE 模式下 onFirstAudio 不触发，恒为 null，是正常形态）。 */
+const firstAudioAt = ref<number | null>(null)
 const streamRanges = ref<StreamRangeEntry[]>([])
 const streamSign = ref<StreamSign | null>(null)
 let diagTimer: number | null = null
@@ -598,6 +601,7 @@ function refreshDiag(): void {
     `已缓冲：${formatTimeRanges(v.buffered)}`,
     `可定位：${formatTimeRanges(v.seekable)}`,
     `时间：${clockSeconds.toFixed(2)}s${clockSeeking ? '（seeking）' : ''}`,
+    `首声：${firstAudioAt.value ? new Date(firstAudioAt.value).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`,
     `看门狗：${seekGuardState.value}`,
   ]
   if (streamRanges.value.length) {
@@ -1703,7 +1707,10 @@ async function startSoftPlayerInstance(
             pokeControls()
           }
         },
-        onFirstAudio: () => {},
+        onFirstAudio: () => {
+          firstAudioAt.value = Date.now()
+          console.info('[softDecode] firstAudioRendered')
+        },
         onPlaying: () => {
           isPaused.value = false
           reportStartIfNeeded()
