@@ -201,6 +201,9 @@ export interface EmbyItem {
   Studios?: string[]
   PremiereDate?: string | null
   DateCreated?: string | null
+  /** 未播出占位行（日历 W5/PR-2 未合，后端暂不下发；下发后日历标“预计播出”，
+      详情页选集区不列出。前端先按标志位做好渲染与过滤，没数据时不破版） */
+  IsAnnounced?: boolean | null
   /** 可下载（后端 _item_dto 下发 CanDownload；播放弹层「链接与下载」
       区下载行门控，未下发时整行不渲染） */
   CanDownload?: boolean | null
