@@ -270,7 +270,7 @@ func (s *Server) followStatus(ctx context.Context, userID int64) (*PyObj, error)
 			`SELECT id, season_number, episode_number, name, date_added,
 			  file_path FROM emby_items
 			 WHERE item_type = 'episode' AND series_id = $1
-			  AND merged_into_id IS NULL
+			  AND merged_into_id IS NULL AND is_announced IS NOT TRUE
 			 ORDER BY season_number ASC NULLS LAST,
 			  episode_number ASC NULLS LAST, id ASC`, follow.SeriesItemID)
 		if err != nil {

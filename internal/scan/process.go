@@ -252,6 +252,20 @@ func (c *ScanContext) processOne(tx pgx.Tx, p *Pending) error {
 		// 失败不影响已写回的数据，不中止本批。
 		_ = releaseSavepoint(c.Ctx, tx, spEpisodeUpdate)
 	}
+	// ---- 占位行转正（2026-12-09 日历 W5，方案 §5.5 建后合并）----
+	// 本集刚入库为真实行：同（series，季，集，库）的占位行合并
+	// 进来（merged+软删），占位行的 premiere_date/tmdb_id 缺失
+	// 时补给真实行。列尚未建回时（首版部署窗口）42703 只记
+	// 日志不挡扫描，janitor 对账下一轮接上。
+	if item.ItemType == "episode" && item.ID != 0 {
+		if _, err := c.Store.MergeAnnouncedInto(c.Ctx, tx, item.ID); err != nil {
+			if IsUndefinedColumn(err) {
+				slog.Warn("scan: 占位行转正跳过，is_announced 列未建回", "item_id", item.ID)
+			} else {
+				return fmt.Errorf("stmt=announced-merge: %w", err)
+			}
+		}
+	}
 	// ---- 内封轨重建（probe 非空才动） ----
 	if probeData != nil && item.ID != 0 {
 		if err := c.rebuildInternalStreams(tx, item.ID, probeData); err != nil {

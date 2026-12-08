@@ -1404,6 +1404,7 @@ func (s *Server) nextUpFirstUnwatched(ctx context.Context, userID int64, seriesI
 				  AND mi2.is_hidden = false
 				  AND mi2.merged_into_id IS NULL
 				  AND mi2.deleted_at IS NULL
+				  AND mi2.is_announced IS NOT TRUE
 				  AND NOT EXISTS (
 				      SELECT 1 FROM emby_user_media_data umd
 				      WHERE umd.item_id = mi2.id AND umd.user_id = $2

@@ -101,6 +101,7 @@ type mlItem struct {
 	ExternalIDs          *string
 	MetadataSource       *string
 	IsHidden             bool
+	IsAnnounced          bool
 	HasIdentity          bool
 	MergedIntoID         *int64
 	DeletedAt            *time.Time
@@ -113,12 +114,13 @@ const mlItemCols = `id, guid, library_id, item_type, name, original_title, sort_
 	countries, languages, poster_path, primary_image_url, backdrop_path,
 	backdrop_image_url, poster_blur_hash, backdrop_blur_hash, series_id, parent_id,
 	season_number, episode_number, tmdb_id, imdb_id, external_ids, metadata_source,
-	is_hidden, has_identity, merged_into_id, deleted_at`
+	is_hidden, has_identity, merged_into_id, deleted_at, is_announced`
 
 // mlItemTemps 承接 mlItem 扫描中需要 NULL 安全中转的列。
 type mlItemTemps struct {
 	guid, itemType *string
 	isHidden       *bool
+	isAnnounced    *bool
 	hasIdentity    *bool
 }
 
@@ -136,7 +138,7 @@ func mlItemDests(it *mlItem, t *mlItemTemps) []any {
 		&it.PosterBlurHash, &it.BackdropBlurHash, &it.SeriesID, &it.ParentID,
 		&it.SeasonNumber, &it.EpisodeNumber, &it.TmdbID, &it.ImdbID,
 		&it.ExternalIDs, &it.MetadataSource, &t.isHidden, &t.hasIdentity,
-		&it.MergedIntoID, &it.DeletedAt}
+		&it.MergedIntoID, &it.DeletedAt, &t.isAnnounced}
 }
 
 func (t *mlItemTemps) apply(it *mlItem) {
@@ -148,6 +150,7 @@ func (t *mlItemTemps) apply(it *mlItem) {
 	}
 	it.IsHidden = boolVal(t.isHidden)
 	it.HasIdentity = boolVal(t.hasIdentity)
+	it.IsAnnounced = boolVal(t.isAnnounced)
 }
 
 func scanMlItem(row interface{ Scan(dest ...any) error }) (*mlItem, error) {
@@ -1466,7 +1469,7 @@ func scanUMDItemRow(row interface{ Scan(dest ...any) error }) (*umdRow, *mlItem,
 	var pos, maxPos, playCount *int64
 	var played, fav, hide *bool
 	var guid, itemType *string
-	var isHidden, hasIdentity *bool
+	var isHidden, hasIdentity, isAnnounced *bool
 	err := row.Scan(
 		&u.ID, &u.UserID, &u.ItemID, &pos, &maxPos, &playCount,
 		&played, &fav, &hide, &u.LastPlayedAt, &u.UpdatedAt,
@@ -1481,7 +1484,7 @@ func scanUMDItemRow(row interface{ Scan(dest ...any) error }) (*umdRow, *mlItem,
 		&it.PosterBlurHash, &it.BackdropBlurHash, &it.SeriesID, &it.ParentID,
 		&it.SeasonNumber, &it.EpisodeNumber, &it.TmdbID, &it.ImdbID,
 		&it.ExternalIDs, &it.MetadataSource, &isHidden, &hasIdentity,
-		&it.MergedIntoID, &it.DeletedAt)
+		&it.MergedIntoID, &it.DeletedAt, &isAnnounced)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1505,6 +1508,7 @@ func scanUMDItemRow(row interface{ Scan(dest ...any) error }) (*umdRow, *mlItem,
 	}
 	it.IsHidden = boolVal(isHidden)
 	it.HasIdentity = boolVal(hasIdentity)
+	it.IsAnnounced = boolVal(isAnnounced)
 	return u, it, nil
 }
 
@@ -1516,7 +1520,7 @@ func scanSessionItemRow(row interface{ Scan(dest ...any) error }) (*sessionRow, 
 	var key *string
 	var paused *bool
 	var guid, itemType *string
-	var isHidden, hasIdentity *bool
+	var isHidden, hasIdentity, isAnnounced *bool
 	err := row.Scan(
 		&sess.ID, &key, &sess.UserID, &sess.ItemID,
 		&sess.DeviceName, &sess.ClientName, &sess.RemoteAddr,
@@ -1533,7 +1537,7 @@ func scanSessionItemRow(row interface{ Scan(dest ...any) error }) (*sessionRow, 
 		&it.PosterBlurHash, &it.BackdropBlurHash, &it.SeriesID, &it.ParentID,
 		&it.SeasonNumber, &it.EpisodeNumber, &it.TmdbID, &it.ImdbID,
 		&it.ExternalIDs, &it.MetadataSource, &isHidden, &hasIdentity,
-		&it.MergedIntoID, &it.DeletedAt)
+		&it.MergedIntoID, &it.DeletedAt, &isAnnounced)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1549,6 +1553,7 @@ func scanSessionItemRow(row interface{ Scan(dest ...any) error }) (*sessionRow, 
 	}
 	it.IsHidden = boolVal(isHidden)
 	it.HasIdentity = boolVal(hasIdentity)
+	it.IsAnnounced = boolVal(isAnnounced)
 	return sess, it, nil
 }
 
@@ -2989,6 +2994,14 @@ func (s *Server) resolveCalendarLibrary(ctx context.Context, raw string) (int64,
 // 两处须同步。
 func (s *Server) ensureCalendarPremiereIndex(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_premiere ON emby_items (premiere_date, item_type)`)
+	return err
+}
+
+// ensureAnnouncedColumn 幂等建未播出集占位行标记列（2026-12-09
+// 日历数据落地 W5）。存档见 deploy/migrations/
+// 20261209_announced_is_announced.sql，两处须同步。
+func (s *Server) ensureAnnouncedColumn(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`)
 	return err
 }
 

@@ -97,7 +97,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 	if s.softDelete {
 		delCond = ` AND deleted_at IS NULL`
 	}
-	where := `(series_id = ANY($1) OR parent_id = $2) AND item_type = 'episode' AND merged_into_id IS NULL` + delCond
+	where := `(series_id = ANY($1) OR parent_id = $2) AND item_type = 'episode' AND merged_into_id IS NULL AND is_announced IS NOT TRUE` + delCond
 	args := []any{idMapList(seriesIDs), item.ID}
 	seasonID := qget(r, "SeasonId")
 	if seasonID != "" {

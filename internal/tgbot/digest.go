@@ -86,6 +86,7 @@ const digestIdentityClause = `((item_type IN ('movie','series','season','episode
 // extra 非空时追加 $2/$3 的水位主轨下界）。
 func digestBaseWhere(extra bool) string {
 	w := `deleted_at IS NULL AND is_hidden = false AND merged_into_id IS NULL
+		AND is_announced IS NOT TRUE
 		AND date_added IS NOT NULL AND date_added >= $1
 		AND NOT EXISTS (SELECT 1 FROM tg_update_digest_sent s WHERE s.item_id = emby_items.id)
 		AND ` + digestIdentityClause

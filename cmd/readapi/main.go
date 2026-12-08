@@ -74,6 +74,13 @@ func main() {
 	}
 	defer pool.Close()
 
+	// 2026-12-09 日历数据落地 W5：未播出集占位行标记列幂等建回
+	// （本列被 readapi 多处 SQL 引用，须在服务流量前存在；失败
+	// 只记日志不挡启动，与 biz 侧 ensure 同口径）。
+	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`); err != nil {
+		log.Warn("readapi announced column ensure failed", "error", err)
+	}
+
 	svc := readapi.New(pool, cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {

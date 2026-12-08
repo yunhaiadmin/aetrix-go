@@ -513,6 +513,14 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// IsUndefinedColumn 判断是否为列不存在（42703）。占位行转正
+// 在 is_announced 列尚未建回的首版部署窗口会撞上，调用方按
+// 此口径降级（只记日志，janitor 对账下一轮接上）。
+func IsUndefinedColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42703"
+}
+
 func (s *Store) FinishScanRun(ctx context.Context, q pgxQuerier, runID int64, status string,
 	durationMs *int64, statsJSON *string, errText *string) error {
 	_, err := q.Exec(ctx, `UPDATE emby_scan_runs SET status=$2, finished_at=now(),
@@ -745,7 +753,8 @@ func (s *Store) FastPathCounts(ctx context.Context, q pgxQuerier, libID int64) (
 	err = q.QueryRow(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(CASE WHEN missing_count > 0 THEN 1 ELSE 0 END), 0)
 		FROM emby_items WHERE library_id=$1 AND item_type IN ('movie','episode')
-		AND deleted_at IS NULL AND upstream_source_id IS NULL`, libID).Scan(&fileBacked, &pendingGrace)
+		AND deleted_at IS NULL AND upstream_source_id IS NULL
+		AND is_announced IS NOT TRUE`, libID).Scan(&fileBacked, &pendingGrace)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -777,7 +786,8 @@ type RemovalRow struct {
 
 func (s *Store) WalkRemovalRows(ctx context.Context, q pgxQuerier, libID, afterID int64, limit int) ([]RemovalRow, error) {
 	rows, err := q.Query(ctx, `SELECT id, guid, item_type, file_path, drive_file_id, missing_count, upstream_source_id
-		FROM emby_items WHERE library_id=$1 AND id > $2 AND deleted_at IS NULL ORDER BY id LIMIT $3`,
+		FROM emby_items WHERE library_id=$1 AND id > $2 AND deleted_at IS NULL
+		AND is_announced IS NOT TRUE ORDER BY id LIMIT $3`,
 		libID, afterID, limit)
 	if err != nil {
 		return nil, err
@@ -792,6 +802,69 @@ func (s *Store) WalkRemovalRows(ctx context.Context, q pgxQuerier, libID, afterI
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// MergeAnnouncedInto 是未播出集占位行转正（2026-12-09 日历 W5，
+// 方案 §5.5 建后合并）：真实行 realID 刚入库后，把同（series，
+// 季，集，库）的占位行合并进来（merged_into_id＋软删），并把
+// 占位行的 premiere_date/tmdb_id 按 COALESCE 补给真实行（仅当
+// 真实缺失时）。返回是否合并且有对。janitor 的 reconcileAnnounced
+// 是同一合并的批量兜底（建行与扫描交错的竞态）。
+func (s *Store) MergeAnnouncedInto(ctx context.Context, q pgxQuerier, realID int64) (bool, error) {
+	rows, err := q.Query(ctx, `
+		WITH real AS (
+			SELECT series_id, season_number, episode_number, library_id
+			FROM emby_items WHERE id = $1
+		),
+		pairs AS (
+			SELECT ph.id AS ph_id, ph.premiere_date AS ph_prem, ph.tmdb_id AS ph_tmdb
+			FROM emby_items ph, real r
+			WHERE ph.is_announced IS TRUE AND ph.item_type = 'episode'
+			  AND ph.deleted_at IS NULL AND ph.merged_into_id IS NULL
+			  AND ph.series_id = r.series_id
+			  AND ph.season_number = r.season_number
+			  AND ph.episode_number = r.episode_number
+			  AND ph.library_id IS NOT DISTINCT FROM r.library_id
+		)
+		UPDATE emby_items ph
+		SET merged_into_id = $1, deleted_at = NOW()
+		FROM pairs WHERE ph.id = pairs.ph_id
+		RETURNING pairs.ph_prem, pairs.ph_tmdb`, realID)
+	if err != nil {
+		return false, err
+	}
+	type pair struct {
+		prem   *time.Time
+		tmdbID *string
+	}
+	var pairs []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.prem, &p.tmdbID); err != nil {
+			rows.Close()
+			return false, err
+		}
+		pairs = append(pairs, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, p := range pairs {
+		var tmdbID any
+		if p.tmdbID != nil {
+			tmdbID = *p.tmdbID
+		}
+		if _, err := q.Exec(ctx, `
+			UPDATE emby_items
+			SET premiere_date = COALESCE(premiere_date, $2),
+				tmdb_id = COALESCE(NULLIF(btrim(tmdb_id), ''), $3)
+			WHERE id = $1`,
+			realID, p.prem, tmdbID); err != nil {
+			return false, err
+		}
+	}
+	return len(pairs) > 0, nil
 }
 
 func (s *Store) ApplyMissingResets(ctx context.Context, q pgxQuerier, ids []int64) error {

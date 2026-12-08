@@ -399,6 +399,7 @@ func (r *Runner) episodeCounts(ctx context.Context, seriesIDs []int64) (map[int6
 		SELECT series_id, COUNT(*) FROM emby_items
 		 WHERE item_type = 'episode' AND series_id = ANY($1)
 		   AND deleted_at IS NULL AND merged_into_id IS NULL
+		   AND is_announced IS NOT TRUE
 		 GROUP BY series_id`, seriesIDs)
 	if err != nil {
 		return nil, err
@@ -502,7 +503,8 @@ func (r *Runner) rowFoldable(ctx context.Context, row *lightRow, primary *lightR
 	rows, err := r.pool.Query(ctx, `
 		SELECT DISTINCT season_number FROM emby_items
 		 WHERE item_type = 'episode' AND series_id = $1
-		   AND deleted_at IS NULL AND merged_into_id IS NULL`, row.ID)
+		   AND deleted_at IS NULL AND merged_into_id IS NULL
+		   AND is_announced IS NOT TRUE`, row.ID)
 	if err != nil {
 		return false, err
 	}
@@ -587,6 +589,7 @@ func (r *Runner) executeFoldPlan(ctx context.Context, plan foldPlan, stats *fold
 			SELECT id, season_number, episode_number FROM emby_items
 			 WHERE item_type = 'episode' AND series_id = $1
 			   AND deleted_at IS NULL AND merged_into_id IS NULL
+			   AND is_announced IS NOT TRUE
 			   AND episode_number IS NOT NULL
 			 ORDER BY id`, primary.ID)
 		if err != nil {
@@ -658,6 +661,7 @@ func (r *Runner) foldRow(ctx context.Context, q dbtx, row, primary *item, season
 		SELECT `+itemCols+` FROM emby_items
 		 WHERE item_type = 'episode' AND series_id = $1
 		   AND deleted_at IS NULL AND merged_into_id IS NULL
+		   AND is_announced IS NOT TRUE
 		 ORDER BY id`, row.ID)
 	if err != nil {
 		return false, err
