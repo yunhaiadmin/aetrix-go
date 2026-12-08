@@ -3,11 +3,12 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 /**
  * 三档外观切换（v2.42.2）：黑暗 / 白日 / 跟随系统。
  *
- * 实际生效的主题（resolved）只有两个：dark（默认）与 light
+ * 实际生效的主题（resolved）只有两个：light（默认）与 dark
  *（html[data-theme="light"]，独立调色的暖调纸白）。「跟随系统」是可选档——
  * resolved 由 prefers-color-scheme 实时决定，系统切换时无刷新跟随（监听 change 事件）。
  *
- * 缺省值（v2.53.x，用户决策 2026-10-11）：新用户首次进站默认 dark，不跟随系统；
+ * 缺省值（批 A Check 2026-12-08，改自 v2.53.x 用户决策 2026-10-11 的默认 dark）：
+ * 新用户首次进站默认 light，不跟随系统；
  * localStorage('aetrix-theme') 有存值（light/dark/system）时以存的值为准，
  * 老用户已保存的偏好不受影响。
  *
@@ -22,7 +23,7 @@ type ResolvedTheme = 'light' | 'dark'
 
 const STORAGE_KEY = 'aetrix-theme'
 
-const preference = ref<ThemePreference>('dark')
+const preference = ref<ThemePreference>('light')
 const systemLight = ref(false)
 const metaTheme: HTMLMetaElement | null =
   typeof document !== 'undefined'
@@ -32,10 +33,10 @@ const metaTheme: HTMLMetaElement | null =
 function readStored(): ThemePreference {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
-    // 缺省 dark（用户决策 2026-10-11）；'system' 仍是合法显式选项，老用户存的值继续有效
-    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'dark'
+    // 缺省 light（批 A Check 2026-12-08，参考站默认浅色）；'system' 仍是合法显式选项，老用户存的值继续有效
+    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'light'
   } catch {
-    return 'dark'
+    return 'light'
   }
 }
 

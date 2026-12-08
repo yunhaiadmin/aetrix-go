@@ -405,6 +405,7 @@
   --ax-s-strip-num-text: #111111;
   --ax-s-strip-current-bg: #111111; /* 当前集：浅色黑底白字 */
   --ax-s-strip-current-text: #ffffff;
+  --ax-s-card: #ffffff; /* 卡片白底（批 A Check：参考站卡片白底） */
   --ax-s-card-soft: #f5f5f5; /* 可播放版本卡浅灰底（实测约 #f5f5f5） */
   --ax-s-skeleton: linear-gradient(135deg, rgb(237, 239, 241) 0%, rgb(233, 234, 238) 100%); /* 骨架静止渐变灰（友站实测 233–241），禁脉冲 */
   --ax-s-border: #e5e5e5;
@@ -452,6 +453,7 @@
   --ax-s-strip-num-text: #e5e5e5;
   --ax-s-strip-current-bg: #ffffff; /* 当前集反转：白底黑字 */
   --ax-s-strip-current-text: #111111;
+  --ax-s-card: #1f1f1f; /* 卡片深灰底（批 A Check，深色态与 --ax-s-card-soft 同值） */
   --ax-s-card-soft: #1f1f1f; /* 目视约 #1f1f1f */
   --ax-s-skeleton: linear-gradient(135deg, #26262b 0%, #1b1b1f 100%); /* 骨架静止渐变灰（深态），禁脉冲 */
   --ax-s-border: rgba(255, 255, 255, 0.14);

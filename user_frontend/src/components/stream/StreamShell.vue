@@ -66,6 +66,7 @@ const showUnifiedTopbar = computed(
 <template>
   <div class="stream-scope" :data-stream-theme="resolved">
     <div class="stream-halo" aria-hidden="true"></div>
+    <div class="stream-deco" aria-hidden="true"></div>
     <AxTopBar v-if="showUnifiedTopbar" class="stream-utb" />
     <!-- 片库首页右上胶囊：与详情页同一颗 DetailTopPill，浮在 Hero 海报上。
          2026-11-15 录屏核查修订：友站此页点 X 弹用户小菜单（f057），
@@ -102,12 +103,38 @@ const showUnifiedTopbar = computed(
   pointer-events: none;
   z-index: 0;
 }
+/* 左上白色大圆（批 A Check 2026-12-08：参考站手机深色片库左上巨型白圆装饰，
+   直径约 420；仅手机深色态出现。mix-blend-mode: difference 使与之重叠的
+   文字反色（白底黑字），与参考站行为一致；海报角落被盖住处亦反色，属同机制） */
+.stream-deco {
+  display: none;
+}
 .stream-main {
   position: relative;
   z-index: 1;
 }
 /* 手机端给悬浮底部导航让位（安全区 + 10px + 玻璃块高约 76px） */
 @media (max-width: 767px) {
+  .stream-scope[data-stream-theme="dark"] .stream-deco {
+    display: block;
+    position: absolute;
+    top: -100px;
+    left: -120px;
+    width: 420px;
+    height: 420px;
+    border-radius: 50%;
+    background: #ffffff;
+    mix-blend-mode: difference;
+    pointer-events: none;
+    z-index: 2;
+  }
+  /* 去珊瑚红页头辉光（批 A Check）：手机深色态 halo 的珊瑚色径向辉光在
+     截图里呈斜切红块；参考站手机深色片库为纯黑底，故本断面隐藏 halo、
+     只留白圆；桌面深色 halo 不动。代码中不存在 clip-path/skew 的
+     珊瑚红斜切元素，halo 辉光为唯一对应物，见任务报告。 */
+  .stream-scope[data-stream-theme="dark"] .stream-halo {
+    display: none;
+  }
   .stream-main {
     padding-bottom: calc(env(safe-area-inset-bottom) + 104px);
   }

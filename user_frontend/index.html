@@ -79,9 +79,9 @@
       /*
        * 主题预套用：在样式表与 Vue 挂载前把 html[data-theme] 定好，避免首屏
        * 闪烁（FOUC）。口径与 src/composables/useTheme.ts 一致：
-       * localStorage('aetrix-theme') = 'light' | 'dark' | 'system' | 缺省（深色）。
-       * 缺省深色（用户决策 2026-10-11）：新用户首次进站默认深色；显式存了
-       * 'system' 的老用户仍跟随系统。
+       * localStorage('aetrix-theme') = 'light' | 'dark' | 'system' | 缺省（浅色）。
+       * 缺省浅色（批 A Check 2026-12-08，改自用户决策 2026-10-11 的默认深色）：
+       * 新用户首次进站默认浅色；显式存了 'system' 的老用户仍跟随系统。
        */
       (function () {
         try {
@@ -89,17 +89,17 @@
           var theme;
           if (stored === 'light' || stored === 'dark') {
             theme = stored;
-          } else if (stored === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-            theme = 'light';
+          } else if (stored === 'system' && window.matchMedia) {
+            theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
           } else {
-            theme = 'dark';
+            theme = 'light';
           }
           if (theme === 'light') {
             document.documentElement.setAttribute('data-theme', 'light');
             var meta = document.querySelector('meta[name="theme-color"]');
             if (meta) meta.setAttribute('content', '#f5f1ea');
           }
-        } catch (e) { /* localStorage 不可用时跟默认深色 */ }
+        } catch (e) { /* localStorage 不可用时跟默认浅色 */ }
       })();
     </script>
     <script type="module" src="/src/main.ts"></script>
