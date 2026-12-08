@@ -40,6 +40,37 @@ export default class FakeAVPlayer {
   static nextLoadExternalSubtitleDelayMs = undefined
   static nextLoadExternalSubtitleError = undefined
   static nextPlaySelectsNoSubtitle = undefined
+  // 音频面（1.3.1 产物实证的最小建模，2026-12-08 真机全程无声根因）：
+  //   - startAudioContext()：首次调用建一个 suspended 的共享上下文
+  //     （非手势里建的 AudioContext 初始即 suspended）；上下文已存在
+  //     时再调即抛 NotSupportedError——真产物每次都重注册同名
+  //     AudioWorklet 处理器，重复注册按规范抛错，且抛错发生在
+  //     resume() 之前；
+  //   - resume()：实例级 resume 音频（真产物只在 suspended /
+  //     interrupted 时竞速 resume，running 时无操作）。
+  static audioContext = undefined
+  static startAudioContextCalls = 0
+  static async startAudioContext() {
+    FakeAVPlayer.startAudioContextCalls += 1
+    if (FakeAVPlayer.audioContext) {
+      throw new DOMException(
+        "Failed to execute 'register' on 'AudioWorklet': The name 'libmedia-audio-worklet' was already registered.",
+        'NotSupportedError',
+      )
+    }
+    const ctx = {
+      state: 'suspended',
+      async resume() {
+        ctx.state = 'running'
+      },
+    }
+    FakeAVPlayer.audioContext = ctx
+  }
+  // 每次用例前复位音频面（与 next* 预置同口径）。
+  static resetAudio() {
+    FakeAVPlayer.audioContext = undefined
+    FakeAVPlayer.startAudioContextCalls = 0
+  }
   constructor(options) {
     this.options = options
     this.handlers = new Map()
@@ -64,6 +95,7 @@ export default class FakeAVPlayer {
     this.selectSubtitleCalls = []
     this.setSubtitleEnableCalls = []
     this.setSubtitleDelayCalls = []
+    this.resumeCalls = 0
     // 顺序事件：'ext-sub-done'（外挂字幕注册完成）、'play'
     this.events = []
     instances.push(this)
@@ -173,6 +205,14 @@ export default class FakeAVPlayer {
 
   async pause() {
     this.emit('paused')
+  }
+
+  async resume() {
+    this.resumeCalls += 1
+    const ctx = FakeAVPlayer.audioContext
+    if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+      await ctx.resume()
+    }
   }
 
   async seek(timestamp) {

@@ -1351,6 +1351,8 @@ type AVPlayerInstance = {
   stop(force?: boolean): Promise<void>
   play(options?: { subtitle?: boolean }): Promise<void>
   pause(): Promise<void>
+  /** resume 音频（1.3.1 产物实证）：解锁成功后补调，恢复被拦住的音频渲染 */
+  resume(): Promise<void>
   seek(timestamp: bigint): Promise<void>
   setPlaybackRate(rate: number): void
   getDuration(): bigint
@@ -1401,23 +1403,40 @@ export function audioContextNeedsUnlock(state: string | null | undefined): boole
 }
 
 /**
- * 对给定的 AVPlayer 静态面做一次音频解锁：上下文已在且未被拦住时
- * 直接回状态（不重复 startAudioContext，避免重复注册状态监听）；
- * 否则先 startAudioContext 建好上下文，被拦住再 resume()。返回解
- * 锁后的上下文状态（类未加载/无此 API 时返回 null）。resume 在无
- * 手势时被拒是常态——吞掉错误、回真实状态，靠调用方在手势里重试。
+ * 对给定的 AVPlayer 静态面做一次音频解锁：
+ *  - 上下文已存在且未被拦住时直接回状态；
+ *  - 上下文已存在且被拦住（suspended/interrupted）时**只 resume，
+ *    绝不再调 startAudioContext**——libmedia 的 startAudioContext
+ *    每次都重注册同名 AudioWorklet 处理器，第二次调用即按规范抛
+ *    NotSupportedError，且抛错发生在 resume() 之前（2026-12-08
+ *    真机全程无声根因：起播后自动解锁、点画面、点播放键三次解锁
+ *    全死在同一点，上下文永远 suspended）；
+ *  - 无上下文时才 startAudioContext 建一个（首建不会重复注册），
+ *    被拦住再 resume()。返回解锁后的上下文状态（类未加载/无此
+ *    API 时返回 null）。resume 在无手势时被拒是常态——吞掉错误、
+ *    回真实状态，靠调用方在手势里重试；startAudioContext 本身抛
+ *    错是真故障，记 error、不许静默吞掉。
  */
 export async function unlockAudioContextOf(
   host: SoftAudioContextHost | null,
 ): Promise<string | null> {
   if (!host?.startAudioContext) return null
   const existing = host.audioContext
-  if (existing && !audioContextNeedsUnlock(existing.state)) {
-    return existing.state
+  if (existing) {
+    if (!audioContextNeedsUnlock(existing.state)) {
+      return existing.state
+    }
+    try {
+      await existing.resume()
+    } catch {
+      /* 无手势的 resume 被拒：保持原状态，等手势内重试 */
+    }
+    return host.audioContext?.state ?? null
   }
   try {
     await host.startAudioContext()
-  } catch {
+  } catch (e) {
+    console.error('[softDecode] 音频解锁失败:', e)
     return host.audioContext?.state ?? null
   }
   const ctx = host.audioContext
@@ -1965,7 +1984,20 @@ export async function createSoftPlayer(
     hasVideo: () => player.hasVideo(),
     hasAudio: () => player.hasAudio(),
     receivedBytes: () => readReceivedBytes() ?? lastReceivedBytes,
-    unlockAudio: () => unlockSoftAudioContext(),
+    unlockAudio: async () => {
+      const state = await unlockSoftAudioContext()
+      // 解锁成功后补调一次实例级 resume()：实例 resume 直接对共享
+      // AudioContext 做 0.1 秒竞速 resume（1.3.1 产物实证），是
+      // startAudioContext 之外的第二条恢复路径；失败不改解锁结果。
+      if (state === 'running') {
+        try {
+          await player.resume()
+        } catch {
+          /* resume 失败：上下文已 running，解锁结果不变 */
+        }
+      }
+      return state
+    },
     audioContextState: () => softAudioContextState(),
     setSubtitleSelection: (primary: number | null, secondary: number | null) =>
       applySubtitleSelection(primary, secondary),
