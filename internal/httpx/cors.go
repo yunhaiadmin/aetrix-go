@@ -28,7 +28,7 @@ var (
 	corsAllowMethods = []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"}
 	corsAllowHeaders = []string{
 		"Content-Type", "Authorization", "X-Emby-Authorization", "X-Emby-Token",
-		"X-MediaBrowser-Token", "X-Device-Id", "Range",
+		"X-MediaBrowser-Token", "X-Device-Id", "Range", "X-Aetrix-Client",
 	}
 	corsExposeHeaders = []string{"Content-Range", "Accept-Ranges", "Content-Length"}
 )

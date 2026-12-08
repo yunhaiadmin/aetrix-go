@@ -92,6 +92,29 @@ const NATIVE_CONTAINERS = new Set(['mp4', 'mov', 'm4v', 'webm'])
 const NEVER_DECODE_VIDEO_CODECS = new Set(['mpeg2video', 'mpeg1video'])
 const NEVER_DECODE_AUDIO_CODECS = new Set(['mp2'])
 
+/**
+ * 音频转码可用的视频编码（与服务端 s7_audiotranscode.go 的转码
+ * 资格口径同源）：画面原样复制进 HLS，只转音频，这些编码在
+ * HLS/MP4 容器里浏览器都有硬解。
+ */
+const TRANSCODEABLE_VIDEO_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'vp8'])
+
+/**
+ * 视频轨编码是否可走音频转码（画面原样复制、只转音频）：
+ * 只看编码本身，不看容器——Safari 对 video/x-matroska 的
+ * canPlayType 恒回 ""，容器 mime 会把所有 MKV 的视频侧都判坏，
+ * 用 verdict.badVideo 当门禁会让 MKV 永走不进转码分支（2026-12-08
+ * 《香肠派对》S01E01 真机事故：MKV+H264+EAC3 被判 badVideo，
+ * 转码分支恒假、一次 audio-transcode.m3u8 请求都没发出去）。
+ * 无视频轨返回 false。
+ */
+export function isVideoTranscodeable(source: DecodeSourceLike): boolean {
+  const vs = (source.MediaStreams || []).find((s) => s.Type === 'Video')
+  if (!vs) return false
+  const vCodec = normalizeVideoCodec(vs?.Codec)
+  return TRANSCODEABLE_VIDEO_CODECS.has(vCodec) && !NEVER_DECODE_VIDEO_CODECS.has(vCodec)
+}
+
 /** 归一化编码 → canPlayType 的 codecs 参数（RFC 6381） */
 const VIDEO_PARAM: Record<string, string> = {
   h264: 'avc1.640028',

@@ -78,7 +78,7 @@ func TestPreflightAllowed(t *testing.T) {
 	if got := hdr.Get("Access-Control-Allow-Methods"); got != "GET, POST, PUT, DELETE, PATCH, OPTIONS" {
 		t.Errorf("ACAM = %q", got)
 	}
-	if got := hdr.Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-MediaBrowser-Token, X-Device-Id, Range" {
+	if got := hdr.Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, X-Emby-Authorization, X-Emby-Token, X-MediaBrowser-Token, X-Device-Id, Range, X-Aetrix-Client" {
 		t.Errorf("ACAH = %q", got)
 	}
 	if got := hdr.Get("Access-Control-Max-Age"); got != "600" {
@@ -138,6 +138,27 @@ func TestPreflightDisallowedMethodAndHeaders(t *testing.T) {
 	rec = preflight(h, "/x", "https://www.aetrix.love", "GET", "content-type, RANGE")
 	if rec.Code != 200 {
 		t.Errorf("mixed-case allowed headers: status = %d, want 200", rec.Code)
+	}
+}
+
+// X-Aetrix-Client 是网页播放器给 PlaybackInfo 加的标记头（服务端凭
+// 它追加音频转码源，见 #157）：预检必须放行，否则浏览器直接拦掉
+// 整个 PlaybackInfo 请求、播放器报 Network Error（2026-12-08
+// 《香肠派对》S01E01 真机事故：三次 OPTIONS 预检全 400）。
+func TestPreflightAllowsAetrixClient(t *testing.T) {
+	h := CORS("", stubHandler())
+	// 单头。
+	rec := preflight(h, "/x", "https://www.aetrix.love", "GET", "x-aetrix-client")
+	if rec.Code != 200 {
+		t.Fatalf("single header: status = %d, want 200", rec.Code)
+	}
+	// 实际请求的三头组合（webPlayer.ts 的 PlaybackInfo 请求形态）。
+	rec = preflight(h, "/x", "https://www.aetrix.love", "GET", "authorization, content-type, x-aetrix-client")
+	if rec.Code != 200 {
+		t.Fatalf("three-header combo: status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "X-Aetrix-Client") {
+		t.Errorf("ACAH = %q, want X-Aetrix-Client listed", got)
 	}
 }
 
