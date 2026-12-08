@@ -1202,11 +1202,17 @@ html[data-theme='light'] .ov-recent__meta { color: #55575c; }
 html[data-theme='light'] .ov-recent__empty { color: #55575c; }
 
 /* 移动端对照（2026-12-08 批 B Check）：流量大数字 58px → 约 64px；
-   双胶囊按钮高 42px → 40px、定宽约 116px 居中（参考约 116×40） */
+   双胶囊按钮高 42px → 40px；
+   2026-12-08 13:35 手机浏览器实测（393px 视口，误差 ±2.5–4px）修正：
+   按钮组左对齐（本站居中边距 75、友站左缘 16）、单钮宽 100px
+   （本站 114/116.5、友站 100）、间距 30px（本站 12、友站 30）。
+   左缘：flex-start 落在 hero 内容缘 15px（内边距 20 − 外扩 5），
+   与友站 16px 差 1px，在误差内；组右缘 15+100+30+100=245，
+   友站 16–246。 */
 @media (max-width: 768px) {
   .ov-quota__big { font-size: 64px; }
-  .ov-actions { justify-content: center; }
-  .ov-actions .ov-btn { flex: none; width: 116px; height: 40px; min-height: 40px; }
+  .ov-actions { justify-content: flex-start; gap: 30px; }
+  .ov-actions .ov-btn { flex: none; width: 100px; height: 40px; min-height: 40px; }
 }
 
 /* 平面段：标题 26/700＋发丝线 */
