@@ -286,12 +286,14 @@ export const seriesFollowApi = {
     ),
 }
 
-// ==================== 追新日历（2026-11-15 前端接线，后端早已实现） ====================
-// 后端口径（backend/emby_server/portal.py user_emby_router，前缀 /api/user/emby）：
-// GET /calendar?start&end&item_type&library_id → 按入库日（Asia/Shanghai 自然日）
-// 分组的新增条目；days[].count 是当天全部条数（含未回详情的），items 每日至多
-// 24 条 DTO（多出只计 count）；types 是区间内分类型计数（不受 item_type 筛选
-// 影响，前端拿它给类型筛选写角标）。区间不传默认当月，跨度上限 93 天。
+// ==================== 追剧日历（2026-12-09 按播出日期重做） ====================
+// 后端口径（internal/biz/useremby.go hUserEmbyCalendar，前缀 /api/user/emby）：
+// GET /calendar?start&end&item_type&library_id → 按 premiere_date（播出/上映日，
+// Asia/Shanghai 自然日）分组的条目；days[].count 是当天全部条数（含未回详情的），
+// items 每日至多 24 条 DTO（多出只计 count）；types 是区间内分类型计数（不受
+// item_type 筛选影响）。区间不传默认当月，跨度上限 93 天。回填进行中时 premiere_date
+// 尚缺的条目不进日历，日历偏空是预期内的。占位行（未播出集）下发 IsAnnounced=true，
+// 日历标“预计播出”，详情页不列出（见 SeriesEpisodeList 的 Q2 过滤）。
 export interface ChaseCalendarItem extends EmbyItem {
   LibraryName?: string
 }

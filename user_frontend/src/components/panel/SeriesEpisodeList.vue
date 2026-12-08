@@ -417,6 +417,22 @@ function seasonTitle(sn: number | null, fallbackName?: string): string {
   return '季'
 }
 
+/** Q2（2026-12-09 日历定版 A）：详情页选集区只列已播出集。
+ * 未播出占位行（IsAnnounced，后端 W5/PR-2 下发）与播出日在未来的集不渲染——
+ * “预计播出”只出现在日历页。播出日按后端日历口径换算（premiere_date + 8h 取
+ * 自然日），与 PremiereDate 原串直接截取可能差一天，故这里做 +8h 再比今天。
+ * 无播出日的集（老数据缺日期）照常显示，不因此隐藏。 */
+function isUnaired(ep: EmbyItem): boolean {
+  if (ep.IsAnnounced) return true
+  if (!ep.PremiereDate) return false
+  const t = new Date(ep.PremiereDate).getTime()
+  if (!Number.isFinite(t)) return false
+  const airDay = new Date(t + 8 * 3600 * 1000).toISOString().slice(0, 10)
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return airDay > today
+}
+
 function buildSections(
   seasonItems: EmbyItem[],
   episodeItems: EmbyItem[],
@@ -464,8 +480,11 @@ function buildSections(
     )
     const missingNums =
       sn !== null ? (missingMap.get(sn) || []).filter((n) => !haveNums.has(n)) : []
+    /* Q2：未播出集不进行（haveNums 仍按全部已有集算，缺集求补口径不动；
+       “已有 N 集”计数只计播出集，与列表一致） */
+    const visible = sorted.filter((e) => !isUnaired(e))
     const rows: EpRow[] = []
-    for (const ep of sorted) {
+    for (const ep of visible) {
       rows.push({
         key: `have-${ep.Id}`,
         kind: 'have',
@@ -488,9 +507,9 @@ function buildSections(
       key,
       title,
       seasonNumber: sn,
-      existingCount: sorted.length,
+      existingCount: visible.length,
       missingNums,
-      wholeMissing: sorted.length === 0 && missingNums.length > 0,
+      wholeMissing: visible.length === 0 && missingNums.length > 0,
       rows,
     }
   }
