@@ -43,7 +43,10 @@ check(
 )
 check(
   'A8 固定区在失败态不渲染',
-  scheme.includes('v-if="!loading && !loadFailed && !needsBinding"'),
+  // needsBinding 门已随 2026-11-22 播放门禁改版（绑盘下线）删除，
+  // 全仓已无 needsBinding；固定区现只认 !loading && !loadFailed，
+  // 断言跟随现行代码（只改测试，不改代码）。
+  scheme.includes('<div v-if="!loading && !loadFailed" class="psp-fixed">'),
 )
 
 /* ---------- B) 一起看面板形态组 ---------- */
