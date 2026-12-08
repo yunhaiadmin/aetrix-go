@@ -10,12 +10,27 @@
         <h1 class="sub-title">订阅服务</h1>
         <p class="sub-sub">升级套餐，解锁更多流量、设备与子账户。</p>
       </div>
+      <!-- 移动端顶栏右钮（2026-12-08 移动端全量 pass 第一批 P3）：
+           本页手机端不再叠全局 AxTopBar 标志行（见 App.vue），
+           页头自带返回＋标题＋前往流媒体，与友站顶栏同形；桌面端隐藏 -->
+      <AxWatchPill class="sub-head__watch" />
     </header>
 
     <main class="sub-body">
-      <!-- 加载中不渲染任何占位（全页加载层已按用户口径删除，2026-11-18）：
-           数据未到位前不渲染结论性文案或半成品控件，数据到位直接出 -->
-      <div v-if="loadError" class="sub-state">
+      <!-- 加载态（2026-12-08 移动端全量 pass 第一批 P3 补遗 2）：
+           进场加载中只出转圈＋「正在加载…」（站内统一加载态口径，
+           见 ax-tokens.css ax-spin／AxTable）；此前初值 plans=[] 会
+           直接落入下方的「套餐暂未上架」错误分支，进场每次必闪一次
+           错误态（f0023 实证），套餐明明已上架时这句文案本身就是错的。
+           错误态只在加载完成后真无套餐／真失败时出。
+           注：本页 2026-11-18 曾按用户口径删全页加载层，此处转圈是
+           本次修单明令恢复的加载态（友站 f0015 同位置就是转圈）。 -->
+      <div v-if="loading" class="sub-loading" role="status" aria-label="正在加载套餐">
+        <span class="sub-loading__spin" aria-hidden="true"></span>
+        <span>正在加载…</span>
+      </div>
+
+      <div v-else-if="loadError" class="sub-state">
         <p>订阅加载失败，请稍后重试</p>
         <button type="button" class="sub-retry" @click="loadAll">重试</button>
       </div>
@@ -103,14 +118,24 @@
               <span class="plan-card__name">{{ plan.name }}</span>
               <span v-if="isCurrent(plan)" class="plan-current">当前</span>
               <span class="plan-card__pricebox">
-                <span class="plan-card__price">${{ fmtPrice(monthlyOf(plan)) }}<small> / 月</small></span>
-                <span class="plan-card__annual">年付 ${{ fmtPrice(listPriceFor(plan, 12)) }}</span>
+                <!-- 价格写法（2026-12-08 移动端全量 pass 第一批 P3）：
+                     移动端 "USD 1.2/月 / 年付 USD 13.2"、桌面端保持
+                     "$1.20/月 / 年付 $13.20"，两档各渲染一份、按断点切换
+                     （卡片列表桌面端 display:none，双写只为桌面 DOM 一字不动） -->
+                <span class="plan-card__price">
+                  <span class="plan-card__price--std">${{ fmtPrice(monthlyOf(plan)) }}<small> / 月</small></span>
+                  <span class="plan-card__price--usd">USD {{ trimPrice(monthlyOf(plan)) }}<small> / 月</small></span>
+                </span>
+                <span class="plan-card__annual">
+                  <span class="plan-card__annual--std">年付 ${{ fmtPrice(listPriceFor(plan, 12)) }}</span>
+                  <span class="plan-card__annual--usd">年付 USD {{ trimPrice(listPriceFor(plan, 12)) }}</span>
+                </span>
               </span>
             </div>
             <div class="plan-specs">
               <div v-for="row in compareRows" :key="row.label" class="plan-spec">
                 <span class="plan-spec__label">{{ row.label }}</span>
-                <span class="plan-spec__value">{{ row.cells[pi] }}</span>
+                <span class="plan-spec__value">{{ specValue(row, plan, pi) }}</span>
               </div>
             </div>
           </article>
@@ -245,6 +270,9 @@
         <div class="sub-sticky__left">
           <span class="sub-sticky__name">{{ selectedPlan.name }} · {{ months }} 个月</span>
           <span class="sub-sticky__total">{{ moneyText(payableTotal) }}<s v-if="savedTotal > 0">{{ moneyText(listTotal) }}</s></span>
+          <!-- 人民币换算行（2026-12-08 移动端全量 pass 第一批 P3）：
+               汇率取钱包接口下发的生效汇率 topup.usd2cny，取不到整行不渲染 -->
+          <span v-if="cnyLine" class="sub-sticky__cny">{{ cnyLine }}</span>
         </div>
         <button
           type="button"
@@ -347,6 +375,7 @@ import { ChevronLeft, Tag } from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
 import AxButton from '@/components/ax/AxButton.vue'
 import AxModal from '@/components/ax/AxModal.vue'
+import AxWatchPill from '@/components/ax/AxWatchPill.vue'
 import { useToast } from '@/composables/useToast'
 import { useTheme } from '@/composables/useTheme'
 import { humanizeError } from '@/composables/usePanelApi'
@@ -357,7 +386,8 @@ import {
   type SubscriptionPlan,
 } from '@/api/economy'
 import { formatBytes } from '@/api/traffic'
-import { walletApi, newWalletKey } from '@/api/wallet'
+import { walletApi, newWalletKey, type WalletTopupInfo } from '@/api/wallet'
+import { mobileSpecValue, trimPrice, usdToCnyText } from '@/utils/subscriptionDisplay'
 import { teamsApi, formatGb } from '@/api/team'
 import { subscriptionApi, type MySubscription } from '@/api'
 
@@ -373,6 +403,8 @@ const walletEnabled = ref(false)
 const deviceLimit = ref(0)
 const downloadAllowed = ref(true)
 const walletBalance = ref(0)
+/** 充值信息（含生效汇率 topup.usd2cny）：吸底栏人民币换算行用；取不到不显示 */
+const topupInfo = ref<WalletTopupInfo | null>(null)
 const mySubs = ref<MySubscription[]>([])
 const couponEnabled = ref(true)
 const orderBusy = ref(false)
@@ -473,6 +505,19 @@ function trafficText(plan: SubscriptionPlan): string {
 }
 
 /* ---------- 对比表（行口径照友站，值全部来自真实数据） ---------- */
+// 移动端卡片规格行（2026-12-08 移动端全量 pass 第一批 P3）：
+// 家庭版流量补 " 共享"、子账号 "无" 改 "—"，桌面端对照表仍用 compareRows 原值。
+function subAccountLimitOf(plan: SubscriptionPlan): number | null {
+  const raw = plan.entitlements?.sub_account_limit
+  return typeof raw === 'number' ? raw : null
+}
+function specValue(
+  row: { label: string; cells: string[] },
+  plan: SubscriptionPlan,
+  pi: number,
+): string {
+  return mobileSpecValue(row.label, row.cells[pi], subAccountLimitOf(plan))
+}
 const compareRows = computed(() => {
   const list = realmPlans.value
   return [
@@ -595,6 +640,11 @@ const savedTotal = computed(() =>
   listTotal.value != null && payableTotal.value != null
     ? Math.max(0, round2(listTotal.value - payableTotal.value))
     : 0,
+)
+/** 吸底栏人民币换算行（2026-12-08 移动端全量 pass 第一批 P3）：
+    应付总价 × 生效汇率；汇率取不到时为空、模板整行不渲染 */
+const cnyLine = computed(() =>
+  usdToCnyText(payableTotal.value, topupInfo.value?.usd2cny ?? null),
 )
 const cycleText = computed(() => {
   if (months.value === 1) return '按月续费'
@@ -727,6 +777,7 @@ async function loadAll() {
   }
   if (wal.status === 'fulfilled') {
     walletBalance.value = Number(wal.value.balance) || 0
+    topupInfo.value = wal.value.topup ?? null
     if (wal.value.wallet_enabled === false) walletEnabled.value = false
   } else {
     walletEnabled.value = false
@@ -823,6 +874,29 @@ onMounted(() => {
   font-size: 14px;
 }
 .sub-state p { margin: 0; }
+
+/* 加载态（2026-12-08 移动端全量 pass 第一批 P3 补遗 2）：
+   转圈＋「正在加载…」灰字，站内统一口径（AxTable／ActiveSessionsPanel
+   同款，ax-spin 在 ax-tokens.css 全局定义）；骨架屏禁用。
+   本规则不分断点：错误态闪现是全断点 bug（桌面进场同样先落
+   「套餐暂未上架」分支），加载分支修的是文案时序、不是样式。 */
+.sub-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 0;
+  font-size: 13px;
+  color: var(--ax-l-text-2);
+}
+.sub-loading__spin {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--ax-l-divider);
+  border-top-color: var(--ax-l-text-2);
+  animation: ax-spin 0.8s linear infinite;
+}
 .sub-retry {
   padding: 8px 16px;
   border-radius: 999px;
@@ -966,6 +1040,13 @@ onMounted(() => {
   color: var(--ax-l-text-3);
   font-variant-numeric: tabular-nums;
 }
+/* 价格 USD 写法只在移动端显示（2026-12-08 移动端全量 pass 第一批 P3）：
+   默认隐藏，≤768px 才与 $ 写法互换；桌面端 DOM 与可见文本一字不动 */
+.plan-card__price--usd,
+.plan-card__annual--usd { display: none; }
+/* 页头前往流媒体钮只在移动端显示（同批 P3 第 6 项）：默认隐藏，
+   ≤768px 才出现；桌面端顶栏与页头一字不动 */
+.sub-head__watch { display: none; }
 .plan-specs {
   margin-top: 13px;
   padding-top: 12px;
@@ -1300,6 +1381,44 @@ onMounted(() => {
   .sub-cap { flex: none; width: 63px; height: 42px; min-height: 42px; }
   .sub-sticky__cta { height: 40px; }
   .sub-order__cta { display: none; }
+  /* 2026-12-08 移动端全量 pass 第一批 P3（只改移动端，桌面端不动） */
+  /* 订单概要卡（补遗 4）：友站无此卡，移动端整张拿掉；桌面端保留——
+     桌面购买主钮在卡内（.sub-order__cta），整删会断桌面购买链，
+     故只在 ≤768px 隐藏 */
+  .sub-side { display: none; }
+  /* 团体入口（补遗 4）：蓝色文字链 → 白色 pill 钮（移动端） */
+  .sub-team-hint__link {
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    min-height: 36px; /* 压过全站移动端 button{min-height:44px}，照胶囊高 */
+    padding: 0 16px;
+    border-radius: 999px;
+    border: 1px solid var(--ax-l-border);
+    background: var(--ax-l-surface);
+    color: var(--ax-l-text);
+    font-weight: 600;
+  }
+  /* 价格写法 $1.20/月 → USD 1.2/月、年付 $13.20 → 年付 USD 13.2 */
+  .plan-card__price--std,
+  .plan-card__annual--std { display: none; }
+  .plan-card__price--usd,
+  .plan-card__annual--usd { display: inline; }
+  /* “当前”彩虹小牌徽标 → 灰色小字（字号沿用 11px，只去徽标形态） */
+  .plan-current {
+    background: transparent;
+    color: var(--ax-l-text-2);
+    padding: 2px 0;
+    font-weight: 500;
+  }
+  /* 页头补前往流媒体钮（与返回＋标题同一行，照友站顶栏） */
+  .sub-head__watch { display: inline-flex; }
+  /* 吸底栏人民币换算行（应付总价 × 生效汇率，见 cnyLine） */
+  .sub-sticky__cny {
+    font-size: 12.5px;
+    color: var(--ax-l-text-2);
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 /* 确认弹窗明细 */
