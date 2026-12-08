@@ -1208,11 +1208,17 @@ html[data-theme='light'] .ov-recent__empty { color: #55575c; }
    （本站 114/116.5、友站 100）、间距 30px（本站 12、友站 30）。
    左缘：flex-start 落在 hero 内容缘 15px（内边距 20 − 外扩 5），
    与友站 16px 差 1px，在误差内；组右缘 15+100+30+100=245，
-   友站 16–246。 */
+   2026-12-08 20:00 用户真机截图：两钮文字折成两行（续费订/阅、购买流/量）。
+   根因：基规则 padding 0 24px + font-size 14.5px，四字 58px > 内容宽
+   100−48−3=49px，且未设 nowrap。友站同款 100px 钮单行：用户 13:06
+   截图逐像素量得字进 41–44 截图 px（÷3 ≈ 14px 字号）、墨宽 54–55px，
+   内边距推导约 20px/侧。本处取字号 14px（与友站一致）＋内边距 0 18px
+   （56+36+3=95≤100，留 5px 余量）＋white-space: nowrap 兜底；
+   宽 100px、高 40px、间距 30px、左对齐一律不动。 */
 @media (max-width: 768px) {
   .ov-quota__big { font-size: 64px; }
   .ov-actions { justify-content: flex-start; gap: 30px; }
-  .ov-actions .ov-btn { flex: none; width: 100px; height: 40px; min-height: 40px; }
+  .ov-actions .ov-btn { flex: none; width: 100px; height: 40px; min-height: 40px; font-size: 14px; padding: 0 18px; white-space: nowrap; }
 }
 
 /* 平面段：标题 26/700＋发丝线 */
