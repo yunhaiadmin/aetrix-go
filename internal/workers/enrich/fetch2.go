@@ -86,7 +86,10 @@ func (e *Env) fetchEpisodeTMDB(ctx context.Context, it *Item, inherit *InheritIn
 	titleOn := e.Tuning.EpisodeSwitch(ctx, "title")
 	overviewOn := e.Tuning.EpisodeSwitch(ctx, "overview")
 	stillOn := e.Tuning.EpisodeSwitch(ctx, "still")
-	if !titleOn && !overviewOn && !stillOn {
+	// 三开关全关时本是直接 return；但缺播出日期的单集必须拉一次
+	// 单集 TMDB 才能拿到 air_date（2026-12-09 日历数据落地 W1），
+	// 故只在 premiere_date 已有值时才跳过。
+	if !titleOn && !overviewOn && !stillOn && it.TimePtr("premiere_date") != nil {
 		return nil
 	}
 	parentTMDB := ""

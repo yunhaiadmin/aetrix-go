@@ -2980,7 +2980,27 @@ func (s *Server) resolveCalendarLibrary(ctx context.Context, raw string) (int64,
 	return id, false, nil
 }
 
+// ensureCalendarPremiereIndex 幂等建日历分组索引（2026-12-09 日历
+// 数据落地 W4：hUserEmbyCalendar 改按 premiere_date 分组，区间
+// 扫描需索引，与旧 idx_item_added (date_added, item_type) 同形）。
+// CREATE INDEX CONCURRENTLY 不能在事务里跑，pool.Exec 直连自动
+// 提交；失败只记日志不挡启动（与 ensureSearchGramFunctions 同口径）。
+// 存档见 deploy/migrations/20261209_calendar_premiere_index.sql，
+// 两处须同步。
+func (s *Server) ensureCalendarPremiereIndex(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_premiere ON emby_items (premiere_date, item_type)`)
+	return err
+}
+
 // hUserEmbyCalendar 对齐 GET /api/user/emby/calendar。
+// 分组口径（2026-12-09 日历数据落地 W4）：按 premiere_date
+// （播出/上映日期）分组，旧 date_added（入库日）口径下线——
+// 入库日已被 Go 迁移批量导入污染（单集 99.5% 落在 2026-11），
+// 不是真实上新节奏。premiere_date 为空的行不进日历（回填完成
+// 前日历会偏空，这是回填进度的天然仪表盘）。其余口径不变：
+// 默认当月、跨度上限 93 天、每天详情至多 24 条、types 计数、
+// is_hidden/deleted_at/图书馆 scope/身份门；时区换算不变
+// （请求日按 Asia/Shanghai 自然日转 UTC，分组 premiere_date + 8h）。
 func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user := s.requireEmbyUser(w, r)
 	if user == nil {
@@ -3031,18 +3051,18 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		return
 	}
 	type calRow struct {
-		id        int64
-		dateAdded *time.Time
-		itemType  string
-		libraryID *int64
+		id           int64
+		premiereDate *time.Time
+		itemType     string
+		libraryID    *int64
 	}
 	var calRows []calRow
 	if !libraryMissing {
 		scopeSQL, scopeArgs := scopeCondSQL(allowed, "MI", 3)
-		sql := `SELECT MI.id, MI.date_added, MI.item_type, MI.library_id
+		sql := `SELECT MI.id, MI.premiere_date, MI.item_type, MI.library_id
 			FROM emby_items MI
 			WHERE MI.is_hidden = false
-			  AND MI.date_added >= $1 AND MI.date_added < $2
+			  AND MI.premiere_date >= $1 AND MI.premiere_date < $2
 			  AND MI.deleted_at IS NULL`
 		if libraryID != 0 {
 			sql += fmt.Sprintf(" AND MI.library_id = $%d", 3+len(scopeArgs))
@@ -3050,7 +3070,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		if identityPhase2On() {
 			sql += " AND " + identityClauseSQL("MI")
 		}
-		sql += scopeSQL + ` ORDER BY MI.date_added DESC, MI.id DESC`
+		sql += scopeSQL + ` ORDER BY MI.premiere_date DESC, MI.id DESC`
 		args := []any{startUTC, endExclusiveUTC}
 		args = append(args, scopeArgs...)
 		if libraryID != 0 {
@@ -3065,7 +3085,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		for rows.Next() {
 			var cr calRow
 			var itemType *string
-			if err := rows.Scan(&cr.id, &cr.dateAdded, &itemType, &cr.libraryID); err != nil {
+			if err := rows.Scan(&cr.id, &cr.premiereDate, &itemType, &cr.libraryID); err != nil {
 				rows.Close()
 				s.log.Error("calendar scan failed", "error", err)
 				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
@@ -3100,8 +3120,8 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		}
 		totalFiltered++
 		day := start.Format("2006-01-02")
-		if cr.dateAdded != nil {
-			day = cr.dateAdded.Add(8 * time.Hour).Format("2006-01-02")
+		if cr.premiereDate != nil {
+			day = cr.premiereDate.Add(8 * time.Hour).Format("2006-01-02")
 		}
 		dayCounts[day]++
 		if len(dayIDs[day]) < 24 {

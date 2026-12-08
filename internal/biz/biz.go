@@ -194,6 +194,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureSearchGramFunctions(ctx); err != nil {
 		s.log.Warn("biz search gram functions ensure failed", "error", err)
 	}
+	// 2026-12-09 日历数据落地 W4：日历改按 premiere_date 分组，
+	// 区间扫描的索引幂等建回（与 ensureSearchGramFunctions 同口径）。
+	if err := s.ensureCalendarPremiereIndex(ctx); err != nil {
+		s.log.Warn("biz calendar premiere index ensure failed", "error", err)
+	}
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)

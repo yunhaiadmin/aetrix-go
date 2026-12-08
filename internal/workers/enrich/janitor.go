@@ -831,6 +831,200 @@ func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 	return n
 }
 
+// airdateBackfillKey 是播出日期存量回填的 id 水位键
+// （system_configs）：只前进不后退；运维把该键置 0 可整表重跑一轮。
+const airdateBackfillKey = "airdate_backfill_max_id"
+
+// airdateBackfillBatch 是单轮回捞上限（与 studios 的 2000 同口径）：
+// 翻 pending 后由认领批（ENRICH_BATCH）与 TMDB 客户端限流自然定速，
+// 本处不再另造节流。
+const airdateBackfillBatch = 2000
+
+// airdateSkipped 是回填跳过计数（诊断用，不控流）：四类行
+// 首期不翻——缺集号、S00 特别篇、父级剧无 tmdb_id、双倍编号组。
+type airdateSkipped struct {
+	noEpisodeNumber int64 // 单集缺 episode_number，无法按集号匹配季载荷
+	seasonZero      int64 // S00 特别篇，编号与 TMDB 对不上
+	noParentTMDB    int64 // 单集父级剧无 tmdb_id，调不了季接口（Q3 缺口）
+	doubled         int64 // 双倍编号组（见 AirdateBackfillRecovery 注释）
+}
+
+func (s airdateSkipped) total() int64 {
+	return s.noEpisodeNumber + s.seasonZero + s.noParentTMDB + s.doubled
+}
+
+// airdateSkippedCounts 一次聚合查四类跳过数（尽力口径：
+// 查失败返回零值，不挡回填）。四桶按“除该原因外均符合候选”
+// 计；no_parent_tmdb 与 doubled 两桶可有少量重叠（同属
+// 双倍编号组且父级无 tmdb_id 的行），数字只作诊断。
+func (e *Env) airdateSkippedCounts(ctx context.Context) airdateSkipped {
+	var out airdateSkipped
+	err := e.Pool.QueryRow(ctx, `
+		WITH base AS (
+		  SELECT id, item_type, episode_number, season_number, series_id
+		  FROM emby_items
+		  WHERE enrich_status='done' AND deleted_at IS NULL AND merged_into_id IS NULL
+		    AND metadata_locked IS NOT TRUE AND manual_unbound IS NOT TRUE
+		    AND premiere_date IS NULL
+		), doubled AS (
+		  SELECT series_id, season_number FROM base
+		  WHERE item_type='episode' AND episode_number IS NOT NULL
+		    AND series_id IS NOT NULL AND season_number IS NOT NULL
+		  GROUP BY series_id, season_number
+		  HAVING MIN(episode_number) = 2
+		    AND MAX(episode_number) = 2*COUNT(*)
+		    AND COUNT(DISTINCT episode_number) = COUNT(*)
+		    AND SUM(episode_number % 2) = 0
+		)
+		SELECT
+		  (SELECT COUNT(*) FROM base WHERE item_type='episode' AND episode_number IS NULL),
+		  (SELECT COUNT(*) FROM base WHERE item_type='episode' AND episode_number IS NOT NULL AND season_number = 0),
+		  (SELECT COUNT(*) FROM base b WHERE b.item_type='episode' AND b.episode_number IS NOT NULL AND b.season_number <> 0
+		     AND NOT EXISTS (SELECT 1 FROM emby_items s WHERE s.id = b.series_id AND s.tmdb_id IS NOT NULL AND btrim(s.tmdb_id) <> '')
+		     AND (b.series_id, b.season_number) NOT IN (SELECT series_id, season_number FROM doubled)),
+		  (SELECT COUNT(*) FROM base b WHERE b.item_type='episode' AND (b.series_id, b.season_number) IN (SELECT series_id, season_number FROM doubled))`,
+	).Scan(&out.noEpisodeNumber, &out.seasonZero, &out.noParentTMDB, &out.doubled)
+	if err != nil {
+		return airdateSkipped{}
+	}
+	return out
+}
+
+// AirdateBackfillRecovery 是 2026-12-09 日历数据落地的存量回填通道
+// （W2 单集＋W3 剧/电影首播日期，同扫荡、同水位）。病根：317,151 条
+// 单集里 premiere_date 有值的为 0——enrich/scan 两条写路径都只读
+// 剧/电影的 first_air_date / release_date，从不读单集 air_date；
+// ApplyEpisodeTmdb 取回后也直接丢弃。W1 改后：单集走 fetchEpisodeTMDB
+// ＋ApplyEpisodeTmdb 写 air_date，剧/电影走 detailsNeededFor（含
+// premiere_date 缺失）＋FillAirDates。本通道按 id 水位分批把缺
+// premiere_date 的 done 条目翻回 pending，让常规 enrich 一轮把日期
+// 只填空写回（增量与存量同一条代码）。
+//
+// 候选（单轮 2000）：id > 水位 AND done AND 未删未合并 AND 未锁定
+// 未解绑 AND premiere_date IS NULL，且：
+//   - 剧/电影：有 tmdb_id（无 tmdb_id 的 2,045 部剧首期接受缺口，
+//     身份决议另立单，不在本批翻——翻了也决议不了）；
+//   - 单集：episode_number 非空、season_number 非 0（S00 特别篇
+//     编号与 TMDB 对不上，跳过）、父级剧有 tmdb_id（无父级 tmdb_id
+//     的集调不了季接口，首期接受缺口）、不在双倍编号组（见下）。
+//
+// 双倍编号组：本地集号恰为偶数列 {2,4,…,2n} 的（剧，季）组——
+// parityRenumberSeason 会把这类组重编号；EnrichApply 里写 air_date
+// 在重编号之前跑，错号会把别集的日期写错，故整组跳过并计数。
+// 奇偶巡检改号后水位置 0 可重跑一轮接上。
+//
+// 重复组：同一（剧，季，集）多版本行共享播出日期；候选只按 id 水位
+// 取 2000，组内其余行一并翻（同组全部行一起写），否则组内 id 较小
+// 的行会被水位甩下永不再入队。
+//
+// 水位与翻状态同事务提交；翻状态的 UPDATE 再叠一层 done＋premiere_date
+// 空的守卫，水位万一回退也不会重复翻已入队条目。开关
+// enrich_airdate_backfill 默认关：上线后由运维在低峰置 1 触发，
+// 按 §4.5 验收计数（单集 ≥243,916、剧 ≥7,500、电影 ≥13,500）验收；
+// 与线上 enrich 共用 4/s 限流，开关随时可停，水位断点续跑。
+func (e *Env) AirdateBackfillRecovery(ctx context.Context) int {
+	if e.Sys == nil || !e.Tuning.Flag(ctx, "enrich_airdate_backfill") {
+		return 0
+	}
+	var watermark int64
+	if raw, err := e.Sys.Get(ctx, airdateBackfillKey, "0"); err == nil {
+		watermark, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	}
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE id > $1 AND enrich_status='done' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE
+		  AND premiere_date IS NULL
+		  AND (
+		    (item_type IN ('movie','series')
+		     AND tmdb_id IS NOT NULL AND btrim(tmdb_id) <> '')
+		    OR
+		    (item_type = 'episode'
+		     AND episode_number IS NOT NULL
+		     AND season_number IS NOT NULL AND season_number <> 0
+		     AND EXISTS (SELECT 1 FROM emby_items s
+		                 WHERE s.id = emby_items.series_id
+		                   AND s.tmdb_id IS NOT NULL AND btrim(s.tmdb_id) <> '')
+		     AND (series_id, season_number) NOT IN (
+		       SELECT series_id, season_number FROM emby_items
+		       WHERE item_type='episode' AND deleted_at IS NULL AND merged_into_id IS NULL
+		         AND episode_number IS NOT NULL
+		         AND series_id IS NOT NULL AND season_number IS NOT NULL
+		       GROUP BY series_id, season_number
+		       HAVING MIN(episode_number) = 2
+		         AND MAX(episode_number) = 2*COUNT(*)
+		         AND COUNT(DISTINCT episode_number) = COUNT(*)
+		         AND SUM(episode_number % 2) = 0
+		     )
+		    )
+		  )
+		ORDER BY id ASC LIMIT $2`, watermark, airdateBackfillBatch)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	seen := map[int64]bool{}
+	for _, c := range cands {
+		ids = append(ids, c.id)
+		seen[c.id] = true
+	}
+	// 展开：同组（剧，季，集）全部行一起翻。行值 IN 含 NULL 分量
+	// 时永不匹配，故剧/电影候选不会误扩；S00/缺集号行因（季，集）
+	// 不同组也扩不进来。
+	if len(ids) > 0 {
+		for _, c := range e.scanRescueCands(ctx, `
+			SELECT id, COALESCE(name,''), production_year, item_type
+			FROM emby_items
+			WHERE item_type='episode' AND enrich_status='done' AND deleted_at IS NULL
+			  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+			  AND manual_unbound IS NOT TRUE AND premiere_date IS NULL
+			  AND (series_id, season_number, episode_number) IN (
+			    SELECT series_id, season_number, episode_number
+			    FROM emby_items WHERE id = ANY($1)
+			  )`, ids) {
+			if !seen[c.id] {
+				seen[c.id] = true
+				ids = append(ids, c.id)
+			}
+		}
+	}
+	tx, err := e.Pool.Begin(ctx)
+	if err != nil {
+		return 0
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=-10
+		WHERE id = ANY($1) AND enrich_status='done'
+		  AND premiere_date IS NULL`, ids)
+	if err != nil {
+		return 0
+	}
+	if err := e.Sys.SetTx(ctx, tx, airdateBackfillKey,
+		strconv.FormatInt(cands[len(cands)-1].id, 10),
+		"播出日期存量回填 id 水位（enrich janitor）"); err != nil {
+		return 0
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		skipped := e.airdateSkippedCounts(ctx)
+		e.Log.Info("enrich 播出日期回填入队", "n", n,
+			"watermark", cands[len(cands)-1].id,
+			"skip_no_episode_number", skipped.noEpisodeNumber,
+			"skip_season_zero", skipped.seasonZero,
+			"skip_no_parent_tmdb", skipped.noParentTMDB,
+			"skip_doubled_numbering", skipped.doubled)
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
 // ---------- 启动洪水抑制 ----------
 
 // SuppressFlood 对应 _suppress_flood：已绑定但从未真刮的 pending 行翻 done。
@@ -910,6 +1104,12 @@ func (e *Env) JanitorRound(ctx context.Context, round int64) {
 			defer func() { _ = recover() }()
 			if n := e.StudiosBackfillRecovery(ctx); n > 0 {
 				e.Log.Info("enrich janitor studios 回填", "n", n)
+			}
+		}()
+		func() {
+			defer func() { _ = recover() }()
+			if n := e.AirdateBackfillRecovery(ctx); n > 0 {
+				e.Log.Info("enrich janitor 播出日期回填", "n", n)
 			}
 		}()
 	}
