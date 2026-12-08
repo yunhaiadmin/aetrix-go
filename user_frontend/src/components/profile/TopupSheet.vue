@@ -179,7 +179,7 @@
           variant="primary"
           block
           :dark="themeResolved === 'dark'"
-          class="tp-confirm"
+          class="tp-confirm tp-confirm--pay"
           :disabled="!canSubmit"
           @click="submit"
         >
@@ -920,7 +920,11 @@ html[data-theme='light'] .tp-net--on {
 
 .tp-err { margin: 12px 0 0; font-size: 13px; color: #f87171; }
 html[data-theme='light'] .tp-err { color: #dc2626; }
-/* 主钮本体走正典 AxButton（彩虹边＋玻璃栈），本类只管它在卡片里的间距 */
+/* 主钮本体走正典 AxButton（玻璃栈），本类只管它在卡片里的间距；
+   注意：AxButton 浅色 primary 的 background 简写首层是颜色值（非图
+   片），属无效声明、浏览器整条丢弃，浅色下彩虹边实际不生效（2026-12-09
+   渲染实测＋最小复现双证）；移动端确认钮的环＋淡黄底见下方媒体查询内
+   scoped 补环，桌面端与 AxButton 全局改动另议，不在本单碰。 */
 .tp-confirm {
   margin-top: 20px;
 }
@@ -954,6 +958,38 @@ html[data-theme='light'] .tp-err { color: #dc2626; }
     max-height: 92dvh;
     border-radius: 25px 25px 0 0;
     animation: tp-sheet-up 0.28s cubic-bezier(0.32, 0.72, 0.28, 1) both;
+    /* 钮底到 sheet 底：友站约 25px（f0050：钮底 681.7、sheet 底 706.3）；
+       底 padding 24px＋1px 底边＝25px（原 16px＋1px＝17px） */
+    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  /* 确认钮（移动端，2026-12-09 照友站 f0050–f0052 实测）：
+     友站钮约 324×48、全宽、文案约 16px、彩虹边核心约 2px、
+     淡黄底（左 #f6e9d4 渐淡至右 #ebf9fc，中行实测）；
+     高 48px 与全宽由 AxButton md＋block 已满足，不动；
+     环用 ::before 环切（与 .ov-btn--primary 同法），不用 background
+     简写（首层颜色值会被浏览器判无效丢弃，即本钮彩虹缺失的根因）；
+     :not(:disabled) 让禁用态仍走 AxButton 灰底＋变淡，不抢它的样式；
+     淡黄底与环只限浅色主题，深色仍走 AxButton 深色 primary 原样。 */
+  .tp-sheet .ax-btn.tp-confirm--pay {
+    position: relative;
+    font-size: 16px;
+  }
+  html[data-theme='light'] .tp-sheet .ax-btn.tp-confirm--pay:not(:disabled) {
+    background-color: #ffffff;
+    background-image: linear-gradient(100deg, #f6e9d4 0%, #f6e9d4 44%, #f1f4ec 50%, #ebf9fc 56%, #ebf9fc 100%);
+  }
+  html[data-theme='light'] .tp-sheet .ax-btn.tp-confirm--pay:not(:disabled)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 2px;
+    background: var(--ax-rainbow);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
   }
   /* 金额胶囊约 62×45（flex 均分，375 宽下约 60×45） */
   .tp-tier { padding: 12px 0; }
