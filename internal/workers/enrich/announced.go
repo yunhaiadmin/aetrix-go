@@ -78,6 +78,21 @@ func announcedGuid(tmdbEpisodeID int64) string {
 	return fmt.Sprintf("announced:tmdb:%d", tmdbEpisodeID)
 }
 
+// announcedTodayAt 把任意时刻换算为 Asia/Shanghai 墙钟的当天零点
+// （产品口径的“今天”；日历按 premiere_date + 8h 分组，前端按用户
+// 浏览器日期）。生产 worker 容器是 UTC，time.Now() 的日期每天约
+// 16 小时比上海晚一天——直接用它会把已是上海昨天的集误判进未来
+// 90 天窗口。时区库不可用时回退本地时间（与 calendarMonthBounds
+// 同口径）。
+func announcedTodayAt(now time.Time) time.Time {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		loc = time.Local
+	}
+	n := now.In(loc)
+	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, loc)
+}
+
 // announcedInWindow 判断播出日是否落在 [今天， 今天+90天]（按日
 // 期比，含两端；时分丢弃）。
 func announcedInWindow(air, today time.Time) bool {
@@ -252,7 +267,10 @@ func (e *Env) buildAnnouncedPlaceholders(ctx context.Context) int {
 		}
 		return 0
 	}
-	today := time.Now()
+	// “今天”按 Asia/Shanghai 墙钟取（announcedTodayAt）：容器跑 UTC，
+	// time.Now() 的日期每天约 16 小时比上海晚一天，直接用会把已是
+	// 上海昨天的集误判进窗口。
+	today := announcedTodayAt(time.Now())
 	built := 0
 	for _, c := range cands {
 		built += e.buildAnnouncedForSeries(ctx, c, today)

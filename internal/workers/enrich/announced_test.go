@@ -157,6 +157,39 @@ func TestAnnouncedInWindow(t *testing.T) {
 	}
 }
 
+func TestAnnouncedTodayAt(t *testing.T) {
+	// 固定 instant，不依赖当前时间与机器时区：即使容器跑 UTC，也
+	// 必须取 Asia/Shanghai 墙钟的日期。
+	cases := []struct {
+		now  time.Time
+		want string
+	}{
+		// 2026-12-08 20:00 UTC = 上海 2026-12-09 04:00 → 今天 12-09。
+		{time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC), "2026-12-09"},
+		// 2026-12-08 10:00 UTC = 上海 2026-12-08 18:00 → 今天 12-08。
+		{time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), "2026-12-08"},
+		// 2026-12-08 15:59:59 UTC = 上海 23:59:59 当天。
+		{time.Date(2026, 12, 8, 15, 59, 59, 0, time.UTC), "2026-12-08"},
+		// 2026-12-08 16:00 UTC = 上海次日 00:00。
+		{time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC), "2026-12-09"},
+	}
+	for _, c := range cases {
+		if got := announcedTodayAt(c.now).Format("2006-01-02"); got != c.want {
+			t.Errorf("announcedTodayAt(%v) = %s, want %s", c.now, got, c.want)
+		}
+	}
+	// 边界例：UTC 还在 12-08、上海已是 12-09 时，air_date 为上海
+	// 昨天（12-08）的集不在窗口内（已播出，不建占位行），上海
+	// 今天（12-09）的集在窗口内。
+	today := announcedTodayAt(time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC))
+	if announcedInWindow(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), today) {
+		t.Errorf("air_date 上海昨天（2026-12-08）在窗口内，want false（上海今天 2026-12-09）")
+	}
+	if !announcedInWindow(time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), today) {
+		t.Errorf("air_date 上海今天（2026-12-09）不在窗口内，want true")
+	}
+}
+
 func TestAnnouncedSeasonsToCheck(t *testing.T) {
 	today := time.Date(2026, 12, 9, 0, 0, 0, 0, time.Local)
 	details := map[string]any{
@@ -362,7 +395,8 @@ func TestAnnouncedPlaceholderRecovery(t *testing.T) {
 	}
 }
 
-func TestAnnouncedReconcile(t *testing.T) {	pool := announcedTestPool(t)
+func TestAnnouncedReconcile(t *testing.T) {
+	pool := announcedTestPool(t)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO emby_items (id, guid, library_id, item_type, name, series_id, season_number, episode_number, tmdb_id, premiere_date, is_announced, enrich_status, file_path)
