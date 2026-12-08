@@ -1,0 +1,339 @@
+package readapi
+
+// L-078：全库 DatePlayed 降序、无 ParentId、无 IncludeItemTypes
+// （MediaTypes=Video 后端未解析，候选集为全部类型）形态的
+// “已播段头”快路径与 live 原分支逐字等价。
+//
+// 触发形态（WWPlayer 最近播放轮询）：
+//   /Items?Recursive=true&SortBy=DatePlayed&SortOrder=Descending
+//   &EnableTotalRecordCount=false&Limit=1
+// 原分支对 35 万行候选全量排序＋全取再 Go 侧去重（生产指纹
+// 130 次调用均值 3.8s、最大 7.7s）；快路径只接管“请求页严格
+// 落在已播段内”的情形（已播段由 UMD 小表驱动），其余回落原分支。
+//
+// 真库走 MB_TEST_DATABASE_URL 门控（未设自动 skip），与
+// items_projection_dateplayed_test 同口径；fixture 复用
+// projFixture/dpPlayedFixture，并补电影同组多副本行。
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// dpAllTypesQuery 跑一页全库无类型形态（触发形态）查询，返回 guid
+// 序、TotalRecordCount 与 HasMore（无 HasMore 字段时为 false）。
+func dpAllTypesQuery(t *testing.T, s *Server, userID int64, staff bool, start, limit int, wantTotal bool) ([]string, int64, bool) {
+	t.Helper()
+	url := fmt.Sprintf("/Items?Recursive=true&SortBy=DatePlayed&SortOrder=Descending&Limit=%d&StartIndex=%d",
+		limit, start)
+	if !wantTotal {
+		url += "&EnableTotalRecordCount=false"
+	}
+	req := httptest.NewRequest("GET", url, nil)
+	res, herr := s.queryItems(context.Background(), req, &User{ID: userID, IsStaff: staff})
+	if herr != nil {
+		t.Fatalf("queryItems: %v", herr)
+	}
+	items, _ := res["Items"].([]any)
+	guids := make([]string, 0, len(items))
+	for _, it := range items {
+		dto, _ := it.(M)
+		g, _ := dto["Id"].(string)
+		guids = append(guids, g)
+	}
+	total, _ := res["TotalRecordCount"].(int64)
+	hasMore, _ := res["HasMore"].(bool)
+	return guids, total, hasMore
+}
+
+// dpAllTypesSequence 用 wantTotal=true（恒走原分支）逐页取 live
+// 全序列，供快路径对照。
+func dpAllTypesSequence(t *testing.T, s *Server, userID int64, staff bool, limit int) ([]string, int64) {
+	t.Helper()
+	var all []string
+	var total int64
+	for start := 0; ; start += limit {
+		page, tot, _ := dpAllTypesQuery(t, s, userID, staff, start, limit, true)
+		if start == 0 {
+			total = tot
+		}
+		all = append(all, page...)
+		if len(page) < limit {
+			break
+		}
+	}
+	return all, total
+}
+
+// dpAllTypesExtraFixture 补电影同组多副本行与额外播放行：
+//   - 4001/4002（库 2、同 tmdb m1tmdb）：4001 有海报为主记录，
+//     4002 无海报为非主副本；4002 播得最新（12-03 10:30），
+//     4001 播于 12-03 08:00——4002 播过不得提升该组，已播段头
+//     仍是 2011，4001 落在其 last_played_at 位置；
+//   - 4003/4004（库 2、同名同年、无 tmdb）：4003 有海报为主，
+//     4004 无海报播于 12-03 07:00——4003 未播，该组整体落未播段。
+func dpAllTypesExtraFixture(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	tr := true
+	for _, r := range []struct {
+		id     int64
+		typ    string
+		name   string
+		year   *int64
+		poster *string
+		tmdb   *string
+	}{
+		{4001, "movie", "流浪地球", ip(2023), sp("/m1.jpg"), sp("m1tmdb")},
+		{4002, "movie", "流浪地球", ip(2023), nil, sp("m1tmdb")},
+		{4003, "movie", "独行月球", ip(2022), sp("/m3.jpg"), nil},
+		{4004, "movie", "独行月球", ip(2022), nil, nil},
+	} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO emby_items
+			(id, guid, library_id, item_type, name, sort_name, production_year,
+			 overview, poster_path, series_id, parent_id, season_number,
+			 episode_number, tmdb_id, is_hidden, has_identity, merged_into_id,
+			 deleted_at)
+			VALUES ($1, $2, 2, $3, $4, $5, $6, NULL, $7, NULL, NULL, NULL,
+			 NULL, $8, false, $9, NULL, NULL)`,
+			r.id, fmt.Sprintf("g%d", r.id), r.typ, r.name, r.name,
+			r.year, r.poster, r.tmdb, &tr); err != nil {
+			t.Fatalf("insert movie %d: %v", r.id, err)
+		}
+	}
+	for _, r := range []struct {
+		id, item int64
+		playedAt string
+	}{
+		{7, 4002, "2026-12-03 10:30:00+00"},
+		{8, 4001, "2026-12-03 08:00:00+00"},
+		{9, 4004, "2026-12-03 07:00:00+00"},
+	} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO emby_user_media_data
+			(id, user_id, item_id, playback_position_ticks, max_position_ticks,
+			 play_count, played, is_favorite, hide_from_resume, last_played_at, updated_at)
+			VALUES ($1, 1, $2, 0, NULL, 1, true, false, false, $3, now())`,
+			r.id, r.item, r.playedAt); err != nil {
+			t.Fatalf("umd %d: %v", r.id, err)
+		}
+	}
+}
+
+func TestPlayedDatePlayedHeadEquivalence(t *testing.T) {
+	pool := projTestPool(t)
+	projFixture(t, pool)
+	dpPlayedFixture(t, pool)
+	dpAllTypesExtraFixture(t, pool)
+	s := projServer(t, pool, "", "")
+
+	// 用户 1 live 全序列：已播 [2011, 4001, 2009, 2004]
+	// （4002/4004 播过不提升其组），未播按 item_id 升序
+	// [1001, 1002, 1004, 2001, 2012, 3001, 3002, 3003,
+	//  4003, 5001, 5002, 5003, 5005]。
+	wantU1 := []string{"g2011", "g4001", "g2009", "g2004",
+		"g1001", "g1002", "g1004", "g2001", "g2012",
+		"g3001", "g3002", "g3003", "g4003",
+		"g5001", "g5002", "g5003", "g5005"}
+	gotLive, totLive := dpAllTypesSequence(t, s, 1, true, 5)
+	if !equalStrs(gotLive, wantU1) || totLive != int64(len(wantU1)) {
+		t.Fatalf("u1 live %v total %d want %v", gotLive, totLive, wantU1)
+	}
+
+	// 触发形态 Limit=1：快路径头必须是 g2011（不是播得最新的
+	// 非主副本 4002/2003），总数 = 本页条数、HasMore=true。
+	page, tot, hm := dpAllTypesQuery(t, s, 1, true, 0, 1, false)
+	if !equalStrs(page, []string{"g2011"}) || tot != 1 || !hm {
+		t.Fatalf("head: page %v total %d hasMore %v", page, tot, hm)
+	}
+
+	// 已播段内页：start=1 limit=2 取 [4001, 2009]。
+	page, tot, hm = dpAllTypesQuery(t, s, 1, true, 1, 2, false)
+	if !equalStrs(page, []string{"g4001", "g2009"}) || tot != 2 || !hm {
+		t.Fatalf("played page: %v total %d hasMore %v", page, tot, hm)
+	}
+
+	// 页恰贴满已播段（start+limit == 已播长度）：回落原分支，
+	// 结果与 live 切片一致、HasMore 按 live（仍有未播段）为 true。
+	page, tot, hm = dpAllTypesQuery(t, s, 1, true, 3, 1, false)
+	if !equalStrs(page, []string{"g2004"}) || tot != 1 || !hm {
+		t.Fatalf("boundary page: %v total %d hasMore %v", page, tot, hm)
+	}
+
+	// 页落未播段：回落原分支，与 live 切片一致。
+	page, tot, hm = dpAllTypesQuery(t, s, 1, true, 4, 3, false)
+	if !equalStrs(page, wantU1[4:7]) || tot != 3 || !hm {
+		t.Fatalf("unplayed page: %v total %d hasMore %v", page, tot, hm)
+	}
+	page, tot, hm = dpAllTypesQuery(t, s, 1, true, 15, 5, false)
+	if !equalStrs(page, wantU1[15:]) || tot != 2 || hm {
+		t.Fatalf("tail page: %v total %d hasMore %v", page, tot, hm)
+	}
+
+	// 用户 2：已播只有 2012，头为 g2012。
+	page, tot, hm = dpAllTypesQuery(t, s, 2, true, 0, 1, false)
+	if !equalStrs(page, []string{"g2012"}) || tot != 1 || !hm {
+		t.Fatalf("u2 head: %v total %d hasMore %v", page, tot, hm)
+	}
+	wantU2 := []string{"g2012",
+		"g1001", "g1002", "g1004", "g2001", "g2004", "g2009", "g2011",
+		"g3001", "g3002", "g3003", "g4001", "g4003",
+		"g5001", "g5002", "g5003", "g5005"}
+	gotU2, _ := dpAllTypesSequence(t, s, 2, true, 5)
+	if !equalStrs(gotU2, wantU2) {
+		t.Fatalf("u2 live %v want %v", gotU2, wantU2)
+	}
+
+	// 无已播用户：回落原分支，头为最小 id 的去重主记录 g1001。
+	page, tot, hm = dpAllTypesQuery(t, s, 99, true, 0, 1, false)
+	if !equalStrs(page, []string{"g1001"}) || tot != 1 || !hm {
+		t.Fatalf("no-played head: %v total %d hasMore %v", page, tot, hm)
+	}
+
+	// 限范围非 staff 用户（范围只含库 2）：快路径复用 where，
+	// 范围内已播头仍为 g2011，序列只含库 2。
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO system_configs (key, value) VALUES
+		 ('library_scope_default_enabled', '1'),
+		 ('library_scope_default_libraries', '[2]')`); err != nil {
+		t.Fatalf("scope config: %v", err)
+	}
+	wantScoped := []string{"g2011", "g4001", "g2009", "g2004",
+		"g1001", "g1002", "g2001", "g2012", "g4003",
+		"g5001", "g5002", "g5003"}
+	page, tot, hm = dpAllTypesQuery(t, s, 1, false, 0, 2, false)
+	if !equalStrs(page, wantScoped[:2]) || tot != 2 || !hm {
+		t.Fatalf("scoped head: %v total %d hasMore %v", page, tot, hm)
+	}
+	gotScoped, totScoped := dpAllTypesSequence(t, s, 1, false, 5)
+	if !equalStrs(gotScoped, wantScoped) || totScoped != int64(len(wantScoped)) {
+		t.Fatalf("scoped live %v total %d want %v", gotScoped, totScoped, wantScoped)
+	}
+}
+
+// TestPlayedGroupKey 钉 playedGroupKey 与 dedupKeepIDs 的组键口径逐字
+// 一致：movie/series 按 dedupKeyFor（tmdb 键优先、否则归一化名＋年），
+// episode 按系列键＋季＋集（无系列行时为 __raw__|0），season 及
+// 其余类型不参与分组。
+func TestPlayedGroupKey(t *testing.T) {
+	skm := map[int64]string{1001: "lib2|series|tmdb|s1tmdb"}
+	cases := []struct {
+		name string
+		row  *candRow
+		key  string
+		ok   bool
+	}{
+		{"movie tmdb", &candRow{ID: 1, LibraryID: ip(2), ItemType: "movie", Name: sp("流浪地球"), ProductionYear: ip(2023), TmdbID: sp("m1tmdb")}, "lib2|movie|tmdb|m1tmdb", true},
+		{"movie name", &candRow{ID: 2, LibraryID: ip(2), ItemType: "movie", Name: sp("独行月球"), ProductionYear: ip(2022)}, "lib2|movie|name|独行月球|2022", true},
+		{"movie empty name no tmdb", &candRow{ID: 3, LibraryID: ip(2), ItemType: "movie", Name: sp("   "), ProductionYear: ip(2022)}, "", false},
+		{"episode with series", &candRow{ID: 4, ItemType: "episode", SeriesID: ip(1001), SeasonNumber: ip(1), EpisodeNumber: ip(1)}, "episode|lib2|series|tmdb|s1tmdb|1|1", true},
+		{"episode no series", &candRow{ID: 5, ItemType: "episode"}, "episode|__raw__|0|0|0", true},
+		{"season not grouped", &candRow{ID: 6, ItemType: "season", SeriesID: ip(1001), SeasonNumber: ip(1)}, "", false},
+	}
+	for _, c := range cases {
+		key, ok := playedGroupKey(c.row, skm)
+		if key != c.key || ok != c.ok {
+			t.Errorf("%s: playedGroupKey = (%q,%v), want (%q,%v)", c.name, key, ok, c.key, c.ok)
+		}
+	}
+	// episode 的系列行不在 skm 里：组无法确定，调用方须 fail-closed
+	//（此处 playedGroupKey 返回 ok=false，调用方据此回落原分支）。
+	if key, ok := playedGroupKey(&candRow{ID: 7, ItemType: "episode", SeriesID: ip(9999), SeasonNumber: ip(1), EpisodeNumber: ip(1)}, skm); ok || key != "" {
+		t.Errorf("missing series: playedGroupKey = (%q,%v), want (\"\",false)", key, ok)
+	}
+}
+
+// TestPlayedDatePlayedHeadTakeover 钉接管本身：触发形态必须走快路径
+// （计数 +1），跨段页、wantTotal=true、无已播用户必须回落原分支
+// （计数不动）。只凭等价测试无法区分“快路径接管”与“静默回落”
+// （两者结果相同），故单立此测试。
+func TestPlayedDatePlayedHeadTakeover(t *testing.T) {
+	pool := projTestPool(t)
+	projFixture(t, pool)
+	dpPlayedFixture(t, pool)
+	dpAllTypesExtraFixture(t, pool)
+	s := projServer(t, pool, "", "")
+	resetPlayedHeadHitsForTests()
+
+	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 0, 1, false); playedHeadHitsForTests() != 1 {
+		t.Fatalf("trigger query did not take fast path: hits=%d", playedHeadHitsForTests())
+	}
+	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 1, 2, false); playedHeadHitsForTests() != 2 {
+		t.Fatalf("played page did not take fast path: hits=%d", playedHeadHitsForTests())
+	}
+	// 页恰贴满已播段（start+limit == 已播长度）回落。
+	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 3, 1, false); playedHeadHitsForTests() != 2 {
+		t.Fatalf("boundary page took fast path: hits=%d", playedHeadHitsForTests())
+	}
+	// wantTotal=true 回落（总数须全量现算）。
+	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 0, 1, true); playedHeadHitsForTests() != 2 {
+		t.Fatalf("wantTotal query took fast path: hits=%d", playedHeadHitsForTests())
+	}
+	// 无已播用户回落。
+	if _, _, _ = dpAllTypesQuery(t, s, 99, true, 0, 1, false); playedHeadHitsForTests() != 2 {
+		t.Fatalf("no-played query took fast path: hits=%d", playedHeadHitsForTests())
+	}
+}
+
+func equalInt64s(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestPlayedDatePlayedHeadDirect 直接钉 helper 的页切分与回落条件
+// （where 用字面条件、与调用方传入的占位符版等价）。
+func TestPlayedDatePlayedHeadDirect(t *testing.T) {
+	pool := projTestPool(t)
+	projFixture(t, pool)
+	dpPlayedFixture(t, pool)
+	dpAllTypesExtraFixture(t, pool)
+	s := projServer(t, pool, "", "")
+	ctx := context.Background()
+	where := `i.is_hidden = false AND i.deleted_at IS NULL AND (i.item_type <> 'episode' OR i.merged_into_id IS NULL) AND ((i.item_type IN ('movie','series','season','episode') AND i.has_identity IS TRUE) OR i.item_type NOT IN ('movie','series','season','episode'))`
+	u1 := &User{ID: 1, IsStaff: true}
+	ids, ok := s.playedDatePlayedHead(ctx, u1, where, nil, 0, 1)
+	if !ok || !equalInt64s(ids, []int64{2011}) {
+		t.Fatalf("head: ids %v ok %v", ids, ok)
+	}
+	ids, ok = s.playedDatePlayedHead(ctx, u1, where, nil, 1, 2)
+	if !ok || !equalInt64s(ids, []int64{4001, 2009}) {
+		t.Fatalf("played page: ids %v ok %v", ids, ok)
+	}
+	if _, ok := s.playedDatePlayedHead(ctx, u1, where, nil, 3, 1); ok {
+		t.Fatalf("boundary page should fall back")
+	}
+	if _, ok := s.playedDatePlayedHead(ctx, &User{ID: 99, IsStaff: true}, where, nil, 0, 1); ok {
+		t.Fatalf("no-played user should fall back")
+	}
+}
+
+// TestMaxWherePlaceholder 钉占位符扫描：只计 where 引用过的最大序号，
+// 调用方 argBuilder 里 where 之外的参数不得带入查询（否则 PG 报 42P18）。
+func TestMaxWherePlaceholder(t *testing.T) {
+	cases := []struct {
+		where string
+		want  int
+	}{
+		{"i.is_hidden = false", 0},
+		{"i.id = $1 AND i.library_id = $2", 2},
+		{"i.guid = ANY($3) AND i.id = $1", 3},
+		{"x = $12 AND y = $2", 12},
+	}
+	for _, c := range cases {
+		if got := maxWherePlaceholder(c.where); got != c.want {
+			t.Errorf("maxWherePlaceholder(%q) = %d, want %d", c.where, got, c.want)
+		}
+	}
+}

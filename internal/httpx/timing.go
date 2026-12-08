@@ -40,7 +40,7 @@ var timingDisabled = os.Getenv("REQUEST_TIMING_DISABLED") == "1"
 var timingBucketBoundsMs = []float64{10, 50, 100, 250, 500, 1000, 2500, 5000}
 
 const (
-	timingMaxKeys  = 8192
+	timingMaxKeys   = 8192
 	timingSlowLogMs = 1000.0
 )
 
@@ -217,6 +217,11 @@ func resetTimingForTests() {
 	timingStore.stats = make(map[timingKey]*TimingEntry)
 }
 
+// statusClientClosedRequest 是 nginx 499（客户端断开）：Go 的
+// net/http 无此常量。timingResponseWriter 从未写头且请求上下文
+// 已取消时记它——上游从未响应，记 500 是误标（L-078 幻影 500）。
+const statusClientClosedRequest = 499
+
 // RequestTiming 是全站统一请求耗时打点中间件。
 func RequestTiming(next http.Handler) http.Handler {
 	if timingDisabled {
@@ -234,9 +239,16 @@ func RequestTiming(next http.Handler) http.Handler {
 			ms := float64(time.Since(start).Microseconds()) / 1000.0
 			func() {
 				defer func() { _ = recover() }() // 打点异常绝不影响业务
-				recordTiming(method, path, tw.status, ms)
+				status := tw.status
+				if !tw.wrote && r.Context().Err() != nil {
+					// L-078：handler 因客户端断开从未写头——响应根本没
+					// 发出，记 499 不污染 500 统计。上下文未取消而未
+					// 写头（真抛错）仍走默认 500。
+					status = statusClientClosedRequest
+				}
+				recordTiming(method, path, status, ms)
 				if ms >= timingSlowLogMs {
-					slog.Warn(fmt.Sprintf("慢请求 %s %s -> %d %.0fms", method, path, tw.status, ms))
+					slog.Warn(fmt.Sprintf("慢请求 %s %s -> %d %.0fms", method, path, status, ms))
 				}
 			}()
 		}()
@@ -247,7 +259,8 @@ func RequestTiming(next http.Handler) http.Handler {
 // timingResponseWriter 捕获响应状态码（对齐 ASGI 在 response.start
 // 取状态；未写头先写体时 net/http 隐含 200，与 response.start 的
 // 实际状态一致）。默认 500 对齐 Python 的初始值（应用抛错且未发
-// response.start 时记 500）。
+// response.start 时记 500）；RequestTiming 在记录时把“未写头且
+// 上下文已取消”（客户端断开）改记 499，见 L-078。
 type timingResponseWriter struct {
 	http.ResponseWriter
 	status   int
