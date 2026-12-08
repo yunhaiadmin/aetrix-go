@@ -5,11 +5,16 @@ package proto
 // 不碰 DB、不启 ffmpeg、不走 HTTP，CI build-test 可直接跑。
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
 func audioTranscodeTestSource(container, video, audio string, defAudioIdx int) map[string]any {
@@ -263,5 +268,138 @@ func TestAudioTranscodeEvictIfNeeded(t *testing.T) {
 	audioTranscodeEvictIfNeeded(filepath.Join(root, "transcode", "current"))
 	if _, err := os.Stat(filepath.Join(root, "transcode", "mid")); err != nil {
 		t.Errorf("second evict removed mid: %v", err)
+	}
+}
+
+// ---- 转码 HLS 流量计量 -------------------------------------------------------
+
+// audioTranscodeTrafficServer 建一个不连库的 Server 并开流量计量：
+// 起播事件关掉（不落库、不进队列），测试结束前把待刷账清掉，
+// 避免迟到的 30 秒 flusher 走到 nil pool。
+func audioTranscodeTrafficServer(t *testing.T) *Server {
+	t.Helper()
+	s := newTestServer(t)
+	s.s7.trafficOn = true
+	s.s7.playEventsOn = false
+	t.Cleanup(func() {
+		s.s7.trafficMu.Lock()
+		s.s7.trafficPending = map[trafficKey]*trafficCell{}
+		s.s7.trafficLinePending = map[lineTrafficKey]*trafficCell{}
+		s.s7.trafficMu.Unlock()
+	})
+	return s
+}
+
+// audioTranscodeTrafficLocal 读某用户当日待刷账的 local 桶字节数。
+func audioTranscodeTrafficLocal(t *testing.T, s *Server, userID int64) int64 {
+	t.Helper()
+	day := time.Now().Format("2006-01-02")
+	s.s7.trafficMu.Lock()
+	defer s.s7.trafficMu.Unlock()
+	cell := s.s7.trafficPending[trafficKey{UserID: userID, Day: day}]
+	if cell == nil {
+		return 0
+	}
+	return cell.Local
+}
+
+// audioTranscodeStageSegment 在转码缓存里落一个分片文件，返回其路径。
+func audioTranscodeStageSegment(t *testing.T, guid string, audioOrdinal int, seg string, content []byte) {
+	t.Helper()
+	it := &readapi.Item{GUID: guid, DriveFileID: strPtr("drive-traffic")}
+	fp := audioTranscodeFingerprint(guid, audioOrdinal, audioTranscodeSourceID(it))
+	dir := audioTranscodeJobDir(fp)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, seg), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAudioTranscodeSegmentTraffic(t *testing.T) {
+	t.Setenv("EMBY_CACHE_DIR", t.TempDir())
+	s := audioTranscodeTrafficServer(t)
+	user := &readapi.User{ID: 7}
+	it := &readapi.Item{GUID: "guid-traffic-seg", DriveFileID: strPtr("drive-traffic")}
+	content := bytes.Repeat([]byte("x"), 1000)
+	audioTranscodeStageSegment(t, it.GUID, 0, "seg-00000.ts", content)
+
+	// 整段取回：记满 1000 字节。
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-seg/audio-transcode/seg-00000.ts", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodeSegment(rec, req, user, it, 0, "seg-00000.ts")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d, want 200", rec.Code)
+	}
+	if rec.Body.Len() != len(content) {
+		t.Fatalf("body=%d bytes, want %d", rec.Body.Len(), len(content))
+	}
+	if got := audioTranscodeTrafficLocal(t, s, 7); got != int64(len(content)) {
+		t.Errorf("full segment: local=%d, want %d", got, len(content))
+	}
+
+	// Range 只取 100 字节：只计这 100 字节，不计文件大小。
+	req = httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-seg/audio-transcode/seg-00000.ts", nil)
+	req.Header.Set("Range", "bytes=100-199")
+	rec = httptest.NewRecorder()
+	s.serveAudioTranscodeSegment(rec, req, user, it, 0, "seg-00000.ts")
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("range code=%d, want 206", rec.Code)
+	}
+	if rec.Body.Len() != 100 {
+		t.Fatalf("range body=%d bytes, want 100", rec.Body.Len())
+	}
+	if got := audioTranscodeTrafficLocal(t, s, 7); got != int64(len(content))+100 {
+		t.Errorf("after range: local=%d, want %d", got, len(content)+100)
+	}
+
+	// 不存在的分片 404：不记账。
+	req = httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-seg/audio-transcode/seg-99999.ts", nil)
+	rec = httptest.NewRecorder()
+	s.serveAudioTranscodeSegment(rec, req, user, it, 0, "seg-99999.ts")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing code=%d, want 404", rec.Code)
+	}
+	if got := audioTranscodeTrafficLocal(t, s, 7); got != int64(len(content))+100 {
+		t.Errorf("after 404: local=%d, want %d (unchanged)", got, len(content)+100)
+	}
+}
+
+func TestAudioTranscodePlaylistTraffic(t *testing.T) {
+	t.Setenv("EMBY_CACHE_DIR", t.TempDir())
+	s := audioTranscodeTrafficServer(t)
+	user := &readapi.User{ID: 7}
+	it := &readapi.Item{GUID: "guid-traffic-pl", DriveFileID: strPtr("drive-traffic")}
+	// 摆一个完整缓存：指纹 + 带 ENDLIST 的播放列表 + 一个分片，
+	// ensureAudioTranscodeJob 直接复用、不起 ffmpeg。
+	fp := audioTranscodeFingerprint(it.GUID, 0, audioTranscodeSourceID(it))
+	dir := audioTranscodeJobDir(fp)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg-00000.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(audioTranscodePlaylistPath(dir), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audioTranscodeFingerprintPath(dir), []byte(fp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seg-00000.ts"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-pl/audio-transcode.m3u8?audio_index=0", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodePlaylist(rec, req, user, it, 0)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	// 计的是改写后实际写出的播放列表字节数。
+	if got := audioTranscodeTrafficLocal(t, s, 7); got != int64(rec.Body.Len()) {
+		t.Errorf("playlist: local=%d, want body len %d", got, rec.Body.Len())
+	}
+	if got := audioTranscodeTrafficLocal(t, s, 7); got <= 0 {
+		t.Errorf("playlist bytes not counted, local=%d", got)
 	}
 }

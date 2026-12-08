@@ -635,6 +635,43 @@ func audioTranscodeEvictIfNeeded(exceptDir string) {
 
 // ---- HLS 服务 -----------------------------------------------------------------
 
+// audioTranscodeCountWriter 只数实际写出字节（Range 只取一段时只
+// 计该段），供转码 HLS 流量计量用；Header/WriteHeader 直透内层。
+// 注意不实现 io.ReaderFrom：http.ServeContent 的 io.CopyN 才走
+// Write，字节不会绕过计数。
+type audioTranscodeCountWriter struct {
+	inner http.ResponseWriter
+	bytes int64
+}
+
+func (c *audioTranscodeCountWriter) Header() http.Header { return c.inner.Header() }
+
+func (c *audioTranscodeCountWriter) WriteHeader(status int) { c.inner.WriteHeader(status) }
+
+func (c *audioTranscodeCountWriter) Write(p []byte) (int, error) {
+	n, err := c.inner.Write(p)
+	c.bytes += int64(n)
+	return n, err
+}
+
+func (c *audioTranscodeCountWriter) Flush() {
+	if f, ok := c.inner.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// noteAudioTranscodeBytes 把一次转码 HLS 出流记进流量日账（"local"
+// 桶：分片与播放列表均由本地转码缓存目录落盘提供，与本地直供
+// 路径同义；配额门 relay+local 合计，用户侧无差别）。只计实际
+// 写出字节；0 字节（HEAD、未写出、错误响应）不记。ffmpeg 任务
+// 的上游读取（服务器→网盘）不是用户流量，不在这里计。
+func (s *Server) noteAudioTranscodeBytes(user *readapi.User, r *http.Request, n int64) {
+	if user == nil || n <= 0 {
+		return
+	}
+	s.trafficNoteBytes(user.ID, r.Host, n, "local")
+}
+
 // handleAudioTranscodeHLS 分发 HLS 播放列表与分片请求（handleVideoHLS
 // 在鉴权后调入）。路径形：
 //   audio-transcode.m3u8            → 播放列表
@@ -716,7 +753,9 @@ func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Requ
 	body := rewriteAudioTranscodePlaylist(raw, s.audioTranscodeSegmentBase(r, it), r.URL.Query().Encode())
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(body)
+	cw := &audioTranscodeCountWriter{inner: w}
+	_, _ = cw.Write(body)
+	s.noteAudioTranscodeBytes(user, r, cw.bytes)
 }
 
 // audioTranscodeSegmentBase 是分片绝对地址的前缀（与播放列表同一
@@ -777,7 +816,9 @@ func (s *Server) serveAudioTranscodeSegment(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", "video/MP2T")
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	http.ServeContent(w, r, seg, st.ModTime(), f)
+	cw := &audioTranscodeCountWriter{inner: w}
+	http.ServeContent(cw, r, seg, st.ModTime(), f)
+	s.noteAudioTranscodeBytes(user, r, cw.bytes)
 }
 
 // noteAudioTranscodePlay 把转码播放记进起播事件（与直放同表，
