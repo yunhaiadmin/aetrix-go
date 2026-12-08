@@ -84,19 +84,42 @@ withDefaults(
 }
 
 /* 主按钮（浅色面）：彩虹边框 + 白底 + 玻璃栈（内高光 + 柔影 + backdrop，2026-11-13 补齐）；
-   批 A Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底 */
+   批 A Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底。
+   彩虹环走 ::before 环切（与深色 primary 同法，见下）：旧写法 background 简写
+   首层是颜色值 var(--ax-l-surface)（非图片），按 CSS 规范颜色只许出现在
+   background 简写的最后一层，整条声明在计算值阶段被丢弃、彩虹边从未生效
+   （2026-12-09 最小复现：background-image: none；改首层为渐变则立即生效）。
+   此处只留 background-color，不再用双层 background 简写。 */
 .ax-btn--primary {
+  position: relative;
   color: var(--ax-l-text);
   border: var(--ax-rainbow-border-w) solid transparent;
-  background:
-    var(--ax-l-surface) padding-box,
-    var(--ax-rainbow) border-box;
   background-color: var(--ax-l-surface);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
     var(--ax-shadow-card-l);
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
+}
+/* 彩虹环（环形-only，浅色面）：与深色 primary 同款 ::before 环切——渐变层
+   padding 取边框宽 1.5px，mask 剔掉 content-box 只剩环形；环与钮面分离，
+   钮面内不再有彩虹晕染。:not(.ax-btn--dark) 与深色环互斥，不抢深色规则。 */
+.ax-btn--primary:not(.ax-btn--dark)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--ax-rainbow-border-w);
+  background: var(--ax-rainbow);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+/* 禁用态彩虹退场：环随之一并隐藏（与深色规则同款） */
+.ax-btn--primary:not(.ax-btn--dark):disabled::before {
+  display: none;
 }
 /* 主按钮（深色面）：纯透光玻璃底 + 白字 + 玻璃栈（内高光 + 柔影）；
    彩虹只在 1.5px 细环上（::before 环切，见下）——钮面内一律是玻璃，
