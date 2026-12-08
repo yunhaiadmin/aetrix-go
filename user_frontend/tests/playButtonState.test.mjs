@@ -1,7 +1,9 @@
 // 详情页主钮三态测试（2026-11-18 参考站 差异定案 G-99）：
 // 运行：cd user_frontend && node tests/playButtonState.test.mjs
 // 定案（reports/参考站-gap-decisions-20261118.md G-99）：剧集主钮三态——
-//  ① 有未看完的续播点 →「继续播放」（弹层定位该集、起播带续播点）；
+//  ① 有未看完的续播点 →「立即播放」（弹层定位该集、起播带续播点；
+//     文案 2026-12-08 批 C 统一：resume 与 immediate 同为「立即播放」，
+//     三态判定本身不变）；
 //  ② 无续播点但有下一未看集 →「播放下一集」（定位第一个未看集、从头播）；
 //  ③ 无观看记录或全看完 →「立即播放」（定位第一集）。
 // 电影无下一集概念，恒「立即播放」，三态不许改坏电影形态。
@@ -64,7 +66,7 @@ checkEq(
   kindOf({ isSeries: true, hasResumePoint: true, watchedCount: 3, totalCount: 10 }),
   'resume',
 )
-checkEq('S3 resume 文案「继续播放」', LABELS[kindOf({ isSeries: true, hasResumePoint: true, watchedCount: 3, totalCount: 10 })], '继续播放')
+checkEq('S3 resume 文案「立即播放」（批 C 统一文案）', LABELS[kindOf({ isSeries: true, hasResumePoint: true, watchedCount: 3, totalCount: 10 })], '立即播放')
 // ② 下一未看集：已看完 2 集、无续播点、后面有未看 → 播放下一集（定位第一个未看集）
 checkEq(
   'S4 已看完前 2 集且无续播点 → next',

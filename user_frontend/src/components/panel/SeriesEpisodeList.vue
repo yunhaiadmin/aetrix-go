@@ -76,27 +76,17 @@
           :class="{ missing: row.kind === 'missing' }"
         >
           <template v-if="row.kind === 'have'">
-            <!-- 手机列表形态（录屏）：大号两位数序号圆（桌面隐藏，桌面走缩略图卡） -->
+            <!-- 集号：桌面端数字圆圈、移动端灰色大号纯文本（批 C 参考站
+                 纯文字行形态；两端同一行高约 75 的单列文字行） -->
             <span class="ep-bignum" aria-hidden="true">{{ row.num !== null ? String(row.num).padStart(2, '0') : '·' }}</span>
-            <span class="ep-thumb">
-              <img v-if="rowThumb(row) && !brokenThumbs.has(row.key)" :src="rowThumb(row)" alt="" loading="lazy" @error="onThumbError(row.key)" />
-              <Clapperboard v-else :size="22" :stroke-width="1.5" class="ep-thumb__fallback" aria-hidden="true" />
-              <!-- 全片库唯一角标：集数缩略图右上「N版本」黑半透明胶囊 52×22/圆角 11 -->
-              <span v-if="rowVersions(row) > 1" class="ep-ver-badge">{{ rowVersions(row) }}版本</span>
-            </span>
             <span class="ep-body">
-              <span class="ep-line1">
-                <span class="ep-num">{{ row.num !== null ? `${row.num}.` : '' }}</span>
-                <span class="ep-name">{{ row.name }}</span>
-                <span v-if="row.duration" class="ep-dur">{{ row.duration }}</span>
-                <span v-if="row.played" class="ep-played">已看</span>
-              </span>
-              <span v-if="rowDate(row)" class="ep-date">{{ rowDate(row) }}</span>
-              <span v-if="row.item?.Overview" class="ep-overview">{{ row.item.Overview }}</span>
+              <span class="ep-name">{{ row.name }}</span>
+              <span v-if="rowMeta(row)" class="ep-meta">{{ rowMeta(row) }}</span>
             </span>
-            <!-- 圆形右钮双态（垃圾桶语义族 G-119）：已看集＝垃圾桶
-                 （移除该集观看记录，先二次确认）；未看集＝眼睛
-                 （点按标记已看）。两态同走 setPlayed 真接口 -->
+            <!-- 每集行动钮：未看集＝文字钮「标记已观看」（批 C 参考站形态，
+                 点按走现行 setPlayed 真接口）；已看集＝垃圾桶态
+                 （G-119：移除观看记录，先二次确认；类名与判定保持
+                 trashRecordFamily.test.mjs 的 S2/S3 断言形态，别改） -->
             <button
               v-if="row.played"
               type="button"
@@ -110,21 +100,20 @@
             <button
               v-else
               type="button"
-              class="ep-eye"
+              class="ep-mark"
               aria-label="标为已看"
               title="标为已看"
+              :disabled="playedBusy"
               @click="togglePlayed(row)"
             >
-              <EyeOff :size="17" />
+              标记已观看
             </button>
           </template>
           <template v-else>
-            <span class="ep-thumb ep-thumb--missing">
-              <span class="miss-badge">缺</span>
-            </span>
+            <span class="ep-bignum" aria-hidden="true">{{ row.num !== null ? String(row.num).padStart(2, '0') : '·' }}</span>
             <span class="ep-body">
               <span class="ep-line1">
-                <span class="ep-num">{{ row.num !== null ? `${row.num}.` : '' }}</span>
+                <span class="miss-badge">缺</span>
                 <span class="ep-missing-label">这一集还没入库</span>
               </span>
               <span v-if="missingInfo?.has_missing" class="ep-missing-action">
@@ -216,15 +205,14 @@
  * - 移除观看记录（垃圾桶语义族 G-119/G-111）：已看集行右钮＝垃圾桶、
  *   季头「移除整季」钮，都走真接口 setPlayed(false)（DELETE PlayedItems，
  *   清已看标记/播放次数/断点），只清记录、不删条目不删文件，先二次确认；
- *   未看集行右钮＝眼睛，点按 setPlayed(true) 标记已看。
+ *   未看集行右钮＝「标记已观看」文字钮（批 C 参考站形态），点按 setPlayed(true) 标记已看。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Clapperboard, EyeOff, Trash2 } from 'lucide-vue-next'
+import { Trash2 } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
 import {
   embyApi as embyProtocol,
   formatDuration,
-  imageUrl,
   ticksToSeconds,
   type EmbyItem,
 } from '@/api/emby'
@@ -248,7 +236,7 @@ interface EpRow {
   name?: string
   duration?: string
   played?: boolean
-  /** 原始集条目（批 3 片库面卡片用：缩略图/日期/简介/版本数） */
+  /** 原始集条目（元数据行用：时长/上集日期） */
   item?: EmbyItem
 }
 
@@ -269,12 +257,6 @@ const episodes = ref<EmbyItem[]>([])
 const missingInfo = ref<MissingInfo | null>(null)
 const fillBusy = ref(false)
 
-/** 集缩略图失败兜底（FE-23，与海报卡 broken 口径一致）：失败记行 key，
-    模板改走已有的 Clapperboard 占位，不出破图 */
-const brokenThumbs = ref<ReadonlySet<string>>(new Set())
-function onThumbError(key: string) {
-  brokenThumbs.value = new Set(brokenThumbs.value).add(key)
-}
 let loadSeq = 0
 let missingSeq = 0
 
@@ -326,20 +308,15 @@ function jumpToEpisode(sec: SeasonSection, num: number | null) {
     .getElementById(`ep-${sec.key}-${num}`)
     ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
 }
-function rowThumb(row: EpRow): string {
-  const it = row.item
-  if (!it) return ''
-  if (it.ImageTags?.Primary) return imageUrl(it.Id, 'Primary', 416)
-  if (it.BackdropImageTags?.length) return imageUrl(it.Id, 'Thumb', 416)
-  return ''
-}
-function rowVersions(row: EpRow): number {
-  return row.item?.MediaSources?.length || 0
-}
 function rowDate(row: EpRow): string {
   return row.item?.PremiereDate ? row.item.PremiereDate.slice(0, 10) : ''
 }
-/** 标记已看（未看集眼睛钮；现行 setPlayed 口；失败静默回滚状态由服务端下次拉取校正） */
+/** 元数据行（批 C 参考站形态）：时长 · 上集日期，两段都有才拼，
+    没的段不出现（时长如「42 分钟」、日期如「2026-12-04」） */
+function rowMeta(row: EpRow): string {
+  return [row.duration || '', rowDate(row)].filter(Boolean).join(' · ')
+}
+/** 标记已看（未看集文字钮；现行 setPlayed 口；失败静默回滚状态由服务端下次拉取校正） */
 const playedBusy = ref(false)
 async function togglePlayed(row: EpRow) {
   if (!row.item || playedBusy.value) return
@@ -765,19 +742,20 @@ watch(
   color: var(--ax-s-strip-current-text, #ffffff);
   font-weight: 700;
 }
-/* 集数卡 2 列：行高约 145、缩略图 208×117/圆角 12 */
+/* 纯文字行（批 C 参考站形态）：单列、行高约 75、集号圆圈（桌面）/
+   灰色大号数字（移动）、标题 20 粗、元数据行「时长 · 上集日期」 */
 .ep-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px 28px;
+  display: flex;
+  flex-direction: column;
 }
 .ep-row {
   display: flex;
+  align-items: center;
   gap: 16px;
-  padding: 14px 4px;
+  padding: 12px 4px;
   min-width: 0;
   border-bottom: 1px solid var(--ax-s-divider, #eeeeee);
   scroll-margin-top: 140px;
@@ -790,12 +768,43 @@ watch(
 @media (prefers-reduced-motion: reduce) {
   .ep-row { animation: none; }
 }
-/* 大号序号圆与眼睛钮：录屏的手机列表形态专用，桌面默认隐藏 */
+/* 集号：桌面端 52px 数字圆圈（灰底灰字），移动端见下方媒体查询改纯文本 */
 .ep-bignum {
-  display: none;
+  display: inline-flex;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--ax-s-card-soft, #f5f5f5);
+  color: var(--ax-s-text-2, #6f6a5e);
+  font-size: 28px;
+  font-weight: 700;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+}
+/* 每集行动钮：未看集「标记已观看」文字钮；已看集垃圾桶态（G-119，
+   桌面与移动均可见，参考站每行都有行动钮） */
+.ep-mark {
+  flex: none;
+  align-self: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ax-s-text, #111111);
+  background: var(--ax-s-pill-active-bg, #ffffff);
+  border: 1px solid var(--ax-s-border, #e5e5e5);
+  border-radius: 999px;
+  padding: 7px 14px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+.ep-mark:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 .ep-eye {
-  display: none;
+  display: inline-flex;
   flex: none;
   width: 38px;
   height: 38px;
@@ -869,51 +878,12 @@ watch(
 .ep-row.missing {
   opacity: 0.85;
 }
-.ep-thumb {
-  position: relative;
-  flex: 0 0 208px;
-  width: 208px;
-  aspect-ratio: 16 / 9;
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--ax-s-card-soft, #f5f5f5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.ep-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.ep-thumb__fallback {
-  color: var(--ax-s-text-2, #a8a29a);
-}
-.ep-thumb--missing {
-  border: 1px dashed var(--ax-s-border, #e5e5e5);
-  background: transparent;
-}
-/* 「N版本」角标：52×22/圆角 11/黑半透明/白字 12px（两模式无差异） */
-.ep-ver-badge {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  min-width: 52px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 11px;
-  background: var(--ax-s-badge-bg, rgba(0, 0, 0, 0.55));
-  color: #ffffff;
-  font-size: 12px;
-  line-height: 22px;
-  text-align: center;
-}
 .ep-body {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   padding-top: 2px;
 }
 .ep-line1 {
@@ -922,56 +892,29 @@ watch(
   gap: 8px;
   min-width: 0;
 }
-.ep-num {
-  flex: 0 0 auto;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ax-s-text-2, #6f6a5e);
-}
 .ep-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
   color: var(--ax-s-text, #27251e);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ep-dur {
-  flex: 0 0 auto;
+.ep-meta {
   font-size: 14px;
   color: var(--ax-s-text-2, #6f6a5e);
-}
-.ep-played {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--ax-s-text-2, #6f6a5e);
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  padding: 1px 7px;
-}
-.ep-date {
-  font-size: 14px;
-  color: var(--ax-s-text-2, #6f6a5e);
-}
-.ep-overview {
-  font-size: 14px;
-  line-height: 1.55;
-  color: var(--ax-s-text-2, #6f6a5e);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 .ep-missing-label {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 15px;
+  font-size: 16px;
+  font-weight: 600;
   color: var(--ax-s-text-2, #6f6a5e);
 }
 .ep-missing-action {
-  margin-top: 6px;
+  margin-top: 2px;
 }
 .miss-badge {
   flex: 0 0 auto;
@@ -1004,55 +947,22 @@ watch(
   font-weight: 600;
   color: var(--ax-s-text, #016a71);
 }
-@media (max-width: 900px) {
-  .ep-list {
-    grid-template-columns: 1fr;
-  }
-}
-/* 手机列表形态（录屏）：无缩略图、大序号圆 + 标题/时长 + 日期/简介一行 + 眼睛钮 */
+/* 手机列表形态（批 C 参考站纯文字行）：集号为灰色大号纯文本
+   （无圆圈底）、标题 20 粗、元数据行、每行「标记已观看」文字钮 */
 @media (max-width: 767px) {
   /* 吸顶时叠在详情页播放行（top 8 + 高约 68）之下 */
   .ep-strip {
     top: 80px;
   }
-  .ep-thumb {
-    display: none;
-  }
   .ep-bignum {
-    display: inline-flex;
-    flex: none;
-    width: 46px;
-    height: 46px;
-    border-radius: 50%;
-    background: var(--ax-s-card-soft, #f5f5f5);
-    color: var(--ax-s-text-2, #6f6a5e);
-    font-size: 17px;
-    font-weight: 700;
-    align-items: center;
-    justify-content: center;
-    align-self: flex-start;
-  }
-  .ep-eye {
-    display: inline-flex;
-  }
-  .ep-row .ep-num {
-    display: none;
-  }
-  .ep-overview {
-    -webkit-line-clamp: 1;
+    width: auto;
+    height: auto;
+    background: transparent;
+    font-size: 28px;
   }
   .ep-row {
     gap: 12px;
     padding: 13px 2px;
-  }
-}
-@media (max-width: 560px) {
-  .ep-thumb {
-    flex-basis: 148px;
-    width: 148px;
-  }
-  .ep-name {
-    font-size: 15px;
   }
 }
 </style>

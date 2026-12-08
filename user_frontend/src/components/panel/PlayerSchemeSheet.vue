@@ -81,6 +81,10 @@
         </div>
 
         <div class="psp-body">
+          <!-- 桌面端标题（批 C 参考站形态「选择版本和线路」）：手机沿用头图
+               片名故仅桌面显示；D3-05「桌面弹窗无标题头」旧裁定按本次
+               Check 第 17 项更新（参考站现行弹层有此标题） -->
+          <h2 class="psp-title">选择版本和线路</h2>
           <!-- 滚动区：状态条 + 版本卡（版本多/展开时只许这里内部滚动，
                弹层本体与底部固定区不动——2026-11-14 用户亲点「固定的」） -->
           <div ref="scrollEl" class="psp-scroll">
@@ -228,6 +232,52 @@
               </div>
               <p v-else class="psp-note">这个条目的版本信息没拉到，开始播放会用默认版本。</p>
             </template>
+
+            <!-- 链接与下载（批 C 参考站形态）：可折叠区，落在版本区下方、
+                 滚动区内（不撑动固定一屏）。复制链接走现行 versionLink
+                 （站内 /play 链接，不带凭据）；下载走后端
+                 GET /emby/Items/{id}/Download，token 只走 X-Emby-Token
+                 请求头（H2 口径，绝不拼进 URL），响应经 blob 落盘；
+                 无下载权限（CanDownload 为假）下载行不渲染 -->
+            <div v-if="selectedVersion" class="psp-links">
+              <button
+                type="button"
+                class="psp-links__head"
+                :aria-expanded="linksOpen"
+                @click="linksOpen = !linksOpen"
+              >
+                <span class="psp-links__name">链接与下载</span>
+                <ChevronDown :size="15" :style="{ transform: linksOpen ? 'rotate(180deg)' : '' }" />
+              </button>
+              <div v-if="linksOpen" class="psp-links__body">
+                <div class="psp-links__row">
+                  <span class="psp-links__label">播放链接</span>
+                  <AxCopyButton
+                    class="psp-links__copy"
+                    :text="selectedVersionLink"
+                    :guard="guardSelectedVersionLink"
+                    label="播放链接"
+                    aria-label="复制播放链接"
+                    title="复制播放链接"
+                  >
+                    复制链接
+                  </AxCopyButton>
+                </div>
+                <div v-if="canDownload" class="psp-links__row">
+                  <span class="psp-links__label">下载原文件</span>
+                  <span class="psp-links__meta">{{ downloadName }}</span>
+                  <button
+                    type="button"
+                    class="psp-links__dl"
+                    :disabled="downloadBusy"
+                    @click="downloadSelected"
+                  >
+                    {{ downloadBusy ? '下载中…' : '下载' }}
+                  </button>
+                </div>
+                <p v-else class="psp-links__note">该版本未开放下载</p>
+              </div>
+            </div>
           </div>
 
           <!-- 固定区（不随版本区滚动）：字幕行 / 线路行 / 开始播放 -->
@@ -276,11 +326,12 @@
 
             <!-- 播放线路（与测速页同源：账号卡 realms。
                  选哪条，本次网页播放的 EA 请求就走哪条入口。胶囊文案
-                 = 线路名 · 已就绪 + 下拉箭头（友站形态，一条线路时点开
-                 选单里只有那一条）；清单本身就是账号下发的可选线路
-                 （无权限的在上游已被滤掉），加载中显示「准备中」；
-                 清单为空整行不渲染，播放走默认入口。选单向上弹层
-                 展开，不撑动固定一屏布局） -->
+                 = 线路名 · 推荐（默认线才有） · 已就绪 + 下拉箭头（友站
+                 形态，一条线路时点开选单里只有那一条）；清单本身就是
+                 账号下发的可选线路（无权限的在上游已被滤掉），加载中
+                 显示「准备中」；清单为空整行不渲染，播放走默认入口。
+                 选单向上弹层展开，不撑动固定一屏布局。预计等待时间无
+                 真实数据源，不编造分钟数；就绪态即现行的已就绪/准备中。 -->
             <div v-if="lines.length || linesLoading" class="psp-line-sec">
               <div class="psp-line-row">
                 <span class="psp-line-label">播放线路</span>
@@ -293,7 +344,7 @@
                   :aria-expanded="linePickerOpen"
                   @click="linePickerOpen = !linePickerOpen"
                 >
-                  <span class="psp-line-pill__name">{{ selectedLine ? lineLabel(selectedLine) : '默认线路' }}<template v-if="linesLoading"> · 准备中</template><template v-else-if="selectedLine"> · 已就绪</template></span>
+                  <span class="psp-line-pill__name">{{ selectedLine ? lineLabel(selectedLine) : '默认线路' }}<template v-if="selectedLine && isRecommendedLine(selectedLine)"> · 推荐</template><template v-if="linesLoading"> · 准备中</template><template v-else-if="selectedLine"> · 已就绪</template></span>
                   <span v-if="linesLoading" class="psp-spinner psp-spinner--sm" aria-hidden="true"></span>
                   <ChevronDown v-else :size="15" :style="{ transform: linePickerOpen ? 'rotate(180deg)' : '' }" />
                 </button>
@@ -314,7 +365,10 @@
                 >
                   <span class="psp-line-opt__radio" aria-hidden="true"></span>
                   <span class="psp-line-opt__main">
-                    <span class="psp-line-opt__name">{{ lineLabel(l) }}</span>
+                    <span class="psp-line-opt__title">
+                      <span class="psp-line-opt__name">{{ lineLabel(l) }}</span>
+                      <span v-if="isRecommendedLine(l)" class="psp-line-opt__rec">推荐</span>
+                    </span>
                     <span class="psp-line-opt__host">{{ l.exhausted ? '暂停服务' : lineHost(l.url) }}</span>
                   </span>
                 </button>
@@ -375,12 +429,15 @@ import { audioLangLabel, embeddedSubLabel, subLangLabel } from '@/utils/subtitle
 import {
   embyApi as embyProtocol,
   backdropUrl,
+  ensureEmbyBase,
   formatDuration,
   ticksToSeconds,
   type EmbyItem,
 } from '@/api/emby'
+import { getEmbyApiKey } from '@/api/imageKey'
 import {
   loadPlayLines,
+  normalizeLineUrl,
   type PlayLine,
 } from '@/composables/usePlayLines'
 
@@ -484,6 +541,22 @@ function rangeLabel(video?: { VideoRange?: string | null; DisplayTitle?: string 
   return 'SDR'
 }
 
+/** 声道胶囊（批 C：版本行补声道标注）：Atmos 看音轨标题里的真实标记，
+    其余按声道布局/声道数；判不出返回空（不猜布局）——与详情页
+    audioChipOf 同口径 */
+function audioChannelLabel(audioStreams: NonNullable<EmbyItem['MediaSources']>[number]['MediaStreams']): string {
+  const list = audioStreams || []
+  if (!list.length) return ''
+  if (list.some((s) => /atmos/i.test(`${s.DisplayTitle || ''} ${s.Title || ''}`))) return '杜比全景声'
+  const a = list.find((s) => s.IsDefault) || list[0]
+  const layout = (a.ChannelLayout || '').toLowerCase()
+  if (layout.includes('7.1')) return '7.1 声道'
+  if (layout.includes('5.1')) return '5.1 声道'
+  if (layout === 'stereo' || layout === '2.0') return '2.0 声道'
+  const byChannels: Record<number, string> = { 8: '7.1 声道', 6: '5.1 声道', 2: '2.0 声道', 1: '1.0 声道' }
+  return a.Channels ? byChannels[a.Channels] || '' : ''
+}
+
 function versionTitle(
   video: { Width?: number | null; Height?: number | null; VideoRange?: string | null; DisplayTitle?: string; Codec?: string } | undefined,
   fallback: string,
@@ -544,12 +617,14 @@ const versions = computed<VersionCard[]>(() => {
   return (it.MediaSources || []).map((s, i) => {
     const streams = s.MediaStreams || []
     const video = streams.find((x) => x.Type === 'Video')
-    // 规格小胶囊（友站口径）：分辨率 / 动态范围 / 编码，不含容器
+    const audioStreams = streams.filter((x) => x.Type === 'Audio')
+    // 规格小胶囊（友站口径）：分辨率 / 动态范围 / 编码 / 声道，不含容器
     // （容器只进展开网格）——与详情页规格胶囊同一套字段口径
     const chips = [
       resChip(video?.Height ?? null, video?.Width ?? null).toUpperCase(),
       rangeLabel(video),
       video?.Codec ? video.Codec.toUpperCase() : '',
+      audioChannelLabel(audioStreams),
     ].filter(Boolean)
     const metaParts: string[] = []
     if (s.Bitrate) metaParts.push(`${(s.Bitrate / 1_000_000).toFixed(1)} Mbps`)
@@ -569,7 +644,6 @@ const versions = computed<VersionCard[]>(() => {
     if (s.Size) details.push({ label: '文件大小', value: sizeText(s.Size) })
     if (ticks) details.push({ label: '时长', value: formatDuration(ticksToSeconds(ticks)) })
     if (video?.BitDepth) details.push({ label: '位深', value: `${video.BitDepth}-bit` })
-    const audioStreams = streams.filter((x) => x.Type === 'Audio')
     const audios: VersionAudio[] = audioStreams.map((a) => ({
       label: audioLangLabel(a.Language),
       detail: [
@@ -790,6 +864,13 @@ const multiGroup = computed(() => new Set(lines.value.map((l) => l.group)).size 
 function lineLabel(l: PlayLine): string {
   return multiGroup.value && l.group ? `${l.group} · ${l.name}` : l.name
 }
+/** 推荐线路（批 C）：账号卡顶层 base_url 对应的默认线路；拿不到默认
+    线时退到各组主线路（primary）。预计等待时间无真实数据源，
+    不编造分钟数；就绪态仍用现行的「已就绪/准备中」。 */
+function isRecommendedLine(l: PlayLine): boolean {
+  if (linesDefaultUrl.value) return normalizeLineUrl(l.url) === normalizeLineUrl(linesDefaultUrl.value)
+  return !!l.primary
+}
 /** 开始播放钮的准备态：线路清单还没定下来时钮内显示「正在准备线路」 */
 const startPreparing = computed(() => linesLoading.value)
 
@@ -944,6 +1025,7 @@ watch(open, (now) => {
   audioOpenId.value = ''
   subPickerOpen.value = false
   linePickerOpen.value = false
+  linksOpen.value = false
   void refresh()
   void nextTick(() => panelEl.value?.focus())
 })
@@ -1082,6 +1164,72 @@ function guardVersionLink(v: VersionCard): boolean {
   if (versionLink(v)) return true
   toast.info('这个版本暂时没有可复制的播放链接')
   return false
+}
+
+/* ---------- 链接与下载（批 C 参考站形态） ---------- */
+/** 折叠区开合（弹层每次打开时复位，见 watch(open)） */
+const linksOpen = ref(false)
+/** 所选版本的播放链接（复制行用；无选中版本时为空串） */
+const selectedVersionLink = computed(() => (selectedVersion.value ? versionLink(selectedVersion.value) : ''))
+function guardSelectedVersionLink(): boolean {
+  if (!selectedVersion.value) return false
+  return guardVersionLink(selectedVersion.value)
+}
+/** 下载许可：条目 DTO 的 CanDownload（后端 _item_dto 下发）；剧集时
+    以起播集的详情为准（versionSource 即该集） */
+const canDownload = computed(() => {
+  const src = versionSource.value || itemDetail.value
+  return !!src?.CanDownload
+})
+/** 下载文件名：条目名＋容器后缀；服务端 Content-Disposition 有真名时优先用它 */
+const downloadName = computed(() => {
+  const v = selectedVersion.value
+  const src = versionSource.value || itemDetail.value
+  if (!v || !src) return ''
+  const container = (v.details.find((d) => d.label === '容器')?.value || '').toLowerCase()
+  return container ? `${src.Name}.${container}` : src.Name
+})
+const downloadBusy = ref(false)
+/** 下载原文件：后端 GET /emby/Items/{id}/Download（过播放门禁＋下载许可）；
+    token 只走 X-Emby-Token 请求头，不拼进 URL（H2 口径）；响应经 blob
+    落盘（站内 WebPlayerView 截图下载同款落盘口径）。目标：多版本形态
+    下版本条目本身，单源形态下条目原文件。 */
+async function downloadSelected(): Promise<void> {
+  const v = selectedVersion.value
+  const src = versionSource.value || itemDetail.value
+  if (!v || !src || downloadBusy.value) return
+  const targetId = v.kind === 'version' ? v.id : src.Id
+  downloadBusy.value = true
+  try {
+    const base = await ensureEmbyBase()
+    if (!base) throw new Error('no-emby-base')
+    const key = getEmbyApiKey()
+    const res = await fetch(`${base}/emby/Items/${encodeURIComponent(targetId)}/Download`, {
+      headers: key ? { 'X-Emby-Token': key } : {},
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = downloadFileName(res, downloadName.value)
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000)
+    toast.success('已开始下载')
+  } catch {
+    toast.error('下载失败，请稍后再试')
+  } finally {
+    downloadBusy.value = false
+  }
+}
+/** 文件名：优先服务端 Content-Disposition，其次条目名＋容器 */
+function downloadFileName(res: Response, fallback: string): string {
+  const cd = res.headers.get('Content-Disposition') || ''
+  const m = /filename\*=UTF-8''([^;]+)|filename="([^"]+)"/i.exec(cd)
+  const raw = m ? decodeURIComponent(m[1] || m[2] || '') : ''
+  return raw || fallback || 'download'
 }
 
 /**
@@ -1311,6 +1459,10 @@ async function start() {
 .psp-confirm-btn--danger:disabled {
   opacity: 0.55;
   cursor: wait;
+}
+/* 桌面端标题「选择版本和线路」（批 C）：手机沿用头图片名，仅桌面显示 */
+.psp-title {
+  display: none;
 }
 /* 弹层主体：滚动区（版本） + 固定区（字幕/线路/播放器/开始播放） */
 .psp-body {
@@ -1700,6 +1852,92 @@ body.ax-stream-dark .psp-failed__retry {
   color: var(--ax-l-text, #111111);
   font-weight: 700;
 }
+/* 链接与下载（批 C 参考站形态）：可折叠区，落在版本区下方、滚动区内 */
+.psp-links {
+  margin-top: 14px;
+  border: 1.5px solid var(--ax-l-border, #e5e5e5);
+  border-radius: 14px;
+  background: var(--ax-l-input-bg, #f5f5f5);
+}
+.psp-links__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 12px 14px;
+  border: none;
+  background: none;
+  color: var(--ax-l-text, #111111);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.psp-links__name {
+  font-size: 14px;
+  font-weight: 700;
+}
+.psp-links__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 14px 12px;
+}
+.psp-links__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.psp-links__label {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ax-l-text-2, #6b7280);
+}
+.psp-links__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--ax-l-text, #111111);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.psp-links__copy {
+  flex: none;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  border: 1.5px solid var(--ax-l-border, #e5e5e5);
+  background: var(--ax-l-surface, #ffffff);
+  color: var(--ax-l-text, #111111);
+  font-size: 13.5px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+.psp-links__dl {
+  flex: none;
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 18px;
+  border: 1.5px solid var(--ax-l-border, #e5e5e5);
+  background: var(--ax-l-surface, #ffffff);
+  color: var(--ax-l-text, #111111);
+  font-size: 13.5px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+.psp-links__dl:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.psp-links__note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ax-l-text-2, #6b7280);
+}
 .psp-tip {
   margin: 14px 0 0;
   font-size: 12px;
@@ -1979,9 +2217,25 @@ body.ax-stream-dark .psp-failed__retry {
   gap: 1px;
   min-width: 0;
 }
+.psp-line-opt__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .psp-line-opt__name {
   font-size: 14px;
   font-weight: 600;
+}
+/* 推荐标记：小灰胶囊（与音轨「默认」徽标同款式） */
+.psp-line-opt__rec {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.07);
+  color: var(--ax-l-text-2, #6b7280);
 }
 .psp-line-opt__host {
   font-size: 12px;
@@ -2014,16 +2268,26 @@ body.ax-stream-dark .psp-failed__retry {
     border-radius: 24px;
   }
   /* D3-05：原站桌面弹窗无标题头（存档 610 弹窗只有版本/线路/开始播放），
-     剧照头图只保留在手机底部弹层（录屏形态） */
+     剧照头图只保留在手机底部弹层（录屏形态）——批 C 第 17 项更新：
+     参考站现行弹层桌面端有「选择版本和线路」标题头，故此处显示 */
   .psp-hero-wrap {
     display: none;
+  }
+  .psp-title {
+    display: block;
+    flex: none;
+    margin: 0;
+    padding: 22px 28px 0;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.3;
   }
   /* 关闭钮浮在弹层右上，版块头右侧计数给它让位 */
   .psp-sec-head {
     padding-right: 44px;
   }
   .psp-scroll {
-    padding: 24px 28px 10px;
+    padding: 12px 28px 10px;
   }
   .psp-fixed {
     padding: 8px 28px 26px;
@@ -2196,6 +2460,28 @@ body.ax-stream-dark .psp-pop--line .psp-line-opt--on {
   border-color: transparent;
 }
 body.ax-stream-dark .psp-line-opt__host {
+  color: #9ca3af;
+}
+body.ax-stream-dark .psp-links {
+  background: #222222;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+body.ax-stream-dark .psp-links__head,
+body.ax-stream-dark .psp-links__meta {
+  color: #ffffff;
+}
+body.ax-stream-dark .psp-links__label,
+body.ax-stream-dark .psp-links__note {
+  color: #9ca3af;
+}
+body.ax-stream-dark .psp-links__copy,
+body.ax-stream-dark .psp-links__dl {
+  background: #262626;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+body.ax-stream-dark .psp-line-opt__rec {
+  background: rgba(255, 255, 255, 0.12);
   color: #9ca3af;
 }
 body.ax-stream-dark .psp-line-label {
