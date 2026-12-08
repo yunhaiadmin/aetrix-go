@@ -861,9 +861,13 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   /* 2026-11-18 自查 O-2：友站 f0001 原帧逐行实测两钮高 57–58 帧px，
-     ÷1.3846（390pt 机 3x 帧）≈ 42 CSS px；本处 height 与 min-height
-     同值——mobile.css 全局 button/a{min-height:44px} 会把 43px 的钮
-     顶成 44px（旧实测值），只改 height 不中和 min-height 无效 */
+     ÷1.3846（390pt 机 3x 帧）≈ 42 CSS px（旧实测值，已推翻）；
+     2026-12-08 23:48 两路交叉验证（手机逐像素定位＋桌面浏览器像素
+     扫描）：友站钮高 46.0/47px，移动端本处已改为 46px；基规则 42px
+     只保留给桌面端其他 .ov-btn 用处（问候头/订阅卡等），与移动端无关。
+     本处 height 与 min-height 同值——mobile.css 全局
+     button/a{min-height:44px} 会把 43px 的钮顶成 44px，只改 height
+     不中和 min-height 无效 */
   height: 42px;
   min-height: 42px;
   padding: 0 24px;
@@ -1213,12 +1217,18 @@ html[data-theme='light'] .ov-recent__empty { color: #55575c; }
    100−48−3=49px，且未设 nowrap。友站同款 100px 钮单行：用户 13:06
    截图逐像素量得字进 41–44 截图 px（÷3 ≈ 14px 字号）、墨宽 54–55px，
    内边距推导约 20px/侧。本处取字号 14px（与友站一致）＋内边距 0 18px
-   （56+36+3=95≤100，留 5px 余量）＋white-space: nowrap 兜底；
-   宽 100px、高 40px、间距 30px、左对齐一律不动。 */
+   （56+36+3=95≤100，留 5px 余量）＋white-space: nowrap 兜底。
+   2026-12-08 23:48 用户真机截图两路交叉验证（手机逐像素定位＋桌面
+   浏览器像素扫描）推翻旧数：友站两钮各约 107.7×46.0、间距约 8.3
+   （桌面佐证 106×47/108×47、间距 9、字墨高 14）；本站当时各约
+   100×41.7、间距约 29.5。本处改为宽 107px、高 46px、间距 9px、
+   圆角 23px（＝高/2，胶囊形）；字号 14px、内边距 0 18px、nowrap、
+   左对齐不动；续费钮彩虹边＋浅彩底、购买钮白底＋1px 灰边均由既有
+   .ov-btn--primary/.ov-btn 浅色覆盖承接，不另加规则。 */
 @media (max-width: 768px) {
   .ov-quota__big { font-size: 64px; }
-  .ov-actions { justify-content: flex-start; gap: 30px; }
-  .ov-actions .ov-btn { flex: none; width: 100px; height: 40px; min-height: 40px; font-size: 14px; padding: 0 18px; white-space: nowrap; }
+  .ov-actions { justify-content: flex-start; gap: 9px; }
+  .ov-actions .ov-btn { flex: none; width: 107px; height: 46px; min-height: 46px; font-size: 14px; padding: 0 18px; border-radius: 23px; white-space: nowrap; }
 }
 
 /* 平面段：标题 26/700＋发丝线 */
