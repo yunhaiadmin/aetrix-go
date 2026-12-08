@@ -3,12 +3,15 @@
     <div class="ax-shell-scope wallet-page">
       <h1 class="w-title">我的钱包</h1>
 
-      <!-- 余额区：标签 + 大数字 + 充值钮（照友站钱包页截图） -->
-      <p class="w-balance-label">账户余额</p>
-      <div class="w-balance-row">
-        <p class="w-balance"><span v-if="loading">—</span><span v-else>${{ balance }}</span></p>
-        <button type="button" class="btn-primary w-recharge" @click="onRecharge">充值</button>
-      </div>
+      <!-- 余额卡（2026-12-08 批 B 第 11 项）：卡片容器＋折算行 -->
+      <section class="w-balance-card" aria-label="账户余额">
+        <p class="w-balance-label">账户余额（USD）</p>
+        <div class="w-balance-row">
+          <p class="w-balance"><span v-if="loading">—</span><span v-else>${{ balance }}</span></p>
+          <button type="button" class="btn-primary w-recharge" @click="onRecharge">充值</button>
+        </div>
+        <p v-if="fxLine" class="w-balance-fx">{{ fxLine }}</p>
+      </section>
       <p v-if="!walletEnabled && !loading" class="w-alert" role="alert">
         钱包功能暂未开启，余额相关操作不可用，请联系服主。
       </p>
@@ -61,6 +64,18 @@
           </div>
           <p class="w-note">面值会立刻存进你的余额，兑换成功后不能撤销。</p>
           <p v-if="redeemError" class="w-err" role="alert">{{ redeemError }}</p>
+          <a class="w-where-link" href="#w-howto">兑换码在哪里？</a>
+        </section>
+
+        <!-- 如何获得兑换码？（2026-12-08 批 B 第 11 项，照参考站钱包页） -->
+        <section id="w-howto" class="w-howto" aria-label="如何获得兑换码？">
+          <h2 class="w-sec-title">如何获得兑换码？</h2>
+          <ul class="w-howto__list">
+            <li>邀请好友赚取奖励</li>
+            <li>参与官方活动</li>
+            <li>从官方渠道购买</li>
+          </ul>
+          <RouterLink class="w-howto__link" to="/game/account/invite">前往邀请好友</RouterLink>
         </section>
 
         <section aria-label="生成兑换码">
@@ -201,7 +216,7 @@
  * /wallet?topup=1（充值）——进页时识别参数，刷新余额并提示到账结果。
  */
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { ChevronDown, RefreshCw } from 'lucide-vue-next'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
 import AxCopyButton from '@/components/ax/AxCopyButton.vue'
@@ -229,6 +244,16 @@ const walletEnabled = ref(true)
 /* ---------- 在线充值 ---------- */
 const topupOpen = ref(false)
 const topupInfo = ref<WalletTopupInfo | null>(null)
+
+/** 余额折算行“约 ¥x · 实时汇率 x”（2026-12-08 批 B 第 11 项）：
+ * 汇率用钱包接口下发的生效汇率 topupInfo.usd2cny（字符串防 float）；
+ * 无汇率时整行不渲染 */
+const fxLine = computed(() => {
+  const rate = Number(topupInfo.value?.usd2cny)
+  if (!topupInfo.value?.usd2cny || !Number.isFinite(rate) || rate <= 0) return ''
+  const cny = (Number(balance.value) * rate).toFixed(2)
+  return `约 ¥${cny} · 实时汇率 ${rate.toFixed(2)}`
+})
 
 const tab = ref<'codes' | 'ledger'>('codes')
 
@@ -398,9 +423,17 @@ onMounted(() => {
    与友站截图的深色形态同值（卡 #17181a / 输入 #242526 / 边 #26262a）。 */
 .wallet-page { padding-bottom: 40px; }
 
-.w-title { margin: 6px 0 0; font-size: 30px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
+.w-title { margin: 6px 0 0; font-size: 36px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
 
-.w-balance-label { margin: 26px 0 0; font-size: 13.5px; color: var(--ink2); }
+/* 余额卡（2026-12-08 批 B 第 11 项）：卡片容器＋折算行 */
+.w-balance-card {
+  margin-top: 26px;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--paper-card);
+  border: 1px solid var(--line);
+}
+.w-balance-label { margin: 0; font-size: 13.5px; color: var(--ink2); }
 .w-balance-row {
   display: flex; align-items: center; justify-content: space-between;
   gap: 16px; margin-top: 6px;
@@ -408,12 +441,41 @@ onMounted(() => {
 .w-balance {
   margin: 0;
   font-family: var(--ax-font-display);
-  font-size: 40px;
+  font-size: 28px;
   font-weight: var(--ax-fw-black, 900);
   letter-spacing: -0.02em;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
+.w-balance-fx { margin: 10px 0 0; font-size: 13.5px; color: var(--ink2); }
+
+/* “兑换码在哪里？”锚点链接与“如何获得兑换码？”卡（2026-12-08 批 B 第 11 项） */
+.w-where-link {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 13.5px;
+  color: var(--ax-l-link);
+  text-decoration: none;
+}
+.w-howto {
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--paper-card);
+  border: 1px solid var(--line);
+}
+.w-howto__list {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.9;
+  color: var(--ink2);
+}
+.w-howto__link {
+  font-size: 13.5px;
+  color: var(--ax-l-link);
+  text-decoration: none;
+}
+
 /* 充值钮：小号彩虹描边玻璃胶囊（.btn-primary 提供彩虹边＋玻璃配方，
    这里只收尺寸，照友站钱包帧的小号量级） */
 .w-recharge {

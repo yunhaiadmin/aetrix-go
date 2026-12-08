@@ -504,11 +504,11 @@
             class="tm-member"
             role="dialog"
             aria-modal="true"
-            aria-label="添加新成员"
+            aria-label="添加成员"
             @submit.prevent="doCreateMember"
           >
             <div class="tm-member__head">
-              <h3 class="tm-member__title">添加新成员</h3>
+              <h3 class="tm-member__title">添加成员</h3>
               <button type="button" class="tm-member__close" aria-label="关闭" @click="closeMember">
                 <X :size="18" aria-hidden="true" />
               </button>
@@ -1180,7 +1180,7 @@ const VALIDITY_CAPS = [
   { label: '年度', days: 365 },
 ] as const
 
-/** 表单默认值照友站录屏预填实值：天数 30、流量额度 300、重置日 2 */
+/** 表单默认值照友站录屏预填实值：天数 30、流量额度 300、重置日 8 */
 function freshMemberForm() {
   return {
     username: '',
@@ -1189,7 +1189,7 @@ function freshMemberForm() {
     days: '30',
     date: '',
     quotaGb: '300',
-    resetDay: '2',
+    resetDay: '8',
   }
 }
 const memberForm = ref(freshMemberForm())
@@ -1630,6 +1630,35 @@ onMounted(() => {
   white-space: nowrap;
 }
 .tm-family__dl-value--off { color: var(--tm-text-2); }
+
+/* 桌面端深色渐变介绍卡（2026-12-08 批 B 第 12 项）：容器改深渐变卡，
+   内文/分隔线改白字白线；移动端保持无卡底平铺 */
+@media (min-width: 769px) {
+  .tm-family {
+    padding: 32px 36px;
+    border-radius: 24px;
+    background: linear-gradient(120deg, #14161f 0%, #232742 55%, #37305a 100%);
+    color: #ffffff;
+    box-shadow: var(--ax-shadow-soft);
+  }
+  .tm-family__title { font-size: 28px; color: #ffffff; }
+  .tm-family__sub { color: rgba(255, 255, 255, 0.72); }
+  .tm-family__refresh { border-color: rgba(255, 255, 255, 0.28); color: #ffffff; }
+  .tm-family__stats { border-top-color: rgba(255, 255, 255, 0.16); }
+  .tm-fam-stat:nth-child(n+3) { border-top-color: rgba(255, 255, 255, 0.16); }
+  .tm-fam-stat__label { color: rgba(255, 255, 255, 0.62); }
+  .tm-fam-stat__unit { color: rgba(255, 255, 255, 0.62); }
+  .tm-family__dl { border-top-color: rgba(255, 255, 255, 0.16); }
+  .tm-family__dl-desc { color: rgba(255, 255, 255, 0.62); }
+  .tm-family__dl-value--off { color: rgba(255, 255, 255, 0.62); }
+}
+
+/* 移动端统计：数字 20px → 约 28px、标签 13px → 15px（参考站 A-8 实测）；
+   网格本身已是 2×2（.tm-family__stats），不改结构 */
+@media (max-width: 768px) {
+  .tm-fam-stat__value { font-size: 28px; }
+  .tm-fam-stat__label { font-size: 15px; }
+}
 .tm-members__count {
   margin-left: 6px;
   font-size: var(--ax-fs-caption);
@@ -2484,5 +2513,27 @@ html[data-theme='light'] .tm-member__cap--on { background: #ececf0; }
 /* 创建成员主钮本体走正典 AxButton，本类只管它与表单的间距 */
 .tm-member__create {
   margin-top: 14px;
+}
+
+/* 移动端底部弹出层（2026-12-08 批 B 第 13 项）：居中对话框 → 白色底部
+   弹出层（约 377 宽、顶圆角 20）；桌面端保持居中对话框 */
+@media (max-width: 768px) {
+  .tm-member__overlay {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  .tm-member {
+    width: min(480px, calc(100% - 16px));
+    margin: 0 auto;
+    max-height: 92dvh;
+    overflow-y: auto;
+    padding: 14px 12px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-radius: 20px 20px 0 0;
+  }
+  /* 时长胶囊约 112×45（flex 均分，393 宽下约 111×45）；
+     两输入框并排、约 55 高 */
+  .tm-member__cap { height: 45px; }
+  .tm-member__duo .tm-member__input { height: 55px; }
 }
 </style>

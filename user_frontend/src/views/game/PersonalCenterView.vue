@@ -15,6 +15,134 @@
       <template v-if="subsLoaded">
       <!-- 页头大标题已删（2026-11-15 照友站 t90 帧）：友站概览顶栏下直接是
            会员卡、没有「概览」大标题，本页 H1 一并摘除（仅本页） -->
+      <!-- 桌面端概览新布局（2026-12-08 批 B 第 9 项，照参考站桌面账户页）：
+           问候 H1＋副标题、深渐变会员大卡、黄色提醒条、四张小白卡、
+           “我的订阅”与“最近观看”两栏；.ov-desk 仅 ≥769px 显示，
+           移动端与参考一致、无问候语与小卡，原 .ov-hero 布局不动 -->
+      <div class="ov-desk">
+        <header class="ov-greet">
+          <div class="ov-greet__text">
+            <h1 class="ov-greet__title">{{ greetingText }}，{{ displayName }}</h1>
+            <p class="ov-greet__sub">欢迎回来，今天也来看点好片吧。</p>
+          </div>
+          <div class="ov-greet__actions">
+            <RouterLink class="ov-btn ov-btn--ghost" to="/game/account/subscribe">我的订阅</RouterLink>
+            <RouterLink class="ov-btn ov-btn--primary" :to="{ name: 'home' }">前往流媒体</RouterLink>
+          </div>
+        </header>
+
+        <!-- 深渐变会员大卡：左套餐名＋“当前套餐”徽章＋每月到期日＋到期
+             时刻＋前往流媒体＋自动续费；右三项统计（剩余流量/设备/子账号） -->
+        <section class="ov-plan" aria-label="当前套餐">
+          <div class="ov-plan__left">
+            <h2 class="ov-plan__name">
+              {{ memberPlanName }}
+              <span v-if="activeSub" class="ov-plan__badge">当前套餐</span>
+            </h2>
+            <p v-if="resetDayText" class="ov-plan__line">每月到期日 {{ resetDayText }} 日</p>
+            <p v-if="expiryDateDash" class="ov-plan__line">
+              将在 {{ expiryDateDash }}<template v-if="expiryTimeText"> {{ expiryTimeText }}</template> 到期
+            </p>
+            <div class="ov-plan__actions">
+              <RouterLink class="ov-btn ov-btn--light" :to="{ name: 'home' }">前往流媒体</RouterLink>
+              <span v-if="activeSub && !isSubAccount" class="ov-plan__renew">
+                自动续费
+                <button
+                  type="button"
+                  class="ov-switch"
+                  :class="{ 'ov-switch--on': activeSub.auto_renew }"
+                  role="switch"
+                  :aria-checked="activeSub.auto_renew"
+                  aria-label="自动续费开关"
+                  :disabled="autoRenewBusy"
+                  @click="toggleAutoRenew"
+                >
+                  <span class="ov-switch__knob"></span>
+                </button>
+              </span>
+            </div>
+          </div>
+          <div class="ov-plan__stats">
+            <div class="ov-plan__stat">
+              <span class="ov-plan__stat-value">{{ heroTrafficValue }}</span>
+              <span class="ov-plan__stat-sub">{{ heroTrafficSub }}</span>
+            </div>
+            <div class="ov-plan__stat">
+              <span class="ov-plan__stat-value">设备 {{ heroDeviceText }}</span>
+            </div>
+            <div class="ov-plan__stat">
+              <span class="ov-plan__stat-value">子账号 {{ heroSubAccountText }}</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 黄色提醒条：参考站固定文案（账户剩 1499GB 时也在显示），
+             本站照原文常显；按钮开既有购流量弹窗 -->
+        <div class="ov-alert" role="note">
+          <span>剩余流量不足 30%？现在充值流量包，继续畅看 4K 大片。</span>
+          <button type="button" class="ov-alert__btn" @click="trafficModalOpen = true">购买流量包</button>
+        </div>
+
+        <!-- 四张小白卡：钱包 / 订阅 / 设备 / 邀请 -->
+        <section class="ov-cards" aria-label="快捷入口">
+          <RouterLink class="ov-card" to="/wallet">
+            <span class="ov-card__title">我的钱包</span>
+            <span class="ov-card__value">{{ walletCardValue }}</span>
+            <span class="ov-card__link">查看详情 ›</span>
+          </RouterLink>
+          <RouterLink class="ov-card" to="/game/account/subscribe">
+            <span class="ov-card__title">我的订阅</span>
+            <span class="ov-card__value">{{ memberPlanName }}</span>
+            <span class="ov-card__link">查看详情 ›</span>
+          </RouterLink>
+          <RouterLink class="ov-card" to="/game/account/settings">
+            <span class="ov-card__title">我的设备</span>
+            <span class="ov-card__value">{{ heroDeviceText }}</span>
+            <span class="ov-card__link">查看详情 ›</span>
+          </RouterLink>
+          <RouterLink class="ov-card" to="/game/account/invite">
+            <span class="ov-card__title">邀请好友</span>
+            <span class="ov-card__value">{{ inviteCardValue }}</span>
+            <span class="ov-card__link">查看详情 ›</span>
+          </RouterLink>
+        </section>
+
+        <!-- 两栏：“我的订阅”卡与“最近观看”卡 -->
+        <section class="ov-panels">
+          <div class="ov-panel">
+            <h3 class="ov-panel__title">我的订阅</h3>
+            <p class="ov-panel__plan">{{ memberPlanName }}</p>
+            <p v-if="resetDayText" class="ov-panel__line">每月到期日 {{ resetDayText }} 日</p>
+            <p v-if="expiryDateDash" class="ov-panel__line">
+              将在 {{ expiryDateDash }}<template v-if="expiryTimeText"> {{ expiryTimeText }}</template> 到期
+            </p>
+            <RouterLink class="ov-btn ov-btn--ghost ov-panel__btn" to="/game/account/subscribe">查看订阅详情</RouterLink>
+          </div>
+          <div class="ov-panel">
+            <h3 class="ov-panel__title">最近观看</h3>
+            <RouterLink
+              v-if="recentItem"
+              class="ov-recent"
+              :to="{ name: 'media-detail', params: { id: recentItem.id } }"
+            >
+              <span class="ov-recent__thumb">
+                <img v-if="recentImage" :src="recentImage" alt="" loading="lazy" />
+              </span>
+              <span class="ov-recent__main">
+                <span class="ov-recent__name">{{ recentTitle }}</span>
+                <span v-if="recentSub" class="ov-recent__sub">{{ recentSub }}</span>
+                <span class="ov-recent__bar"><i :style="{ width: `${recentProgress}%` }"></i></span>
+                <span class="ov-recent__meta">
+                  <span>{{ recentProgress }}%</span>
+                  <span v-if="recentRemaining">剩余 {{ recentRemaining }}</span>
+                </span>
+              </span>
+            </RouterLink>
+            <p v-else class="ov-recent__empty">还没有观看记录，去片库挑一部好片吧。</p>
+          </div>
+        </section>
+      </div>
+
       <!-- 桌面双栏：左会员卡（有效期＋自动续费），右本月流量。
            窄屏改成上下排，不把右栏裁出视口。没有月流量额度时右栏用真实剩余天数，不写假的 GB。 -->
       <div class="ov-hero">
@@ -257,11 +385,13 @@ import ServerLinesSheet from '@/components/profile/ServerLinesSheet.vue'
 import DanmuApiSheet from '@/components/profile/DanmuApiSheet.vue'
 import {
   embyApi, subscriptionApi,
-  type AccountCard,
+  type AccountCard, type PortalResumeItem,
 } from '@/api'
+import { imageAuthUrl, ticksToSeconds } from '@/api/emby'
+import { subAccountsApi, type SubAccountManagement } from '@/api/subAccounts'
 import { walletApi, type WalletInfo } from '@/api/wallet'
 import {
-  deviceApi,
+  deviceApi, inviteApi,
   type MyDevice, type MyDevicesResponse,
 } from '@/api/economy'
 import { useUserStore } from '@/stores/user'
@@ -352,6 +482,111 @@ async function loadWallet() {
     if (res && res.wallet_enabled !== false) walletInfo.value = res
   } catch { /* 钱包接口失败整卡不渲染 */ }
 }
+
+// ── 桌面端概览新布局（2026-12-08 批 B 第 9 项：照参考站桌面账户页）──
+// 问候 H1 / 深渐变会员大卡 / 四张小白卡 / “我的订阅”与“最近观看”两栏 /
+// 黄色提醒条；仅 ≥769px 显示（.ov-desk 类），移动端与参考一致、无问候
+// 语与小卡，保留原 .ov-hero 布局不动。
+/** 问候语：按小时分段；11:00 起“下午好”（参考站 11:11 实测为“下午好”） */
+const greetingText = computed(() => {
+  const h = new Date().getHours()
+  if (h >= 5 && h < 9) return '早上好'
+  if (h >= 9 && h < 11) return '上午好'
+  if (h >= 11 && h < 18) return '下午好'
+  if (h >= 18 && h < 24) return '晚上好'
+  return '夜深了'
+})
+/** 到期“YYYY-MM-DD”（参考站文案形态）与时刻“HH:mm” */
+const expiryDateDash = computed(() => {
+  const d = activeSub.value?.end_date
+  return d ? d.slice(0, 10) : ''
+})
+const expiryTimeText = computed(() => {
+  const m = activeSub.value?.end_date?.match(/T(\d{2}):(\d{2})/)
+  return m ? `${m[1]}:${m[2]}` : ''
+})
+/** 每月到期日：取订阅到期日的当月日（参考站“每月到期日 18 日”） */
+const resetDayText = computed(() => {
+  const d = activeSub.value?.end_date
+  return d ? String(Number(d.slice(8, 10))) : ''
+})
+/** 子账号（/api/user/sub-accounts：limit/used；失败留 null） */
+const subAccounts = ref<SubAccountManagement | null>(null)
+async function loadSubAccounts() {
+  try {
+    subAccounts.value = await subAccountsApi.get()
+  } catch { /* 子账号接口失败：大卡子账号项显示 — */ }
+}
+/** 邀请返利累计（inviteApi.myCode：rebate_totals.credited，美元字符串） */
+const inviteRebate = ref<string | null>(null)
+async function loadInviteRebate() {
+  try {
+    const info = await inviteApi.myCode()
+    inviteRebate.value = info?.rebate_totals?.credited ?? null
+  } catch { /* 邀请接口失败：小卡金额显示 — */ }
+}
+/** 最近观看（embyApi.getResume：取第一条，与片库首页同一只读口） */
+const recentItem = ref<PortalResumeItem | null>(null)
+async function loadRecentWatch() {
+  try {
+    const res = await embyApi.getResume(1)
+    recentItem.value = res?.items?.[0] ?? null
+  } catch { /* 最近观看失败：显示空态 */ }
+}
+/** 大卡右侧三项统计：剩余流量 / 设备 / 子账号（全部真实数据） */
+const heroTrafficValue = computed(() => `剩余 ${trafficRemainGb.value}`)
+const heroTrafficSub = computed(() => {
+  const kind = (subAccounts.value?.limit ?? 0) > 0 ? '团队流量' : '月流量'
+  return `${kind} ${trafficQuotaText.value}（${trafficResetText.value}重置）`
+})
+const heroDeviceText = computed(() => {
+  const d = devicesData.value
+  if (!d) return '—'
+  return d.limit > 0 ? `${d.active_count} / ${d.limit} 台` : `${d.active_count} 台`
+})
+const heroSubAccountText = computed(() => {
+  const s = subAccounts.value
+  if (!s) return '—'
+  return s.limit > 0 ? `${s.used}/${s.limit} 个` : '—'
+})
+/** 四张小卡数值 */
+const walletCardValue = computed(() => (walletInfo.value ? `$${walletInfo.value.balance}` : '—'))
+const inviteCardValue = computed(() => (inviteRebate.value == null ? '—' : `$${inviteRebate.value}`))
+/** 最近观看卡：标题 / 副文（年份 · S/E · 集名）/ 进度 / 剩余时长 */
+const recentTitle = computed(() => {
+  const m = recentItem.value
+  return m ? (m.series_name || m.name) : ''
+})
+const recentSub = computed(() => {
+  const m = recentItem.value
+  if (!m) return ''
+  const parts: string[] = []
+  if (m.year) parts.push(String(m.year))
+  if (m.type === 'series' && m.season_number != null && m.episode_number != null) {
+    parts.push(`S${m.season_number} E${m.episode_number}`)
+  }
+  if (m.episode_name) parts.push(m.episode_name)
+  return parts.join(' · ')
+})
+const recentProgress = computed(() => {
+  const p = recentItem.value?.progress
+  return typeof p === 'number' ? Math.min(99, Math.max(0, Math.round(p))) : 0
+})
+const recentImage = computed(() => {
+  const m = recentItem.value
+  return m?.poster_url ? imageAuthUrl(m.poster_url, 640) : ''
+})
+/** 剩余时长“X小时Y分”（参考站“剩余 1小时32分”形态） */
+const recentRemaining = computed(() => {
+  const m = recentItem.value
+  if (!m?.duration_ticks || !m.position_ticks) return ''
+  const s = Math.max(0, Math.floor(ticksToSeconds(m.duration_ticks - m.position_ticks)))
+  const h = Math.floor(s / 3600)
+  const min = Math.floor((s % 3600) / 60)
+  if (h > 0) return `${h}小时${min}分`
+  if (min > 0) return `${min}分`
+  return `${s}秒`
+})
 
 // ── 自动续费开关（后端 backend/auto_renew.py 引擎真扣款） ──
 const autoRenewBusy = ref(false)
@@ -461,6 +696,9 @@ onMounted(() => {
   void loadTraffic()
   void loadDevices()
   void loadWallet()
+  void loadSubAccounts()
+  void loadInviteRebate()
+  void loadRecentWatch()
 
 })
 </script>
@@ -666,6 +904,309 @@ onMounted(() => {
 }
 .ov-btn:active {
   opacity: 0.8;
+}
+
+/* ── 桌面端概览新布局（2026-12-08 批 B 第 9 项）──
+   .ov-desk 默认不显示（移动端与参考一致）；≥769px 显示，桌面端
+   .ov-hero 隐藏（会员卡＋流量＋双按钮由新布局承接）。 */
+.ov-desk { display: none; }
+@media (min-width: 769px) {
+  .ov-desk { display: block; }
+  .ov-hero { display: none; }
+}
+
+/* 问候头：H1 约 36px＋副标题，右侧两按钮 */
+.ov-greet {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 10px 0 20px;
+}
+.ov-greet__title {
+  margin: 0;
+  font-size: 36px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.ov-greet__sub {
+  margin: 8px 0 0;
+  font-size: 15px;
+  color: rgba(255, 255, 255, 0.62);
+}
+html[data-theme='light'] .ov-greet__sub { color: #55575c; }
+.ov-greet__actions {
+  display: flex;
+  gap: 10px;
+  flex: none;
+  padding-bottom: 2px;
+}
+.ov-greet__actions .ov-btn { flex: none; }
+/* 次级钮：透明底＋细边（本页新增，供问候头与“我的订阅”卡用） */
+.ov-btn--ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: inherit;
+  box-shadow: none;
+}
+/* 深卡上的白钮（本页新增，供深渐变会员大卡用；面板恒深色，两主题同色） */
+.ov-btn--light {
+  background: #ffffff;
+  border-color: transparent;
+  color: #111111;
+  box-shadow: var(--ax-shadow-soft);
+}
+
+/* 深渐变会员大卡：约 280 高、内容区满宽（壳内上限约 1000px，
+   参考约 1280×280 受壳宽所限达不到，见回传）；左套餐区＋右三项统计 */
+.ov-plan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 32px;
+  min-height: 280px;
+  padding: 36px 40px;
+  border-radius: 24px;
+  background: linear-gradient(120deg, #14161f 0%, #232742 55%, #37305a 100%);
+  color: #ffffff;
+  box-shadow: var(--ax-shadow-soft);
+}
+.ov-plan__left { min-width: 0; }
+.ov-plan__name {
+  margin: 0;
+  font-size: 28px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+.ov-plan__badge {
+  display: inline-block;
+  margin-left: 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  font-size: 12px;
+  font-weight: var(--ax-fw-semibold);
+  vertical-align: middle;
+}
+.ov-plan__line {
+  margin: 10px 0 0;
+  font-size: 15px;
+  color: rgba(255, 255, 255, 0.72);
+}
+.ov-plan__actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 22px;
+}
+.ov-plan__actions .ov-btn { flex: none; }
+.ov-plan__renew {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.72);
+}
+/* 深卡上的开关在浅色主题下仍走深色面配色（面板恒深色） */
+html[data-theme='light'] .ov-plan .ov-switch { background: rgba(255, 255, 255, 0.18); }
+html[data-theme='light'] .ov-plan .ov-switch--on { background: #e8e8ec; }
+.ov-plan__stats {
+  display: flex;
+  gap: 40px;
+  flex: none;
+  align-items: center;
+}
+.ov-plan__stat { display: flex; flex-direction: column; gap: 6px; }
+.ov-plan__stat-value {
+  font-size: 28px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ov-plan__stat-sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+}
+
+/* 黄色提醒条（参考站固定文案，见模板注释） */
+.ov-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 14px 20px;
+  border-radius: 14px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 15px;
+  font-weight: var(--ax-fw-medium);
+}
+.ov-alert__btn {
+  flex: none;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: none;
+  background: #f59e0b;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: var(--ax-fw-semibold);
+  cursor: pointer;
+}
+.ov-alert__btn:active { opacity: 0.85; }
+
+/* 四张小白卡：约 150 高，四列均分 */
+.ov-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.ov-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 150px;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--paper-card);
+  border: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+  box-shadow: var(--ax-shadow-soft);
+}
+.ov-card__title { font-size: 14px; color: rgba(255, 255, 255, 0.62); }
+html[data-theme='light'] .ov-card__title { color: #55575c; }
+.ov-card__value {
+  font-size: 24px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-card__link {
+  margin-top: auto;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.62);
+}
+html[data-theme='light'] .ov-card__link { color: #55575c; }
+
+/* 两栏：“我的订阅”与“最近观看” */
+.ov-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.ov-panel {
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--paper-card);
+  border: 1px solid var(--line);
+  box-shadow: var(--ax-shadow-soft);
+}
+.ov-panel__title {
+  margin: 0 0 14px;
+  font-size: 18px;
+  font-weight: var(--ax-fw-bold);
+}
+.ov-panel__plan {
+  margin: 0;
+  font-size: 20px;
+  font-weight: var(--ax-fw-extrabold);
+}
+.ov-panel__line {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.62);
+}
+html[data-theme='light'] .ov-panel__line { color: #55575c; }
+.ov-panel__btn { margin-top: 18px; }
+/* 最近观看卡：16:9 缩略图＋标题/副文＋进度条＋“X% / 剩余 …” */
+.ov-recent {
+  display: flex;
+  gap: 14px;
+  color: inherit;
+  text-decoration: none;
+}
+.ov-recent__thumb {
+  flex: none;
+  width: 160px;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+.ov-recent__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ov-recent__main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 6px;
+}
+.ov-recent__name {
+  font-size: 16px;
+  font-weight: var(--ax-fw-bold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-recent__sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-theme='light'] .ov-recent__sub { color: #55575c; }
+.ov-recent__bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+html[data-theme='light'] .ov-recent__bar { background: #e8e8ea; }
+.ov-recent__bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #ffffff;
+}
+html[data-theme='light'] .ov-recent__bar i { background: #111111; }
+.ov-recent__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
+}
+html[data-theme='light'] .ov-recent__meta { color: #55575c; }
+.ov-recent__empty {
+  margin: 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.62);
+}
+html[data-theme='light'] .ov-recent__empty { color: #55575c; }
+
+/* 移动端对照（2026-12-08 批 B Check）：流量大数字 58px → 约 64px；
+   双胶囊按钮高 42px → 40px、定宽约 116px 居中（参考约 116×40） */
+@media (max-width: 768px) {
+  .ov-quota__big { font-size: 64px; }
+  .ov-actions { justify-content: center; }
+  .ov-actions .ov-btn { flex: none; width: 116px; height: 40px; min-height: 40px; }
 }
 
 /* 平面段：标题 26/700＋发丝线 */

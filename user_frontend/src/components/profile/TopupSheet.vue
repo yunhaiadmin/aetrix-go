@@ -939,4 +939,27 @@ html[data-theme='light'] .tp-err { color: #dc2626; }
 }
 .tp-note { margin: 12px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--tq-dim); }
 .tp-note--lead { margin-top: 14px; font-size: 13.5px; }
+
+/* 移动端底部弹出层（2026-12-08 批 B 第 13 项）：居中对话框 → 白色底部
+   弹出层（约 375 宽、顶圆角 25）；桌面端保持居中对话框 */
+@media (max-width: 768px) {
+  .tp-mask {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .tp-sheet {
+    width: min(480px, calc(100% - 18px));
+    max-width: 480px;
+    margin: 0 auto;
+    max-height: 92dvh;
+    border-radius: 25px 25px 0 0;
+    animation: tp-sheet-up 0.28s cubic-bezier(0.32, 0.72, 0.28, 1) both;
+  }
+  /* 金额胶囊约 62×45（flex 均分，375 宽下约 60×45） */
+  .tp-tier { padding: 12px 0; }
+}
+@keyframes tp-sheet-up {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
 </style>
