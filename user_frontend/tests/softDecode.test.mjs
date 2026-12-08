@@ -26,7 +26,10 @@ const {
   mseMimeCandidates,
   SOFTDECODE_MSE_ENABLED,
   SOFT_START_TIMEOUT_MS,
+  SOFT_FIRST_FRAME_TIMEOUT_MS,
   SOFT_4K_BLOCK_MESSAGE,
+  SOFT_4K_BLOCK_MESSAGE_DESKTOP,
+  soft4kBlockMessage,
 } = await import('../src/utils/softDecode.ts')
 
 let passed = 0
@@ -548,6 +551,30 @@ check(
   SOFT_4K_BLOCK_MESSAGE,
   '这部片子是 4K 画质，手机浏览器放不动，请用客户端 App 观看',
 )
+check(
+  'gate: desktop block message copy',
+  SOFT_4K_BLOCK_MESSAGE_DESKTOP,
+  '这部片子是 4K 画质，当前浏览器放不动，请用客户端 App 观看',
+)
+// --- 批 D 第 19 项：护栏文案按设备分流（桌面不说“手机浏览器”）---
+check('gate: block message ios => mobile copy', soft4kBlockMessage('ios'), SOFT_4K_BLOCK_MESSAGE)
+check(
+  'gate: block message android => mobile copy',
+  soft4kBlockMessage('android'),
+  SOFT_4K_BLOCK_MESSAGE,
+)
+check(
+  'gate: block message windows => desktop copy',
+  soft4kBlockMessage('windows'),
+  SOFT_4K_BLOCK_MESSAGE_DESKTOP,
+)
+check('gate: block message mac => desktop copy', soft4kBlockMessage('mac'), SOFT_4K_BLOCK_MESSAGE_DESKTOP)
+check(
+  'gate: block message other => desktop copy',
+  soft4kBlockMessage('other'),
+  SOFT_4K_BLOCK_MESSAGE_DESKTOP,
+)
+check('first frame deadline default', SOFT_FIRST_FRAME_TIMEOUT_MS, 45000)
 
 // --- 弹幕软解门控恢复契约（回退 #258 的软解放行，恢复 cb93c074 口径）---
 // #258 给软解路径放行了弹幕层，与 4K 崩溃同批上线；先回退到软解下
@@ -588,7 +615,7 @@ check(
 )
 check(
   'player shows gate block message on the notice card',
-  wpvSrc.includes('SOFT_4K_BLOCK_MESSAGE'),
+  wpvSrc.includes('noticeText.value = soft4kBlockMessage(detectDevice().platform)'),
   true,
 )
 

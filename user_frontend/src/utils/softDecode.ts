@@ -23,6 +23,7 @@ import {
   type DecodeStreamLike,
   type DecodeVerdict,
 } from './decodeSupport'
+import type { DevicePlatform } from './deviceDetect'
 
 /** 软解覆盖的视频编码（归一化后） */
 export const SOFT_VIDEO_CODECS = new Set(['hevc', 'h264', 'av1', 'vp9'])
@@ -108,6 +109,25 @@ export const SOFT_4K_MIN_HEIGHT = 2160
 /** 护栏命中时提示卡的文案（人话，指出路：客户端 App 自带解码） */
 export const SOFT_4K_BLOCK_MESSAGE =
   '这部片子是 4K 画质，手机浏览器放不动，请用客户端 App 观看'
+
+/**
+ * 桌面端同款文案：桌面浏览器走到同一分支时（云端浏览器缺 HEVC
+ * 解码器、或真机桌面 Chrome 判 unsupported），原句里的“手机浏览器”
+ * 是错的（2026-12-08 Check 批 D 第 19 项）。移动端保持原句不动。
+ */
+export const SOFT_4K_BLOCK_MESSAGE_DESKTOP =
+  '这部片子是 4K 画质，当前浏览器放不动，请用客户端 App 观看'
+
+/**
+ * 护栏文案按设备分流（纯函数，调用方传 detectDevice() 的 platform）：
+ * iOS/Android 走手机版文案，其余（Windows/Mac/未知）走桌面版。
+ * 3 个调用点共用的 showSoft4kBlocked() 只在这里选一次文案。
+ */
+export function soft4kBlockMessage(platform: DevicePlatform): string {
+  return platform === 'ios' || platform === 'android'
+    ? SOFT_4K_BLOCK_MESSAGE
+    : SOFT_4K_BLOCK_MESSAGE_DESKTOP
+}
 
 export interface SoftResolutionGateResult {
   blocked: boolean
@@ -1241,6 +1261,19 @@ export interface SoftPlayerHandle {
  */
 export const SOFT_START_TIMEOUT_MS = 90000
 
+/**
+ * load()+play() 落定后等首帧的 deadline（毫秒）。起播守卫只 race
+ * load()+play()，play() 落定后 finally 即撤 timer；首帧等待本身
+ * 没有任何 deadline——2026-12-08 移动端 Check（V3）：1080p wasm 路
+ * 卡在“正在分析容器（mkv）”60 秒无画面、无错误、无回落。45 秒是
+ * load 后首帧的宽限：冷起播的分析本身已走完（load 已返回），首帧
+ * 只剩解码+渲染，正常几秒内到；慢中继也应在这个窗口内出首帧。
+ * 超时走既有 failOnce/onError（调用方中途失败收口），不另立回落；
+ * 与 90 秒守卫（已撤）、原生路径 30 秒判死闸（原生路不用本函数）
+ * 均不重叠。只为单测取小值可经 options.firstFrameTimeoutMs 覆盖。
+ */
+export const SOFT_FIRST_FRAME_TIMEOUT_MS = 45000
+
 /** 软解外挂字幕轨：与原生 <track> 同源的文本字幕（DeliveryUrl） */
 export interface SoftSubtitleTrack {
   /** Emby 字幕流 Index（视图选轨口径） */
@@ -1294,6 +1327,8 @@ export interface CreateSoftPlayerOptions {
   ext?: string
   /** 首帧/起播超时（毫秒）：wasm 下载 + 分析超了就判失败回落，不干等 */
   startTimeoutMs?: number
+  /** 首帧 deadline（毫秒）：load()+play() 落定后仍无首帧即判失败回落；缺省 SOFT_FIRST_FRAME_TIMEOUT_MS；只为单测取小值 */
+  firstFrameTimeoutMs?: number
   /** seek 看门狗单次超时（毫秒），缺省 SOFT_SEEK_TIMEOUT_MS；超时先自动重试一次，仍无结果才判失败 */
   seekTimeoutMs?: number
   /** seek 到达后确认恢复的窗口（毫秒），缺省 SOFT_SEEK_RESUME_MS */
@@ -1490,9 +1525,29 @@ export async function createSoftPlayer(
   // 取流地址先过软解口径：直链（302 跳跨源）换中继，fetch 才读得到
   const playUrl = await resolveSoftDecodeUrl(url)
   let errorReported = false
+  // 首帧 deadline 计时（load 后首帧无兜底缺口，见
+  // SOFT_FIRST_FRAME_TIMEOUT_MS）：起播 race 落定后才武装；首帧
+  // 一到、任何失败、实例销毁时撤防。noteFirstVideo 是首帧信号的
+  // 唯一出口：三处发射点（firstVideoRendered、MSE playing/played、
+  // MSE 首个推进的 time）都经它中转，同一实例只回调一次——调用
+  // 方 onFirstVideo 本身幂等（phase 判定＋seekDone 门），只调一次
+  // 在其契约内。
+  let firstFrameTimer: ReturnType<typeof setTimeout> | undefined
+  let firstVideoSeen = false
+  const clearFirstFrameTimer = () => {
+    if (firstFrameTimer) clearTimeout(firstFrameTimer)
+    firstFrameTimer = undefined
+  }
+  const noteFirstVideo = () => {
+    if (firstVideoSeen) return
+    firstVideoSeen = true
+    clearFirstFrameTimer()
+    hooks.onFirstVideo()
+  }
   const failOnce = (message: string) => {
     if (errorReported) return
     errorReported = true
+    clearFirstFrameTimer()
     // 失败必须留痕：原始错误进控制台，调用方再翻成人话上提示卡
     console.error('[softDecode] 软解失败:', message)
     hooks.onError(message)
@@ -1664,7 +1719,7 @@ export async function createSoftPlayer(
     }
   }
 
-  player.on('firstVideoRendered', () => hooks.onFirstVideo())
+  player.on('firstVideoRendered', noteFirstVideo)
   // MSE 首帧补发（2026-12-08 真机事故：《疾风劲草》S01E01 4K 走 MSE
   // 管线时，视频帧由浏览器经 MSE 硬解渲染，不走 libmedia 视频渲染
   // 器，'firstVideoRendered' 永不触发，准备卡（只看 phase）就永远
@@ -1680,7 +1735,7 @@ export async function createSoftPlayer(
     const fireMseFirstVideoOnPlaying = () => {
       if (msePlayingFired) return
       msePlayingFired = true
-      hooks.onFirstVideo()
+      noteFirstVideo()
     }
     player.on('playing', fireMseFirstVideoOnPlaying)
     player.on('played', fireMseFirstVideoOnPlaying)
@@ -1695,7 +1750,7 @@ export async function createSoftPlayer(
       }
       if (ms > lastTimeMs && !mseTimeFired) {
         mseTimeFired = true
-        hooks.onFirstVideo()
+        noteFirstVideo()
       }
       lastTimeMs = ms
     })
@@ -1977,6 +2032,18 @@ export async function createSoftPlayer(
     if (vetoTimer) clearInterval(vetoTimer)
   }
 
+  // 首帧 deadline（V3 缺口）：起播 race 只保 load()+play() 落定，
+  // 落定后首帧再也不来时旧代码无限卡在准备态。race 落定后若首帧
+  // 还没到就武装一个定时器，超时走 failOnce/onError（调用方中途
+  // 失败收口）；首帧已到（race 内已渲染）则不武装。90 秒守卫已撤，
+  // 不重叠、不重复触发（failOnce 自带一次门）。
+  if (!firstVideoSeen) {
+    const firstFrameTimeoutMs = options.firstFrameTimeoutMs ?? SOFT_FIRST_FRAME_TIMEOUT_MS
+    firstFrameTimer = setTimeout(() => {
+      failOnce('soft decode first frame timeout')
+    }, firstFrameTimeoutMs)
+  }
+
   // 音频解锁首试（仅 wasm 管线；MSE 管线音频走 <video> 元素、与
   // AudioContext 无关）：先补一次（恰在手势窗口内就直接解开）；
   // 仍被拦住则经 onAudioBlocked 让调用方提示用户点画面——点按
@@ -2047,6 +2114,7 @@ export async function createSoftPlayer(
     destroy: async () => {
       playerDestroyed = true
       subtitleDestroyed = true
+      clearFirstFrameTimer()
       stopStatsPolling()
       seekGuard.dispose()
       stopSeekPoll()

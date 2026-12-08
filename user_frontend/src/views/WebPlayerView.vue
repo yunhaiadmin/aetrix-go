@@ -418,6 +418,7 @@ import {
   isAudioTranscodeSource,
   isHlsUrl,
 } from '@/utils/audioTranscode'
+import { detectDevice } from '@/utils/deviceDetect'
 import {
   createSoftPlayer,
   fetchSoftDecodeEnabled,
@@ -427,10 +428,10 @@ import {
   probeSoftMseSupport,
   shouldMseSeekRoute,
   shouldSoftDecode,
+  soft4kBlockMessage,
   softDecodePipelineDecision,
   softDecodeResolutionGate,
   SOFTDECODE_MSE_ENABLED,
-  SOFT_4K_BLOCK_MESSAGE,
   type SoftPlayerHandle,
   type SoftSubtitleTrack,
 } from '@/utils/softDecode'
@@ -1995,7 +1996,8 @@ function showSoft4kBlocked(source: EmbyMediaSource, verdict: DecodeVerdict): voi
   const alt = findPlayableAlt(source.Id)
   decodeVerdict.value = verdict
   decodeAlt.value = alt || null
-  noticeText.value = SOFT_4K_BLOCK_MESSAGE
+  // 文案按设备分流（Check 批 D 第 19 项）：桌面端不说“手机浏览器”。
+  noticeText.value = soft4kBlockMessage(detectDevice().platform)
   phase.value = 'unsupported'
 }
 
