@@ -44,7 +44,9 @@ func TestAudioTranscodeEligible(t *testing.T) {
 		{"AC3", "mkv", "h264", "ac3", true},
 		{"DDP 归一为 EAC3", "mkv", "h264", "ddp", true},
 		{"DTS-HD 归一为 DTS", "mkv", "h264", "dtshd", true},
-		{"HEVC 画面也可（只转音频）", "mkv", "hevc", "eac3", true},
+		{"HEVC 不进 HLS-TS（Safari 不解 TS 里的 HEVC）", "mkv", "hevc", "eac3", false},
+		{"AV1 不进 HLS-TS", "mkv", "av1", "eac3", false},
+		{"VP9 不进 HLS-TS", "mkv", "vp9", "eac3", false},
 		{"AAC 不必转", "mkv", "h264", "aac", false},
 		{"MP3 不必转", "mkv", "h264", "mp3", false},
 		{"Opus 不必转", "mkv", "h264", "opus", false},
@@ -79,19 +81,19 @@ func TestAudioTranscodeEligible(t *testing.T) {
 		t.Errorf("default audio AAC: eligible=true, want false")
 	}
 	src["DefaultAudioStreamIndex"] = 2
-	ord, ok := audioTranscodeEligible(src)
+	idx, ok := audioTranscodeEligible(src)
 	if !ok {
 		t.Errorf("default audio EAC3: eligible=false, want true")
 	}
-	if ord != 1 {
-		t.Errorf("default audio EAC3: ordinal=%d, want 1 (second audio stream)", ord)
+	if idx != 2 {
+		t.Errorf("default audio EAC3: stream index=%d, want 2 (absolute Index of the EAC3 stream)", idx)
 	}
 }
 
 func TestAudioTranscodePlaylistURL(t *testing.T) {
 	got, ok := audioTranscodePlaylistURL(
 		"/emby/Videos/guid123/stream.mkv?static=true&MediaSourceId=guid123&api_key=k&uid=1&exp=2&sign=s",
-		"guid123", 0)
+		"guid123", 1)
 	if !ok {
 		t.Fatalf("playlist URL build failed")
 	}
@@ -100,7 +102,7 @@ func TestAudioTranscodePlaylistURL(t *testing.T) {
 	}
 	for _, want := range []string{
 		"MediaSourceId=guid123%3Aaudio_transcode",
-		"audio_index=0",
+		"audio_index=1",
 		"api_key=k",
 		"sign=s",
 		"static=true",
@@ -123,8 +125,8 @@ func TestAudioTranscodePlaylistURL(t *testing.T) {
 
 func TestBuildAudioTranscodeSource(t *testing.T) {
 	base := audioTranscodeTestSource("mkv", "h264", "eac3", 1)
-	playlist := "/emby/Videos/guid123/audio-transcode.m3u8?static=true&MediaSourceId=guid123%3Aaudio_transcode&audio_index=0&api_key=k"
-	got := buildAudioTranscodeSource(base, "guid123", playlist, 0)
+	playlist := "/emby/Videos/guid123/audio-transcode.m3u8?static=true&MediaSourceId=guid123%3Aaudio_transcode&audio_index=1&api_key=k"
+	got := buildAudioTranscodeSource(base, "guid123", playlist, 1)
 	if got["Id"] != "guid123:audio_transcode" {
 		t.Errorf("Id=%v", got["Id"])
 	}
@@ -203,7 +205,7 @@ func TestAudioTranscodeFingerprint(t *testing.T) {
 		t.Errorf("fingerprint unstable: %q vs %q", a, b)
 	}
 	if audioTranscodeFingerprint("guid123", 1, "drive:abc") == a {
-		t.Errorf("different audio ordinal: same fingerprint")
+		t.Errorf("different audio stream index: same fingerprint")
 	}
 	if audioTranscodeFingerprint("guid123", 0, "drive:xyz") == a {
 		t.Errorf("different source: same fingerprint")
