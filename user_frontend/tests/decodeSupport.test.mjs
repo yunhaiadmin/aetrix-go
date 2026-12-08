@@ -15,7 +15,7 @@ globalThis.document = {
   createElement: () => ({ canPlayType: (mime) => fakeAnswer(mime) }),
 }
 
-const { probeDecode, probeDecodeSync } = await import(
+const { isVideoTranscodeable, probeDecode, probeDecodeSync } = await import(
   '../src/utils/decodeSupport.ts'
 )
 const { shouldSoftDecode } = await import('../src/utils/softDecode.ts')
@@ -142,3 +142,28 @@ fakeAnswer = (mime) => (mime.includes('ec-3') ? '' : 'maybe')
   const v3 = probeDecodeSync(noDef)
   check('无默认轨时回落首轨', v3.status, 'supported')
 }
+
+// ---- 音频转码门禁：只看视频编码，不看容器（2026-12-08 真机事故） ----
+// Safari 对 video/x-matroska 的 canPlayType 恒回 ""，MKV 的视频侧
+// 与音频侧会被同时判坏；门禁若用 verdict.badVideo，MKV+H264+EAC3
+// 永走不进转码分支。isVideoTranscodeable 只认编码本身。
+{
+  // 事故原型：MKV+H264+EAC3（《香肠派对》S01E01）必须可走转码。
+  check('MKV+H264+EAC3 可转码', isVideoTranscodeable(src('mkv', 'h264', 'eac3')), true)
+  // 平台级无解的视频编码不可转码（转码源不转视频）。
+  check('MKV+MPEG-2 不可转码', isVideoTranscodeable(src('mkv', 'mpeg2video', 'eac3')), false)
+  // 同编码换 mp4 容器同样可转码（门禁与容器无关）。
+  check('MP4+H264+EAC3 可转码', isVideoTranscodeable(src('mp4', 'h264', 'eac3')), true)
+  // 音频编码不影响视频侧判断：服务端转码资格内的音频都可。
+  check('H264+TrueHD 可转码', isVideoTranscodeable(src('mkv', 'h264', 'truehd')), true)
+  check('H264+DTS 可转码', isVideoTranscodeable(src('mkv', 'h264', 'dts')), true)
+  check('H264+AC3 可转码', isVideoTranscodeable(src('mkv', 'h264', 'ac3')), true)
+  // 无视频轨不可转码。
+  check('无视频轨不可转码', isVideoTranscodeable(src('mkv', null, 'eac3')), false)
+  // 其他可转码编码：HEVC/AV1/VP9/VP8。
+  check('MKV+HEVC 可转码', isVideoTranscodeable(src('mkv', 'hevc', 'eac3')), true)
+  check('MKV+AV1 可转码', isVideoTranscodeable(src('mkv', 'av1', 'eac3')), true)
+  check('MKV+VP9 可转码', isVideoTranscodeable(src('mkv', 'vp9', 'eac3')), true)
+}
+
+console.log(`\n共 ${passed} 项全过`)

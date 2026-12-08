@@ -407,6 +407,7 @@ import {
 } from '@/api/danmaku'
 import { validatePlayLine } from '@/composables/usePlayLines'
 import {
+  isVideoTranscodeable,
   probeDecode,
   probeDecodeSync,
   type DecodeVerdict,
@@ -1563,11 +1564,13 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   if (verdict?.status === 'unsupported' && (verdict.badVideo || verdict.badAudio)) {
     // 音频转码兜底（2026-12-08 用户亲点“开”）：只坏音频（画面能解）
     // 时，服务端转码源（HLS：画面原码 + AAC）优先于 wasm 软解——
-    // 软解 1080p 在 iOS 上是半速的根因，硬解才有满速。画面也坏
-    // 时不适用（转码源不转视频），维持原路；浏览器播不了 HLS
-    // 或转码源探测未过时 findAudioTranscodeAlt 返回 null，同样
-    // 维持原路。
-    if (verdict.badAudio && !verdict.badVideo) {
+    // 软解 1080p 在 iOS 上是半速的根因，硬解才有满速。门禁按视频
+    // “编码”可转码判断，不按 verdict.badVideo：Safari 对 MKV 容器
+    // 的 canPlayType 恒回 ""，badVideo 会把所有 MKV 都判坏、转码
+    // 分支永假（2026-12-08 真机事故）。画面也坏时不适用（转码源
+    // 不转视频），维持原路；浏览器播不了 HLS 或转码源探测未过时
+    // findAudioTranscodeAlt 返回 null，同样维持原路。
+    if (verdict.badAudio && isVideoTranscodeable(source)) {
       const alt = findAudioTranscodeAlt(
         playbackInfo.value?.MediaSources,
         verdictCache.value,
