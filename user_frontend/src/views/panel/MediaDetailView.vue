@@ -27,7 +27,7 @@ import {
 import { embyApi, mediaSeekApi, type PortalResumeItem } from '@/api'
 import { seriesFollowApi } from '@/api/economy'
 import { fetchDanmakuWindow } from '@/api/danmaku'
-import { embeddedSubLabel, subLangLabel } from '@/utils/subtitleLabels'
+import { audioLangLabel, embeddedSubLabel, subLangLabel } from '@/utils/subtitleLabels'
 import SeriesEpisodeList from '@/components/panel/SeriesEpisodeList.vue'
 import PlayerSchemeSheet from '@/components/panel/PlayerSchemeSheet.vue'
 import DetailTopPill from '@/components/panel/DetailTopPill.vue'
@@ -138,8 +138,8 @@ async function loadResume(my: number) {
 /* 主钮三态纯判定（2026-11-18 参考站 差异定案 G-99；tests/playButtonState
    .test.mjs 抽取本段真执行，勿改段首/段尾标记、勿在本段引用段外变量）。
    判定边界：
-   ① hasResumePoint → 'resume'「继续播放」：有未看完的续播点；优先于②——
-      看到一半的那集就是续播集，不是「下一集」；
+   ① hasResumePoint → 'resume'「立即播放」（批 C 统一文案：与③同文案，
+      起播定位仍是续播点，判定本身不变）；
    ② 无续播点、已看完 ≥1 集且仍有未看集 → 'next'「播放下一集」：
       定位＝集列表顺序第一个未看集；
    ③ 其余 → 'immediate'「立即播放」：无任何观看记录，或全部看完
@@ -162,7 +162,7 @@ function playButtonKindOf(input: PlayButtonInput): PlayButtonKind {
   return 'immediate'
 }
 const PLAY_BUTTON_LABELS: Record<PlayButtonKind, string> = {
-  resume: '继续播放',
+  resume: '立即播放',
   next: '播放下一集',
   immediate: '立即播放',
 }
@@ -355,6 +355,35 @@ function fmtSize(bytes?: number | null): string {
   const gb = bytes / 1_000_000_000
   return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1_000_000))} MB`
 }
+
+/** 版本卡标题：DisplayTitle 优先；没有时按真实探测字段拼
+    「分辨率 动态范围 编码」（与弹层 versionTitle 同口径），再没有
+    才退回源名 —— 标题里须写清分辨率/编码 */
+function versionCardLabel(
+  video: { DisplayTitle?: string | null; Width?: number | null; Height?: number | null; Codec?: string | null; VideoRange?: string | null } | null | undefined,
+  name: string,
+  i: number,
+): string {
+  if (video?.DisplayTitle) return video.DisplayTitle
+  const w = video?.Width ?? 0
+  const h = video?.Height ?? 0
+  const res = w && h
+    ? h >= 2000 || w >= 3800 ? '4K' : h >= 1000 || w >= 1900 ? '1080p' : h >= 700 || w >= 1200 ? '720p' : `${h}p`
+    : ''
+  const parts = [res, rangeChipOf(video), video?.Codec ? video.Codec.toUpperCase() : ''].filter(Boolean)
+  return parts.length ? parts.join(' ') : name || `版本 ${i + 1}`
+}
+
+/** 信息表「语言」行：默认音轨的语言（中文名）；无音轨或音轨没标
+    语言时返回空，整行不渲染（不写「未标注语言」凑数） */
+const infoLang = computed(() => {
+  const src = (item.value?.MediaSources || [])[0]
+  const audios = (src?.MediaStreams || []).filter((s) => s.Type === 'Audio')
+  const dft = audios.find((s) => s.IsDefault) || audios[0]
+  const lang = (dft?.Language || '').trim()
+  return lang ? audioLangLabel(lang) : ''
+})
+
 const versionCards = computed<VersionCard[]>(() => {
   const it = item.value
   if (!it || isSeries.value) return []
@@ -368,10 +397,11 @@ const versionCards = computed<VersionCard[]>(() => {
   }
   return (it.MediaSources || []).map((s, i) => {
     const video = (s.MediaStreams || []).find((m) => m.Type === 'Video')
+    const streams = s.MediaStreams || []
     return {
       key: s.Id || String(i),
-      label: video?.DisplayTitle || s.Name || `版本 ${i + 1}`,
-      sub: s.Container ? s.Container.toUpperCase() : '',
+      label: versionCardLabel(video, s.Name || '', i),
+      sub: [audioChipOf(streams), s.Container ? s.Container.toUpperCase() : ''].filter(Boolean).join(' · '),
       size: fmtSize(s.Size),
     }
   })
@@ -687,8 +717,9 @@ watch(itemId, () => {
               {{ resumeText }}
             </p>
 
-            <!-- 按钮行高 52：主胶囊（文案三态见脚本 playButtonKindOf，
-                 G-99：继续播放/播放下一集/立即播放）+ 收藏 + 第二副钮 + 状态。
+            <!-- 按钮行高 52：主胶囊（文案见脚本 playButtonKindOf，
+                 G-99 三态判定不变；批 C 统一文案：续播与立即播放同为
+                 「立即播放」，起播定位不变）+ 收藏 + 第二副钮 + 状态。
                  第二副钮互斥状态机（2026-11-18 垃圾桶语义族定案 G-103/G-105）：
                  有观看记录→垃圾桶（移除观看记录）、无记录→追剧订阅铃铛，
                  二者永不同时出现；电影无铃铛（追剧是剧集专属），无记录时
@@ -749,9 +780,13 @@ watch(itemId, () => {
           </div>
 
           <!-- 右侧信息栏（移动端排在演职人员之后）：竖分隔线 + 键值表。
-               键集照友站：剧集＝剧名/首播/季数/类型/链接，
-               电影＝片名/原名/上映/片长/类型/链接（「最近播出」无数据面，
-               属 G-125 待定项，本批不造） -->
+               键集照友站：剧集＝剧名/年份/首播/季数/类型/语言/链接，
+               电影＝片名/原名/年份/上映/片长/类型/语言/链接（「最近播出」
+               无数据面，属 G-125 待定项，本批不造）。年份行（ProductionYear）
+               保证 PremiereDate 缺失时仍有一行日期；语言行取默认音轨语言。
+               导演标注未做：后端 peopleDTO 恒写 Type="Actor"、emby_people
+               表无人员类型列、入库只写演员（TMDB cast），前端无从分辨导演，
+               需另立后端＋入库单补数据（见 PR 描述）。 -->
           <aside class="md-rail" :class="{ 'md-rail--series': isSeries }" aria-label="条目信息">
             <h2 class="md-rail__title">{{ isSeries ? '剧集信息' : '影片信息' }}</h2>
             <dl class="md-rail__list">
@@ -763,6 +798,9 @@ watch(itemId, () => {
               </div>
               <div v-if="!isSeries && item.OriginalTitle && item.OriginalTitle !== item.Name" class="md-rail__row">
                 <dt>原名</dt><dd>{{ item.OriginalTitle }}</dd>
+              </div>
+              <div v-if="item.ProductionYear" class="md-rail__row">
+                <dt>年份</dt><dd>{{ item.ProductionYear }}</dd>
               </div>
               <div v-if="isSeries && item.PremiereDate" class="md-rail__row">
                 <dt>首播</dt><dd>{{ item.PremiereDate.slice(0, 10) }}</dd>
@@ -778,6 +816,9 @@ watch(itemId, () => {
               </div>
               <div v-if="item.Genres?.length" class="md-rail__row">
                 <dt>类型</dt><dd>{{ item.Genres.join(' / ') }}</dd>
+              </div>
+              <div v-if="infoLang" class="md-rail__row">
+                <dt>语言</dt><dd>{{ infoLang }}</dd>
               </div>
               <div v-if="tmdbId || imdbId" class="md-rail__row">
                 <dt>链接</dt>
@@ -1063,9 +1104,9 @@ watch(itemId, () => {
   color: var(--ax-s-text);
   letter-spacing: -0.01em;
 }
-/* 电影版 H1 约 56px 特粗 */
+/* 电影版 H1 与剧集同为 40px（批 C：参考站详情标题约 40px） */
 .md-title--movie {
-  font-size: 56px;
+  font-size: 40px;
 }
 .md-wrap > .md-title {
   margin-top: 8px;

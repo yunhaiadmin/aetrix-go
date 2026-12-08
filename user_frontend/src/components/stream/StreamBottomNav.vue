@@ -5,15 +5,16 @@
  * 两个液态玻璃块（blur 24px、radius 28）：
  * ①主胶囊 4 页签（首页/电影/剧集/收藏），图标 22px 在上、文字在下，
  *   激活 = 文字转强色 + 图标 strokeWidth 2.2（未激活 1.8）+ 背后白 10% 滑块跟随；
- * ②独立搜索块 56×56，点开全屏搜索层（bg/80 + backdrop-blur-xl，仅手机版）；
- *   搜索层空输入时同样有「猜你想看」（与桌面顶栏共用 useGuessRecommendations
- *   的同一份 5 条，点卡进详情）。
+ * ②独立搜索块 56×56，点开白色搜索弹窗（遮罩 + 顶部白卡，批 C 参考站
+ *   形态，仅手机版）；搜索框 55 高 +「取消」文字钮，空输入时卡内嵌
+ *   「猜你想看」（与桌面顶栏共用 useGuessRecommendations 的同一份 5 条，
+ *   点卡进详情）。
  * 页签集合是片库面自己的导航（与全局 PanelTabbar 的五项主导航不是同一套，
  * 片库面路由下 App.vue 不再渲染 PanelTabbar，避免双坞并存）。
  */
 import { computed, defineComponent, h, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Clapperboard, Film, Heart, Search, Tv, X } from 'lucide-vue-next'
+import { Film, Heart, Search, Tv } from 'lucide-vue-next'
 import StreamGuessRow from './StreamGuessRow.vue'
 import { useGuessRecommendations } from '@/composables/useGuessRecommendations'
 
@@ -67,7 +68,7 @@ const activeIndex = computed(() => {
 
 /* 详情/搜索页不属于任何页签时滑块回首页位（与顶栏口径一致） */
 
-/* ---------- 全屏搜索层（仅手机版） ---------- */
+/* ---------- 白色搜索弹窗（仅手机版，批 C 参考站形态） ---------- */
 const searchOpen = ref(false)
 const q = ref('')
 const { guessItems, loadGuess } = useGuessRecommendations()
@@ -109,29 +110,32 @@ function submitSearch() {
       </button>
     </div>
 
-    <!-- 全屏搜索层：仅手机版（桌面走顶栏展开搜索） -->
-    <div v-if="searchOpen" class="sbn-overlay">
-      <div class="sbn-overlay__bar">
-        <Search :size="20" aria-hidden="true" />
-        <input
-          v-model="q"
-          class="sbn-overlay__input"
-          type="search"
-          placeholder="搜索电影、剧集…"
-          aria-label="搜索电影、剧集"
-          autofocus
-          @keydown.enter.prevent="submitSearch"
-        />
-        <button type="button" class="sbn-overlay__x" aria-label="关闭搜索" @click="searchOpen = false">
-          <X :size="20" />
-        </button>
+    <!-- 白色搜索弹窗：仅手机版（桌面走顶栏展开搜索）——遮罩 + 顶部白卡：
+         55 高搜索框＋「取消」文字钮；空输入时卡内嵌「猜你想看」。
+         卡内用浅色令牌覆盖，保证猜你想看的深色文字在白底可读 -->
+    <div v-if="searchOpen" class="sbn-overlay" @click.self="searchOpen = false">
+      <div class="sbn-overlay__sheet">
+        <div class="sbn-overlay__bar">
+          <Search :size="20" aria-hidden="true" />
+          <input
+            v-model="q"
+            class="sbn-overlay__input"
+            type="search"
+            placeholder="搜索电影、剧集…"
+            aria-label="搜索电影、剧集"
+            autofocus
+            @keydown.enter.prevent="submitSearch"
+          />
+          <button type="button" class="sbn-overlay__cancel" @click="searchOpen = false">
+            取消
+          </button>
+        </div>
+        <!-- 空输入：猜你想看（与桌面顶栏同一份 5 条，点卡进详情并收层） -->
+        <div v-if="!q.trim() && guessItems.length" class="sbn-overlay__guess">
+          <StreamGuessRow :items="guessItems" @select="searchOpen = false" />
+        </div>
+        <p class="sbn-overlay__hint">输入片名后按回车查看全部结果</p>
       </div>
-      <!-- 空输入：猜你想看（与桌面顶栏同一份 5 条，点卡进详情并收层） -->
-      <div v-if="!q.trim() && guessItems.length" class="sbn-overlay__guess">
-        <StreamGuessRow :items="guessItems" @select="searchOpen = false" />
-      </div>
-      <p class="sbn-overlay__hint">输入片名后按回车查看全部结果</p>
-      <p class="sbn-overlay__brand"><Clapperboard :size="16" aria-hidden="true" /> 片库搜索</p>
     </div>
   </nav>
 </template>
@@ -238,26 +242,35 @@ function submitSearch() {
 .sbn-search-btn:active {
   scale: var(--ax-press-scale);
 }
-/* 全屏搜索层：bg-canvas/80 + backdrop-blur-xl */
+/* 白色搜索弹窗（批 C 参考站形态）：遮罩 + 顶部白卡 */
 .sbn-overlay {
   position: fixed;
   inset: 0;
   z-index: 70;
-  padding: calc(env(safe-area-inset-top) + 18px) 16px 16px;
-  background: color-mix(in srgb, var(--ax-s-bg) 80%, transparent);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  padding: calc(env(safe-area-inset-top) + 12px) 12px 16px;
+  background: rgba(0, 0, 0, 0.45);
+}
+/* 白卡：实色白底；卡内令牌覆盖为浅色档，保证「猜你想看」的深色
+   文字/海报占位在白底可读（手机片库面本身是深色令牌） */
+.sbn-overlay__sheet {
+  --ax-s-text: #111111;
+  --ax-s-text-2: #6f6a5e;
+  --ax-s-card-soft: #f5f5f5;
+  background: #ffffff;
+  border-radius: 20px;
+  padding: 12px 12px 16px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+  color: #111111;
 }
 .sbn-overlay__bar {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 52px;
+  height: 55px;
   padding: 0 8px 0 16px;
-  border-radius: 26px;
-  background: var(--ax-s-pill-bg);
-  border: 1px solid var(--ax-s-pill-border);
-  color: var(--ax-s-text);
+  border-radius: 14px;
+  background: #f5f5f5;
+  color: #111111;
 }
 .sbn-overlay__input {
   flex: 1;
@@ -265,37 +278,29 @@ function submitSearch() {
   border: none;
   outline: none;
   background: transparent;
-  color: var(--ax-s-text);
+  color: #111111;
   font: inherit;
   font-size: 16px;
 }
-.sbn-overlay__x {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
+.sbn-overlay__cancel {
+  flex: none;
+  padding: 0 10px;
   height: 40px;
   border: none;
-  border-radius: 50%;
   background: transparent;
-  color: var(--ax-s-text);
+  color: #111111;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
 }
 .sbn-overlay__guess {
-  margin-top: 20px;
+  margin-top: 16px;
 }
 .sbn-overlay__hint {
-  margin: 16px 4px 0;
+  margin: 14px 4px 0;
   font-size: 13px;
-  color: var(--ax-s-text-2);
-}
-.sbn-overlay__brand {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 28px 4px 0;
-  font-size: 13px;
-  color: var(--ax-s-text-2);
+  color: #6f6a5e;
 }
 @media (prefers-reduced-motion: reduce) {
   .sbn-slider {

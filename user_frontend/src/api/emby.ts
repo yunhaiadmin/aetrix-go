@@ -201,6 +201,9 @@ export interface EmbyItem {
   Studios?: string[]
   PremiereDate?: string | null
   DateCreated?: string | null
+  /** 可下载（后端 _item_dto 下发 CanDownload；播放弹层「链接与下载」
+      区下载行门控，未下发时整行不渲染） */
+  CanDownload?: boolean | null
   SeriesId?: string | null
   SeriesName?: string | null
   /**

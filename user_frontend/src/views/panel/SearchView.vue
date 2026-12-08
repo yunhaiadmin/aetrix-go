@@ -6,9 +6,14 @@
  * 数据走现行 Emby 协议搜索口 getItems(searchTerm)，与顶栏下拉同一口径。
  * 分页与分类页同口径：按 StartIndex/Limit 逐页拉取＋「加载更多」，
  * 显示总数取接口 TotalRecordCount，可达条数与总数一致（FE-16）。
+ * 批 C 参考站形态：桌面端结果页头右上加搜索胶囊（回车改词重搜，
+ * 「/」键聚焦）；移动端结果改为列表行（缩略图 40×62、标题 18px）。
+ * 海报与片库同款：同一 StreamPosterCard size="grid"、同一 7 列网格
+ * （列数/间距/容器边距与 LibraryBrowseView 逐项一致，无需另调）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { Search } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
@@ -125,8 +130,34 @@ async function loadHot() {
 function goHot(word: string) {
   void router.push({ path: '/search', query: { q: word } })
 }
+
+/** 桌面端右上搜索胶囊（批 C 参考站形态）：输入新词回车即改词重搜；
+    全局「/」键聚焦（正在输入框内时不抢）。移动端不渲染胶囊
+    （走底部导航搜索浮层），监听仍挂在本页内、离开即卸。 */
+const boxQ = ref('')
+const boxInput = ref<HTMLInputElement | null>(null)
+watch(term, (q) => { boxQ.value = q }, { immediate: true })
+function goBoxSearch() {
+  const q = boxQ.value.trim()
+  if (!q) return
+  void router.push({ path: '/search', query: { q } })
+  boxInput.value?.blur()
+}
+function onSlashKey(e: KeyboardEvent) {
+  if (e.key !== '/') return
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  const t = e.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+  e.preventDefault()
+  boxInput.value?.focus()
+  boxInput.value?.select()
+}
 onMounted(() => {
+  window.addEventListener('keydown', onSlashKey)
   if (!term.value) void loadHot()
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onSlashKey)
 })
 watch(term, (q) => {
   if (!q && hotTerms.value.length === 0) void loadHot()
@@ -147,7 +178,22 @@ watch([term, filter], () => void load(), { immediate: true })
   <StreamShell>
     <div class="sv-wrap">
       <template v-if="term">
-        <h1 class="sv-h1">『{{ term }}』的搜索结果</h1>
+        <div class="sv-head">
+          <h1 class="sv-h1">『{{ term }}』的搜索结果</h1>
+          <div class="sv-searchbox">
+            <Search :size="17" aria-hidden="true" />
+            <input
+              ref="boxInput"
+              v-model="boxQ"
+              class="sv-searchbox__input"
+              type="search"
+              placeholder="搜索电影、剧集、人物…"
+              aria-label="搜索电影、剧集、人物"
+              @keydown.enter.prevent="goBoxSearch"
+            />
+            <kbd class="sv-searchbox__kbd" aria-hidden="true">/</kbd>
+          </div>
+        </div>
         <div class="sv-pills" role="group" aria-label="类型筛选">
           <button
             v-for="f in FILTERS"
@@ -179,6 +225,25 @@ watch([term, filter], () => void load(), { immediate: true })
               :blur-hash="posterBlurHashOf(item)"
               :to="`/media/${item.Id}`"
             />
+          </div>
+          <!-- 移动端列表行（批 C 参考站形态）：缩略图 40×62、标题 18px、
+               整行链到详情；桌面端不渲染（走上方网格） -->
+          <div class="sv-list">
+            <RouterLink
+              v-for="item in items"
+              :key="item.Id"
+              class="sv-row"
+              :to="`/media/${item.Id}`"
+            >
+              <span class="sv-row__thumb">
+                <img v-if="posterUrl(item, 80)" :src="posterUrl(item, 80)" :alt="item.Name" loading="lazy" />
+                <span v-else class="sv-row__fallback" aria-hidden="true">{{ item.Name.charAt(0) }}</span>
+              </span>
+              <span class="sv-row__body">
+                <span class="sv-row__title">{{ item.Name }}</span>
+                <span class="sv-row__meta">{{ metaOf(item) }}</span>
+              </span>
+            </RouterLink>
           </div>
           <div class="sv-more">
             <button
@@ -226,6 +291,105 @@ watch([term, filter], () => void load(), { immediate: true })
   color: var(--ax-s-text);
   letter-spacing: -0.01em;
 }
+/* 桌面端结果页头：标题左、搜索胶囊右（批 C 参考站形态） */
+.sv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+.sv-searchbox {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 320px;
+  height: 44px;
+  padding: 0 10px 0 16px;
+  border-radius: 22px;
+  border: 1px solid var(--ax-s-border);
+  background: var(--ax-s-pill-active-bg);
+  color: var(--ax-s-text-2);
+}
+.sv-searchbox__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ax-s-text);
+  font: inherit;
+  font-size: 15px;
+}
+.sv-searchbox__input::placeholder { color: var(--ax-s-text-2); }
+.sv-searchbox__kbd {
+  flex: none;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--ax-s-border);
+  background: var(--ax-s-card-soft);
+  color: var(--ax-s-text-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 22px;
+  text-align: center;
+}
+/* 移动端列表行（批 C 参考站形态）：桌面端不渲染 */
+.sv-list {
+  display: none;
+}
+.sv-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 70px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--ax-s-divider, #eeeeee);
+  text-decoration: none;
+  color: var(--ax-s-text);
+}
+.sv-row__thumb {
+  flex: none;
+  width: 40px;
+  height: 62px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--ax-s-card-soft, #f5f5f5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ax-s-text-2);
+  font-size: 20px;
+  font-weight: 700;
+}
+.sv-row__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sv-row__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sv-row__title {
+  font-size: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sv-row__meta {
+  font-size: 14px;
+  color: var(--ax-s-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sv-pills {
   display: flex;
   gap: 8px;
@@ -271,8 +435,11 @@ watch([term, filter], () => void load(), { immediate: true })
   .sv-grid { grid-template-columns: repeat(4, 1fr); }
 }
 @media (max-width: 767px) {
-  .sv-grid { grid-template-columns: repeat(3, 1fr); gap: 22px 12px; }
   .sv-h1 { font-size: 30px; }
+  /* 移动端：网格换列表行，右上胶囊不渲染（走底部导航搜索浮层） */
+  .sv-grid { display: none; }
+  .sv-list { display: block; margin-top: 18px; }
+  .sv-searchbox { display: none; }
 }
 .sv-loading {
   display: flex;
