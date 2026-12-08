@@ -101,6 +101,9 @@ const showHeader = computed(() => showChrome.value && !isAccountArea.value && !i
  * 「‹ 邀请好友」返回头（见下方 accountBarBackTo），桌面仍站名。
  * 账号设置页同款（2026-11-18 用户中心自查 S-1）：手机端顶栏换成
  * 「‹ 账号安全」返回头，桌面仍站名。
+ * 钱包页同款（2026-12-08 移动端全量 pass 第一批 P2，用户 20:34 追加）：
+ * 友站钱包页顶栏有返回箭头＋“钱包”导航标题，本站只有站标行、无返回
+ * 入口；手机端顶栏换成「‹ 钱包」返回头，回概览（/game/account），桌面仍站名。
  * 片库面由 StreamShell 内挂同一组件（手机端），AppHeader 区由
  * AppHeader 在右侧复用同一颗胶囊，三区同形态。
  */
@@ -111,17 +114,24 @@ const accountBarTitle = computed(() =>
       ? '邀请好友'
       : route.name === 'game-account-settings'
         ? '账号安全'
-        : '',
+        : route.name === 'wallet'
+          ? '钱包'
+          : '',
 )
 /* 子页返回头（2026-11-18 邀请页对齐友站）：邀请页手机端顶栏出
    「‹ 邀请好友」返回头（AxTopBar 子页模式），页内原返回行随之摘除；
    桌面端顶栏维持站标口径（子页模式只在 ≤768px 生效）。
    账号设置页同款（S-1）：手机端出「‹ 账号安全」返回头，回「我的」
-   菜单页（/game/account/menu）。 */
+   菜单页（/game/account/menu）。
+   钱包页同款（2026-12-08 P2 追加）：手机端出「‹ 钱包」返回头，回概览
+   （/game/account，侧栏口径“我的概览”、底坞“概览”页签）；返回用站内
+   现有 AxTopBar backTo 口径（固定回父页），不另造返回行、不动底栏。 */
 const accountBarBackTo = computed(() =>
-  route.name === 'game-account-invite' || route.name === 'game-account-settings'
-    ? '/game/account/menu'
-    : '',
+  route.name === 'wallet'
+    ? '/game/account'
+    : route.name === 'game-account-invite' || route.name === 'game-account-settings'
+      ? '/game/account/menu'
+      : '',
 )
 
 /**
