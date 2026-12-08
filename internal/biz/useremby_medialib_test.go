@@ -395,6 +395,11 @@ func TestHomeSectionsShapeAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedItem(t, pool, 200, "g-movie", "movie", "电影B", 10, "")
+	/* P4 元信息：给电影补类型/评分/总时长，断言 recently_updated 下发
+	   （1小时32分 = 5520 秒 = 55200000000 ticks） */
+	if _, err := pool.Exec(ctx, `UPDATE emby_items SET genres = '剧情,动作', community_rating = 9.0, duration_ticks = 55200000000 WHERE id = 200`); err != nil {
+		t.Fatal(err)
+	}
 	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	for _, u := range []struct {
 		itemID int64
@@ -440,6 +445,35 @@ func TestHomeSectionsShapeAndResume(t *testing.T) {
 	}
 	if err := json.Unmarshal(sections.Sections[1].Items[0], &recentItem); err != nil || recentItem.ID == 0 {
 		t.Fatalf("recently_updated item shape = %s", sections.Sections[1].Items[0])
+	}
+	/* P4：电影行的类型/评分/总时长必须下发（前端「年份 · 类型 · 评分 · 时长」用） */
+	foundMovie := false
+	for _, raw := range sections.Sections[1].Items {
+		var it struct {
+			ID              int64    `json:"id"`
+			Genres          []string `json:"genres"`
+			CommunityRating *float64 `json:"community_rating"`
+			DurationTicks   *int64   `json:"duration_ticks"`
+		}
+		if err := json.Unmarshal(raw, &it); err != nil {
+			t.Fatal(err)
+		}
+		if it.ID != 200 {
+			continue
+		}
+		foundMovie = true
+		if len(it.Genres) != 2 || it.Genres[0] != "剧情" || it.Genres[1] != "动作" {
+			t.Errorf("movie genres = %v", it.Genres)
+		}
+		if it.CommunityRating == nil || *it.CommunityRating != 9.0 {
+			t.Errorf("movie community_rating = %v", it.CommunityRating)
+		}
+		if it.DurationTicks == nil || *it.DurationTicks != 55200000000 {
+			t.Errorf("movie duration_ticks = %v", it.DurationTicks)
+		}
+	}
+	if !foundMovie {
+		t.Errorf("movie id 200 missing from recently_updated: %s", rec.Body.String())
 	}
 	// 继续观看：电影在前（最近），剧集按最近一集聚合为一条。
 	rec = doUserReq(h, "GET", "/api/user/emby/resume", token, "")

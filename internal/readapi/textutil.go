@@ -479,7 +479,7 @@ var (
 		regexp.MustCompile(`\b\d{1,2}x\d{1,3}\b`),
 		regexp.MustCompile(`(?i)\b(480|720|1080|2160)p\b`),
 		regexp.MustCompile(`(?i)\b(4K|UHD)\b`),
-		regexp.MustCompile(`(?i)\b(WEB-DL|WEBRip|BluRay|Blu-ray|HDTV|DVDRip|BDRip|HDRip)\b`),
+		regexp.MustCompile(`(?i)\b(WEB-DL|WEBRip|BluRay|Blu-ray|HDTV|HDSWEB|DVDRip|BDRip|HDRip)\b`),
 		regexp.MustCompile(`\b(x264|x265|[hH]\.?264|[hH]\.?265|HEVC|AVC|Xvid)\b`),
 		regexp.MustCompile(`(?i)\b(AAC|AC3|DTS(?:-HD)?|FLAC|MP3|Opus|2Audio|DDP?\d?)\b`),
 		regexp.MustCompile(`(?i)\b(10bit|8bit|HDR\d*|DoVi|DV)\b`),

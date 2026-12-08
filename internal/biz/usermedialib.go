@@ -89,6 +89,24 @@ func (s *Server) serializeCursorItem(ctx context.Context, item *mlItem) *PyObj {
 	out.Set("name", item.Name)
 	out.Set("item_type", item.ItemType)
 	out.Set("production_year", item.ProductionYear)
+	/* P4 元信息（2026-12-08 移动端全量 pass）：类型 + 评分 + 总时长，
+	   前端「最近更新」行画「年份 · 类型 · 评分 · 时长」（电影才用时长） */
+	out.Set("genres", listAnyOf(splitCommaRaw(item.Genres)))
+	if item.CommunityRating != nil && *item.CommunityRating != 0 {
+		out.Set("community_rating", floatField(*item.CommunityRating))
+	} else {
+		out.Set("community_rating", nil)
+	}
+	/* 总时长 ticks：DurationTicks 优先、MetadataRuntimeTicks 兜底
+	   （与 mlDtoCtx.runTimeTicks 同口径；游标行只有 movie/series，
+	   不走 episode 的 series 回退） */
+	var durationTicks any
+	if item.DurationTicks != nil && *item.DurationTicks != 0 {
+		durationTicks = *item.DurationTicks
+	} else if item.MetadataRuntimeTicks != nil && *item.MetadataRuntimeTicks != 0 {
+		durationTicks = *item.MetadataRuntimeTicks
+	}
+	out.Set("duration_ticks", durationTicks)
 	out.Set("poster_url", s.portalPosterURL(ctx, item))
 	var blur any
 	if item.PosterBlurHash != nil && *item.PosterBlurHash != "" {

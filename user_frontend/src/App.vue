@@ -11,6 +11,7 @@ import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
 import { usePanelStore } from '@/stores/panel'
 import { refreshEmbyBaseUrl } from '@/api/emby'
+import { prefetchStreamHomeFirstScreen } from '@/api/streamHomeCache'
 import { tgApi } from '@/api/tg'
 
 const { messages, remove, warning } = useToast()
@@ -215,6 +216,25 @@ function handleGlobalTgBound() {
   sessionStorage.setItem(TG_GUIDE_SHOWN_KEY, '1')
 }
 
+/* 首页首屏预热（2026-12-08 移动端全量 pass P1）：App 启动后空闲时先拉
+   首屏四腿写进 SWR 缓存，用户再点进媒体库直接秒画、静默刷新随后替换。
+   只在未进媒体库时做（已在 /library 内由 StreamHomeView 自己拉，不重复）；
+   预热失败静默（prefetch 内部不抛错），chunk 预加载失败同样静默。
+   延迟 2s 发：不与首屏自己的请求抢带宽，TG 引导检查（1.5s）先行。 */
+let homePrefetchTimer: number | undefined
+function scheduleHomePrefetch() {
+  if (!userStore.isLoggedIn) return
+  if (route.path.startsWith('/library')) return
+  if (homePrefetchTimer !== undefined) return
+  homePrefetchTimer = window.setTimeout(() => {
+    homePrefetchTimer = undefined
+    /* 2s 内用户已进媒体库就不重复拉（视图自己在拉） */
+    if (!userStore.isLoggedIn || route.path.startsWith('/library')) return
+    void prefetchStreamHomeFirstScreen(userStore.user?.id ?? 'guest', userStore.sessionSeq)
+    void import('@/views/panel/StreamHomeView.vue').catch(() => {})
+  }, 2000)
+}
+
 onMounted(() => {
   window.addEventListener('tg-not-bound', onTgNotBound)
   userStore.init()
@@ -228,9 +248,12 @@ onMounted(() => {
   }
   // TG 绑定引导：延迟 1.5s 等首屏稳定后检查，避免与首屏加载抢资源
   setTimeout(() => { checkTgBindGuide() }, 1500)
+  // 首页首屏预热（P1）：空闲时先把首屏四腿写进缓存，进媒体库直接秒画
+  scheduleHomePrefetch()
 })
 onUnmounted(() => {
   window.removeEventListener('tg-not-bound', onTgNotBound)
+  if (homePrefetchTimer !== undefined) window.clearTimeout(homePrefetchTimer)
 })
 
 // 登录状态变化（注册/登录成功）时检查一次：覆盖 LoginView 跳转被绕过的场景
@@ -239,6 +262,7 @@ watch(
   (loggedIn) => {
     if (loggedIn) {
       setTimeout(() => { checkTgBindGuide() }, 1500)
+      scheduleHomePrefetch()
     } else {
       // 登出后清除标记，下次登录重新评估
       sessionStorage.removeItem(TG_GUIDE_SHOWN_KEY)

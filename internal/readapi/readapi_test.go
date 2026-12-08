@@ -162,6 +162,18 @@ func TestBeautifyEpisodeTitle(t *testing.T) {
 	if !strings.HasPrefix(got, "第5集") {
 		t.Errorf("placeholder desc = %q", got)
 	}
+	/* 2026-12-08 移动端全量 pass 补遗10：HDSWEB 是版本标记（与 WEB-DL
+	   同类），占位集名拼 desc 时必须 strip 掉，不许漏进「第2集 · HDSWEB」 */
+	ep2 := int64(2)
+	fpHDS := "疾风劲草.S01E02.HDSWEB.2160p.mkv"
+	snJF := "疾风劲草"
+	got = beautifyEpisodeTitle("第2集", &fpHDS, &ep2, &snJF)
+	if got != "第2集" {
+		t.Errorf("HDSWEB desc should be stripped, got %q", got)
+	}
+	if strings.Contains(got, "HDSWEB") {
+		t.Errorf("HDSWEB leaked into display name: %q", got)
+	}
 }
 
 // ---- 搜索打分 ----
