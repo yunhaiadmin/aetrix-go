@@ -203,15 +203,20 @@ func (e *Env) ApplySeasonPostersWrite(ctx context.Context, q Querier, posters ma
 }
 
 // detailsNeededFor 详情落库门（EnrichApply 两处 TMDB 分支共用）：
-// 修复请求 / 缺海报 / 缺 imdb / 缺 studios 任一成立，就需要把
-// 已取到的详情过一遍 ApplyTmdbDetails（其内部各项均只填空）。
+// 修复请求 / 缺海报 / 缺 imdb / 缺 studios / 缺 premiere_date 任一
+// 成立，就需要把已取到的详情过一遍 ApplyTmdbDetails（其内部各项均只填空）。
 // studios 一项是 2026-12-07 播出平台治本补的：此前存量条目
 // 海报与 imdb 齐全时详情永不落库，production_companies 随
 // 详情取回来也写不进 studios 列（全站仅 NFO 来源的百余条
 // 有值），回捞入队了也白跑。
+// premiere_date 一项是 2026-12-09 日历数据落地 W1 补的：此前存量
+// 剧/电影海报与 imdb 齐全时详情永不落库，first_air_date /
+// release_date 随详情取回来也写不进 premiere_date 列（剧 265、
+// 电影 160 有值），回捞入队了也白跑。
 func detailsNeededFor(it *Item, needsRepair, hasPosterPair bool) bool {
 	return needsRepair || !hasPosterPair || it.ImdbID() == "" ||
-		strings.TrimSpace(it.Str("studios")) == ""
+		strings.TrimSpace(it.Str("studios")) == "" ||
+		it.TimePtr("premiere_date") == nil
 }
 
 // EnrichApply 对应 _enrich_apply 全文。返回父级新获 tmdb_id 的 series item id

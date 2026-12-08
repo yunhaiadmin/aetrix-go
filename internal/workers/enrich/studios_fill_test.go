@@ -3,6 +3,7 @@ package enrich
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // 播出平台治本（2026-12-07）enrich 写入侧回归：
@@ -92,16 +93,26 @@ func TestFillStudiosLengthCapKeepsWholeNames(t *testing.T) {
 func TestDetailsNeededForStudiosGate(t *testing.T) {
 	complete := map[string]any{
 		"id": int64(5), "imdb_id": "tt1234567", "studios": "Paramount",
+		// 2026-12-09 日历数据落地 W1：premiere_date 缺失也算需要
+		// 落详情，故“齐全”须含 premiere_date，否则本例按新门应触发。
+		"premiere_date": time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local),
 	}
 	it := NewItemFromRow(complete)
 	if detailsNeededFor(it, false, true) {
-		t.Error("海报/imdb/studios 齐全且无修复请求时不应再落详情")
+		t.Error("海报/imdb/studios/播出日期齐全且无修复请求时不应再落详情")
 	}
 	noStudios := NewItemFromRow(map[string]any{
 		"id": int64(6), "imdb_id": "tt1234567", "studios": nil,
 	})
 	if !detailsNeededFor(noStudios, false, true) {
 		t.Error("studios 缺失必须算需要落详情（存量回捞靠此门写入）")
+	}
+	// 只缺 premiere_date 也必须触发（W1：否则回捞入队也白跑）。
+	noPremiere := NewItemFromRow(map[string]any{
+		"id": int64(7), "imdb_id": "tt1234567", "studios": "Paramount",
+	})
+	if !detailsNeededFor(noPremiere, false, true) {
+		t.Error("premiere_date 缺失必须算需要落详情（存量回捞靠此门写入）")
 	}
 	if !detailsNeededFor(it, true, true) {
 		t.Error("修复请求应需要落详情")

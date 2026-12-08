@@ -173,6 +173,32 @@ func ExtractAirDates(data map[string]any) (*int, *time.Time) {
 	return &year, premiere
 }
 
+// EpisodeAirDate 取单集 TMDB 载荷的 air_date（2026-12-09 日历数据
+// 落地 W1）。只认严格 YYYY-MM-DD：空串、"0000-00-00"、不存在的
+// 日历日（2026-02-30）一律丢弃（未定档的集常见空值）。
+// 与 ExtractAirDates 同口径：日期零点落库（time.Local），
+// 回绕校验防脏值；返回 nil 表示未知、不写。
+func EpisodeAirDate(data map[string]any) *time.Time {
+	raw := ""
+	if data != nil {
+		if s, _ := data["air_date"].(string); s != "" {
+			raw = strings.TrimSpace(s)
+		}
+	}
+	m := regexp.MustCompile(`^(\d{4})-(\d{1,2})-(\d{1,2})$`).FindStringSubmatch(raw)
+	if m == nil {
+		return nil
+	}
+	year, _ := strconv.Atoi(m[1])
+	mo, _ := strconv.Atoi(m[2])
+	da, _ := strconv.Atoi(m[3])
+	t := time.Date(year, time.Month(mo), da, 0, 0, 0, 0, time.Local)
+	if t.Year() == year && int(t.Month()) == mo && t.Day() == da {
+		return &t
+	}
+	return nil
+}
+
 // RuntimeTicksFrom 对应 runtime_ticks_from：TMDB 载荷片长（分钟）→
 // 100ns ticks。电影/单集是 runtime；剧集是 episode_run_time 取第一个
 // 正数。没有返回 0。

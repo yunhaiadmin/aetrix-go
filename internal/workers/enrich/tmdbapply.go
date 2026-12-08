@@ -313,6 +313,10 @@ func (e *Env) ApplyTmdbHit(ctx context.Context, it *Item, hit map[string]any, ki
 
 // ApplyEpisodeTmdb 把单集 TMDB 数据落到条目（TmdbClient.apply_episode）。
 // fields 为分项开关（title/overview/still），返回 (是否有更新, still 路径)。
+// 播出日期（2026-12-09 日历数据落地 W1）：air_date 非空且 premiere_date
+// 为空时写 premiere_date，只填空、非法值丢弃；不走 title/overview/still
+// 三开关（缺日期的单集三开关全关也要拉取写回）；metadata_locked 与
+// manual_unbound 行不写 TMDB 来源日期。
 func ApplyEpisodeTmdb(it *Item, data map[string]any, fields map[string]bool) (bool, string) {
 	updated := false
 	stillPath := ""
@@ -345,6 +349,12 @@ func ApplyEpisodeTmdb(it *Item, data map[string]any, fields map[string]bool) (bo
 	}
 	if ApplyRuntime(it, data) {
 		updated = true
+	}
+	if !it.Bool("metadata_locked") && !it.Bool("manual_unbound") {
+		if airDate := tmdb.EpisodeAirDate(data); airDate != nil && it.TimePtr("premiere_date") == nil {
+			it.Set("premiere_date", *airDate)
+			updated = true
+		}
 	}
 	if enabled["still"] {
 		if sp := mStr(data, "still_path"); sp != "" {
