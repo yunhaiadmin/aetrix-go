@@ -177,10 +177,14 @@ func TestRewriteAudioTranscodePlaylist(t *testing.T) {
 		}
 	}
 	// 末行被 ffmpeg 写到一半（无换行）时丢弃该行，不把半截行发出去。
+	// 注意 "seg-0000" 是 "seg-00000.ts" 的前缀，子串匹配会误报；
+	// 只有半截行原样成行出现才算漏出。
 	torn := []byte("#EXTM3U\n#EXTINF:6.0,\nseg-00000.ts\n#EXTINF:6.0,\nseg-0000")
 	got = rewriteAudioTranscodePlaylist(torn, "https://x/audio-transcode", "api_key=k")
-	if strings.Contains(string(got), "seg-0000") {
-		t.Errorf("torn last line leaked:\n%s", string(got))
+	for _, line := range strings.Split(strings.TrimRight(string(got), "\n"), "\n") {
+		if line == "seg-0000" {
+			t.Errorf("torn last line leaked:\n%s", string(got))
+		}
 	}
 	if !strings.Contains(string(got), "seg-00000.ts?api_key=k") {
 		t.Errorf("complete segment lost:\n%s", string(got))
