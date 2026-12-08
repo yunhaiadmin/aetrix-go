@@ -686,6 +686,45 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 	}
 
+	// ---- 已播段头快路径（L-078） ----
+	// 只接管 E 形态：无 ParentId＋递归＋无 IncludeItemTypes
+	// （MediaTypes=Video 后端未解析，候选集为全部类型）＋SortBy=
+	// DatePlayed 降序单键＋无搜索/无 id 集/无 facet 与用户态过滤，
+	// 且 EnableTotalRecordCount 关（总数须全量现算，快路径给不出）。
+	// 页严格落在已播段内时由 playedDatePlayedHead 直接取数
+	// （UMD 小表驱动；原分支在此形态下生产 130 次调用均值 3.8s）；
+	// 页触及未播段或任一环节不可用时回落下方原分支，结果逐字不变。
+	// 范围用户（allowed 非空）亦可接管：where 原样复用，范围、
+	// 货架门均与 live 同口径。
+	if projLibID == nil && !hasParent && recursive && !explicitTypes && desc && !randomSort &&
+		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
+		search == "" && len(ids) == 0 && !hasProv &&
+		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
+		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
+		len(ratingValues) == 0 && len(tagNames) == 0 && len(filters) == 0 &&
+		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" &&
+		dynamicJoin == "" && !dynamicRankOrder && !wantTotal {
+		if pageIDs, ok := s.playedDatePlayedHead(ctx, user, where, b.args, start, limit); ok {
+			playedHeadHits.Add(1)
+			page := make([]*Item, 0, len(pageIDs))
+			if len(pageIDs) > 0 {
+				byID, err := s.store.itemsByIDs(ctx, pageIDs)
+				if err != nil {
+					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				}
+				for _, id := range pageIDs {
+					if it := byID[id]; it != nil {
+						page = append(page, it)
+					}
+				}
+			}
+			hm := true
+			res := buildResult(page, int64(len(pageIDs)), &hm)
+			s.fillListMediaSources(ctx, r, user, dc, res)
+			return res, nil
+		}
+	}
+
 	// ---- 搜索分支 ----
 	if search != "" && !randomSort {
 		var total int64
