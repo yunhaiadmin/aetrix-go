@@ -1,16 +1,15 @@
 <template>
   <AxAccountLayout>
     <div class="ax-shell-scope wallet-page">
-      <h1 class="w-title">我的钱包</h1>
+      <h1 class="w-title">钱包</h1>
 
-      <!-- 余额卡（2026-12-08 批 B 第 11 项）：卡片容器＋折算行 -->
+      <!-- 余额区（移动端去白卡裸排，见文件末尾 @media 块） -->
       <section class="w-balance-card" aria-label="账户余额">
-        <p class="w-balance-label">账户余额（USD）</p>
+        <p class="w-balance-label">账户余额</p>
         <div class="w-balance-row">
-          <p class="w-balance"><span v-if="loading">—</span><span v-else>${{ balance }}</span></p>
+          <p class="w-balance">${{ balance }}</p>
           <button type="button" class="btn-primary w-recharge" @click="onRecharge">充值</button>
         </div>
-        <p v-if="fxLine" class="w-balance-fx">{{ fxLine }}</p>
       </section>
       <p v-if="!walletEnabled && !loading" class="w-alert" role="alert">
         钱包功能暂未开启，余额相关操作不可用，请联系服主。
@@ -42,7 +41,7 @@
       <!-- ============ 我的兑换码 ============ -->
       <div v-show="tab === 'codes'" class="w-tab">
         <section aria-label="使用兑换码">
-          <h2 class="w-sec-title">使用兑换码</h2>
+          <h2 class="w-sec-title w-sec-title--redeem">使用兑换码</h2>
           <div class="w-redeem-row">
             <input
               v-model="redeemCode"
@@ -62,9 +61,8 @@
               @click="doRedeem"
             >{{ redeeming ? '兑换中…' : '兑换' }}</button>
           </div>
-          <p class="w-note">面值会立刻存进你的余额，兑换成功后不能撤销。</p>
+          <p class="w-note">面值即时存入余额，兑换成功后不可撤销。</p>
           <p v-if="redeemError" class="w-err" role="alert">{{ redeemError }}</p>
-          <a class="w-where-link" href="#w-howto">兑换码在哪里？</a>
         </section>
 
         <!-- 如何获得兑换码？（2026-12-08 批 B 第 11 项，照参考站钱包页） -->
@@ -245,16 +243,6 @@ const walletEnabled = ref(true)
 const topupOpen = ref(false)
 const topupInfo = ref<WalletTopupInfo | null>(null)
 
-/** 余额折算行“约 ¥x · 实时汇率 x”（2026-12-08 批 B 第 11 项）：
- * 汇率用钱包接口下发的生效汇率 topupInfo.usd2cny（字符串防 float）；
- * 无汇率时整行不渲染 */
-const fxLine = computed(() => {
-  const rate = Number(topupInfo.value?.usd2cny)
-  if (!topupInfo.value?.usd2cny || !Number.isFinite(rate) || rate <= 0) return ''
-  const cny = (Number(balance.value) * rate).toFixed(2)
-  return `约 ¥${cny} · 实时汇率 ${rate.toFixed(2)}`
-})
-
 const tab = ref<'codes' | 'ledger'>('codes')
 
 /* ---------- 使用兑换码 ---------- */
@@ -425,7 +413,7 @@ onMounted(() => {
 
 .w-title { margin: 6px 0 0; font-size: 36px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
 
-/* 余额卡（2026-12-08 批 B 第 11 项）：卡片容器＋折算行 */
+/* 余额卡（桌面端保留；移动端去卡裸排，见文件末尾 @media 块） */
 .w-balance-card {
   margin-top: 26px;
   padding: 20px;
@@ -447,16 +435,7 @@ onMounted(() => {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
-.w-balance-fx { margin: 10px 0 0; font-size: 13.5px; color: var(--ink2); }
-
-/* “兑换码在哪里？”锚点链接与“如何获得兑换码？”卡（2026-12-08 批 B 第 11 项） */
-.w-where-link {
-  display: inline-block;
-  margin-top: 10px;
-  font-size: 13.5px;
-  color: var(--ax-l-link);
-  text-decoration: none;
-}
+/* “如何获得兑换码？”卡（2026-12-08 批 B 第 11 项） */
 .w-howto {
   padding: 20px;
   border-radius: 16px;
@@ -757,4 +736,47 @@ html[data-theme='light'] .w-pill--expired { background: #fdecec; color: #dc2626;
   cursor: pointer;
 }
 .w-more:disabled { opacity: 0.5; cursor: default; }
+
+/* ---------- 移动端 1:1 对照（2026-12-08 移动端全量 pass 第一批 P2，
+   真源 wallet-ledger.md：用户 iPhone 实拍截图逐像素实测，393px 视口） ----------
+   只改本 @media (max-width: 768px) 块内，桌面端基规则一字不动。
+   文案类（标题/标签/提示）与元素删除（换算行/“兑换码在哪里？”链接）无法按
+   断点切分，按修单字面全局改，见模板与脚本；尺寸/间距/容器形态全在本块内。
+   数值均为实测值：本站值 → 友站值。
+   - 大标题 35px → 26px；标题→余额内容间距 31px → 40px（卡片 margin-top）。
+   - 余额去白卡：362×140 白色圆角卡片 → 裸排（背景/边框/内边距/圆角全清），
+     去卡片后充值钮右缘距屏右 ≈ 壳内边距 16px（友站 15.4px）。
+   - 金额 30–32px → 40px（友站 38–42px 取中）；标签→金额间距 20px → 18px。
+   - 充值钮文案 14px → 18px；内边距收至 0 14px 使钮宽 ≈ 64px（友站 64.1px）。
+   - 页签栏 211.1×49.4 → 约 184×39（钮高 31px＋字号 12px＋内边距 0 16px）；
+     两文案间距 50.6px → 约 36px（16＋间隙 4＋16，实测目标 37.6px，差值在
+     ±2px 量测误差内）；与上区间距 17.8px → 41px（友站值）。
+   - “使用兑换码”标题 18px → 14px（只收本标题，不动“生成/我生成的兑换码”
+     两区共用的 .w-sec-title 基规则，友站该两区标题约 20px）。
+   - 提示→输入框间距 25px → 约 12px（实测目标 11.6px，DOM 顺序为输入框在上、
+     提示在下，量的是输入框底→提示顶的间距，即 .w-note 的 margin-top）；输入框左内边距
+     ~20px → 14px。
+   - 余额“—”闪现：loading 初值 true＋v-if="loading" 渲染“—”，每次打开首帧
+     必闪（代码复现确认）；改为始终渲染 ${{ balance }}，加载中短暂显示初值
+     $0.00，与“生成兑换码”副文案既有的 ${{ balance }} 口径一致。
+   不修：底栏压内容（两站同款）；“生成/我生成的兑换码”两区渲染值未测得，
+   不凭空修（去卡片带来的页面流向变化除外）。 */
+@media (max-width: 768px) {
+  .w-title { font-size: 26px; }
+  .w-balance-card {
+    margin-top: 40px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+  }
+  .w-balance-row { margin-top: 4px; }
+  .w-balance { font-size: 40px; }
+  .w-recharge { padding: 0 14px; font-size: 18px; }
+  .w-seg { margin-top: 41px; }
+  .w-seg__btn { height: 31px; min-height: 31px; padding: 0 16px; font-size: 12px; }
+  .w-sec-title--redeem { font-size: 14px; }
+  .w-note { margin-top: 12px; }
+  .w-redeem-input { padding: 0 18px 0 14px; }
+}
 </style>
