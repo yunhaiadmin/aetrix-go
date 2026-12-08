@@ -900,57 +900,12 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* 颜色：浅色值＝友站实测（§5.1）；深色只实测了 strong/brand/canvas，其余沿用本站深色 token。
-   本站缺省深色，浅色由 html[data-theme='light'] 覆盖（与 ax-tokens 同口径）。
-   wash＝友站黑/白 token（浅色 #000、深色 #fff），8%/22% 等透明度直接取自友站 class。 */
+/* --cal-* 令牌定义见 styles/ax-tokens.css（令牌契约只认样式表定义，不认组件内定义）。 */
 .cal-wrap {
-  --cal-px: 16px;
-  --cal-canvas: #050607;
-  --cal-surface: var(--ax-s-card);
-  --cal-surface-high: var(--ax-s-card-soft);
-  --cal-strong: #fbfcfd;
-  --cal-secondary: var(--ax-s-text-2);
-  --cal-tertiary: var(--ax-s-text-2);
-  --cal-muted: var(--ax-s-text-2);
-  --cal-faint: var(--ax-s-text-2);
-  --cal-brand: #f4f5f6;
-  --cal-brand-soft: #252628;
-  --cal-on-media: #fbfaf7;
-  --cal-on-brand: #050607;
-  --cal-wash5: rgba(255, 255, 255, 0.05);
-  --cal-wash6: rgba(255, 255, 255, 0.06);
-  --cal-wash8: rgba(255, 255, 255, 0.08);
-  --cal-wash22: rgba(255, 255, 255, 0.22);
-  --cal-shadow-card: 0 18px 40px -24px rgba(0, 0, 0, 0.9);
-  --cal-shadow-card-hover: 0 26px 54px -24px #000;
   max-width: 1800px;
   margin: 0 auto;
   /* 友站 main pt＝72＋16＝88px；本站顶栏 56px，故内容上 padding 取 32px */
   padding: 32px var(--cal-px) 128px;
-}
-html[data-theme='light'] .cal-wrap {
-  --cal-canvas: #f9fafb;
-  --cal-surface: #ffffff;
-  --cal-surface-high: #eff0f2;
-  --cal-strong: #06070a;
-  --cal-secondary: #313336;
-  --cal-tertiary: #585b5f;
-  --cal-muted: #787a7e;
-  --cal-faint: #9d9ea2;
-  --cal-brand: #141619;
-  --cal-brand-soft: #e7e8ea;
-  --cal-on-media: #fbfaf7;
-  --cal-on-brand: #fbfcfd;
-  --cal-wash5: rgba(0, 0, 0, 0.05);
-  --cal-wash6: rgba(0, 0, 0, 0.06);
-  --cal-wash8: rgba(0, 0, 0, 0.08);
-  --cal-wash22: rgba(0, 0, 0, 0.22);
-}
-@media (min-width: 640px) {
-  .cal-wrap { --cal-px: 24px; }
-}
-@media (min-width: 1024px) {
-  .cal-wrap { --cal-px: 40px; }
 }
 
 .cal-head {

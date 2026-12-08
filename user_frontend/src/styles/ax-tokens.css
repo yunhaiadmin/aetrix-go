@@ -380,6 +380,56 @@
   --p-warn: var(--ax-warn-text);
 }
 
+/* 追剧日历页主题别名（T-08/W6）：--cal-* 只做主题翻转别名，
+   定义必须落在被引入的样式表里（令牌契约只认样式表定义，不认 .vue 组件内定义）。
+   颜色：浅色值＝友站实测（measurements §5.1）；深色只实测了 strong/brand/canvas，
+   其余沿用本站深色 token。wash＝友站黑/白 token（浅色 #000、深色 #fff）。 */
+.cal-wrap {
+  --cal-px: 16px;
+  --cal-canvas: #050607;
+  --cal-surface: var(--ax-s-card);
+  --cal-surface-high: var(--ax-s-card-soft);
+  --cal-strong: #fbfcfd;
+  --cal-secondary: var(--ax-s-text-2);
+  --cal-tertiary: var(--ax-s-text-2);
+  --cal-muted: var(--ax-s-text-2);
+  --cal-faint: var(--ax-s-text-2);
+  --cal-brand: #f4f5f6;
+  --cal-brand-soft: #252628;
+  --cal-on-media: #fbfaf7;
+  --cal-on-brand: #050607;
+  --cal-wash5: rgba(255, 255, 255, 0.05);
+  --cal-wash6: rgba(255, 255, 255, 0.06);
+  --cal-wash8: rgba(255, 255, 255, 0.08);
+  --cal-wash22: rgba(255, 255, 255, 0.22);
+  --cal-shadow-card: 0 18px 40px -24px rgba(0, 0, 0, 0.9);
+  --cal-shadow-card-hover: 0 26px 54px -24px #000;
+}
+:root[data-theme='light'] .cal-wrap {
+  --cal-canvas: #f9fafb;
+  --cal-surface: #ffffff;
+  --cal-surface-high: #eff0f2;
+  --cal-strong: #06070a;
+  --cal-secondary: #313336;
+  --cal-tertiary: #585b5f;
+  --cal-muted: #787a7e;
+  --cal-faint: #9d9ea2;
+  --cal-brand: #141619;
+  --cal-brand-soft: #e7e8ea;
+  --cal-on-media: #fbfaf7;
+  --cal-on-brand: #fbfcfd;
+  --cal-wash5: rgba(0, 0, 0, 0.05);
+  --cal-wash6: rgba(0, 0, 0, 0.06);
+  --cal-wash8: rgba(0, 0, 0, 0.08);
+  --cal-wash22: rgba(0, 0, 0, 0.22);
+}
+@media (min-width: 640px) {
+  .cal-wrap { --cal-px: 24px; }
+}
+@media (min-width: 1024px) {
+  .cal-wrap { --cal-px: 40px; }
+}
+
 /* ============================================================
    片库面色板 C（批 3，《Aetrix × 参考站 设计说明书 v1》第 1.1 节 C）
    真源：~/workspace/reports/参考站逆向存档-20261113.md
