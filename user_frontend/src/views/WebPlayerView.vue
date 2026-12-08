@@ -92,8 +92,21 @@
       </div>
     </dl>
 
-    <!-- 未开始：中央彩虹边开始胶囊 -->
+    <!-- 未开始：中央开始键 -->
     <div v-if="phase === 'idle'" class="wp-center">
+      <!-- 桌面端：大圆形彩虹环播放键（Check 批 C #17；直径 112px 为设计
+           取值，报告未给参考圆键实测直径，不冒充实测值）。圆环内只放
+           播放三角；下方文案沿用同一份“播放/开始播放”逻辑（resumeSeconds
+           > 5 时为“播放”，否则“开始播放”），“重启”仍为独立小钮，
+           行为与状态机一律不动 -->
+      <button type="button" class="wp-start-ring" @click="start(false)" :aria-label="resumeSeconds > 5 ? '播放' : '开始播放'">
+        <span class="wp-start-core">
+          <Play :size="44" class="wp-start-icon" />
+        </span>
+      </button>
+      <span class="wp-start-label" aria-hidden="true">{{ resumeSeconds > 5 ? '播放' : '开始播放' }}</span>
+      <button v-if="resumeSeconds > 5" type="button" class="wp-start-restart-text" @click="start(true)">重启</button>
+      <!-- 移动端：保留横向彩虹边开始胶囊 -->
       <div class="wp-start-pill">
         <button type="button" class="wp-start-main" @click="start(false)">
           <Play :size="19" class="wp-start-icon" />
@@ -3028,6 +3041,14 @@ onUnmounted(() => {
   fill: #fff;
 }
 
+/* 桌面端大圆形彩虹环播放键（Check 批 C #17）：移动端默认隐藏，
+   只在 min-width: 768px 显示，移动端继续用上方的横向胶囊 */
+.wp-start-ring,
+.wp-start-label,
+.wp-start-restart-text {
+  display: none;
+}
+
 /* 播放信息叠显（差距 #17）：键值小字叠在画面左上（顶栏下方），不挡操作 */
 .wp-info-overlay {
   position: absolute;
@@ -3593,6 +3614,65 @@ onUnmounted(() => {
   }
   .wp-back-text {
     display: none;
+  }
+  /* 桌面端中央键：横向胶囊换成大圆形彩虹环（Check 批 C #17）——
+     外圈 3px 彩虹渐变（与 --ax-rainbow 正典同口径），内圆深色毛玻璃；
+     下方文案与“重启”小钮沿用同一份文案/行为逻辑 */
+  .wp-start-pill {
+    display: none;
+  }
+  .wp-start-ring {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 112px;
+    height: 112px;
+    border: none;
+    border-radius: 50%;
+    padding: 3px;
+    background: var(--ax-rainbow, linear-gradient(135deg, #a4de91 0%, #3cdce7 10%, #f5c165 18%, #e8766f 26%, rgba(159, 177, 255, 0.28) 48%, rgba(157, 124, 195, 0.10) 70%, rgba(157, 124, 195, 0) 100%));
+    box-shadow: var(--ax-glass-slab-shadow);
+    cursor: pointer;
+  }
+  .wp-start-ring:hover {
+    filter: brightness(1.12);
+  }
+  .wp-start-ring:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 4px;
+  }
+  .wp-start-core {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: var(--ax-glass-btn-d);
+    backdrop-filter: var(--ax-glass-slab-filter);
+    -webkit-backdrop-filter: var(--ax-glass-slab-filter);
+    color: #fff;
+  }
+  .wp-start-label {
+    display: block;
+    font-size: 16px;
+    font-weight: 600;
+    color: #fff;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+  }
+  .wp-start-restart-text {
+    display: block;
+    border: none;
+    background: none;
+    padding: 0;
+    font-size: 14px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.85);
+    cursor: pointer;
+  }
+  .wp-start-restart-text:hover {
+    color: #fff;
   }
   .wp-meta {
     left: 28px;
