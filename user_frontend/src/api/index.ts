@@ -562,6 +562,12 @@ export interface RecentAddedItem {
   name: string
   item_type: string
   production_year?: number | null
+  /** 类型（后端 serializeCursorItem 下发，逗号串已拆成数组；P4 元信息用） */
+  genres?: string[] | null
+  /** 评分（后端 serializeCursorItem 下发，无评分为 null；P4 元信息用） */
+  community_rating?: number | null
+  /** 总时长 ticks（后端 serializeCursorItem 下发；电影卡元信息尾段用，补遗13） */
+  duration_ticks?: number | null
   poster_url?: string | null
   /** BlurHash 占位（后端落盘时算出，未算/无图为 null） */
   poster_blur_hash?: string | null

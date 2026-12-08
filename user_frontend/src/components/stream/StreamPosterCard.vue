@@ -5,6 +5,8 @@
  * 元信息 14px 灰、评分黑色粗体。首页海报无任何角标、悬停无浮层——
  * 本组件不渲染角标、不做悬停浮层（收藏星钮是收藏页的业务控件，
  * 由收藏页自己叠加，不在本组件内）。
+ * 2026-12-08 移动端全量 pass 补遗12 例外：行卡移动端可打「今日上线」
+ * 角标（isNew，当天新入库才打；桌面端与网格卡不显示）。
  * 批 B 微交互（2026-11-14）：悬停只给「反馈」不给「浮层」——海报图
  * 轻缩放＋海报框影深（数值走 ax 动效手册）；图片加载完成淡入，
  * 不再整块硬切出现。
@@ -20,6 +22,10 @@ const props = withDefaults(
     /** 元信息左段（年份 · 类型…），评分单独走 rating 以便粗体 */
     meta?: string
     rating?: number | null
+    /** 电影卡元信息尾段时长（补遗13）：紧凑格式「1小时32分」，剧集为空串 */
+    duration?: string
+    /** 今日上线角标（补遗12）：当天新入库才打；仅移动端行卡显示 */
+    isNew?: boolean
     image?: string
     /** BlurHash 占位：真图加载完成前渲染模糊图，不留空白块 */
     blurHash?: string | null
@@ -27,7 +33,7 @@ const props = withDefaults(
     /** 横滑行大卡 260 宽 / 网格卡 228 宽，两档共用同一模具 */
     size?: 'row' | 'grid'
   }>(),
-  { meta: '', rating: null, image: '', blurHash: null, size: 'row' },
+  { meta: '', rating: null, duration: '', isNew: false, image: '', blurHash: null, size: 'row' },
 )
 
 /** 占位图 data URL（解码结果在 utils 层按哈希缓存） */
@@ -52,11 +58,17 @@ watch(
       <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" />
       <img v-if="image && !broken" :src="image" alt="" loading="lazy" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="loaded = true" @error="broken = true" />
       <Clapperboard v-else :size="30" :stroke-width="1.5" class="sp-fallback" aria-hidden="true" />
+      <!-- 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
+           字底距海报底边 8.7；仅移动端行卡显示（.sp-badge 桌面端 display:none） -->
+      <span v-if="isNew" class="sp-badge">今日上线</span>
     </span>
     <span class="sp-title" :title="title">{{ title }}</span>
     <span class="sp-meta">
       <span v-if="meta" class="sp-meta__text">{{ meta }}</span>
       <b v-if="rating" class="sp-rating">{{ meta ? ' · ' : '' }}{{ rating.toFixed(1) }}</b>
+      <!-- 时长尾段（补遗13）：行尾唯一可截断段；类型词不许从中间截断
+           （补遗11：友站类型词始终完整、截断只发生在行尾时长处） -->
+      <span v-if="duration" class="sp-meta__dur">{{ meta || rating ? ' · ' : '' }}{{ duration }}</span>
     </span>
   </RouterLink>
 </template>
@@ -164,15 +176,26 @@ watch(
   color: var(--ax-s-text);
   font-weight: var(--ax-fw-bold);
 }
+/* 时长尾段与今日上线角标：桌面端不显示（移动端行卡才开，见下方媒体查询） */
+.sp-meta__dur {
+  display: none;
+}
+.sp-badge {
+  display: none;
+}
 @media (max-width: 767px) {
   .sp-card {
     /* 移动端卡片圆角 16（友站海报实测约 16，见 texturePages2 L3） */
     border-radius: 16px;
   }
   .sp-card--row {
-    /* 录屏实证：手机横滑约 2.2 张露头（390 宽、左右 20、间距 14 → 卡宽约 152） */
-    flex-basis: 152px;
-    width: 152px;
+    /* 友站行卡 160 宽（本站 152）；横向间距 12 走 StreamRow 的 track gap */
+    flex-basis: 160px;
+    width: 160px;
+    /* 白盒子 → 裸图（B）：行卡去白底、去边框、去圆角裁切 */
+    background: transparent;
+    border: 0;
+    border-radius: 0;
   }
   .sp-title {
     font-size: 14px;
@@ -184,6 +207,50 @@ watch(
     font-size: 12px;
     margin-top: 2px;
     padding: 0 10px 12px;
+  }
+
+  /* ---------- 移动端全量 pass 2026-12-08 P4：行卡裸图（网格卡不动） ---------- */
+  /* 海报自身圆角 16→13（友站实测约 13） */
+  .sp-card--row .sp-poster {
+    border-radius: 13px;
+  }
+  .sp-card--row .sp-title {
+    /* 友站卡标题约 15；海报底→标题顶 5；左右不留白（裸图直排） */
+    font-size: 15px;
+    margin-top: 5px;
+    padding: 0;
+  }
+  .sp-card--row .sp-meta {
+    /* 标题底→元信息顶约 9；卡底不留白（行间距改走行间 margin，见 StreamRow） */
+    margin-top: 3px;
+    padding: 0;
+  }
+  /* 元信息截断方式（补遗11）：类型词（左段）与评分永不截断，只截行尾时长 */
+  .sp-card--row .sp-meta__text {
+    flex: none;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .sp-card--row .sp-meta__dur {
+    display: inline;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
+     字底距海报底边 8.7（约 11px 字） */
+  .sp-card--row .sp-badge {
+    position: absolute;
+    left: 50%;
+    bottom: 8.7px;
+    transform: translateX(-50%);
+    z-index: 1;
+    display: block;
+    font-size: 11px;
+    line-height: 1;
+    color: #fff;
+    white-space: nowrap;
+    pointer-events: none;
   }
 }
 </style>

@@ -115,11 +115,32 @@ function nextGroup() {
   .sr-row {
     margin-top: 32px;
   }
+  /* 行间距 63→87（B，台账口径：元信息墨底→下一行标题墨顶）：卡底
+     padding-bottom 12 已随裸图去掉（见 StreamPosterCard），剩余缺口走
+     行间 margin——首行 32 不动，后续行 68。
+     实渲染复核（2026-12-08 打回返工，harness 在
+     ~/workspace/tmp/row-spacing-20261208/，390px 视口、逐字复刻本组件
+     与 StreamPosterCard 的移动端 CSS、Range 字形框实测）：68+8=76 只算
+     了盒模型，真机另有 11px 字形余量——元信息墨底→卡底 4.33＋标题墨顶
+     leading 6.7（C9DD2478 实测分解：63＝4.33＋12＋8＋32＋6.7），新几何
+     真机投影 4.33＋0＋8＋68＋6.7＝87.03。harness 旧几何实渲染 59.0 vs
+     真机 63.0（字体差 −4.0：Noto Sans vs iPhone 苹方），新几何 82.0＋4.0
+     修正 ≈86≈87；衬线字体对照组同几何量出 76.0，证明残差由字体驱动。
+     故 68 不动；改 73 会在真机上冲到约 91。 */
+  .sr-row + .sr-row {
+    margin-top: 68px;
+  }
+  .sr-head {
+    /* 左缘 19.5→16（友站实测 16） */
+    padding: 0 16px;
+  }
   .sr-title {
     font-size: 22px;
   }
   .sr-track {
-    gap: 14px;
+    /* 横向间距 14→12（友站实测 11.7–12）；左缘 19.5→16 */
+    gap: 12px;
+    padding: 0 16px 8px;
     -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
     mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
   }

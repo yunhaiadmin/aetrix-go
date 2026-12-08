@@ -32,13 +32,33 @@ import {
   type EmbyItem,
 } from '@/api/emby'
 import { imageAuthUrl } from '@/api/emby'
+import {
+  HOME_TIMEOUT_MS,
+  patchHomeCache,
+  readHomeCache,
+  readStaleHomeCache,
+  writeHomeCache,
+  type HomeCachePayload,
+  type HomeRawData,
+} from '@/api/streamHomeCache'
 
 interface PosterRowData {
   key: string
   title: string
   count: number | null
   moreTo?: string
-  items: Array<{ id: string; title: string; meta: string; rating: number | null; image: string; blurHash?: string | null }>
+  items: Array<{
+    id: string
+    title: string
+    meta: string
+    rating: number | null
+    /** 电影卡元信息尾段时长（补遗13）：紧凑格式「1小时32分」，剧集为空串 */
+    duration: string
+    /** 今日上线角标（补遗12）：当天新入库才打 */
+    isNew: boolean
+    image: string
+    blurHash?: string | null
+  }>
 }
 
 /* KeepAlive include 按组件 name 匹配：显式声明，保活命中不靠文件名推断 */
@@ -53,7 +73,18 @@ const router = useRouter()
    占位最长挂约 60s，数据到手也不先画（2026-11-14 用户真机截图实锤）。
    现每条腿独立落画：hero / 继续观看 / 分区 / 逐库行数据到位各自直接出
    （加载占位已按用户口径全删，2026-11-18）；部分失败给行级重试，只有
-   全部为空 / 全失败才出整页错误态。 */
+   全部为空 / 全失败才出整页错误态。
+   2026-12-08 移动端全量 pass P1（首屏白屏、五腿逐段约 1 秒落画）：
+   五腿各自独立往返、冷启动无缓存可画、且缓存只在五腿全 settle 才落盘，
+   三者叠加就是视频里「整屏空白 → 继续观看 → 最近更新 → 各行陆续蹦」。
+   本页的改法（机制见 @/api/streamHomeCache）：
+   - 首屏预热：App 启动后空闲时先拉首屏四腿写进 SWR 缓存，进站内再点
+     媒体库直接秒画（静默刷新随后替换）；
+   - 过期放宽绘制：TTL 外、60 分钟内的旧缓存仍先画、再静默刷新，重复
+     进站不再白屏；
+   - 逐腿落盘：每腿到手即并回缓存，中途切走也留半份，下次先画已到的腿。
+   真冷启动（首次登录、无任何缓存）仍需等网络——无骨架口径下没有数据
+   画不出内容，改动只保证「有数据就不等」，不伪造首屏。 */
 type LegStatus = 'pending' | 'ready' | 'error'
 
 interface RowEntry {
@@ -115,15 +146,12 @@ const showEmptyLibrary = computed(
   () => allSettled.value && !hasContent.value && !anyLegError.value,
 )
 
-/** 首页读请求分级超时（毫秒）：全局 axios 默认 30s 不动，只在本页调用点覆盖 */
-const HOME_TIMEOUT_MS = 10_000
-/** 保活页签静默刷新阈值：切回首页超过这个时长才后台刷新（不闪骨架） */
+/** 首页读请求分级超时（毫秒）：见 @/api/streamHomeCache.HOME_TIMEOUT_MS */
+/** 保活页签静默刷新阈值：切回首页超过这个时长才后台刷新（不闪占位） */
 const HOME_REFRESH_TTL_MS = 5 * 60 * 1000
-/** 首页 SWR 缓存有效期：超过即丢弃走冷加载 */
-const HOME_CACHE_TTL_MS = 10 * 60 * 1000
-/* v3：首页 Views 改带 ApplyLibrarySettings（按用户设置呈现），旧版缓存里
-   的全量 views 不许再被秒画路径画出来，升版整体作废 */
-const HOME_CACHE_VERSION = 3
+/** 缓存键口径（user id + sessionSeq）：与 @/api/streamHomeCache 同口径 */
+const cacheUid = () => userStore.user?.id ?? 'guest'
+const cacheSeq = () => userStore.sessionSeq
 
 /** 只对超时 / 网络失败重试一次（HTTP 错误是服务端明确答复，不重试） */
 function isTimeoutOrNetwork(err: unknown): boolean {
@@ -145,70 +173,9 @@ async function fetchHome<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/* ---------- 首页 SWR 缓存（sessionStorage，按 user id + 会话序列隔离） ----------
-   只存五条腿的原始 DTO 响应，不存拼好的图片地址（地址里带图片凭据，
-   凭据不许进缓存）。冷启动 / 重进首页先用缓存秒画，再后台静默刷新替换。 */
-interface HomeRawData {
-  latest?: EmbyItem[]
-  resume?: { items: PortalResumeItem[] }
-  nextUp?: EmbyItem[]
-  sections?: { sections: HomeSection[] }
-  views?: EmbyItem[]
-  viewItems?: Record<string, { Items: EmbyItem[]; TotalRecordCount: number }>
-}
-interface HomeCachePayload {
-  v: number
-  ts: number
-  userId: number | string
-  seq: number
-  data: HomeRawData
-}
-/** 与 App.vue viewCacheKey 同口径（user id + sessionSeq）：登出 / 换号 /
-    重新登录后 seq 递增，旧键不再命中 */
-function homeCacheKey(): string {
-  return `aetrix:stream-home:v${HOME_CACHE_VERSION}:${userStore.user?.id ?? 'guest'}#${userStore.sessionSeq}`
-}
-function readHomeCache(): HomeCachePayload | null {
-  try {
-    const key = homeCacheKey()
-    const rawText = sessionStorage.getItem(key)
-    if (!rawText) return null
-    const parsed = JSON.parse(rawText) as HomeCachePayload
-    if (
-      parsed?.v !== HOME_CACHE_VERSION ||
-      parsed.userId !== (userStore.user?.id ?? 'guest') ||
-      parsed.seq !== userStore.sessionSeq ||
-      typeof parsed.ts !== 'number' ||
-      Date.now() - parsed.ts > HOME_CACHE_TTL_MS ||
-      !parsed.data
-    ) {
-      sessionStorage.removeItem(key)
-      return null
-    }
-    return parsed
-  } catch {
-    return null
-  }
-}
-function writeHomeCache(data: HomeRawData) {
-  try {
-    const payload: HomeCachePayload = {
-      v: HOME_CACHE_VERSION,
-      ts: Date.now(),
-      userId: userStore.user?.id ?? 'guest',
-      seq: userStore.sessionSeq,
-      data,
-    }
-    sessionStorage.setItem(homeCacheKey(), JSON.stringify(payload))
-  } catch {
-    /* 配额满 / 隐私模式：缓存写不进不影响页面 */
-  }
-}
-/** 单条腿重试成功后把新数据并回缓存，避免下次冷启动又画旧的 */
-function patchHomeCache(patch: Partial<HomeRawData>) {
-  const cur = readHomeCache()
-  writeHomeCache({ ...(cur?.data || {}), ...patch })
-}
+/* ---------- 首页 SWR 缓存（见 @/api/streamHomeCache：读写 + 首屏预热） ----------
+   类型与读写函数已抽到共享模块（App 预热与本页共用同一套口径，键、版本、
+   TTL、过期放宽窗都在那边）；本页只留调用点。 */
 
 const pickerOpen = ref(false)
 const pickerTitle = ref('')
@@ -221,12 +188,40 @@ function metaOf(item: EmbyItem): string {
   return parts.join(' · ')
 }
 
+/** 总时长紧凑格式（友站口径）：2小时23分 / 46分钟 */
+function formatCompactRuntime(totalSeconds: number): string {
+  if (!totalSeconds || totalSeconds <= 0) return ''
+  const mins = Math.round(totalSeconds / 60)
+  if (mins <= 0) return ''
+  const hh = Math.floor(mins / 60)
+  const mm = mins % 60
+  if (hh <= 0) return `${mins}分钟`
+  return mm > 0 ? `${hh}小时${mm}分` : `${hh}小时`
+}
+
+/** 「今日上线」角标规则（补遗12）：入库日期是本地自然日当天才算今日。
+    多新算今日就按这个口径——当天入库的才打标，不是近几天。 */
+function isAddedToday(iso?: string | null): boolean {
+  if (!iso) return false
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return false
+  const now = new Date()
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  )
+}
+
 function toPoster(item: EmbyItem) {
   return {
     id: item.Id,
     title: item.Name,
     meta: metaOf(item),
     rating: item.CommunityRating ?? null,
+    /* 电影卡元信息补时长（补遗13）；剧集行不带时长 */
+    duration: item.Type === 'Movie' ? formatCompactRuntime(ticksToSeconds(item.RunTimeTicks)) : '',
+    isNew: isAddedToday(item.DateCreated),
     image: posterUrl(item, 520),
     blurHash: posterBlurHashOf(item),
   }
@@ -235,19 +230,32 @@ function toPoster(item: EmbyItem) {
 function resumeTitle(m: PortalResumeItem): string {
   return m.series_name || m.name
 }
+/** 集名去空格（补遗9 剧集口径）：「第 1 集」→「第1集」，只动「第 N 集」形态 */
+function compactEpisodeLabel(name: string): string {
+  return name.replace(/第\s+(\d+)\s*集/g, '第$1集')
+}
 function resumeSub(m: PortalResumeItem): string {
-  const parts: string[] = []
-  if (m.type === 'series' && m.season_number != null && m.episode_number != null) {
-    parts.push(`S${m.season_number} E${m.episode_number}`)
+  if (m.type === 'series') {
+    /* 剧集第二行（补遗9）：S1E1 · 第1集，无空格 */
+    const parts: string[] = []
+    if (m.season_number != null && m.episode_number != null) {
+      parts.push(`S${m.season_number}E${m.episode_number}`)
+    }
+    if (m.episode_name) parts.push(compactEpisodeLabel(m.episode_name))
+    return parts.join(' · ')
   }
-  if (m.episode_name) parts.push(m.episode_name)
-  return parts.join(' · ') || m.name
+  /* 电影卡第二行是总时长（补遗9：本站把片名又重复了一遍）；无总时长
+     数据时留空，不再把片名重复一遍 */
+  if (m.duration_ticks) return formatCompactRuntime(ticksToSeconds(m.duration_ticks))
+  return ''
 }
 /** 进度行（批 A Check 2026-12-08）：已看 X% · 剩余时间（参考站文案为剩余时间，
     原「已看时长/播放位置」改为剩余 = 总时长 − 已看位置；无总时长时只显百分比）。
     时码仍用 m:ss（f047 实证），不用 formatDuration 的「X分钟」粗粒度——
     22 秒会被它渲染成「0分钟」，与友站形态不符（2026-11-15 逐帧核查发现）；
-    只改本行格式，不动共享 formatDuration。 */
+    只改本行格式，不动共享 formatDuration。
+    2026-12-08 移动端全量 pass 补遗9：友站剩余时间不带「剩余」二字
+    （本站「剩余 36:29」→ 友站「2:30」），前缀去掉、时码不动。 */
 function resumeProgress(m: PortalResumeItem): string {
   const parts: string[] = []
   /* 封顶 99 与详情页续看文案同口径（FE-20）：未看完不显示 100% */
@@ -261,7 +269,7 @@ function resumeProgress(m: PortalResumeItem): string {
     const mm = Math.floor((remain % 3600) / 60)
     const ss = remain % 60
     const pad = (n: number) => String(n).padStart(2, '0')
-    parts.push(`剩余 ${hh > 0 ? `${hh}:${pad(mm)}:${pad(ss)}` : `${mm}:${pad(ss)}`}`)
+    parts.push(`${hh > 0 ? `${hh}:${pad(mm)}:${pad(ss)}` : `${mm}:${pad(ss)}`}`)
   }
   return parts.join(' · ')
 }
@@ -278,9 +286,9 @@ async function hideResume(m: PortalResumeItem) {
     await embyApi.hideResumeItem(m.id)
     resumeItems.value = resumeItems.value.filter((x) => x.id !== m.id)
     /* 缓存里的续看列表同步摘掉，否则下次冷启动秒画会先把这条画回来 */
-    const cached = readHomeCache()
+    const cached = readHomeCache(cacheUid(), cacheSeq())
     if (cached?.data.resume) {
-      patchHomeCache({
+      patchHomeCache(cacheUid(), cacheSeq(), {
         resume: { items: (cached.data.resume.items || []).filter((x) => x.id !== m.id) },
       })
     }
@@ -301,9 +309,9 @@ async function hideNextUp(m: EmbyItem) {
     await embyApi.hideNextUpItem(m.Id)
     nextUpItems.value = nextUpItems.value.filter((x) => x.Id !== m.Id)
     /* 缓存里的下一集列表同步摘掉，否则下次冷启动秒画会先把这张卡画回来 */
-    const cached = readHomeCache()
+    const cached = readHomeCache(cacheUid(), cacheSeq())
     if (cached?.data.nextUp) {
-      patchHomeCache({
+      patchHomeCache(cacheUid(), cacheSeq(), {
         nextUp: (cached.data.nextUp || []).filter((x) => x.Id !== m.Id),
       })
     }
@@ -369,10 +377,9 @@ function nextUpSub(m: EmbyItem): string {
   return parts.join(' · ')
 }
 function nextUpDuration(m: EmbyItem): string {
+  /* 时长紧凑格式（补遗10 友站「46分钟」）：与电影卡元信息同一只格式化函数 */
   if (!m.RunTimeTicks) return ''
-  const mins = Math.round(ticksToSeconds(m.RunTimeTicks) / 60)
-  if (mins <= 0) return ''
-  return mins >= 60 ? `${Math.floor(mins / 60)} 小时 ${mins % 60} 分钟` : `${mins} 分钟`
+  return formatCompactRuntime(ticksToSeconds(m.RunTimeTicks))
 }
 function nextUpImage(m: EmbyItem): string {
   return backdropUrl(m, 640) || posterUrl(m, 640)
@@ -387,7 +394,16 @@ function applySections(res: { sections: HomeSection[] } | undefined) {
       guid?: string
       id?: number | string
       name: string
+      item_type?: string
       production_year?: number | null
+      /** 类型（后端 serializeCursorItem 下发，逗号串已拆成数组） */
+      genres?: string[] | null
+      /** 评分（后端 serializeCursorItem 下发，无评分为 null） */
+      community_rating?: number | null
+      /** 总时长 ticks（后端 serializeCursorItem 下发；电影卡元信息尾段用） */
+      duration_ticks?: number | null
+      /** 入库时间（后端 serializeCursorItem 下发；「今日上线」角标用） */
+      date_added?: string | null
       poster_url?: string | null
       poster_blur_hash?: string | null
     }>
@@ -399,14 +415,27 @@ function applySections(res: { sections: HomeSection[] } | undefined) {
         key: `sec-${sec.key}`,
         title: sec.title,
         count: null,
-        items: items.slice(0, 14).map((it): PosterRowData['items'][number] => ({
-          id: String(it.guid || it.id || ''),
-          title: it.name,
-          meta: it.production_year ? String(it.production_year) : '',
-          rating: null,
-          image: it.poster_url ? imageAuthUrl(it.poster_url, 520) : '',
-          blurHash: it.poster_blur_hash ?? null,
-        })).filter((it) => it.id),
+        items: items.slice(0, 14).map((it): PosterRowData['items'][number] => {
+          /* 元信息与逐库行同口径「年份 · 类型 · 评分」（2026-12-08 移动端
+             全量 pass P4：本站此前只画年份、无类型无评分）；电影卡另补
+             时长尾段（补遗13），剧集不带 */
+          const metaParts: string[] = []
+          if (it.production_year) metaParts.push(String(it.production_year))
+          if (it.genres?.length) metaParts.push(it.genres.slice(0, 2).join(' / '))
+          return {
+            id: String(it.guid || it.id || ''),
+            title: it.name,
+            meta: metaParts.join(' · '),
+            rating: it.community_rating ?? null,
+            duration:
+              it.item_type === 'movie' && it.duration_ticks
+                ? formatCompactRuntime(ticksToSeconds(it.duration_ticks))
+                : '',
+            isNew: isAddedToday(it.date_added),
+            image: it.poster_url ? imageAuthUrl(it.poster_url, 520) : '',
+            blurHash: it.poster_blur_hash ?? null,
+          }
+        }).filter((it) => it.id),
       },
     })
   }
@@ -441,13 +470,13 @@ function applyViewRow(view: EmbyItem, res: { Items: EmbyItem[]; TotalRecordCount
     entry.view = view
     entry.title = view.Name
   } else {
-    /* 静默刷新 / 缓存画完后的新库：直接以 ready 落位，不闪骨架 */
+    /* 静默刷新 / 缓存画完后的新库：直接以 ready 落位，不闪占位 */
     viewRows.value.push({ key, status: 'ready', row, view, title: view.Name })
   }
 }
 
 /* ---------- 分腿加载：每条腿独立 settle、独立落画 ----------
-   silent = 保活切回 / 缓存秒画后的后台刷新：不重置状态、不闪骨架，
+   silent = 保活切回 / 缓存秒画后的后台刷新：不重置状态、不闪占位，
    失败保留已有数据（状态已是 ready 时不降级成 error）。 */
 let loadSeq = 0
 let loadInFlight = false
@@ -474,7 +503,7 @@ async function load(opts?: { silent?: boolean }) {
     if (settledLegs === 5 && my === loadSeq) {
       loadInFlight = false
       lastLoadedAt = Date.now()
-      writeHomeCache(raw)
+      writeHomeCache(cacheUid(), cacheSeq(), raw)
     }
   }
 
@@ -486,6 +515,8 @@ async function load(opts?: { silent?: boolean }) {
       raw.latest = items
       applyLatest(items)
       heroStatus.value = 'ready'
+      /* 逐腿落盘（P1）：到手即并回缓存，中途切走也留半份 */
+      patchHomeCache(cacheUid(), cacheSeq(), { latest: items })
     } catch {
       if (my === loadSeq && heroStatus.value !== 'ready') heroStatus.value = 'error'
     } finally {
@@ -501,6 +532,7 @@ async function load(opts?: { silent?: boolean }) {
       raw.resume = res
       applyResume(res)
       resumeStatus.value = 'ready'
+      patchHomeCache(cacheUid(), cacheSeq(), { resume: res })
     } catch {
       if (my === loadSeq && resumeStatus.value !== 'ready') resumeStatus.value = 'error'
     } finally {
@@ -516,6 +548,7 @@ async function load(opts?: { silent?: boolean }) {
       raw.nextUp = items
       applyNextUp(items)
       nextUpStatus.value = 'ready'
+      patchHomeCache(cacheUid(), cacheSeq(), { nextUp: items })
     } catch {
       if (my === loadSeq && nextUpStatus.value !== 'ready') nextUpStatus.value = 'error'
     } finally {
@@ -531,6 +564,7 @@ async function load(opts?: { silent?: boolean }) {
       raw.sections = res
       applySections(res)
       sectionsStatus.value = 'ready'
+      patchHomeCache(cacheUid(), cacheSeq(), { sections: res })
     } catch {
       if (my === loadSeq && sectionsStatus.value !== 'ready') sectionsStatus.value = 'error'
     } finally {
@@ -561,6 +595,8 @@ async function load(opts?: { silent?: boolean }) {
           }),
         )
       }
+      /* views 列表本身先落盘：下次进站先画已到的腿，不必等逐库 items 全到 */
+      patchHomeCache(cacheUid(), cacheSeq(), { views })
       await Promise.allSettled(
         viewList.map(async (view) => {
           try {
@@ -577,6 +613,8 @@ async function load(opts?: { silent?: boolean }) {
             if (my !== loadSeq) return
             if (raw.viewItems) raw.viewItems[view.Id] = res
             applyViewRow(view, res)
+            /* 逐行落盘：raw.viewItems 是本轮已到手的全部行，每次写全量快照 */
+            patchHomeCache(cacheUid(), cacheSeq(), { viewItems: { ...(raw.viewItems || {}) } })
           } catch {
             if (my !== loadSeq) return
             const entry = viewRows.value.find((r) => r.key === `view-${view.Id}`)
@@ -601,6 +639,11 @@ async function load(opts?: { silent?: boolean }) {
   })()
 }
 
+/** 左下悬浮钮：回到顶部（站内现有口径，同 LibraryBrowseView「回到顶部」幽灵钮） */
+function scrollToTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 function reloadAll() {
   void load()
 }
@@ -612,7 +655,7 @@ async function retryHero() {
     const items = await fetchHome(() => embyProtocol.getLatest(12, { timeout: HOME_TIMEOUT_MS }))
     applyLatest(items)
     heroStatus.value = 'ready'
-    patchHomeCache({ latest: items })
+    patchHomeCache(cacheUid(), cacheSeq(), { latest: items })
   } catch {
     heroStatus.value = 'error'
   }
@@ -623,7 +666,7 @@ async function retryResume() {
     const res = await fetchHome(() => embyApi.getResume(12, { timeout: HOME_TIMEOUT_MS }))
     applyResume(res)
     resumeStatus.value = 'ready'
-    patchHomeCache({ resume: res })
+    patchHomeCache(cacheUid(), cacheSeq(), { resume: res })
   } catch {
     resumeStatus.value = 'error'
   }
@@ -634,7 +677,7 @@ async function retryNextUp() {
     const items = await fetchHome(() => embyProtocol.getNextUp(12, { timeout: HOME_TIMEOUT_MS }))
     applyNextUp(items)
     nextUpStatus.value = 'ready'
-    patchHomeCache({ nextUp: items })
+    patchHomeCache(cacheUid(), cacheSeq(), { nextUp: items })
   } catch {
     nextUpStatus.value = 'error'
   }
@@ -645,7 +688,7 @@ async function retrySections() {
     const res = await fetchHome(() => embyApi.getHomeSections({ timeout: HOME_TIMEOUT_MS }))
     applySections(res)
     sectionsStatus.value = 'ready'
-    patchHomeCache({ sections: res })
+    patchHomeCache(cacheUid(), cacheSeq(), { sections: res })
   } catch {
     sectionsStatus.value = 'error'
   }
@@ -695,7 +738,7 @@ async function retryViews() {
       }),
     )
     viewsStatus.value = 'ready'
-    patchHomeCache({ views, viewItems })
+    patchHomeCache(cacheUid(), cacheSeq(), { views, viewItems })
   } catch {
     viewsStatus.value = 'error'
   }
@@ -717,9 +760,11 @@ async function retryViewRow(entry: RowEntry) {
     )
     entry.row = buildViewRow(view, res)
     entry.status = 'ready'
-    const cur = readHomeCache()
+    const cur = readHomeCache(cacheUid(), cacheSeq())
     if (cur) {
-      patchHomeCache({ viewItems: { ...(cur.data.viewItems || {}), [view.Id]: res } })
+      patchHomeCache(cacheUid(), cacheSeq(), {
+        viewItems: { ...(cur.data.viewItems || {}), [view.Id]: res },
+      })
     }
   } catch {
     entry.status = 'error'
@@ -786,9 +831,10 @@ async function refreshForPull(): Promise<void> {
 }
 
 onMounted(() => {
-  const cached = readHomeCache()
+  /* SWR：缓存先秒画，后台静默刷新替换；过期 60 分钟内的旧缓存也先画
+     （P1：重复进站不再白屏，旧缓存先画、静默刷新随后替换） */
+  const cached = readHomeCache(cacheUid(), cacheSeq()) ?? readStaleHomeCache(cacheUid(), cacheSeq())
   if (cached) {
-    /* SWR：缓存先秒画，后台静默刷新替换 */
     paintFromCache(cached)
     void load({ silent: true })
   } else {
@@ -796,7 +842,7 @@ onMounted(() => {
   }
 })
 
-/* 保活切回：数据还新鲜（< 5 分钟）就不重拉；过期才静默刷新，不闪骨架 */
+/* 保活切回：数据还新鲜（< 5 分钟）就不重拉；过期才静默刷新，不闪占位 */
 onActivated(() => {
   if (loadInFlight) return
   if (lastLoadedAt && Date.now() - lastLoadedAt > HOME_REFRESH_TTL_MS) {
@@ -880,7 +926,7 @@ onActivated(() => {
         <button type="button" class="sl-retry" @click="retryResume">重试</button>
       </div>
 
-      <section v-if="nextUpItems.length" class="sl-continue">
+      <section v-if="nextUpItems.length" class="sl-continue sl-nextup">
         <div class="sl-continue__head">
           <h2 class="sl-continue__title">
             下一集 <span class="sl-continue__count">{{ nextUpItems.length }} 部</span>
@@ -954,6 +1000,8 @@ onActivated(() => {
               :title="item.title"
               :meta="item.meta"
               :rating="item.rating"
+              :duration="item.duration"
+              :is-new="item.isNew"
               :image="item.image"
               :blur-hash="item.blurHash ?? null"
               :to="`/media/${item.id}`"
@@ -980,6 +1028,8 @@ onActivated(() => {
             :title="item.title"
             :meta="item.meta"
             :rating="item.rating"
+            :duration="item.duration"
+            :is-new="item.isNew"
             :image="item.image"
             :blur-hash="item.blurHash ?? null"
             :to="`/media/${item.id}`"
@@ -1011,13 +1061,29 @@ onActivated(() => {
     </div>
     </AxPullRefresh>
 
+    <!-- 左下悬浮钮（2026-12-08 移动端全量 pass 补遗14）：友站左下角半透明
+         圆形悬浮钮（U 标志）滚动中常驻；本站用品牌字母 A（底坞首页签即 A），
+         功能按站内现有口径定为回到顶部（同 LibraryBrowseView「回到顶部」
+         幽灵钮的 window.scrollTo 平滑回顶）。放 AxPullRefresh 外面：
+         其 .ax-pull__body 有 will-change: transform，会把 fixed 按钮的
+         定位基准吸到容器上；放外面才相对视口固定。仅移动端显示。 -->
+    <button
+      type="button"
+      class="sl-fab"
+      aria-label="回到顶部"
+      title="回到顶部"
+      @click="scrollToTop"
+    >
+      A
+    </button>
+
     <PlayerSchemeSheet v-model:open="pickerOpen" :title="pickerTitle" :item-id="pickerItemId" />
   </StreamShell>
 </template>
 
 <style scoped>
 /* 内容不做整块入场淡入：0.45s 的半透明中间帧会被看成封面重影
-   （2026-11-13 录屏逐帧实证），骨架→内容直接切换。
+   （2026-11-13 录屏逐帧实证），数据到手直接出、不做淡入。
    契约 scripts/check_no_ghost_entrance.py 守住，不许加回。 */
 .sl-continue {
   margin-top: 8px;
@@ -1190,6 +1256,10 @@ onActivated(() => {
 .sl-rowerror .sl-retry {
   margin-top: 0;
 }
+/* 左下悬浮钮只在移动端出现（桌面端 display:none；移动端媒体查询里再打开） */
+.sl-fab {
+  display: none;
+}
 @media (max-width: 767px) {
   .sl-rowerror {
     margin-left: 16px;
@@ -1222,6 +1292,44 @@ onActivated(() => {
   }
   .sl-ccard__prog {
     font-size: 12.5px;
+  }
+
+  /* ---------- 移动端全量 pass 2026-12-08：下一集纯文字卡 + 左下悬浮钮 ---------- */
+  /* 下一集纯文字卡（补遗10）：友站无海报图、纯文字三行；本站 16:9 图卡改
+     移动端纯文字——藏图（图上垃圾桶/播放钮随图一起藏），三行文字可换行、不截断 */
+  .sl-nextup .sl-ccard__thumb {
+    display: none;
+  }
+  .sl-nextup .sl-ccard__title,
+  .sl-nextup .sl-ccard__sub,
+  .sl-nextup .sl-ccard__prog {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  /* 左下悬浮钮（补遗14）：56×56 圆钮，与右上搜索钮同尺寸；pill 玻璃底
+     （与 DetailTopPill 同口径：--ax-s-pill-border / --ax-s-pill-bg /
+     --ax-glass-filter）；底坞高约 58、底距 safe+10，钮底 safe+80 避开底坞；
+     z-index 64 在底坞 65 与搜索弹窗 70 之下 */
+  .sl-fab {
+    position: fixed;
+    left: 16px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 80px);
+    z-index: 64;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 1px solid var(--ax-s-pill-border);
+    background: var(--ax-s-pill-bg);
+    backdrop-filter: var(--ax-glass-filter);
+    -webkit-backdrop-filter: var(--ax-glass-filter);
+    color: var(--ax-s-text);
+    font-size: 24px;
+    font-weight: var(--ax-fw-extrabold);
+    cursor: pointer;
   }
 }
 </style>
