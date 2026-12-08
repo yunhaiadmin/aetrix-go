@@ -65,17 +65,6 @@
           <p v-if="redeemError" class="w-err" role="alert">{{ redeemError }}</p>
         </section>
 
-        <!-- 如何获得兑换码？（2026-12-08 批 B 第 11 项，照参考站钱包页） -->
-        <section id="w-howto" class="w-howto" aria-label="如何获得兑换码？">
-          <h2 class="w-sec-title">如何获得兑换码？</h2>
-          <ul class="w-howto__list">
-            <li>邀请好友赚取奖励</li>
-            <li>参与官方活动</li>
-            <li>从官方渠道购买</li>
-          </ul>
-          <RouterLink class="w-howto__link" to="/game/account/invite">前往邀请好友</RouterLink>
-        </section>
-
         <section aria-label="生成兑换码">
           <h2 class="w-sec-title w-sec-title--rule">生成兑换码</h2>
           <div class="w-gen-row">
@@ -435,26 +424,6 @@ onMounted(() => {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
-/* “如何获得兑换码？”卡（2026-12-08 批 B 第 11 项） */
-.w-howto {
-  padding: 20px;
-  border-radius: 16px;
-  background: var(--paper-card);
-  border: 1px solid var(--line);
-}
-.w-howto__list {
-  margin: 0 0 12px;
-  padding-left: 20px;
-  font-size: 14px;
-  line-height: 1.9;
-  color: var(--ink2);
-}
-.w-howto__link {
-  font-size: 13.5px;
-  color: var(--ax-l-link);
-  text-decoration: none;
-}
-
 /* 充值钮：小号彩虹描边玻璃胶囊（.btn-primary 提供彩虹边＋玻璃配方，
    这里只收尺寸，照友站钱包帧的小号量级） */
 .w-recharge {
