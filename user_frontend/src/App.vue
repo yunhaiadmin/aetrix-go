@@ -247,7 +247,7 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell" :data-area="isAccountArea ? 'account' : isStreamArea ? 'stream' : 'other'">
+  <div class="app-shell" :class="{ 'is-subscribe': isSubscribePage }" :data-area="isAccountArea ? 'account' : isStreamArea ? 'stream' : 'other'">
     <AppHeader v-if="showHeader" />
     <AxTopBar v-if="showChrome && isAccountArea" :title="accountBarTitle" :back-to="accountBarBackTo" />
     <RouterView v-slot="{ Component }">
@@ -328,6 +328,14 @@ watch(
 .app-shell[data-area='account'] .page-leave-to {
   opacity: 0;
   filter: blur(8px);
+}
+/* 订阅页手机端（2026-12-08 移动端全量 pass 第一批 P3）：去掉全局 AxTopBar
+   标志行（站标＋前往流媒体），只留页内返回＋标题＋前往流媒体钮；
+   桌面端顶栏不动（本规则只在 ≤768px 生效）。 */
+@media (max-width: 768px) {
+  .app-shell.is-subscribe :deep(.ax-topbar) {
+    display: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .page-enter-active,
