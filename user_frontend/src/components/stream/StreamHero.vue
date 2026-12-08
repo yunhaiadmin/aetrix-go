@@ -244,9 +244,10 @@ function onBgError() {
   height: 45px;
   border-radius: 22px;
   border: 2px solid transparent;
-  /* 浅色版（2026-11-13 补齐七彩＋玻璃）：淡彩粉彩底 + 玻璃栈（内高光 + 柔影 + backdrop，压在 Hero 图上验透感） */
+  /* 浅色版（2026-11-13 补齐七彩＋玻璃）：白底 + 玻璃栈（内高光 + 柔影 + backdrop，压在 Hero 图上验透感）；
+     批 A2 Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底，彩虹边框不动 */
   background:
-    var(--ax-rainbow-soft) padding-box,
+    var(--ax-l-surface) padding-box,
     var(--ax-rainbow) border-box;
   color: var(--ax-s-pill-active-text);
   box-shadow:

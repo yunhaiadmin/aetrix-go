@@ -243,23 +243,31 @@ function resumeSub(m: PortalResumeItem): string {
   if (m.episode_name) parts.push(m.episode_name)
   return parts.join(' · ') || m.name
 }
-/** 进度行（录屏形态）：已看 X% · 播放位置。
-    位置按 f047 实证用 m:ss 时码（0:22 / 0:07），不用 formatDuration 的
-    「X分钟」粗粒度——22 秒会被它渲染成「0分钟」，与友站形态不符
-    （2026-11-15 逐帧核查发现）；只改本行格式，不动共享 formatDuration。 */
+/** 进度行（批 A Check 2026-12-08）：已看 X% · 剩余时间（参考站文案为剩余时间，
+    原「已看时长/播放位置」改为剩余 = 总时长 − 已看位置；无总时长时只显百分比）。
+    时码仍用 m:ss（f047 实证），不用 formatDuration 的「X分钟」粗粒度——
+    22 秒会被它渲染成「0分钟」，与友站形态不符（2026-11-15 逐帧核查发现）；
+    只改本行格式，不动共享 formatDuration。 */
 function resumeProgress(m: PortalResumeItem): string {
   const parts: string[] = []
   /* 封顶 99 与详情页续看文案同口径（FE-20）：未看完不显示 100% */
   if (typeof m.progress === 'number') parts.push(`已看 ${Math.min(99, Math.round(m.progress))}%`)
-  if (m.position_ticks) {
-    const s = Math.max(0, Math.floor(ticksToSeconds(m.position_ticks)))
-    const hh = Math.floor(s / 3600)
-    const mm = Math.floor((s % 3600) / 60)
-    const ss = s % 60
+  if (m.duration_ticks && m.position_ticks) {
+    const remain = Math.max(
+      0,
+      Math.floor(ticksToSeconds(m.duration_ticks)) - Math.floor(ticksToSeconds(m.position_ticks)),
+    )
+    const hh = Math.floor(remain / 3600)
+    const mm = Math.floor((remain % 3600) / 60)
+    const ss = remain % 60
     const pad = (n: number) => String(n).padStart(2, '0')
-    parts.push(hh > 0 ? `${hh}:${pad(mm)}:${pad(ss)}` : `${mm}:${pad(ss)}`)
+    parts.push(`剩余 ${hh > 0 ? `${hh}:${pad(mm)}:${pad(ss)}` : `${mm}:${pad(ss)}`}`)
   }
   return parts.join(' · ')
+}
+/** 缩略图底部进度条宽度（0–100；无进度数据时为 0，不画条） */
+function resumeBarPct(m: PortalResumeItem): number {
+  return typeof m.progress === 'number' ? Math.min(100, Math.max(0, Math.round(m.progress))) : 0
 }
 const hidingId = ref('')
 /** 继续观看卡右上垃圾桶：隐藏这条（现行 hideResumeItem 口径，可在别处恢复） */
@@ -858,6 +866,8 @@ onActivated(() => {
               >
                 <Play :size="16" />
               </button>
+              <!-- 缩略图底部进度条（批 A Check）：有进度数据时画 3px 彩虹条 -->
+              <span v-if="typeof m.progress === 'number'" class="sl-ccard__bar" aria-hidden="true"><span class="sl-ccard__barfill" :style="{ width: `${resumeBarPct(m)}%` }"></span></span>
             </span>
             <span class="sl-ccard__title">{{ resumeTitle(m) }}</span>
             <span class="sl-ccard__sub">{{ resumeSub(m) }}</span>
@@ -1086,6 +1096,21 @@ onActivated(() => {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+/* 缩略图底部进度条（批 A Check）：3px 彩虹填充 + 半透白轨，贴缩略图底边；
+   播放钮在左下 8px 处，条在 0–3px，不重叠 */
+.sl-ccard__bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.35);
+}
+.sl-ccard__barfill {
+  display: block;
+  height: 100%;
+  background: var(--ax-rainbow-fill);
 }
 .sl-continue__count {
   font-size: 14px;

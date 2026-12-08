@@ -2,9 +2,9 @@
 /**
  * StreamBottomNav —— 手机版底部导航（批 3，存档末节源码实证）
  * 只在 <768px 出现；悬浮：左右留 12px、底部 = 安全区 + 10px。
- * 两个液态玻璃块（blur 24px、radius 28）：
- * ①主胶囊 4 页签（首页/电影/剧集/收藏），图标 22px 在上、文字在下，
- *   激活 = 文字转强色 + 图标 strokeWidth 2.2（未激活 1.8）+ 背后白 10% 滑块跟随；
+ * 两个胶囊（批 A Check 2026-12-08：参考站为白色胶囊，玻璃深色底改白）：
+ * ①主胶囊 5 页签（首页/电影/剧集/日历/收藏），图标 22px 在上、文字在下，
+ *   激活 = 文字转强色 + 图标 strokeWidth 2.2（未激活 1.8）+ 背后浅灰滑块跟随；
  * ②独立搜索块 56×56，点开白色搜索弹窗（遮罩 + 顶部白卡，批 C 参考站
  *   形态，仅手机版）；搜索框 55 高 +「取消」文字钮，空输入时卡内嵌
  *   「猜你想看」（与桌面顶栏共用 useGuessRecommendations 的同一份 5 条，
@@ -14,7 +14,7 @@
  */
 import { computed, defineComponent, h, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Film, Heart, Search, Tv } from 'lucide-vue-next'
+import { Calendar, Film, Heart, Search, Tv } from 'lucide-vue-next'
 import StreamGuessRow from './StreamGuessRow.vue'
 import { useGuessRecommendations } from '@/composables/useGuessRecommendations'
 
@@ -55,6 +55,8 @@ const TABS = [
   { label: '首页', to: '/library', icon: AetrixMark },
   { label: '电影', to: '/library/movies', icon: Film },
   { label: '剧集', to: '/library/series', icon: Tv },
+  /* 批 A Check：补第 5 项「日历」（追新日历，参考站底部导航 5 项） */
+  { label: '日历', to: '/library/calendar', icon: Calendar },
   { label: '收藏', to: '/favorites', icon: Heart },
 ] as const
 
@@ -62,7 +64,8 @@ const activeIndex = computed(() => {
   const p = route.path
   if (p === '/library/movies') return 1
   if (p === '/library/series') return 2
-  if (p === '/favorites') return 3
+  if (p === '/library/calendar') return 3
+  if (p === '/favorites') return 4
   return 0
 })
 
@@ -157,16 +160,13 @@ function submitSearch() {
     z-index: 65;
   }
 }
-/* 液态玻璃块：radius 28、blur 24px + saturate 160%；
-   玻璃配方六件齐：半透底（--ax-s-glass）＋亮边（--ax-s-glass-border）
-   ＋内高光/大柔影（--ax-s-navdock-shadow 内的 inset 与外影）。
-   2026-11-14 用户亲点「玻璃程度不够」后按友站观感调透，此前底 alpha
-   0.72/0.66 近实色、边是暗边、无内高光，看着是磨砂塑料板不是玻璃。 */
+/* 白色胶囊（批 A Check 2026-12-08：参考站底部导航为白色胶囊约 302×60、
+   深色半透明玻璃底改白；blur 与柔影保留，文字随之改深色以保对比度） */
 .sbn-main,
 .sbn-search-block {
   border-radius: 28px;
-  background: var(--ax-s-glass);
-  border: 1px solid var(--ax-s-glass-border);
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid rgba(17, 17, 17, 0.08);
   backdrop-filter: blur(24px) saturate(160%);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
   box-shadow: var(--ax-s-navdock-shadow);
@@ -177,17 +177,16 @@ function submitSearch() {
   display: flex;
   padding: 4px; /* 内 p-1 */
 }
-/* 激活滑块：宽 25%、滑动跟随；选中片与坞身同材质、只差一档
-   （深色＝提亮玻璃，浅色＝浅灰玻璃，均配 --ax-s-slider-shadow 内高光），
-   不再用平板实色（原浅色 rgba(17,17,17,0.08) 平灰、深色白 0.10） */
+/* 激活滑块：宽 20%（5 页签）、滑动跟随；白胶囊上的选中片为浅灰玻璃
+   （原浅色 rgba(17,17,17,0.08) 平灰口径），配 --ax-s-slider-shadow 内高光 */
 .sbn-slider {
   position: absolute;
   top: 4px;
   bottom: 4px;
   left: 4px;
-  width: calc((100% - 8px) / 4);
+  width: calc((100% - 8px) / 5);
   border-radius: 24px;
-  background: var(--ax-s-slider-bg);
+  background: rgba(17, 17, 17, 0.08);
   box-shadow: var(--ax-s-slider-shadow);
   /* 滑动时长（2026-12-04 晚实测对齐）：选中胶囊点按后约 0.63s
      内滑动到位（上界），由 0.28s 收正至 0.6s */
@@ -202,7 +201,8 @@ function submitSearch() {
   justify-content: center;
   gap: 2px; /* gap-0.5 */
   padding: 6px 0; /* py-1.5 */
-  color: var(--ax-s-text-2);
+  /* 白胶囊上的文字：未激活深灰、激活近黑（批 A Check，底改白后原主题文字色不可见） */
+  color: #6b7280;
   text-decoration: none;
   font-size: 11px;
   font-weight: var(--ax-fw-medium);
@@ -214,7 +214,7 @@ function submitSearch() {
   scale: var(--ax-press-scale);
 }
 .sbn-tab--on {
-  color: var(--ax-s-text);
+  color: #111111;
 }
 .sbn-search-block {
   flex: none;
@@ -234,7 +234,7 @@ function submitSearch() {
   border: none;
   border-radius: 28px;
   background: transparent;
-  color: var(--ax-s-text);
+  color: #111111;
   cursor: pointer;
   /* 按压微反馈（2026-12-04 学习规格）：同 .sbn-tab 口径 */
   transition: scale var(--ax-press-dur) var(--ax-ease-spring);

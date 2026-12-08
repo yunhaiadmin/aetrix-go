@@ -67,6 +67,12 @@ watch(
   text-decoration: none;
   color: var(--ax-s-text);
   min-width: 0;
+  /* 白底卡片容器（批 A Check 2026-12-08：参考站卡片白底、圆角约 24、细灰边；
+     令牌走主题：浅色面为白底，深色面为 --ax-s-card 的深灰底） */
+  background: var(--ax-s-card);
+  border: 1px solid var(--ax-s-border);
+  border-radius: 24px;
+  overflow: hidden;
   /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈（实测尺寸/
      位置/亮度全不变），第二批的 0.97 :active scale 已撤，不许再加 */
 }
@@ -111,9 +117,10 @@ watch(
   opacity: 1;
 }
 /* 悬停反馈（批 B）：只在真有悬停能力的设备上——海报轻缩放＋框影加深，
-   不加浮层（守本组件实测口径） */
+   不加浮层（守本组件实测口径）。阴影挂卡片本体（批 A 后卡片 overflow:hidden，
+   挂海报上会被卡片裁掉） */
 @media (hover: hover) {
-  .sp-card:hover .sp-poster {
+  .sp-card:hover {
     box-shadow: var(--ax-s-shadow-pill);
   }
   .sp-card:hover .sp-img {
@@ -126,6 +133,7 @@ watch(
 .sp-title {
   display: block;
   margin-top: 14px;
+  padding: 0 12px;
   font-size: 17px;
   font-weight: var(--ax-fw-bold);
   line-height: 1.3;
@@ -137,6 +145,7 @@ watch(
   display: flex;
   align-items: baseline;
   margin-top: 4px;
+  padding: 0 12px 14px;
   font-size: 14px;
   color: var(--ax-s-text-2);
   white-space: nowrap;
@@ -156,6 +165,10 @@ watch(
   font-weight: var(--ax-fw-bold);
 }
 @media (max-width: 767px) {
+  .sp-card {
+    /* 移动端卡片圆角 16（友站海报实测约 16，见 texturePages2 L3） */
+    border-radius: 16px;
+  }
   .sp-card--row {
     /* 录屏实证：手机横滑约 2.2 张露头（390 宽、左右 20、间距 14 → 卡宽约 152） */
     flex-basis: 152px;
@@ -163,10 +176,14 @@ watch(
   }
   .sp-title {
     font-size: 14px;
-    margin-top: 10px;
+    /* 行距收紧（批 A Check：手机行间距 72→约 47，见 LibraryBrowseView） */
+    margin-top: 6px;
+    padding: 0 10px;
   }
   .sp-meta {
     font-size: 12px;
+    margin-top: 2px;
+    padding: 0 10px 12px;
   }
 }
 </style>

@@ -223,7 +223,7 @@ check('T9 填色用途全走 --ax-rainbow-fill（徽章／404／确认钮／当�
 /* ---------- 深色主钮环形-only 透光（返工，2026-11-18） ---------- */
 // 根因：旧写法彩虹渐变铺满 border-box，透过 alpha 0.40 玻璃在钮面内晕染成色块；
 // 友站是钮面全透光、彩虹只在 1.5px 细环。环切：::before 渐变层 padding=边框宽，
-// mask 剔掉 content-box，只剩环形；钮面背景只剩玻璃层。浅色主钮不动。
+// mask 剔掉 content-box，只剩环形；钮面背景只剩玻璃层。浅色主钮不动（批 A 除外）。
 const btnDark = blockOf(btn, 'ax-btn--primary.ax-btn--dark')
 const ringM = btn.match(/\.ax-btn--primary\.ax-btn--dark::before\s*\{([^}]*)\}/)
 const ring = ringM ? ringM[1] : ''
@@ -238,8 +238,8 @@ check('T14 彩虹环在 ::before 上（渐变层＋mask 环切＋边框宽 paddi
   (ring.includes('mask-composite: exclude') || ring.includes('-webkit-mask-composite: xor')))
 check('T14 禁用态彩虹环一并退场',
   /\.ax-btn--primary\.ax-btn--dark:disabled::before\s*\{[^}]*display:\s*none/.test(btn))
-check('T14 浅色主钮不动（淡彩底＋彩虹边框整面写法保留）',
-  blockOf(btn, 'ax-btn--primary').includes('var(--ax-rainbow-soft) padding-box') &&
+check('T14 浅色主钮白底＋彩虹边框（批 A Check 2026-12-08：参考站主按钮为白底，淡彩底改白底）',
+  blockOf(btn, 'ax-btn--primary').includes('var(--ax-l-surface) padding-box') &&
   blockOf(btn, 'ax-btn--primary').includes('var(--ax-rainbow) border-box'))
 
 /* ---------- 一手写深色钮全站环切（texture-tokens-3，2026-11-18） ---------- */

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * AxButton —— 胶囊按钮（说明书 2.2）
- * 主按钮：彩虹渐变边框（白名单位置）+ 淡彩渐变底（浅色面）/ 深色毛玻璃底（深色面）；
+ * 主按钮：彩虹渐变边框（白名单位置）+ 白底（浅色面）/ 深色毛玻璃底（深色面）；
  * 次按钮：白底 + 1px 灰边框（深色面为透明底 + 深色边框 + 白字）；
  * 危险：红色文字按钮，不做填充；播放：白胶囊 + 实心三角 SVG 图标。
  * 只依赖 --ax-* 令牌。
@@ -83,12 +83,13 @@ withDefaults(
   outline-offset: 2px;
 }
 
-/* 主按钮（浅色面）：彩虹边框 + 淡彩底 + 玻璃栈（内高光 + 柔影 + backdrop，2026-11-13 补齐） */
+/* 主按钮（浅色面）：彩虹边框 + 白底 + 玻璃栈（内高光 + 柔影 + backdrop，2026-11-13 补齐）；
+   批 A Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底 */
 .ax-btn--primary {
   color: var(--ax-l-text);
   border: var(--ax-rainbow-border-w) solid transparent;
   background:
-    var(--ax-rainbow-soft) padding-box,
+    var(--ax-l-surface) padding-box,
     var(--ax-rainbow) border-box;
   background-color: var(--ax-l-surface);
   box-shadow:

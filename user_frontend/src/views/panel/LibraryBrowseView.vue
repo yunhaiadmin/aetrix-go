@@ -720,6 +720,12 @@ function retryCategories() {
   /* 1440 采样左缘约 28。海报宽随 6 列和列距算出，不锁死 148，否则一行铺不满。 */
   .lb-wrap { padding-left: 28px; padding-right: 28px; }
 }
+@media (min-width: 1600px) {
+  /* 批 A Check：1920 下 7 列格子须约 229×343（参考站约 228×342），
+     1200px 档的 28px 内距在 1920 下会把格子撑到 248；≥1600px 内距回
+     clamp 上限 96（与顶栏/Hero 对齐），1920 下内容宽 1728、格子约 229。 */
+  .lb-wrap { padding-left: clamp(16px, 5vw, 96px); padding-right: clamp(16px, 5vw, 96px); }
+}
 .lb-eyebrow {
   margin: 0;
   font-size: 14px;
@@ -735,7 +741,9 @@ function retryCategories() {
 }
 .lb-h1 {
   margin: 8px 0 0;
-  font-size: 58px;
+  /* 批 A Check：页标题 H1 收至 36px 档（参考站 36–48px；原 58px 大一号）；
+     移动端仍由 mobile.css 收紧层定 28px，此处不动 */
+  font-size: 36px;
   font-weight: var(--ax-fw-black);
   line-height: 1.05;
   letter-spacing: -0.01em;
@@ -960,7 +968,10 @@ function retryCategories() {
   display: none;
 }
 @media (max-width: 767px) {
-  .lb-grid { grid-template-columns: repeat(3, 1fr); gap: 22px 12px; }
+  /* 批 A Check：列间距 12→6、行间距 22→6（海报到下一海报约 69→约 47；
+     参考称行间距 40，但参考自家 20px 标题＋16px 元数据本身就需要 ≥45px
+     标题区，40 与其自家字号不自洽，故不硬凑，47 已是本字号下的下限） */
+  .lb-grid { grid-template-columns: repeat(3, 1fr); gap: 6px 6px; }
   /* H1 收小（2026-11-15 逐帧量测 f052/f054：友站「剧集/电影」约 30–32px，
      此前 40px 大一号）；分类胶囊高按 f054 实测约 35 收至 36 */
   .lb-h1 { font-size: 32px; }
@@ -975,19 +986,31 @@ function retryCategories() {
   }
   .lb-pills::-webkit-scrollbar { display: none; }
   .lb-pill { height: 36px; padding: 0 14px; }
-  /* 排序胶囊手机形态：去文字、双段纯图标，宽约 84（f054 实测） */
+  /* 未选中胶囊加深色底（批 A Check：无底色时浅灰文字叠在页头辉光上对比度不足；
+     只限深色态，选中/告警胶囊除外） */
+  .stream-scope[data-stream-theme="dark"] .lb-pill:not(.lb-pill--on):not(.lb-pill--warn) {
+    background: var(--ax-s-card-soft);
+    border-color: var(--ax-s-border);
+  }
+  /* 排序胶囊手机形态：去文字、双段纯图标，宽约 84（f054 实测）；
+     批 A Check：改为白色、高约 47（参考站白色排序胶囊约 80×47） */
   .lb-sortbtn {
     width: 84px;
+    height: 47px;
     justify-content: center;
     gap: 10px;
     padding: 0;
+    background: #ffffff;
+    color: #111111;
+    border-color: rgba(17, 17, 17, 0.08);
   }
   .lb-sortbtn__label { display: none; }
   .lb-sortbtn__order {
     display: inline-flex;
     align-items: center;
     padding-left: 10px;
-    border-left: 1px solid var(--ax-s-border);
+    /* 白钮上的双段分隔线：显式浅灰（深色态 --ax-s-border 为白色，落在白钮上会隐形） */
+    border-left: 1px solid rgba(17, 17, 17, 0.12);
   }
 }
 .lb-error,
