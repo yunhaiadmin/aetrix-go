@@ -147,7 +147,7 @@ func browserDecodableVideo(codec string) bool {
 // DefaultAudioStreamIndex，缺失时取第一条音频轨。
 func audioTranscodeEligible(source map[string]any) (audioOrdinal int, ok bool) {
 	streams, _ := source["MediaStreams"].([]any)
-	var videoCodec, audioCodec string
+	var videoCodec string
 	audioIdx := -1
 	defAudioIdx := streamIndexVal(source["DefaultAudioStreamIndex"])
 	audioPos := -1
