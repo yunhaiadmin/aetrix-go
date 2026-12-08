@@ -266,7 +266,7 @@ func userEmbyPool(t *testing.T) *pgxpool.Pool {
 			parent_id bigint, season_number bigint, episode_number bigint,
 			tmdb_id text, imdb_id text, external_ids text, metadata_source text,
 			is_hidden boolean, has_identity boolean, merged_into_id bigint,
-			deleted_at timestamp);
+			deleted_at timestamp, is_announced boolean);
 		CREATE TABLE emby_user_media_data (
 			id bigserial PRIMARY KEY, user_id bigint, item_id bigint,
 			playback_position_ticks bigint, max_position_ticks bigint,

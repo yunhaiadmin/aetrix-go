@@ -199,6 +199,12 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureCalendarPremiereIndex(ctx); err != nil {
 		s.log.Warn("biz calendar premiere index ensure failed", "error", err)
 	}
+	// 2026-12-09 日历数据落地 W5：未播出集占位行标记列幂等建回
+	// （同上尽力口径；本列被 biz/readapi/worker/scan 多处 SQL
+	// 引用，列须在新代码运行前存在——各二进制启动时各自建回）。
+	if err := s.ensureAnnouncedColumn(ctx); err != nil {
+		s.log.Warn("biz announced column ensure failed", "error", err)
+	}
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)

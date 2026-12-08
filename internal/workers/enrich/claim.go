@@ -85,6 +85,9 @@ func (e *Env) buildClaimPredicates(ctx context.Context, queue string, now time.T
 	add(`(enrich_next_retry_at IS NULL OR enrich_next_retry_at<=$1 OR repair_requested_at IS NOT NULL)`, now)
 	// 元数据锁定跳过（IS NOT TRUE 容忍 NULL）。
 	conds = append(conds, "metadata_locked IS NOT TRUE")
+	// 未播出集占位行不进认领（2026-12-09 日历 W5；建行时已置
+	// enrich_status='done' 挡了一层，此处是纵深防御）。
+	conds = append(conds, "is_announced IS NOT TRUE")
 	// 人工解绑：fill 队列照常认领，其余排除。
 	if queue != QueueFill {
 		conds = append(conds, "manual_unbound IS NOT TRUE")

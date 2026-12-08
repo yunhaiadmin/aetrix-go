@@ -64,6 +64,7 @@ func (r *Runner) baseItemQuery(ctx context.Context, rule *Rule, libIDs []int64) 
 		  FROM emby_items
 		 WHERE item_type = ANY($1) AND library_id = ANY($2)
 		   AND deleted_at IS NULL AND merged_into_id IS NULL
+		   AND is_announced IS NOT TRUE
 		   AND is_hidden = false`+gate, args...)
 	if err != nil {
 		return nil, err

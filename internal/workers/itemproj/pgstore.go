@@ -242,7 +242,7 @@ func (s *PgStore) rebuildEpisodes(ctx context.Context, tx pgx.Tx, libIDs []int64
 			FROM emby_items
 			WHERE library_id = $1 AND item_type = 'episode'
 			  AND merged_into_id IS NULL AND is_hidden = FALSE
-			  AND deleted_at IS NULL
+			  AND deleted_at IS NULL AND is_announced IS NOT TRUE
 			ORDER BY id ASC`, libID)
 		if err != nil {
 			return 0, 0, err

@@ -233,7 +233,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 
 	b := &argBuilder{}
 	var conds []string
-	conds = append(conds, "i.is_hidden = false", "i.deleted_at IS NULL")
+	// 未播出集占位行只进日历（2026-12-09 日历 W5），货架/片库浏览排除。
+	conds = append(conds, "i.is_hidden = false", "i.deleted_at IS NULL", "i.is_announced IS NOT TRUE")
 	if len(ids) > 0 {
 		conds = append(conds, "i.guid = ANY("+b.ph(ids)+")")
 	}

@@ -57,6 +57,8 @@ func (s *Server) SearchSurface(ctx context.Context, user *User, term string, inc
 	conds := []string{
 		"i.is_hidden = false",
 		"i.deleted_at IS NULL",
+		// 未播出集占位行只进日历（2026-12-09 日历 W5），搜索排除。
+		"i.is_announced IS NOT TRUE",
 		// 单集多版本只留未合并行（与 get_episodes 同口径；
 		// 其余类型的合并副本由折叠层剔除，与 Python 一致）。
 		"(i.item_type <> 'episode' OR i.merged_into_id IS NULL)",

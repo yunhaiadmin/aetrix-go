@@ -114,7 +114,7 @@ func (s *Server) episodeIDs(ctx context.Context, seriesID int64) []int64 {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id FROM emby_items WHERE series_id = $1
 		 AND item_type = 'episode' AND deleted_at IS NULL
-		 AND merged_into_id IS NULL`, seriesID)
+		 AND merged_into_id IS NULL AND is_announced IS NOT TRUE`, seriesID)
 	if err != nil {
 		return nil
 	}

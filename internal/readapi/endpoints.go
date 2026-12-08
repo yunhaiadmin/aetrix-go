@@ -742,7 +742,7 @@ func (s *Server) nextUnwatchedEpisode(ctx context.Context, userID int64, seriesI
 						i2.season_number ASC NULLS LAST, i2.episode_number ASC NULLS LAST, i2.id ASC) AS rn
 				FROM emby_items i2
 				WHERE i2.item_type = 'episode' AND i2.series_id = ANY($1)
-				  AND i2.is_hidden = false AND i2.merged_into_id IS NULL`+delCond+`
+				  AND i2.is_hidden = false AND i2.merged_into_id IS NULL AND i2.is_announced IS NOT TRUE`+delCond+`
 				  AND NOT EXISTS (SELECT 1 FROM emby_user_media_data u
 					WHERE u.item_id = i2.id AND u.user_id = $2
 					  AND (u.played = true OR u.playback_position_ticks > 0 OR u.play_count > 0))

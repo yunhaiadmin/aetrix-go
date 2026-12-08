@@ -1112,6 +1112,12 @@ func (e *Env) JanitorRound(ctx context.Context, round int64) {
 				e.Log.Info("enrich janitor 播出日期回填", "n", n)
 			}
 		}()
+		func() {
+			defer func() { _ = recover() }()
+			if n := e.AnnouncedPlaceholderRecovery(ctx); n > 0 {
+				e.Log.Info("enrich janitor 未播出集占位行", "n", n)
+			}
+		}()
 	}
 	if round%1440 == 0 {
 		func() {

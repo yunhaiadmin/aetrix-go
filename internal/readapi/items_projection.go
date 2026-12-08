@@ -352,6 +352,7 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		   SELECT 1 FROM emby_items i
 		   WHERE i.library_id IS NULL AND i.item_type = 'episode'
 		     AND i.merged_into_id IS NULL AND i.is_hidden = false
+		     AND i.is_announced IS NOT TRUE
 		     AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE)
 		 ) OR EXISTS(
 		   SELECT 1 FROM emby_libraries lib
@@ -360,6 +361,7 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		       SELECT 1 FROM emby_items i
 		       WHERE i.library_id = lib.id AND i.item_type = 'episode'
 		         AND i.merged_into_id IS NULL AND i.is_hidden = false
+		         AND i.is_announced IS NOT TRUE
 		         AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE))
 		 )`, !s.gateShelf).Scan(&outside); err != nil {
 		s.log.Warn("全库剧集投影库外探针读失败，回落现算", "error", err)

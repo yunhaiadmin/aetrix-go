@@ -150,6 +150,7 @@ CREATE TABLE emby_items (
 	episode_number bigint, tmdb_id text, imdb_id text, external_ids text,
 	metadata_source text, chapters_json text,
 	is_hidden boolean NOT NULL DEFAULT false, has_identity boolean,
+	is_announced boolean NOT NULL DEFAULT false,
 	merged_into_id bigint, deleted_at timestamptz,
 	last_content_added_at timestamptz
 )`

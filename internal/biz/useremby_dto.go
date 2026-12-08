@@ -592,6 +592,7 @@ func (dc *mlDtoCtx) prefetch(items []*mlItem) error {
 			   ON u.item_id = i.id AND u.user_id = $2
 			 WHERE i.series_id = ANY($1) AND i.item_type = 'episode'
 			   AND i.merged_into_id IS NULL AND i.deleted_at IS NULL
+			   AND i.is_announced IS NOT TRUE
 			   AND u.played IS NOT TRUE
 			 GROUP BY i.series_id`, seriesIDs, dc.userID)
 		if err != nil {
@@ -658,7 +659,7 @@ func (dc *mlDtoCtx) epSeasonNumbersByParent(parentIDs []int64) (map[int64][]int6
 		`SELECT parent_id, season_number FROM emby_items
 		 WHERE parent_id = ANY($1) AND item_type = 'episode'
 		   AND merged_into_id IS NULL AND season_number IS NOT NULL
-		   AND deleted_at IS NULL`, parentIDs)
+		   AND deleted_at IS NULL AND is_announced IS NOT TRUE`, parentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -681,6 +682,7 @@ func (dc *mlDtoCtx) prefetchSeriesCounts(seriesIDs []int64) error {
 		`SELECT series_id, COUNT(*) FROM emby_items
 		 WHERE series_id = ANY($1) AND item_type = 'episode'
 		   AND merged_into_id IS NULL AND deleted_at IS NULL
+		   AND is_announced IS NOT TRUE
 		 GROUP BY series_id`, seriesIDs)
 	if err != nil {
 		return err
@@ -702,7 +704,7 @@ func (dc *mlDtoCtx) prefetchSeriesCounts(seriesIDs []int64) error {
 		`SELECT DISTINCT series_id, season_number FROM emby_items
 		 WHERE series_id = ANY($1) AND item_type = 'episode'
 		   AND merged_into_id IS NULL AND season_number IS NOT NULL
-		   AND deleted_at IS NULL`, seriesIDs)
+		   AND deleted_at IS NULL AND is_announced IS NOT TRUE`, seriesIDs)
 	if err != nil {
 		return err
 	}
@@ -776,14 +778,15 @@ func (dc *mlDtoCtx) seriesCounts(seriesID int64) (int64, int64, error) {
 	err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM emby_items WHERE series_id = $1
 		   AND item_type = 'episode' AND merged_into_id IS NULL
-		   AND deleted_at IS NULL`, seriesID).Scan(&epCount)
+		   AND deleted_at IS NULL AND is_announced IS NOT TRUE`, seriesID).Scan(&epCount)
 	if err != nil {
 		return 0, 0, err
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT DISTINCT season_number FROM emby_items WHERE series_id = $1
 		   AND item_type = 'episode' AND merged_into_id IS NULL
-		   AND season_number IS NOT NULL AND deleted_at IS NULL`, seriesID)
+		   AND season_number IS NOT NULL AND deleted_at IS NULL
+		   AND is_announced IS NOT TRUE`, seriesID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -839,7 +842,8 @@ func (dc *mlDtoCtx) childCount(it *mlItem) *int64 {
 	var n int64
 	err := dc.s.pool.QueryRow(dc.ctx,
 		`SELECT COUNT(*) FROM emby_items WHERE parent_id = $1
-		   AND merged_into_id IS NULL AND deleted_at IS NULL`, it.ID).Scan(&n)
+		   AND merged_into_id IS NULL AND deleted_at IS NULL
+		   AND is_announced IS NOT TRUE`, it.ID).Scan(&n)
 	if err != nil || n == 0 {
 		return nil
 	}
@@ -869,7 +873,8 @@ func (dc *mlDtoCtx) recursiveItemCount(it *mlItem) *int64 {
 	var n int64
 	err := dc.s.pool.QueryRow(dc.ctx,
 		`SELECT COUNT(*) FROM emby_items WHERE parent_id = $1
-		   AND merged_into_id IS NULL AND deleted_at IS NULL`, it.ID).Scan(&n)
+		   AND merged_into_id IS NULL AND deleted_at IS NULL
+		   AND is_announced IS NOT TRUE`, it.ID).Scan(&n)
 	if err != nil || n == 0 {
 		return nil
 	}
@@ -890,6 +895,7 @@ func (dc *mlDtoCtx) unplayedFor(it *mlItem) int64 {
 		 LEFT JOIN emby_user_media_data u ON u.item_id = i.id AND u.user_id = $2
 		 WHERE i.series_id = $1 AND i.item_type = 'episode'
 		   AND i.merged_into_id IS NULL AND i.deleted_at IS NULL
+		   AND i.is_announced IS NOT TRUE
 		   AND u.played IS NOT TRUE`, it.ID, dc.userID).Scan(&n)
 	if err != nil {
 		return 0
@@ -1349,6 +1355,11 @@ func (dc *mlDtoCtx) itemDTO(it *mlItem) *PyObj {
 	}
 	if it.PremiereDate != nil {
 		dto.Set("PremiereDate", isoZ(it.PremiereDate))
+	}
+	// 未播出集占位行标记（2026-12-09 日历 W5）：前端据此在日历页
+	// 渲染“预计播出”，详情页不露占位行（Q2 定版）。
+	if it.IsAnnounced {
+		dto.Set("IsAnnounced", true)
 	}
 	if it.DateAdded != nil {
 		dto.Set("DateCreated", isoZ(it.DateAdded))
