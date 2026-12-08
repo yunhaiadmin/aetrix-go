@@ -6,7 +6,10 @@
       <button type="button" class="sub-back" aria-label="返回" @click="goBack">
         <ChevronLeft :size="24" aria-hidden="true" />
       </button>
-      <h1 class="sub-title">订阅服务</h1>
+      <div class="sub-head__text">
+        <h1 class="sub-title">订阅服务</h1>
+        <p class="sub-sub">升级套餐，解锁更多流量、设备与子账户。</p>
+      </div>
     </header>
 
     <main class="sub-body">
@@ -28,9 +31,12 @@
       </div>
 
       <div v-else class="sub-layout">
+        <div class="sub-main">
         <!-- 线路分组切换（照友站 f039）：浅灰胶囊＋选中段白底轻阴影；
-             数据驱动——套餐按线路（服）名分组，有几组显示几组，只有一组不显示 -->
-        <div v-if="realmOptions.length > 1" class="sub-seg" role="tablist" aria-label="选择线路">
+             数据驱动常显（2026-12-08 批 B 第 10 项）：套餐按线路（服）名
+             分组，有几组显示几组；只有国际线路一组时只显示该组，
+             不虚构“国内优化线路”选项（只开国际线路为产品定版） -->
+        <div class="sub-seg" role="tablist" aria-label="选择线路">
           <button
             v-for="opt in realmOptions"
             :key="opt.value"
@@ -42,6 +48,44 @@
             @click="selectedRealm = opt.value"
           >{{ opt.label }}</button>
         </div>
+
+        <!-- 桌面端两列对照表（2026-12-08 批 B 第 10 项，≥769px 显示）：
+             列头“套餐/价格”＋对比行（复用 compareRows）＋每列底部按钮
+             （升级 / 当前套餐禁用）；移动端保留纵向卡片列表 -->
+        <section class="sub-compare" aria-label="套餐对比">
+          <div class="sub-compare__table">
+            <div class="sub-compare__row sub-compare__row--head">
+              <span class="sub-compare__label">套餐</span>
+              <div v-for="plan in realmPlans" :key="plan.id" class="sub-compare__cell">
+                <span class="sub-compare__name">{{ plan.name }}</span>
+                <span class="sub-compare__price">${{ fmtPrice(monthlyOf(plan)) }}<small> / 月</small></span>
+                <span class="sub-compare__annual">年付 ${{ fmtPrice(listPriceFor(plan, 12)) }}</span>
+              </div>
+            </div>
+            <div v-for="row in compareRows" :key="row.label" class="sub-compare__row">
+              <span class="sub-compare__label">{{ row.label }}</span>
+              <span v-for="(cell, ci) in row.cells" :key="ci" class="sub-compare__cell">{{ cell }}</span>
+            </div>
+            <div class="sub-compare__row sub-compare__row--foot">
+              <span class="sub-compare__label"></span>
+              <div v-for="plan in realmPlans" :key="plan.id" class="sub-compare__cell">
+                <button
+                  v-if="isCurrent(plan)"
+                  type="button"
+                  class="sub-btn"
+                  disabled
+                >当前套餐</button>
+                <button
+                  v-else
+                  type="button"
+                  class="sub-btn sub-btn--primary"
+                  :disabled="orderBusy || !walletEnabled || plan.purchase_enabled === false"
+                  @click="buyPlan(plan)"
+                >升级</button>
+              </div>
+            </div>
+          </div>
+        </section>
 
         <!-- 套餐纵向全宽卡片列表（照友站 f039/f036）：一档一卡；
              选中档白卡＋轻阴影，未选档无卡底；卡头单选圈＋档名＋右侧价格，
@@ -140,30 +184,49 @@
           <p v-else-if="couponError" class="sub-coupon__err">{{ couponError }}</p>
         </div>
 
-        <!-- 结算明细（页内小字行）：周期／抵扣／余额；吸底栏只放结论三件套 -->
-        <section v-if="selectedPlan" class="sub-summary" aria-label="结算明细">
-          <div class="sum-row">
-            <span>续费周期</span>
-            <b>{{ cycleText }}</b>
-          </div>
-          <div v-if="couponCut > 0" class="sum-row sum-row--cut">
-            <span>{{ couponCutLabel }}</span>
-            <b>−{{ moneyText(couponCut) }}</b>
-          </div>
-          <div v-if="switchCredit > 0" class="sum-row sum-row--cut">
-            <span>旧套餐已抵扣</span>
-            <b>−{{ moneyText(switchCredit) }}</b>
-          </div>
-          <div class="sum-row">
-            <span>钱包余额</span>
-            <b>{{ moneyText(walletBalance) }}</b>
-          </div>
-          <p v-if="selectedPlan && selectedPlan.purchase_enabled === false" class="sum-note" role="alert">该套餐暂未开放购买</p>
-          <p v-if="!walletEnabled" class="sum-note">钱包暂未开启，暂时无法购买</p>
-          <p v-else-if="balanceShortfall > 0" class="sum-note" role="alert">
-            钱包余额不足，还差 ${{ fmtPrice(balanceShortfall) }}，充值后即可购买
-          </p>
-        </section>
+        </div>
+
+        <!-- 独立结算卡（2026-12-08 批 B 第 10 项）：订单概要＋结算明细＋主钮；
+             桌面端为右侧栏（吸底栏隐藏），移动端为内容末尾的卡片
+             （卡内主钮隐藏，仍走吸底栏） -->
+        <aside class="sub-side">
+          <section class="sub-order" aria-label="订单概要">
+            <h2 class="sub-order__title">订单概要</h2>
+            <p v-if="selectedPlan" class="sub-order__line">
+              {{ selectedPlan.name }} · {{ months }} 个月 {{ moneyText(payableTotal) }} {{ cycleText }} · {{ selectedRealm }}
+            </p>
+            <!-- 结算明细（周期／抵扣／余额；原页内小字行，移入结算卡） -->
+            <section v-if="selectedPlan" class="sub-summary" aria-label="结算明细">
+              <div class="sum-row">
+                <span>续费周期</span>
+                <b>{{ cycleText }}</b>
+              </div>
+              <div v-if="couponCut > 0" class="sum-row sum-row--cut">
+                <span>{{ couponCutLabel }}</span>
+                <b>−{{ moneyText(couponCut) }}</b>
+              </div>
+              <div v-if="switchCredit > 0" class="sum-row sum-row--cut">
+                <span>旧套餐已抵扣</span>
+                <b>−{{ moneyText(switchCredit) }}</b>
+              </div>
+              <div class="sum-row">
+                <span>钱包余额</span>
+                <b>{{ moneyText(walletBalance) }}</b>
+              </div>
+              <p v-if="selectedPlan && selectedPlan.purchase_enabled === false" class="sum-note" role="alert">该套餐暂未开放购买</p>
+              <p v-if="!walletEnabled" class="sum-note">钱包暂未开启，暂时无法购买</p>
+              <p v-else-if="balanceShortfall > 0" class="sum-note" role="alert">
+                钱包余额不足，还差 ${{ fmtPrice(balanceShortfall) }}，充值后即可购买
+              </p>
+            </section>
+            <button
+              type="button"
+              class="sub-sticky__cta sub-order__cta"
+              :disabled="ctaDisabled"
+              @click="openConfirm"
+            >{{ ctaText }}</button>
+          </section>
+        </aside>
       </div>
 
       <!-- 团队方案提示条（照友站订阅页底部第二入口，2026-11-18 团队批 2）：
@@ -580,6 +643,12 @@ function openConfirm() {
   confirmOpen.value = true
 }
 
+/** 对照表列底“升级”钮：选中该档并打开确认弹窗（与吸底主钮同一口径） */
+function buyPlan(plan: SubscriptionPlan) {
+  selectedPlanId.value = plan.id
+  openConfirm()
+}
+
 function goRecharge() {
   confirmOpen.value = false
   void router.push('/wallet')
@@ -823,8 +892,8 @@ onMounted(() => {
   border-radius: 20px;
   padding: 16px 17px 14px;
   cursor: pointer;
-}
-.plan-card--on {
+  /* 未选卡同样给卡片底色与圆角（2026-12-08 批 B 移动端小项）；
+     选中态只剩单选圈区分，.plan-card--on 规则随之删除 */
   background: var(--ax-l-surface);
   box-shadow: var(--ax-shadow-card-l);
 }
@@ -1111,6 +1180,127 @@ onMounted(() => {
 }
 .sub-sticky__cta:active:not(:disabled) { transform: scale(var(--ax-press-scale)); }
 .sub-sticky__cta:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ── 桌面端两列对照表＋独立结算卡（2026-12-08 批 B 第 10 项）── */
+.sub-main {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+.sub-compare { display: none; }
+.sub-head__text { flex: 1 1 auto; min-width: 0; }
+.sub-sub { display: none; }
+@media (min-width: 769px) {
+  .sub-head, .sub-body { max-width: 1000px; }
+  .sub-body { padding-bottom: 40px; }
+  .sub-title { font-size: 36px; }
+  .sub-sub {
+    display: block;
+    margin: 6px 0 0;
+    font-size: 15px;
+    color: var(--ax-l-text-2);
+  }
+  .sub-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 24px;
+    align-items: start;
+  }
+  /* 桌面端：对照表替代纵向卡片列表，吸底栏由结算卡承接 */
+  .sub-compare { display: block; }
+  .plan-list { display: none; }
+  .sub-sticky { display: none; }
+  .sub-side { position: sticky; top: 76px; }
+}
+
+/* 两列对照表：列头“套餐/价格”＋对比行＋每列底部按钮 */
+.sub-compare__table {
+  border: 1px solid var(--ax-l-border);
+  border-radius: 20px;
+  background: var(--ax-l-surface);
+  overflow: hidden;
+}
+.sub-compare__row { display: flex; align-items: stretch; }
+.sub-compare__row + .sub-compare__row { border-top: 1px solid var(--ax-l-divider); }
+.sub-compare__label {
+  flex: 0 0 96px;
+  padding: 16px 0 16px 18px;
+  font-size: 13px;
+  color: var(--ax-l-text-2);
+  display: flex;
+  align-items: center;
+}
+.sub-compare__row--head .sub-compare__label { align-items: flex-start; padding-top: 20px; }
+.sub-compare__cell {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 14px 18px 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  justify-content: center;
+}
+.sub-compare__row--head .sub-compare__cell { padding-top: 18px; padding-bottom: 18px; }
+.sub-compare__name { font-size: 17px; font-weight: 700; color: var(--ax-l-text); }
+.sub-compare__price {
+  font-size: 24px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.03em;
+  color: var(--ax-l-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sub-compare__price small { font-size: 13px; font-weight: 500; color: var(--ax-l-text-3); }
+.sub-compare__annual { font-size: 12.5px; color: var(--ax-l-text-3); font-variant-numeric: tabular-nums; }
+.sub-compare__row:not(.sub-compare__row--head):not(.sub-compare__row--foot) .sub-compare__cell {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ax-l-text);
+}
+/* 每列底部按钮：升级＝彩虹描边主钮，当前套餐＝禁用态 */
+.sub-btn {
+  width: 100%;
+  height: 46px;
+  border-radius: 999px;
+  border: 1px solid var(--ax-l-border);
+  background: #ffffff;
+  color: var(--ax-l-text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sub-btn--primary {
+  border: 1.5px solid transparent;
+  background: var(--ax-rainbow-soft) padding-box, var(--ax-rainbow) border-box;
+  color: #111111;
+}
+.sub-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 独立结算卡：订单概要＋结算明细＋主钮 */
+.sub-order {
+  padding: 20px;
+  border-radius: 20px;
+  background: var(--ax-l-surface);
+  border: 1px solid var(--ax-l-border);
+  box-shadow: var(--ax-shadow-card-l);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sub-order__title { margin: 0; font-size: 18px; font-weight: var(--ax-fw-extrabold); color: var(--ax-l-text); }
+.sub-order__line { margin: 0; font-size: 14px; line-height: 1.6; color: var(--ax-l-text-2); }
+.sub-order__cta { width: 100%; margin-top: 4px; }
+
+/* 移动端小项（2026-12-08 批 B Check）：价格 29px → 24px；
+   时长胶囊 flex:1（约 77×38）→ 定宽约 63×42；
+   吸底主钮 46px → 40px；结算卡内主钮隐藏（仍走吸底栏） */
+@media (max-width: 768px) {
+  .plan-card__price { font-size: 24px; }
+  .sub-cap { flex: none; width: 63px; height: 42px; min-height: 42px; }
+  .sub-sticky__cta { height: 40px; }
+  .sub-order__cta { display: none; }
+}
 
 /* 确认弹窗明细 */
 .cfm { display: flex; flex-direction: column; gap: 10px; }
