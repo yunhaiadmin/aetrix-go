@@ -818,6 +818,16 @@ func fillCandidates(f *Fetched) map[string]any {
 	if names := tmdb.NetworksFromDetails(details); len(names) > 0 {
 		out["networks"] = joinNetworks(names)
 	}
+	// 播出日期/年份（与经典路径 FillAirDates 同口径）：只产候选，
+	// 是否写由字段循环的 fillStillMissing 只补缺守卫决定。
+	if year, premiere := tmdb.ExtractAirDates(details); year != nil || premiere != nil {
+		if premiere != nil {
+			out["premiere_date"] = *premiere
+		}
+		if year != nil {
+			out["production_year"] = *year
+		}
+	}
 	return out
 }
 
@@ -868,6 +878,10 @@ func fillStillMissing(it *Item, field string) bool {
 	switch field {
 	case "community_rating":
 		return it.Rating() == nil
+	case "premiere_date":
+		return it.TimePtr("premiere_date") == nil
+	case "production_year":
+		return it.Year() == nil
 	default:
 		return strings.TrimSpace(it.Str(field)) == ""
 	}
@@ -969,7 +983,7 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 	}
 	var filled []string
 	candidates := fillCandidates(f)
-	for _, field := range []string{"overview", "community_rating", "genres", "studios", "networks"} {
+	for _, field := range []string{"overview", "community_rating", "genres", "studios", "networks", "premiere_date", "production_year"} {
 		v, ok := candidates[field]
 		if !ok {
 			continue
@@ -986,6 +1000,10 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 			it.Set("studios", v.(string))
 		case "networks":
 			it.Set("networks", v.(string))
+		case "premiere_date":
+			it.Set("premiere_date", v.(time.Time))
+		case "production_year":
+			it.SetYear(v.(int))
 		case "community_rating":
 			if fv := mFloatVal(v); fv != nil {
 				it.SetRating(*fv)
