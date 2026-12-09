@@ -2429,7 +2429,14 @@ func (s *Server) upsertAdminAccount(ctx context.Context, username, pw string) (*
 	defer tx.Rollback(ctx)
 	existing, ferr := s.fullUserByUsername(ctx, username)
 	if ferr != nil {
-		return nil, false, ferr
+		// L-082：fullUserByUsername 经 scanFullUser 把 pgx.ErrNoRows
+		// 原样返回；“用户不存在”不是错误，应落入下面的建号分支。
+		// 此前这里直接返回错误，全新用户名建首个管理员恒 400
+		// "no rows in result set"，建号分支是死代码。
+		if !errors.Is(ferr, pgx.ErrNoRows) {
+			return nil, false, ferr
+		}
+		existing = nil
 	}
 	now := webauth.NowWall()
 	if existing == nil {
