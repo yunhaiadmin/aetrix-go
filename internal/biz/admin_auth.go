@@ -48,7 +48,10 @@ func (s *Server) issueAdminSession(user *fullUser) *PyObj {
 	access := webauth.CreateAccessToken(s.secret, user.ID,
 		map[string]any{"username": user.Username, "staff": true},
 		user.TokenVersion, fid, s.accessTokenMinutes())
-	refresh := webauth.CreateRefreshToken(s.secret, user.ID, user.TokenVersion, fid, s.refreshTokenDays())
+	// refresh JWT 有效期不许超过家族绝对到期（签发时刻 + 绝对 TTL；
+	// 管理端会话不建 web 会话行，以 JWT 有效期本身为上限）。
+	refresh := webauth.CreateRefreshTokenTTL(s.secret, user.ID, user.TokenVersion, fid,
+		s.refreshTokenTTL(s.sessionAbsoluteExpiresAt(webauth.NowWall())))
 	role := normalizeRole(user.AdminRole)
 	uobj := newPyObj()
 	uobj.Set("id", PyNum{Raw: itoa64(user.ID)})
