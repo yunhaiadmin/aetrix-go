@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 )
 
 // 本文件对齐 dedup.py 与 api.py 的去重机器：_dedup_keep_ids、
@@ -11,20 +13,9 @@ import (
 // deduplicate_items、deduplicate_search_items。
 
 // dedupKeyFor 对齐 dedup.dedup_key_for（字段版）。
+// 单源在 internal/dedup.KeyFor，此处只留薄包装（调用方众多）。
 func dedupKeyFor(libID *int64, itemType string, tmdbID, name *string, year *int64) (string, bool) {
-	if itemType != "movie" && itemType != "series" {
-		return "", false
-	}
-	lib := intVal(libID)
-	if tmdb := strings.TrimSpace(strVal(tmdbID)); tmdb != "" {
-		return "lib" + strconv.FormatInt(lib, 10) + "|" + itemType + "|tmdb|" + tmdb, true
-	}
-	normName := normalizeName(strVal(name))
-	if normName == "" {
-		return "", false
-	}
-	return "lib" + strconv.FormatInt(lib, 10) + "|" + itemType + "|name|" +
-		normName + "|" + strconv.FormatInt(intVal(year), 10), true
+	return dedup.KeyFor(libID, itemType, tmdbID, name, year)
 }
 
 // searchDedupKey 对齐 dedup.search_dedup_key：dedup_key 剥首元（库）。
@@ -76,13 +67,7 @@ func (s *Server) seriesKeyMap(ctx context.Context, seriesIDs map[int64]bool) (ma
 // （candRow）：优选输入（海报/tmdb/简介有无）与全行版逐项一致，
 // 简介只用 has_overview 布尔（见 candColsAliased 的等价说明）。
 func dedupKeepIDs(rows []*candRow, skm map[int64]string) map[int64]bool {
-	type member struct {
-		id       int64
-		poster   bool
-		tmdb     bool
-		overview bool
-	}
-	groups := map[string][]member{}
+	groups := map[string][]dedup.Member{}
 	var order []string
 	for _, r := range rows {
 		var key string
@@ -110,43 +95,20 @@ func dedupKeepIDs(rows []*candRow, skm map[int64]string) map[int64]bool {
 		if _, ok := groups[key]; !ok {
 			order = append(order, key)
 		}
-		groups[key] = append(groups[key], member{
-			id:       r.ID,
-			poster:   strVal(r.PosterPath) != "" || strVal(r.PrimaryImageURL) != "",
-			tmdb:     strings.TrimSpace(strVal(r.TmdbID)) != "",
-			overview: r.HasOverview,
+		groups[key] = append(groups[key], dedup.Member{
+			ID:       r.ID,
+			Poster:   strVal(r.PosterPath) != "" || strVal(r.PrimaryImageURL) != "",
+			Tmdb:     strings.TrimSpace(strVal(r.TmdbID)) != "",
+			Overview: r.HasOverview,
 		})
 	}
 	keep := map[int64]bool{}
 	for _, key := range order {
 		group := groups[key]
-		best := group[0]
-		for _, m := range group[1:] {
-			if memberLess(m, best) {
-				best = m
-			}
-		}
-		keep[best.id] = true
+		best, _ := dedup.SelectWinner(group)
+		keep[best.ID] = true
 	}
 	return keep
-}
-
-func memberLess(a, b struct {
-	id       int64
-	poster   bool
-	tmdb     bool
-	overview bool
-}) bool {
-	if a.poster != b.poster {
-		return a.poster
-	}
-	if a.tmdb != b.tmdb {
-		return a.tmdb
-	}
-	if a.overview != b.overview {
-		return a.overview
-	}
-	return a.id < b.id
 }
 
 // dedupPrimaryIDs 对齐 _dedup_primary_ids（全量基准实现）：输入为已按

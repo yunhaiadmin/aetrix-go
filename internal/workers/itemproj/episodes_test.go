@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 )
 
 func spv(s string) *string { return &s }
@@ -18,8 +19,8 @@ func TestNormalizeName(t *testing.T) {
 		"!!!":         "",
 	}
 	for in, want := range cases {
-		if got := normalizeName(in); got != want {
-			t.Errorf("normalizeName(%q) = %q, want %q", in, got, want)
+		if got := dedup.NormalizeName(in); got != want {
+			t.Errorf("NormalizeName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

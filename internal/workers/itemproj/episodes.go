@@ -1,14 +1,10 @@
 package itemproj
 
 import (
-	"regexp"
 	"sort"
 	"strconv"
-	"strings"
-	"unicode"
 
-	"golang.org/x/text/unicode/norm"
-
+	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 )
 
@@ -16,29 +12,8 @@ import (
 // 把 readapi 普通分支对 episode 的去重口径（dedupKeepIDs 的
 // episode 分组＋memberLess 选主）前移到工人侧物化，readapi 只按
 // (sort_name, item_id) 分页取主记录 id。键与胜负口径与 readapi
-// 侧逐字对齐，等价性由 readapi 的投影/live 等价测试钉死；此处
-// 的 normalizeName 是 readapi textutil 同名函数的同口径副本
-// （dedup.normalize_name），工人包不反向依赖 readapi。
-
-var trailingYearRe = regexp.MustCompile(`[(（\[【［]\s*(19|20)\d{2}\s*$`)
-
-// normalizeName 对齐 dedup.normalize_name：NFKC、小写、剥行尾
-// 未闭合年份后缀、去全部非字母数字字符。
-func normalizeName(name string) string {
-	if name == "" {
-		return ""
-	}
-	s := norm.NFKC.String(name)
-	s = strings.ToLower(s)
-	s = trailingYearRe.ReplaceAllString(s, "")
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+// 侧逐字对齐，等价性由 readapi 的投影/live 等价测试钉死；去重键
+// 与选主的单源在 internal/dedup（本文件只调它，不许再复制副本）。
 
 // seriesRow 是算剧去重键所需的 series 窄行（取法对齐 readapi 的
 // seriesKeyMap：按 id 直查 emby_items，不带软删/隐藏过滤）。
@@ -53,25 +28,14 @@ type seriesRow struct {
 // seriesDedupKey 对齐 dedupKeyFor(library_id, "series", ...) 加
 // seriesKeyMap/dedupKeepIDs 的回落：tmdb 优先，其次归一剧名＋
 // 年份；剧行缺失或两键皆空回 "__raw__|<series_id>"。
+// 单源在 internal/dedup.KeyFor / RawKey，此处只做回落组合。
 func seriesDedupKey(info *seriesRow, seriesID int64) string {
 	if info != nil {
-		lib := int64(0)
-		if info.LibraryID != nil {
-			lib = *info.LibraryID
-		}
-		if tmdb := strings.TrimSpace(strPtrVal(info.TmdbID)); tmdb != "" {
-			return "lib" + strconv.FormatInt(lib, 10) + "|series|tmdb|" + tmdb
-		}
-		if normName := normalizeName(strPtrVal(info.Name)); normName != "" {
-			year := int64(0)
-			if info.ProductionYear != nil {
-				year = *info.ProductionYear
-			}
-			return "lib" + strconv.FormatInt(lib, 10) + "|series|name|" +
-				normName + "|" + strconv.FormatInt(year, 10)
+		if k, ok := dedup.KeyFor(info.LibraryID, "series", info.TmdbID, info.Name, info.ProductionYear); ok {
+			return k
 		}
 	}
-	return "__raw__|" + strconv.FormatInt(seriesID, 10)
+	return dedup.RawKey(seriesID)
 }
 
 // episodeCand 是一条候选 episode 窄行（已过未合并/未隐藏/未软删
@@ -110,17 +74,10 @@ func episodeGroupKey(c episodeCand, seriesKeys map[int64]string) string {
 }
 
 // episodeCandBetter 对齐 memberLess：海报 > tmdb > 简介 > id 小者。
+// 单源在 internal/dedup.MemberLess。
 func episodeCandBetter(a, b episodeCand) bool {
-	if a.HasPoster != b.HasPoster {
-		return a.HasPoster
-	}
-	if a.HasTmdb != b.HasTmdb {
-		return a.HasTmdb
-	}
-	if a.HasOverview != b.HasOverview {
-		return a.HasOverview
-	}
-	return a.ID < b.ID
+	return dedup.MemberLess(dedup.Member{ID: a.ID, Poster: a.HasPoster, Tmdb: a.HasTmdb, Overview: a.HasOverview},
+		dedup.Member{ID: b.ID, Poster: b.HasPoster, Tmdb: b.HasTmdb, Overview: b.HasOverview})
 }
 
 // episodeProjRow 是一行剧集投影（主记录）。SeriesKey 是本行参与
