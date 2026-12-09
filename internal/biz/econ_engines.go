@@ -329,8 +329,17 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 			continue
 		}
 		title, content := s.reminderText(ctx, item)
+		// Slice C：TG 渠道先走状态卡图（paidBot.SendExpiryReminderCard）。
+		// 接手时 TG 只走该路（发图成功，或发图失败后文字回落），
+		// 站内仍走 notify；未接手（总开关/卡开关关、未绑定/封禁、
+		// Bot 未注入）时 TG 走原有 notify 文字路径，行为一字不动。
+		// tg_notify_expiry 关时 TG 静默（站内不受影响）。
+		tgHandled, tgOK := false, false
+		if s.tgAllowedExpiry(ctx, item.userID) && s.bot != nil {
+			tgHandled, tgOK = s.bot.SendExpiryReminderCard(ctx, item.userID, title, content)
+		}
 		channels := []string{"in_app"}
-		if s.tgAllowedExpiry(ctx, item.userID) {
+		if s.tgAllowedExpiry(ctx, item.userID) && !tgHandled {
 			channels = []string{"in_app", "telegram"}
 		}
 		eventType := notify.EventSubscriptionReminder
@@ -341,7 +350,7 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 		result := s.notify.NotifyAdminEvent(ctx, eventType, item.userID,
 			title, content, notify.AdminEventOptions{
 				RelatedID: &subID, Channels: channels})
-		anyOK := false
+		anyOK := tgOK
 		for _, v := range result {
 			if v {
 				anyOK = true
