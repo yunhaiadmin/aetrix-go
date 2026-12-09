@@ -23,22 +23,14 @@ const GroupBindCodeText = "⚠️ 绑定码不要发在群里：刚才这枚码�
 // ChannelMaskText 对齐 router.CHANNEL_MASK_TEXT。
 const ChannelMaskText = "🎭 本群不允许以频道身份发言，这条消息已删除。\n请用你本人账号发言；频道确需在本群发言，请联系管理员加白名单。"
 
-var p1Commands = map[string]bool{
-	"/bindings": true, "/transfers": true, "/whyplay": true, "/wants": true,
-}
-
 var privateOnlyCommands = map[string]bool{
-	"/request": true, "/myrequests": true, "/login": true, "/renew": true,
-	"/govlog": true, "/report": true, "/reconcile": true,
-	"/rankpush": true, "/playrank": true,
+	"/vip": true, "/traffic": true, "/ticket": true, "/settings": true,
+	"/bind": true,
 }
 
 var identityCommands = map[string]bool{
-	"/start": true, "/bind": true, "/account": true, "/me": true,
-	"/request": true, "/myrequests": true, "/login": true, "/renew": true,
-	"/govlog": true, "/level": true, "/report": true, "/bindings": true,
-	"/transfers": true, "/whyplay": true, "/wants": true,
-	"/reconcile": true, "/rankpush": true, "/playrank": true, "/kk": true,
+	"/start": true, "/bind": true,
+	"/vip": true, "/traffic": true, "/ticket": true, "/settings": true,
 }
 
 var groupChatTypes = map[string]bool{"group": true, "supergroup": true}
@@ -188,9 +180,10 @@ func (b *Bot) scheduleCmdAutodelete(ctx context.Context, chatID, messageID int64
 	b.ScheduleDelete(chatID, messageID, delay)
 }
 
-// replyPrivateOnly 对齐 router._reply_private_only。
-func (b *Bot) replyPrivateOnly(ctx context.Context, chatID int64, msg map[string]any) {
-	b.sendReply(ctx, chatID, PrivateOnlyCard(), b.PrivateOnlyMarkup(ctx), true)
+// replyPaidBotPrivateOnly 对齐 router._reply_private_only（新集口径）：
+// 群里发个人命令一律回「请私聊我使用」＋私聊按钮，不回任何数据。
+func (b *Bot) replyPaidBotPrivateOnly(ctx context.Context, chatID int64, msg map[string]any) {
+	b.sendReply(ctx, chatID, paidBotPrivateOnlyText(), b.PrivateOnlyMarkup(ctx), true)
 	messageID, _ := jInt(msg, "message_id")
 	b.scheduleCmdAutodelete(ctx, chatID, messageID)
 }
@@ -362,18 +355,11 @@ func (b *Bot) dispatchWidgetQuery(ctx context.Context, wq map[string]any) {
 type cmdHandler func(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply
 
 func (b *Bot) commandTable() map[string]cmdHandler {
+	// 新命令集（7 条；旧 19 条＋/account、/level、/renew 别名已删）。
 	return map[string]cmdHandler{
 		"/start": b.HandleStart, "/help": b.HandleHelp, "/bind": b.HandleBind,
-		"/account": b.HandleAccount, "/me": b.HandleAccount,
-		"/request": b.HandleRequest, "/myrequests": b.HandleMyRequests,
-		"/govlog": b.HandleGovlog, "/level": b.HandleAccount,
-		"/report": b.HandleReport, "/requestboard": b.HandleRequestBoard,
-		"/rules": b.HandleRules, "/login": b.HandleLogin,
-		"/renew": b.HandleLogin, "/bindings": b.HandleBindings,
-		"/transfers": b.HandleTransfers, "/whyplay": b.HandleWhyplay,
-		"/wants": b.HandleWants, "/reconcile": b.HandleReconcile,
-		"/rankpush": b.HandleRankpush, "/playrank": b.HandlePlayrank,
-		// /kk 单独分发（需要 in_group 与 reply_from）。
+		"/vip": b.HandleVip, "/traffic": b.HandleTraffic,
+		"/ticket": b.HandleTicket, "/settings": b.HandleSettings,
 	}
 }
 
@@ -485,8 +471,8 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 	cmd := strings.ToLower(strings.SplitN(firstToken, "@", 2)[0])
 	args := strings.TrimSpace(string([]rune(text)[len([]rune(firstToken)):]))
 
-	fn, isKK := b.commandTable()[cmd], cmd == "/kk"
-	if !isKK && fn == nil {
+	fn := b.commandTable()[cmd]
+	if fn == nil {
 		b.sendReply(ctx, cid, "未知命令，发送 /help 查看可用命令", nil, inGroup)
 		return
 	}
@@ -495,11 +481,7 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 		return
 	}
 	if privateOnlyCommands[cmd] && inGroup {
-		b.replyPrivateOnly(ctx, cid, msg)
-		return
-	}
-	if p1Commands[cmd] && inGroup {
-		b.replyPrivateOnly(ctx, cid, msg)
+		b.replyPaidBotPrivateOnly(ctx, cid, msg)
 		return
 	}
 	if inGroup && !b.routerState().groupAllow(cid, int(groupLimit)) {
@@ -519,15 +501,7 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 		return
 	}
 	var reply Reply
-	if isKK {
-		var replyFrom map[string]any
-		if rt := jMap(msg, "reply_to_message"); rt != nil {
-			replyFrom = jMap(rt, "from")
-		}
-		reply = b.HandleWhois(ctx, tgUser, cid, args, inGroup, replyFrom)
-	} else {
-		reply = fn(ctx, tgUser, cid, args)
-	}
+	reply = fn(ctx, tgUser, cid, args)
 	if reply.Silent {
 		return
 	}

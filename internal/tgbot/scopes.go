@@ -6,19 +6,20 @@ import (
 	"context"
 )
 
-var adminOnlyCommands = map[string]bool{
-	"govlog": true, "kk": true, "reconcile": true,
-	"rankpush": true, "playrank": true,
-}
+var adminOnlyCommands = map[string]bool{}
 
+// 新集默认菜单：服务台主干全在（旧 start/me/help 三件套已换掉）。
 var groupCommandsSet = map[string]bool{
-	"start": true, "help": true, "bind": true, "requestboard": true,
-	"rules": true, "me": true, "account": true, "level": true,
+	"start": true, "help": true,
 }
 
-var userMenuCommands = map[string]bool{"start": true, "me": true, "help": true}
+var userMenuCommands = map[string]bool{
+	"start": true, "vip": true, "traffic": true, "ticket": true,
+	"settings": true, "bind": true, "help": true,
+}
 
-var writeOnlyAdminCommands = map[string]bool{"rankpush": true, "playrank": true}
+// 新集无只写管理员命令（旧 rankpush/playrank 已随旧命令集删除）。
+var writeOnlyAdminCommands = map[string]bool{}
 
 // DefaultCommands 对齐 command_scopes.default_commands。
 func DefaultCommands(commands []BotCommand) []BotCommand {
