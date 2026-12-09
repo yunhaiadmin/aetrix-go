@@ -302,8 +302,14 @@ async function handleRegister() {
     error.value = '用户名需 3-32 位，仅限字母、数字、下划线'
     return
   }
-  if (f.password.length < 6) {
-    error.value = '密码至少 6 位'
+  // 注册密码 8–64 字节按 UTF-8 字节计（与改密/找回同口径）
+  const regLen = passwordByteLength(f.password)
+  if (regLen < 8) {
+    error.value = '密码至少 8 字节'
+    return
+  }
+  if (regLen > 64) {
+    error.value = '密码最多 64 字节'
     return
   }
   if (f.password !== f.confirmPassword) {

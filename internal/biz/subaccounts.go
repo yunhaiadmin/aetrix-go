@@ -224,8 +224,10 @@ func (s *Server) createSubAccount(ctx context.Context, parent *fullUser, usernam
 	if !usernameRe.MatchString(name) {
 		return nil, &subAccountError{"用户名需为 3-32 位字母、数字或下划线", "bad_username"}
 	}
-	if len([]rune(password)) < 6 {
-		return nil, &subAccountError{"密码至少 6 位", "bad_password"}
+	// 密码 8–64 字节（集中校验；handler 层已先验，此处兜底
+	// 直接调 createSubAccount 的调用方）。
+	if err := checkPasswordBytes(password); err != nil {
+		return nil, &subAccountError{err.Error(), "bad_password"}
 	}
 	ciHits, err := s.findUserIDsByUsernameCI(ctx, nil, name, false, nil)
 	if err != nil {
@@ -399,9 +401,18 @@ func (s *Server) handleCreateSubAccount(w http.ResponseWriter, r *http.Request, 
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
 		strField("username", 3, 32),
-		strField("password", 6, 128),
+		reqStrField("password"),
 	})
 	if !ok {
+		return
+	}
+	// 子账号密码 8–64 字节（集中校验，与门户注册同一口径；
+	// 原 strField(6, 128) 按码点计，6 位密码可建）。
+	if err := checkPasswordBytes(vals["password"].(string)); err != nil {
+		out := newPyObj()
+		out.Set("detail", err.Error())
+		out.Set("code", "bad_password")
+		writeJSON(w, 400, out)
 		return
 	}
 	allowed, _ := s.limiter.Check("sub_account_create:"+strconv.FormatInt(user.ID, 10), 10, 60)

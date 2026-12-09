@@ -337,9 +337,11 @@ func TestPasswordResetConfirmByteLength(t *testing.T) {
 		{"6bytes-2runes", "密码", 400, "密码至少 8 字节"},
 		{"8bytes", "12345678", 200, ""},
 		{"8bytes-multibyte", "密码ab", 200, ""},
+		{"6runes-18bytes", "密码密码密码", 200, ""},
 		{"7runes-21bytes", "密码密码密码密", 200, ""},
 		{"64bytes", strings.Repeat("a", 64), 200, ""},
 		{"65bytes", strings.Repeat("a", 65), 400, "密码最多 64 字节"},
+		{"22runes-66bytes", strings.Repeat("密", 22), 400, "密码最多 64 字节"},
 		{"33runes-99bytes", strings.Repeat("密", 33), 400, "密码最多 64 字节"},
 	}
 	for i, tc := range cases {
@@ -376,6 +378,8 @@ func TestChangePasswordByteLength(t *testing.T) {
 		{"7bytes", "1234567", 400, "密码至少 8 字节"},
 		{"65bytes", strings.Repeat("a", 65), 400, "密码最多 64 字节"},
 		{"8bytes", "12345678", 200, ""},
+		{"6runes-18bytes", "密码密码密码", 200, ""},
+		{"22runes-66bytes", strings.Repeat("密", 22), 400, "密码最多 64 字节"},
 		{"33runes-99bytes", strings.Repeat("密", 33), 400, "密码最多 64 字节"},
 	}
 	for i, tc := range cases {

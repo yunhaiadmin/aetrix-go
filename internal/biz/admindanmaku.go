@@ -2301,11 +2301,12 @@ func validateUsernameBiz(username string) error {
 	return nil
 }
 
+// checkPasswordStrengthBiz 初始管理员设置密码强度：8–64
+// UTF-8 字节，与门户注册/改密/找回确认同一口径（集中校验
+// checkPasswordBytes）。原「至少 6 位（与门户注册一致）」
+// 已过期：门户注册现为 8–64 字节，文案同步改掉。
 func checkPasswordStrengthBiz(pw string) error {
-	if len([]rune(pw)) < 6 {
-		return errors.New("密码太短：至少 6 位（与门户注册一致）")
-	}
-	return nil
+	return checkPasswordBytes(pw)
 }
 
 func (s *Server) hAdminSetupPost(w http.ResponseWriter, r *http.Request, _ map[string]string) {

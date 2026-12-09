@@ -191,7 +191,7 @@ func (s *Server) hAdminChangePassword(w http.ResponseWriter, r *http.Request, _ 
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
 		reqStrField("old_password"),
-		strField("new_password", 8, 64),
+		reqStrField("new_password"),
 	})
 	if !ok {
 		return
@@ -208,6 +208,13 @@ func (s *Server) hAdminChangePassword(w http.ResponseWriter, r *http.Request, _ 
 	}
 	oldPassword, _ := vals["old_password"].(string)
 	newPassword, _ := vals["new_password"].(string)
+	// 新密码 8–64 字节（集中校验 checkPasswordBytes，与改密/
+	// 找回确认同一口径；原 strField(8, 64) 按码点计，多字节
+	// 密码会误放行超长/误拦短码）。
+	if err := checkPasswordBytes(newPassword); err != nil {
+		writeDetail(w, 400, err.Error())
+		return
+	}
 	if !webauth.VerifyPassword(oldPassword, full.PasswordHash) {
 		s.recordEvent(ctx, loginEvent{
 			UserID: &full.ID, Username: full.Username, IP: s.authlogClientIP(r),
