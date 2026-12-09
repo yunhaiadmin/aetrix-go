@@ -19,7 +19,10 @@ package proto
 //     （Emby 协议）看不到它，申报保持诚实（SupportsTranscoding=true
 //     只属于这个转码源，其余源仍为 false）。
 //   - HLS 由本文件在 proto 内服务：/Videos/{guid}/audio-transcode.m3u8
-//    （播放列表）与 /Videos/{guid}/audio-transcode/seg-XXXXX.ts（分片）。
+//    （播放列表）与 /Videos/{guid}/audio-transcode/seg-XXXXX.ts（H.264
+//     的 MPEG-TS 分片）或 seg-XXXXX.m4s + init.mp4（HEVC 的 fMP4 分片；
+//     HEVC 按 Apple HLS 制作规范规则 1.5 必须装 fMP4，装进 TS 后
+//     Safari 只出音频、不出画面）。
 //     ffmpeg 边转边写分片、播放列表随之生长；同一音频只转一次，
 //     转完落磁盘缓存（指纹命中直接复用），缓存超 5GiB 时淘汰最旧
 //     的已完成项。转码会话记日志（触发原因、音频编解码 in/out、耗时）。
@@ -129,27 +132,34 @@ func browserUndecodableAudio(codec string) bool {
 	return false
 }
 
-// browserDecodableVideo 是 HLS 只转音频的前提：画面原样复制进
-// MPEG-TS 分片，浏览器必须能在 TS 里解出画面。只认 H.264——
-// H.264 在 TS 与 fMP4 两种容器里 Safari 都有硬解；HEVC 按 Apple
-// HLS 制作规范规则 1.5 必须装 fMP4，装进 TS 后 Safari 原生 HLS
-// 只出音频、不出画面（2026-12-08《古乐风华录》S01E01 黑屏事故：
-// 4K HEVC＋EAC3 走只转音频 HLS-TS，声音在播、画面全黑）；AV1/VP9
-// 在 Safari HLS 里同样无解。HEVC/AV1/VP9 不再进这条路，改走
-// 软解/MSE（4K 第一顺位本就是 MSE）。
+// browserDecodableVideo 是 HLS 只转音频的前提：画面原样复制进 HLS
+// 分片，浏览器必须能在分片容器里解出画面。H.264 在 TS 与 fMP4 两种
+// 容器里 Safari 都有硬解；HEVC 按 Apple HLS 制作规范规则 1.5 必须
+// 装 fMP4（本文件的 fMP4 分支），装进 TS 后 Safari 原生 HLS 只出
+// 音频、不出画面（2026-12-08《古乐风华录》S01E01 黑屏事故：4K
+// HEVC＋EAC3 走只转音频 HLS-TS，声音在播、画面全黑）；AV1/VP9 在
+// Safari HLS 里同样无解。AV1/VP9 不再进这条路，改走软解/MSE
+// （4K 第一顺位本就是 MSE）。
 func browserDecodableVideo(codec string) bool {
 	switch normTranscodeVideoCodec(codec) {
-	case "h264":
+	case "h264", "hevc":
 		return true
 	}
 	return false
 }
 
+// audioTranscodeUseFMP4 是分片容器决策（纯函数）：HEVC 必须装 fMP4，
+// 其余（H.264）沿用 MPEG-TS。TS 分支仍禁 HEVC——本函数是唯一分流点，
+// runAudioTranscodeJob 按它选 ffmpeg 参数与分片后缀。
+func audioTranscodeUseFMP4(videoCodec string) bool {
+	return normTranscodeVideoCodec(videoCodec) == "hevc"
+}
+
 // ---- 资格判定（纯函数） ----------------------------------------------------
 
 // audioTranscodeEligible 判断一个 MediaSource 是否值得追加转码源：
-// 默认音频轨浏览器解不了、且视频轨能在 HLS 的 MPEG-TS 里被浏览器
-// 解出。返回被选中音频流的绝对流序号（Index，ffmpeg -map 0:N 用）
+// 默认音频轨浏览器解不了、且视频轨能在 HLS 分片（H.264 走 MPEG-TS、
+// HEVC 走 fMP4）里被浏览器解出。返回被选中音频流的绝对流序号（Index，ffmpeg -map 0:N 用）
 // 与是否符合。默认音频轨取 DefaultAudioStreamIndex，缺失时取第一
 // 条音频轨。
 // 注意：返回的是绝对流序号 Index，不是音频流中的序号——DTO 按
@@ -376,6 +386,11 @@ type audioTranscodeJob struct {
 	err         error
 	startedAt   time.Time
 	finishedMs  int64
+	// fmp4 是分片容器决策（ensureAudioTranscodeJob 启动时定死）：
+	// true = HEVC 走 fMP4（seg-*.m4s + init.mp4），false = H.264
+	// 走 MPEG-TS（seg-*.ts）。任务一旦启动不再改，播放列表等待
+	// 与改写按磁盘上实际出现的分片后缀识别，不依赖本字段。
+	fmp4 bool
 	// audioIn 是被选中音频流的实际编码（日志用）：启动任务时从
 	// emby_media_streams 按绝对流序号取到，不用条目级 AudioCodec
 	// 摘要字段（见 audioTranscodeAudioIn）。
@@ -449,6 +464,10 @@ func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, 
 	// 写在 go 启动前——go 语句是 happens-before 边，任务内读安全；
 	// 除转码任务收尾外无人读该字段。
 	job.audioIn = s.audioTranscodeAudioIn(ctx, it, audioStreamIndex)
+	// 分片容器决策随任务带上（HEVC→fMP4、其余→TS）：同样在请求
+	// 上下文仍在时从流表取第一条视频轨的实际编码；流表查不到时
+	// 回落条目级 VideoCodec 摘要，再查不到默认 TS（旧行为）。
+	job.fmp4 = audioTranscodeUseFMP4(s.audioTranscodeVideoCodec(ctx, it))
 
 	// 启动前先腾空间：超 5GiB 时淘汰最旧的已完成项（不含本任务）。
 	audioTranscodeEvictIfNeeded(dir)
@@ -457,9 +476,15 @@ func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, 
 		return job, dir, err
 	}
 	// 残留的未完成产物（上次异常退出/旧进程）先清，避免 ffmpeg
-	// 续写半截分片；完整缓存已在上一步排除，不会误删。
+	// 续写半截分片；完整缓存已在上一步排除，不会误删。fMP4 的
+	// init.mp4 与 .m4s 分片与 TS 的 .ts 分片同属残留，一并清。
 	_ = os.Remove(audioTranscodePlaylistPath(dir))
+	_ = os.Remove(filepath.Join(dir, "init.mp4"))
 	entries, _ := filepath.Glob(filepath.Join(dir, "seg-*.ts"))
+	for _, e := range entries {
+		_ = os.Remove(e)
+	}
+	entries, _ = filepath.Glob(filepath.Join(dir, "seg-*.m4s"))
 	for _, e := range entries {
 		_ = os.Remove(e)
 	}
@@ -482,7 +507,9 @@ func (s *Server) finishAudioTranscodeJob(job *audioTranscodeJob, err error, stag
 }
 
 // runAudioTranscodeJob 在后台跑 ffmpeg：视频原样复制、只转被选中音频
-// 轨为 AAC 立体声，写 HLS（6 秒分片、全量列表）。输入与直放同源：
+// 轨为 AAC 立体声，写 HLS（6 秒分片、全量列表）。分片容器按 job.fmp4
+// 分流：HEVC 走 fMP4（seg-*.m4s + init.mp4），其余走 MPEG-TS
+// （seg-*.ts）。输入与直放同源：
 // resolvePlayTarget 的解析结果（挂载 rc 地址或本地路径）；带鉴权
 // 头的远端地址经 -headers 传入。
 // 音频映射用绝对流序号 -map 0:N（N 是 emby_media_streams 的
@@ -521,11 +548,31 @@ func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, aud
 		"-i", input,
 		"-map", "0:v:0", "-c:v", "copy",
 		"-map", fmt.Sprintf("0:%d", audioStreamIndex), "-c:a", "aac", "-b:a", "192k", "-ac", "2",
-		"-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
-		"-hls_flags", "+independent_segments",
-		"-hls_segment_filename", filepath.Join(job.dir, "seg-%05d.ts"),
-		audioTranscodePlaylistPath(job.dir),
 	)
+	if job.fmp4 {
+		// HEVC 必须装 fMP4（Apple HLS 制作规范规则 1.5）：分片为
+		// seg-*.m4s + init.mp4（播放列表 #EXT-X-MAP 引用）；视频
+		// tag 定死 hvc1——ffmpeg 默认写 hev1，Apple HLS 要求 HEVC
+		// 用 hvc1，hev1 在 Safari 原生 HLS 里解不出（本地 ffmpeg
+		// 8.1.2 实测：不加 -tag:v hvc1 时 init.mp4 里视频 tag 为
+		// hev1；加后为 hvc1、播放列表可完整解码）。
+		args = append(args,
+			"-tag:v", "hvc1",
+			"-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
+			"-hls_flags", "+independent_segments",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "init.mp4",
+			"-hls_segment_filename", filepath.Join(job.dir, "seg-%05d.m4s"),
+			audioTranscodePlaylistPath(job.dir),
+		)
+	} else {
+		args = append(args,
+			"-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
+			"-hls_flags", "+independent_segments",
+			"-hls_segment_filename", filepath.Join(job.dir, "seg-%05d.ts"),
+			audioTranscodePlaylistPath(job.dir),
+		)
+	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(runCtx, ffmpeg, args...)
 	cmd.Stderr = &stderr
@@ -543,6 +590,26 @@ func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, aud
 	audioTranscodeJobsMu.Unlock()
 	s.log.Info("audio_transcode done", "guid", it.GUID, "audio_stream_index", audioStreamIndex,
 		"audio_in", job.audioIn, "audio_out", "aac", "ms", ms)
+}
+
+// audioTranscodeVideoCodec 取第一条视频轨的实际编码（分片容器决策
+// 用）：与 audioTranscodeAudioIn 同口径，先从 emby_media_streams
+// 取；流表查不到时回落条目级 VideoCodec 摘要（单视频轨文件里与流
+// 表一致），再查不到返回 ""（调用方默认 TS，不编造）。
+func (s *Server) audioTranscodeVideoCodec(ctx context.Context, it *readapi.Item) string {
+	if s == nil || it == nil {
+		return ""
+	}
+	if s.pool != nil {
+		for _, st := range s.itemStreams(ctx, it.ID) {
+			if strings.EqualFold(st.StreamType, "video") {
+				if c := strings.TrimSpace(st.Codec); c != "" {
+					return c
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(derefStr(it.VideoCodec))
 }
 
 // audioTranscodeAudioIn 取被选中音频流的实际编码（日志用）：按绝对
@@ -703,8 +770,11 @@ func (s *Server) noteAudioTranscodeBytes(user *readapi.User, r *http.Request, n 
 
 // handleAudioTranscodeHLS 分发 HLS 播放列表与分片请求（handleVideoHLS
 // 在鉴权后调入）。路径形：
-//   audio-transcode.m3u8            → 播放列表
-//   audio-transcode/seg-00000.ts    → 分片
+//
+//	audio-transcode.m3u8            → 播放列表
+//	audio-transcode/seg-00000.ts    → 分片（H.264，MPEG-TS）
+//	audio-transcode/seg-00000.m4s   → 分片（HEVC，fMP4）
+//	audio-transcode/init.mp4        → 初始化段（HEVC，fMP4）
 func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request, params map[string]string, user *readapi.User, it *readapi.Item) {
 	tp := params["transcode_path"]
 	ctx := r.Context()
@@ -723,14 +793,18 @@ func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request,
 		s.serveAudioTranscodePlaylist(w, r, user, it, audioStreamIndex)
 		return
 	}
-	if strings.HasPrefix(tp, "audio-transcode/") && strings.HasSuffix(tp, ".ts") {
+	if strings.HasPrefix(tp, "audio-transcode/") {
 		seg := strings.TrimPrefix(tp, "audio-transcode/")
 		if seg == "" || strings.Contains(seg, "/") || strings.Contains(seg, "..") {
 			writeDetail(w, http.StatusBadRequest, "分片路径不合法")
 			return
 		}
-		s.serveAudioTranscodeSegment(w, r, user, it, audioStreamIndex, seg)
-		return
+		// 分片与 fMP4 初始化段：.ts（H.264）、.m4s 与 init.mp4
+		// （HEVC fMP4）；其余后缀一律 404。
+		if strings.HasSuffix(seg, ".ts") || strings.HasSuffix(seg, ".m4s") || seg == "init.mp4" {
+			s.serveAudioTranscodeSegment(w, r, user, it, audioStreamIndex, seg)
+			return
+		}
 	}
 	writeDetail(w, http.StatusNotFound, "转码流不存在")
 }
@@ -746,10 +820,14 @@ func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// 等首分片：ffmpeg 读到文件头 + 前几秒即出；20 秒还不出，
-// 任务大概率卡在远端读上，先回 503 让播放器重试（任务继续跑）。
+	// 任务大概率卡在远端读上，先回 503 让播放器重试（任务继续跑）。
+	// 分片后缀按磁盘实际出现识别：.ts（H.264）或 .m4s（HEVC fMP4）。
 	deadline := time.Now().Add(audioTranscodeFirstSegmentWait)
 	for {
 		entries, _ := filepath.Glob(filepath.Join(dir, "seg-*.ts"))
+		if len(entries) == 0 {
+			entries, _ = filepath.Glob(filepath.Join(dir, "seg-*.m4s"))
+		}
 		if len(entries) > 0 {
 			break
 		}
@@ -796,7 +874,9 @@ func (s *Server) audioTranscodeSegmentBase(r *http.Request, it *readapi.Item) st
 
 // rewriteAudioTranscodePlaylist 把 ffmpeg 写的相对分片行改成绝对
 // 地址（带鉴权查询串）；非分片行原样保留；末行不完整（ffmpeg 正
-// 在重写、读到半截）时丢弃该行。
+// 在重写、读到半截）时丢弃该行。fMP4 播放列表另有
+// #EXT-X-MAP:URI="init.mp4" 行：相对引用会按播放列表地址解析到
+// /Videos/{guid}/init.mp4（不存在），同样改写为绝对地址。
 func rewriteAudioTranscodePlaylist(raw []byte, segBase, query string) []byte {
 	text := string(raw)
 	if !strings.HasSuffix(text, "\n") {
@@ -806,18 +886,27 @@ func rewriteAudioTranscodePlaylist(raw []byte, segBase, query string) []byte {
 			text = ""
 		}
 	}
+	absURL := func(ref string) string {
+		abs := segBase + "/" + strings.TrimPrefix(ref, "./")
+		if query != "" {
+			abs += "?" + query
+		}
+		return abs
+	}
 	var out strings.Builder
 	for _, line := range strings.Split(text, "\n") {
 		if line == "" {
 			continue
 		}
-		if strings.HasSuffix(line, ".ts") && !strings.Contains(line, "://") {
-			seg := strings.TrimPrefix(line, "./")
-			abs := segBase + "/" + seg
-			if query != "" {
-				abs += "?" + query
+		if strings.HasPrefix(line, "#EXT-X-MAP:URI=\"") && strings.HasSuffix(line, "\"") {
+			uri := line[len("#EXT-X-MAP:URI=\"") : len(line)-1]
+			if !strings.Contains(uri, "://") {
+				out.WriteString("#EXT-X-MAP:URI=\"" + absURL(uri) + "\"\n")
+				continue
 			}
-			out.WriteString(abs)
+		}
+		if (strings.HasSuffix(line, ".ts") || strings.HasSuffix(line, ".m4s")) && !strings.Contains(line, "://") {
+			out.WriteString(absURL(line))
 			out.WriteString("\n")
 			continue
 		}
@@ -828,7 +917,9 @@ func rewriteAudioTranscodePlaylist(raw []byte, segBase, query string) []byte {
 }
 
 // serveAudioTranscodeSegment serve 单个分片（已落盘的静态文件；
-// 未生成返回 404，播放器按 HLS 语义重试）。
+// 未生成返回 404，播放器按 HLS 语义重试）。也 serve fMP4 的初始
+// 化段 init.mp4。Content-Type 按后缀：.ts → video/MP2T，.m4s →
+// video/iso.segment，init.mp4 → video/mp4。
 func (s *Server) serveAudioTranscodeSegment(w http.ResponseWriter, r *http.Request, user *readapi.User, it *readapi.Item, audioStreamIndex int, seg string) {
 	fingerprint := audioTranscodeFingerprint(it.GUID, audioStreamIndex, audioTranscodeSourceID(it))
 	path := filepath.Join(audioTranscodeJobDir(fingerprint), seg)
@@ -843,7 +934,14 @@ func (s *Server) serveAudioTranscodeSegment(w http.ResponseWriter, r *http.Reque
 		writeDetail(w, http.StatusNotFound, "分片尚未生成")
 		return
 	}
-	w.Header().Set("Content-Type", "video/MP2T")
+	switch {
+	case strings.HasSuffix(seg, ".m4s"):
+		w.Header().Set("Content-Type", "video/iso.segment")
+	case seg == "init.mp4":
+		w.Header().Set("Content-Type", "video/mp4")
+	default:
+		w.Header().Set("Content-Type", "video/MP2T")
+	}
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	cw := &audioTranscodeCountWriter{inner: w}
 	http.ServeContent(cw, r, seg, st.ModTime(), f)

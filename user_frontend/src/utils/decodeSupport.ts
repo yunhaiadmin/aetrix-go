@@ -94,14 +94,13 @@ const NEVER_DECODE_AUDIO_CODECS = new Set(['mp2'])
 
 /**
  * 音频转码可用的视频编码（与服务端 s7_audiotranscode.go 的转码
- * 资格口径同源）：画面原样复制进 HLS 的 MPEG-TS 分片，只转音频。
- * 只认 H.264——H.264 在 TS 与 fMP4 里 Safari 都有硬解；HEVC 按
- * Apple HLS 制作规范规则 1.5 必须装 fMP4，装进 TS 后 Safari 原生
- * HLS 只出音频、不出画面（2026-12-08《古乐风华录》S01E01 黑屏
- * 事故）；AV1/VP9 在 Safari HLS 里同样无解。HEVC/AV1/VP9 不再
- * 进这条路，改走软解/MSE（4K 第一顺位本就是 MSE）。
+ * 资格口径同源）：画面原样复制进 HLS 分片，只转音频。H.264 走
+ * MPEG-TS；HEVC 走 fMP4（Apple HLS 制作规范规则 1.5，装进 TS 后
+ * Safari 原生 HLS 只出音频、不出画面——2026-12-08《古乐风华录》
+ * S01E01 黑屏事故）；AV1/VP9 在 Safari HLS 里同样无解，不再进
+ * 这条路，改走软解/MSE（4K 第一顺位本就是 MSE）。
  */
-const TRANSCODEABLE_VIDEO_CODECS = new Set(['h264'])
+const TRANSCODEABLE_VIDEO_CODECS = new Set(['h264', 'hevc'])
 
 /**
  * 视频轨编码是否可走音频转码（画面原样复制、只转音频）：
