@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件是 tg_bot/login_token.py（一次性 TG 登录令牌，Redis
@@ -598,6 +599,204 @@ func (s *Server) hTgBindCode(w http.ResponseWriter, r *http.Request, _ map[strin
 	for _, k := range data.Keys {
 		out.Set(k, data.Vals[k])
 	}
+	writeJSON(w, 200, out)
+}
+
+// ---- 账号安全批 1：Telegram 绑定网页验证 ----
+
+// hTgBindSendCode 是 POST /api/user/telegram/bind/send-code：
+// 向恢复邮箱发 6 位验证码（purpose=telegram_bind，10 分钟）。
+// 响应只含 success/expires_in，绝不带邮箱地址或掩码（友站
+// toast 只写「验证码已发送到邮箱」，代码里没有任何地址变量）。
+func (s *Server) hTgBindSendCode(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	ctx := r.Context()
+	user, herr := s.currentFullUser(ctx, r)
+	if herr != nil {
+		writeDetail(w, herr.status, herr.detail)
+		return
+	}
+	if user.Email == "" {
+		writeDetail(w, 400, "请先绑定邮箱，再添加 Telegram。")
+		return
+	}
+	ip := s.clientIPFull(r)
+	if allowed, _ := s.limiter.Check("tg-bind-code:ip:"+ip, 10, 3600); !allowed {
+		writeDetail(w, 429, "尝试过于频繁，请稍后再试")
+		return
+	}
+	if allowed, _ := s.limiter.Check("tg-bind-code:user:"+itoa64(user.ID), 3, 3600); !allowed {
+		writeDetail(w, 429, "验证码发得太频繁了，请过一会儿再试")
+		return
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	code, err := s.issueEmailCodeTx(ctx, tx, user, "telegram_bind", &user.Email, ip)
+	if err != nil {
+		tx.Rollback(ctx)
+		s.acctSecDetail(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	if !s.sendEmailCode(ctx, user, user.Email, code, "telegram_bind") {
+		writeDetail(w, 500, "验证码邮件发送失败，请稍后再试")
+		return
+	}
+	out := newPyObj()
+	out.Set("success", true)
+	out.Set("expires_in", int64(600))
+	writeJSON(w, 200, out)
+}
+
+// hTgBindVerifyWeb 是 POST /api/user/telegram/bind/verify-web
+// （前端契约）：请求 {password, totp_code?, email_code,
+// reauth_token?}。校验顺序与友站一致——先验登录凭证
+// （密码；有 TOTP 时须附动态码；持有效 reauth token 时免密
+// 码与动态码——token 是服务端验签后发的短期单次凭证，绑定
+// 用户＋会话、哈希存储），再验恢复邮箱验证码；通过后直接
+// 返回 6 位绑定码（本站 Bot 不解析 t.me 深链，只认用户发给
+// Bot 的 /bind 绑定码）。
+//
+// passkey_verified 布尔字段已废弃：它是前端断言、后端不持有
+// 本次 Passkey 断言的服务端凭证，传了也不认，直接 400。
+func (s *Server) hTgBindVerifyWeb(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	ctx := r.Context()
+	user, herr := s.currentFullUser(ctx, r)
+	if herr != nil {
+		writeDetail(w, herr.status, herr.detail)
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	if _, present := body.Vals["passkey_verified"]; present {
+		writeDetail(w, 400, "Passkey 验证已失效，请重新验证")
+		return
+	}
+	vals, ok := validateFields(w, body, []fieldSpec{
+		optStrField("password", -1),
+		optStrField("totp_code", -1),
+		optStrField("email_code", -1),
+		optStrField("reauth_token", -1),
+	})
+	if !ok {
+		return
+	}
+	if s.tgBindRateGuard(w, user.ID) {
+		return
+	}
+	logIP := s.authlogClientIP(r)
+	ua := requestUserAgent(r)
+	fail := func(detail string) {
+		s.recordEvent(ctx, loginEvent{
+			UserID: &user.ID, Username: user.Username, IP: logIP, Agent: ua,
+			Success: false, Reason: "telegram_bind_failed", Detail: detail,
+		})
+	}
+
+	// 1. 登录凭证：先验密码、再验动态码（友站顺序）；持有效
+	// reauth token 时免密码与动态码（token 在此步即核销）。
+	reauthToken, _ := vals["reauth_token"].(string)
+	reauthOK := false
+	if webauth.PyStrip(reauthToken) != "" {
+		ok, err := s.consumeReauthToken(ctx, user.ID, s.currentAccessFid(r), webauth.PyStrip(reauthToken))
+		if err != nil {
+			s.acctSecDetail(w, err)
+			return
+		}
+		if !ok {
+			fail("Passkey 重验证凭证无效")
+			writeDetail(w, 400, "Passkey 验证已失效，请重新验证")
+			return
+		}
+		reauthOK = true
+	}
+	if !reauthOK {
+		password, _ := vals["password"].(string)
+		if webauth.PyStrip(password) == "" {
+			writeDetail(w, 400, "请输入当前密码或使用 Passkey 验证")
+			return
+		}
+		if !webauth.VerifyPassword(password, user.PasswordHash) {
+			fail("当前密码不正确")
+			writeDetail(w, 400, "当前密码不正确")
+			return
+		}
+		totpEnabled, err := s.totpEnabledFor(ctx, user.ID)
+		if err != nil {
+			s.acctSecDetail(w, err)
+			return
+		}
+		if totpEnabled {
+			code, _ := vals["totp_code"].(string)
+			if webauth.PyStrip(code) == "" {
+				writeDetail(w, 400, "请输入 6 位动态验证码")
+				return
+			}
+			okTotp, err := s.totpVerifyLogin(ctx, user.ID, code)
+			if err != nil {
+				s.acctSecDetail(w, err)
+				return
+			}
+			if !okTotp {
+				fail("动态验证码不正确")
+				writeDetail(w, 400, "动态验证码不正确，请重试")
+				return
+			}
+		}
+	}
+
+	// 2. 恢复邮箱：未验通过一律报同一文案（友站口径）。
+	if user.Email == "" {
+		writeDetail(w, 400, "请先绑定邮箱，再添加 Telegram。")
+		return
+	}
+	emailCode, _ := vals["email_code"].(string)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	codeOK, err := s.verifyEmailCodeTx(ctx, tx, user, "telegram_bind", emailCode, &user.Email)
+	if err != nil {
+		tx.Rollback(ctx)
+		s.acctSecDetail(w, err)
+		return
+	}
+	if !codeOK {
+		tx.Rollback(ctx)
+		fail("恢复邮箱未验证")
+		writeDetail(w, 400, "请先验证当前邮箱")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	data, err := s.generateBindCode(ctx, user)
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	detail := "经密码与邮箱验证码验证"
+	if reauthOK {
+		detail = "经 Passkey 与邮箱验证码验证"
+	}
+	s.recordEvent(ctx, loginEvent{
+		UserID: &user.ID, Username: user.Username, IP: logIP, Agent: ua,
+		Success: true, Reason: "telegram_bind", Detail: detail,
+	})
+	out := newPyObj()
+	out.Set("verified", true)
+	out.Set("bind_code", data.Vals["code"])
+	out.Set("bot_username", data.Vals["bot_username"])
+	out.Set("expires_in", int64(600))
 	writeJSON(w, 200, out)
 }
 

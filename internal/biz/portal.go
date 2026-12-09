@@ -789,7 +789,7 @@ func (s *Server) hChangePassword(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
 		reqStrField("old_password"),
-		strField("new_password", 8, 64),
+		reqStrField("new_password"),
 		optStrField("email_code", 6),
 	})
 	if !ok {
@@ -804,6 +804,16 @@ func (s *Server) hChangePassword(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	oldPassword, _ := vals["old_password"].(string)
 	newPassword, _ := vals["new_password"].(string)
+	// 新密码 8–64 字节（UTF-8 字节数＝Go len，与找回确认处一致；
+	// 原 strField 按码点计，多字节密码会误放行超长/误拦短码）。
+	if len(newPassword) < 8 {
+		writeDetail(w, 400, "密码至少 8 字节")
+		return
+	}
+	if len(newPassword) > 64 {
+		writeDetail(w, 400, "密码最多 64 字节")
+		return
+	}
 	if !webauth.VerifyPassword(oldPassword, user.PasswordHash) {
 		s.recordEvent(ctx, loginEvent{
 			UserID: &user.ID, Username: user.Username, IP: logIP, Agent: ua,
@@ -1303,9 +1313,21 @@ func (s *Server) hPasswordResetConfirm(w http.ResponseWriter, r *http.Request, _
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
 		strField("token", 1, 255),
-		strField("new_password", 6, 64),
+		reqStrField("new_password"),
 	})
 	if !ok {
+		return
+	}
+	token := webauth.PyStrip(vals["token"].(string))
+	newPassword, _ := vals["new_password"].(string)
+	// 新密码 8–64 字节（UTF-8 字节数＝Go len，与改密处一致；
+	// strField 按码点计，在此不适用）。文案与友站一致。
+	if len(newPassword) < 8 {
+		writeDetail(w, 400, "密码至少 8 字节")
+		return
+	}
+	if len(newPassword) > 64 {
+		writeDetail(w, 400, "密码最多 64 字节")
 		return
 	}
 	ip := s.clientIPFull(r)
@@ -1315,8 +1337,6 @@ func (s *Server) hPasswordResetConfirm(w http.ResponseWriter, r *http.Request, _
 		writeDetail(w, 429, "尝试过于频繁，请稍后再试")
 		return
 	}
-	token := webauth.PyStrip(vals["token"].(string))
-	newPassword, _ := vals["new_password"].(string)
 	var rowID, rowUserID int64
 	var expiresAt *time.Time
 	var usedAt *time.Time

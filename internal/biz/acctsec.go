@@ -662,8 +662,14 @@ func (s *Server) passkeyByID(ctx context.Context, id int64) (*passkeyRow, error)
 	return p, err
 }
 
-// passkeyAuthenticationOptions 是服务层 authentication_options。
+// passkeyAuthenticationOptions 是服务层 authentication_options（登录用途）。
 func (s *Server) passkeyAuthenticationOptions(ctx context.Context, r *http.Request, user *fullUser) (*PyObj, string, error) {
+	return s.passkeyAuthenticationOptionsFor(ctx, r, user, "auth")
+}
+
+// passkeyAuthenticationOptionsFor 同上，但 challenge 用途可指定
+// （reauth：重验证断言，与登录断言分用途、不可混用）。
+func (s *Server) passkeyAuthenticationOptionsFor(ctx context.Context, r *http.Request, user *fullUser, purpose string) (*PyObj, string, error) {
 	passkeys, err := s.listPasskeys(ctx, user.ID)
 	if err != nil {
 		return nil, "", err
@@ -677,11 +683,17 @@ func (s *Server) passkeyAuthenticationOptions(ctx context.Context, r *http.Reque
 		return nil, "", err
 	}
 	options := authenticationOptionsObj(rpID, challenge, passkeys)
-	return options, s.issueChallenge("auth", user.ID, challenge), nil
+	return options, s.issueChallenge(purpose, user.ID, challenge), nil
 }
 
 // passkeyVerifyLoginAssertion 对齐 verify_login_assertion。
 func (s *Server) passkeyVerifyLoginAssertion(ctx context.Context, r *http.Request, user *fullUser, credential *PyObj, challengeToken string) error {
+	return s.passkeyVerifyAssertion(ctx, r, user, credential, challengeToken, "auth")
+}
+
+// passkeyVerifyAssertion 同上，但 challenge 用途可指定
+// （reauth：重验证断言，与登录断言分用途、不可混用）。
+func (s *Server) passkeyVerifyAssertion(ctx context.Context, r *http.Request, user *fullUser, credential *PyObj, challengeToken, purpose string) error {
 	credIDRaw, _ := credential.Vals["id"].(string)
 	row, err := s.passkeyByCredentialID(ctx, credIDRaw)
 	if err != nil {
@@ -690,7 +702,7 @@ func (s *Server) passkeyVerifyLoginAssertion(ctx context.Context, r *http.Reques
 	if row == nil || row.userID != user.ID {
 		return acctSecErr("这枚 Passkey 不属于该账号")
 	}
-	expectedChallenge, err := s.parseChallenge(challengeToken, "auth", user.ID)
+	expectedChallenge, err := s.parseChallenge(challengeToken, purpose, user.ID)
 	if err != nil {
 		return err
 	}
@@ -708,6 +720,104 @@ func (s *Server) passkeyVerifyLoginAssertion(ctx context.Context, r *http.Reques
 		`UPDATE user_passkeys SET sign_count = $2, last_used_at = $3 WHERE id = $1`,
 		row.id, int64(newCount), now)
 	return err
+}
+
+// ---- Passkey 重验证 token ----
+
+// reauthTokenTTL 是 Passkey 重验证 token 有效期（5 分钟）。
+const reauthTokenTTL = 5 * time.Minute
+
+// currentAccessFid 取当前请求 access token 的 fid（会话绑定用；
+// 无 Bearer 或无 fid 时为空串）。
+func (s *Server) currentAccessFid(r *http.Request) string {
+	token, ok := bearerToken(r)
+	if !ok {
+		return ""
+	}
+	payload := s.jwtDecode(token, "access")
+	if payload == nil {
+		return ""
+	}
+	fid, _ := payload["fid"].(string)
+	return fid
+}
+
+// ensureUserReauthTokens 幂等建 Passkey 重验证 token 表（2026-12-09
+// 账号安全收尾：服务端验签替代前端布尔断言）。存档见
+// deploy/migrations/20261209_user_reauth_tokens.sql，两处须同步。
+func (s *Server) ensureUserReauthTokens(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS user_reauth_tokens (
+		id bigserial PRIMARY KEY, user_id bigint NOT NULL,
+		token_hash text NOT NULL, session_fid text NOT NULL DEFAULT '',
+		created_at timestamp, expires_at timestamp, used_at timestamp)`)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_user_reauth_tokens_hash
+		ON user_reauth_tokens (user_id, token_hash)`)
+	return err
+}
+
+// issueReauthToken 发短期单次重验证 token：32 字节随机明文只返回
+// 一次，库里只存 SHA-256 哈希（password_reset_tokens 同口径）；
+// 绑定用户＋当前会话 fid；发新 token 时作废该用户旧未用 token。
+func (s *Server) issueReauthToken(ctx context.Context, userID int64, fid string) (string, error) {
+	raw, err := tokenURLSafe(32)
+	if err != nil {
+		return "", err
+	}
+	now := nowNaive()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx,
+		`UPDATE user_reauth_tokens SET used_at = $2
+		 WHERE user_id = $1 AND used_at IS NULL`, userID, now); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO user_reauth_tokens (user_id, token_hash, session_fid, created_at, expires_at, used_at)
+		 VALUES ($1, $2, $3, $4, $5, NULL)`,
+		userID, sha256Hex(raw), fid, now, now.Add(reauthTokenTTL)); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+// consumeReauthToken 核销单次重验证 token：用户＋会话 fid 须一致、
+// 未过期、未用过；核销成功才返回 true（UPDATE 的 used_at IS NULL
+// 条件保证单次，失败的核销不消耗 token——过期/错用户/错会话的
+// 行原样留在库里供审计，used_at 仍为空）。
+func (s *Server) consumeReauthToken(ctx context.Context, userID int64, fid, raw string) (bool, error) {
+	now := nowNaive()
+	var id int64
+	var expiresAt time.Time
+	var storedFid string
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, expires_at, session_fid FROM user_reauth_tokens
+		  WHERE user_id = $1 AND token_hash = $2 AND used_at IS NULL`,
+		userID, sha256Hex(raw)).Scan(&id, &expiresAt, &storedFid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if storedFid != fid || !expiresAt.After(now) {
+		return false, nil
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE user_reauth_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL`,
+		id, now)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // ---- 平台 API Key ----
@@ -777,7 +887,7 @@ func (s *Server) hasStrongFactor(ctx context.Context, userID int64) (bool, error
 	return len(keys) > 0, nil
 }
 
-var errNoStrongFactor = acctSecErr("请先启用动态验证码或绑定 Passkey，再创建 API Key")
+var errNoStrongFactor = acctSecErr("请先绑定动态验证码或 Passkey，再创建 API Key。")
 
 // createPlatformAPIKey 对齐 create_platform_api_key：返回
 // (行, 明文)；无强因子回 errNoStrongFactor（端点转 403 的
@@ -810,7 +920,7 @@ func (s *Server) createPlatformAPIKey(ctx context.Context, userID int64, name st
 			break
 		}
 	}
-	name = truncRunes(strings.TrimSpace(name), 100)
+	name = truncRunes(strings.TrimSpace(name), 64)
 	if name == "" {
 		name = "未命名"
 	}

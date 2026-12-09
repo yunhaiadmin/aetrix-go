@@ -210,6 +210,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureBrowseProjectionTables(ctx); err != nil {
 		s.log.Warn("biz browse projection tables ensure failed", "error", err)
 	}
+	// 2026-12-09 账号安全收尾：Passkey 重验证 token 表幂等建回
+	// （同上尽力口径；verify-web 持 token 免密的凭证表）。
+	if err := s.ensureUserReauthTokens(ctx); err != nil {
+		s.log.Warn("biz user reauth tokens ensure failed", "error", err)
+	}
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)
@@ -285,6 +290,8 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"POST"}, "/api/user/security/totp/disable", s.hTOTPDisable)
 	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/options", s.hPasskeyRegisterOptions)
 	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/verify", s.hPasskeyRegisterVerify)
+	r.Handle([]string{"POST"}, "/api/user/security/reauth/passkey/options", s.hReauthPasskeyOptions)
+	r.Handle([]string{"POST"}, "/api/user/security/reauth/passkey/verify", s.hReauthPasskeyVerify)
 	r.Handle([]string{"DELETE"}, "/api/user/security/passkeys/{passkey_id}", s.hPasskeyDelete)
 	r.Handle([]string{"POST"}, "/api/user/security/api-keys", s.hAPIKeyCreate)
 	r.Handle([]string{"GET"}, "/api/user/security/api-keys", s.hAPIKeyList)
@@ -300,6 +307,8 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"POST"}, "/api/user/sub-accounts", s.handleCreateSubAccount)
 	r.Handle([]string{"DELETE"}, "/api/user/sub-accounts/{sub_user_id}", s.handleDeleteSubAccount)
 	r.Handle([]string{"POST"}, "/api/user/telegram/bind-code", s.hTgBindCode)
+	r.Handle([]string{"POST"}, "/api/user/telegram/bind/send-code", s.hTgBindSendCode)
+	r.Handle([]string{"POST"}, "/api/user/telegram/bind/verify-web", s.hTgBindVerifyWeb)
 	r.Handle([]string{"POST"}, "/api/user/telegram/verify", s.hTgVerify)
 	r.Handle([]string{"GET"}, "/api/user/telegram/status", s.hTgStatus)
 	r.Handle([]string{"DELETE"}, "/api/user/telegram/unbind", s.hTgUnbind)

@@ -267,6 +267,77 @@ func (s *Server) hPasskeyRegisterVerify(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, 200, passkeyOut(row))
 }
 
+// hReauthPasskeyOptions 是 POST /api/user/security/reauth/passkey/options：
+// 已登录态的 Passkey 重验证断言选项（purpose=reauth 的 challenge，
+// 与登录断言分用途、不可混用）。
+func (s *Server) hReauthPasskeyOptions(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	ctx := r.Context()
+	user, herr := s.currentFullUser(ctx, r)
+	if herr != nil {
+		writeDetail(w, herr.status, herr.detail)
+		return
+	}
+	if s.acctsecRateGuard(w, user.ID, "reauth_passkey_options", 10) {
+		return
+	}
+	options, token, err := s.passkeyAuthenticationOptionsFor(ctx, r, user, "reauth")
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	out := newPyObj()
+	out.Set("options", options)
+	out.Set("challenge_token", token)
+	writeJSON(w, 200, out)
+}
+
+// hReauthPasskeyVerify 是 POST /api/user/security/reauth/passkey/verify：
+// 服务端验签通过后发 5 分钟单次 reauth token（绑定用户＋会话，
+// 哈希存储），供敏感操作（TG 绑定网页验证）持 token 免密。
+// 不换发登录令牌、不新增会话。
+func (s *Server) hReauthPasskeyVerify(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	ctx := r.Context()
+	user, herr := s.currentFullUser(ctx, r)
+	if herr != nil {
+		writeDetail(w, herr.status, herr.detail)
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	vals, ok := validateFields(w, body, []fieldSpec{
+		dictField("credential", false),
+		reqStrField("challenge_token"),
+	})
+	if !ok {
+		return
+	}
+	if s.acctsecRateGuard(w, user.ID, "reauth_passkey_verify", 10) {
+		return
+	}
+	credential, _ := vals["credential"].(*PyObj)
+	token, _ := vals["challenge_token"].(string)
+	if err := s.passkeyVerifyAssertion(ctx, r, user, credential, token, "reauth"); err != nil {
+		var ae *acctSecError
+		if errors.As(err, &ae) {
+			writeDetail(w, 401, ae.msg)
+			return
+		}
+		s.acctSecDetail(w, err)
+		return
+	}
+	raw, err := s.issueReauthToken(ctx, user.ID, s.currentAccessFid(r))
+	if err != nil {
+		s.acctSecDetail(w, err)
+		return
+	}
+	out := newPyObj()
+	out.Set("reauth_token", raw)
+	out.Set("expires_in", int64(300))
+	writeJSON(w, 200, out)
+}
+
 func (s *Server) hPasskeyDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
@@ -311,12 +382,19 @@ func (s *Server) hAPIKeyCreate(w http.ResponseWriter, r *http.Request, _ map[str
 		return
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
-		optStrField("name", 100),
+		optStrField("name", 64),
 	})
 	if !ok {
 		return
 	}
 	if s.acctsecRateGuard(w, user.ID, "apikey_create", 5) {
+		return
+	}
+	// 门禁三档（友站口径）：一档无邮箱 → 403 请先绑定邮箱；
+	// 二档有邮箱但无 TOTP/Passkey → 403（errNoStrongFactor，
+	// hasStrongFactor 硬前置）；三档进创建。
+	if user.Email == "" {
+		writeDetail(w, 403, "请先绑定邮箱，才能创建 API Key。")
 		return
 	}
 	name, _ := vals["name"].(string)

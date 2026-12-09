@@ -5,7 +5,7 @@
   <div class="pc-entry active-sessions-panel">
     <p class="as-sub">{{ subText }}</p>
     <slot name="api-keys" />
-    <div class="as-filters" role="tablist" aria-label="会话筛选">
+    <div v-if="showFilters" class="as-filters" role="tablist" aria-label="会话筛选">
       <button
         v-for="f in filters"
         :key="f.key"
@@ -55,7 +55,14 @@
           >
             <component :is="s.locked ? Lock : LockOpen" :size="15" aria-hidden="true" />{{ s.locked ? '解锁' : '锁定' }}
           </button>
-          <button type="button" class="as-op-ic" :disabled="actingId === s.id" aria-label="改名" @click="openRename(s)">
+          <button
+            v-if="s.kind !== 'danmu'"
+            type="button"
+            class="as-op-ic"
+            :disabled="actingId === s.id"
+            aria-label="改名"
+            @click="openRename(s)"
+          >
             <Pencil :size="16" aria-hidden="true" />
           </button>
           <button
@@ -100,10 +107,16 @@
 <script setup lang="ts">
 /**
  * 活跃会话合并列表（2026-11-18 参考站 差异定案 G-60/G-62~G-66）：
- * 网页登录（refresh 家族）＋媒体客户端设备＋弹幕 Token（平台 API Key）
- * 三类一表；筛选「全部／网页登录／弹幕 Token」带计数（媒体客户端只进全部）；
- * 行头＝平台图标＋系统/浏览器＋类型标签＋锁定虚线胶囊；最近活动/到期均
- * 绝对时间 YYYY-MM-DD HH:mm；锁定＝防淘汰标记、编辑＝改名、删除＝立即吊销。
+ * 网页登录（refresh 家族）＋媒体客户端设备＋平台 API Key＋弹幕 Token
+ * 四类一表；筛选「全部／网页登录／媒体客户端／平台 API Key／弹幕 Token」带计数——
+ * 账号安全批 1 收尾补「平台 API Key」页签（量测 §10：页签仅
+ * 2 种以上凭证类型时显示，顺序 platform→stream→platform_api_key→danmu；
+ * 后端 kind 已拆分：user_platform_api_keys 行为 platform_api_key、
+ * danmu_api_tokens 行为 danmu，旧 danmaku 只留作撤销/重命名的兼容别名，
+ * 列表不再出现）；行头＝平台图标＋系统/浏览器＋类型标签＋锁定虚线胶囊；
+ * 最近活动/到期均绝对时间 YYYY-MM-DD HH:mm；锁定＝防淘汰标记、编辑＝改名、
+ * 删除＝立即吊销。平台 API Key 行无锁定（后端 can_lock=false），弹幕 Token
+ * 行无重命名（danmu_api_tokens 无名称列，后端报「弹幕 Token 不能重命名」）。
  * 取代旧 DevicesEntry（设备行已并入本表，移除动作同口径保留）。
  */
 import { computed, onMounted, ref } from 'vue'
@@ -116,7 +129,7 @@ import { formatSessionTime, parseUserAgent, sessionFilterCounts } from '@/utils/
 const toast = useToast()
 const items = ref<ActiveSessionItem[]>([])
 const limit = ref(0)
-const counts = ref({ all: 0, web: 0, danmaku: 0 })
+const counts = ref({ all: 0, web: 0, device: 0, platform_api_key: 0, danmu: 0 })
 const loading = ref(false)
 const loadError = ref('')
 const actingId = ref('')
@@ -124,7 +137,7 @@ const pendingDelete = ref('')
 const renameTarget = ref<ActiveSessionItem | null>(null)
 const renameValue = ref('')
 
-type FilterKey = 'all' | 'web' | 'danmaku'
+type FilterKey = 'all' | 'web' | 'device' | 'platform_api_key' | 'danmu'
 const activeFilter = ref<FilterKey>('all')
 
 /* S-2：组副文案平铺（上限句＋淘汰／锁定语义，均取既有文案原句拼合，
@@ -134,14 +147,38 @@ const subText = computed(() =>
     ? `合计最多 ${limit.value} 个；超限时会自动淘汰最久未活动的未锁定会话；锁定的不会被新登录挤掉。`
     : '当前不限制会话数量',
 )
+/* 账号安全批 1 收尾：页签只列已有类型（顺序 web→device→platform_api_key→danmu），
+   仅 2 种以上凭证类型时显示（量测 §10）；选中类型无设备时回落到「全部」。 */
+const presentKinds = computed<FilterKey[]>(() => {
+  const kinds: FilterKey[] = []
+  if (counts.value.web > 0) kinds.push('web')
+  if (counts.value.device > 0) kinds.push('device')
+  if (counts.value.platform_api_key > 0) kinds.push('platform_api_key')
+  if (counts.value.danmu > 0) kinds.push('danmu')
+  return kinds
+})
+const showFilters = computed(() => presentKinds.value.length >= 2)
 const filters = computed(() => [
   { key: 'all' as FilterKey, label: '全部', count: counts.value.all },
-  { key: 'web' as FilterKey, label: '网页登录', count: counts.value.web },
-  { key: 'danmaku' as FilterKey, label: '弹幕 Token', count: counts.value.danmaku },
+  ...presentKinds.value.map((key) => ({
+    key,
+    label:
+      key === 'web'
+        ? '网页登录'
+        : key === 'device'
+          ? '媒体客户端'
+          : key === 'platform_api_key'
+            ? '平台 API Key'
+            : '弹幕 Token',
+    count: counts.value[key],
+  })),
 ])
 const filtered = computed(() => {
   if (activeFilter.value === 'web') return items.value.filter((it) => it.kind === 'web')
-  if (activeFilter.value === 'danmaku') return items.value.filter((it) => it.kind === 'danmaku')
+  if (activeFilter.value === 'device') return items.value.filter((it) => it.kind === 'device')
+  if (activeFilter.value === 'platform_api_key')
+    return items.value.filter((it) => it.kind === 'platform_api_key')
+  if (activeFilter.value === 'danmu') return items.value.filter((it) => it.kind === 'danmu')
   return items.value
 })
 
@@ -153,6 +190,8 @@ async function loadSessions() {
     items.value = res.items
     limit.value = res.limit
     counts.value = sessionFilterCounts(res.items)
+    // 选中类型已无设备（如刚撤销最后一行）时回落到「全部」（量测 §10）
+    if (activeFilter.value !== 'all' && !filtered.value.length) activeFilter.value = 'all'
   } catch (e) {
     loadError.value = humanizeError(e)
   } finally {
@@ -161,11 +200,20 @@ async function loadSessions() {
 }
 
 function kindLabel(kind: ActiveSessionItem['kind']) {
-  return kind === 'web' ? '网页登录' : kind === 'device' ? '媒体客户端' : '弹幕 Token'
+  switch (kind) {
+    case 'web':
+      return '网页登录'
+    case 'device':
+      return '媒体客户端'
+    case 'platform_api_key':
+      return '平台 API Key'
+    case 'danmu':
+      return '弹幕 Token'
+  }
 }
 
 function rowIcon(s: ActiveSessionItem) {
-  if (s.kind === 'danmaku') return KeyRound
+  if (s.kind === 'danmu' || s.kind === 'platform_api_key') return KeyRound
   if (s.kind === 'device') return Smartphone
   return parseUserAgent(s.user_agent).kind === 'mobile' ? Smartphone : Monitor
 }
@@ -177,6 +225,7 @@ function rowName(s: ActiveSessionItem) {
     return `${ua.os} · ${ua.browser}`
   }
   if (s.kind === 'device') return '未命名设备'
+  if (s.kind === 'platform_api_key') return '未命名 API Key'
   return '未命名 Token'
 }
 
@@ -187,7 +236,7 @@ function rowMetaLines(s: ActiveSessionItem): string[] {
   const lines: string[] = []
   if (s.kind === 'device') {
     lines.push(s.client ? `${s.client}${s.app_version ? ` v${s.app_version}` : ''}` : '未知客户端')
-  } else if (s.kind === 'danmaku') {
+  } else if (s.kind === 'danmu') {
     lines.push('填入播放器的弹幕设置使用')
   }
   if (s.ip) lines.push(s.ip)

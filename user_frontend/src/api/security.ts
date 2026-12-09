@@ -30,6 +30,9 @@ export interface SecurityOverview {
     validity_days: number
     items: PlatformApiKeyItem[]
   }
+  /** 后端已下发：有无恢复邮箱（API Key / TG 绑定门禁分档用） */
+  has_recovery_email?: boolean
+  recovery_email_masked?: string
 }
 
 export interface LoginFactors {
@@ -37,7 +40,7 @@ export interface LoginFactors {
   passkey_available: boolean
 }
 
-export type ActiveSessionKind = 'web' | 'device' | 'danmaku'
+export type ActiveSessionKind = 'web' | 'device' | 'platform_api_key' | 'danmu'
 
 export interface ActiveSessionItem {
   id: string
@@ -58,7 +61,7 @@ export interface ActiveSessionItem {
 export interface ActiveSessionsResponse {
   limit: number
   total: number
-  counts: { all: number; web: number; danmaku: number }
+  counts: { all: number; web: number; device?: number; platform_api_key: number; danmu: number }
   items: ActiveSessionItem[]
 }
 
@@ -86,6 +89,20 @@ export const securityApi = {
   }) => api.post<never, PasskeyItem>('/api/user/security/passkeys/register/verify', data),
 
   passkeyDelete: (id: number) => api.delete<never, { success: boolean }>(`/api/user/security/passkeys/${id}`),
+
+  /** Passkey 重验证（服务端验签）：options → 设备断言 → verify 取 5 分钟单次 token；
+   * 不换发登录令牌、不新增会话（TG 绑定等敏感操作持 token 免密） */
+  reauthPasskeyOptions: () =>
+    api.post<never, { options: Record<string, any>; challenge_token: string }>(
+      '/api/user/security/reauth/passkey/options',
+    ),
+
+  reauthPasskeyVerify: (data: {
+    credential: Record<string, any>
+    challenge_token: string
+  }) => api.post<never, { reauth_token: string; expires_in: number }>(
+    '/api/user/security/reauth/passkey/verify', data,
+  ),
 
   apiKeyCreate: (name: string) =>
     api.post<never, PlatformApiKeyItem & { plaintext: string }>(

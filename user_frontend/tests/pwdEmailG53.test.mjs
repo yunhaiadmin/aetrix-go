@@ -51,4 +51,18 @@ check('S1 设置页有恢复邮箱行', settings.includes('恢复邮箱'))
 check('S2 恢复邮箱脱敏展示（mask）', /mask/i.test(settings) && settings.includes('邮箱'))
 check('S3 恢复邮箱行挂换邮箱弹窗', settings.includes('ChangeEmailModal'))
 
+/* ---------- 账号安全批 1：密码 8–64 字节（UTF-8 计）＋复制账户信息 ---------- */
+check('B1 改密用 UTF-8 字节计长度', pwdModal.includes('passwordByteLength'))
+check('B2 改密标签写 8-64 字节', pwdModal.includes('新密码（8-64 字节）'))
+check('B3 改密错误文案为字节口径', pwdModal.includes('密码至少 8 字节') && pwdModal.includes('密码最多 64 字节'))
+check('B4 改密旧字符文案已删', !pwdModal.includes('新密码要 8-64 位'))
+const loginView = read('src/views/LoginView.vue')
+check('B5 找回用 UTF-8 字节计长度', loginView.includes('passwordByteLength'))
+check('B6 找回新密码提示为 8-64 字节', loginView.includes('8-64 字节'))
+check('B7 找回错误文案为字节口径', loginView.includes('密码至少 8 字节') && loginView.includes('密码最多 64 字节'))
+check('B8 找回旧 6-64 文案已删', !loginView.includes('新密码需 6-64 位') && !loginView.includes('placeholder="6-64 位"'))
+check('B9 设置页密码行副文案为 8-64 字节', settings.includes('8-64 字节，修改时验证恢复渠道'))
+check('C1 复制账户信息成功 toast exactly', settings.includes("toast.success('账户信息已复制')"))
+check('C2 复制账户信息内容为用户名＋用户 ID 两行', settings.includes('用户名：${username.value}') && settings.includes('用户 ID：${publicId.value}'))
+
 console.log(`\n${passed} passed`)

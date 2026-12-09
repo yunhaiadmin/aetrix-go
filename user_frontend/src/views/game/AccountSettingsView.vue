@@ -8,7 +8,7 @@
     <section class="set-group">
       <div class="set-ghead">
         <h2 class="set-gtitle">账户</h2>
-        <AxCopyButton class="set-copy-all" :text="accountInfoText" label="账户信息" done-text="已复制" :icon-size="14">
+        <AxCopyButton class="set-copy-all" :text="accountInfoText" label="账户信息" done-text="已复制" :icon-size="14" silent @copied="onAccountInfoCopied">
           复制账户信息
         </AxCopyButton>
       </div>
@@ -34,7 +34,7 @@
         <button type="button" class="set-rowbtn" @click="pwdOpen = true">
           <span class="set-rowbtn-main">
             <span class="set-row-name">密码</span>
-            <span class="set-row-sub">8-64 字符，修改时验证恢复渠道</span>
+            <span class="set-row-sub">8-64 字节，修改时验证恢复渠道</span>
           </span>
           <span class="set-capsule">修改</span>
         </button>
@@ -207,6 +207,12 @@ function accountInfoText(): string {
   const lines = [`用户名：${username.value}`]
   if (publicId.value) lines.push(`用户 ID：${publicId.value}`)
   return lines.join('\n')
+}
+// 复制账户信息成功 toast exactly「账户信息已复制」：AxCopyButton 默认走
+// useClipboard.copy，文案会追加“，可以去粘贴了”，故用 silent＋自弹 toast。
+function onAccountInfoCopied(ok: boolean) {
+  if (ok) toast.success('账户信息已复制')
+  else toast.error('复制失败，请手动选中复制')
 }
 // ── 登录与恢复组·Telegram 行：状态查 tgApi，落点接既有 TgBindModal 绑定流程 ──
 const tgBindOpen = ref(false)

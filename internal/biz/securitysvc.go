@@ -581,9 +581,9 @@ func (s *Server) listActiveSessions(ctx context.Context, user *fullUser) *PyObj 
 			continue
 		}
 		o := newPyObj()
-		id := fmt.Sprintf("danmaku:%d", k.ID)
+		id := fmt.Sprintf("platform_api_key:%d", k.ID)
 		o.Set("id", id)
-		o.Set("kind", "danmaku")
+		o.Set("kind", "platform_api_key")
 		o.Set("display_name", k.Name)
 		o.Set("user_agent", nil)
 		o.Set("client", nil)
@@ -598,7 +598,42 @@ func (s *Server) listActiveSessions(ctx context.Context, user *fullUser) *PyObj 
 		if k.LastUsedAt != nil {
 			ls = pyISO(*k.LastUsedAt)
 		}
-		items = append(items, &sessionItem{obj: o, kind: "danmaku", id: id, lastSeen: ls})
+		items = append(items, &sessionItem{obj: o, kind: "platform_api_key", id: id, lastSeen: ls})
+	}
+
+	// 弹幕 Token：danmu_api_tokens 单独成行（每用户至多一行，
+	// 无名称列、无使用记录；last_seen_at 为空）。旧口径把
+	// user_platform_api_keys 行叫 danmaku 已拆分，danmaku
+	// kind 不再出现（删除/重命名入口保留 danmaku 别名兼容）。
+	danmuRows, derr := s.pool.Query(ctx,
+		`SELECT id, created_at, expires_at FROM danmu_api_tokens WHERE user_id = $1`, user.ID)
+	if derr == nil {
+		for danmuRows.Next() {
+			var rowID int64
+			var created, expires *time.Time
+			if err := danmuRows.Scan(&rowID, &created, &expires); err != nil {
+				break
+			}
+			if expires != nil && expires.Before(now) {
+				continue
+			}
+			o := newPyObj()
+			id := fmt.Sprintf("danmu:%d", rowID)
+			o.Set("id", id)
+			o.Set("kind", "danmu")
+			o.Set("display_name", "弹幕 API Token")
+			o.Set("user_agent", nil)
+			o.Set("client", nil)
+			o.Set("app_version", nil)
+			o.Set("ip", nil)
+			o.Set("created_at", pyISOPtr(created))
+			o.Set("last_seen_at", nil)
+			o.Set("expires_at", pyISOPtr(expires))
+			o.Set("locked", false)
+			o.Set("can_lock", false)
+			items = append(items, &sessionItem{obj: o, kind: "danmu", id: id, lastSeen: ""})
+		}
+		danmuRows.Close()
 	}
 
 	// Python list.sort(key=last_seen_at or "", reverse=True)：
@@ -607,24 +642,30 @@ func (s *Server) listActiveSessions(ctx context.Context, user *fullUser) *PyObj 
 		return items[i].lastSeen > items[j].lastSeen
 	})
 	total := 0
-	webCount, danmakuCount := 0, 0
+	webCount, deviceCount, platformKeyCount, danmuCount := 0, 0, 0, 0
 	itemVals := make([]any, 0, len(items))
 	for _, it := range items {
 		if !(it.kind == "device" && it.isBlocked) {
 			total++
 		}
-		if it.kind == "web" {
+		switch it.kind {
+		case "web":
 			webCount++
-		}
-		if it.kind == "danmaku" {
-			danmakuCount++
+		case "device":
+			deviceCount++
+		case "platform_api_key":
+			platformKeyCount++
+		case "danmu":
+			danmuCount++
 		}
 		itemVals = append(itemVals, it.obj)
 	}
 	counts := newPyObj()
 	counts.Set("all", int64(len(items)))
 	counts.Set("web", int64(webCount))
-	counts.Set("danmaku", int64(danmakuCount))
+	counts.Set("device", int64(deviceCount))
+	counts.Set("platform_api_key", int64(platformKeyCount))
+	counts.Set("danmu", int64(danmuCount))
 	out := newPyObj()
 	out.Set("limit", limit)
 	out.Set("total", int64(total))
@@ -634,14 +675,16 @@ func (s *Server) listActiveSessions(ctx context.Context, user *fullUser) *PyObj 
 }
 
 // splitSessionID 对齐 _split_session_id：格式不对 → error
-// "会话不存在"。
+// "会话不存在"。danmaku 是旧别名（列表曾把平台 Key 行叫
+// danmaku），仍解析为平台 Key 行的旧 id 形态，专供已发出的
+// 旧 id 撤销/重命名；新列表不再产出该 kind。
 func splitSessionID(sessionID string) (string, string, error) {
 	kind, raw, found := strings.Cut(sessionID, ":")
 	if !found || raw == "" {
 		return "", "", errSessionNotFound
 	}
 	switch kind {
-	case "web", "device", "danmaku":
+	case "web", "device", "danmaku", "platform_api_key", "danmu":
 		return kind, raw, nil
 	}
 	return "", "", errSessionNotFound
@@ -654,14 +697,17 @@ type pyValueError struct{ msg string }
 func (e *pyValueError) Error() string { return e.msg }
 
 // setSessionLock 对齐 set_session_lock：命中回 {id, locked}；
-// 未命中回 (nil, nil)；danmaku → ValueError。
+// 未命中回 (nil, nil)；Key 类行没有锁定。
 func (s *Server) setSessionLock(ctx context.Context, user *fullUser, sessionID string, locked bool) (*PyObj, error) {
 	kind, raw, err := splitSessionID(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if kind == "danmaku" {
+	if kind == "danmaku" || kind == "danmu" {
 		return nil, &pyValueError{msg: "弹幕 Token 没有锁定"}
+	}
+	if kind == "platform_api_key" {
+		return nil, &pyValueError{msg: "平台 API Key 没有锁定"}
 	}
 	var tag interface{ RowsAffected() int64 }
 	var execErr error
@@ -708,7 +754,7 @@ func (s *Server) renameSession(ctx context.Context, user *fullUser, sessionID, d
 		tag, execErr = s.pool.Exec(ctx,
 			`UPDATE user_devices SET name = $3 WHERE user_id = $1 AND device_id = $2`,
 			user.ID, raw, name)
-	case "danmaku":
+	case "danmaku", "platform_api_key":
 		keyID, ok := pyIntStrict(raw)
 		if !ok {
 			return nil, &pyValueError{msg: fmt.Sprintf("invalid literal for int() with base 10: '%s'", raw)}
@@ -716,6 +762,10 @@ func (s *Server) renameSession(ctx context.Context, user *fullUser, sessionID, d
 		tag, execErr = s.pool.Exec(ctx,
 			`UPDATE user_platform_api_keys SET name = $3 WHERE user_id = $1 AND id = $2`,
 			user.ID, keyID, name)
+	case "danmu":
+		// danmu_api_tokens 无名称列：固定显示名「弹幕 API Token」，
+		// 不支持重命名（友站行虽有编辑钮，本站须先加列才可做）。
+		return nil, &pyValueError{msg: "弹幕 Token 不能重命名"}
 	}
 	if execErr != nil {
 		return nil, execErr
@@ -752,12 +802,24 @@ func (s *Server) revokeSession(ctx context.Context, user *fullUser, sessionID st
 		return true, nil
 	case "device":
 		return s.removeDevice(ctx, nil, user.ID, raw, true)
-	case "danmaku":
+	case "danmaku", "platform_api_key":
 		keyID, ok := pyIntStrict(raw)
 		if !ok {
 			return false, nil
 		}
 		return s.revokePlatformAPIKey(ctx, user.ID, keyID)
+	case "danmu":
+		keyID, ok := pyIntStrict(raw)
+		if !ok {
+			return false, nil
+		}
+		tag, err := s.pool.Exec(ctx,
+			`DELETE FROM danmu_api_tokens WHERE id = $1 AND user_id = $2`,
+			keyID, user.ID)
+		if err != nil {
+			return false, err
+		}
+		return tag.RowsAffected() > 0, nil
 	}
 	return false, nil
 }
@@ -946,10 +1008,14 @@ func (s *Server) verifyEmailCodeTx(ctx context.Context, q webauth.Querier, user 
 // sendEmailCode 对齐 _send_email_code。
 func (s *Server) sendEmailCode(ctx context.Context, user *fullUser, toEmail, rawCode, purpose string) bool {
 	var title, scene string
-	if purpose == "change_email" {
+	switch purpose {
+	case "change_email":
 		title = "Aetrix 换邮箱验证码"
 		scene = "更换恢复邮箱"
-	} else {
+	case "telegram_bind":
+		title = "Aetrix Telegram 绑定验证码"
+		scene = "添加 Telegram 绑定"
+	default:
 		title = "Aetrix 改密验证码"
 		scene = "修改登录密码"
 	}

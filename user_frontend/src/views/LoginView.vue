@@ -24,6 +24,7 @@ import { getRegisterConfig, requestPasswordReset, confirmPasswordReset } from '@
 import { loginSecurityApi, type LoginFactors } from '@/api/security'
 import { passkeySupported } from '@/utils/webauthn'
 import { tgApi } from '@/api/tg'
+import { passwordByteLength } from '@/utils/passwordBytes'
 import { fetchTgBotUsername } from '@/api/site'
 import { isPanelV4Enabled } from '@/composables/usePanelApi'
 
@@ -248,8 +249,14 @@ async function handleForgot() {
 /** 找回密码第二步：凭邮件链接令牌设置新密码，成功后清掉 URL 中的令牌回登录 */
 async function handleReset() {
   if (resetLoading.value) return
-  if (resetForm.password.length < 6 || resetForm.password.length > 64) {
-    resetError.value = '新密码需 6-64 位'
+  // 找回新密码 8–64 字节按 UTF-8 字节计（量测 §11-4，与改密统一），无复杂度要求
+  const resetLen = passwordByteLength(resetForm.password)
+  if (resetLen < 8) {
+    resetError.value = '密码至少 8 字节'
+    return
+  }
+  if (resetLen > 64) {
+    resetError.value = '密码最多 64 字节'
     return
   }
   if (resetForm.password !== resetForm.confirmPassword) {
@@ -476,7 +483,7 @@ onMounted(() => {
               :type="showResetPassword ? 'text' : 'password'"
               name="new-password"
               autocomplete="new-password"
-              placeholder="6-64 位"
+              placeholder="8-64 字节"
               :aria-invalid="!!resetError"
               aria-describedby="reset-form-error"
             />
