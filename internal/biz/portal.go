@@ -70,12 +70,18 @@ func (s *Server) hRegister(w http.ResponseWriter, r *http.Request, _ map[string]
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
 		strField("username", 3, 32),
-		strField("password", 6, 64),
+		reqStrField("password"),
 		optStrField("email", -1),
 		optStrField("invitation_code", -1),
 		optStrField("trial_code", -1),
 	})
 	if !ok {
+		return
+	}
+	// 注册密码 8–64 字节（集中校验，与改密/找回确认同一口径；
+	// 原 strField(6, 64) 按码点计，6–7 位密码可注册）。
+	if err := checkPasswordBytes(vals["password"].(string)); err != nil {
+		writeDetail(w, 400, err.Error())
 		return
 	}
 	ip := s.clientIPFull(r)
@@ -804,14 +810,10 @@ func (s *Server) hChangePassword(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	oldPassword, _ := vals["old_password"].(string)
 	newPassword, _ := vals["new_password"].(string)
-	// 新密码 8–64 字节（UTF-8 字节数＝Go len，与找回确认处一致；
-	// 原 strField 按码点计，多字节密码会误放行超长/误拦短码）。
-	if len(newPassword) < 8 {
-		writeDetail(w, 400, "密码至少 8 字节")
-		return
-	}
-	if len(newPassword) > 64 {
-		writeDetail(w, 400, "密码最多 64 字节")
+	// 新密码 8–64 字节（集中校验 checkPasswordBytes，与找回
+	// 确认处同一口径；原内联 len() 校验已收敛进 helper）。
+	if err := checkPasswordBytes(newPassword); err != nil {
+		writeDetail(w, 400, err.Error())
 		return
 	}
 	if !webauth.VerifyPassword(oldPassword, user.PasswordHash) {
@@ -1320,14 +1322,10 @@ func (s *Server) hPasswordResetConfirm(w http.ResponseWriter, r *http.Request, _
 	}
 	token := webauth.PyStrip(vals["token"].(string))
 	newPassword, _ := vals["new_password"].(string)
-	// 新密码 8–64 字节（UTF-8 字节数＝Go len，与改密处一致；
-	// strField 按码点计，在此不适用）。文案与友站一致。
-	if len(newPassword) < 8 {
-		writeDetail(w, 400, "密码至少 8 字节")
-		return
-	}
-	if len(newPassword) > 64 {
-		writeDetail(w, 400, "密码最多 64 字节")
+	// 新密码 8–64 字节（集中校验 checkPasswordBytes，与改密处
+	// 同一口径；原内联 len() 校验已收敛进 helper）。
+	if err := checkPasswordBytes(newPassword); err != nil {
+		writeDetail(w, 400, err.Error())
 		return
 	}
 	ip := s.clientIPFull(r)

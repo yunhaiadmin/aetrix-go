@@ -533,12 +533,18 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	fields, ok3 := validateFields(w, body, []fieldSpec{
-		strField("new_password", 6, -1),
+		reqStrField("new_password"),
 	})
 	if !ok3 {
 		return
 	}
 	newPassword, _ := fields["new_password"].(string)
+	// 新密码 8–64 字节（集中校验 checkPasswordBytes；原
+	// strField(6, -1) 下限 6 码点、无上限）。
+	if err := checkPasswordBytes(newPassword); err != nil {
+		writeDetail(w, 400, err.Error())
+		return
+	}
 	ctx := r.Context()
 	// is_staff 可空（审计 R6）：指针中转扫，NULL 按 Python
 	// falsy 落 false——曾扫进普通 bool，NULL 行被误报

@@ -613,8 +613,10 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 		writeTeamError(w, "invalid_username", "用户名需为 3–32 位字母、数字或下划线")
 		return
 	}
-	if len(password) < 6 {
-		writeTeamError(w, "weak_password", "密码至少 6 位")
+	// 团队成员密码 8–64 字节（集中校验 checkPasswordBytes；
+	// 原 len(password) < 6 下限 6 字节、无上限）。
+	if err := checkPasswordBytes(password); err != nil {
+		writeTeamError(w, "weak_password", err.Error())
 		return
 	}
 	if matches := s.findUsersByUsernameCI(ctx, uname); len(matches) > 0 {
