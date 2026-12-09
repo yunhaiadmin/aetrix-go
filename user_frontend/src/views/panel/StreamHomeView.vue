@@ -103,7 +103,8 @@ const resumeItems = ref<PortalResumeItem[]>([])
 const resumeStatus = ref<LegStatus>('pending')
 /* 下一集（2026-11-15 录屏核查补齐）：友站首页在继续观看下方有独立
    「下一集」分区（f047/f056），我方此前整区缺失。数据走现行协议口
-   getNextUp（Emby NextUp 口径：每部已开看剧的第一集未看单集），
+   getNextUp（Emby NextUp 口径：每部已开看剧的第一集未看完单集；已开看
+   未看完的剧本轮不出现，用户 2026-12-10 亲令），
    卡形态与继续观看同模（16:9 缩略图 + 剧名 + 集信息行 + 时长行）。 */
 const nextUpItems = ref<EmbyItem[]>([])
 const nextUpStatus = ref<LegStatus>('pending')
@@ -1295,11 +1296,10 @@ onActivated(() => {
   }
 
   /* ---------- 移动端全量 pass 2026-12-08：下一集纯文字卡 + 左下悬浮钮 ---------- */
-  /* 下一集纯文字卡（补遗10）：友站无海报图、纯文字三行；本站 16:9 图卡改
-     移动端纯文字——藏图（图上垃圾桶/播放钮随图一起藏），三行文字可换行、不截断 */
-  .sl-nextup .sl-ccard__thumb {
-    display: none;
-  }
+  /* 下一集海报（2026-12-10 用户亲令）：补遗 10 按友站纯文字卡量测
+     （无海报图）把移动端图藏掉；用户现令下一集要显示海报，与补遗 10
+     冲突处按用户最新令做——恢复 16:9 图卡（与继续观看同款，图上垃圾桶/
+     播放钮随图一起回来）。三行文字仍可换行、不截断（补遗 10 后半句保留） */
   .sl-nextup .sl-ccard__title,
   .sl-nextup .sl-ccard__sub,
   .sl-nextup .sl-ccard__prog {
