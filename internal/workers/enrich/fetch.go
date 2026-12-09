@@ -269,7 +269,9 @@ func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string,
 		}
 	}
 	if nfo != nil && nfo.TmdbID != "" {
-		wantDetails := needsRepair || !it.HasPoster()
+		// 缺 premiere_date 也要取详情：否则回填翻队把有海报的
+		// 剧/电影翻回 pending 也白跑（2026-12-09 日历断腿）。
+		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil
 		if wantDetails && e.tmdbConfigured(ctx) {
 			return &tmdbPlan{Op: "details", TMDBID: nfo.TmdbID, Why: "nfo", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
 		}
@@ -569,7 +571,10 @@ func (e *Env) fetchPostMain(ctx context.Context, it *Item, f *Fetched, tc *tmdbC
 	} else if f.NFO != nil && f.NFO.TmdbID != "" {
 		tid := f.NFO.TmdbID
 		f.TMDBID = tid
+		// 缺 premiere_date 也要取详情（与 tmdbPlan NFO 分支同决策，
+		// 否则单条目段/批量关时的非批量回退照样断腿）。
 		wantDetails := tc.NeedsRepair || !it.HasPoster() ||
+			it.TimePtr("premiere_date") == nil ||
 			!(it.ImdbID() != "" && it.Str("aliases") != "")
 		if wantDetails && e.tmdbConfigured(ctx) {
 			_, det, err := e.tmdbWork(ctx, false, "", nil, kind, tid, true, lib.MetaLang)
