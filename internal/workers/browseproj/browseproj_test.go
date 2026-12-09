@@ -323,6 +323,63 @@ func TestBuildFullGateOff(t *testing.T) {
 	}
 }
 
+// TestBuildFullIsBoundFromHasIdentity 钉死 is_bound 取 has_identity
+// 物化列、不重算（设计 §3.1）：门关构建里——
+//   - 140：tmdb 有值（9006）但 has_identity=false → is_bound 须 false；
+//   - 130：无 tmdb/imdb/external 但 has_identity=true → is_bound 须 true；
+//   - 101：tmdb 有值且 has_identity=true → is_bound 须 true（对照）。
+//
+// 门开时 140 进不了候选，故断言放门关构建里做。
+func TestBuildFullIsBoundFromHasIdentity(t *testing.T) {
+	pool := browseTestPool(t)
+	browseFixture(t, pool)
+	ctx := context.Background()
+	if _, err := BuildFull(ctx, pool, false); err != nil {
+		t.Fatalf("BuildFull gate-off: %v", err)
+	}
+	bound := func(id int64) bool {
+		t.Helper()
+		var b bool
+		if err := pool.QueryRow(ctx,
+			`SELECT is_bound FROM emby_browse_projection WHERE item_id = $1`, id).Scan(&b); err != nil {
+			t.Fatalf("is_bound %d: %v", id, err)
+		}
+		return b
+	}
+	if bound(140) {
+		t.Fatalf("140 is_bound=true want false（tmdb 有值但 has_identity=false）")
+	}
+	if !bound(130) {
+		t.Fatalf("130 is_bound=false want true（无身份字段但 has_identity=true）")
+	}
+	if !bound(101) {
+		t.Fatalf("101 is_bound=false want true（tmdb 有值且 has_identity=true）")
+	}
+}
+
+// TestReadStateDBErrorSurfaced 钉死 ReadState 只把 ErrNoRows 当无行：
+// 已关连接池调 ReadState 须返回错误而非 ok=false（真 DB 错不许
+// 被当成“无状态行”，否则对账会把整库报缺失并全库打脏）。
+func TestReadStateDBErrorSurfaced(t *testing.T) {
+	dsn := os.Getenv("MB_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("MB_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	pool.Close()
+	_, ok, err := ReadState(ctx, pool, 2)
+	if err == nil {
+		t.Fatalf("已关连接池的 ReadState 回 err=nil ok=%v，want 错误原样返回", ok)
+	}
+	if ok {
+		t.Fatalf("已关连接池的 ReadState 回 ok=true，want false")
+	}
+}
+
 func TestBuildFullSortKeys(t *testing.T) {
 	pool := browseTestPool(t)
 	browseFixture(t, pool)

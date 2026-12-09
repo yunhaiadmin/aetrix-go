@@ -19,6 +19,7 @@ package browseproj
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -236,7 +237,7 @@ func toRow(c Candidate, key string) ProjectionRow {
 		ItemType:         c.ItemType,
 		TitleKey:         pinyin.Full(strVal(c.Name)),
 		YearKey:          c.ProductionYear,
-		IsBound:          dedup.IsBound(c.TmdbID, c.ImdbID, c.ExternalIDs),
+		IsBound:          c.HasIdentity,
 		IsRepresentative: true,
 	}
 }
@@ -572,7 +573,8 @@ type StateRow struct {
 	OldestDirtyAt *time.Time
 }
 
-// ReadState 读一库状态行（无行回 ok=false）。
+// ReadState 读一库状态行（无行回 ok=false；其余错误原样返回，
+// 不许把真 DB 错当成“无状态行”——调用方会据此把整库报缺失）。
 func ReadState(ctx context.Context, pool *pgxpool.Pool, libID int64) (StateRow, bool, error) {
 	var st StateRow
 	err := pool.QueryRow(ctx, `
@@ -583,7 +585,10 @@ func ReadState(ctx context.Context, pool *pgxpool.Pool, libID int64) (StateRow, 
 		&st.ShelfGate, &st.AlgoVersion, &st.Gen, &st.DirtyDepth,
 		&st.OldestDirtyAt)
 	if err != nil {
-		return st, false, nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			return st, false, nil
+		}
+		return st, false, err
 	}
 	return st, true, nil
 }
