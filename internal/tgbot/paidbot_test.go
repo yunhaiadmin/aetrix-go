@@ -7,6 +7,7 @@ package tgbot
 // 纯函数测试不依赖真库；DB 测试走 MB_TEST_DATABASE_URL 门控。
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -367,7 +368,7 @@ func TestTrafficCardTextThreeStates(t *testing.T) {
 	gb := int64(1024 * 1024 * 1024)
 	text, _ := buildTrafficCardText(
 		&paidGate{User: &BotUser{ID: 1, Username: "夏夜"}, Tier: paidTierActive, EffectiveID: 1},
-		mk(20, false, 100*gb, 500*gb), "https://www.aetrix.love/wallet")
+		mk(20, false, 100*gb, 500*gb), "https://www.aetrix.love/wallet", 80)
 	for _, want := range []string{"100 GB / 总额 500 GB（20%）", "400 GB", "12-21"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("流量充足卡缺 %q：%q", want, text)
@@ -375,13 +376,13 @@ func TestTrafficCardTextThreeStates(t *testing.T) {
 	}
 	text, _ = buildTrafficCardText(
 		&paidGate{User: &BotUser{ID: 1, Username: "夏夜"}, Tier: paidTierActive, EffectiveID: 1},
-		mk(82, false, 410*gb, 500*gb), "https://www.aetrix.love/wallet")
+		mk(82, false, 410*gb, 500*gb), "https://www.aetrix.love/wallet", 80)
 	if !strings.Contains(text, "本月流量快用完了，还剩 90 GB") {
 		t.Errorf("流量将尽卡文案不对：%q", text)
 	}
 	text, mk2 := buildTrafficCardText(
 		&paidGate{User: &BotUser{ID: 1, Username: "夏夜"}, Tier: paidTierActive, EffectiveID: 1},
-		mk(100, true, 500*gb, 500*gb), "https://www.aetrix.love/wallet")
+		mk(100, true, 500*gb, 500*gb), "https://www.aetrix.love/wallet", 80)
 	if !strings.Contains(text, "本月流量用完了") {
 		t.Errorf("流量用完卡文案不对：%q", text)
 	}
@@ -449,8 +450,19 @@ func TestPaidGateTiers(t *testing.T) {
 }
 
 func TestVipFourStatesViaHandler(t *testing.T) {
+	paidcardEnsureFonts(t)
+	// Slice B：/vip 走 sendVipCard 发图，caption 即文字版；四态断言
+	// 改走捕获到的 sendPhoto caption（Handler 本身回 Silent）。
 	b, pool := paidbotTestBot(t)
 	ctx := context.Background()
+	capSrv := &paidCardCaptureServer{}
+	srv := httptest.NewServer(http.HandlerFunc(capSrv.handler))
+	t.Cleanup(srv.Close)
+	oldBase := APIBase
+	APIBase = srv.URL
+	t.Cleanup(func() { APIBase = oldBase })
+	paidbotSetCfg(t, pool, "telegram_bot_token", "TESTTOKEN_SENTINEL_123")
+	paidbotSetCfg(t, pool, "site_url", "https://www.aetrix.love")
 	paidbotSeedPlan(t, pool, 1, "Global 国际版", `{"monthly_traffic_bytes": 536870912000}`)
 	now := time.Now()
 	// 生效中（43 天）。
@@ -459,39 +471,50 @@ func TestVipFourStatesViaHandler(t *testing.T) {
 	paidbotSeedSub(t, pool, 11, 11, 1, now.AddDate(0, -1, 0), now.AddDate(0, 0, 43))
 	paidbotSeedWallet(t, pool, 11, "12.50")
 	r := b.HandleVip(ctx, paidbotTGUser(tg1), tg1, "")
-	if !strings.Contains(r.Text, "会员生效中") || !strings.Contains(r.Text, "钱包余额") || !strings.Contains(r.Text, "$12.50") {
-		t.Errorf("/vip 生效中不对：%q", r.Text)
+	if !r.Silent {
+		t.Errorf("/vip 生效中应发图回 Silent，got %+v", r)
+	}
+	caps := capSrv.photoCaptions()
+	if len(caps) != 1 || !strings.Contains(caps[0], "会员生效中") ||
+		!strings.Contains(caps[0], "钱包余额") || !strings.Contains(caps[0], "$12.50") {
+		t.Errorf("/vip 生效中 caption 不对：%v", caps)
 	}
 	// 将到期（3 天）。
 	tg2 := int64(920002)
 	paidbotSeedUser(t, pool, 12, "u2", &tg2, true, nil)
 	paidbotSeedSub(t, pool, 12, 12, 1, now.AddDate(0, -1, 0), now.AddDate(0, 0, 3))
-	r = b.HandleVip(ctx, paidbotTGUser(tg2), tg2, "")
-	if !strings.Contains(r.Text, "剩 3 天") {
-		t.Errorf("/vip 将到期不对：%q", r.Text)
+	b.HandleVip(ctx, paidbotTGUser(tg2), tg2, "")
+	caps = capSrv.photoCaptions()
+	if len(caps) != 2 || !strings.Contains(caps[1], "剩 3 天") {
+		t.Errorf("/vip 将到期 caption 不对：%v", caps)
 	}
 	// 已过期。
 	tg3 := int64(920003)
 	paidbotSeedUser(t, pool, 13, "u3", &tg3, true, nil)
 	paidbotSeedSub(t, pool, 13, 13, 1, now.AddDate(0, -2, 0), now.AddDate(0, 0, -5))
-	r = b.HandleVip(ctx, paidbotTGUser(tg3), tg3, "")
-	if !strings.Contains(r.Text, "已过期") || strings.Contains(r.Text, "流量") {
-		t.Errorf("/vip 已过期不对：%q", r.Text)
+	b.HandleVip(ctx, paidbotTGUser(tg3), tg3, "")
+	caps = capSrv.photoCaptions()
+	if len(caps) != 3 || !strings.Contains(caps[2], "已过期") || strings.Contains(caps[2], "流量") {
+		t.Errorf("/vip 已过期 caption 不对：%v", caps)
 	}
 	// 从未订阅。
 	tg4 := int64(920004)
 	paidbotSeedUser(t, pool, 14, "u4", &tg4, true, nil)
-	r = b.HandleVip(ctx, paidbotTGUser(tg4), tg4, "")
-	if !strings.Contains(r.Text, "你还没有订阅") || strings.Contains(r.Text, "流量") {
-		t.Errorf("/vip 未订阅不对：%q", r.Text)
+	b.HandleVip(ctx, paidbotTGUser(tg4), tg4, "")
+	caps = capSrv.photoCaptions()
+	if len(caps) != 4 || !strings.Contains(caps[3], "你还没有订阅") || strings.Contains(caps[3], "流量") {
+		t.Errorf("/vip 未订阅 caption 不对：%v", caps)
 	}
-	// 封禁：只有冻结提示。
+	// 封禁：只有冻结提示（文字回，不发图）。
 	tg5 := int64(920005)
 	paidbotSeedUser(t, pool, 15, "u5", &tg5, false, nil)
 	paidbotSeedSub(t, pool, 15, 15, 1, now.AddDate(0, -1, 0), now.AddDate(0, 1, 0))
 	r = b.HandleVip(ctx, paidbotTGUser(tg5), tg5, "")
 	if r.Text != paidBotFrozenText {
 		t.Errorf("/vip 封禁应只回冻结提示，got %q", r.Text)
+	}
+	if len(capSrv.photoCaptions()) != 4 {
+		t.Errorf("/vip 封禁不应发图，captions=%v", capSrv.photoCaptions())
 	}
 }
 
@@ -603,6 +626,9 @@ func TestPaidBotDisabled(t *testing.T) {
 }
 
 func TestPaidBotCardSwitchOffStillText(t *testing.T) {
+	// Slice B：卡开关只决定发图还是发文字，文字版内容本身与开关无关。
+	// 断言改走 vipCardReply（builder 层）；Handler 层发图/发文字的
+	// 等价性由 TestPaidCardVipHandlerPhotoPath 覆盖。
 	b, pool := paidbotTestBot(t)
 	ctx := context.Background()
 	paidbotSeedPlan(t, pool, 1, "Global 国际版", `{"monthly_traffic_bytes": 536870912000}`)
@@ -610,19 +636,23 @@ func TestPaidBotCardSwitchOffStillText(t *testing.T) {
 	tg := int64(970001)
 	paidbotSeedUser(t, pool, 61, "卡开关", &tg, true, nil)
 	paidbotSeedSub(t, pool, 61, 61, 1, now.AddDate(0, -1, 0), now.AddDate(0, 1, 0))
-	on := b.HandleVip(ctx, paidbotTGUser(tg), tg, "")
+	on, _, err := b.vipCardReply(ctx, tg, tg)
+	if err != nil {
+		t.Fatalf("vipCardReply: %v", err)
+	}
 	paidbotSetCfg(t, pool, "paid_bot_card_enabled", "false")
-	// 换一个 tg 避免撞 /vip 限流；用户名与 on 侧相同，比较时只把
-	// 站内 ID 归一化（两行除账号行外应逐字相同）。
 	tg2 := int64(970002)
 	paidbotSeedUser(t, pool, 62, "卡开关", &tg2, true, nil)
 	paidbotSeedSub(t, pool, 62, 62, 1, now.AddDate(0, -1, 0), now.AddDate(0, 1, 0))
-	off := b.HandleVip(ctx, paidbotTGUser(tg2), tg2, "")
+	off, _, err := b.vipCardReply(ctx, tg2, tg2)
+	if err != nil {
+		t.Fatalf("vipCardReply: %v", err)
+	}
 	norm := func(s string, id int64) string {
 		return strings.ReplaceAll(s, "ID "+strconv.FormatInt(id, 10), "ID X")
 	}
-	if norm(on.Text, 61) != norm(off.Text, 62) {
-		t.Errorf("卡开关关了也应走同一文字版：\non=%q\noff=%q", on.Text, off.Text)
+	if norm(on, 61) != norm(off, 62) {
+		t.Errorf("卡开关关了也应走同一文字版：\non=%q\noff=%q", on, off)
 	}
 }
 
@@ -695,9 +725,11 @@ func TestSettingsUnbindFlow(t *testing.T) {
 }
 
 func TestBindSuccessSendsVipCard(t *testing.T) {
+	paidcardEnsureFonts(t)
 	b, pool := paidbotTestBot(t)
 	ctx := context.Background()
-	capSrv := &captureTGServer{}
+	// Slice B：绑定成功发卡走 sendVipCard 发图（multipart 捕获断言 caption）。
+	capSrv := &paidCardCaptureServer{}
 	srv := httptest.NewServer(http.HandlerFunc(capSrv.handler))
 	t.Cleanup(srv.Close)
 	oldBase := APIBase
@@ -719,16 +751,24 @@ func TestBindSuccessSendsVipCard(t *testing.T) {
 	if !strings.Contains(msg, "绑定成功") {
 		t.Fatalf("VerifyBindCode 应成功，got %q", msg)
 	}
+	caps := capSrv.photoCaptions()
 	found := false
-	for _, bd := range capSrv.bodies {
-		if txt, _ := bd["text"].(string); strings.Contains(txt, "Global 国际版") && strings.Contains(txt, "会员生效中") {
+	for _, c := range caps {
+		if strings.Contains(c, "Global 国际版") && strings.Contains(c, "会员生效中") {
 			found = true
-		}
-		if strings.Contains(fmt.Sprint(bd), "TESTTOKEN_SENTINEL_123") {
-			t.Errorf("TG 请求含 token：%v", bd)
 		}
 	}
 	if !found {
-		t.Errorf("绑定成功后应立即发出 /vip 文字卡，captured=%v", capSrv.bodies)
+		t.Errorf("绑定成功后应立即发出 /vip 状态卡图，captions=%v methods=%v", caps, capSrv.methods())
+	}
+	for _, call := range capSrv.calls {
+		if bytes.Contains(call.PhotoBytes, []byte("TESTTOKEN_SENTINEL_123")) {
+			t.Errorf("图片字节含 token")
+		}
+		for _, v := range call.Fields {
+			if strings.Contains(v, "TESTTOKEN_SENTINEL_123") {
+				t.Errorf("TG 请求含 token：%q", v)
+			}
+		}
 	}
 }

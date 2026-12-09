@@ -335,6 +335,27 @@ func (s *Sender) SendPhotoEx(ctx context.Context, chatID any, caption string, re
 	return s.sendPhotoCommon(ctx, chatID, caption, replyMarkup, photoPath, pm)
 }
 
+// SendPhotoBytes 用内存里的 PNG 字节发 sendPhoto（不读盘、不写盘：
+// 状态卡字节只活在内存与缓存里）。caption 超限时直接失败，
+// 调用方回落文字版。
+func (s *Sender) SendPhotoBytes(ctx context.Context, chatID any, caption string, replyMarkup any, pngBytes []byte, pm *string) (bool, string) {
+	if !CaptionFits(caption) {
+		return false, "caption 超过 1024 字符"
+	}
+	fields := []formField{{"chat_id", pyStr(chatID)}, {"caption", caption}}
+	if pm == nil {
+		fields = append(fields, formField{"parse_mode", "HTML"})
+	} else if *pm != "" {
+		fields = append(fields, formField{"parse_mode", *pm})
+	}
+	if replyMarkup != nil {
+		rmJSON, _ := marshalJSON(replyMarkup)
+		fields = append(fields, formField{"reply_markup", string(rmJSON)})
+	}
+	ok, errText, _ := s.CallMultipart(ctx, "sendPhoto", fields, "photo", "vip-card.png", pngBytes, "image/png")
+	return ok, errText
+}
+
 // SendPanel 对齐 sender.send_panel：图卡优先、回退纯文本。
 func (s *Sender) SendPanel(ctx context.Context, chatID any, text string, replyMarkup any, preferPhoto bool, photoPath *string, pm *string) (bool, string) {
 	if preferPhoto && CaptionFits(text) {
