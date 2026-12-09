@@ -122,7 +122,7 @@ func (s *Service) doNotifyNewMedia(ctx context.Context, libraryID int64, library
 func (s *Service) libraryCollectionType(ctx context.Context, libraryID int64) string {
 	var ct *string
 	err := s.Pool.QueryRow(ctx,
-		`SELECT collection_type FROM libraries WHERE id = $1`, libraryID).Scan(&ct)
+		`SELECT collection_type FROM emby_libraries WHERE id = $1`, libraryID).Scan(&ct)
 	if err != nil || ct == nil {
 		if err != nil {
 			s.log().Warn("查库类型失败", "library_id", libraryID, "error", err)
