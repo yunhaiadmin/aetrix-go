@@ -159,14 +159,18 @@ func TestEvalHealth(t *testing.T) {
 	}
 }
 
-// TestNginxSeparateContainersForm 钉住六容器分离拓扑下的 nginx 形态：
-// 三个 Go 上游写容器名＋块内 resolver＋resolve（PR #460 形态，
-// Go 容器重建换 IP 后 web 免重启自动跟上）；回环 127.0.0.1 形态
-// 只在单容器部署下成立——2026-12-08 #154 先行合并后一次前端发
-// 版把它带上生产，/api 全 502，遂回滚至此形态；回环形态随单容
-// 器发版再上。两个 SPA 壳 no-cache 块逐字保留（2026-11-13 白屏
-// 事故红线，动 nginx.conf 不许删）。aetrix_backend 占位块不归本测试管。
-func TestNginxSeparateContainersForm(t *testing.T) {
+// TestNginxSingleContainerForm 钉住单容器合并后的 nginx 形态：
+// 三个 Go 上游改回环地址（同容器回环永不漂移，PR #460 的动态
+// 重解析形态解决的是「跨容器重建换 IP」，合并后该前提消失）；
+// 两个 SPA 壳 no-cache 块逐字保留（2026-11-13 白屏事故红线，
+// 动 nginx.conf 不许删）。aetrix_backend 占位块不归本测试管。
+//
+// 历史：本测试先由 #154 落地；2026-12-08 回环形态被一次前端发版
+// 带上六容器生产致 /api 全 502，遂回滚成容器名形态、本测试翻成
+// TestNginxSeparateContainersForm 钉容器名；2026-12-09 切版修复
+// 重新落回环，本测试随之恢复。六容器回滚只许用合并前镜像
+// step20，绝不许拿新镜像配旧编排。
+func TestNginxSingleContainerForm(t *testing.T) {
 	path := filepath.Join("..", "..", "docker", "nginx.conf")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -174,20 +178,19 @@ func TestNginxSeparateContainersForm(t *testing.T) {
 	}
 	conf := string(data)
 	for _, want := range []string{
-		"server aetrix-go-biz:18084 resolve;", // aetrix_biz
-		"server aetrix-go-proto:18083 resolve;", // aetrix_proto
-		"server aetrix-go-readapi:18082 resolve;", // aetrix_readapi
-		"resolver 127.0.0.11 valid=10s ipv6=off;",
+		"server 127.0.0.1:18084;", // aetrix_biz
+		"server 127.0.0.1:18083;", // aetrix_proto
+		"server 127.0.0.1:18082;", // aetrix_readapi
 	} {
 		if !strings.Contains(conf, want) {
-			t.Errorf("nginx.conf missing container-name upstream %q", want)
+			t.Errorf("nginx.conf missing loopback upstream %q", want)
 		}
 	}
 	for _, banned := range []string{
-		"server 127.0.0.1:18084;", "server 127.0.0.1:18083;", "server 127.0.0.1:18082;",
+		"aetrix-go-biz:18084", "aetrix-go-proto:18083", "aetrix-go-readapi:18082",
 	} {
 		if strings.Contains(conf, banned) {
-			t.Errorf("nginx.conf still references loopback upstream %q", banned)
+			t.Errorf("nginx.conf still references container-name upstream %q", banned)
 		}
 	}
 	if n := strings.Count(conf, "location = /index.html {"); n != 1 {
