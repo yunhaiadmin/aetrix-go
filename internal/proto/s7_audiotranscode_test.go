@@ -44,7 +44,7 @@ func TestAudioTranscodeEligible(t *testing.T) {
 		{"AC3", "mkv", "h264", "ac3", true},
 		{"DDP 归一为 EAC3", "mkv", "h264", "ddp", true},
 		{"DTS-HD 归一为 DTS", "mkv", "h264", "dtshd", true},
-		{"HEVC 不进 HLS-TS（Safari 不解 TS 里的 HEVC）", "mkv", "hevc", "eac3", false},
+		{"HEVC 进 HLS-fMP4（画面原样复制、只转音频）", "mkv", "hevc", "eac3", true},
 		{"AV1 不进 HLS-TS", "mkv", "av1", "eac3", false},
 		{"VP9 不进 HLS-TS", "mkv", "vp9", "eac3", false},
 		{"AAC 不必转", "mkv", "h264", "aac", false},
@@ -195,6 +195,52 @@ func TestRewriteAudioTranscodePlaylist(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "seg-00000.ts?api_key=k") {
 		t.Errorf("complete segment lost:\n%s", string(got))
+	}
+}
+
+func TestAudioTranscodeUseFMP4(t *testing.T) {
+	cases := []struct {
+		codec string
+		want  bool
+	}{
+		{"hevc", true},
+		{"h265", true},
+		{"hev1", true},
+		{"hvc1", true},
+		{"H.265", true},
+		{"h264", false},
+		{"avc1", false},
+		{"av1", false},
+		{"vp9", false},
+		{"mpeg2video", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := audioTranscodeUseFMP4(c.codec); got != c.want {
+			t.Errorf("useFMP4(%q)=%v, want %v", c.codec, got, c.want)
+		}
+	}
+}
+
+func TestRewriteAudioTranscodePlaylistFMP4(t *testing.T) {
+	raw := []byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n" +
+		"#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg-00000.m4s\n#EXTINF:6.0,\nseg-00001.m4s\n")
+	got := rewriteAudioTranscodePlaylist(raw,
+		"https://cdn.example.com/emby/Videos/guid123/audio-transcode",
+		"static=true&api_key=k&audio_index=0")
+	text := string(got)
+	for _, want := range []string{
+		"#EXTM3U",
+		"#EXT-X-MAP:URI=\"https://cdn.example.com/emby/Videos/guid123/audio-transcode/init.mp4?static=true&api_key=k&audio_index=0\"",
+		"https://cdn.example.com/emby/Videos/guid123/audio-transcode/seg-00000.m4s?static=true&api_key=k&audio_index=0",
+		"https://cdn.example.com/emby/Videos/guid123/audio-transcode/seg-00001.m4s?static=true&api_key=k&audio_index=0",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("fMP4 playlist missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "URI=\"init.mp4\"") {
+		t.Errorf("relative EXT-X-MAP leaked:\n%s", text)
 	}
 }
 
@@ -365,6 +411,96 @@ func TestAudioTranscodeSegmentTraffic(t *testing.T) {
 	}
 	if got := audioTranscodeTrafficLocal(t, s, 7); got != int64(len(content))+100 {
 		t.Errorf("after 404: local=%d, want %d (unchanged)", got, len(content)+100)
+	}
+}
+
+func TestAudioTranscodePlaylistFMP4(t *testing.T) {
+	t.Setenv("EMBY_CACHE_DIR", t.TempDir())
+	s := audioTranscodeTrafficServer(t)
+	user := &readapi.User{ID: 7}
+	it := &readapi.Item{GUID: "guid-traffic-fmp4", DriveFileID: strPtr("drive-traffic")}
+	// 摆一个完整 fMP4 缓存：指纹 + 带 MAP 与 ENDLIST 的播放列表 +
+	// 一个 .m4s 分片与 init.mp4，ensureAudioTranscodeJob 直接复用、
+	// 不起 ffmpeg。
+	fp := audioTranscodeFingerprint(it.GUID, 0, audioTranscodeSourceID(it))
+	dir := audioTranscodeJobDir(fp)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg-00000.m4s\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(audioTranscodePlaylistPath(dir), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(audioTranscodeFingerprintPath(dir), []byte(fp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seg-00000.m4s"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init.mp4"), []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-fmp4/audio-transcode.m3u8?audio_index=0", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodePlaylist(rec, req, user, it, 0)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	// 首分片等待认 .m4s（否则 20 秒后 503）；MAP 与分片行都改写
+	// 为带鉴权查询串的绝对地址，相对 MAP 不许漏出。
+	for _, want := range []string{
+		"seg-00000.m4s?audio_index=0",
+		"init.mp4?audio_index=0",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("fMP4 playlist missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "URI=\"init.mp4\"") {
+		t.Errorf("relative EXT-X-MAP leaked:\n%s", body)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/vnd.apple.mpegurl" {
+		t.Errorf("Content-Type=%q, want application/vnd.apple.mpegurl", ct)
+	}
+}
+
+func TestAudioTranscodeSegmentFMP4(t *testing.T) {
+	t.Setenv("EMBY_CACHE_DIR", t.TempDir())
+	s := audioTranscodeTrafficServer(t)
+	user := &readapi.User{ID: 7}
+	it := &readapi.Item{GUID: "guid-traffic-fmp4-seg", DriveFileID: strPtr("drive-traffic")}
+	content := bytes.Repeat([]byte("x"), 1000)
+	audioTranscodeStageSegment(t, it.GUID, 0, "seg-00000.m4s", content)
+	audioTranscodeStageSegment(t, it.GUID, 0, "init.mp4", bytes.Repeat([]byte("y"), 100))
+
+	// .m4s 分片：200 + video/iso.segment。
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-fmp4-seg/audio-transcode/seg-00000.m4s", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodeSegment(rec, req, user, it, 0, "seg-00000.m4s")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("m4s code=%d, want 200", rec.Code)
+	}
+	if rec.Body.Len() != len(content) {
+		t.Fatalf("m4s body=%d bytes, want %d", rec.Body.Len(), len(content))
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/iso.segment" {
+		t.Errorf("m4s Content-Type=%q, want video/iso.segment", ct)
+	}
+
+	// init.mp4：200 + video/mp4。
+	req = httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-traffic-fmp4-seg/audio-transcode/init.mp4", nil)
+	rec = httptest.NewRecorder()
+	s.serveAudioTranscodeSegment(rec, req, user, it, 0, "init.mp4")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("init.mp4 code=%d, want 200", rec.Code)
+	}
+	if rec.Body.Len() != 100 {
+		t.Fatalf("init.mp4 body=%d bytes, want 100", rec.Body.Len())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Errorf("init.mp4 Content-Type=%q, want video/mp4", ct)
 	}
 }
 
