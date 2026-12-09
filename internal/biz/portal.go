@@ -1159,6 +1159,11 @@ func (s *Server) hPasswordResetRequest(w http.ResponseWriter, r *http.Request, _
 	logIP := s.authlogClientIP(r)
 	ua := requestUserAgent(r)
 	if allowed, _ := s.limiter.Check("password-reset-request:ip:"+ip, 5, 3600); !allowed {
+		s.recordEvent(ctx, loginEvent{
+			UserID: nil, Username: "", IP: logIP, Agent: ua,
+			Success: false, Reason: "password_reset_request",
+			Detail: "IP 维度限流，未发送",
+		})
 		writeDetail(w, 429, "尝试过于频繁，请稍后再试")
 		return
 	}
@@ -1232,14 +1237,14 @@ func (s *Server) hPasswordResetRequest(w http.ResponseWriter, r *http.Request, _
 		s.acctSecDetail(w, err)
 		return
 	}
-	s.recordEvent(ctx, loginEvent{
-		UserID: &user.ID, Username: user.Username, IP: logIP, Agent: ua,
-		Success: true, Reason: "password_reset_request", Detail: "重置邮件已申请",
-	})
 	if !s.sendResetEmail(ctx, user, rawToken) {
 		writeDetail(w, 500, "重置邮件发送失败，请稍后再试")
 		return
 	}
+	s.recordEvent(ctx, loginEvent{
+		UserID: &user.ID, Username: user.Username, IP: logIP, Agent: ua,
+		Success: true, Reason: "password_reset_request", Detail: "重置邮件已申请",
+	})
 	writeJSON(w, 200, resetUnifiedOut())
 }
 
