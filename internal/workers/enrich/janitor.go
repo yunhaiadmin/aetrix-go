@@ -759,6 +759,53 @@ const studiosBackfillKey = "studios_backfill_max_id"
 // TMDB 客户端限流自然定速，本处不再另造节流。
 const studiosBackfillBatch = 2000
 
+// studiosRescueBatch 是自愈腿单轮上限（与主腿 2000 同口径）。
+const studiosRescueBatch = 2000
+
+// rescueEatenStudiosFlips 是 studios 回填的自愈腿：翻回水位之下
+// 被 SuppressFlood 吃掉的受害行。受害行可精确识别：done +
+// studios 空 + 已绑定 + 优先级 -10（回填翻出时打的标记，
+// 工人正常处理完会复位为 0）。2026-12-09 实证 1,254 条
+// series 残留正是此形——主腿水位已过、永不再翻，不补这
+// 条腿只修机理也救不回它们。只翻一次：翻回后工人处理完
+// 优先级复位 0，不再符合本腿条件；TMDB 确无公司的行翻一
+// 次、处理完同样复位，不循环烧配额。调用方须先修好
+// SuppressFlood（跳过 -10/-20），否则翻回又被吃。
+func (e *Env) rescueEatenStudiosFlips(ctx context.Context) int {
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE enrich_status='done' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE
+		  AND item_type IN ('movie','series')
+		  AND tmdb_id IS NOT NULL AND btrim(tmdb_id) <> ''
+		  AND (studios IS NULL OR btrim(studios) = '')
+		  AND enrich_priority = -10
+		ORDER BY id ASC LIMIT $1`, studiosRescueBatch)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tag, err := e.Pool.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=-10
+		WHERE id = ANY($1) AND enrich_status='done'
+		  AND (studios IS NULL OR btrim(studios)='')`, ids)
+	if err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich studios 存量回填自愈（翻回被吃掉的行）", "n", n)
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
 // StudiosBackfillRecovery 是 2026-12-07 播出平台治本的存量
 // 回填通道。病根：TMDB production_companies 此前从不落
 // studios 列（全站仅 NFO 来源的百余条有值），存量里「有
@@ -776,10 +823,20 @@ const studiosBackfillBatch = 2000
 // done+studios 空的守卫，水位万一回退也不会重复翻已入队条目。
 // 不动 enrich_field_refill_done（那是字段完整度回填的一次性
 // 标记，本通道的候选八成已置 true，借用会漏掉大半存量）。
+// 自愈腿（2026-12-09 残留修复）：主腿之前先翻回水位之下被
+// SuppressFlood 吃掉的受害行（rescueEatenStudiosFlips，
+// done/-10/studios 空可精确识别、只翻一次）；主腿水位不动。
+// 另：水位已过、优先级已复位 0 的 stranded 行（工人处理过
+// 仍为空），由运维把 studios_backfill_max_id 置 0 重跑一轮
+// 兜底（与播出日期回填 #187 同口径），本函数不自动复位
+// 水位——TMDB 确无公司的行翻一次即止，不许轮轮重捞。
 func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 	if e.Sys == nil || !e.Tuning.Flag(ctx, "enrich_studios_backfill") {
 		return 0
 	}
+	// 自愈腿先行：翻回水位之下被 SuppressFlood 吃掉的受害行
+	// （见 rescueEatenStudiosFlips）；主腿水位不动。
+	rescued := e.rescueEatenStudiosFlips(ctx)
 	var watermark int64
 	if raw, err := e.Sys.Get(ctx, studiosBackfillKey, "0"); err == nil {
 		watermark, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
@@ -795,7 +852,7 @@ func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 		  AND (studios IS NULL OR btrim(studios) = '')
 		ORDER BY id ASC LIMIT $2`, watermark, studiosBackfillBatch)
 	if len(cands) == 0 {
-		return 0
+		return rescued
 	}
 	ids := make([]int64, 0, len(cands))
 	for _, c := range cands {
@@ -803,7 +860,7 @@ func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 	}
 	tx, err := e.Pool.Begin(ctx)
 	if err != nil {
-		return 0
+		return rescued
 	}
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
@@ -812,15 +869,15 @@ func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 		WHERE id = ANY($1) AND enrich_status='done'
 		  AND (studios IS NULL OR btrim(studios)='')`, ids)
 	if err != nil {
-		return 0
+		return rescued
 	}
 	if err := e.Sys.SetTx(ctx, tx, studiosBackfillKey,
 		strconv.FormatInt(ids[len(ids)-1], 10),
 		"studios 存量回填 id 水位（enrich janitor）"); err != nil {
-		return 0
+		return rescued
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0
+		return rescued
 	}
 	n := int(tag.RowsAffected())
 	if n > 0 {
@@ -828,7 +885,7 @@ func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 			"watermark", ids[len(ids)-1])
 		e.invalidateSearchCache(ctx, cands)
 	}
-	return n
+	return rescued + n
 }
 
 // airdateBackfillKey 是播出日期存量回填的 id 水位键
@@ -1028,6 +1085,12 @@ func (e *Env) AirdateBackfillRecovery(ctx context.Context) int {
 // ---------- 启动洪水抑制 ----------
 
 // SuppressFlood 对应 _suppress_flood：已绑定但从未真刮的 pending 行翻 done。
+// 不碰回填通道故意翻回的行：enrich_priority=-10（字段/ studios /播出
+// 日期回填）与 -20（豆瓣补刮）是 janitor「请再刮一次」的标记——
+// 2026-12-09 实证：studios 回填翻出的 pending 行在工人重启时被
+// 本函数整批直翻 done（1,254 条 series 残留全是 -10、未被真刮
+// 过），水位已过、永不再翻。启动洪水行（扫描建行、优先级 0）
+// 不受影响，仍照旧翻 done。
 func (e *Env) SuppressFlood(ctx context.Context) int {
 	total := 0
 	for {
@@ -1035,6 +1098,7 @@ func (e *Env) SuppressFlood(ctx context.Context) int {
 			SELECT id FROM emby_items
 			WHERE enrich_status='pending' AND file_fingerprint IS NULL
 			  AND last_scraped_at IS NOT NULL
+			  AND enrich_priority <> -10 AND enrich_priority <> -20
 			  AND (COALESCE(btrim(tmdb_id),'') <> ''
 			    OR COALESCE(btrim(imdb_id),'') <> ''
 			    OR (external_ids IS NOT NULL AND (`+externalBoundSQL("external_ids")+`)))

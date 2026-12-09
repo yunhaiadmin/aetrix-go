@@ -284,8 +284,15 @@ func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) 
 			it.SetTmdbID(f.TMDBID)
 		}
 		if details != nil && !manualUnbound {
+			// 2026-12-09 残留修复：此前此处有
+			// (nfo == nil || nfo.ImdbID == "") 闸，带 imdb 的
+			// NFO 行即使详情取回也不落库，studios/premiere
+			// 永写不进（其余两 TMDB 分支本就无此闸，不一致）。
+			// 撤闸不丢 NFO 权威：下方的 ApplyNFO 会把 NFO 的
+			// imdb/tmdb/类型/公司/标题/海报重新断言覆盖；
+			// ApplyTmdbDetails 其余字段本就只填空。
 			needsDetails := detailsNeededFor(it, needsRepair, hasPosterPair())
-			if (nfo == nil || nfo.ImdbID == "") && needsDetails {
+			if needsDetails {
 				e.ApplyTmdbDetails(ctx, it, details)
 			}
 			if needsRepair || !hasPosterPair() {

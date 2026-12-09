@@ -256,6 +256,18 @@ func (e *Env) FetchPre(ctx context.Context, it *Item, sc *ScanContext, sf *ScanF
 	return f, &tmdbCtx{Kind: kind, NeedsRepair: needsRepair, Plan: plan, FolderCandidate: fc}
 }
 
+// wantDetailsForNFO 是 NFO 分支的详情取数决策（tmdbPlan 与
+// fetchPostMain 单条回退共用）：修复请求 / 缺海报 / 缺播出日期 /
+// 缺 studios 任一成立就要取详情。studios 一项是 2026-12-09
+// 残留修复补的：此前只认前三项，海报与播出日期齐全的 NFO 行
+// 计划为 none、详情永不取，回填翻队也白跑（与 #187 修的
+// premiere_date 断腿同款——那次只补了日期，漏了 studios）。
+func wantDetailsForNFO(it *Item, needsRepair bool) bool {
+	return needsRepair || !it.HasPoster() ||
+		it.TimePtr("premiere_date") == nil ||
+		strings.TrimSpace(it.Str("studios")) == ""
+}
+
 // tmdbPlanFor 是 _tmdb_plan_for_item（纯规划；别名索引走进程内缓存）。
 func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string, needsRepair bool) *tmdbPlan {
 	lib := e.itemLibLang(ctx, it)
@@ -269,10 +281,9 @@ func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string,
 		}
 	}
 	if nfo != nil && nfo.TmdbID != "" {
-		// 缺 premiere_date 也要取详情：否则回填翻队把有海报的
-		// 剧/电影翻回 pending 也白跑（2026-12-09 日历断腿）。
-		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil
-		if wantDetails && e.tmdbConfigured(ctx) {
+		// 缺 studios 也要取详情（wantDetailsForNFO）：否则回填翻队
+		// 把有海报的剧/电影翻回 pending 也白跑（2026-12-09 残留断腿）。
+		if wantDetailsForNFO(it, needsRepair) && e.tmdbConfigured(ctx) {
 			return &tmdbPlan{Op: "details", TMDBID: nfo.TmdbID, Why: "nfo", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
 		}
 		return &tmdbPlan{Op: "none"}
@@ -594,10 +605,9 @@ func (e *Env) fetchPostMain(ctx context.Context, it *Item, f *Fetched, tc *tmdbC
 	} else if f.NFO != nil && f.NFO.TmdbID != "" {
 		tid := f.NFO.TmdbID
 		f.TMDBID = tid
-		// 缺 premiere_date 也要取详情（与 tmdbPlan NFO 分支同决策，
+		// 缺 studios 也要取详情（与 tmdbPlan NFO 分支同决策，
 		// 否则单条目段/批量关时的非批量回退照样断腿）。
-		wantDetails := tc.NeedsRepair || !it.HasPoster() ||
-			it.TimePtr("premiere_date") == nil ||
+		wantDetails := wantDetailsForNFO(it, tc.NeedsRepair) ||
 			!(it.ImdbID() != "" && it.Str("aliases") != "")
 		if wantDetails && e.tmdbConfigured(ctx) {
 			_, det, err := e.tmdbWork(ctx, false, "", nil, kind, tid, true, lib.MetaLang)
