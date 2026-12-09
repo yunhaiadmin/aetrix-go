@@ -174,6 +174,13 @@ func (s *Server) namedItems(ctx context.Context, kind string, names []string) na
 		if tag, ok := s.shared.FacetCoverBackdropTag(ctx, kind, name); ok {
 			backdropTags = []any{tag}
 		}
+		// 厂牌 logo（2026-12-09 播出平台 PR-3）：Studio/Network
+		// 有 TMDB logo_path 时发 Logo tag，客户端凭此向图片
+		// 端点取 logo；无 logo 时不发、不回落借图封面（Logo
+		// 与 Primary/Backdrop 各自独立宣告，借图不冒充 logo）。
+		if tag, ok := s.shared.FacetLogoTag(ctx, kind, name); ok {
+			imageTags["Logo"] = tag
+		}
 		items = append(items, namedItem{
 			Name:              name,
 			ServerID:          serverID,
@@ -261,9 +268,10 @@ func (s *Server) handleGenreByName(w http.ResponseWriter, r *http.Request, param
 // 播放器按 Name 认平台，分开的 kind 让平台行能读到网络名，
 // 而 studios 列表本身不混进网络名（出品公司语义不被污染）。
 // 顺序：studios（已排序）在前、networks（已排序）在后，旧前缀
-// 保持稳定。Network 项在 PR-2 无派生封面（facetKindOf 不认
-// Network kind，ImageTags/BackdropImageTags 维持空；logo 与
-// 封面是 PR-3 的事，facetcover.go 不动）。
+// 保持稳定。Network 项无派生封面（facetKindOf 不认 Network
+// kind，Primary/Backdrop 维持空）；logo 是 PR-3 的事：有
+// TMDB logo_path 的 Studio/Network 项在 ImageTags 里发 Logo
+// tag（见 namedItems 的 FacetLogoTag），无 logo 的不发。
 func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	studios := s.namedItems(r.Context(), "Studio", s.menuNames(r.Context(), "studio", "studios"))
 	networks := s.namedItems(r.Context(), "Network", s.menuNames(r.Context(), "network", "networks"))

@@ -232,11 +232,14 @@ func TestTmdbPlanNFOFetchesDetailsWhenStudiosMissing(t *testing.T) {
 	}
 
 	// studios 已有＋其余齐全：仍为 none，不多烧 TMDB。
+	// 2026-12-09 播出平台 PR-3：电影的“齐全”含 studios_logos
+	//（networks_logos 仅剧认，电影空位不算缺）。
 	withStudios := map[string]any{}
 	for k, v := range base {
 		withStudios[k] = v
 	}
 	withStudios["studios"] = "制作公司"
+	withStudios["studios_logos"] = "/logo.png"
 	it = NewItemFromRow(withStudios)
 	plan = env.tmdbPlan(ctx, it, nfo, "movie", false)
 	if plan.Op != "none" {
@@ -272,11 +275,13 @@ func TestTmdbPlanStoredFetchesDetailsWhenStudiosMissing(t *testing.T) {
 	}
 
 	// studios 已有＋其余齐全：仍为 none，不多烧 TMDB。
+	// 2026-12-09 播出平台 PR-3：电影的“齐全”含 studios_logos。
 	withStudios := map[string]any{}
 	for k, v := range base {
 		withStudios[k] = v
 	}
 	withStudios["studios"] = "制作公司"
+	withStudios["studios_logos"] = "/logo.png"
 	it = NewItemFromRow(withStudios)
 	plan = env.tmdbPlan(ctx, it, nil, "movie", false)
 	if plan.Op != "none" {

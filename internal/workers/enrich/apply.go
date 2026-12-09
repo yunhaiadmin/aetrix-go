@@ -217,10 +217,14 @@ func (e *Env) ApplySeasonPostersWrite(ctx context.Context, q Querier, posters ma
 // networks 一项是 2026-12-09 播出平台 PR-2 补的：同款断腿，
 // 剧缺 networks 时详情永不落库，networks 回捞入队也白跑；
 // 电影不认 networks（详情天生无该字段）。
+// logo 两项是 2026-12-09 播出平台 PR-3 补的：同款断腿，
+// 缺 studios_logos（剧/电影）或 networks_logos（仅剧）时
+// 详情永不落库，logo 回捞入队也白跑。
 func detailsNeededFor(it *Item, needsRepair, hasPosterPair bool) bool {
 	return needsRepair || !hasPosterPair || it.ImdbID() == "" ||
 		strings.TrimSpace(it.Str("studios")) == "" ||
-		it.TimePtr("premiere_date") == nil || networksMissing(it)
+		it.TimePtr("premiere_date") == nil || networksMissing(it) ||
+		studiosLogosMissing(it) || networksLogosMissing(it)
 }
 
 // EnrichApply 对应 _enrich_apply 全文。返回父级新获 tmdb_id 的 series item id

@@ -146,6 +146,106 @@ func FillNetworks(it *Item, data map[string]any) bool {
 	return true
 }
 
+// joinLogos 是 logo_path 拼接：裸逗号连接、空位保留（空串即
+// 该位公司/网络无 logo），总长按整条粒度钳 500（与
+// joinStudios/joinNetworks 同口径）。调用方须先把 logos 截到
+// 与名单存活条目数一致，位置才一一对应。
+func joinLogos(logos []string) string {
+	if len(logos) == 0 {
+		return ""
+	}
+	joined := logos[0]
+	for _, l := range logos[1:] {
+		if len(joined)+1+len(l) > 500 {
+			break
+		}
+		joined += "," + l
+	}
+	return joined
+}
+
+// logosAlignedJoin 按名单拼接后的存活条目数对齐 logo：先用
+// joinNames 把名单按 500 字节整名截断、数出存活条目，再取
+// logos 前同样多条拼接。返回（拼接串，是否有任一非空 logo）。
+// 名单与 logo 均源自同一详情数组、同序同去重，长度本就相等；
+// min 是防御性兜底。读侧按位 zip，短了只当尾部无 logo。
+func logosAlignedJoin(joinNames func([]string) string, names, logos []string) (string, bool) {
+	joined := joinNames(names)
+	n := strings.Count(joined, ",") + 1
+	if n > len(logos) {
+		n = len(logos)
+	}
+	anyLogo := false
+	for _, l := range logos[:n] {
+		if strings.TrimSpace(l) != "" {
+			anyLogo = true
+			break
+		}
+	}
+	if !anyLogo {
+		return "", false
+	}
+	return joinLogos(logos[:n]), true
+}
+
+// FillStudiosLogos 把详情的出品公司 logo 落 studios_logos
+// （只填空，绝不覆盖已有值）。与 studios 名单位置一一对应、
+// 空 logo 以空位保留；全站无一 logo 时不写（不写空串占位，
+// 免得把列标成已填、堵死以后 TMDB 补 logo 的路）。
+// 与 FillStudios 独立：studios 已有值（NFO 来源）的行同样
+// 可以只补 logo。返回是否写入。
+func FillStudiosLogos(it *Item, data map[string]any) bool {
+	if data == nil || strings.TrimSpace(it.Str("studios_logos")) != "" {
+		return false
+	}
+	names := tmdb.StudiosFromDetails(data)
+	if len(names) == 0 {
+		return false
+	}
+	joined, ok := logosAlignedJoin(joinStudios, names, tmdb.StudiosLogosFromDetails(data))
+	if !ok {
+		return false
+	}
+	it.Set("studios_logos", joined)
+	return true
+}
+
+// FillNetworksLogos 把详情的播出网络 logo 落 networks_logos
+// （只填空，绝不覆盖已有值）。口径与 FillStudiosLogos 同款：
+// 位置与 networks 名单一—一对应、空位保留、全无 logo 不写。
+// 电影详情天生无 networks 字段时不写。返回是否写入。
+func FillNetworksLogos(it *Item, data map[string]any) bool {
+	if data == nil || strings.TrimSpace(it.Str("networks_logos")) != "" {
+		return false
+	}
+	names := tmdb.NetworksFromDetails(data)
+	if len(names) == 0 {
+		return false
+	}
+	joined, ok := logosAlignedJoin(joinNetworks, names, tmdb.NetworksLogosFromDetails(data))
+	if !ok {
+		return false
+	}
+	it.Set("networks_logos", joined)
+	return true
+}
+
+// studiosLogosMissing 是 studios logo 缺失判定（剧/电影）：
+// studios_logos 列空即缺。单集/季不认（logo 是剧/影级属性）。
+func studiosLogosMissing(it *Item) bool {
+	t := it.Str("item_type")
+	return (t == "series" || t == "movie") &&
+		strings.TrimSpace(it.Str("studios_logos")) == ""
+}
+
+// networksLogosMissing 是 networks logo 缺失判定（仅剧，
+// 与 networksMissing 同口径）：电影详情天生无 networks 字段，
+// networks_logos 空是正常态，绝不能算缺失。
+func networksLogosMissing(it *Item) bool {
+	return it.Str("item_type") == "series" &&
+		strings.TrimSpace(it.Str("networks_logos")) == ""
+}
+
 // ApplyTmdbDetails 把详情落到条目（apply_details，只补缺项）。
 func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]any) {
 	if data == nil {
@@ -163,6 +263,8 @@ func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]an
 	}
 	FillStudios(it, data)
 	FillNetworks(it, data)
+	FillStudiosLogos(it, data)
+	FillNetworksLogos(it, data)
 	imdb := mStr(mMap(data, "external_ids"), "imdb_id")
 	if imdb == "" {
 		imdb = mStr(data, "imdb_id")

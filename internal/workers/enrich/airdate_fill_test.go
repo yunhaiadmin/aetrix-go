@@ -100,8 +100,12 @@ func TestDetailsNeededForPremiereDate(t *testing.T) {
 		"imdb_id": "tt1234567", "studios": "制作公司",
 		// 2026-12-09 播出平台 PR-2：剧的“齐全”含 networks，
 		// 缺 networks 时详情落库门同样触发。
-		"networks":      "HBO",
-		"premiere_date": time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local),
+		"networks": "HBO",
+		// 2026-12-09 播出平台 PR-3：剧的“齐全”含两 logo 列，
+		// 缺 logo 时详情落库门同样触发。
+		"studios_logos":  "/logo.png",
+		"networks_logos": "/hbo.png",
+		"premiere_date":  time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local),
 	}
 	if got := detailsNeededFor(NewItemFromRow(full), false, true); got {
 		t.Errorf("各项齐全时不应触发详情落库")

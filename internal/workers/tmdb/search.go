@@ -575,6 +575,64 @@ func StudiosFromDetails(data map[string]any) []string {
 	return out
 }
 
+// StudiosLogosFromDetails 从详情载荷提取出品公司 logo_path
+// （production_companies[].logo_path）：与 StudiosFromDetails
+// 同序、同去重——无 logo（字段缺失/null/空串）的公司以空串
+// 占位，位置与名单一一对应；条目形态异常跳过。
+// logo_path 原值带前导 "/"（TMDB 图片相对路径），此处只
+// TrimSpace、不改写，由读侧拼图片根地址。
+func StudiosLogosFromDetails(data map[string]any) []string {
+	if data == nil {
+		return nil
+	}
+	raw, _ := data["production_companies"].([]any)
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range raw {
+		cm, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := cm["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		logo, _ := cm["logo_path"].(string)
+		out = append(out, strings.TrimSpace(logo))
+	}
+	return out
+}
+
+// NetworksLogosFromDetails 从详情载荷提取播出网络 logo_path
+// （networks[].logo_path），与 NetworksFromDetails 同序、同去重，
+// 空位占位口径与 StudiosLogosFromDetails 一致。电影详情天生
+// 无 networks 字段，缺字段即空，不算异常。
+func NetworksLogosFromDetails(data map[string]any) []string {
+	if data == nil {
+		return nil
+	}
+	raw, _ := data["networks"].([]any)
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range raw {
+		nm, ok := n.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := nm["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		logo, _ := nm["logo_path"].(string)
+		out = append(out, strings.TrimSpace(logo))
+	}
+	return out
+}
+
 // NetworksFromDetails 从详情载荷提取播出网络名
 // （networks[].name）：strip、去空、去重保序，与
 // StudiosFromDetails 同口径。TMDB 详情里 networks 只有电视剧
