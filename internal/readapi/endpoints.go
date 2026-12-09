@@ -709,6 +709,41 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 			ranked = kept
 		}
 	}
+	// 看完门（用户 2026-12-10 亲令）：候选集已开看未看完的剧整条
+	// 剔除，不顺延到再下一集。查库失败时沿用 dismissals 的容错口径，
+	// 不挡整次请求。
+	if len(ranked) > 0 {
+		epIDs := make([]int64, 0, len(ranked))
+		for _, e := range ranked {
+			epIDs = append(epIDs, e.ID)
+		}
+		started := map[int64]bool{}
+		srows, serr := s.store.pool.Query(ctx,
+			`SELECT item_id FROM emby_user_media_data
+			 WHERE user_id = $1 AND item_id = ANY($2)
+			   AND (playback_position_ticks > 0 OR play_count > 0)`,
+			user.ID, epIDs)
+		if serr == nil {
+			for srows.Next() {
+				var id int64
+				if err := srows.Scan(&id); err == nil {
+					started[id] = true
+				}
+			}
+			serr = srows.Err()
+			srows.Close()
+		}
+		if serr == nil && len(started) > 0 {
+			var kept []*Item
+			for _, e := range ranked {
+				if started[e.ID] {
+					continue
+				}
+				kept = append(kept, e)
+			}
+			ranked = kept
+		}
+	}
 	total := len(ranked)
 	page := pageSlice(ranked, start, limit)
 	_ = dc.prefetch(page)
@@ -724,7 +759,8 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 }
 
 // nextUnwatchedEpisode 对齐 _next_up_first_unwatched：一批剧各自第一
-// 集未看（ROW_NUMBER 窗口）。
+// 集未看完（ROW_NUMBER 窗口）。“未看完”只认 played=true：已开看
+// 未看完的集仍是接着看的那集，不算已看过（用户 2026-12-10 亲令）。
 func (s *Server) nextUnwatchedEpisode(ctx context.Context, userID int64, seriesIDs []int64) (map[int64]*Item, error) {
 	out := map[int64]*Item{}
 	if len(seriesIDs) == 0 {
@@ -745,7 +781,7 @@ func (s *Server) nextUnwatchedEpisode(ctx context.Context, userID int64, seriesI
 				  AND i2.is_hidden = false AND i2.merged_into_id IS NULL AND i2.is_announced IS NOT TRUE`+delCond+`
 				  AND NOT EXISTS (SELECT 1 FROM emby_user_media_data u
 					WHERE u.item_id = i2.id AND u.user_id = $2
-					  AND (u.played = true OR u.playback_position_ticks > 0 OR u.play_count > 0))
+					  AND u.played = true)
 			) ranked WHERE rn = 1
 		)`, seriesIDs, userID)
 	if err != nil {
