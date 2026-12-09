@@ -26,6 +26,9 @@ func s5aSeeds() []SeedItem {
 		{"meta_sources_prefer_chinese", "1", "中文信息优先（标题与简介）"},
 		{"meta_sources_order", `["bangumi", "douban", "anilist", "tvmaze", "omdb", "tvdb", "tmdb"]`, "元数据源采集顺序（靠前的源先取，字段按序填充）"},
 		{"drive_direct_play_enabled", "true", "播放策略：drive_direct_play_enabled"},
+		{"paid_bot_enabled", "true", "付费服务台总开关（关则新命令组回维护中）"},
+		{"paid_bot_card_enabled", "true", "付费服务台状态卡开关（关则 /vip 走纯文字卡）"},
+		{"paid_bot_card_rate_per_min", "10", "付费服务台 /vip 每人每分钟上限"},
 	}
 	// 逐源开关/限速/密钥池不在补种表里：Python 只在管理员保存
 	// meta-sources 时才落行（write_config），平时靠代码默认

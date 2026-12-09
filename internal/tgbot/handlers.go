@@ -210,6 +210,12 @@ func (b *Bot) VerifyBindCode(ctx context.Context, tgUserID int64, chatID int64, 
 			}
 		}()
 	}
+	// P1 §4.1 第 4 步：绑定成功当场发一张状态卡（文字版；
+	// Slice B 在 sendVipCard 内接渲染器）。
+	func() {
+		defer func() { _ = recover() }()
+		_ = b.sendVipCard(ctx, tgUserID, chatID)
+	}()
 	return b.bindSuccessText(ctx, user)
 }
 
@@ -229,29 +235,30 @@ func linkedName(tgUser map[string]any, fallback string) string {
 	return name
 }
 
-// MainCardText 对齐 handlers.main_card_text。
+// MainCardText 是新 /start 的主卡文案（付费服务台；旧版「想看的片」
+// 文案随旧命令集一并删除）。
 func MainCardText(tgUser map[string]any, webUser *BotUser) string {
 	fallback := ""
 	if webUser != nil {
 		fallback = webUser.Username
 	}
-	return "✨ 想看的片，喊一声就来\n" +
-		fmt.Sprintf("🍉 你好呀，%s 请选择功能 👇", linkedName(tgUser, fallback))
+	return "✨ 付费服务台\n" +
+		fmt.Sprintf("🍉 你好呀，%s，会员状态、流量、工单都在这儿 👇", linkedName(tgUser, fallback))
 }
 
-// UnboundCardText 对齐 handlers.unbound_card_text。
+// UnboundCardText 是未绑定主卡（绑定入口：/bind＋绑定码）。
 func UnboundCardText(tgUser map[string]any, siteName string) string {
-	return Card("✨ 想看的片，喊一声就来", []string{
+	return Card("✨ 付费服务台", []string{
 		Row("🍉", "你好呀", fmt.Sprintf("%s 请选择功能 👇", linkedName(tgUser, "朋友"))),
 		Row("🏠", "站点名称", siteName),
 		Row("🔗", "账号绑定", "未绑定"),
 		Row("1️⃣", "第一步", "在网页端登录 → <b>个人中心</b> → <b>绑定 Telegram</b> 获取 6 位绑定码"),
-		Row("2️⃣", "第二步", "把绑定码发给我即可完成绑定"),
+		Row("2️⃣", "第二步", "私聊发送 /bind 绑定码 即可完成绑定"),
 		Row("📋", "全部命令", "点左下角的 / 菜单查看"),
 	})
 }
 
-// MainMarkup 对齐 handlers.main_markup。
+// MainMarkup 是新主界面按钮（服务台主干；旧用户/服务器/管理面板已删）。
 func (b *Bot) MainMarkup(ctx context.Context, webUser *BotUser, isPrivate bool) map[string]any {
 	if webUser == nil {
 		return markup(
@@ -260,39 +267,24 @@ func (b *Bot) MainMarkup(ctx context.Context, webUser *BotUser, isPrivate bool) 
 		)
 	}
 	if !isPrivate {
-		return groupMenuMarkup()
+		return markup(
+			[]map[string]any{cbBtn("❓ 帮助", "menu:help")},
+		)
 	}
 	var rows [][]map[string]any
+	rows = append(rows, []map[string]any{
+		cbBtn("💳 我的会员", "menu:vip"),
+		cbBtn("📊 流量查询", "menu:traffic"),
+	})
+	rows = append(rows, []map[string]any{
+		cbBtn("🎫 我的工单", "menu:ticket"),
+		cbBtn("⚙️ 设置", "menu:settings"),
+	})
 	if url := b.BuildLoginURL(ctx, webUser); url != "" {
 		rows = append(rows, []map[string]any{urlBtn("🚀 一键免密进入控制面板", url)})
 	}
-	rows = append(rows, []map[string]any{
-		cbBtn("👥 用户功能", "menu:user"),
-		cbBtn("🌐 服务器", "menu:server"),
-	})
-	if webUser.IsStaff {
-		rows = append(rows, []map[string]any{cbBtn("👮 管理", "menu:admin")})
-	}
+	rows = append(rows, []map[string]any{cbBtn("❓ 帮助", "menu:help")})
 	return map[string]any{"inline_keyboard": rows}
-}
-
-func groupMenuMarkup() map[string]any {
-	return markup(
-		[]map[string]any{
-			cbBtn("🔥 求片榜", "menu:requestboard"),
-			cbBtn("📜 群规", "menu:rules"),
-		},
-		[]map[string]any{
-			cbBtn("👤 账号中心", "menu:account"),
-			cbBtn("❓ 帮助", "menu:help"),
-		},
-	)
-}
-
-// PrivateOnlyCard 对齐 handlers.private_only_card。
-func PrivateOnlyCard() string {
-	return Card(Title("私聊使用", nil),
-		[]string{Row("🔒", "使用方式", "这是一条私聊命令，请私聊机器人使用")})
 }
 
 // PrivateOnlyMarkup 对齐 handlers.private_only_markup。
@@ -308,86 +300,6 @@ func (b *Bot) PrivateOnlyMarkup(ctx context.Context) map[string]any {
 	return map[string]any{"inline_keyboard": rows}
 }
 
-// UserPanelGroups 对齐 handlers.USER_PANEL_GROUPS（保序）。
-var UserPanelGroups = []struct {
-	Key     string
-	Label   string
-	Buttons []map[string]any
-}{
-	{"media", "🎬 求片", []map[string]any{
-		cbBtn("🎬 求片", "menu:request"),
-		cbBtn("📋 我的求片", "menu:myrequests"),
-		cbBtn("⭐ 我的想看", "menu:wants"),
-		cbBtn("🔥 求片榜", "menu:requestboard"),
-	}},
-	{"drive", "📦 网盘转存", []map[string]any{
-		cbBtn("🔗 绑定网盘", "menu:bindings"),
-		cbBtn("📦 我的转存", "menu:transfers"),
-	}},
-	{"account", "🎟️ 账号权益", []map[string]any{
-		cbBtn("🎟️ 续期", "menu:login"),
-		cbBtn("🔗 绑定账号", "menu:bind"),
-	}},
-	{"help", "❓ 帮助中心", []map[string]any{
-		cbBtn("❓ 为什么播不了", "menu:whyplay"),
-		cbBtn("❓ 帮助", "menu:help"),
-	}},
-}
-
-func userPanelGroup(key string) (label string, buttons []map[string]any, ok bool) {
-	for _, g := range UserPanelGroups {
-		if g.Key == key {
-			return g.Label, g.Buttons, true
-		}
-	}
-	return "", nil, false
-}
-
-func twoCol(buttons []map[string]any) [][]map[string]any {
-	var rows [][]map[string]any
-	for i := 0; i < len(buttons); i += 2 {
-		end := i + 2
-		if end > len(buttons) {
-			end = len(buttons)
-		}
-		rows = append(rows, buttons[i:end])
-	}
-	return rows
-}
-
-// UserPanelMarkup 对齐 handlers.user_panel_markup。
-func UserPanelMarkup() map[string]any {
-	var groupBtns []map[string]any
-	for _, g := range UserPanelGroups {
-		groupBtns = append(groupBtns,
-			cbBtn(g.Label, "menu:group_"+g.Key))
-	}
-	rows := twoCol(groupBtns)
-	rows = append(rows, HomeRow())
-	return map[string]any{"inline_keyboard": rows}
-}
-
-// UserPanelGroupText 对齐 handlers.user_panel_group_text。
-func UserPanelGroupText(groupKey string) string {
-	label, _, _ := userPanelGroup(groupKey)
-	return Card(Title(label, nil), nil)
-}
-
-// UserPanelGroupMarkup 对齐 handlers.user_panel_group_markup。
-func UserPanelGroupMarkup(groupKey string) map[string]any {
-	_, buttons, _ := userPanelGroup(groupKey)
-	rows := twoCol(buttons)
-	rows = append(rows, []map[string]any{cbBtn("↩ 返回用户面板", "menu:user")})
-	return map[string]any{"inline_keyboard": rows}
-}
-
-// GroupBackMarkup 对齐 handlers.group_back_markup。
-func GroupBackMarkup(groupKey, label string) map[string]any {
-	return markup([]map[string]any{
-		cbBtn(fmt.Sprintf("↩ 返回%s", label), "menu:group_"+groupKey),
-	})
-}
-
 // MenuMain 对齐 handlers.menu_main。
 func (b *Bot) MenuMain(ctx context.Context, tgUser map[string]any, isPrivate bool) (string, map[string]any) {
 	tgID, _ := tgIDOf(tgUser)
@@ -400,163 +312,6 @@ func (b *Bot) MenuMain(ctx context.Context, tgUser map[string]any, isPrivate boo
 		return UnboundCardText(tgUser, siteName), b.MainMarkup(ctx, nil, isPrivate)
 	}
 	return MainCardText(tgUser, webUser), b.MainMarkup(ctx, webUser, isPrivate)
-}
-
-// HandleServer 对齐 handlers.handle_server。
-func (b *Bot) HandleServer(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	siteName := escHTML(b.GetCfg(ctx, "site_name", "Aetrix"))
-	rows := []string{Row("🏠", "站点名称", siteName)}
-	status := b.BotStatus(ctx)
-	if status != nil {
-		active := "未运行"
-		if status["poller_active"] == true {
-			active = "运行中"
-		}
-		bound := status["bound_users"]
-		heartbeat := "暂无"
-		if hb, ok := status["last_heartbeat"].(string); ok && hb != "" {
-			heartbeat = hb
-		}
-		rows = append(rows,
-			Row("🤖", "机器人", active),
-			Row("👥", "已绑定用户", bound),
-			Row("💓", "最近心跳", heartbeat),
-		)
-		if le, ok := status["last_error"].(string); ok && le != "" {
-			rows = append(rows, Row("⚠️", "最近错误", truncRunes(escHTML(le), 300)))
-		}
-	} else {
-		rows = append(rows, Row("🤖", "机器人", "状态暂不可用"))
-	}
-	return textReply(Card(Title("服务器", nil), rows))
-}
-
-// HandleAdmin 对齐 handlers.handle_admin。
-func (b *Bot) HandleAdmin(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	tgID, _ := tgIDOf(tgUser)
-	var user *BotUser
-	if tgID != 0 {
-		user = b.Resolve(ctx, tgID)
-	}
-	if user == nil {
-		return textReply(BindGuideText())
-	}
-	if !user.IsStaff {
-		return textReply(Card(Title("管理面板", nil),
-			[]string{Row("🔒", "访问状态", "仅管理员可用")}))
-	}
-	return textReply(Card(Title("管理面板！", &user.Username), []string{
-		Row("👤", "管理员账号", escHTML(user.Username)),
-		Row("🛡️", "权限", RoleLabel(RoleOf(user))),
-		Row("🌐", "服务器", "可从下方按钮查看机器人状态"),
-		Row("📋", "治理审计", "私聊发送 /govlog（仅 Lv.6）"),
-	}))
-}
-
-// HandleRankpush 对齐 handlers.handle_rankpush。
-func (b *Bot) HandleRankpush(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	tgID, _ := tgIDOf(tgUser)
-	var user *BotUser
-	if tgID != 0 {
-		user = b.Resolve(ctx, tgID)
-	}
-	if user == nil || !user.IsStaff {
-		return textReply(Card(Title("观影榜推送", nil),
-			[]string{Row("🔒", "访问状态", "仅管理员可用")}))
-	}
-	if refusal := ReadonlyRefusal(user); refusal != "" {
-		return textReply(Card(Title("观影榜推送", &user.Username),
-			[]string{Row("🔒", "访问状态", refusal)}))
-	}
-	period := "day"
-	if strings.ToLower(strings.TrimSpace(args)) == "week" {
-		period = "week"
-	}
-	label := "今日观影榜"
-	if period == "week" {
-		label = "本周观影榜"
-	}
-	res := b.PushRankBoard(ctx, period, time.Now())
-	if res.Pushed {
-		return textReply(Card(Title("观影榜推送", &user.Username), []string{
-			Row("✅", "推送", fmt.Sprintf("%s已推送到交流群", label)),
-			Row("👥", "上榜", fmt.Sprintf("%d 人", len(res.Rows))),
-		}))
-	}
-	hint, ok := map[string]string{
-		"disabled": "海报推送已关闭（bot_rankpush_enabled），先在管理后台打开",
-		"empty":    fmt.Sprintf("%s暂时没人观影，榜是空的，没有推送", label),
-		"no_group": "还没配置交流群（bot_group_ids），无法推送",
-	}[res.Reason]
-	if !ok {
-		hint = "推送失败，请看服务日志"
-	}
-	return textReply(Card(Title("观影榜推送", &user.Username),
-		[]string{Row("⚠️", "未推送", hint)}))
-}
-
-// HandlePlayrank 对齐 handlers.handle_playrank。
-func (b *Bot) HandlePlayrank(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	tgID, _ := tgIDOf(tgUser)
-	var user *BotUser
-	if tgID != 0 {
-		user = b.Resolve(ctx, tgID)
-	}
-	if user == nil || !user.IsStaff {
-		return textReply(Card(Title("每日播放排行榜推送", nil),
-			[]string{Row("🔒", "访问状态", "仅管理员可用")}))
-	}
-	if refusal := ReadonlyRefusal(user); refusal != "" {
-		return textReply(Card(Title("每日播放排行榜推送", &user.Username),
-			[]string{Row("🔒", "访问状态", refusal)}))
-	}
-	res := b.PushDailyRank(ctx, time.Now())
-	if res.Pushed {
-		return textReply(Card(Title("每日播放排行榜推送", &user.Username), []string{
-			Row("✅", "推送", "今日播放排行榜已推送到交流群"),
-			Row("👥", "观看时长榜", fmt.Sprintf("%d 人", len(res.Users))),
-			Row("📺", "剧集榜", fmt.Sprintf("%d 部", len(res.Series))),
-			Row("🎬", "电影榜", fmt.Sprintf("%d 部", len(res.Movies))),
-		}))
-	}
-	hint, ok := map[string]string{
-		"disabled": "每日播放排行榜已关闭（bot_playrank_enabled），先在管理后台打开",
-		"empty":    "今天暂时没人播放，榜是空的，没有推送",
-		"no_group": "还没配置交流群（bot_group_ids），无法推送",
-	}[res.Reason]
-	if !ok {
-		hint = "推送失败，请看服务日志"
-	}
-	return textReply(Card(Title("每日播放排行榜推送", &user.Username),
-		[]string{Row("⚠️", "未推送", hint)}))
-}
-
-// AdminMarkup 对齐 handlers.admin_markup（user=nil 按不可写）。
-func AdminMarkup(user *BotUser) map[string]any {
-	buttons := []map[string]any{
-		cbBtn("🌐 服务器", "menu:server"),
-		cbBtn("📋 治理审计", "menu:govlog"),
-		cbBtn("👤 查人", "menu:admin_whois"),
-		cbBtn("🔁 群号对账", "menu:admin_reconcile"),
-	}
-	if RoleCanWrite(user) {
-		buttons = append(buttons,
-			cbBtn("📅 推今日榜", "menu:admin_rankpush_day"),
-			cbBtn("🗓️ 推本周榜", "menu:admin_rankpush_week"),
-		)
-	}
-	buttons = append(buttons, cbBtn("🛡️ 群权限自检", "menu:admin_botperms"))
-	rows := twoCol(buttons)
-	rows = append(rows, HomeRow())
-	return map[string]any{"inline_keyboard": rows}
-}
-
-// AdminBackMarkup 对齐 handlers.admin_back_markup。
-func AdminBackMarkup() map[string]any {
-	return map[string]any{"inline_keyboard": [][]map[string]any{
-		{cbBtn("⬅️ 返回管理面板", "menu:admin")},
-		HomeRow(),
-	}}
 }
 
 // GroupStartText 对齐 handlers.group_start_text。
@@ -585,24 +340,30 @@ func (b *Bot) HandleStart(ctx context.Context, tgUser map[string]any, chatID int
 	return pairReply(UnboundCardText(tgUser, siteName), b.MainMarkup(ctx, nil, isPrivate))
 }
 
-// HandleHelp 对齐 handlers.handle_help（notes＝绑定指引卡逐行）。
+// HandleHelp 是新 /help（按新命令集分组重写；旧版文案已删）。
 func (b *Bot) HandleHelp(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	notes := strings.Split(BindGuideText(), "\n")
-	return textReply(Card(Title("使用帮助", nil), []string{
-		Row("🤖", "主要用途", "站内快捷操作：接收求片进度、订阅到期等通知"),
-		Row("📋", "全部命令", "点左下角的 / 菜单查看"),
+	return textReply(Card(Title("付费服务台", nil), []string{
+		Row("💳", "我的会员", "/vip：查订阅、流量、余额"),
+		Row("📊", "流量查询", "/traffic：查本月流量用量与重置日"),
+		Row("🎫", "我的工单", "/ticket：工单查询与追问（即将上线）"),
+		Row("⚙️", "服务台设置", "/settings：解绑 Telegram"),
+		Row("🔗", "绑定账号", "/bind 绑定码：在网页端获取 6 位绑定码后发送"),
 		Row("💬", "遇到问题", "请在网页端联系客服"),
-	}, notes...))
+	}))
 }
 
-// HandleBind 对齐 handlers.handle_bind。
+// HandleBind 是新 /bind（按新结构重写的实现：仅核码＋指引；
+// 旧 handler 已删。绑定码在群里出现仍走路由器的群码作废分支）。
 func (b *Bot) HandleBind(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
 	tgID, hasID := tgIDOf(tgUser)
 	if !hasID {
 		return textReply("暂时无法获取你的 Telegram ID，请稍后再试")
 	}
+	if chatID != tgID {
+		return textReply(paidBotPrivateOnlyText())
+	}
 	if b.Resolve(ctx, tgID) != nil {
-		return textReply("✅ 你的账号已绑定，无需重复绑定；如需更换绑定请联系客服解绑。")
+		return textReply("✅ 你的账号已绑定，无需重复绑定；如需更换绑定，在 /settings 里解绑后重新绑定。")
 	}
 	if strings.TrimSpace(args) == "" {
 		return textReply(BindGuideText())
@@ -612,164 +373,4 @@ func (b *Bot) HandleBind(ctx context.Context, tgUser map[string]any, chatID int6
 		return textReply(msg)
 	}
 	return textReply("绑定码无效或已过期，请在网页端重新获取绑定码")
-}
-
-// p1User 对齐 handlers._p1_user：err 非空时直接回复它。
-func (b *Bot) p1User(ctx context.Context, tgUser map[string]any, chatID int64) (*BotUser, string) {
-	tgID, hasID := tgIDOf(tgUser)
-	if !hasID || chatID != tgID {
-		return nil, PrivateOnlyText
-	}
-	user := b.Resolve(ctx, tgID)
-	if user == nil {
-		return nil, BindGuideText()
-	}
-	return user, ""
-}
-
-// HandleBindings 对齐 handlers.handle_bindings。
-func (b *Bot) HandleBindings(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	user, errText := b.p1User(ctx, tgUser, chatID)
-	if errText != "" {
-		return textReply(errText)
-	}
-	return textReply(b.RenderBindings(ctx, user))
-}
-
-// HandleTransfers 对齐 handlers.handle_transfers。
-func (b *Bot) HandleTransfers(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	user, errText := b.p1User(ctx, tgUser, chatID)
-	if errText != "" {
-		return textReply(errText)
-	}
-	return textReply(b.RenderTransfers(ctx, user))
-}
-
-// HandleWants 对齐 handlers.handle_wants。
-func (b *Bot) HandleWants(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	user, errText := b.p1User(ctx, tgUser, chatID)
-	if errText != "" {
-		return textReply(errText)
-	}
-	return textReply(b.RenderWants(ctx, user))
-}
-
-// HandleWhyplay 对齐 handlers.handle_whyplay。
-func (b *Bot) HandleWhyplay(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	user, errText := b.p1User(ctx, tgUser, chatID)
-	if errText != "" {
-		return textReply(errText)
-	}
-	return textReply(b.DiagnoseWhyplay(ctx, user, args))
-}
-
-// HandleReconcile 对齐 handlers.handle_reconcile（回 (text, markup)）。
-func (b *Bot) HandleReconcile(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	tgID, hasID := tgIDOf(tgUser)
-	if !hasID || chatID != tgID {
-		return textReply(PrivateOnlyText)
-	}
-	user := b.Resolve(ctx, tgID)
-	if user == nil {
-		return textReply(BindGuideText())
-	}
-	if !user.IsStaff {
-		return textReply(Card(Title("群号一致性对账", nil),
-			[]string{Row("🔒", "访问状态", "仅管理员可用")}))
-	}
-	result := b.RunReconcile(ctx)
-	CacheReconcileResult(tgID, result)
-	text, mk := b.RenderReconcileReport(ctx, result)
-	return pairReply(text, mk)
-}
-
-// HandleWhois 对齐 handlers.handle_whois。
-func (b *Bot) HandleWhois(ctx context.Context, tgUser map[string]any, chatID int64, args string, inGroup bool, replyFrom map[string]any) Reply {
-	tgID, _ := tgIDOf(tgUser)
-	if inGroup {
-		return b.whoisGroup(ctx, tgID, args, replyFrom)
-	}
-	if tgID == 0 || chatID != tgID {
-		return textReply(PrivateOnlyText)
-	}
-	user := b.Resolve(ctx, tgID)
-	if user == nil {
-		return textReply(BindGuideText())
-	}
-	if !user.IsStaff {
-		return textReply(Card(Title("账号反查", nil),
-			[]string{Row("🔒", "访问状态", "仅管理员可用")}))
-	}
-	if id, ok := tgIDOf(replyFrom); ok {
-		if target := b.Resolve(ctx, id); target != nil {
-			name := strings.TrimSpace(jStr(replyFrom, "first_name") + " " + jStr(replyFrom, "last_name"))
-			if name == "" {
-				name = jStr(replyFrom, "username")
-			}
-			var namePtr *string
-			if name != "" {
-				namePtr = &name
-			}
-			text, mk := b.WhoisMainPage(ctx, target, namePtr, "")
-			return pairReply(text, mk)
-		}
-	}
-	keyword := strings.TrimSpace(args)
-	if keyword == "" {
-		return textReply(Card(Title("账号反查", nil), []string{
-			Row("🔍", "用法", "私聊发送 /kk 关键词"),
-			Row("🧭", "可查", "IP 地址、TG 号、站内用户名 / Emby 名、设备或客户端名"),
-		}))
-	}
-	if target := b.FindLiteUser(ctx, keyword); target != nil {
-		text, mk := b.WhoisMainPage(ctx, target, nil, "")
-		return pairReply(text, mk)
-	}
-	return textReply(b.RenderWhois(ctx, keyword))
-}
-
-// whoisGroup 对齐 handlers._whois_group。
-func (b *Bot) whoisGroup(ctx context.Context, tgID int64, args string, replyFrom map[string]any) Reply {
-	if tgID == 0 {
-		return textReply(BindGuideText())
-	}
-	caller := b.Resolve(ctx, tgID)
-	if caller == nil {
-		return textReply(BindGuideText())
-	}
-	if !caller.IsStaff {
-		return textReply(Card(Title("账号反查", nil),
-			[]string{Row("🔒", "访问状态", "仅管理员可用")}))
-	}
-	if id, ok := tgIDOf(replyFrom); ok {
-		target := b.Resolve(ctx, id)
-		if target == nil {
-			return textReply(Card(Title("账号速览", nil),
-				[]string{Row("📭", "结果", "对方还没有绑定站内账号")}))
-		}
-		name := strings.TrimSpace(jStr(replyFrom, "first_name") + " " + jStr(replyFrom, "last_name"))
-		if name == "" {
-			name = jStr(replyFrom, "username")
-		}
-		var namePtr *string
-		if name != "" {
-			namePtr = &name
-		}
-		text, mk := b.WhoisMainPage(ctx, target, namePtr, "")
-		return ephemeralReply(text, mk, tgID)
-	}
-	keyword := strings.TrimSpace(args)
-	if keyword == "" {
-		return textReply(Card(Title("账号速览", nil), []string{
-			Row("🔍", "用法", "回复某人的消息发送 /kk"),
-			Row("🧭", "也可", "/kk 站内用户名 或 /kk TG 号"),
-		}))
-	}
-	target := b.FindLiteUser(ctx, keyword)
-	if target == nil {
-		return textReply(Card(Title("账号速览", nil),
-			[]string{Row("📭", "结果", "没查到这个账号")}))
-	}
-	text, mk := b.WhoisMainPage(ctx, target, nil, "")
-	return ephemeralReply(text, mk, tgID)
 }

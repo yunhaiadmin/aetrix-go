@@ -28,27 +28,16 @@ const (
 	pollerWorkers         = 4
 )
 
-// BotCommands 对齐 poller.BOT_COMMANDS（19 条，保序）。
+// BotCommands 是新命令集（7 条，P1；2026-12-09 用户亲令旧 19 条
+// 全部删除，设计稿附录 A「现状不变」表作废）。
 var BotCommands = []BotCommand{
-	{"start", "[群/私聊] 欢迎与快捷入口"},
+	{"start", "[群/私聊] 付费服务台"},
+	{"vip", "[私聊] 我的会员"},
+	{"traffic", "[私聊] 流量查询"},
+	{"ticket", "[私聊] 我的工单（即将上线）"},
+	{"settings", "[私聊] 服务台设置"},
+	{"bind", "[私聊] 绑定 Telegram"},
 	{"help", "[群/私聊] 帮助"},
-	{"bind", "[群/私聊] 绑定 Telegram"},
-	{"me", "[群/私聊] 账号中心"},
-	{"request", "[私聊] 求片"},
-	{"myrequests", "[私聊] 我的求片"},
-	{"govlog", "[私聊] 治理审计日志"},
-	{"report", "[私聊] 举报求片"},
-	{"requestboard", "[群/私聊] 求片榜"},
-	{"rules", "[群/私聊] 群规"},
-	{"login", "[私聊] 快捷登录"},
-	{"bindings", "[私聊] 查网盘绑定"},
-	{"transfers", "[私聊] 查转存进度"},
-	{"whyplay", "[私聊] 为什么播不了"},
-	{"wants", "[私聊] 查想看"},
-	{"reconcile", "[私聊] 群号一致性对账（管理员）"},
-	{"rankpush", "[私聊] 推送观影榜（管理员）"},
-	{"playrank", "[私聊] 每日播放排行榜推送（管理员）"},
-	{"kk", "[群/私聊] 账号反查（管理员）"},
 }
 
 // beat 对齐 poller._beat。

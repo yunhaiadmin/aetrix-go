@@ -35,23 +35,8 @@ var PolicyDefaults = map[string]string{
 }
 
 // CommandSwitches 对齐 policy.COMMAND_SWITCHES（不在表＝常开）。
-var CommandSwitches = map[string]string{
-	"/bind":         "bot_cmd_bind",
-	"/account":      "bot_cmd_account",
-	"/me":           "bot_cmd_account",
-	"/request":      "bot_cmd_request",
-	"/myrequests":   "bot_cmd_myrequests",
-	"/requestboard": "bot_cmd_requestboard",
-	"/rules":        "bot_cmd_rules",
-	"/login":        "bot_cmd_login",
-	"/renew":        "bot_cmd_login",
-	"/bindings":     "bot_cmd_bindings",
-	"/transfers":    "bot_cmd_transfers",
-	"/whyplay":      "bot_cmd_whyplay",
-	"/wants":        "bot_cmd_wants",
-	"/reconcile":    "bot_cmd_reconcile",
-	"/kk":           "bot_cmd_whois",
-}
+// 新集 7 条命令无单独开关（/vip 等走 paid_bot_enabled 总开关）。
+var CommandSwitches = map[string]string{}
 
 // ReadBotConfig 对齐 policy.read_bot_config：一次批量读全部
 // bot_* 策略键，缺行/NULL 回缺省，env 开关叠加。
