@@ -255,8 +255,20 @@ func (s *Server) handleGenreByName(w http.ResponseWriter, r *http.Request, param
 
 // handleStudios 对齐 compat_routes.studios_list
 // （_menu_names(KIND_STUDIO, MediaItem.studios)）。
+// 2026-12-09 播出平台 PR-2：networks 同端吐出，但与 studios
+// 分开——分开的 kind：studios 仍是 Type "Studio"，networks 是
+// Type "Network"（GUID 按 kind 区分，md5("Network:name")）。
+// 播放器按 Name 认平台，分开的 kind 让平台行能读到网络名，
+// 而 studios 列表本身不混进网络名（出品公司语义不被污染）。
+// 顺序：studios（已排序）在前、networks（已排序）在后，旧前缀
+// 保持稳定。Network 项在 PR-2 无派生封面（facetKindOf 不认
+// Network kind，ImageTags/BackdropImageTags 维持空；logo 与
+// 封面是 PR-3 的事，facetcover.go 不动）。
 func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Studio", s.menuNames(r.Context(), "studio", "studios")))
+	studios := s.namedItems(r.Context(), "Studio", s.menuNames(r.Context(), "studio", "studios"))
+	networks := s.namedItems(r.Context(), "Network", s.menuNames(r.Context(), "network", "networks"))
+	items := append(studios.Items, networks.Items...)
+	writeJSON(w, http.StatusOK, namedItemsResult{Items: items, TotalRecordCount: len(items), StartIndex: 0})
 }
 
 // payloadKind 取 _filters_payload 的一段并包成命名项（kind：

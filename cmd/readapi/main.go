@@ -81,6 +81,13 @@ func main() {
 		log.Warn("readapi announced column ensure failed", "error", err)
 	}
 
+	// 2026-12-09 播出平台 PR-2：TMDB 播出网络列幂等建回
+	// （/Studios 文本列回退与 facet 同步读本列，须在服务流量前
+	// 存在；失败只记日志不挡启动，与 announced 列同口径）。
+	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS networks text`); err != nil {
+		log.Warn("readapi networks column ensure failed", "error", err)
+	}
+
 	svc := readapi.New(pool, cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {

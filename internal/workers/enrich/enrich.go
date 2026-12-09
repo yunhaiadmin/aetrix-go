@@ -32,6 +32,11 @@ func (r *Runner) Name() string { return "enrich" }
 func (r *Runner) Counters() *workers.Counters { return r.env.Counters }
 
 func (r *Runner) startup(ctx context.Context) {
+	// 2026-12-09 播出平台 PR-2：networks 列幂等建回（本二进制
+	// 启动时建一次——认领 SELECT（itemSelectCols）含 networks，
+	// 列未建时认领整轮报错；建列后首轮认领即通。失败只记日志，
+	// readapi 启动 ensure 与回填 ensure 是同列的另两处建回）。
+	r.env.ensureNetworksColumn(ctx)
 	if n, err := r.env.RecoverCrashed(ctx); err != nil {
 		r.log.Warn("enrich 启动恢复 crashed 失败", "err", err)
 	} else if n > 0 {

@@ -130,15 +130,15 @@ func facetValues(text string) []string {
 
 var facetKinds = []struct {
 	kind string
-	col  int // rows 里列序：0 genres 1 studios 2 tags 3 platforms
+	col  int // rows 里列序：0 genres 1 studios 2 tags 3 platforms 4 networks
 }{
-	{"genre", 0}, {"studio", 1}, {"tag", 2}, {"platform", 3},
+	{"genre", 0}, {"studio", 1}, {"tag", 2}, {"platform", 3}, {"network", 4},
 }
 
 // facetItem 是一条待同步的条目分类列快照。
 type facetItem struct {
 	id   int64
-	cols [4]string
+	cols [5]string
 }
 
 // syncFacetsTx 在 tx 内对 items 先删旧关联行、再按文本列重建
@@ -187,7 +187,7 @@ func (s *PgStore) FacetsBackfill(ctx context.Context, batch int) (int, error) {
 	for {
 		rows, err := s.pool.Query(ctx, `
 			SELECT id, COALESCE(genres,''), COALESCE(studios,''),
-			       COALESCE(tags,''), COALESCE(platforms,'')
+			       COALESCE(tags,''), COALESCE(platforms,''), COALESCE(networks,'')
 			FROM emby_items WHERE id > $1 AND deleted_at IS NULL ORDER BY id ASC LIMIT $2`,
 			watermark, batch)
 		if err != nil {
@@ -196,7 +196,7 @@ func (s *PgStore) FacetsBackfill(ctx context.Context, batch int) (int, error) {
 		var items []facetItem
 		for rows.Next() {
 			var it facetItem
-			if err := rows.Scan(&it.id, &it.cols[0], &it.cols[1], &it.cols[2], &it.cols[3]); err != nil {
+			if err := rows.Scan(&it.id, &it.cols[0], &it.cols[1], &it.cols[2], &it.cols[3], &it.cols[4]); err != nil {
 				rows.Close()
 				return total, err
 			}
@@ -268,7 +268,7 @@ func (s *PgStore) FacetsResyncModified(ctx context.Context, batch int) (int, err
 	for {
 		rows, err := s.pool.Query(ctx, `
 			SELECT id, COALESCE(genres,''), COALESCE(studios,''),
-			       COALESCE(tags,''), COALESCE(platforms,''), date_modified
+			       COALESCE(tags,''), COALESCE(platforms,''), COALESCE(networks,''), date_modified
 			FROM emby_items
 			WHERE deleted_at IS NULL AND date_modified IS NOT NULL
 			  AND (date_modified, id) > ($1, $2)
@@ -283,7 +283,7 @@ func (s *PgStore) FacetsResyncModified(ctx context.Context, batch int) (int, err
 		for rows.Next() {
 			var it facetItem
 			var dm time.Time
-			if err := rows.Scan(&it.id, &it.cols[0], &it.cols[1], &it.cols[2], &it.cols[3], &dm); err != nil {
+			if err := rows.Scan(&it.id, &it.cols[0], &it.cols[1], &it.cols[2], &it.cols[3], &it.cols[4], &dm); err != nil {
 				rows.Close()
 				return total, err
 			}
