@@ -30,7 +30,13 @@ worker/relay）合进**一个容器**跑：容器入口是看护进程
    `docker build -f deploy/Dockerfile.app -t aetrix-app:step<N> .`
    候选先行（首次切换或大改时）：先打 `aetrix-app:candidate`
    在生产机以独立容器名/独立网络试拉，验「六进程都在＋聚合
-   健康 healthy＋/api/health 200」再转正发版。
+   健康 healthy＋/api/health 200」再转正发版。候选网络必须与
+   生产网络（aetrix-portal_default）隔离、新建空网络，解析不
+   到任何旧容器名——2026-12-09 step35 候选跑在生产网上，
+   health 200 实际是旧 biz 回的、容器内代理路径从未被验到，
+   切版后全 502（假通过）。只看端口 200 不算验到：须证明
+   health 是候选自己的进程回的（看候选容器内 biz 日志、或停
+   候选内 biz 后 health 应变 502、再恢复）。
 3. **发版**：单服务重建：
    `docker compose -p aetrix-portal -f docker-compose.app.yml -f docker-compose.frontend.override.yml up -d --no-build`
 4. **验收**（齐才算生效）：`docker inspect` 镜像 ID 已变为新
