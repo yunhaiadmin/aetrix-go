@@ -95,14 +95,37 @@ func (s *Server) buildMailChannel(ctx context.Context) mailChannel {
 }
 
 // deliverEmail 对齐 emby_portal._deliver_email：渠道为 nil 或
-// 投递失败 → false。
+// 投递失败 → false。失败时记一条 Warn 日志（渠道＋脱敏原因，
+// 不记收件地址全文、不记密钥），否则发信失败悄悄丢弃、成功事件
+// 还会谎报（查因：90 天 59 次申请 0 成功不是邮件链路坏了）。
 func (s *Server) deliverEmail(ctx context.Context, to, title, content string) bool {
 	ch := s.buildMailChannel(ctx)
 	if ch == nil {
+		s.log.Warn("deliverEmail failed", "channel", "none", "reason", "mail channel not configured")
 		return false
 	}
-	ok, _ := ch.deliver(ctx, to, title, content)
+	ok, reason := ch.deliver(ctx, to, title, content)
+	if !ok {
+		if to != "" {
+			// 失败原因理论上不含地址，但 SMTP 服务端报错可能回显收件人：
+			// 先把收件地址原文替换掉，日志里不留邮箱全文。
+			reason = strings.ReplaceAll(reason, to, "[redacted]")
+		}
+		s.log.Warn("deliverEmail failed", "channel", mailChannelName(ch), "reason", truncRunes(reason, 200))
+	}
 	return ok
+}
+
+// mailChannelName 仅用于日志：不含任何凭据与地址。
+func mailChannelName(ch mailChannel) string {
+	switch ch.(type) {
+	case *seekliChannel:
+		return "seekli"
+	case *smtpChannel:
+		return "smtp"
+	default:
+		return "unknown"
+	}
 }
 
 // ---- SMTP 渠道 ----
