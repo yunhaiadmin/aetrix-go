@@ -140,11 +140,12 @@ const renameValue = ref('')
 type FilterKey = 'all' | 'web' | 'device' | 'platform_api_key' | 'danmu'
 const activeFilter = ref<FilterKey>('all')
 
-/* S-2：组副文案平铺（上限句＋淘汰／锁定语义，均取既有文案原句拼合，
-   不另造新词）；不限量时只留不限量一句 */
+/* 账号安全批 1 布局对齐（2026-12-09 11:29 用户第二段录屏）：
+   副文案按视频原文——「网页与媒体客户端合计最多 N 个；锁定后
+   不会被新登录自动淘汰。」；不限量时只留不限量一句 */
 const subText = computed(() =>
   limit.value
-    ? `合计最多 ${limit.value} 个；超限时会自动淘汰最久未活动的未锁定会话；锁定的不会被新登录挤掉。`
+    ? `网页与媒体客户端合计最多 ${limit.value} 个；锁定后不会被新登录自动淘汰。`
     : '当前不限制会话数量',
 )
 /* 账号安全批 1 收尾：页签只列已有类型（顺序 web→device→platform_api_key→danmu），
@@ -320,21 +321,28 @@ onMounted(() => {
 }
 .as-filters {
   display: flex;
+  flex-wrap: nowrap;
   gap: 8px;
   margin-bottom: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-/* 筛选胶囊照友站：选中＝深色实心胶囊，未选中＝无边框纯文字 */
+.as-filters::-webkit-scrollbar { display: none; }
+/* 筛选胶囊照 11:29 录屏：选中＝深色实底白字，未选中＝浅底深字；
+   胶囊不收缩不换行，390 宽下末尾类型右缘被裁、横滑可见 */
 .as-filter {
+  flex: none;
   min-height: 36px;
   padding: 0 12px;
   border: none;
   border-radius: var(--ax-radius-pill);
-  background: none;
-  color: var(--ax-l-text-2);
+  background: var(--ax-l-input-bg);
+  color: var(--ax-l-text);
   font-size: var(--ax-fs-caption);
   font-weight: var(--ax-fw-medium);
   cursor: pointer;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .as-filter.is-on {
   padding: 0 16px;
