@@ -29,6 +29,8 @@ func s5aSeeds() []SeedItem {
 		{"paid_bot_enabled", "true", "付费服务台总开关（关则新命令组回维护中）"},
 		{"paid_bot_card_enabled", "true", "付费服务台状态卡开关（关则 /vip 走纯文字卡）"},
 		{"paid_bot_card_rate_per_min", "10", "付费服务台 /vip 每人每分钟上限"},
+		{"paid_bot_card_cache_ttl_seconds", "900", "付费服务台状态卡缓存硬 TTL（秒）"},
+		{"paid_bot_traffic_warn_pct", "80", "付费服务台流量「将尽」阈值（百分比）"},
 	}
 	// 逐源开关/限速/密钥池不在补种表里：Python 只在管理员保存
 	// meta-sources 时才落行（write_config），平时靠代码默认

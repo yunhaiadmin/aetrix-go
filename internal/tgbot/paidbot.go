@@ -27,6 +27,10 @@ const (
 	paidBotEnabledKey     = "paid_bot_enabled"
 	paidBotCardEnabledKey = "paid_bot_card_enabled"
 	paidBotCardRateKey    = "paid_bot_card_rate_per_min"
+	// Slice B 补种（§10.5；Slice A 未种）：卡缓存硬 TTL 与流量
+	// 「将尽」阈值，全部有缺省（见 bizcfg seed）。
+	paidBotCardCacheTTLKey = "paid_bot_card_cache_ttl_seconds"
+	paidBotTrafficWarnKey  = "paid_bot_traffic_warn_pct"
 )
 
 const (
@@ -85,6 +89,30 @@ func (b *Bot) paidBotCardRatePerMin(ctx context.Context) int {
 	}
 	if n > 600 {
 		return 600
+	}
+	return n
+}
+
+// paidBotTrafficWarnPct 是流量「将尽」阈值（缺省 80，可配；
+// 本片只配成可配键，预警提醒本身是 P3、不做）。
+func (b *Bot) paidBotTrafficWarnPct(ctx context.Context) int {
+	raw := strings.TrimSpace(b.paidReadCfg(ctx, paidBotTrafficWarnKey, "80"))
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 80
+	}
+	return paidWarnPctOrDefault(n)
+}
+
+// paidBotCardCacheTTLSeconds 是卡缓存硬 TTL（缺省 900 秒＝15 分钟）。
+func (b *Bot) paidBotCardCacheTTLSeconds(ctx context.Context) int {
+	raw := strings.TrimSpace(b.paidReadCfg(ctx, paidBotCardCacheTTLKey, "900"))
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 900
+	}
+	if n > 86400 {
+		return 86400
 	}
 	return n
 }
@@ -244,14 +272,106 @@ func paidRound1(f float64) float64 {
 	return math.Round(f*10) / 10
 }
 
-// loadPaidTraffic 读有效订阅用户的流量：配额取套餐
+// loadPaidTeamPool 对齐 biz trafficUsageSummary 的团队池分支
+// （econPlayEligibleTeam + teamPoolUserIDs）：用户属于有效团队时，
+// 配额取团队套餐流量、周期锚点取团队锚点、用量取全池汇总
+// （relay+local，不扣包型抵扣——biz 团队分支 credit 为 0）。
+// 无团队 / 团队未激活 / 团队已过期时回 nil，调用方走个人口径。
+// 只读 biz 的原函数，不改 biz。
+func (b *Bot) loadPaidTeamPool(ctx context.Context, effID int64, now time.Time) *paidTraffic {
+	var teamID, ownerID int64
+	var status string
+	var planBytes *int64
+	var anchorDay *int64
+	var startedAt, expiresAt *time.Time
+	err := b.Pool.QueryRow(ctx,
+		`SELECT id, owner_id, status, plan_traffic_bytes,
+		        plan_period_anchor_day, plan_started_at, plan_expires_at
+		   FROM teams WHERE owner_id = $1 AND status != 'dissolved'
+		  ORDER BY id DESC LIMIT 1`,
+		effID).Scan(&teamID, &ownerID, &status, &planBytes, &anchorDay, &startedAt, &expiresAt)
+	if err != nil {
+		err = b.Pool.QueryRow(ctx,
+			`SELECT t.id, t.owner_id, t.status, t.plan_traffic_bytes,
+			        t.plan_period_anchor_day, t.plan_started_at, t.plan_expires_at
+			   FROM teams t JOIN team_members m ON m.team_id = t.id
+			  WHERE m.user_id = $1 AND t.status != 'dissolved'
+			  ORDER BY t.id DESC LIMIT 1`,
+			effID).Scan(&teamID, &ownerID, &status, &planBytes, &anchorDay, &startedAt, &expiresAt)
+		if err != nil {
+			return nil
+		}
+	}
+	if status != "active" || expiresAt == nil || !expiresAt.After(wallNow()) {
+		return nil
+	}
+	anchor := int64(1)
+	if anchorDay != nil && *anchorDay != 0 {
+		anchor = *anchorDay
+	} else if startedAt != nil {
+		anchor = int64(startedAt.Day())
+	}
+	ref := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	start, end := paidPeriodBounds(int(anchor), ref)
+	out := &paidTraffic{ResetDate: end}
+	if planBytes == nil {
+		return out
+	}
+	rows, err := b.Pool.Query(ctx,
+		`SELECT user_id FROM team_members WHERE team_id = $1`, teamID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	poolIDs := []int64{ownerID}
+	seen := map[int64]bool{ownerID: true}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil
+		}
+		if !seen[id] {
+			seen[id] = true
+			poolIDs = append(poolIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	var relay, local int64
+	_ = b.Pool.QueryRow(ctx,
+		`SELECT coalesce(sum(relay_bytes), 0), coalesce(sum(local_bytes), 0)
+		   FROM user_traffic_usage_daily
+		  WHERE user_id = ANY($1) AND day >= $2 AND day < $3`,
+		poolIDs, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&relay, &local)
+	used := relay + local
+	out.HasQuota = true
+	out.Quota = *planBytes
+	out.Used = used
+	rem := *planBytes - used
+	if rem < 0 {
+		rem = 0
+	}
+	out.Remaining = rem
+	if *planBytes != 0 {
+		out.UsedPct = paidRound1(float64(used) * 100.0 / float64(*planBytes))
+	}
+	out.Exhausted = used >= *planBytes
+	return out
+}
+
+// loadPaidTraffic 读有效订阅用户的流量：团队池口径优先（见
+// loadPaidTeamPool）；无团队时走个人口径：配额取套餐
 // monthly_traffic_bytes（无则 traffic_default_monthly_bytes）；
 // 已用取 user_traffic_usage_daily（relay+local）扣包型抵扣
-// （user_traffic_exchange_logs）。团队池口径未接：只算 effective
-// 用户本人（与 biz usage_summary 的团队分支有差，见报回）。
+// （user_traffic_exchange_logs）。
 func (b *Bot) loadPaidTraffic(ctx context.Context, effID int64, sub *paidSub) *paidTraffic {
 	if sub == nil {
 		return &paidTraffic{}
+	}
+	now := wallNow()
+	if team := b.loadPaidTeamPool(ctx, effID, now); team != nil {
+		return team
 	}
 	var quota *int64
 	func() {
@@ -279,7 +399,6 @@ func (b *Bot) loadPaidTraffic(ctx context.Context, effID int64, sub *paidSub) *p
 			quota = &n
 		}
 	}
-	now := wallNow()
 	ref := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	start, end := paidPeriodBounds(sub.StartDate.Day(), ref)
 	out := &paidTraffic{ResetDate: end}
@@ -381,12 +500,14 @@ type paidVipCardData struct {
 	BalanceCents int64
 	WalletURL    string
 	LoginURL     string
+	WarnPct      int // 流量「将尽」阈值（0 → 缺省 80）
 }
 
 // vipMainConclusion 是 §7.7 主结论（只写最高一级）：
-// 已过期 > 流量用完 > 将到期（≤7 天）> 流量将尽（≥80%）> 一切正常。
+// 已过期 > 流量用完 > 将到期（≤7 天）> 流量将尽（≥warnPct）> 一切正常。
 // 2026-12-09 定稿 mockup：流量三态卡的顶行徽跟着流量状态走。
-func vipMainConclusion(gate *paidGate, traffic *paidTraffic, now time.Time) (badge, headline string) {
+// warnPct<=0 时取缺省 80（与 paidWarnPctOrDefault 同口径）。
+func vipMainConclusion(gate *paidGate, traffic *paidTraffic, now time.Time, warnPct int) (badge, headline string) {
 	if gate.Tier != paidTierActive {
 		if gate.Sub != nil {
 			return "已过期", fmt.Sprintf("会员已于 %s 到期，续费后恢复观看",
@@ -409,7 +530,7 @@ func vipMainConclusion(gate *paidGate, traffic *paidTraffic, now time.Time) (bad
 		return fmt.Sprintf("剩 %d 天", days),
 			fmt.Sprintf("会员还有 %d 天到期，续费后时长往后叠加，提前续费不浪费剩余时长", days)
 	}
-	if traffic != nil && traffic.HasQuota && traffic.UsedPct >= 80 {
+	if traffic != nil && traffic.HasQuota && traffic.UsedPct >= float64(paidWarnPctOrDefault(warnPct)) {
 		return "流量将尽", fmt.Sprintf("本月流量快用完了，还剩 %s", formatPaidBytes(traffic.Remaining))
 	}
 	return "有效", "会员生效中"
@@ -420,7 +541,7 @@ func vipMainConclusion(gate *paidGate, traffic *paidTraffic, now time.Time) (bad
 func buildVipCardText(d paidVipCardData) (string, map[string]any) {
 	gate := d.Gate
 	now := wallNow()
-	badge, headline := vipMainConclusion(gate, d.Traffic, now)
+	badge, headline := vipMainConclusion(gate, d.Traffic, now, d.WarnPct)
 	planName := "尚未订阅"
 	if gate.Sub != nil {
 		planName = gate.Sub.PlanName
@@ -450,7 +571,7 @@ func buildVipCardText(d paidVipCardData) (string, map[string]any) {
 				fmt.Sprintf("已于 %s 到期", gate.Sub.EndDate.Format("2006-01-02"))))
 		} else {
 			rows = append(rows, Row("⏰", "到期",
-				fmt.Sprintf("%s 到期 · 剩余 %d 天", gate.Sub.EndDate.Format("2006-01-02"), days)))
+				fmt.Sprintf("到期 %s · 剩余 %d 天", gate.Sub.EndDate.Format("2006-01-02"), days)))
 		}
 	case gate.Sub != nil:
 		rows = append(rows, Row("⏰", "到期",
@@ -485,7 +606,8 @@ func buildVipCardText(d paidVipCardData) (string, map[string]any) {
 }
 
 // buildTrafficCardText 是 /traffic 纯文字卡（§7.2 三态；不附状态图）。
-func buildTrafficCardText(gate *paidGate, traffic *paidTraffic, walletURL string) (string, map[string]any) {
+// warnPct<=0 时取缺省 80。
+func buildTrafficCardText(gate *paidGate, traffic *paidTraffic, walletURL string, warnPct int) (string, map[string]any) {
 	if gate.Tier != paidTierActive {
 		if gate.Sub != nil {
 			text := Card(Title("我的流量", nil),
@@ -518,7 +640,7 @@ func buildTrafficCardText(gate *paidGate, traffic *paidTraffic, walletURL string
 		if walletURL != "" {
 			mk = markup([]map[string]any{urlBtn("💳 买流量", walletURL)})
 		}
-	case traffic.UsedPct >= 80:
+	case traffic.UsedPct >= float64(paidWarnPctOrDefault(warnPct)):
 		headline = fmt.Sprintf("本月流量快用完了，还剩 %s", formatPaidBytes(traffic.Remaining))
 		if walletURL != "" {
 			mk = markup([]map[string]any{urlBtn("💳 买流量", walletURL)})
@@ -548,18 +670,19 @@ func paidBotPrivateGuard(tgUser map[string]any, chatID int64) (int64, bool) {
 	return tgID, true
 }
 
-// vipCardReply 组装 /vip 文字卡（绑定成功发卡、刷新回调共用）。
-// 断言私聊：群聊调它直接返回私聊提示（不发卡）。
-func (b *Bot) vipCardReply(ctx context.Context, tgID, chatID int64) (string, map[string]any, error) {
+// vipCardData 组装 /vip 卡数据＋文字版（绑定成功发卡、/vip、
+// 刷新回调共用）。断言私聊：群聊调它直接返回私聊提示（不发卡）。
+func (b *Bot) vipCardData(ctx context.Context, tgID, chatID int64) (paidVipCardData, string, map[string]any, error) {
+	empty := paidVipCardData{}
 	if chatID != tgID {
-		return paidBotPrivateOnlyText(), b.PrivateOnlyMarkup(ctx), errPaidBotPrivateOnly
+		return empty, paidBotPrivateOnlyText(), b.PrivateOnlyMarkup(ctx), errPaidBotPrivateOnly
 	}
 	gate := b.resolvePaidGate(ctx, tgID)
 	if gate == nil || gate.Tier == paidTierUnbound {
-		return BindGuideText(), nil, nil
+		return empty, BindGuideText(), nil, nil
 	}
 	if gate.Tier == paidTierBanned {
-		return paidBotFrozenText, nil, nil
+		return empty, paidBotFrozenText, nil, nil
 	}
 	var traffic *paidTraffic
 	if gate.Tier == paidTierActive {
@@ -570,17 +693,58 @@ func (b *Bot) vipCardReply(ctx context.Context, tgID, chatID int64) (string, map
 	if b.Cfg != nil {
 		loginURL = b.BuildLoginURL(ctx, gate.User)
 	}
-	text, mk := buildVipCardText(paidVipCardData{
+	d := paidVipCardData{
 		Gate: gate, Traffic: traffic, BalanceCents: balance,
 		WalletURL: b.walletURL(ctx), LoginURL: loginURL,
-	})
-	return text, mk, nil
+		WarnPct:   b.paidBotTrafficWarnPct(ctx),
+	}
+	text, mk := buildVipCardText(d)
+	return d, text, mk, nil
 }
 
-// sendVipCard 是状态卡发送入口（§4.1 第 4 步：绑定成功当场发卡）。
-// 本片走文字版；Slice B 在此接渲染器：paidBotCardEnabled 为 true
+// vipCardReply 组装 /vip 文字卡（绑定成功发卡、刷新回调共用）。
+func (b *Bot) vipCardReply(ctx context.Context, tgID, chatID int64) (string, map[string]any, error) {
+	_, text, mk, err := b.vipCardData(ctx, tgID, chatID)
+	return text, mk, err
+}
+
+// paidCardPNG 取状态卡图字节：先查缓存（指纹＋15 分钟硬 TTL），
+// 未命中再渲染；任何一步失败回 false（调用方回落文字版）。
+// 失败只记一条不带用户数据的日志。
+func (b *Bot) paidCardPNG(ctx context.Context, d paidVipCardData) ([]byte, bool) {
+	if d.Gate == nil || d.Gate.User == nil {
+		return nil, false
+	}
+	fp := paidCardFingerprint(d)
+	now := wallNow()
+	if pngBytes, ok := paidCardCacheStore.get(d.Gate.User.ID, fp, now); ok {
+		return pngBytes, true
+	}
+	in := paidCardInputFromData(d, now)
+	pngBytes, _, err := paidCardRenderFunc(in)
+	if err != nil {
+		b.log().Warn("tg vip 卡渲染失败，回落文字版")
+		return nil, false
+	}
+	paidCardCacheStore.put(d.Gate.User.ID, fp, pngBytes, now,
+		time.Duration(b.paidBotCardCacheTTLSeconds(ctx))*time.Second)
+	return pngBytes, true
+}
+
+func (b *Bot) sendVipText(ctx context.Context, chatID int64, text string, mk map[string]any) error {
+	ok, reason := b.Sender.SendMessageFull(ctx, chatID, text, mk, nil, nil)
+	if !ok {
+		b.log().Warn("tg vip 卡发送失败", "error", reason)
+		return errors.New(reason)
+	}
+	return nil
+}
+
+// sendVipCard 是状态卡发送入口（§4.1 第 4 步：绑定成功当场发卡；
+// /vip 与刷新回调共用）。Slice B 接图：paidBotCardEnabled 为 true
 // 时改走 sendPhoto 发图（caption 即 vipCardReply 的文本），
-// 关了则继续走文字版。Handler 签名不许改。
+// 关了继续走文字版；渲染或发图失败 → 不重试、不阻塞 → 回落
+// 纯文字卡＋一行提示。Handler 签名不许改。
 func (b *Bot) sendVipCard(ctx context.Context, tgID, chatID int64) error {
 	if chatID != tgID {
 		// 渲染函数入口断言私聊：群聊不发卡（也不发降级文字版）。
@@ -590,24 +754,58 @@ func (b *Bot) sendVipCard(ctx context.Context, tgID, chatID int64) error {
 	if !b.paidBotEnabled(ctx) {
 		return nil
 	}
-	// Slice B 接图口子：读卡开关（本片只读不分支，恒走文字版）。
-	_ = b.paidBotCardEnabled(ctx)
-	text, mk, err := b.vipCardReply(ctx, tgID, chatID)
+	d, text, mk, err := b.vipCardData(ctx, tgID, chatID)
 	if err != nil {
 		return err
 	}
 	if b.Sender == nil {
 		return nil
 	}
-	ok, reason := b.Sender.SendMessageFull(ctx, chatID, text, mk, nil, nil)
-	if !ok {
-		b.log().Warn("tg vip 卡发送失败", "error", reason)
-		return errors.New(reason)
+	// 未绑定/封禁只有文字版（vipCardData 已给文案），不进渲染器。
+	if d.Gate == nil || d.Gate.Tier == paidTierUnbound || d.Gate.Tier == paidTierBanned {
+		return b.sendVipText(ctx, chatID, text, mk)
 	}
-	return nil
+	if b.paidBotCardEnabled(ctx) {
+		if pngBytes, ok := b.paidCardPNG(ctx, d); ok {
+			if ok2, reason := b.Sender.SendPhotoBytes(ctx, chatID, text, mk, pngBytes, nil); ok2 {
+				return nil
+			} else {
+				b.log().Warn("tg vip 卡图片发送失败，回落文字版", "error", reason)
+			}
+		}
+		text = paidCardFallbackText(text)
+	}
+	return b.sendVipText(ctx, chatID, text, mk)
 }
 
-// HandleVip 是 /vip（P1-1）：私聊状态卡文字版。
+// refreshVipCard 是 vip:refresh 回调的发图版：图消息改 caption，
+// 文字消息改文本；渲染失败改文字版。原消息形态未知时先试
+// caption、再试文本，两路都失败才新发一条。
+func (b *Bot) refreshVipCard(ctx context.Context, tgID, chatID, messageID int64) {
+	d, text, mk, err := b.vipCardData(ctx, tgID, chatID)
+	if err != nil {
+		return
+	}
+	if b.Sender == nil {
+		return
+	}
+	if d.Gate != nil && d.Gate.Tier != paidTierUnbound && d.Gate.Tier != paidTierBanned &&
+		b.paidBotCardEnabled(ctx) {
+		if _, ok := b.paidCardPNG(ctx, d); ok {
+			if ok2, _ := b.Sender.EditMessageCaption(ctx, chatID, messageID, text, mk, nil); ok2 {
+				return
+			}
+		} else {
+			text = paidCardFallbackText(text)
+		}
+	}
+	if ok, _ := b.Sender.EditMessageText(ctx, chatID, messageID, text, mk, nil); !ok {
+		b.Sender.SendMessageFull(ctx, chatID, text, mk, nil, nil)
+	}
+}
+
+// HandleVip 是 /vip（P1-1）：私聊状态卡（图版走 sendVipCard，
+// 发完回 Silent、不再由 router 补发文字）。
 func (b *Bot) HandleVip(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
 	if !b.paidBotEnabled(ctx) {
 		return textReply(paidBotMaintenanceText)
@@ -627,11 +825,10 @@ func (b *Bot) HandleVip(ctx context.Context, tgUser map[string]any, chatID int64
 		fmt.Sprintf("paidbot:vip:%d", tgID), b.paidBotCardRatePerMin(ctx), 60); !allowed {
 		return textReply(paidBotTooFrequentText)
 	}
-	text, mk, err := b.vipCardReply(ctx, tgID, chatID)
-	if err != nil {
+	if err := b.sendVipCard(ctx, tgID, chatID); err != nil {
 		return textReply("会员卡暂时出不来，请稍后再试")
 	}
-	return pairReply(text, mk)
+	return Reply{Silent: true}
 }
 
 // HandleTraffic 是 /traffic（P1-2）：纯文字流量卡。
@@ -651,11 +848,11 @@ func (b *Bot) HandleTraffic(ctx context.Context, tgUser map[string]any, chatID i
 		return textReply(paidBotFrozenText)
 	}
 	if gate.Tier != paidTierActive {
-		text, mk := buildTrafficCardText(gate, nil, b.walletURL(ctx))
+		text, mk := buildTrafficCardText(gate, nil, b.walletURL(ctx), b.paidBotTrafficWarnPct(ctx))
 		return pairReply(text, mk)
 	}
 	traffic := b.loadPaidTraffic(ctx, gate.EffectiveID, gate.Sub)
-	text, mk := buildTrafficCardText(gate, traffic, b.walletURL(ctx))
+	text, mk := buildTrafficCardText(gate, traffic, b.walletURL(ctx), b.paidBotTrafficWarnPct(ctx))
 	return pairReply(text, mk)
 }
 
@@ -742,13 +939,7 @@ func (b *Bot) handleVipCallback(ctx context.Context, cq map[string]any) {
 		return
 	}
 	b.Sender.AnswerCallbackQuery(ctx, cqID, nil, false)
-	text, mk, err := b.vipCardReply(ctx, tgID, chatID)
-	if err != nil {
-		return
-	}
-	if ok, _ := b.Sender.EditMessageText(ctx, chatID, messageID, text, mk, nil); !ok {
-		b.Sender.SendMessageFull(ctx, chatID, text, mk, nil, nil)
-	}
+	b.refreshVipCard(ctx, tgID, chatID, messageID)
 }
 
 func (b *Bot) handleSettingsCallback(ctx context.Context, cq map[string]any) {
