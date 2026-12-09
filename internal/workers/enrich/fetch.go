@@ -302,7 +302,9 @@ func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string,
 		// wantDetails 条件；已绑且已填好的行直接 none，不烧 TMDB。
 		// networks 一项是 2026-12-09 播出平台 PR-2 补的（仅剧）：
 		// 缺 networks 的剧同样要取详情，否则 networks 回填翻队白跑。
-		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it)
+		// studios 一项是 2026-12-09 PR-1 收尾补的：缺 studios 的行
+		// 同样要取详情，否则 studios 回填翻队白跑。
+		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it) || strings.TrimSpace(it.Str("studios")) == ""
 		if wantDetails && e.tmdbConfigured(ctx) {
 			return &tmdbPlan{Op: "details", TMDBID: storedID, Why: "stored", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
 		}
@@ -631,7 +633,8 @@ func (e *Env) fetchPostMain(ctx context.Context, it *Item, f *Fetched, tc *tmdbC
 			// networks 一项是 2026-12-09 播出平台 PR-2 补的（仅剧，
 			// 与 tmdbPlan stored 分支同决策）：缺 networks 的剧
 			// 同样要取详情，否则 networks 回填翻队白跑。
-			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it)
+			// studios 一项是 2026-12-09 PR-1 收尾补的（同决策）。
+			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it) || strings.TrimSpace(it.Str("studios")) == ""
 			if wantDetails {
 				_, det, err := e.tmdbWork(ctx, false, "", nil, kind, storedID, true, lib.MetaLang)
 				if err != nil {

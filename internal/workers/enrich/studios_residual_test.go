@@ -244,6 +244,60 @@ func TestTmdbPlanNFOFetchesDetailsWhenStudiosMissing(t *testing.T) {
 	}
 }
 
+// B2c：tmdbPlan 的已存 id 分支（rclone 挂载无 NFO 的主路）同样
+// 必须认 studios 缺失。PR-1 的 B2 只修了 NFO 分支；已存 id 分支
+// 的注释写着“与 NFO 分支同一 wantDetails 条件”，实际条件里没有
+// studios 项——海报＋播出日期齐全但缺 studios 的行会计划 none，
+// studios 回填翻队白跑（2026-12-09 收尾）。
+func TestTmdbPlanStoredFetchesDetailsWhenStudiosMissing(t *testing.T) {
+	pool := residualPool(t)
+	stub := newResidualStubTMDB(t)
+	env := residualEnv(t, pool, stub)
+	ctx := context.Background()
+
+	// 电影：networks 缺失不触发（仅剧认），studios 空是唯一触发项。
+	base := map[string]any{
+		"id": int64(1), "item_type": "movie", "name": "测试电影",
+		"production_year": int64(2021),
+		"poster_path":     "poster.jpg",
+		"imdb_id":         "tt1234567",
+		"premiere_date":   time.Date(2021, 3, 4, 0, 0, 0, 0, time.Local),
+		"tmdb_id":         "12345",
+		// studios 空：缺失；无 NFO，走已存 id 分支
+	}
+	it := NewItemFromRow(base)
+	plan := env.tmdbPlan(ctx, it, nil, "movie", false)
+	if plan.Op != "details" || plan.TMDBID != "12345" {
+		t.Errorf("缺 studios 的电影（已存 id）plan = %+v, want Op details/TMDBID 12345", plan)
+	}
+
+	// studios 已有＋其余齐全：仍为 none，不多烧 TMDB。
+	withStudios := map[string]any{}
+	for k, v := range base {
+		withStudios[k] = v
+	}
+	withStudios["studios"] = "制作公司"
+	it = NewItemFromRow(withStudios)
+	plan = env.tmdbPlan(ctx, it, nil, "movie", false)
+	if plan.Op != "none" {
+		t.Errorf("studios 齐全的电影（已存 id）plan = %+v, want Op none", plan)
+	}
+
+	// 剧：networks 已有，studios 空是唯一触发项。
+	series := map[string]any{}
+	for k, v := range base {
+		series[k] = v
+	}
+	series["item_type"] = "series"
+	series["name"] = "测试剧"
+	series["networks"] = "HBO"
+	it = NewItemFromRow(series)
+	plan = env.tmdbPlan(ctx, it, nil, "series", false)
+	if plan.Op != "details" || plan.TMDBID != "12345" {
+		t.Errorf("缺 studios 的剧（已存 id，networks 已有）plan = %+v, want Op details/TMDBID 12345", plan)
+	}
+}
+
 // B2b：非批量回退（fetchPostMain NFO 分支）同情形必须真取详情。
 func TestFetchPostMainNFOFetchesDetailsWhenStudiosMissing(t *testing.T) {
 	pool := residualPool(t)
