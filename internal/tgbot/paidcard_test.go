@@ -388,6 +388,9 @@ type paidCardCapturedCall struct {
 type paidCardCaptureServer struct {
 	mu    sync.Mutex
 	calls []paidCardCapturedCall
+	// failMethods 是 Slice C 演练用：命中方法名时回 ok:false，
+	// 模拟发图/发文字失败（默认全成功）。
+	failMethods map[string]bool
 }
 
 func (c *paidCardCaptureServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -421,8 +424,13 @@ func (c *paidCardCaptureServer) handler(w http.ResponseWriter, r *http.Request) 
 	}
 	c.mu.Lock()
 	c.calls = append(c.calls, call)
+	fail := c.failMethods != nil && c.failMethods[call.Method]
 	c.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if fail {
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`))
+		return
+	}
 	_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
 }
 
