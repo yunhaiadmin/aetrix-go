@@ -265,11 +265,15 @@ func (e *Env) FetchPre(ctx context.Context, it *Item, sc *ScanContext, sf *ScanF
 // 漏了 studios）。networks 一项是 2026-12-09 播出平台 PR-2
 // 补的：同款断腿，缺 networks 的剧同样计划为 none、详情永不
 // 取。电影不认 networks（详情天生无该字段）。
+// logo 两项是 2026-12-09 播出平台 PR-3 补的：同款断腿，
+// 缺 studios_logos（剧/电影）或 networks_logos（仅剧）
+// 的行同样要取详情，否则 logo 回填翻队白跑。
 func wantDetailsForNFO(it *Item, needsRepair bool) bool {
 	return needsRepair || !it.HasPoster() ||
 		it.TimePtr("premiere_date") == nil ||
 		strings.TrimSpace(it.Str("studios")) == "" ||
-		networksMissing(it)
+		networksMissing(it) ||
+		studiosLogosMissing(it) || networksLogosMissing(it)
 }
 
 // tmdbPlanFor 是 _tmdb_plan_for_item（纯规划；别名索引走进程内缓存）。
@@ -304,7 +308,10 @@ func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string,
 		// 缺 networks 的剧同样要取详情，否则 networks 回填翻队白跑。
 		// studios 一项是 2026-12-09 PR-1 收尾补的：缺 studios 的行
 		// 同样要取详情，否则 studios 回填翻队白跑。
-		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it) || strings.TrimSpace(it.Str("studios")) == ""
+		// logo 两项是 2026-12-09 播出平台 PR-3 补的：同决策，
+		// 缺 studios_logos（剧/电影）或 networks_logos（仅剧）
+		// 的行同样要取详情，否则 logo 回填翻队白跑。
+		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it) || strings.TrimSpace(it.Str("studios")) == "" || studiosLogosMissing(it) || networksLogosMissing(it)
 		if wantDetails && e.tmdbConfigured(ctx) {
 			return &tmdbPlan{Op: "details", TMDBID: storedID, Why: "stored", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
 		}
@@ -634,7 +641,10 @@ func (e *Env) fetchPostMain(ctx context.Context, it *Item, f *Fetched, tc *tmdbC
 			// 与 tmdbPlan stored 分支同决策）：缺 networks 的剧
 			// 同样要取详情，否则 networks 回填翻队白跑。
 			// studios 一项是 2026-12-09 PR-1 收尾补的（同决策）。
-			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it) || strings.TrimSpace(it.Str("studios")) == ""
+			// logo 两项是 2026-12-09 播出平台 PR-3 补的（同决策）：
+			// 缺 studios_logos（剧/电影）或 networks_logos（仅剧）
+			// 的行同样要取详情，否则 logo 回填翻队白跑。
+			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it) || strings.TrimSpace(it.Str("studios")) == "" || studiosLogosMissing(it) || networksLogosMissing(it)
 			if wantDetails {
 				_, det, err := e.tmdbWork(ctx, false, "", nil, kind, storedID, true, lib.MetaLang)
 				if err != nil {

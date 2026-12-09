@@ -99,6 +99,7 @@ type Server struct {
 	libCounts   *ttlMap[int64, int64]
 	libCovers   *ttlMap[int64, derivedCover]
 	facetCovers *ttlMap[string, facetCover]
+	facetLogos  *ttlMap[string, map[string]string]
 	libEarliest *ttlMap[int64, *time.Time]
 
 	// libClass 是媒体库设置的片库主题分类器（internal/libsettings，
@@ -255,6 +256,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		libCounts:   newTTLMap[int64, int64](libCountTTL),
 		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
 		facetCovers: newTTLMap[string, facetCover](libCoverTTL),
+		facetLogos:  newTTLMap[string, map[string]string](libCoverTTL),
 		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
 
 		tokenTouchSeconds: envFloat(cfg, "EMBY_TOKEN_TOUCH_SECONDS", 60),

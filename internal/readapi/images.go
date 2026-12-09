@@ -278,7 +278,7 @@ func (s *Server) anonImageGate(ctx context.Context, r *http.Request, item *Item,
 		libraryID = item.LibraryID
 	}
 	typ := imageType
-	if !(typ == "Primary" || typ == "Backdrop") {
+	if !(typ == "Primary" || typ == "Backdrop" || typ == "Logo") {
 		return &httpError{status: 401, detail: "Invalid access token"}
 	}
 	if !s.libraryPubliclyVisible(ctx, libraryID) {
@@ -425,6 +425,31 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 		if vs := s.virtualSeasonSeries(ctx, itemID); vs != nil {
 			item = vs
 		}
+	}
+	// —— 合成 facet 项（Studio/Network）厂牌 logo：按 guid 取
+	// TMDB logo 直代理出图（与条目图远程分支同口径）；无 logo
+	// 时 404，不回落借图封面（PR-3：没有 logo 的留空，不做
+	// fallback）。匿名请求 fail-closed（logo 不挂任何库，无
+	// 匿名门可放行）；logo 原样下发、不缩图（PNG 透明通道
+	// 缩成 JPEG 会丢 alpha，卡片行要的就是透明底 logo）。
+	if item == nil && imageType == "Logo" {
+		url := s.facetLogoURL(ctx, itemID)
+		if url == "" {
+			return nil, errNotFound("Image not found")
+		}
+		if anon {
+			if herr := s.anonImageGate(ctx, r, nil, nil, "Logo"); herr != nil {
+				return nil, herr
+			}
+		}
+		body, contentType, status, perr := s.proxyRemoteImage(r.Context(), url)
+		if perr != nil || status >= 400 {
+			return nil, errNotFound("Image not found")
+		}
+		return &imgResp{
+			status: 200, contentType: contentType,
+			cacheControl: "private, max-age=86400", body: body,
+		}, nil
 	}
 	// —— 合成 facet 项（Genre/Studio）派生封面：借图条目落回
 	// 通用条目路径，下方可见性与出图口径与真实条目一致；无可用

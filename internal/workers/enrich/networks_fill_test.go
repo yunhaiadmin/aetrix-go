@@ -110,10 +110,13 @@ func TestFillNetworksMovieDetailsWithoutNetworks(t *testing.T) {
 }
 
 func TestDetailsNeededForNetworksGate(t *testing.T) {
+	// 2026-12-09 播出平台 PR-3：剧的“齐全”含两 logo 列。
 	complete := map[string]any{
 		"id": int64(6), "item_type": "series", "imdb_id": "tt1234567",
 		"studios": "Paramount", "networks": "HBO",
-		"premiere_date": time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local),
+		"studios_logos":  "/logo.png",
+		"networks_logos": "/hbo.png",
+		"premiere_date":  time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local),
 	}
 	it := NewItemFromRow(complete)
 	if detailsNeededFor(it, false, true) {
@@ -129,9 +132,12 @@ func TestDetailsNeededForNetworksGate(t *testing.T) {
 		t.Error("剧的 networks 缺失必须算需要落详情（存量回捞靠此门写入）")
 	}
 	// 电影 networks 空是正常态：齐全时不触发，不许多烧 TMDB。
+	// 2026-12-09 播出平台 PR-3：电影的“齐全”含 studios_logos
+	//（networks_logos 仅剧认，电影空位不算缺）。
 	movieNoNetworks := NewItemFromRow(map[string]any{
 		"id": int64(8), "item_type": "movie", "imdb_id": "tt1234567",
 		"studios": "Paramount", "networks": nil,
+		"studios_logos": "/logo.png",
 		"premiere_date": time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local),
 	})
 	if detailsNeededFor(movieNoNetworks, false, true) {
@@ -151,21 +157,26 @@ func TestWantDetailsForNFONetworks(t *testing.T) {
 		t.Error("剧缺 networks 时 wantDetailsForNFO 应为 true")
 	}
 	// 剧 networks 已有：其余齐全时不取。
+	// 2026-12-09 播出平台 PR-3：“其余齐全”含两 logo 列。
 	withNetworks := map[string]any{}
 	for k, v := range base {
 		withNetworks[k] = v
 	}
 	withNetworks["networks"] = "HBO"
+	withNetworks["studios_logos"] = "/logo.png"
+	withNetworks["networks_logos"] = "/hbo.png"
 	it = NewItemFromRow(withNetworks)
 	if wantDetailsForNFO(it, false) {
 		t.Error("剧 networks 齐全时 wantDetailsForNFO 应为 false，不多烧 TMDB")
 	}
 	// 电影缺 networks：不取（电影详情天生无该字段）。
+	// 2026-12-09 播出平台 PR-3：电影的“齐全”含 studios_logos。
 	movie := map[string]any{}
 	for k, v := range base {
 		movie[k] = v
 	}
 	movie["item_type"] = "movie"
+	movie["studios_logos"] = "/logo.png"
 	it = NewItemFromRow(movie)
 	if wantDetailsForNFO(it, false) {
 		t.Error("电影缺 networks 时 wantDetailsForNFO 应为 false")

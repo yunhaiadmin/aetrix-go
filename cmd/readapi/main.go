@@ -88,6 +88,13 @@ func main() {
 		log.Warn("readapi networks column ensure failed", "error", err)
 	}
 
+	// 2026-12-09 播出平台 PR-3：厂牌 logo 列幂等建回
+	// （/Studios 的 logo 映射读本列，须在服务流量前存在；
+	// 失败只记日志不挡启动，与 networks 列同口径）。
+	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS studios_logos text, ADD COLUMN IF NOT EXISTS networks_logos text`); err != nil {
+		log.Warn("readapi logos columns ensure failed", "error", err)
+	}
+
 	svc := readapi.New(pool, cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {

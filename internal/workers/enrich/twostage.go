@@ -814,9 +814,15 @@ func fillCandidates(f *Fetched) map[string]any {
 	}
 	if names := tmdb.StudiosFromDetails(details); len(names) > 0 {
 		out["studios"] = joinStudios(names)
+		if joined, ok := logosAlignedJoin(joinStudios, names, tmdb.StudiosLogosFromDetails(details)); ok {
+			out["studios_logos"] = joined
+		}
 	}
 	if names := tmdb.NetworksFromDetails(details); len(names) > 0 {
 		out["networks"] = joinNetworks(names)
+		if joined, ok := logosAlignedJoin(joinNetworks, names, tmdb.NetworksLogosFromDetails(details)); ok {
+			out["networks_logos"] = joined
+		}
 	}
 	// 播出日期/年份（与经典路径 FillAirDates 同口径）：只产候选，
 	// 是否写由字段循环的 fillStillMissing 只补缺守卫决定。
@@ -983,7 +989,7 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 	}
 	var filled []string
 	candidates := fillCandidates(f)
-	for _, field := range []string{"overview", "community_rating", "genres", "studios", "networks", "premiere_date", "production_year"} {
+	for _, field := range []string{"overview", "community_rating", "genres", "studios", "networks", "studios_logos", "networks_logos", "premiere_date", "production_year"} {
 		v, ok := candidates[field]
 		if !ok {
 			continue
@@ -1000,6 +1006,10 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 			it.Set("studios", v.(string))
 		case "networks":
 			it.Set("networks", v.(string))
+		case "studios_logos":
+			it.Set("studios_logos", v.(string))
+		case "networks_logos":
+			it.Set("networks_logos", v.(string))
 		case "premiere_date":
 			it.Set("premiere_date", v.(time.Time))
 		case "production_year":

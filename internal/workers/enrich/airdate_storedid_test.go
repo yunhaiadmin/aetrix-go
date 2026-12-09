@@ -79,6 +79,7 @@ func TestTmdbPlanStoredIDCompleteIsNone(t *testing.T) {
 	// 存 id＋已有 premiere_date＋有海报＋无修复请求：不烧 TMDB。
 	// 2026-12-09 播出平台 PR-2：剧的“填好”含 networks。
 	// 2026-12-09 PR-1 收尾：剧的“填好”同样含 studios。
+	// 2026-12-09 播出平台 PR-3：剧的“填好”含两 logo 列。
 	it := legfixItem(map[string]any{
 		"id": int64(1), "item_type": "series", "name": "测试剧",
 		"production_year": int64(2020),
@@ -86,6 +87,8 @@ func TestTmdbPlanStoredIDCompleteIsNone(t *testing.T) {
 		"tmdb_id":         "807",
 		"networks":        "HBO",
 		"studios":         "制作公司",
+		"studios_logos":   "/logo.png",
+		"networks_logos":  "/hbo.png",
 		"premiere_date":   time.Date(2020, 1, 15, 0, 0, 0, 0, time.Local),
 	})
 	plan := env.tmdbPlan(ctx, it, nil, "series", false)

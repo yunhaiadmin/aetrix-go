@@ -991,6 +991,115 @@ func (e *Env) NetworksBackfillRecovery(ctx context.Context) int {
 	return n
 }
 
+// logosBackfillKey 是厂牌 logo 存量回填的 id 水位键
+// （system_configs）：只前进不后退，每条候选至多被本通道翻
+// 一次；运维把该键置 0 可整表重跑一轮。
+const logosBackfillKey = "logos_backfill_max_id"
+
+// logosBackfillBatch 是单轮回捞上限（与 studios/networks 的
+// 2000 同口径）：翻 pending 后由认领批（ENRICH_BATCH）与 TMDB
+// 客户端限流自然定速，本处不再另造节流。
+const logosBackfillBatch = 2000
+
+// ensureLogosColumns 幂等建 studios_logos / networks_logos 列
+// （与迁移文件逐字同步；失败只记日志，不挡 janitor——读侧
+// SQL 在该列缺失时会报错重试，建行与回填在列就绪后下一轮接上）。
+func (e *Env) ensureLogosColumns(ctx context.Context) {
+	if e.Pool == nil {
+		return
+	}
+	if _, err := e.Pool.Exec(ctx, `
+		ALTER TABLE emby_items
+		ADD COLUMN IF NOT EXISTS studios_logos text,
+		ADD COLUMN IF NOT EXISTS networks_logos text`); err != nil {
+		e.Log.Error("logos ensure 列失败", "error", err)
+	}
+}
+
+// LogosBackfillRecovery 是 2026-12-09 播出平台 PR-3 的存量
+// 回填通道，与 StudiosBackfillRecovery /
+// NetworksBackfillRecovery 同构。病根：TMDB logo_path 此前
+// 从不落库，存量里「有 tmdb_id、logo 空」的 done 条目靠本
+// 通道按 id 水位分批翻回 pending，让常规 enrich 一轮把 logo
+// 只填空写回（取数决策 wantDetailsForNFO 与落库门
+// detailsNeededFor 均已含 logo 缺失；写入 FillStudiosLogos /
+// FillNetworksLogos 与两段式 ApplyFill）。
+// 写回经 SaveItem bump date_modified，facet 同步随之重建，
+// 无需另加触发点；/Studios 的 logo 映射是读时现算（进程内
+// 缓存 60 秒），新写回的 logo 最多一分钟后见效。
+//
+// 候选：movie/series 且 studios_logos 空，或剧且
+// networks_logos 空。电影不认 networks_logos（详情天生无
+// networks 字段，翻了也白跑）。开关 enrich_logos_backfill
+// 默认关：上线后由运维置 1 触发，按「studios_logos /
+// networks_logos 有值条数」前后计数验收。
+// 水位与翻状态同事务提交：TMDB 侧确无 logo 的条目也只会被翻
+// 一次，不会轮轮重捞烧配额；翻状态的 UPDATE 再叠一层
+// done+logo 空的守卫，水位万一回退也不会重复翻已入队条目。
+// 不自动复位水位：水位已过、优先级已复位 0 的 stranded 行，
+// 由运维把 logos_backfill_max_id 置 0 重跑一轮兜底（与
+// studios / networks / 播出日期回填同口径）。
+// 无自愈腿：两列是新列，不存在水位之下被 SuppressFlood
+// 吃掉的旧受害行；翻队统一打 -10，SuppressFlood 已跳过
+// -10/-20，不动它。
+func (e *Env) LogosBackfillRecovery(ctx context.Context) int {
+	if e.Sys == nil || !e.Tuning.Flag(ctx, "enrich_logos_backfill") {
+		return 0
+	}
+	e.ensureLogosColumns(ctx)
+	var watermark int64
+	if raw, err := e.Sys.Get(ctx, logosBackfillKey, "0"); err == nil {
+		watermark, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	}
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE id > $1 AND enrich_status='done' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE
+		  AND item_type IN ('movie','series')
+		  AND tmdb_id IS NOT NULL AND btrim(tmdb_id) <> ''
+		  AND ((studios_logos IS NULL OR btrim(studios_logos) = '')
+		    OR (item_type = 'series' AND (networks_logos IS NULL OR btrim(networks_logos) = '')))
+		ORDER BY id ASC LIMIT $2`, watermark, logosBackfillBatch)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tx, err := e.Pool.Begin(ctx)
+	if err != nil {
+		return 0
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=-10
+		WHERE id = ANY($1) AND enrich_status='done'
+		  AND ((studios_logos IS NULL OR btrim(studios_logos)='')
+		    OR (item_type = 'series' AND (networks_logos IS NULL OR btrim(networks_logos)='')))`, ids)
+	if err != nil {
+		return 0
+	}
+	if err := e.Sys.SetTx(ctx, tx, logosBackfillKey,
+		strconv.FormatInt(ids[len(ids)-1], 10),
+		"logos 存量回填 id 水位（enrich janitor）"); err != nil {
+		return 0
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich logos 存量回填入队", "n", n,
+			"watermark", ids[len(ids)-1])
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
 // airdateBackfillKey 是播出日期存量回填的 id 水位键
 // （system_configs）：只前进不后退；运维把该键置 0 可整表重跑一轮。
 const airdateBackfillKey = "airdate_backfill_max_id"
@@ -1277,6 +1386,12 @@ func (e *Env) JanitorRound(ctx context.Context, round int64) {
 			defer func() { _ = recover() }()
 			if n := e.NetworksBackfillRecovery(ctx); n > 0 {
 				e.Log.Info("enrich janitor networks 回填", "n", n)
+			}
+		}()
+		func() {
+			defer func() { _ = recover() }()
+			if n := e.LogosBackfillRecovery(ctx); n > 0 {
+				e.Log.Info("enrich janitor logos 回填", "n", n)
 			}
 		}()
 		func() {

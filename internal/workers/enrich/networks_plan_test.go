@@ -42,11 +42,14 @@ func TestTmdbPlanNFOFetchesDetailsWhenNetworksMissing(t *testing.T) {
 	}
 
 	// networks 已有＋其余齐全：仍为 none，不多烧 TMDB。
+	// 2026-12-09 播出平台 PR-3：“其余齐全”含两 logo 列。
 	withNetworks := map[string]any{}
 	for k, v := range base {
 		withNetworks[k] = v
 	}
 	withNetworks["networks"] = "HBO"
+	withNetworks["studios_logos"] = "/logo.png"
+	withNetworks["networks_logos"] = "/hbo.png"
 	it = NewItemFromRow(withNetworks)
 	plan = env.tmdbPlan(ctx, it, nfo, "series", false)
 	if plan.Op != "none" {
@@ -54,12 +57,14 @@ func TestTmdbPlanNFOFetchesDetailsWhenNetworksMissing(t *testing.T) {
 	}
 
 	// 电影缺 networks：仍为 none（电影详情天生无该字段）。
+	// 2026-12-09 播出平台 PR-3：电影的“齐全”含 studios_logos。
 	movie := map[string]any{}
 	for k, v := range base {
 		movie[k] = v
 	}
 	movie["item_type"] = "movie"
 	movie["name"] = "测试电影"
+	movie["studios_logos"] = "/logo.png"
 	it = NewItemFromRow(movie)
 	plan = env.tmdbPlan(ctx, it, nfo, "movie", false)
 	if plan.Op != "none" {
@@ -96,6 +101,9 @@ func TestTmdbPlanStoredFetchesDetailsWhenNetworksMissing(t *testing.T) {
 		withNetworks[k] = v
 	}
 	withNetworks["networks"] = "HBO"
+	// 2026-12-09 播出平台 PR-3：“齐全”含两 logo 列。
+	withNetworks["studios_logos"] = "/logo.png"
+	withNetworks["networks_logos"] = "/hbo.png"
 	it = NewItemFromRow(withNetworks)
 	plan = env.tmdbPlan(ctx, it, nil, "series", false)
 	if plan.Op != "none" {

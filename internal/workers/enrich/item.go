@@ -25,7 +25,7 @@ var ItemColumns = []string{
 	"sort_name", "overview", "tagline", "parent_id", "series_id",
 	"season_number", "episode_number", "production_year",
 	"community_rating", "official_rating", "genres", "tags", "studios",
-	"networks", "platforms", "tmdb_id", "imdb_id", "tmdb_loose_repair_at", "aliases",
+	"networks", "studios_logos", "networks_logos", "platforms", "tmdb_id", "imdb_id", "tmdb_loose_repair_at", "aliases",
 	"pinyin_full", "pinyin_initials", "countries", "languages",
 	"file_path", "drive_file_id", "source_id", "provider_file_id",
 	"scan_title", "scan_year", "content_hash", "content_hash_algo",
