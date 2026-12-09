@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -70,6 +71,35 @@ func (s *Server) refreshTokenDays() int {
 	return webauth.EnvInt(os.Getenv, "REFRESH_TOKEN_EXPIRE_DAYS", 30)
 }
 
+// sessionAbsoluteTTLDays 会话绝对过期天数（SESSION_ABSOLUTE_TTL_DAYS，
+// 缺省 14）：refresh 家族自签发时刻起的最长寿命，不随刷新滑动；
+// 到期后刷新端点拒绝续发，会话掉线须重新登录。<1 钳为 1。
+func (s *Server) sessionAbsoluteTTLDays() int {
+	n := webauth.EnvInt(os.Getenv, "SESSION_ABSOLUTE_TTL_DAYS", 14)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+// sessionAbsoluteExpiresAt 会话绝对到期 = 签发时刻 + 绝对 TTL。
+func (s *Server) sessionAbsoluteExpiresAt(issuedAt time.Time) time.Time {
+	return issuedAt.Add(time.Duration(s.sessionAbsoluteTTLDays()) * 24 * time.Hour)
+}
+
+// refreshTokenTTL 某次签发的 refresh JWT 有效期：不许超过
+// refresh 天数与家族绝对到期两者中的较小者（绝对到期为空时只
+// 取 refresh 天数）。
+func (s *Server) refreshTokenTTL(absoluteExpiresAt time.Time) time.Duration {
+	ttl := time.Duration(s.refreshTokenDays()) * 24 * time.Hour
+	if !absoluteExpiresAt.IsZero() {
+		if remain := time.Until(absoluteExpiresAt); remain < ttl {
+			ttl = remain
+		}
+	}
+	return ttl
+}
+
 // lockoutConfig 对齐 ratelimit.login_lockout_config（每请求现读）。
 func (s *Server) lockoutConfig(ctx context.Context) webauth.LockoutConfig {
 	return webauth.LoadLockoutConfig(ctx, s.pool, panelRemovedEnvValue)
@@ -115,7 +145,9 @@ func (s *Server) issueAuthResponse(ctx context.Context, user *fullUser, r *http.
 	fid := webauth.TokenHex(16)
 	access := webauth.CreateAccessToken(s.secret, user.ID,
 		map[string]any{"username": user.Username}, user.TokenVersion, fid, s.accessTokenMinutes())
-	refresh := webauth.CreateRefreshToken(s.secret, user.ID, user.TokenVersion, fid, s.refreshTokenDays())
+	// refresh JWT 有效期不许超过家族绝对到期（签发时刻 + 绝对 TTL）。
+	refresh := webauth.CreateRefreshTokenTTL(s.secret, user.ID, user.TokenVersion, fid,
+		s.refreshTokenTTL(s.sessionAbsoluteExpiresAt(webauth.NowWall())))
 	if r != nil {
 		s.recordWebSession(ctx, user, fid, requestUserAgent(r), s.authlogClientIP(r))
 		s.evictForNewSession(ctx, user, fid)
@@ -141,15 +173,21 @@ func (s *Server) recordWebSession(ctx context.Context, user *fullUser, fid, user
 		}
 	}()
 	now := webauth.NowWall()
-	expires := now.Add(time.Duration(s.refreshTokenDays()) * 24 * time.Hour)
 	var existingID int64
+	var createdAt *time.Time
 	err := s.pool.QueryRow(ctx,
-		`SELECT id FROM user_web_sessions WHERE user_id = $1 AND fid = $2`,
-		user.ID, fid).Scan(&existingID)
+		`SELECT id, created_at FROM user_web_sessions WHERE user_id = $1 AND fid = $2`,
+		user.ID, fid).Scan(&existingID, &createdAt)
 	if err == nil {
+		// 已有行：到期按签发时刻 + 绝对 TTL（不随记录滑动）；
+		// created_at 为空的旧行以当前时间为签发起算。
+		issuedAt := now
+		if createdAt != nil {
+			issuedAt = *createdAt
+		}
 		if _, err := s.pool.Exec(ctx,
 			`UPDATE user_web_sessions SET last_seen_at = $3, expires_at = $4 WHERE id = $1 AND user_id = $2`,
-			existingID, user.ID, now, expires); err != nil {
+			existingID, user.ID, now, s.sessionAbsoluteExpiresAt(issuedAt)); err != nil {
 			s.log.Warn("record web session refresh failed", "user", user.ID, "error", err)
 		}
 		return
@@ -161,7 +199,7 @@ func (s *Server) recordWebSession(ctx context.Context, user *fullUser, fid, user
 		user.ID, fid,
 		emptyToNil(truncRunes(userAgent, 300)),
 		emptyToNil(truncRunes(ip, 64)),
-		now, expires, user.TokenVersion); err != nil {
+		now, s.sessionAbsoluteExpiresAt(now), user.TokenVersion); err != nil {
 		s.log.Warn("record web session failed", "user", user.ID, "error", err)
 	}
 }
@@ -171,11 +209,60 @@ func (s *Server) touchWebSession(ctx context.Context, userID int64, fid string) 
 		return
 	}
 	now := webauth.NowWall()
-	expires := now.Add(time.Duration(s.refreshTokenDays()) * 24 * time.Hour)
+	// 到期按签发时刻 + 绝对 TTL：只刷新 last_seen_at，不滑动 expires_at。
+	// 无行不建行（hRefresh 的绝对过期检查负责建行）；
+	// created_at 为空的旧行以当前时间为签发起算。
+	var createdAt *time.Time
+	err := s.pool.QueryRow(ctx,
+		`SELECT created_at FROM user_web_sessions WHERE user_id = $1 AND fid = $2`,
+		userID, fid).Scan(&createdAt)
+	if err != nil {
+		return
+	}
+	issuedAt := now
+	if createdAt != nil {
+		issuedAt = *createdAt
+	}
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE user_web_sessions SET last_seen_at = $3, expires_at = $4
-		 WHERE user_id = $1 AND fid = $2`, userID, fid, now, expires); err != nil {
+		 WHERE user_id = $1 AND fid = $2`, userID, fid, now, s.sessionAbsoluteExpiresAt(issuedAt)); err != nil {
 		s.log.Warn("touch web session failed", "user", userID, "error", err)
+	}
+}
+
+// webSessionAbsoluteExpiry 查某 refresh 家族的绝对到期时间：
+// 有行 → created_at + 绝对 TTL；无行 → 按 recordWebSession 建一行
+// （签发时间未知，以当前时间为签发起算）；created_at 为空的旧行
+// 回填为当前时间。DB 异常返回 ok=false（调用方按凭证校验失败
+// 处理，与 IsFamilyRevoked 异常口径一致）。
+func (s *Server) webSessionAbsoluteExpiry(ctx context.Context, user *fullUser, fid string, r *http.Request) (time.Time, bool) {
+	now := webauth.NowWall()
+	var createdAt *time.Time
+	err := s.pool.QueryRow(ctx,
+		`SELECT created_at FROM user_web_sessions WHERE user_id = $1 AND fid = $2`,
+		user.ID, fid).Scan(&createdAt)
+	switch {
+	case err == nil:
+		if createdAt == nil {
+			if _, err := s.pool.Exec(ctx,
+				`UPDATE user_web_sessions SET created_at = $2 WHERE user_id = $1 AND fid = $3`,
+				user.ID, now, fid); err != nil {
+				return time.Time{}, false
+			}
+			return s.sessionAbsoluteExpiresAt(now), true
+		}
+		return s.sessionAbsoluteExpiresAt(*createdAt), true
+	case errors.Is(err, pgx.ErrNoRows):
+		s.recordWebSession(ctx, user, fid, requestUserAgent(r), s.authlogClientIP(r))
+		var created2 *time.Time
+		if err := s.pool.QueryRow(ctx,
+			`SELECT created_at FROM user_web_sessions WHERE user_id = $1 AND fid = $2`,
+			user.ID, fid).Scan(&created2); err != nil || created2 == nil {
+			return time.Time{}, false
+		}
+		return s.sessionAbsoluteExpiresAt(*created2), true
+	default:
+		return time.Time{}, false
 	}
 }
 

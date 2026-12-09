@@ -313,10 +313,9 @@ func CreateAccessToken(secret []byte, userID int64, extra map[string]any, tv int
 	return createToken(secret, payload, time.Duration(accessMinutes)*time.Minute, "access")
 }
 
-// CreateRefreshToken 对齐 security.create_refresh_token：
-// {sub, tv, fid or 新 token_hex(16)}，TTL REFRESH_TOKEN_EXPIRE_DAYS
-// （env，缺省 30）天。
-func CreateRefreshToken(secret []byte, userID int64, tv int64, fid string, refreshDays int) string {
+// CreateRefreshTokenTTL 与 CreateRefreshToken 同形，TTL 由调用方
+// 按时长给（登录签发／刷新轮换时不许超过家族绝对到期）。
+func CreateRefreshTokenTTL(secret []byte, userID int64, tv int64, fid string, ttl time.Duration) string {
 	if fid == "" {
 		fid = TokenHex(16)
 	}
@@ -325,7 +324,14 @@ func CreateRefreshToken(secret []byte, userID int64, tv int64, fid string, refre
 		"tv":  tv,
 		"fid": fid,
 	}
-	return createToken(secret, payload, time.Duration(refreshDays)*24*time.Hour, "refresh")
+	return createToken(secret, payload, ttl, "refresh")
+}
+
+// CreateRefreshToken 对齐 security.create_refresh_token：
+// {sub, tv, fid or 新 token_hex(16)}，TTL REFRESH_TOKEN_EXPIRE_DAYS
+// （env，缺省 30）天。
+func CreateRefreshToken(secret []byte, userID int64, tv int64, fid string, refreshDays int) string {
+	return CreateRefreshTokenTTL(secret, userID, tv, fid, time.Duration(refreshDays)*24*time.Hour)
 }
 
 // EnvInt 对齐 emby_server.env_util.env_int：strip 后 int() 解析，

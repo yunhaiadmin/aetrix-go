@@ -356,6 +356,27 @@ func (s *Server) hRefresh(w http.ResponseWriter, r *http.Request, _ map[string]s
 			return
 		}
 	}
+	// 会话绝对过期：签发时刻 + 绝对 TTL，到期不再续发。
+	// fid 为空的旧令牌本轮跳过检查（轮换后按新 fid 建行，见下）。
+	var absExp time.Time
+	if fid != "" {
+		var ok bool
+		absExp, ok = s.webSessionAbsoluteExpiry(ctx, user, fid, r)
+		if !ok {
+			writeDetail(w, 401, "凭证校验失败，请重新登录")
+			return
+		}
+		if !webauth.NowWall().Before(absExp) {
+			webauth.RevokeFamily(ctx, s.pool, s.revokedFam, fid, user.ID, "session_absolute_expired")
+			if _, err := s.pool.Exec(ctx,
+				`DELETE FROM user_web_sessions WHERE user_id = $1 AND fid = $2`,
+				user.ID, fid); err != nil {
+				s.log.Warn("delete expired web session failed", "user", user.ID, "error", err)
+			}
+			writeDetail(w, 401, "登录已过期，请重新登录")
+			return
+		}
+	}
 	oldJTI, _ := payload["jti"].(string)
 	reuseSuspected := false
 	if oldJTI != "" {
@@ -412,12 +433,17 @@ func (s *Server) hRefresh(w http.ResponseWriter, r *http.Request, _ map[string]s
 	}
 	newFid := fid
 	if newFid == "" {
+		// 旧令牌无 fid：新家族自本轮签发起算绝对过期，并建会话行。
 		newFid = webauth.TokenHex(16)
+		absExp = s.sessionAbsoluteExpiresAt(webauth.NowWall())
+		s.recordWebSession(ctx, user, newFid, requestUserAgent(r), s.authlogClientIP(r))
+	} else {
+		s.touchWebSession(ctx, user.ID, newFid)
 	}
-	s.touchWebSession(ctx, user.ID, newFid)
 	access := webauth.CreateAccessToken(s.secret, user.ID,
 		map[string]any{"username": user.Username}, user.TokenVersion, newFid, s.accessTokenMinutes())
-	refresh := webauth.CreateRefreshToken(s.secret, user.ID, user.TokenVersion, newFid, s.refreshTokenDays())
+	// 新 refresh 令牌的 JWT 有效期不许超过家族绝对到期。
+	refresh := webauth.CreateRefreshTokenTTL(s.secret, user.ID, user.TokenVersion, newFid, s.refreshTokenTTL(absExp))
 	out := newPyObj()
 	out.Set("access_token", access)
 	out.Set("refresh_token", refresh)
