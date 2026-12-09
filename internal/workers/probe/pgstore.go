@@ -281,11 +281,17 @@ func (s *PgStore) Triage(ctx context.Context, chunk int, pause time.Duration) (T
 		}
 		if err == nil {
 			stats.Done += tag.RowsAffected()
+			// L-080：第三步同时收编 probe_status='skipped' 且 shape+missing
+			// 的行。否则占位行先建无路径（triage 扫为 skipped）、后链接文件
+			// 后永困 skipped——第一步只碰 NULL/pending，第二步同理，
+			// ClaimRows 又只取 pending。同事务内第一步刚标 skipped 的行
+			// 必 NOT shape、第二步刚标 done 的行必 NOT missing，与本步
+			// 无交集；已探完的 skipped 行（NOT missing）仍不动。
 			tag, err = tx.Exec(ctx, `
 				UPDATE emby_items
 				SET probe_status = 'pending', probe_priority = $4, probe_next_retry_at = NULL
 				WHERE id >= $2 AND id < $3
-				  AND probe_status IS NULL
+				  AND (probe_status IS NULL OR probe_status = 'skipped')
 				  AND `+shape+`
 				  AND `+missingClause, types, lo, hi, PreprobePriority)
 		}
