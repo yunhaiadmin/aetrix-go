@@ -43,16 +43,28 @@ checkEq('会话时间绝对格式', formatSessionTime('2026-11-18T10:05:00'), '2
 checkEq('空时间不渲染', formatSessionTime(null), '—')
 checkEq('无到期不渲染', formatSessionTime(undefined), '—')
 
-/* ---------- 三筛选计数（媒体客户端只进「全部」） ---------- */
+/* ---------- 五筛选计数（账号安全批 1 收尾：kind 拆分 platform_api_key／danmu） ---------- */
 const items = [
-  { kind: 'web' }, { kind: 'web' }, { kind: 'device' }, { kind: 'danmaku' },
+  { kind: 'web' }, { kind: 'web' }, { kind: 'device' }, { kind: 'platform_api_key' }, { kind: 'danmu' },
 ]
 checkEq('筛选计数', JSON.stringify(sessionFilterCounts(items)),
-  JSON.stringify({ all: 4, web: 2, danmaku: 1 }))
+  JSON.stringify({ all: 5, web: 2, device: 1, platform_api_key: 1, danmu: 1 }))
+checkEq('旧 danmaku 不再计数', JSON.stringify(sessionFilterCounts([{ kind: 'danmaku' }])),
+  JSON.stringify({ all: 1, web: 0, device: 0, platform_api_key: 0, danmu: 0 }))
 
 /* ---------- 面板源码契约 ---------- */
 const panel = readFileSync(join(ROOT, 'src/components/profile/ActiveSessionsPanel.vue'), 'utf8')
-check('面板有三筛选', panel.includes('全部') && panel.includes('网页登录') && panel.includes('弹幕 Token'))
+check('面板有五筛选', panel.includes('全部') && panel.includes('网页登录') && panel.includes('媒体客户端') && panel.includes('平台 API Key') && panel.includes('弹幕 Token'))
+const kindsBlock = panel.slice(panel.indexOf('const presentKinds'), panel.indexOf('const showFilters'))
+check('页签顺序 platform→stream→platform_api_key→danmu',
+  kindsBlock.indexOf("'web'") < kindsBlock.indexOf("'device'")
+  && kindsBlock.indexOf("'device'") < kindsBlock.indexOf("'platform_api_key'")
+  && kindsBlock.indexOf("'platform_api_key'") < kindsBlock.indexOf("'danmu'"))
+check('弹幕 Token 行不显示重命名钮', panel.includes("s.kind !== 'danmu'"))
+check('平台 API Key 行不显示锁定钮', panel.includes('can_lock'))
+check('面板不用旧 danmaku kind', !panel.includes("'danmaku'") && !panel.includes('"danmaku"'))
+check('页签仅 2 种以上类型时显示', panel.includes('showFilters') && panel.includes('presentKinds'))
+check('选中类型无设备时回落到全部', panel.includes("activeFilter.value = 'all'"))
 check('面板有锁定虚线胶囊', panel.includes('已锁定') && panel.includes('未锁定'))
 check('面板调会话聚合接口', panel.includes('sessionsList'))
 const secApi = readFileSync(join(ROOT, 'src/api/security.ts'), 'utf8')

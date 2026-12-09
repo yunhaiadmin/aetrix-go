@@ -36,6 +36,8 @@ var loginReasons = map[string]string{
 	"password_reset_request":       "找回密码申请",
 	"password_reset":               "找回密码重置成功",
 	"password_reset_failed":        "找回密码失败",
+	"telegram_bind":                "Telegram 绑定",
+	"telegram_bind_failed":         "Telegram 绑定失败",
 	"admin_password_change_failed": "管理员修改密码失败",
 	"admin_magic_login":            "管理员免登录链接登录",
 	"admin_magic_login_failed":     "管理员免登录链接失败",

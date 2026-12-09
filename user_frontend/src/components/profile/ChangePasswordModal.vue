@@ -18,7 +18,7 @@
         <p class="acct-hint">验证码会发到你的恢复邮箱 {{ maskedEmail }}，10 分钟内有效。</p>
       </div>
       <div class="acct-field">
-        <label class="acct-label" for="pwd-new">新密码</label>
+        <label class="acct-label" for="pwd-new">新密码（8-64 字节）</label>
         <input id="pwd-new" v-model="form.newPassword" type="password" autocomplete="new-password" />
       </div>
       <div class="acct-field">
@@ -53,6 +53,7 @@ import AxCodeInput from '@/components/ax/AxCodeInput.vue'
 import { toastCopy } from '@/constants/toastMessages'
 import { toUserMessage } from '@/utils/toUserMessage'
 import { maskEmail } from '@/utils/maskEmail'
+import { passwordByteLength } from '@/utils/passwordBytes'
 import '../../styles/modal-glass.css'
 
 const props = defineProps<{ open: boolean }>()
@@ -164,8 +165,14 @@ async function submit() {
     error.value = '请填写完整'
     return
   }
-  if (newPassword.length < 8 || newPassword.length > 64) {
-    error.value = '新密码要 8-64 位'
+  // 新密码 8–64 字节按 UTF-8 字节计（量测 §11-4），无复杂度要求
+  const newLen = passwordByteLength(newPassword)
+  if (newLen < 8) {
+    error.value = '密码至少 8 字节'
+    return
+  }
+  if (newLen > 64) {
+    error.value = '密码最多 64 字节'
     return
   }
   if (newPassword !== confirmPassword) {

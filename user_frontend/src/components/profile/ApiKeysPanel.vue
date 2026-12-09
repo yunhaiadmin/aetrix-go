@@ -13,11 +13,6 @@
       <span class="ak-count">{{ apiKeys.length }} 个</span>
     </div>
     <div v-if="panelOpen" class="sec-block">
-      <p class="sec-note">
-        API Key 拥有平台接口权限（当前可调账户信息只读接口），请像密码一样保管。
-        有效期 {{ apiKeyValidityDays }} 天，到期自动失效。
-        <template v-if="!apiKeyCanCreate">创建前必须先启用动态验证码或添加一枚 Passkey。</template>
-      </p>
       <div v-for="k in apiKeys" :key="k.id" class="sec-row">
         <div class="sec-main">
           <span class="sec-name">{{ k.name }}</span>
@@ -37,23 +32,43 @@
           {{ pendingKeyDelete === k.id ? '确认撤销' : '撤销' }}
         </button>
       </div>
-      <div v-if="newKeyPlaintext" class="sec-once">
-        <p class="sec-once-title">新 Key 已生成——只显示这一次，关掉就再也看不到：</p>
-        <code class="sec-once-code">{{ newKeyPlaintext }}</code>
-        <AxCopyButton class="v4-mini-btn" silent :text="newKeyPlaintext" label="新密钥" done-text="已复制" @copied="onKeyCopied">复制</AxCopyButton>
+
+      <!-- 已创建态（量测 §8.8）：成功提示＋warning＋令牌盒＋复制＋我已安全保存 -->
+      <div v-if="newKeyPlaintext" class="ak-created">
+        <p class="ak-success">API Key 已创建</p>
+        <p class="ak-warning">请立即保存此 API Key。关闭窗口后将无法再次查看完整内容。</p>
+        <div class="ak-token-box">
+          <code class="ak-token">{{ newKeyPlaintext }}</code>
+          <AxCopyButton class="v4-mini-btn" silent :text="newKeyPlaintext" label="API Key" done-text="已复制" @copied="onKeyCopied">复制</AxCopyButton>
+        </div>
+        <div class="ak-created-foot">
+          <button type="button" class="v4-mini-btn ak-save-btn" @click="newKeyPlaintext = ''">我已安全保存</button>
+        </div>
       </div>
-      <div class="sec-form-row">
-        <input
-          v-model="newKeyName"
-          class="sec-input"
-          maxlength="64"
-          placeholder="Key 名称（如：我的脚本）"
-          :disabled="!apiKeyCanCreate"
-        />
-        <button type="button" class="v4-mini-btn" :disabled="busy || !apiKeyCanCreate" @click="createApiKey">
-          {{ busy ? '创建中…' : '创建 API Key' }}
-        </button>
-      </div>
+
+      <!-- 门禁（量测 §8.8 三档）：未满足前置时只显示红色 danger 提示，
+           无输入字段、无确认按钮；满足前置时进创建 -->
+      <template v-else>
+        <p v-if="!hasEmail" class="ak-danger">请先绑定邮箱，才能创建 API Key。</p>
+        <p v-else-if="!apiKeyCanCreate" class="ak-danger">请先绑定动态验证码或 Passkey，再创建 API Key。</p>
+        <div v-else class="ak-create">
+          <label class="ak-field-label" for="ak-name">API Key 名称</label>
+          <input
+            id="ak-name"
+            v-model="newKeyName"
+            class="sec-input"
+            maxlength="64"
+            placeholder="例如：家庭自动化"
+          />
+          <p class="ak-helper">使用容易识别的名称，便于稍后单独撤销</p>
+          <p class="ak-info">创建后权限与当前平台账号一致，并在一年后自动失效。</p>
+          <div class="ak-create-foot">
+            <button type="button" class="v4-mini-btn ak-create-btn" :disabled="busy" @click="createApiKey">
+              {{ busy ? '创建中…' : '创建 API Key' }}
+            </button>
+          </div>
+        </div>
+      </template>
       <p v-if="apiKeyError" class="sec-err">{{ apiKeyError }}</p>
     </div>
   </div>
@@ -81,7 +96,9 @@ const { overview, busy, loadOverview } = useSecurityOverview()
 
 const apiKeys = computed<PlatformApiKeyItem[]>(() => overview.value?.api_keys.items ?? [])
 const apiKeyCanCreate = computed(() => overview.value?.api_keys.can_create ?? false)
-const apiKeyValidityDays = computed(() => overview.value?.api_keys.validity_days ?? 365)
+// 门禁分档（量测 §8.8）：后端 overview 已下发 has_recovery_email；
+// 字段缺失（旧部署）时按有邮箱处理，只落强因子档，不误报无邮箱档。
+const hasEmail = computed(() => overview.value?.has_recovery_email !== false)
 
 // 默认折叠：友站首屏只露创建胶囊（S-2），点开展开 Key 列表与创建表单；
 // 此前默认展开（拆分前 Key 列表与创建表单常显），现按友站收起。
@@ -108,7 +125,8 @@ async function createApiKey() {
 }
 
 function onKeyCopied(ok: boolean) {
-  if (ok) toast.success('已复制，请妥善保存')
+  // 复制 toast exactly「API Key 已复制」（不用通用复制句式）
+  if (ok) toast.success('API Key 已复制')
   else toast.error('复制失败，请手动选中复制')
 }
 
@@ -167,24 +185,98 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 .sec-block { padding: 6px 14px 14px; }
-.sec-note {
-  margin: 6px 0 10px;
-  font-size: 12.5px;
+/* 门禁 danger 提示（量测 §8.8）：只显示本行，无输入字段、无确认按钮 */
+.ak-danger {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 92, 108, 0.3);
+  background: rgba(255, 92, 108, 0.08);
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.6;
+}
+/* 已创建态（量测 §8.8） */
+.ak-created { margin: 10px 0; }
+.ak-success {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(61, 220, 151, 0.3);
+  background: rgba(61, 220, 151, 0.08);
+  color: var(--au-success, #3ddc97);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.ak-warning {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 193, 101, 0.35);
+  background: rgba(245, 193, 101, 0.08);
+  color: var(--au-warning, #b97f1e);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.ak-token-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper2);
+}
+.ak-token {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  word-break: break-all;
+  color: var(--ink);
+}
+.ak-created-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+/* 创建表单（量测 §8.8） */
+.ak-create { margin: 10px 0; }
+.ak-create .sec-input { width: 100%; box-sizing: border-box; }
+.ak-field-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.ak-helper {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.33;
+  color: var(--ink2);
+}
+.ak-info {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper2);
+  font-size: 13px;
   line-height: 1.6;
   color: var(--ink2);
 }
+.ak-create-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.ak-create-btn, .ak-save-btn { min-width: 112px; justify-content: center; }
 .sec-err {
   margin: 8px 0 0;
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--red);
-}
-.sec-form-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  flex-wrap: wrap;
 }
 .sec-input {
   flex: 1;
@@ -251,19 +343,4 @@ onMounted(() => {
   cursor: pointer;
 }
 .v4-mini-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.sec-once {
-  margin: 10px 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--paper-r-sm, 8px);
-  background: var(--paper2);
-}
-.sec-once-title { margin: 0 0 8px; font-size: 12.5px; color: var(--ink2); }
-.sec-once-code {
-  display: block;
-  margin-bottom: 10px;
-  font-size: 13px;
-  word-break: break-all;
-  color: var(--ink);
-}
 </style>

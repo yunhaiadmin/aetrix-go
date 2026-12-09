@@ -3,12 +3,14 @@
  * - parseUserAgent：UA → 系统 / 浏览器 / 设备形态（行头行展示用）；
  * - formatSessionTime：ISO 时间 → 绝对格式 YYYY-MM-DD HH:mm（友站口径，
  *   最近活动与到期均用此格式，不用「x 分钟前」）；
- * - sessionFilterCounts：三筛选计数（媒体客户端只进「全部」）。
+ * - sessionFilterCounts：五筛选计数（全部／网页登录／媒体客户端／平台 API Key／
+ *   弹幕 Token；账号安全批 1 收尾：后端 kind 已拆分，user_platform_api_keys
+ *   行为 platform_api_key、danmu_api_tokens 行为 danmu，旧 danmaku kind 不再出现）。
  * 纯函数无副作用，供 tests/activeSessions.test.mjs 真执行。
  */
 import { parseServerTime } from './serverTime.ts'
 
-export type SessionKind = 'web' | 'device' | 'danmaku'
+export type SessionKind = 'web' | 'device' | 'platform_api_key' | 'danmu'
 
 export interface ParsedUserAgent {
   os: string
@@ -47,7 +49,9 @@ export function formatSessionTime(iso: string | null | undefined): string {
 export interface SessionFilterCounts {
   all: number
   web: number
-  danmaku: number
+  device: number
+  platform_api_key: number
+  danmu: number
 }
 
 export function sessionFilterCounts(
@@ -56,6 +60,8 @@ export function sessionFilterCounts(
   return {
     all: items.length,
     web: items.filter((it) => it.kind === 'web').length,
-    danmaku: items.filter((it) => it.kind === 'danmaku').length,
+    device: items.filter((it) => it.kind === 'device').length,
+    platform_api_key: items.filter((it) => it.kind === 'platform_api_key').length,
+    danmu: items.filter((it) => it.kind === 'danmu').length,
   }
 }
