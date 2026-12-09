@@ -85,11 +85,13 @@ func TestTmdbPlanNFOMissingPremiereDate(t *testing.T) {
 	}
 
 	// 已有 premiere_date：不取（不为已填好的行烧 TMDB）。
+	// 2026-12-09 播出平台 PR-2：剧的“填好”含 networks。
 	withDate := map[string]any{}
 	for k, v := range base {
 		withDate[k] = v
 	}
 	withDate["premiere_date"] = time.Date(2020, 1, 15, 0, 0, 0, 0, time.Local)
+	withDate["networks"] = "HBO"
 	it = legfixItem(withDate)
 	plan = env.tmdbPlan(ctx, it, nfo, "series", false)
 	if plan.Op != "none" {

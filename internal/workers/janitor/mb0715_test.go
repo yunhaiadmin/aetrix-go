@@ -45,7 +45,7 @@ func mbJanitorStore(t *testing.T) (*PgStore, *pgxpool.Pool) {
 			updated_at timestamp DEFAULT now());
 		CREATE TABLE emby_items (
 			id bigint PRIMARY KEY, item_type text, series_id bigint,
-			genres text, studios text, tags text, platforms text,
+			genres text, studios text, tags text, platforms text, networks text,
 			date_added timestamp, last_content_added_at timestamp,
 			date_modified timestamp, deleted_at timestamp);
 		CREATE TABLE emby_item_facets (
@@ -120,8 +120,8 @@ func TestMB15FacetsResyncModifiedCatchesPostWatermarkEdits(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	_, err = pool.Exec(ctx, `
-		INSERT INTO emby_items (id, item_type, genres, date_modified) VALUES
-			(5, 'movie', '新类,剧情', $1)`, recent)
+		INSERT INTO emby_items (id, item_type, genres, networks, date_modified) VALUES
+			(5, 'movie', '新类,剧情', 'HBO', $1)`, recent)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -158,6 +158,25 @@ func TestMB15FacetsResyncModifiedCatchesPostWatermarkEdits(t *testing.T) {
 	}
 	if len(vals) != 2 || vals[0] != "剧情" || vals[1] != "新类" {
 		t.Fatalf("facets 应同步为 [剧情 新类]，实得 %v", vals)
+	}
+	// 2026-12-09 播出平台 PR-2：networks 列同轮同步为
+	// kind='network' 的 facet 行（/Studios 分面就绪路径的来源）。
+	rows, err = pool.Query(ctx, `
+		SELECT value FROM emby_item_facets WHERE item_id = 5 AND kind = 'network' ORDER BY value`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var netVals []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		netVals = append(netVals, v)
+	}
+	if len(netVals) != 1 || netVals[0] != "HBO" {
+		t.Fatalf("network facets 应同步为 [HBO]，实得 %v", netVals)
 	}
 	// 窗口退出：把该行 date_modified 推到水位回叠窗口之外
 	// （水位=recent、回叠 10 分钟），再跑一轮应无候选。

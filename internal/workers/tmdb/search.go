@@ -574,3 +574,30 @@ func StudiosFromDetails(data map[string]any) []string {
 	}
 	return out
 }
+
+// NetworksFromDetails 从详情载荷提取播出网络名
+// （networks[].name）：strip、去空、去重保序，与
+// StudiosFromDetails 同口径。TMDB 详情里 networks 只有电视剧
+// 才有（电影详情无该字段），缺字段即空，不算异常；数量不设
+// 上限（落库侧按整名粒度截断总长）。
+func NetworksFromDetails(data map[string]any) []string {
+	if data == nil {
+		return nil
+	}
+	raw, _ := data["networks"].([]any)
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range raw {
+		nm, ok := n.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := nm["name"].(string)
+		name = strings.TrimSpace(name)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}

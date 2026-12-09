@@ -258,14 +258,18 @@ func (e *Env) FetchPre(ctx context.Context, it *Item, sc *ScanContext, sf *ScanF
 
 // wantDetailsForNFO 是 NFO 分支的详情取数决策（tmdbPlan 与
 // fetchPostMain 单条回退共用）：修复请求 / 缺海报 / 缺播出日期 /
-// 缺 studios 任一成立就要取详情。studios 一项是 2026-12-09
-// 残留修复补的：此前只认前三项，海报与播出日期齐全的 NFO 行
-// 计划为 none、详情永不取，回填翻队也白跑（与 #187 修的
-// premiere_date 断腿同款——那次只补了日期，漏了 studios）。
+// 缺 studios / 缺 networks（仅剧）任一成立就要取详情。studios
+// 一项是 2026-12-09 残留修复补的：此前只认前三项，海报与播出
+// 日期齐全的 NFO 行计划为 none、详情永不取，回填翻队也白跑
+// （与 #187 修的 premiere_date 断腿同款——那次只补了日期，
+// 漏了 studios）。networks 一项是 2026-12-09 播出平台 PR-2
+// 补的：同款断腿，缺 networks 的剧同样计划为 none、详情永不
+// 取。电影不认 networks（详情天生无该字段）。
 func wantDetailsForNFO(it *Item, needsRepair bool) bool {
 	return needsRepair || !it.HasPoster() ||
 		it.TimePtr("premiere_date") == nil ||
-		strings.TrimSpace(it.Str("studios")) == ""
+		strings.TrimSpace(it.Str("studios")) == "" ||
+		networksMissing(it)
 }
 
 // tmdbPlanFor 是 _tmdb_plan_for_item（纯规划；别名索引走进程内缓存）。
@@ -296,7 +300,9 @@ func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string,
 		// 再被降级从严＋复核门连详情一起丢弃）。已存 id 优先于
 		// alias（alias 是给未绑定条目找 id 的）。与 NFO 分支同一
 		// wantDetails 条件；已绑且已填好的行直接 none，不烧 TMDB。
-		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil
+		// networks 一项是 2026-12-09 播出平台 PR-2 补的（仅剧）：
+		// 缺 networks 的剧同样要取详情，否则 networks 回填翻队白跑。
+		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it)
 		if wantDetails && e.tmdbConfigured(ctx) {
 			return &tmdbPlan{Op: "details", TMDBID: storedID, Why: "stored", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
 		}
@@ -622,7 +628,10 @@ func (e *Env) fetchPostMain(ctx context.Context, it *Item, f *Fetched, tc *tmdbC
 		// 跳过 alias/search，取不到（404 得 nil）才落回现有流程。
 		storedDone := false
 		if storedID := it.TmdbID(); storedID != "" {
-			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil
+			// networks 一项是 2026-12-09 播出平台 PR-2 补的（仅剧，
+			// 与 tmdbPlan stored 分支同决策）：缺 networks 的剧
+			// 同样要取详情，否则 networks 回填翻队白跑。
+			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil || networksMissing(it)
 			if wantDetails {
 				_, det, err := e.tmdbWork(ctx, false, "", nil, kind, storedID, true, lib.MetaLang)
 				if err != nil {

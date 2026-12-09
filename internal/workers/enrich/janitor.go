@@ -888,6 +888,109 @@ func (e *Env) StudiosBackfillRecovery(ctx context.Context) int {
 	return rescued + n
 }
 
+// networksBackfillKey 是 networks 存量回填的 id 水位键
+// （system_configs）：只前进不后退，每条候选至多被本通道翻
+// 一次；运维把该键置 0 可整表重跑一轮。
+const networksBackfillKey = "networks_backfill_max_id"
+
+// networksBackfillBatch 是单轮回捞上限（与 studios 的 2000
+// 同口径）：翻 pending 后由认领批（ENRICH_BATCH）与 TMDB
+// 客户端限流自然定速，本处不再另造节流。
+const networksBackfillBatch = 2000
+
+// ensureNetworksColumn 幂等建 networks 列（与迁移文件逐字
+// 同步；失败只记日志，不挡 janitor——读侧 SQL 在该列缺失时
+// 会报错重试，建行与回填在列就绪后下一轮接上）。
+func (e *Env) ensureNetworksColumn(ctx context.Context) {
+	if e.Pool == nil {
+		return
+	}
+	if _, err := e.Pool.Exec(ctx, `
+		ALTER TABLE emby_items
+		ADD COLUMN IF NOT EXISTS networks text`); err != nil {
+		e.Log.Error("networks ensure 列失败", "error", err)
+	}
+}
+
+// NetworksBackfillRecovery 是 2026-12-09 播出平台 PR-2 的存量
+// 回填通道，与 StudiosBackfillRecovery 同构。病根：TMDB
+// networks 此前从不落库，存量里「有 tmdb_id、networks 为空」
+// 的 done 剧靠本通道按 id 水位分批翻回 pending，让常规
+// enrich 一轮把网络名只填空写回（取数决策 wantDetailsForNFO
+// 与落库门 detailsNeededFor 均已含 networks 缺失（仅剧）；
+// 写入 FillNetworks 与两段式 ApplyFill）。
+// 写回经 SaveItem bump date_modified，facet 同步（janitor 的
+// FacetsResyncModified 按 date_modified 水位重扫分类列）随之
+// 重建 kind='network' 的 facet 行，无需另加触发点。
+//
+// 只翻剧：电影详情天生无 networks 字段，翻了也白跑。
+// 开关 enrich_networks_backfill 默认关：上线后由运维置 1 触发，
+// 按「networks 有值条数 / network facet 行数」前后计数验收。
+// 水位与翻状态同事务提交：TMDB 侧确无网络的条目也只会被翻
+// 一次，不会轮轮重捞烧配额；翻状态的 UPDATE 再叠一层
+// done+networks 空的守卫，水位万一回退也不会重复翻已入队条目。
+// 不自动复位水位：水位已过、优先级已复位 0 的 stranded 行，
+// 由运维把 networks_backfill_max_id 置 0 重跑一轮兜底（与
+// studios / 播出日期回填同口径）。
+// 无自愈腿：networks 列是新列，不存在水位之下被 SuppressFlood
+// 吃掉的旧受害行；翻队统一打 -10，SuppressFlood 已跳过
+// -10/-20，不动它。
+func (e *Env) NetworksBackfillRecovery(ctx context.Context) int {
+	if e.Sys == nil || !e.Tuning.Flag(ctx, "enrich_networks_backfill") {
+		return 0
+	}
+	e.ensureNetworksColumn(ctx)
+	var watermark int64
+	if raw, err := e.Sys.Get(ctx, networksBackfillKey, "0"); err == nil {
+		watermark, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	}
+	cands := e.scanRescueCands(ctx, `
+		SELECT id, COALESCE(name,''), production_year, item_type
+		FROM emby_items
+		WHERE id > $1 AND enrich_status='done' AND deleted_at IS NULL
+		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
+		  AND manual_unbound IS NOT TRUE
+		  AND item_type = 'series'
+		  AND tmdb_id IS NOT NULL AND btrim(tmdb_id) <> ''
+		  AND (networks IS NULL OR btrim(networks) = '')
+		ORDER BY id ASC LIMIT $2`, watermark, networksBackfillBatch)
+	if len(cands) == 0 {
+		return 0
+	}
+	ids := make([]int64, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.id)
+	}
+	tx, err := e.Pool.Begin(ctx)
+	if err != nil {
+		return 0
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
+			enrich_next_retry_at=NULL, enrich_priority=-10
+		WHERE id = ANY($1) AND enrich_status='done'
+		  AND (networks IS NULL OR btrim(networks)='')`, ids)
+	if err != nil {
+		return 0
+	}
+	if err := e.Sys.SetTx(ctx, tx, networksBackfillKey,
+		strconv.FormatInt(ids[len(ids)-1], 10),
+		"networks 存量回填 id 水位（enrich janitor）"); err != nil {
+		return 0
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0
+	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		e.Log.Info("enrich networks 存量回填入队", "n", n,
+			"watermark", ids[len(ids)-1])
+		e.invalidateSearchCache(ctx, cands)
+	}
+	return n
+}
+
 // airdateBackfillKey 是播出日期存量回填的 id 水位键
 // （system_configs）：只前进不后退；运维把该键置 0 可整表重跑一轮。
 const airdateBackfillKey = "airdate_backfill_max_id"
@@ -1168,6 +1271,12 @@ func (e *Env) JanitorRound(ctx context.Context, round int64) {
 			defer func() { _ = recover() }()
 			if n := e.StudiosBackfillRecovery(ctx); n > 0 {
 				e.Log.Info("enrich janitor studios 回填", "n", n)
+			}
+		}()
+		func() {
+			defer func() { _ = recover() }()
+			if n := e.NetworksBackfillRecovery(ctx); n > 0 {
+				e.Log.Info("enrich janitor networks 回填", "n", n)
 			}
 		}()
 		func() {

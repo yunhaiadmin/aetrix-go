@@ -815,6 +815,9 @@ func fillCandidates(f *Fetched) map[string]any {
 	if names := tmdb.StudiosFromDetails(details); len(names) > 0 {
 		out["studios"] = joinStudios(names)
 	}
+	if names := tmdb.NetworksFromDetails(details); len(names) > 0 {
+		out["networks"] = joinNetworks(names)
+	}
 	return out
 }
 
@@ -966,7 +969,7 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 	}
 	var filled []string
 	candidates := fillCandidates(f)
-	for _, field := range []string{"overview", "community_rating", "genres", "studios"} {
+	for _, field := range []string{"overview", "community_rating", "genres", "studios", "networks"} {
 		v, ok := candidates[field]
 		if !ok {
 			continue
@@ -981,6 +984,8 @@ func (e *Env) ApplyFill(ctx context.Context, q Querier, it *Item, f *Fetched, de
 			it.SetGenres(v.(string))
 		case "studios":
 			it.Set("studios", v.(string))
+		case "networks":
+			it.Set("networks", v.(string))
 		case "community_rating":
 			if fv := mFloatVal(v); fv != nil {
 				it.SetRating(*fv)

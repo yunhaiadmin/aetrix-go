@@ -104,6 +104,48 @@ func FillStudios(it *Item, data map[string]any) bool {
 	return true
 }
 
+// joinNetworks 网络名拼接：与 joinStudios 同口径（裸逗号连接，
+// 总长按整名粒度钳 500，不切半个网络名——networks 是 facet
+// 来源，半截名会变成假平台）。
+func joinNetworks(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	joined := names[0]
+	for _, n := range names[1:] {
+		if len(joined)+1+len(n) > 500 {
+			break
+		}
+		joined += "," + n
+	}
+	return joined
+}
+
+// networksMissing 是 networks 缺失判定（仅剧）：TMDB 详情里
+// networks 只在电视剧详情里有，电影详情天生无该字段——电影
+// 的 networks 空是正常态，绝不能算缺失（否则每部电影每轮
+// 都取详情烧配额）。单集/季亦不认（网络是剧级属性）。
+func networksMissing(it *Item) bool {
+	return it.Str("item_type") == "series" &&
+		strings.TrimSpace(it.Str("networks")) == ""
+}
+
+// FillNetworks 把详情的播出网络落 networks（只填空，绝不覆盖
+// 已有值）。电影详情无 networks 字段时不写（空是正常态）。
+// networks 绝不许写进 studios 列，studios 语义一字不改。
+// 返回是否写入。
+func FillNetworks(it *Item, data map[string]any) bool {
+	if data == nil || strings.TrimSpace(it.Str("networks")) != "" {
+		return false
+	}
+	names := tmdb.NetworksFromDetails(data)
+	if len(names) == 0 {
+		return false
+	}
+	it.Set("networks", joinNetworks(names))
+	return true
+}
+
 // ApplyTmdbDetails 把详情落到条目（apply_details，只补缺项）。
 func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]any) {
 	if data == nil {
@@ -120,6 +162,7 @@ func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]an
 		}
 	}
 	FillStudios(it, data)
+	FillNetworks(it, data)
 	imdb := mStr(mMap(data, "external_ids"), "imdb_id")
 	if imdb == "" {
 		imdb = mStr(data, "imdb_id")
