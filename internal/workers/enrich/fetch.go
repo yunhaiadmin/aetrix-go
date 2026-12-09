@@ -120,7 +120,7 @@ type folderCandidate struct {
 type tmdbPlan struct {
 	Op             string // details|search|none
 	TMDBID         string
-	Why            string // nfo|alias
+	Why            string // nfo|alias|stored
 	Kind           string
 	Name           string
 	Year           *int
@@ -277,6 +277,20 @@ func (e *Env) tmdbPlan(ctx context.Context, it *Item, nfo *NFOData, kind string,
 		}
 		return &tmdbPlan{Op: "none"}
 	}
+	if storedID := it.TmdbID(); storedID != "" && (kind == "series" || kind == "movie") {
+		// 已存 id 分支（2026-12-09 日历断腿第二修）：rclone 挂载
+		// 拿不到 NFO（LocalDir 只给 local 挂载设），NFO 分支是死
+		// 代码；已绑定条目缺详情时直接按存的 id 取详情，不走按名
+		// 搜索（搜索会命中错误 id，如“七宗罪”存 807、搜中 71018，
+		// 再被降级从严＋复核门连详情一起丢弃）。已存 id 优先于
+		// alias（alias 是给未绑定条目找 id 的）。与 NFO 分支同一
+		// wantDetails 条件；已绑且已填好的行直接 none，不烧 TMDB。
+		wantDetails := needsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil
+		if wantDetails && e.tmdbConfigured(ctx) {
+			return &tmdbPlan{Op: "details", TMDBID: storedID, Why: "stored", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
+		}
+		return &tmdbPlan{Op: "none"}
+	}
 	if e.tmdbConfigured(ctx) && (kind == "series" || kind == "movie") {
 		if aliasID := e.aliasTMDBID(ctx, name); aliasID != "" {
 			return &tmdbPlan{Op: "details", TMDBID: aliasID, Why: "alias", Kind: kind, Name: name, Year: year, Lang: lib.MetaLang}
@@ -418,6 +432,15 @@ func (e *Env) applyTMDBPlanResult(ctx context.Context, f *Fetched, it *Item, pla
 	}
 	switch {
 	case plan.Op == "details" && plan.Why == "nfo":
+		f.TMDBDetails = bo.Details
+	case plan.Op == "details" && plan.Why == "stored":
+		// 已存 id：必须自己置 TMDBID（NFO 分支不置是因为
+		// FetchPre 已置过）。置后 gateCand == existing、
+		// isNew=false，绑定复核门直接放行；无 hit，降级从严
+		// 不拦截。详情取不到（404）时不接 alias 的 stale 回退
+		//（与 NFO 一致）：回落按名搜索正是错误命中的来源，
+		// 宁可本轮无详情，不绑错身份。
+		f.TMDBID = plan.TMDBID
 		f.TMDBDetails = bo.Details
 	case plan.Op == "details" && plan.Why == "alias":
 		e.noteStage("enrich_alias_hit", 1)
@@ -584,36 +607,56 @@ func (e *Env) fetchPostMain(ctx context.Context, it *Item, f *Fetched, tc *tmdbC
 			f.TMDBDetails = det
 		}
 	} else if e.tmdbConfigured(ctx) && (kind == "series" || kind == "movie") {
-		if aliasID := e.aliasTMDBID(ctx, it.Name()); aliasID != "" {
-			e.noteStage("enrich_alias_hit", 1)
-			_, det, err := e.tmdbWork(ctx, false, "", nil, kind, aliasID, true, lib.MetaLang)
-			if err != nil {
-				return fail(err)
+		// 已存 id 分支（2026-12-09 日历断腿第二修，与 tmdbPlan
+		// stored 分支同决策）：先按存的 id 直接取详情；取到则
+		// 跳过 alias/search，取不到（404 得 nil）才落回现有流程。
+		storedDone := false
+		if storedID := it.TmdbID(); storedID != "" {
+			wantDetails := tc.NeedsRepair || !it.HasPoster() || it.TimePtr("premiere_date") == nil
+			if wantDetails {
+				_, det, err := e.tmdbWork(ctx, false, "", nil, kind, storedID, true, lib.MetaLang)
+				if err != nil {
+					return fail(err)
+				}
+				if det != nil {
+					f.TMDBID = storedID
+					f.TMDBDetails = det
+					storedDone = true
+				}
 			}
-			if det == nil {
-				e.noteStage("enrich_alias_stale", 1)
-				e.Log.Warn("alias tmdb_id stale (TMDB 404), fallback to search",
-					slog.String("tmdb_id", aliasID), slog.String("name", it.Name()))
-				hit, det2, err := e.tmdbWork(ctx, true, it.Name(), it.Year(), kind, "", true, lib.MetaLang)
+		}
+		if !storedDone {
+			if aliasID := e.aliasTMDBID(ctx, it.Name()); aliasID != "" {
+				e.noteStage("enrich_alias_hit", 1)
+				_, det, err := e.tmdbWork(ctx, false, "", nil, kind, aliasID, true, lib.MetaLang)
+				if err != nil {
+					return fail(err)
+				}
+				if det == nil {
+					e.noteStage("enrich_alias_stale", 1)
+					e.Log.Warn("alias tmdb_id stale (TMDB 404), fallback to search",
+						slog.String("tmdb_id", aliasID), slog.String("name", it.Name()))
+					hit, det2, err := e.tmdbWork(ctx, true, it.Name(), it.Year(), kind, "", true, lib.MetaLang)
+					if err != nil {
+						return fail(err)
+					}
+					f.TMDBHit = hit
+					if hit != nil && idStr(hit["id"]) != "" {
+						f.TMDBID = idStr(hit["id"])
+					}
+					f.TMDBDetails = det2
+				} else {
+					f.TMDBID = aliasID
+					f.TMDBDetails = det
+				}
+			} else {
+				hit, det, err := e.tmdbWork(ctx, true, it.Name(), it.Year(), kind, it.TmdbID(), true, lib.MetaLang)
 				if err != nil {
 					return fail(err)
 				}
 				f.TMDBHit = hit
-				if hit != nil && idStr(hit["id"]) != "" {
-					f.TMDBID = idStr(hit["id"])
-				}
-				f.TMDBDetails = det2
-			} else {
-				f.TMDBID = aliasID
 				f.TMDBDetails = det
 			}
-		} else {
-			hit, det, err := e.tmdbWork(ctx, true, it.Name(), it.Year(), kind, it.TmdbID(), true, lib.MetaLang)
-			if err != nil {
-				return fail(err)
-			}
-			f.TMDBHit = hit
-			f.TMDBDetails = det
 		}
 	}
 
