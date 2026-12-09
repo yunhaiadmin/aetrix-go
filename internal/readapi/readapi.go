@@ -29,6 +29,7 @@ import (
 	"github.com/liuzl/gocc"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -36,7 +37,8 @@ import (
 )
 
 // identityClauseSQL 是 identity_gate.identity_clause 的物化列口径。
-const identityClauseSQL = `((item_type IN ('movie','series','season','episode') AND has_identity IS TRUE) OR item_type NOT IN ('movie','series','season','episode'))`
+// 单源在 internal/dedup（IdentityClauseSQL），此处只留别名。
+const identityClauseSQL = dedup.IdentityClauseSQL
 
 // httpError 对齐 FastAPI HTTPException：{"detail": ...}。
 type httpError struct {

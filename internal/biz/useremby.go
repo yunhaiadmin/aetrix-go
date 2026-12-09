@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/browseproj"
 )
 
 // 本文件是用户端自建 Emby 接口的移植：Python
@@ -3003,6 +3004,18 @@ func (s *Server) ensureCalendarPremiereIndex(ctx context.Context) error {
 func (s *Server) ensureAnnouncedColumn(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`)
 	return err
+}
+
+// ensureBrowseProjectionTables 幂等建浏览投影四张表＋补种算法版
+// 本键（2026-12-09 列表投影 PR-1，影子投影只写不对读）。
+// 与 ensureCalendarPremiereIndex / ensureAnnouncedColumn 同口径：
+// 失败只记日志不挡启动。存档见 deploy/migrations/
+// 20261209_browse_projection.sql，两处须同步。
+func (s *Server) ensureBrowseProjectionTables(ctx context.Context) error {
+	if err := browseproj.EnsureTables(ctx, s.pool); err != nil {
+		return err
+	}
+	return browseproj.EnsureAlgoVersion(ctx, s.pool)
 }
 
 // hUserEmbyCalendar 对齐 GET /api/user/emby/calendar。

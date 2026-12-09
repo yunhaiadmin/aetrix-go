@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 )
 
 // 本文件是 dedup.py / search.py / title_beautify.py / filename_meta.py
@@ -28,55 +30,22 @@ func md5hex(s string) string {
 
 // ---- dedup.normalize_name ----
 
-var trailingYearRe = regexp.MustCompile(`[(（\[【［]\s*(19|20)\d{2}\s*$`)
-
-// normalizeName 对齐 dedup.normalize_name：NFKC、小写、剥行尾未闭合
-// 年份后缀、去全部非字母数字字符。
+// normalizeName 对齐 dedup.normalize_name。
+// 单源在 internal/dedup.NormalizeName，此处只留薄包装（调用方众多）。
 func normalizeName(name string) string {
-	if name == "" {
-		return ""
-	}
-	s := norm.NFKC.String(name)
-	s = strings.ToLower(s)
-	s = trailingYearRe.ReplaceAllString(s, "")
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return dedup.NormalizeName(name)
 }
 
 // dedupKey 对齐 dedup.dedup_key（仅 movie/series）：返回键与是否参与。
+// 单源在 internal/dedup.KeyFor，此处只留薄包装。
 func dedupKey(it *Item) (string, bool) {
-	if it.ItemType != "movie" && it.ItemType != "series" {
-		return "", false
-	}
-	lib := intVal(it.LibraryID)
-	if tmdb := strings.TrimSpace(strVal(it.TmdbID)); tmdb != "" {
-		return "lib" + strconv.FormatInt(lib, 10) + "|" + it.ItemType + "|tmdb|" + tmdb, true
-	}
-	normName := normalizeName(strVal(it.Name))
-	if normName == "" {
-		return "", false
-	}
-	return "lib" + strconv.FormatInt(lib, 10) + "|" + it.ItemType + "|name|" +
-		normName + "|" + strconv.FormatInt(intVal(it.ProductionYear), 10), true
+	return dedup.KeyFor(it.LibraryID, it.ItemType, it.TmdbID, it.Name, it.ProductionYear)
 }
 
 // isBoundRow 对齐 identity_gate.is_bound_row（movie/series 口径）。
+// 单源在 internal/dedup.IsBound，此处只留薄包装。
 func isBoundRow(it *Item) bool {
-	if strings.TrimSpace(strVal(it.TmdbID)) != "" || strings.TrimSpace(strVal(it.ImdbID)) != "" {
-		return true
-	}
-	ext := externalIDsMap(it)
-	for _, k := range []string{"tmdb", "imdb", "douban", "bangumi", "anilist", "tvmaze", "tvdb"} {
-		if v, ok := ext[k]; ok && strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
+	return dedup.IsBound(it.TmdbID, it.ImdbID, it.ExternalIDs)
 }
 
 // externalIDsMap 对齐 identity_gate._external_ids_map：JSON 对象解析，
