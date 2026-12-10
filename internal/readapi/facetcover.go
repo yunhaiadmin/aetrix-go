@@ -189,18 +189,81 @@ func (s *Server) FacetCoversFor(ctx context.Context, kind string, names []string
 // facetCoverNameHits 按 facetCondition 的匹配规则（小写相等
 // 或包含）把 wanted 名映射到关联表值；空名跳过（facetCondition
 // 同口径）。返回的 value 保持原大小写（EXISTS 按原值匹配）。
+// 映射内每个 wanted 的 value 列表保持 values 原序；wanted 里
+// 的重复名（含仅大小写不同的重复）与旧实现同口径各得一份。
+//
+// 算法（批 2 补修）：旧实现对每对 (wanted, value) 都算一次
+// strings.ToLower + Contains，n=16,064 时 2.58 亿对比较、本机
+// 实测 31–45 秒。改为子串枚举：每个 value 只算一次小写，枚举
+// 其全部字节子串、在 wanted 小写表里查命中。UTF-8 自同步：
+// 有效 UTF-8 串的首字节恒为起始字节，字节子串里切半个 rune 的
+// 无效片段不可能等于任一 wanted 小写串，故枚举与 Contains 逐字
+// 等价；同一 value 的重复子串只记一次（与逐对比较"每对只追加
+// 一次"同口径）。复杂度 O(全部子串数)，每名数百次查表、
+// 16,064 名实测 <1 秒。等价性由 TestFacetCoverNameHitsEquivalence
+// （朴素实现随机对拍）钉住。
 func facetCoverNameHits(wanted, values []string) map[string][]string {
 	out := make(map[string][]string, len(wanted))
+	// lowerWanted：小写名 → 互不相同的 wanted 原串（首现序）；
+	// counts：原串在 wanted 里的出现次数——旧实现对重复原串
+	// 是"整份命中列表连拼 N 次"，此处先按去重算、最后同口径复写。
+	lowerWanted := make(map[string][]string, len(wanted))
+	counts := make(map[string]int, len(wanted))
 	for _, w := range wanted {
 		t := strings.TrimSpace(w)
 		if t == "" {
 			continue
 		}
+		counts[w]++
 		lw := strings.ToLower(t)
-		for _, v := range values {
-			lv := strings.ToLower(v)
-			if lv == lw || strings.Contains(lv, lw) {
-				out[w] = append(out[w], v)
+		found := false
+		for _, x := range lowerWanted[lw] {
+			if x == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			lowerWanted[lw] = append(lowerWanted[lw], w)
+		}
+	}
+	if len(lowerWanted) == 0 {
+		return out
+	}
+	for _, v := range values {
+		lv := strings.ToLower(v)
+		if lv == "" {
+			continue
+		}
+		var seen map[string]struct{}
+		for i := 0; i < len(lv); i++ {
+			for j := i + 1; j <= len(lv); j++ {
+				sub := lv[i:j]
+				ws, ok := lowerWanted[sub]
+				if !ok {
+					continue
+				}
+				if seen == nil {
+					seen = make(map[string]struct{})
+				}
+				if _, dup := seen[sub]; dup {
+					continue
+				}
+				seen[sub] = struct{}{}
+				for _, w := range ws {
+					out[w] = append(out[w], v)
+				}
+			}
+		}
+	}
+	for w, n := range counts {
+		if n > 1 {
+			if lst := out[w]; len(lst) > 0 {
+				rep := make([]string, 0, len(lst)*n)
+				for i := 0; i < n; i++ {
+					rep = append(rep, lst...)
+				}
+				out[w] = rep
 			}
 		}
 	}
