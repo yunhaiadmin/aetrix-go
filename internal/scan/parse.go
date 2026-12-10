@@ -186,7 +186,9 @@ func findWordBounded(anchored *regexp.Regexp, s string) []int {
 
 var (
 	epPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`[Ss](\d{1,2})\s?[\s._-]*[Ee](\d{1,4})`),
+		// SxxEyy：E 与集号之间可夹一个 P 或 E（S01EP09 / S01EE01 两种
+		// 实盘写法；无夹字时与原模式逐字等价）。
+		regexp.MustCompile(`[Ss](\d{1,2})\s?[\s._-]*[Ee][EePp]?(\d{1,4})`),
 		regexp.MustCompile(`(\d{1,2})x(\d{1,4})`),
 		regexp.MustCompile(`第\s*([一二三四五六七八九十百千万两\d]{1,6})\s*[集话話]`),
 		regexp.MustCompile(`\b[Ee][Pp]\.?\s?(\d{1,4})`),
@@ -195,10 +197,21 @@ var (
 		regexp.MustCompile(`\b[Ee][Pp]?\.?\s?(\d{1,4})`),
 	}
 	epRangeRes = []*regexp.Regexp{
-		regexp.MustCompile(`[Ss](\d{1,2})\s?[\s._-]*[Ee](\d{1,4})\s*-\s*[Ee]?(\d{1,3})`),
-		regexp.MustCompile(`[Ss](\d{1,2})[\s._-]*[Ee](\d{1,4})[Ee](\d{1,3})\b`),
+		regexp.MustCompile(`[Ss](\d{1,2})\s?[\s._-]*[Ee][EePp]?(\d{1,4})\s*-\s*[Ee]?[EePp]?(\d{1,3})`),
+		regexp.MustCompile(`[Ss](\d{1,2})[\s._-]*[Ee][EePp]?(\d{1,4})[Ee][EePp]?(\d{1,3})\b`),
 	}
-	absEpRe          = regexp.MustCompile(`[\s\-_.](\d{1,4})\s*$`)
+	absEpRe = regexp.MustCompile(`[\s\-_.](\d{1,4})\s*$`)
+	// sxxxxRe：Sxxxx 粘连式（S0101 = S01E01），仅 1c 专用（不用
+	// searchEP 的通用尾守卫之外的两条专属守卫，见 1c）。
+	sxxxxRe = regexp.MustCompile(`[Ss](\d{2})(\d{2})`)
+	// yearEpRe：S<4 位年份>E<集号>（S1940E01），仅 1b2 专用：只提集
+	// 号、季号不动（季号仍由步骤 2 从目录取，与库内既有季号口径
+	// 一致——"Season 1940" → 19，见 parse_corpus Tom.and.Jerry）。
+	yearEpRe = regexp.MustCompile(`[Ss](?:19|20)[0-9]{2}[Ee](\d{1,4})`)
+	// bracketEpRe：方括号集号（[01] 后紧跟另一组方括号标签，如
+	// [01][Ma10p_1080p]）。要求后跟 "["，否则 "[2]" 这类孤立标记
+	// （电影名消歧后缀，见 parse_corpus 第四公民/纯标记）会被误提。
+	bracketEpRe      = regexp.MustCompile(`\[(\d{1,3})\]\[`)
 	seasonPatternsTV = []*regexp.Regexp{
 		regexp.MustCompile(`[Ss](\d{1,2})`),
 	}
@@ -1016,6 +1029,47 @@ func ParseMediaFilename(p, libraryType string) Parsed {
 		break
 	}
 
+	// 1b2) S<年份>E<集号>（仅剧集库）：S1940E01 = 季号年份 1940 的
+	// 第 1 集。只补集号、不动季号——季号仍由步骤 2 从目录取
+	// （"Season 1940" → 19，与库内既有季号口径一致，见 parse_corpus
+	// Tom.and.Jerry）。不走 1b 通用循环：其单组分支会把季号钉成 1。
+	if episode == nil && isTV {
+		if m := searchEP(yearEpRe, stem, false); m != nil {
+			e, _ := strconv.Atoi(stem[m[2]:m[3]])
+			episode = intPtr(e)
+		}
+	}
+
+	// 1c) Sxxxx 粘连式（仅剧集库，1b 之后：显式 E 形态优先）。
+	// S0101 = S01E01。两条专属守卫：① 4 位数字是年份（1900–2099，
+	// 如季号年份 S1960）不认——其 E 集号由 1b2 另行提取，不是在此
+	// 读成 S19E60；② 后跟 E+数字（如 S0101E02）不认。尾守卫（后一
+	// 字符非数字）拦住 5 位以上数字串。
+	if episode == nil && isTV {
+		from := 0
+		for from < len(stem) {
+			loc := sxxxxRe.FindStringSubmatchIndex(stem[from:])
+			if loc == nil {
+				break
+			}
+			start := from + loc[0]
+			end := from + loc[1]
+			tailOK := end >= len(stem) || !isDigitByte(stem[end])
+			n4, _ := strconv.Atoi(stem[from+loc[2] : from+loc[5]])
+			yearLike := n4 >= 1900 && n4 <= 2099
+			eFollow := end+1 < len(stem) && (stem[end] == 'E' || stem[end] == 'e') && isDigitByte(stem[end+1])
+			if tailOK && !yearLike && !eFollow {
+				s, _ := strconv.Atoi(stem[from+loc[2] : from+loc[3]])
+				e, _ := strconv.Atoi(stem[from+loc[4] : from+loc[5]])
+				season, episode = intPtr(s), intPtr(e)
+				seasonExplicit = true
+				matchSpan = &[2]int{start, end}
+				break
+			}
+			from = start + 1
+		}
+	}
+
 	// 2) 只有季号
 	if season == nil {
 		type sPat struct {
@@ -1069,6 +1123,20 @@ func ParseMediaFilename(p, libraryType string) Parsed {
 			!overlaps(m[0], m[1], matchSpan) {
 			n, _ := strconv.Atoi(stem[m[2]:m[3]])
 			if !(n >= 1900 && n <= 2099) {
+				if season == nil {
+					season = intPtr(1)
+				}
+				episode = intPtr(n)
+				absEpSpan = &[2]int{m[0], m[1]}
+			}
+		}
+		// 2b2) 方括号集号（[01][Ma10p_1080p] 式动漫命名）：仅当绝对
+		// 集数未命中时补试；季号已由目录定（如 Season 0），此处不
+		// 动季号，只补集号。
+		if episode == nil {
+			if m := bracketEpRe.FindStringSubmatchIndex(stem); m != nil &&
+				!overlaps(m[0], m[1], matchSpan) {
+				n, _ := strconv.Atoi(stem[m[2]:m[3]])
 				if season == nil {
 					season = intPtr(1)
 				}

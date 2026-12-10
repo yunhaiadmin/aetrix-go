@@ -515,10 +515,10 @@
  {
   "path": "/media/剧集/某剧/Season 01/一吻不定情.S0101.1080p.mp4",
   "library_type": "tvshows",
-  "name": "某剧",
+  "name": "一吻不定情",
   "year": null,
   "season": 1,
-  "episode": null,
+  "episode": 1,
   "episode_end": null
  },
  {
@@ -680,7 +680,7 @@
   "name": "猫和老鼠",
   "year": 1960,
   "season": 19,
-  "episode": null,
+  "episode": 3,
   "episode_end": null
  },
  {
