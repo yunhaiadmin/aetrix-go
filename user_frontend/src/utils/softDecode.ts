@@ -1495,6 +1495,41 @@ export async function unlockSoftAudioContext(): Promise<string | null> {
   return unlockAudioContextOf(softAVPlayerClass)
 }
 
+/**
+ * AVPlayer 类预加载（一次）：播放器页挂载时调用，类加载完后
+ * softAVPlayerClass 即就位，start() 手势里的 prewarm 才能同步建
+ * 上下文。加载失败吞掉并清缓存（起播时 createSoftPlayer 再正常
+ * 加载一次），不许挡住页面、不许向调用方抛错。
+ */
+let softPlayerClassPromise: Promise<void> | null = null
+export function preloadSoftPlayerClass(): Promise<void> {
+  if (!softPlayerClassPromise) {
+    softPlayerClassPromise = (async () => {
+      const { default: AVPlayer } = (await import(
+        /* @vite-ignore */ SOFT_PLAYER_SCRIPT_URL
+      )) as { default: AVPlayerClass }
+      softAVPlayerClass = AVPlayer
+    })().catch(() => {
+      softPlayerClassPromise = null
+    })
+  }
+  return softPlayerClassPromise
+}
+
+/**
+ * 手势内音频预热（2026-12-11 真机复现：H264+AAC MKV 在 iPhone
+ * Safari 上软解起播仍无声）：在用户点“播放”的手势里同步调用——
+ * 其同步前缀里 new AudioContext() 落在手势窗口内，iOS 上此时建出
+ * 的上下文即 running；后续 load() 里 libmedia 复用该上下文，不再
+ * 走“异步链路里建 suspended”的老路。类未加载时是无操作（播放器
+ * 页挂载时 preloadSoftPlayerClass 已预加载；没赶上时靠起播后自动
+ * 解锁＋点画面解锁兜底）。调用方必须在手势处理里同步调（不要在它
+ * 前面 await 任何东西），否则预热即失去手势属性。
+ */
+export function prewarmSoftAudioContext(): Promise<string | null> {
+  return unlockSoftAudioContext()
+}
+
 /** AVPlayer 类：构造器 + 音频上下文静态面 */
 type AVPlayerClass = (new (options: Record<string, unknown>) => unknown) &
   SoftAudioContextHost

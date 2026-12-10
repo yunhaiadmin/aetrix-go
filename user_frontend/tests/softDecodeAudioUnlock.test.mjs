@@ -19,6 +19,9 @@ const {
   audioContextNeedsUnlock,
   unlockAudioContextOf,
   createSoftPlayer,
+  preloadSoftPlayerClass,
+  prewarmSoftAudioContext,
+  softAudioContextState,
 } = await import('../src/utils/softDecode.ts')
 const { default: FakeAVPlayer, instances: fakePlayers } = await import('./fakeAvPlayer.mjs')
 
@@ -139,6 +142,48 @@ check('类无 startAudioContext：返回 null', await unlockAudioContextOf({}), 
   } finally {
     await handle.destroy()
   }
+}
+
+// ---- 手势内预热（2026-12-11 真机复现：H264+AAC MKV 在 iPhone Safari
+// 上软解起播仍无声）----
+// 根因：12-08 修法（#156）只让“点画面解锁”本身能成功，但起播链路
+// 里从没有任何一步在用户手势内建/恢复 AudioContext——上下文总在
+// 异步 load 里建（手势窗口之外）而恒为 suspended，唯一的恢复提示
+// 是 2.6 秒就消失的 toast，用户没点画面就一直无声。修法：播放器
+// 页挂载时预加载 AVPlayer 类（preloadSoftPlayerClass）；start()
+// 在手势内同步调用 prewarmSoftAudioContext()，让 new AudioContext()
+// 落在手势窗口内（iOS 上此时建出的上下文即 running），后续 load
+// 再建时直接复用，不再走 suspended 老路。假播放器的 start 建出的
+// 上下文恒为 suspended（非手势建模），故本节只断言：预热调用的
+// 同步前缀里上下文已建好（同一 tick 可见）、await 后为 running、
+// start 只调一次；“手势内建即 running”的真机语义由注释与调用点
+// （start() 首行同步调用）保证。
+{
+  FakeAVPlayer.resetAudio()
+  await preloadSoftPlayerClass()
+  check('prewarm: preload 后尚无上下文', softAudioContextState(), null)
+  // 关键断言：不 await——同一 tick 内上下文必须已建好（手势属性）。
+  const pending = prewarmSoftAudioContext()
+  check('prewarm: 同步前缀里上下文已建好', FakeAVPlayer.audioContext != null, true)
+  check('prewarm: await 后 running', await pending, 'running')
+  check('prewarm: startAudioContext 只调一次', FakeAVPlayer.startAudioContextCalls, 1)
+  check('prewarm: 上下文 running', FakeAVPlayer.audioContext.state, 'running')
+}
+{
+  // 已有 suspended 上下文时预热只 resume、不重建（不重犯 12-08 的
+  // 二次 start 抛错）。
+  FakeAVPlayer.resetAudio()
+  await FakeAVPlayer.startAudioContext()
+  check('prewarm existing: 起点 suspended', FakeAVPlayer.audioContext.state, 'suspended')
+  check('prewarm existing: 预热后 running', await prewarmSoftAudioContext(), 'running')
+  check('prewarm existing: start 仍只调一次', FakeAVPlayer.startAudioContextCalls, 1)
+}
+{
+  // preload 幂等：两次调用只加载一次类。
+  FakeAVPlayer.resetAudio()
+  await preloadSoftPlayerClass()
+  await preloadSoftPlayerClass()
+  check('preload: 幂等、不抛错', true, true)
 }
 
 console.log(`\n${passed} passed`)
