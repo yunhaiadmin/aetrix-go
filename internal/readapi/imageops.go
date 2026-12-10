@@ -265,15 +265,27 @@ func (s *Server) thumbVariantPath(path string, w, h *int, format string) string 
 
 var thumbNameRe = regexp.MustCompile(`^[0-9a-f]{8,}(_[wh][0-9]+)+$`)
 
+// thumbSuffixRe 只校验去扩展名后的尾部尺寸后缀。库封面摘要本身含点
+// （<guid>.<rand8>），按首个点切分会把尺寸后缀连同摘要一起切掉，
+// 导致 isThumbVariant 恒为假（见 TestThumbDigestLibraryCover）。
+var thumbSuffixRe = regexp.MustCompile(`(_[wh][0-9]+)+$`)
+
 // thumbDigest 对齐 _thumb_digest。
 func thumbDigest(name string) (string, bool) {
-	idx := strings.Index(name, ".")
-	if idx < 0 {
+	ext := filepath.Ext(name)
+	if ext == "" {
 		return "", false
 	}
-	base := name[:idx]
+	base := strings.TrimSuffix(name, ext)
 	if !thumbNameRe.MatchString(base) {
-		return "", false
+		// 带点摘要（如库封面 <guid>.<rand8>_w600）：只认尾部尺寸后缀，
+		// 摘要取首个尺寸后缀之前。serveSized 只把服务端生成或校验过的
+		// 路径喂进来，尾部校验已足够区分变体与原图。
+		loc := thumbSuffixRe.FindStringIndex(base)
+		if loc == nil || loc[0] == 0 {
+			return "", false
+		}
+		return base[:loc[0]], true
 	}
 	return strings.SplitN(base, "_", 2)[0], true
 }
@@ -294,9 +306,13 @@ func (s *Server) thumbSemaphore() chan struct{} {
 
 // resizedVariant 对齐 resized_variant：不需要/失败回空串。
 func (s *Server) resizedVariant(path string, maxW, maxH *int, format string) string {
-	if format != "webp" {
-		format = "jpg"
-	}
+	// 变体一律落 jpg：nativewebp.Encode 只出 VP8L 无损 webp，无质量
+	// 参数可调（Options 只有 CompressionLevel，即编码 effort），
+	// 600 宽照片变体实测 206,944B，并不比原图小（jpg q82 同档约
+	// 40KB）。webp 请求也下发 jpg 变体（Content-Type 照实写
+	// image/jpeg，Vary: Accept 由 serveThumbnail 声明）。与
+	// thumbbackfill（fmt 恒为 jpg）同口径。
+	format = "jpg"
 	var width *int
 	if maxW != nil {
 		width = s.snapWidth(maxW)
@@ -335,15 +351,6 @@ func (s *Server) resizedVariant(path string, maxW, maxH *int, format string) str
 		return ""
 	}
 	if err := s.generateThumb(path, target, width, height, format); err != nil {
-		if format == "webp" {
-			jpgTarget := s.thumbVariantPath(path, width, height, "jpg")
-			if st, err := os.Stat(jpgTarget); err == nil && st.Size() > 0 {
-				return jpgTarget
-			}
-			if err := s.generateThumb(path, jpgTarget, width, height, "jpg"); err == nil {
-				return jpgTarget
-			}
-		}
 		return ""
 	}
 	return target
