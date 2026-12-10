@@ -21,9 +21,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -1062,6 +1064,14 @@ type trafficCell struct {
 	Plays int64
 }
 
+// add 把另一格的计数累加进来（失败行保留回待刷 map 时，与期间
+// 新记的账合并）。
+func (c *trafficCell) add(o *trafficCell) {
+	c.Relay += o.Relay
+	c.Local += o.Local
+	c.Plays += o.Plays
+}
+
 type trafficKey struct {
 	UserID int64
 	Day    string // YYYY-MM-DD（本地日期，与 datetime.now().date() 同口径）
@@ -1146,6 +1156,31 @@ func (s *Server) trafficFlusher() {
 	}
 }
 
+// 流量刷盘重试与失败保留（批 8a，PLAN §4 H1）：旧代码两个 Exec 全是
+// `_, _`，且刷盘前内存 map 已清空，DB 一抖动就丢全站 30 秒计量。
+// 新口径：
+//   - 有界重试：单行最多 trafficFlushMaxAttempts 次（含首次），
+//     重试间隔 100ms 起指数退避（100ms、200ms），上下文取消即停。
+//   - 失败保留：只有刷盘成功才算清空；重试耗尽仍失败的行合并回
+//     待刷 map（与期间新记的账相加），等下次刷盘重试，不得丢失。
+//   - 失败可发现：trafficFlushFailedRows 累计最终失败的行数，
+//     每行失败记一条 Error 级结构化日志（含批次大小与失败原因）。
+const (
+	trafficFlushMaxAttempts = 3
+	trafficFlushRetryBase   = 100 * time.Millisecond
+)
+
+// trafficFlushFailedRows 累计刷盘最终失败的行数（重试耗尽后仍失败、
+// 已保留回待刷 map 等下次重试的行）。进程级累计，不重置。
+var trafficFlushFailedRows atomic.Int64
+
+// trafficFlushExec 是刷盘的 Exec 入口，生产走 s.pool.Exec；测试可
+// 替换为注入失败的桩以验证重试/保留逻辑（用后恢复）。
+var trafficFlushExec = func(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) error {
+	_, err := pool.Exec(ctx, sql, args...)
+	return err
+}
+
 func (s *Server) trafficFlushNow() {
 	st := s.s7
 	st.trafficMu.Lock()
@@ -1159,8 +1194,86 @@ func (s *Server) trafficFlushNow() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	batchRows := len(userBatch) + len(lineBatch)
+	// 失败行保留回待刷 map：只有刷盘成功才算清空；失败行合并回
+	// 内存 map（与期间新记的账相加），等下次刷盘重试，不得丢失。
+	retainUsers := map[trafficKey]*trafficCell{}
+	retainLines := map[lineTrafficKey]*trafficCell{}
 	for key, cell := range userBatch {
-		_, _ = s.pool.Exec(ctx, `INSERT INTO user_traffic_usage_daily
+		if err := s.trafficFlushUserRow(ctx, key, cell, batchRows); err != nil {
+			retainUsers[key] = cell
+		}
+	}
+	// 线路账：host → line_id 匹配（stream_lines 的 host 键映射）。
+	for key, cell := range lineBatch {
+		lineID := s.matchLineID(ctx, key.Host)
+		if lineID == nil {
+			// 无对应线路的行无法归属，直接丢弃（与旧行为一致）：
+			// 它没有可重试的目的地，保留只会无限积压。
+			// 只有 Exec 失败才保留重试。
+			continue
+		}
+		if err := s.trafficFlushLineRow(ctx, key, *lineID, cell, batchRows); err != nil {
+			retainLines[key] = cell
+		}
+	}
+	if len(retainUsers) == 0 && len(retainLines) == 0 {
+		return
+	}
+	st.trafficMu.Lock()
+	for key, cell := range retainUsers {
+		if cur := st.trafficPending[key]; cur != nil {
+			cur.add(cell)
+		} else {
+			st.trafficPending[key] = cell
+		}
+	}
+	for key, cell := range retainLines {
+		if cur := st.trafficLinePending[key]; cur != nil {
+			cur.add(cell)
+		} else {
+			st.trafficLinePending[key] = cell
+		}
+	}
+	st.trafficMu.Unlock()
+}
+
+// trafficFlushWithRetry 执行一次带重试的刷盘写：attempt 做单次 Exec；
+// 成功返回 nil；全部尝试失败返回最后一次错误。重试间隔指数退避
+// （100ms、200ms），上下文取消即停、不再重试。
+func trafficFlushWithRetry(ctx context.Context, attempt func() error) error {
+	var err error
+	for i := 0; i < trafficFlushMaxAttempts; i++ {
+		if err = attempt(); err == nil {
+			return nil
+		}
+		if i == trafficFlushMaxAttempts-1 {
+			break
+		}
+		if !trafficFlushSleep(ctx, trafficFlushRetryBase*time.Duration(1<<uint(i))) {
+			break
+		}
+	}
+	return err
+}
+
+// trafficFlushSleep 等 d 或等上下文取消；取消返回 false。
+func trafficFlushSleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// trafficFlushUserRow 把一行用户流量账刷盘：重试耗尽仍失败时计失败
+// 数、记 Error 日志，返回错误由调用方把该行保留回待刷 map。
+func (s *Server) trafficFlushUserRow(ctx context.Context, key trafficKey, cell *trafficCell, batchRows int) error {
+	err := trafficFlushWithRetry(ctx, func() error {
+		return trafficFlushExec(ctx, s.pool, `INSERT INTO user_traffic_usage_daily
 			(user_id, day, relay_bytes, local_bytes, direct_plays, updated_at)
 			VALUES ($1,$2,$3,$4,$5,now())
 			ON CONFLICT (user_id, day) DO UPDATE SET
@@ -1169,22 +1282,42 @@ func (s *Server) trafficFlushNow() {
 				direct_plays = user_traffic_usage_daily.direct_plays + EXCLUDED.direct_plays,
 				updated_at = now()`,
 			key.UserID, key.Day, cell.Relay, cell.Local, cell.Plays)
+	})
+	if err == nil {
+		return nil
 	}
-	// 线路账：host → line_id 匹配（stream_lines 的 host 键映射）。
-	for key, cell := range lineBatch {
-		lineID := s.matchLineID(ctx, key.Host)
-		if lineID == nil {
-			continue
-		}
-		_, _ = s.pool.Exec(ctx, `INSERT INTO line_traffic_usage_daily
+	trafficFlushFailedRows.Add(1)
+	s.log.Error("traffic flush failed, batch retained for retry",
+		"kind", "user",
+		"user_id", key.UserID, "day", key.Day,
+		"relay_bytes", cell.Relay, "local_bytes", cell.Local, "direct_plays", cell.Plays,
+		"batch_rows", batchRows, "attempts", trafficFlushMaxAttempts, "error", err)
+	return err
+}
+
+// trafficFlushLineRow 把一行线路流量账刷盘：失败口径同
+// trafficFlushUserRow（计数＋Error 日志＋返回错误保留重试）。
+func (s *Server) trafficFlushLineRow(ctx context.Context, key lineTrafficKey, lineID int64, cell *trafficCell, batchRows int) error {
+	err := trafficFlushWithRetry(ctx, func() error {
+		return trafficFlushExec(ctx, s.pool, `INSERT INTO line_traffic_usage_daily
 			(line_id, day, relay_bytes, local_bytes, updated_at)
 			VALUES ($1,$2,$3,$4,now())
 			ON CONFLICT (line_id, day) DO UPDATE SET
 				relay_bytes = line_traffic_usage_daily.relay_bytes + EXCLUDED.relay_bytes,
 				local_bytes = line_traffic_usage_daily.local_bytes + EXCLUDED.local_bytes,
 				updated_at = now()`,
-			*lineID, key.Day, cell.Relay, cell.Local)
+			lineID, key.Day, cell.Relay, cell.Local)
+	})
+	if err == nil {
+		return nil
 	}
+	trafficFlushFailedRows.Add(1)
+	s.log.Error("traffic flush failed, batch retained for retry",
+		"kind", "line",
+		"line_id", lineID, "host", key.Host, "day", key.Day,
+		"relay_bytes", cell.Relay, "local_bytes", cell.Local,
+		"batch_rows", batchRows, "attempts", trafficFlushMaxAttempts, "error", err)
+	return err
 }
 
 // matchLineID 对齐 line_quota.match_line_id / hostmap：启用服的
