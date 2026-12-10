@@ -317,7 +317,12 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		conds = append(conds, identityClauseSQL)
 	}
 	if len(ids) == 0 {
-		conds = append(conds, "(i.item_type <> 'episode' OR i.merged_into_id IS NULL)")
+		// merged 行一律由目标行代表，不单独成卡：去重键含
+		// library_id 与 tmdb，与目标键不同的 merged 行（tmdb 不同、
+		// 或目标在另一库）会自成一组漏出来，几乎都无海报、渲染成
+		// 空白卡（生产 34 行，其中 30 行无海报）。Latest/search
+		// 本就先滤 merged 行，episode 分支此前也已如此。
+		conds = append(conds, `i.merged_into_id IS NULL`)
 	}
 	dynamicRankOrder := false
 	dynamicJoin := ""

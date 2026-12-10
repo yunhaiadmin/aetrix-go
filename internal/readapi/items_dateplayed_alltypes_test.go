@@ -301,7 +301,7 @@ func TestPlayedDatePlayedHeadDirect(t *testing.T) {
 	dpAllTypesExtraFixture(t, pool)
 	s := projServer(t, pool, "", "")
 	ctx := context.Background()
-	where := `i.is_hidden = false AND i.deleted_at IS NULL AND (i.item_type <> 'episode' OR i.merged_into_id IS NULL) AND ((i.item_type IN ('movie','series','season','episode') AND i.has_identity IS TRUE) OR i.item_type NOT IN ('movie','series','season','episode'))`
+	where := `i.is_hidden = false AND i.deleted_at IS NULL AND i.merged_into_id IS NULL AND ((i.item_type IN ('movie','series','season','episode') AND i.has_identity IS TRUE) OR i.item_type NOT IN ('movie','series','season','episode'))`
 	u1 := &User{ID: 1, IsStaff: true}
 	ids, ok := s.playedDatePlayedHead(ctx, u1, where, nil, 0, 1)
 	if !ok || !equalInt64s(ids, []int64{2011}) {
