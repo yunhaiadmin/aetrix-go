@@ -66,8 +66,8 @@ func validateCouponDiscount(discountType string, value float64) string {
 		return "折扣类型必须是 percent 或 fixed"
 	}
 	if discountType == "percent" {
-		if value != float64(int64(value)) || value < 1 || value > 100 {
-			return "百分比折扣的 value 必须在 1~100 之间（90 = 九折）"
+		if value != float64(int64(value)) || value < 1 || value > 99 {
+			return "百分比折扣的 value 必须在 1~99 之间（90 = 九折；100 = 实付 100%、优惠为 0，无意义）"
 		}
 		return ""
 	}

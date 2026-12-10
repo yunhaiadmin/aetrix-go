@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 
@@ -24,13 +25,15 @@ const (
 )
 
 // rebateIntConfigQ 对齐 invite_rebate._int_config（ttl=0 直查，事务内读）。
-func (s *Server) rebateIntConfigQ(ctx context.Context, q bizcfg.Querier, key string, def int64) int64 {
+// 批 10 口径：配置值非法时报错、不许静默回默认（非法阈值按默认 $50
+// 计提会悄悄少返利）。键缺失时 ecfgDirect 回默认串，解析成功，不报错。
+func (s *Server) rebateIntConfigQ(ctx context.Context, q bizcfg.Querier, key string, def int64) (int64, error) {
 	raw := s.ecfgDirect(ctx, q, key, formatInt64(def))
 	n, err := parsePyIntStrict(raw)
 	if err != nil {
-		return def
+		return 0, fmt.Errorf("invalid rebate config %s=%q: %w", key, raw, err)
 	}
-	return n
+	return n, nil
 }
 
 func formatInt64(v int64) string {
@@ -38,8 +41,12 @@ func formatInt64(v int64) string {
 }
 
 // rebatePercentQ 对齐 rebate_percent（钳 0–100，默认 5）。
-func (s *Server) rebatePercentQ(ctx context.Context, q bizcfg.Querier) int64 {
-	return clampInt64(s.rebateIntConfigQ(ctx, q, "wallet_invite_rebate_percent", 5), 0, 100)
+func (s *Server) rebatePercentQ(ctx context.Context, q bizcfg.Querier) (int64, error) {
+	pct, err := s.rebateIntConfigQ(ctx, q, "wallet_invite_rebate_percent", 5)
+	if err != nil {
+		return 0, err
+	}
+	return clampInt64(pct, 0, 100), nil
 }
 
 // rebateModeQ 对齐 rebate_mode（坏值回 tiered）。
@@ -241,17 +248,27 @@ func (s *Server) recordPaymentRebate(ctx context.Context, tx pgx.Tx,
 		percent = *override
 		rebate = computeRebate(paidAmount, percent)
 	} else {
-		percent = s.rebatePercentQ(ctx, tx)
+		percent, err = s.rebatePercentQ(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 		if s.rebateModeQ(ctx, tx) == "tiered" {
 			prior, err := s.inviteePriorPaid(ctx, tx, *inviterID, payerID)
 			if err != nil {
 				return nil, err
 			}
-			thresholdFen := s.rebateIntConfigQ(ctx, tx, "wallet_invite_rebate_tier_threshold", 5000)
+			thresholdFen, err := s.rebateIntConfigQ(ctx, tx, "wallet_invite_rebate_tier_threshold", 5000)
+			if err != nil {
+				return nil, err
+			}
 			if thresholdFen < 0 {
 				thresholdFen = 0
 			}
-			tierPct := clampInt64(s.rebateIntConfigQ(ctx, tx, "wallet_invite_rebate_tier_percent", 1), 0, 100)
+			tierPctRaw, err := s.rebateIntConfigQ(ctx, tx, "wallet_invite_rebate_tier_percent", 1)
+			if err != nil {
+				return nil, err
+			}
+			tierPct := clampInt64(tierPctRaw, 0, 100)
 			threshold := ratFormat(new(big.Rat).SetFrac(
 				big.NewInt(thresholdFen), big.NewInt(100)), 2)
 			rebate = computeRebateTiered(paidAmount, percent, tierPct, prior, threshold)
@@ -262,7 +279,10 @@ func (s *Server) recordPaymentRebate(ctx context.Context, tx pgx.Tx,
 	if r, _ := ratParse(rebate); r == nil || r.Sign() <= 0 {
 		return nil, nil
 	}
-	capFen := s.rebateIntConfigQ(ctx, tx, "wallet_invite_rebate_cap", 0)
+	capFen, err := s.rebateIntConfigQ(ctx, tx, "wallet_invite_rebate_cap", 0)
+	if err != nil {
+		return nil, err
+	}
 	if capFen < 0 {
 		capFen = 0
 	}
