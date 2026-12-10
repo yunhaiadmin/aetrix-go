@@ -731,7 +731,6 @@ var Schemas = map[string]map[string]Spec{
 		"bot_channel_whitelist":              StrSpec(),
 		"bot_leave_action":                   EnumSpec("none"),
 		"bot_group_ids":                      StrSpec(),
-		"bot_rankpush_enabled":               BoolSpec(),
 		"bot_update_digest_enabled":          BoolSpec(),
 		"bot_update_digest_interval_minutes": IntSpec(1, 1440),
 		"bot_update_digest_chat_id":          StrSpec(),

@@ -19,14 +19,14 @@ type Deps struct {
 	Pool      *pgxpool.Pool
 	Cfg       *bizcfg.Reader
 	Proactive *tgbot.Proactive
-	// Bot 是 tg_bot 本体（S4 接线）：rankpush/updatedigest 两
+	// Bot 是 tg_bot 本体（S4 接线）：playrank/updatedigest 两
 	// 插件的 tick 本体经它执行；未注入时 tick 响亮报错。
 	Bot *tgbot.Bot
 }
 
 var manifestLiterals = []string{
 	`{"id": "aetrix.proactive-notify", "name": "TG 主动播报", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "求片到货与转存终态的 TG 私聊播报：订阅到货/转存事件入队，后台定时冲刷发送（试点迁移自 tg_bot.proactive）。", "author": "Aetrix", "capabilities": ["routes", "events", "tasks"], "permissions": ["events:seek.fulfilled", "events:transfer.terminal", "notify:telegram"], "config_spec": [], "default_enabled": true}`,
-	`{"id": "aetrix.tg-rankpush", "name": "TG 榜单推送", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "TG 群观影榜与播放榜的定时推送（试点迁移自 tg_bot.scheduler 的两个独立调度线程）。", "author": "Aetrix", "capabilities": ["routes", "tasks"], "permissions": ["notify:telegram"], "config_spec": [], "default_enabled": true}`,
+	`{"id": "aetrix.tg-playrank", "name": "TG 播放榜推送", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "TG 群每日播放排行榜的定时推送（电影／剧集／用户三榜，图文合一播报＋置顶）。", "author": "Aetrix", "capabilities": ["routes", "tasks"], "permissions": ["notify:telegram"], "config_spec": [], "default_enabled": true}`,
 	`{"id": "aetrix.tg-updatedigest", "name": "TG 更新简报", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "TG 追更简报的定时推送（试点迁移自 tg_bot.scheduler）。", "author": "Aetrix", "capabilities": ["routes", "tasks"], "permissions": ["notify:telegram"], "config_spec": [], "default_enabled": true}`,
 	`{"id": "aetrix.meta-bangumi", "name": "元数据来源 · Bangumi", "version": "1.0.0", "core_api": ">=1.0 <2.0", "runtime": "inprocess", "description": "演员补全的 Bangumi 备用来源（试点迁移自 enrich_worker 对 altmeta 的直调，改走元数据契约门面）。", "author": "Aetrix", "capabilities": ["metadata"], "permissions": ["network:bangumi"], "config_spec": [], "default_enabled": true}`,
 	`{"id": "aetrix.tickets", "name": "工单", "version": "1.0.0", "core_api": ">=1.1 <2.0", "runtime": "inprocess", "description": "用户反馈工单整套（提单/回复/关单与管理端处理），插件化批 1 自 core 的 user/admin 路由迁入；业务表 tickets / ticket_messages 原地不动。", "author": "Aetrix", "capabilities": ["routes", "events"], "permissions": ["events:ticket.created", "events:ticket.replied", "notify:staff", "notify:user", "core:users.read", "core:audit"], "config_spec": [], "data_scope": ["tickets", "ticket_messages"], "default_enabled": true}`,
@@ -51,7 +51,7 @@ func Entries() []plugins.BuiltinEntry {
 func Modules(deps *Deps) map[string]func() plugins.Module {
 	return map[string]func() plugins.Module{
 		"aetrix.proactive-notify": func() plugins.Module { return &proactiveModule{deps: deps} },
-		"aetrix.tg-rankpush":      func() plugins.Module { return &rankpushModule{deps: deps} },
+		"aetrix.tg-playrank":      func() plugins.Module { return &playrankModule{deps: deps} },
 		"aetrix.tg-updatedigest":  func() plugins.Module { return &digestModule{deps: deps} },
 		"aetrix.meta-bangumi":     func() plugins.Module { return &bangumiModule{deps: deps} },
 		"aetrix.tickets":          func() plugins.Module { return &ticketsModule{deps: deps} },

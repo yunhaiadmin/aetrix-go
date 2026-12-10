@@ -16,7 +16,7 @@ import (
 // BUILTIN_MANIFESTS；无行时仅内置清单 id 按启用，见 registry.is_enabled）。
 var builtinPluginIDs = map[string]bool{
 	"aetrix.proactive-notify": true,
-	"aetrix.tg-rankpush":      true,
+	"aetrix.tg-playrank":      true,
 	"aetrix.tg-updatedigest":  true,
 	"aetrix.meta-bangumi":     true,
 	"aetrix.tickets":          true,

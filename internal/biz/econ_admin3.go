@@ -646,7 +646,6 @@ var welfareConfigKeys = []struct{ key, def string }{
 	{"bot_group_ids", ""},
 	{"bot_rate_limit_seconds", "3"},
 	{"bot_group_rate_limit", "20"},
-	{"bot_rankpush_enabled", "true"},
 	{"bot_update_digest_enabled", "true"},
 	{"bot_update_digest_interval_minutes", "30"},
 	{"bot_update_digest_chat_id", ""},

@@ -76,7 +76,7 @@ func ParseGroupIDs(value string) map[int64]bool {
 	return result
 }
 
-// SortedGroupIDs 回升序群 id 列表（rankpush 取 min、reconcile /
+// SortedGroupIDs 回升序群 id 列表（playrank 取 min、reconcile /
 // bot_perms 排序遍历用）。
 func SortedGroupIDs(set map[int64]bool) []int64 {
 	out := make([]int64, 0, len(set))

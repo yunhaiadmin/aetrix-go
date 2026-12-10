@@ -14,7 +14,7 @@ func notifySendOptions(channels []string, messageType string, data map[string]an
 
 // S4 对拍内省端点（BIZ_PARITY=1 时登记，与 py_s4_harness 的
 // /__parity/s4/* 同形）：通知中枢发送面、tg_bot 分发/poller 有
-// 界循环、三 tick、入库播报、公告与登录令牌——均为函数级动作
+// 界循环、两 tick、入库播报、公告与登录令牌——均为函数级动作
 // （无生产 HTTP 入口或入口在 S5），driver 以同一 JSON 驱动双
 // 侧，比对返回值 + 假 TG/seek.li/SMTP 捕获 + DB 终态。
 
@@ -141,8 +141,6 @@ func (s *Server) parityS4Tick(w http.ResponseWriter, r *http.Request, _ map[stri
 	now := s4Now(body)
 	var actions []string
 	switch s4Str(body, "kind") {
-	case "rankpush":
-		actions = s.bot.RankpushTick(ctx, now)
 	case "playrank":
 		actions = s.bot.PlayrankTick(ctx, now)
 	case "digest":
