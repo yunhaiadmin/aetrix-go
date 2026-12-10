@@ -555,7 +555,9 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 	return nil
 }
 
-// couponCompute 对齐 coupons.compute。
+// couponCompute 对齐 coupons.compute。percent 口径与
+// exchangeDiscountAmount 一致，钳 [1,99]（付费比；0/100 越界
+// 时两处报价不得各行其是，批 10 拦事故用例钉死）。
 func couponCompute(amount string, c *couponRow) (discount, paid string) {
 	discount = "0.00"
 	if c.DiscountType == "fixed" {
@@ -565,11 +567,11 @@ func couponCompute(amount string, c *couponRow) (discount, paid string) {
 		if r, ok := ratParse(c.Value); ok {
 			pct = ratTruncInt(r)
 		}
-		if pct < 0 {
-			pct = 0
+		if pct < 1 {
+			pct = 1
 		}
-		if pct > 100 {
-			pct = 100
+		if pct > 99 {
+			pct = 99
 		}
 		ar, _ := ratParse(amount)
 		d := new(big.Rat).Mul(ar, new(big.Rat).SetFrac64(100-pct, 100))

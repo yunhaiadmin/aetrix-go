@@ -676,7 +676,8 @@ func (s *Server) topupWriteCache(ctx context.Context, q bizcfg.Querier, rate str
 }
 
 // topupEffectiveRate 对齐 effective_rate：市场价 × (1+缓冲%)，
-// 量化 6 位 HALF_UP，返回 Decimal 文本。
+// 量化 6 位 HALF_UP，返回 Decimal 文本。缓冲为负不许反向打折：
+// 负缓冲钳到 0（批 10 拦事故用例钉死该形态）。
 func (s *Server) topupEffectiveRate(ctx context.Context, q bizcfg.Querier) (string, error) {
 	market, err := s.topupResolveMarket(ctx, q)
 	if err != nil {
@@ -687,7 +688,11 @@ func (s *Server) topupEffectiveRate(ctx context.Context, q bizcfg.Querier) (stri
 	if !ok {
 		return "", fmt.Errorf("bad market rate %q", market)
 	}
-	factor := new(big.Rat).SetFrac64(100+cfg.RateBufferPct, 100)
+	buf := cfg.RateBufferPct
+	if buf < 0 {
+		buf = 0
+	}
+	factor := new(big.Rat).SetFrac64(100+buf, 100)
 	eff := new(big.Rat).Mul(mr, factor)
 	return ratFormat(ratQuantize(eff, 6), 6), nil
 }
