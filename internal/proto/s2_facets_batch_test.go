@@ -180,3 +180,13 @@ func TestHandleStudiosBatchWarmMatchesPerName(t *testing.T) {
 		t.Fatalf("第二 call studio_items_cache = %v, want hot（批量已回填缓存）", m["studio_items_cache"])
 	}
 }
+
+// TestSegmentLoggersTolerateNilLog 回归：分段日志 helper 在 Server
+// 未设 log 时不许 panic（2026-12-10 实证：无 log 的测试 Server
+// 调 handleStudios 时 logStudiosSegments 空指针 panic，
+// TestStudiosEmitsLogoTags 全包跑时才现形；无 DB 门控，始终跑）。
+func TestSegmentLoggersTolerateNilLog(t *testing.T) {
+	s := &Server{}
+	s.logStudiosSegments(context.Background(), studiosSegments{TotalCount: 1})
+	s.logPersonsSegments(context.Background(), personsSegments{Rows: 1})
+}

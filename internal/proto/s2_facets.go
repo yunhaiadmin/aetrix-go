@@ -58,8 +58,13 @@ type studiosSegments struct {
 }
 
 // logStudiosSegments 打一行 H1 分段日志（合法 JSON，带
-// request_id）。只记观测字段，不改响应行为。
+// request_id）。只记观测字段，不改响应行为。log 未设时静默跳过——
+// 日志绝不许打断一次请求（回归：无 log 的测试 Server 调
+// handleStudios 曾在此空指针 panic）。
 func (s *Server) logStudiosSegments(ctx context.Context, seg studiosSegments) {
+	if s.log == nil {
+		return
+	}
 	args := []any{
 		"studio_menu_ms", seg.StudioMenuMs, "studio_menu_cache", seg.StudioMenuCache,
 		"studio_menu_count", seg.StudioMenuCount,
@@ -89,8 +94,12 @@ type personsSegments struct {
 }
 
 // logPersonsSegments 打一行 H4 分段日志（合法 JSON，带
-// request_id）。只记观测字段，不改响应行为。
+// request_id）。只记观测字段，不改响应行为。log 未设时静默跳过——
+// 日志绝不许打断一次请求（与 logStudiosSegments 同款守卫）。
 func (s *Server) logPersonsSegments(ctx context.Context, seg personsSegments) {
+	if s.log == nil {
+		return
+	}
 	args := []any{
 		"query_ms", seg.QueryMs, "rows", seg.Rows,
 		"dto_ms", seg.DTOMs, "page_rows", seg.PageRows,
