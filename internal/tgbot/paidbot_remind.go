@@ -78,6 +78,9 @@ func (b *Bot) SendExpiryReminderCard(ctx context.Context, userID int64, title, c
 	if pngBytes, ok := b.paidCardPNG(ctx, d); ok {
 		if ok2, reason := b.Sender.SendPhotoBytes(ctx, *tgID, caption, mk, pngBytes, nil); ok2 {
 			b.log().Info("tg 到期提醒卡已发送")
+			// 第二批：钱包异常（余额不足／有未支付订单）时追加一张钱包卡；
+			// 正常时不打扰（推送场景不双发）。
+			b.sendWalletCardIfAbnormal(ctx, d.Gate)
 			return true, true
 		} else {
 			b.log().Warn("tg 到期提醒卡图片发送失败，回落文字版", "error", reason)
@@ -87,6 +90,7 @@ func (b *Bot) SendExpiryReminderCard(ctx context.Context, userID int64, title, c
 	// 文字回落再失败才算本路未送达（调用方按既有口径撤回重发）。
 	text := paidCardFallbackText(caption)
 	if ok2, reason := b.Sender.SendMessageFull(ctx, *tgID, text, mk, nil, nil); ok2 {
+		b.sendWalletCardIfAbnormal(ctx, d.Gate)
 		return true, true
 	} else {
 		b.log().Warn("tg 到期提醒文字回落发送失败", "error", reason)

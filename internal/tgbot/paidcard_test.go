@@ -683,7 +683,9 @@ func TestPaidCardVipHandlerPhotoPath(t *testing.T) {
 	if !r.Silent {
 		t.Errorf("/vip 发图后应回 Silent（不再由 router 补发文字），got %+v", r)
 	}
-	if len(capSrv.photoCaptions()) != 1 {
+	// 第二批契约变更：一次 /vip 发两张卡（订阅卡＋钱包卡），
+	// 第 1 张是订阅卡；钱包卡开关与订阅卡共用 paid_bot_card_enabled。
+	if len(capSrv.photoCaptions()) != 2 {
 		t.Fatalf("/vip 卡开关开时应发图，methods=%v", capSrv.methods())
 	}
 	photoCaption := capSrv.photoCaptions()[0]
@@ -713,7 +715,9 @@ func TestPaidCardVipRefreshEditsCaption(t *testing.T) {
 	paidbotSeedUser(t, pool, 61, "刷新者", &tg, true, nil)
 	paidbotSeedSub(t, pool, 61, 61, 1, now.AddDate(0, -1, 0), now.AddDate(0, 1, 0))
 	r := b.HandleVip(ctx, paidbotTGUser(tg), tg, "")
-	if !r.Silent || len(capSrv.photoCaptions()) != 1 {
+	// 第二批契约变更：一次 /vip 发两张卡（订阅卡＋钱包卡）；
+	// 刷新只改第 1 张（订阅卡）的 caption。
+	if !r.Silent || len(capSrv.photoCaptions()) != 2 {
 		t.Fatalf("/vip 应先发图，r=%+v captions=%v", r, capSrv.photoCaptions())
 	}
 	b.HandleCallback(ctx, map[string]any{

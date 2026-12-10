@@ -54,16 +54,22 @@ const (
 	paidCardLogoW      = 58 // 24px @425
 	paidCardLogoH      = 55 // 23px @425
 	paidCardBarHeight  = 24 // 10px @425
+	// 吉祥物（2026-12-10 用户三选一挑定熊猫；mockup .mascot，1cqw=10.24px）：
+	paidCardMascotSize   = 74 // 7.2cqw 盒
+	paidCardMascotLeft   = 47 // 4.6cqw：三角标左侧探出
+	paidCardMascotBottom = 4  // 0.4cqw：底部低于三角标
 )
 
 var (
-	paidCardWhite   = color.RGBA{255, 255, 255, 255}
+	paidCardWhite = color.RGBA{255, 255, 255, 255}
 	// 注意：color.RGBA 是预乘类型，半透明值必须写预乘后的分量
 	// （如白 .55 → 140,140,140,140）；写 {255,255,255,140} 会在
 	// Uniform＋DrawMask 里把字芯算成近黑（2026-12-09 样张实证）。
-	paidCardWhite55 = color.RGBA{140, 140, 140, 140} // 白 .55
-	paidCardWhite45 = color.RGBA{115, 115, 115, 115} // 白 .45
-	paidCardWhite80 = color.RGBA{204, 204, 204, 204} // 白 .8
+	paidCardWhite55  = color.RGBA{140, 140, 140, 140}    // 白 .55
+	paidCardWhite45  = color.RGBA{115, 115, 115, 115}    // 白 .45
+	paidCardWhite80  = color.RGBA{204, 204, 204, 204}    // 白 .8
+	paidCardWhite85  = color.RGBA{217, 217, 217, 217}    // 白 .85（第二批成员行）
+	paidCardLightRed = color.RGBA{0xf8, 0x71, 0x71, 255} // 成员「已停用」浅红（mockup part2 推断）
 	paidCardGreen    = color.RGBA{0x16, 0xa3, 0x4a, 255} // --ax-dot-ok
 	paidCardAmber    = color.RGBA{0xf5, 0x9e, 0x0b, 255} // --ax-dot-doing
 	paidCardRed      = color.RGBA{0xdc, 0x26, 0x26, 255} // --ax-dot-bad
@@ -79,23 +85,33 @@ const (
 	paidCardBadgeBad
 	paidCardBadgeIdle
 	paidCardBadgeHollow
+	// paidCardBadgeDoing 是第二批新增的蓝徽（mockup part2 推断：
+	// 底 #dbeafe、字 #1d4ed8，按琥珀徽实测款同构）。
+	paidCardBadgeDoing
 )
 
-// paidCardBadgeStyleFor 把主结论文案映射到徽样式（§6.3＋§7.7）。
+// paidCardBadgeStyleFor 把主结论文案映射到徽样式（§6.3＋§7.7；
+// 第二批文案见 paid-bot-card-mockup-part2.html）。
 func paidCardBadgeStyleFor(badge string) paidCardBadgeStyle {
 	switch {
-	case badge == "有效":
+	case badge == "有效" || badge == "已上架" || badge == "余额正常":
 		return paidCardBadgeOK
-	case badge == "流量用完":
+	case badge == "流量用完" || badge == "未通过" || badge == "有成员异常":
 		return paidCardBadgeBad
-	case badge == "流量将尽":
+	case badge == "流量将尽" || badge == "待处理" || badge == "待回复" ||
+		badge == "余额不足" || badge == "待支付":
 		return paidCardBadgeWarn
-	case badge == "已过期":
+	case badge == "已过期" || badge == "已撤回" || badge == "已关闭" ||
+		badge == "名额已满":
 		return paidCardBadgeIdle
 	case badge == "未订阅":
 		return paidCardBadgeHollow
+	case badge == "进行中" || badge == "已回复":
+		return paidCardBadgeDoing
 	case strings.HasPrefix(badge, "剩 "):
 		return paidCardBadgeWarn
+	case strings.HasPrefix(badge, "还可加 "):
+		return paidCardBadgeOK
 	default:
 		return paidCardBadgeIdle
 	}
@@ -111,6 +127,8 @@ func paidCardChipColors(style paidCardBadgeStyle) (bg, fg color.RGBA, hollow boo
 		return color.RGBA{0xfe, 0xf3, 0xc7, 255}, color.RGBA{0xb4, 0x53, 0x09, 255}, false
 	case paidCardBadgeBad:
 		return color.RGBA{0xfe, 0xe2, 0xe2, 255}, color.RGBA{0xb9, 0x1c, 0x1c, 255}, false
+	case paidCardBadgeDoing:
+		return color.RGBA{0xdb, 0xea, 0xfe, 255}, color.RGBA{0x1d, 0x4e, 0xd8, 255}, false
 	case paidCardBadgeHollow:
 		return color.RGBA{}, paidCardWhite80, true
 	default: // idle
@@ -138,6 +156,21 @@ type paidCardInput struct {
 	Badge            string
 	BadgeStyle       paidCardBadgeStyle
 	WarnPct          int // 流量「将尽」阈值（0 → 80）
+	// ---- 第二批（求片/工单/家庭/钱包）通用行 ----
+	PlanWarn       bool               // 主标题琥珀（钱包余额不足）
+	ExpiryDim      bool               // 到期行置灰（终态卡：已撤回/已关闭）
+	HideExpiryRow  bool               // 不画到期行（家庭卡）
+	BalanceLine    string             // 非空时替代默认「钱包余额 $X.XX」行（操作提示行）
+	HideBalanceRow bool               // 不画最后一行（已撤回卡无操作提示）
+	ExtraRows      []paidCardExtraRow // 画在 family 行之后（家庭成员行）
+}
+
+// paidCardExtraRow 是 family 行之后的一行（家庭成员行）：
+// Text 全文画白 .85；BadSuffix 非空时，行尾这段字改画浅红
+// （mockup part2 推断：成员「已停用」浅红 #f87171）。
+type paidCardExtraRow struct {
+	Text      string
+	BadSuffix string
 }
 
 type paidCardLayout struct {
@@ -146,6 +179,12 @@ type paidCardLayout struct {
 	BarFill       image.Rectangle
 	UserLine      string
 	UserLineWidth float64
+	// 第二批：实画的各行文案（测试断言用；P1 只填 UserLine）。
+	PlanLine    string
+	FamilyLine  string
+	ExpiryLine  string
+	BalanceLine string
+	ExtraRows   []string
 }
 
 // paidWarnPctOrDefault 是流量「将尽」阈值归一化（0/越界 → 缺省 80）。
@@ -498,6 +537,105 @@ func paidDrawLogo(img *image.RGBA, x0, y0, w, h int) {
 	}
 }
 
+// paidDrawPandaMascot 画熊猫吉祥物（viewBox 0 0 100 100，按 size 等比缩放）。
+// 与 /tmp/mockup-panda.html 的 PANDA 常量、磁盘现行 part2 mockup 一致：
+// 耳 #2B2B33；脸白→#E9EEF2 竖渐变＋浅灰描边；眼罩左 rotate(-18)、右 rotate(18)；
+// 眼光白；鼻＋嘴 #2B2B33；腮红 #FF9EB0 .45。半透明色预混成实色画进临时层，
+// 再 blendOver（避免半透明像素进最终 PNG）；投影用剪影 boxBlur 下移 3px
+// （mockup drop-shadow 0 0.25cqw 0.45cqw rgba(0,0,0,.35)）。
+func paidDrawPandaMascot(img *image.RGBA, x0, y0, size int) {
+	if size <= 0 {
+		return
+	}
+	s := float64(size) / 100
+	pi := func(v float64) int { return int(math.Round(v * s)) }
+	dark := color.RGBA{0x2B, 0x2B, 0x33, 255}
+	white := color.RGBA{255, 255, 255, 255}
+	tmp := image.NewRGBA(image.Rect(0, 0, size, size))
+	// 耳：圆心 (24,26)/(76,26)，r11。
+	fillEllipse(tmp, pi(13), pi(15), pi(35), pi(37), dark)
+	fillEllipse(tmp, pi(65), pi(15), pi(87), pi(37), dark)
+	// 脸：圆心 (50,58) r34，竖渐变（逐像素，与 paidDrawLogo 同做法）。
+	cx, cy, r := 50.0*s, 58.0*s, 34.0*s
+	faceTop := color.RGBA{255, 255, 255, 255}
+	faceBottom := color.RGBA{0xE9, 0xEE, 0xF2, 255}
+	for y := int(cy - r); y <= int(cy+r); y++ {
+		for x := int(cx - r); x <= int(cx+r); x++ {
+			dx := (float64(x) + .5 - cx) / r
+			dy := (float64(y) + .5 - cy) / r
+			if dx*dx+dy*dy > 1 {
+				continue
+			}
+			t := (float64(y) + .5 - (cy - r)) / (2 * r)
+			tmp.SetRGBA(x, y, lerpColor(faceTop, faceBottom, t))
+		}
+	}
+	// 脸描边：rgba(43,43,51,.15) 2px，预混白 85% 得浅灰（mockup 同色）。
+	strokeEllipse(tmp, int(cx-r), int(cy-r), int(cx+r), int(cy+r),
+		color.RGBA{0xDF, 0xDF, 0xE0, 255}, 2)
+	// 眼罩：椭圆 rx8 ry11，中心 (36,56)/(64,56)；SVG 左 rotate(-18)、右 rotate(18)。
+	paidFillRotatedEllipse(tmp, 36*s, 56*s, 8*s, 11*s, -18, dark)
+	paidFillRotatedEllipse(tmp, 64*s, 56*s, 8*s, 11*s, 18, dark)
+	// 眼光：白圆 r2.6，圆心 (38,53)/(62,53)。
+	fillEllipse(tmp, pi(35.4), pi(50.4), pi(40.6), pi(55.6), white)
+	fillEllipse(tmp, pi(59.4), pi(50.4), pi(64.6), pi(55.6), white)
+	// 鼻：椭圆 rx5 ry3.6，中心 (50,70)。
+	fillEllipse(tmp, pi(45), pi(66.4), pi(55), pi(73.6), dark)
+	// 嘴：M50,74 q0,4 -4,4 与 M50,74 q0,4 4,4，2px 线。
+	paidQuadCurve(tmp, 50*s, 74*s, 50*s, 78*s, 46*s, 78*s, dark)
+	paidQuadCurve(tmp, 50*s, 74*s, 50*s, 78*s, 54*s, 78*s, dark)
+	// 腮红：#FF9EB0 .45，预混白 55% 得 #FFD3DB；椭圆 rx5 ry3，中心 (28,68)/(72,68)。
+	blush := color.RGBA{255, 211, 219, 255}
+	fillEllipse(tmp, pi(23), pi(65), pi(33), pi(71), blush)
+	fillEllipse(tmp, pi(67), pi(65), pi(77), pi(71), blush)
+	// 投影：剪影黑 .35 → boxBlur(2) → 下移 3px。
+	shadow := image.NewRGBA(tmp.Bounds())
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			if a := tmp.RGBAAt(x, y).A; a > 0 {
+				shadow.SetRGBA(x, y, color.RGBA{0, 0, 0, uint8(float64(a) * 0.35)})
+			}
+		}
+	}
+	blendOver(img, boxBlur(shadow, 2), x0, y0+3)
+	blendOver(img, tmp, x0, y0)
+}
+
+// paidFillRotatedEllipse 画旋转椭圆：angleDeg 正角＝屏上顺时针
+// （与 SVG rotate 同向；左眼罩 -18、右眼罩 +18）。
+func paidFillRotatedEllipse(img *image.RGBA, cx, cy, rx, ry, angleDeg float64, c color.RGBA) {
+	if rx <= 0 || ry <= 0 {
+		return
+	}
+	rad := angleDeg * math.Pi / 180
+	cosA, sinA := math.Cos(rad), math.Sin(rad)
+	ext := math.Max(rx, ry)
+	for y := int(cy - ext - 1); y <= int(cy+ext+1); y++ {
+		for x := int(cx - ext - 1); x <= int(cx+ext+1); x++ {
+			dx := float64(x) + .5 - cx
+			dy := float64(y) + .5 - cy
+			u := dx*cosA + dy*sinA
+			v := -dx*sinA + dy*cosA
+			if (u*u)/(rx*rx)+(v*v)/(ry*ry) <= 1 {
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+}
+
+// paidQuadCurve 沿二次贝塞尔采样画 2px 线（嘴）。
+func paidQuadCurve(img *image.RGBA, x0, y0, cx, cy, x1, y1 float64, c color.RGBA) {
+	const steps = 16
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / steps
+		mt := 1 - t
+		x := mt*mt*x0 + 2*mt*t*cx + t*t*x1
+		y := mt*mt*y0 + 2*mt*t*cy + t*t*y1
+		ix, iy := int(math.Round(x)), int(math.Round(y))
+		fillEllipse(img, ix-1, iy-1, ix+1, iy+1, c)
+	}
+}
+
 // ---- 渲染 ----
 
 // paidCardRenderFunc 是渲染入口（测试可替换以演练失败降级）。
@@ -559,6 +697,12 @@ func renderPaidBotCard(in paidCardInput) ([]byte, paidCardLayout, error) {
 	}
 	posterDrawTextCenter(img, in.Badge, chipFace,
 		float64(chipRect.Min.X+chipRect.Dx()/2), float64(chipRect.Min.Y+chipRect.Dy()/2), fg)
+	// 吉祥物（2026-12-10 用户挑定熊猫）：藏在三角标后方探头，先画
+	// （z-index 0），三角标后画盖住其右侧约三成（mockup .mascot）。
+	paidDrawPandaMascot(img,
+		paidCardWidth-paidCardPad-paidCardLogoW-paidCardMascotLeft,
+		paidCardPad+paidCardLogoH+paidCardMascotBottom-paidCardMascotSize,
+		paidCardMascotSize)
 	paidDrawLogo(img, paidCardWidth-paidCardPad-paidCardLogoW, paidCardPad,
 		paidCardLogoW, paidCardLogoH)
 
@@ -572,10 +716,18 @@ func renderPaidBotCard(in paidCardInput) ([]byte, paidCardLayout, error) {
 	if in.FamilyLine != "" {
 		rows = append(rows, row{"family", 40, 14})
 	}
+	for range in.ExtraRows {
+		rows = append(rows, row{"extra", 40, 14})
+	}
 	if in.HasTraffic {
 		rows = append(rows, row{"traffic", 43, 24}, row{"reset", 40, 12})
 	}
-	rows = append(rows, row{"expiry", 44, 24}, row{"balance", 38, 12})
+	if !in.HideExpiryRow {
+		rows = append(rows, row{"expiry", 44, 24})
+	}
+	if !in.HideBalanceRow {
+		rows = append(rows, row{"balance", 38, 12})
+	}
 	total := 0
 	for _, r := range rows {
 		total += r.height + r.marginTop
@@ -591,16 +743,22 @@ func renderPaidBotCard(in paidCardInput) ([]byte, paidCardLayout, error) {
 		barX0 = paidCardPad + int(math.Ceil(labelW)) + 19
 		barX1 = paidCardWidth - paidCardPad - int(math.Ceil(numW)) - 19
 	}
+	extraIdx := 0
 	for _, r := range rows {
 		y += r.marginTop
 		fy := float64(y)
 		switch r.kind {
 		case "plan":
 			c := paidCardWhite
-			if in.PlanDim {
+			switch {
+			case in.PlanWarn:
+				c = paidCardAmber
+			case in.PlanDim:
 				c = paidCardWhite55
 			}
-			posterDrawText(img, in.PlanName, planFace, paidCardPad, fy, c)
+			fitted := posterFitText(planFace, in.PlanName, float64(paidCardWidth-2*paidCardPad))
+			layout.PlanLine = fitted
+			posterDrawText(img, fitted, planFace, paidCardPad, fy, c)
 		case "user":
 			fitted := posterFitText(userFace, in.UserLine, float64(paidCardWidth-2*paidCardPad))
 			layout.UserLine = fitted
@@ -608,7 +766,19 @@ func renderPaidBotCard(in paidCardInput) ([]byte, paidCardLayout, error) {
 			posterDrawText(img, fitted, userFace, paidCardPad, fy, paidCardWhite55)
 		case "family":
 			fitted := posterFitText(familyFace, in.FamilyLine, float64(paidCardWidth-2*paidCardPad))
+			layout.FamilyLine = fitted
 			posterDrawText(img, fitted, familyFace, paidCardPad, fy, paidCardWhite55)
+		case "extra":
+			er := in.ExtraRows[extraIdx]
+			extraIdx++
+			fitted := posterFitText(userFace, er.Text, float64(paidCardWidth-2*paidCardPad))
+			layout.ExtraRows = append(layout.ExtraRows, fitted)
+			posterDrawText(img, fitted, userFace, paidCardPad, fy, paidCardWhite85)
+			if er.BadSuffix != "" && strings.HasSuffix(fitted, er.BadSuffix) {
+				prefix := strings.TrimSuffix(fitted, er.BadSuffix)
+				prefixW := posterMeasure(userFace, prefix)
+				posterDrawText(img, er.BadSuffix, userFace, float64(paidCardPad)+prefixW, fy, paidCardLightRed)
+			}
 		case "traffic":
 			posterDrawText(img, "流量", trafficFace, paidCardPad, fy, paidCardWhite55)
 			barY := y + (43-paidCardBarHeight)/2
@@ -653,12 +823,23 @@ func renderPaidBotCard(in paidCardInput) ([]byte, paidCardLayout, error) {
 			switch {
 			case in.ExpiryWarn:
 				c = paidCardAmber
+			case in.ExpiryDim:
+				c = paidCardWhite55
 			case in.Badge == "已过期" || in.Badge == "未订阅":
 				c = paidCardWhite55
 			}
-			posterDrawText(img, in.ExpiryLine, expiryFace, paidCardPad, fy, c)
+			fitted := posterFitText(expiryFace, in.ExpiryLine, float64(paidCardWidth-2*paidCardPad))
+			layout.ExpiryLine = fitted
+			posterDrawText(img, fitted, expiryFace, paidCardPad, fy, c)
 		case "balance":
-			posterDrawText(img, "钱包余额 "+formatPaidMoney(in.BalanceCents),
+			if in.BalanceLine != "" {
+				fitted := posterFitText(balanceFace, in.BalanceLine, float64(paidCardWidth-2*paidCardPad))
+				layout.BalanceLine = fitted
+				posterDrawText(img, fitted, balanceFace, paidCardPad, fy, paidCardWhite45)
+				break
+			}
+			layout.BalanceLine = "钱包余额 " + formatPaidMoney(in.BalanceCents)
+			posterDrawText(img, layout.BalanceLine,
 				balanceFace, paidCardPad, fy, paidCardWhite45)
 		}
 		y += r.height

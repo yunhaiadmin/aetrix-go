@@ -312,9 +312,11 @@ func (p *Proactive) NoteStoreRequestCompleted(ctx context.Context, tx pgx.Tx, re
 			ids = append(ids, id)
 		}
 	}
-	if req.UserID != nil {
-		add(*req.UserID)
-	}
+	// 第二批：请求人不再入队 proactive 到货文字——他的到货通知改由
+	// 求片状态卡承担（NotifySeekCompleted → biz 接线 →
+	// SendSeekStatusCard，卡渲染／发送失败时回落文字版）；附议人仍走
+	// 原有文字提醒。否则请求人会同时收到文字＋卡两条 TG 消息。
+	// 覆盖设计稿 §8.1「求片状态变化不带图」原口径。
 	var voters []int64
 	if voterIDs != nil {
 		voters = *voterIDs

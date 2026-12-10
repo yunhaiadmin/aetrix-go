@@ -601,6 +601,12 @@ func buildVipCardText(d paidVipCardData) (string, map[string]any) {
 	if d.LoginURL != "" {
 		btnRows = append(btnRows, []map[string]any{urlBtn("🚀 一键免密进入控制面板", d.LoginURL)})
 	}
+	// 第二批：家庭版主账号加「家庭成员」回调按钮（家庭状态卡入口）；
+	// 子账号与非家庭版不显示（设计 §5.2 P2-2，仅家庭版主账号可见）。
+	// 家庭按钮是辅助导航，与主按钮不冲突（主按钮仍只有一个）。
+	if !gate.IsSubAccount && gate.Tier == paidTierActive && strings.Contains(planName, "家庭") {
+		btnRows = append(btnRows, []map[string]any{cbBtn("👨‍👩‍👧 家庭成员", "family:view")})
+	}
 	btnRows = append(btnRows, []map[string]any{cbBtn("🔄 刷新", "vip:refresh")})
 	return text, map[string]any{"inline_keyboard": btnRows}
 }
@@ -696,7 +702,7 @@ func (b *Bot) vipCardData(ctx context.Context, tgID, chatID int64) (paidVipCardD
 	d := paidVipCardData{
 		Gate: gate, Traffic: traffic, BalanceCents: balance,
 		WalletURL: b.walletURL(ctx), LoginURL: loginURL,
-		WarnPct:   b.paidBotTrafficWarnPct(ctx),
+		WarnPct: b.paidBotTrafficWarnPct(ctx),
 	}
 	text, mk := buildVipCardText(d)
 	return d, text, mk, nil
@@ -723,7 +729,7 @@ func (b *Bot) paidCardPNG(ctx context.Context, d paidVipCardData) ([]byte, bool)
 	in := paidCardInputFromData(d, now)
 	pngBytes, _, err := paidCardRenderFunc(in)
 	if err != nil {
-		b.log().Warn("tg vip 卡渲染失败，回落文字版")
+		b.log().Warn("tg vip 卡渲染失败，回落文字版", "error", err)
 		return nil, false
 	}
 	paidCardCacheStore.put(d.Gate.User.ID, fp, pngBytes, now,
@@ -828,6 +834,9 @@ func (b *Bot) HandleVip(ctx context.Context, tgUser map[string]any, chatID int64
 	if err := b.sendVipCard(ctx, tgID, chatID); err != nil {
 		return textReply("会员卡暂时出不来，请稍后再试")
 	}
+	// 第二批：/vip 是钱包的查看面，顺带发钱包状态卡（异常／正常各出对应卡）。
+	// 钱包卡发图失败时内部回落文字，不影响 /vip 本身；未绑定／封禁前面已拦截。
+	_, _ = b.sendWalletCard(ctx, gate)
 	return Reply{Silent: true}
 }
 
@@ -854,17 +863,6 @@ func (b *Bot) HandleTraffic(ctx context.Context, tgUser map[string]any, chatID i
 	traffic := b.loadPaidTraffic(ctx, gate.EffectiveID, gate.Sub)
 	text, mk := buildTrafficCardText(gate, traffic, b.walletURL(ctx), b.paidBotTrafficWarnPct(ctx))
 	return pairReply(text, mk)
-}
-
-// HandleTicket 是 /ticket（P2 占位）：P1 只定结构、不做工单功能。
-func (b *Bot) HandleTicket(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	if !b.paidBotEnabled(ctx) {
-		return textReply(paidBotMaintenanceText)
-	}
-	if _, ok := paidBotPrivateGuard(tgUser, chatID); !ok {
-		return textReply(paidBotPrivateOnlyText())
-	}
-	return textReply("🎫 工单功能即将上线，敬请期待。\n当前如需帮助，请在网页端工单入口提交，或发送 /help 查看服务台入口。")
 }
 
 // ---- /settings：自助解绑（P1 只放解绑入口，通知开关是 P2） ----

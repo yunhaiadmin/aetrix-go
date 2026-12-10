@@ -38,6 +38,7 @@ const paidRemindBizSchema = `
 	DROP TABLE IF EXISTS user_traffic_exchange_logs;
 	DROP TABLE IF EXISTS user_traffic_usage_daily;
 	DROP TABLE IF EXISTS user_wallet_balances;
+	DROP TABLE IF EXISTS wallet_topup_orders;
 	DROP TABLE IF EXISTS server_realms;
 	DROP TABLE IF EXISTS station_messages;
 	DROP TABLE IF EXISTS notification_history;
@@ -80,7 +81,15 @@ const paidRemindBizSchema = `
 		period_start date NOT NULL, bytes_credited bigint NOT NULL DEFAULT 0);
 	CREATE TABLE user_wallet_balances (
 		user_id bigint PRIMARY KEY, balance numeric NOT NULL DEFAULT 0,
-		updated_at timestamp);`
+		updated_at timestamp);
+	-- 第二批：到期提醒成功后，钱包异常时追加一张钱包卡
+	-- （sendWalletCardIfAbnormal）；本表置空使提醒测试的钱包状态
+	-- 确定（余额 $12.50 正常、无待支付单 → 不追加），不受共享库残留影响。
+	CREATE TABLE wallet_topup_orders (
+		id bigint PRIMARY KEY, order_no text, user_id bigint NOT NULL,
+		amount_usd_fen bigint NOT NULL DEFAULT 0, amount_cny_fen bigint,
+		credit_usd_fen bigint, status text, payment_method text,
+		created_at timestamp);`
 
 // paidRemindCapture 是 TG 出站桩：记每次 sendPhoto/sendMessage
 // 的方法名、caption/text、是否带图、reply_markup；failMethods
