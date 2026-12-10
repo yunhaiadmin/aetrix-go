@@ -3006,6 +3006,22 @@ func (s *Server) ensureAnnouncedColumn(ctx context.Context) error {
 	return err
 }
 
+// ensureTvdbIDColumn 幂等建 tvdb_id 列＋btree 索引（2026-12-11
+// TVDB 真查到：AnyProviderIdEquals=Tvdb.<id> 走索引等值匹配，与
+// tmdb_id 同形；CREATE INDEX CONCURRENTLY 不能在事务里跑，
+// pool.Exec 直连自动提交；失败只记日志不挡启动，与
+// ensureCalendarPremiereIndex 同口径）。存档见 deploy/migrations/
+// 20261211_tvdb_id.sql，两处须同步。readapi（cmd/readapi/main.go）
+// 与 worker（enrich Runner.startup）另有同列的列级 ensure——
+// 本列被三处 SQL 引用，各二进制启动时各自建回。
+func (s *Server) ensureTvdbIDColumn(ctx context.Context) error {
+	if _, err := s.pool.Exec(ctx, `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_emby_items_tvdb_id ON emby_items (tvdb_id)`)
+	return err
+}
+
 // ensureBrowseProjectionTables 幂等建浏览投影四张表＋补种算法版
 // 本键（2026-12-09 列表投影 PR-1，影子投影只写不对读）。
 // 与 ensureCalendarPremiereIndex / ensureAnnouncedColumn 同口径：

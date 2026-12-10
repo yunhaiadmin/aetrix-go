@@ -444,6 +444,36 @@ func ApplyHit(item *Item, hit map[string]any, kind, imageBase string, fillOnly b
 	fillAirDates(item, hit)
 }
 
+// mergeExternalIDsJSONFillOnly 只填空合并一个键进 external_ids
+// JSON（坏 JSON 一律按空表处理；已有同键非空值不覆盖；未改动
+// 时原样返回，不重排键）。与 enrich MergeExternalID 同口径。
+func mergeExternalIDsJSONFillOnly(raw, key, value string) string {
+	value = strings.TrimSpace(value)
+	if key == "" || value == "" {
+		return raw
+	}
+	ids := map[string]string{}
+	if strings.TrimSpace(raw) != "" {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+			for k, v := range parsed {
+				if s, ok := v.(string); ok {
+					ids[k] = s
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(ids[key]) != "" {
+		return raw
+	}
+	ids[key] = value
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
 // ApplyDetails tmdb_client.apply_details（详情补缺）。
 func ApplyDetails(item *Item, data map[string]any, fillOnly bool) {
 	if data == nil {
@@ -468,6 +498,19 @@ func ApplyDetails(item *Item, data map[string]any, fillOnly bool) {
 	}
 	if imdb != "" && !boolVal(item.ManualUnbound) {
 		item.ImdbID = strPtr(imdb)
+	}
+	// TVDB 真查到（2026-12-11）：与 imdb 同口径——TMDB 详情
+	// external_ids 的 tvdb_id（TV 类）落 TvdbID 列；同时只填空
+	// 合并进 external_ids JSON（双写：下游 dedup.IsBound /
+	// ownBoundSQL 按 JSON 认 tvdb，见方案 §2）。电影详情无
+	// tvdb_id 字段，提取自然为空，不做特殊处理。
+	tvdb := ""
+	if ext, ok := data["external_ids"].(map[string]any); ok {
+		tvdb = mStr(ext, "tvdb_id")
+	}
+	if tvdb != "" && !boolVal(item.ManualUnbound) {
+		item.TvdbID = strPtr(tvdb)
+		item.ExternalIDs = strPtr(mergeExternalIDsJSONFillOnly(strOr(item.ExternalIDs), "tvdb", tvdb))
 	}
 	if item.ProductionYear == nil {
 		if y := YearFromTMDBDate(data); y != nil {

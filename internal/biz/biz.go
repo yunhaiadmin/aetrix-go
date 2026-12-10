@@ -211,6 +211,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureAnnouncedColumn(ctx); err != nil {
 		s.log.Warn("biz announced column ensure failed", "error", err)
 	}
+	// 2026-12-11 TVDB 真查到：tvdb_id 列＋btree 索引幂等建回
+	// （AnyProviderIdEquals=Tvdb.<id> 走索引等值匹配；同上尽力口径）。
+	if err := s.ensureTvdbIDColumn(ctx); err != nil {
+		s.log.Warn("biz tvdb_id column ensure failed", "error", err)
+	}
 	// 2026-12-09 列表投影 PR-1：浏览投影四张表＋算法版本键幂等建回
 	// （同上尽力口径；本单影子投影，建表不接读路径）。
 	if err := s.ensureBrowseProjectionTables(ctx); err != nil {

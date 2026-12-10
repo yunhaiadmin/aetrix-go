@@ -44,6 +44,7 @@ type Item struct {
 	Platforms            *string    `db:"platforms"`
 	TmdbID               *string    `db:"tmdb_id"`
 	ImdbID               *string    `db:"imdb_id"`
+	TvdbID               *string    `db:"tvdb_id"`
 	Aliases              *string    `db:"aliases"`
 	Countries            *string    `db:"countries"`
 	Languages            *string    `db:"languages"`

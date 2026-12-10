@@ -389,6 +389,9 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// hasProv（下文）为其中能映射到本站列的条数。L-086：本站只有
 	// tmdb_id/imdb_id 两列；Tvdb/Trakt 等无列的提供方若被静默丢弃，
 	// 查询退化为全库扫描并返回错数据（生产 94 页 3.1s/页实证）。
+	// TVDB 真查到（2026-12-11）：tvdb_id 列已建，tvdb 可映射；
+	// Trakt 仍无列（TMDB 不给 Trakt 号、无 Trakt 数据源），维持
+	// fail-closed。
 	var provConds []string
 	provRequested := false
 	for _, raw := range strings.Split(qget(r, "AnyProviderIdEquals"), ",") {
@@ -405,6 +408,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			col = "tmdb_id"
 		case "imdb":
 			col = "imdb_id"
+		case "tvdb":
+			col = "tvdb_id"
 		}
 		if prov != "" && pid != "" {
 			provRequested = true
@@ -421,7 +426,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			"(SELECT s.id FROM emby_items s WHERE s.item_type = 'series' AND ("+seriesConds+"))))")
 	}
 	if strings.ToLower(qget(r, "HasAnyProviderId")) == "true" {
-		conds = append(conds, "(i.tmdb_id IS NOT NULL OR i.imdb_id IS NOT NULL)")
+		conds = append(conds, "(i.tmdb_id IS NOT NULL OR i.imdb_id IS NOT NULL OR i.tvdb_id IS NOT NULL)")
 	}
 	if s.gateShelf && len(ids) == 0 && search == "" && !hasProv {
 		conds = append(conds, identityClauseSQL)
@@ -737,12 +742,12 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	}
 
 	// ---- L-086 fail-closed：未映射的提供方不得静默丢弃 ----
-	// 客户端明确要求按 Tvdb/Trakt 等本站无列的提供方过滤、且无一
+	// 客户端明确要求按 Trakt 等本站无列的提供方过滤、且无一
 	// 项能映射时，过滤若被丢弃，查询退化为全库扫描并返回错数据。
-	// 本站今日无任何 tvdb/trakt 数据可查（external_ids 全为 bangumi
-	// 键、无 tvdb_id/trakt 列），空列表即真实答案，故直接返回空
-	// 结果、不发任何 SQL。混合请求（部分可映射）不在此列：已映射
-	// 部分仍过滤，未映射项今日无数据可配，与 OR 语义一致。
+	// 本站今日无任何 trakt 数据可查（TMDB 不给 Trakt 号、无
+	// Trakt 数据源），空列表即真实答案，故直接返回空结果、不发
+	// 任何 SQL。混合请求（部分可映射）不在此列：已映射部分仍过滤，
+	// 未映射项今日无数据可配，与 OR 语义一致。
 	// 本检查须在全部投影/快路径分支之前，否则分支可能漏出真数据。
 	if provRequested && !hasProv {
 		return M{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": start}, nil

@@ -41,6 +41,9 @@ func (r *Runner) startup(ctx context.Context) {
 	// 列幂等建回（与 networks 列同口径：认领 SELECT 含两列，
 	// 三处 ensure 同列）。
 	r.env.ensureLogosColumns(ctx)
+	// 2026-12-11 TVDB 真查到：tvdb_id 列幂等建回（认领 SELECT
+	// 含 tvdb_id，列未建时认领整轮报错；与 networks 列同口径）。
+	r.env.ensureTvdbIDColumn(ctx)
 	if n, err := r.env.RecoverCrashed(ctx); err != nil {
 		r.log.Warn("enrich 启动恢复 crashed 失败", "err", err)
 	} else if n > 0 {

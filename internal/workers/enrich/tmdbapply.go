@@ -272,6 +272,15 @@ func (e *Env) ApplyTmdbDetails(ctx context.Context, it *Item, data map[string]an
 	if imdb != "" && !it.Bool("manual_unbound") {
 		it.SetImdbID(imdb)
 	}
+	// TVDB 真查到（2026-12-11）：TMDB 详情 external_ids 自带
+	// tvdb_id（TV 类），与 imdb 同口径落列；同时只填空合并进
+	// external_ids JSON（双写：下游 ownProviderIDs / ownBoundSQL /
+	// dedup.IsBound 按 JSON 认 tvdb，见方案 §2）。
+	tvdb := mStr(mMap(data, "external_ids"), "tvdb_id")
+	if tvdb != "" && !it.Bool("manual_unbound") {
+		it.SetTvdbID(tvdb)
+		it.MergeExternalID("tvdb", tvdb)
+	}
 	if it.Year() == nil {
 		if y := tmdb.YearFromTMDBDate(data); y != nil {
 			it.SetYear(*y)

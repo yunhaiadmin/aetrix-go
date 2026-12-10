@@ -95,6 +95,14 @@ func main() {
 		log.Warn("readapi logos columns ensure failed", "error", err)
 	}
 
+	// 2026-12-11 TVDB 真查到：tvdb_id 列幂等建回
+	// （items.go 的 AnyProviderIdEquals=Tvdb.<id> 生成 i.tvdb_id
+	// 等值条件，须在服务流量前存在；失败只记日志不挡启动，
+	// 与 networks 列同口径；索引由 biz 侧 ensure 建回）。
+	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
+		log.Warn("readapi tvdb_id column ensure failed", "error", err)
+	}
+
 	svc := readapi.New(pool, cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
