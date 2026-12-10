@@ -3,6 +3,7 @@ package coverrotation
 import (
 	"image"
 	"image/color"
+	imagedraw "image/draw"
 	"math"
 	"os"
 	"path/filepath"
@@ -452,6 +453,12 @@ type fontLoader struct {
 	mu    sync.Mutex
 	fonts map[bool]*sfnt.Font
 	faces map[faceKey]font.Face
+
+	// script 是拼贴模板的手写体 GreatVibes（第三档，2026-12-10
+	// 引入）；与 Noto 两档同口径，nil 也缓存。
+	scriptFont   *sfnt.Font
+	scriptLoaded bool
+	scriptFaces  map[int]font.Face
 }
 
 type faceKey struct {
@@ -470,9 +477,10 @@ func newFontLoader(cfg Config) *fontLoader {
 		}
 	}
 	return &fontLoader{
-		dirs:  dirs,
-		fonts: make(map[bool]*sfnt.Font),
-		faces: make(map[faceKey]font.Face),
+		dirs:        dirs,
+		fonts:       make(map[bool]*sfnt.Font),
+		faces:       make(map[faceKey]font.Face),
+		scriptFaces: make(map[int]font.Face),
 	}
 }
 
@@ -528,6 +536,55 @@ func (l *fontLoader) face(size int, bold bool) font.Face {
 	return face
 }
 
+// fontScriptLocked 取手写体 GreatVibes（拼贴模板用）；nil 也缓存，
+// 与 fontLocked 同口径。
+func (l *fontLoader) fontScriptLocked() *sfnt.Font {
+	if l.scriptLoaded {
+		return l.scriptFont
+	}
+	l.scriptLoaded = true
+	var parsed *sfnt.Font
+	for _, dir := range l.dirs {
+		data, err := os.ReadFile(filepath.Join(dir, "GreatVibes-Regular.ttf"))
+		if err != nil {
+			continue
+		}
+		if f, err := opentype.Parse(data); err == nil {
+			parsed = f
+			break
+		}
+	}
+	l.scriptFont = parsed
+	return parsed
+}
+
+// availableScript 报告手写体是否成功加载（缺失/解析失败为 false）。
+func (l *fontLoader) availableScript() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fontScriptLocked() != nil
+}
+
+// faceScript 取指定字号的手写体 Face；字体不可用返回 nil。
+func (l *fontLoader) faceScript(size int) font.Face {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if f, ok := l.scriptFaces[size]; ok {
+		return f
+	}
+	f := l.fontScriptLocked()
+	var face font.Face
+	if f != nil {
+		if fc, err := opentype.NewFace(f, &opentype.FaceOptions{
+			Size: float64(size), DPI: 72, Hinting: font.HintingFull,
+		}); err == nil {
+			face = fc
+		}
+	}
+	l.scriptFaces[size] = face
+	return face
+}
+
 // faceDrawMu 串行化一切 Face 的量测与排字：opentype.Face 内部有
 // 字形掩膜缓存、不支持并发使用——两个 goroutine 同时拿缓存里的
 // 同一个 Face 排字会在 image/draw.drawGlyphOver 里 index out of
@@ -567,13 +624,81 @@ func drawTextLocked(dst *image.RGBA, text string, face font.Face, x, y float64, 
 
 // drawSpacedText 复刻 _spaced_text：逐字排字距。
 func drawSpacedText(dst *image.RGBA, text string, face font.Face, x, y float64, c color.Color, spacing float64) {
+	drawSpacedTextTo(dst, text, face, x, y, image.NewUniform(c), spacing)
+}
+
+// drawSpacedTextTo 是 drawSpacedText 的通用版：逐字排字距到任意
+// draw.Image（渐变字 mask 用 Alpha＋白源）。y 口径与 drawText
+// 一致（ascender 顶）。
+func drawSpacedTextTo(dst imagedraw.Image, text string, face font.Face, x, y float64, src image.Image, spacing float64) {
 	faceDrawMu.Lock()
 	defer faceDrawMu.Unlock()
+	m := face.Metrics()
 	cx := x
 	for _, ch := range text {
 		s := string(ch)
-		drawTextLocked(dst, s, face, cx, y, c)
-		d := &font.Drawer{Face: face}
-		cx += float64(d.MeasureString(s))/64 + spacing
+		d := &font.Drawer{
+			Dst:  dst,
+			Src:  src,
+			Face: face,
+			Dot: fixed.Point26_6{
+				X: fixed.Int26_6(cx * 64),
+				Y: fixed.Int26_6(y*64) + m.Ascent,
+			},
+		}
+		d.DrawString(s)
+		dd := &font.Drawer{Face: face}
+		cx += float64(dd.MeasureString(s))/64 + spacing
 	}
+}
+
+// measureSpacedText 量带字距的字串总宽（逐字 advance＋字距）。
+func measureSpacedText(face font.Face, s string, spacing float64) float64 {
+	faceDrawMu.Lock()
+	defer faceDrawMu.Unlock()
+	d := &font.Drawer{Face: face}
+	w := 0.0
+	n := 0
+	for _, ch := range s {
+		w += float64(d.MeasureString(string(ch))) / 64
+		n++
+	}
+	if n > 1 {
+		w += spacing * float64(n-1)
+	}
+	return w
+}
+
+// inkBounds 返回字符串的墨盒（相对排字原点，单位像素）与上升量。
+// Face 非并发安全：量测全程持 faceDrawMu。
+func inkBounds(face font.Face, s string) (minX, minY, maxX, maxY, ascent float64) {
+	faceDrawMu.Lock()
+	defer faceDrawMu.Unlock()
+	b, _ := font.BoundString(face, s)
+	m := face.Metrics()
+	return float64(b.Min.X) / 64, float64(b.Min.Y) / 64,
+		float64(b.Max.X) / 64, float64(b.Max.Y) / 64,
+		float64(m.Ascent) / 64
+}
+
+// inkTopOffset 是 drawText/drawSpacedText 的 y（ascender 顶）到墨
+// 盒顶的下移量：墨盒顶 = y + Ascent + Min.Y（Min.Y 为负）。
+func inkTopOffset(face font.Face, s string) float64 {
+	_, minY, _, _, ascent := inkBounds(face, s)
+	return ascent + minY
+}
+
+// inkCenterOffset 是 y（ascender 顶）到墨盒垂直中心的下移量。
+func inkCenterOffset(face font.Face, s string) float64 {
+	_, minY, _, maxY, ascent := inkBounds(face, s)
+	return ascent + (minY+maxY)/2
+}
+
+// drawTextInkCentered 按墨盒中心定位排字（手写体英文词用，与生
+// 成器“先量墨盒再摆”的口径一致）。
+func drawTextInkCentered(dst *image.RGBA, face font.Face, s string, cx, cy float64, c color.Color) {
+	minX, _, maxX, _, _ := inkBounds(face, s)
+	x := cx - (minX+maxX)/2
+	y := cy - inkCenterOffset(face, s)
+	drawText(dst, s, face, x, y, c)
 }

@@ -10,11 +10,15 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"io"
 	"log/slog"
+	"math"
+	mathrand "math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +26,7 @@ import (
 
 	"github.com/gen2brain/webp"
 	_ "golang.org/x/image/bmp" // 解码广度对齐 Pillow
+	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	_ "golang.org/x/image/tiff" // 解码广度对齐 Pillow
 	"golang.org/x/sync/errgroup"
@@ -32,8 +37,9 @@ import (
 )
 
 // 本文件复刻 Python library_cover_render.py 的渲染语义（选图在
-// pgstore.go；这里是拼图与出图）：1920×1080 画布、三种模板
-// （poster/visual/filmstrip）、标题变量替换、WebP quality=86/
+// pgstore.go；这里是拼图与出图）：1920×1080 画布、四种模板
+// （poster/visual/filmstrip＋2026-12-10 友站式拼贴 collage，
+// 轮换路径一律用 collage）、标题变量替换、WebP quality=86/
 // method=5 输出。渲染像素不要求与 PIL 逐字一致（Go 图像栈重写，
 // 判据见规格 §21.3），但尺寸、版式几何、元素齐全性逐项对齐。
 // 一处刻意偏离 Python：模板要排字而字体不可用时响亮报错
@@ -45,8 +51,13 @@ const (
 	CanvasH = 1080
 )
 
-// Templates 是合法模板名（与 Python TEMPLATES 同值）。
-var Templates = []string{"poster", "visual", "filmstrip"}
+// Templates 是合法模板名（与 Python TEMPLATES 同值，另加 Go 侧
+// 2026-12-10 友站式拼贴 "collage"）。
+var Templates = []string{"poster", "visual", "filmstrip", "collage"}
+
+// CollageTemplate 是友站式撕纸拼贴模板名：2026-12-10 用户拍板，
+// 15 个库的封面全部切到该模板（见 RenderCover）。
+const CollageTemplate = "collage"
 
 // DefaultTemplate 是非法模板时的回退（Python DEFAULT_TEMPLATE）。
 const DefaultTemplate = "poster"
@@ -169,19 +180,17 @@ func (c *srcCache) put(key string, img image.Image) {
 	c.bytes += est
 }
 
-// RenderCover 复刻 render_cover_bytes＋regenerate_cover_for_library
-// 的标题口径：模板非法回退 poster；标题 = cover_title 非空优先、
-// 否则库名；副标题 = cover_subtitle（可空）。拼不出图返回 nil。
+// RenderCover 轮换路径：2026-12-10 用户拍板，15 个库的封面全部
+// 切友站式拼贴模板（CollageTemplate）；已存 CoverTemplate 只作
+// “有样式”门禁（processLibrary 仍凭它判 skipped），不再决定版
+// 式。无图库走同设计语言的纯文字兜底（renderWith 内），不再
+// 返回 nil。
 func (fr *FileRenderer) RenderCover(ctx context.Context, store Store, lib Library) ([]byte, error) {
-	template := strVal(lib.CoverTemplate)
-	if !validTemplate(template) {
-		template = DefaultTemplate
-	}
 	title := strVal(lib.CoverTitle)
 	if title == "" {
 		title = lib.Name
 	}
-	return fr.renderWith(ctx, store, lib, template, title, strVal(lib.CoverSubtitle))
+	return fr.renderWith(ctx, store, lib, CollageTemplate, title, strVal(lib.CoverSubtitle))
 }
 
 // RenderCoverCustom 复刻 render_cover_bytes：模板/标题/副标题由调用
@@ -198,30 +207,41 @@ func (fr *FileRenderer) RenderCoverCustom(ctx context.Context, store Store,
 func (fr *FileRenderer) renderWith(ctx context.Context, store Store,
 	lib Library, template, title, subtitle string) ([]byte, error) {
 	need := templatePosterCount
-	if template == "filmstrip" {
+	switch template {
+	case "filmstrip":
 		need = templateFilmstripCount
+	case CollageTemplate:
+		need = 1 // 拼贴只取 1 张海报（横图缺失时的备用 hero）
 	}
 	posters, err := store.PickPosters(ctx, lib, need)
 	if err != nil {
 		return nil, err
 	}
 	var backdrop string
-	if len(posters) > 0 && template != "filmstrip" {
+	// 拼贴即使无海报也要取横图（横图就是 hero）；旧模板无海报
+	// 时不取横图（反正拼不出图）。
+	if template != "filmstrip" && (len(posters) > 0 || template == CollageTemplate) {
 		backdrop, err = store.PickBackdrop(ctx, lib)
 		if err != nil {
 			return nil, err
 		}
-		if backdrop == "" {
+		if backdrop == "" && len(posters) > 0 {
 			backdrop = posters[0]
 		}
 	}
 	year := fr.now().Year()
 	titleText := RenderText(title, lib.Name, strVal(lib.CollectionType), year)
 	subText := RenderText(subtitle, lib.Name, strVal(lib.CollectionType), year)
-	if err := fr.requireFonts(titleText, subText); err != nil {
+	if err := fr.requireFonts(template, titleText, subText); err != nil {
 		return nil, err
 	}
-	return fr.renderCollage(ctx, posters, backdrop, template, titleText, subText), nil
+	data := fr.renderCollage(ctx, posters, backdrop, template, titleText, subText)
+	if data == nil && template == CollageTemplate {
+		// 拼贴无图可贴（无海报＋无横图／图打不开）：同设计语言的
+		// 纯文字兜底，不返回 nil；旧模板仍返回 nil（失败保旧）。
+		return fr.renderTextFallback(titleText), nil
+	}
+	return data, nil
 }
 
 // ErrFontUnavailable 模板需要排字但 NotoSansSC 字体加载失败。
@@ -232,15 +252,36 @@ func (fr *FileRenderer) renderWith(ctx context.Context, store Store,
 var ErrFontUnavailable = errors.New("封面字体不可用")
 
 // requireFonts 标题/副标题非空时对应粗细的字体必须可用；两者都
-// 为空是显式无字渲染，不要求字体。
-func (fr *FileRenderer) requireFonts(titleText, subText string) error {
+// 为空是显式无字渲染，不要求字体。拼贴模板排三行字（手写体＋
+// 渐变大写＋中文库名），标题非空时三档缺一即响亮失败；副标题
+// 在拼贴中不用，不参与门禁。
+func (fr *FileRenderer) requireFonts(template, titleText, subText string) error {
+	dirs := strings.Join(fr.fonts.dirs, "、")
+	if template == CollageTemplate {
+		if titleText == "" {
+			return nil
+		}
+		if !fr.fonts.available(true) {
+			return fmt.Errorf("%w：粗体 NotoSansSC-Bold.ttf 未能加载（查找目录：%s）",
+				ErrFontUnavailable, dirs)
+		}
+		if !fr.fonts.available(false) {
+			return fmt.Errorf("%w：常规体 NotoSansSC-Regular.ttf 未能加载（查找目录：%s）",
+				ErrFontUnavailable, dirs)
+		}
+		if !fr.fonts.availableScript() {
+			return fmt.Errorf("%w：手写体 GreatVibes-Regular.ttf 未能加载（查找目录：%s）",
+				ErrFontUnavailable, dirs)
+		}
+		return nil
+	}
 	if titleText != "" && !fr.fonts.available(true) {
 		return fmt.Errorf("%w：粗体 NotoSansSC-Bold.ttf 未能加载（查找目录：%s）",
-			ErrFontUnavailable, strings.Join(fr.fonts.dirs, "、"))
+			ErrFontUnavailable, dirs)
 	}
 	if subText != "" && !fr.fonts.available(false) {
 		return fmt.Errorf("%w：常规体 NotoSansSC-Regular.ttf 未能加载（查找目录：%s）",
-			ErrFontUnavailable, strings.Join(fr.fonts.dirs, "、"))
+			ErrFontUnavailable, dirs)
 	}
 	return nil
 }
@@ -254,11 +295,369 @@ func validTemplate(t string) bool {
 	return false
 }
 
+// collageGradientStart 是拼贴模板渐变大写的统一左端（友站实测
+// #60449B，样张对照页量测值）。
+var collageGradientStart = color.RGBA{96, 68, 155, 255}
+
+// collageWordEnd 是英文词对应的渐变右端：只用三档暖色尾（样张
+// 对照页量测值），不另发明颜色——Anime/Kids 玫红、Movie 橙红、
+// 其余琥珀。
+var (
+	collageEndRose      = color.RGBA{217, 79, 122, 255} // #D94F7A
+	collageEndOrangeRed = color.RGBA{191, 77, 43, 255}  // #BF4D2B
+	collageEndAmber     = color.RGBA{232, 145, 46, 255} // #E8912E
+)
+
+// collageWord 按库名派生拼贴模板的手写体／渐变大写英文词与渐变右端。
+// 三档精确映射来自样张对照页（动漫 Anime、欧美剧 Drama、华语电影
+// Movie）；其余 12 个库按名内关键词派生（规则为推导、非实测）：
+// 动漫/动画 → Anime；演唱会 → Live；纪录 → Docu；儿童 → Kids；
+// 综艺 → Show；电影 → Movie；剧 → Drama；无关键词默认 Movie。
+// 顺序有讲究：动画电影含“动画”须先于“电影”命中 Anime。
+func collageWord(name string) (string, color.RGBA) {
+	n := strings.TrimSpace(name)
+	switch {
+	case strings.Contains(n, "动漫") || strings.Contains(n, "动画"):
+		return "Anime", collageEndRose
+	case strings.Contains(n, "演唱会"):
+		return "Live", collageEndAmber
+	case strings.Contains(n, "纪录"):
+		return "Docu", collageEndAmber
+	case strings.Contains(n, "儿童"):
+		return "Kids", collageEndRose
+	case strings.Contains(n, "综艺"):
+		return "Show", collageEndAmber
+	case strings.Contains(n, "电影"):
+		return "Movie", collageEndOrangeRed
+	case strings.Contains(n, "剧"):
+		return "Drama", collageEndAmber
+	default:
+		return "Movie", collageEndOrangeRed
+	}
+}
+
+// ---- 友站式撕纸拼贴模板（collage）----
+// 几何与颜色常量均取自样张对照页量测值（见
+// goals/aetrix-go/hidden_files/library-cover-redesign/friend-style/
+// index.html）；右下角水印与底纹品牌 logo 不画，底纹留空。
+const (
+	collageSeed          = 7    // 锯齿边固定种子：同输入同输出
+	collageTextCX        = 1490 // 照片版文字块中心 x
+	fallbackTextCX       = 960  // 兜底版文字块中心 x
+	collageScriptSize    = 212
+	collageScriptCenterY = 357 // 手写体墨盒中心 y
+	collageCapsSize      = 150
+	collageCapsTracking  = 14
+	collageCapsInkTop    = 510 // 渐变大写墨盒顶 y
+	collageNameSize      = 48
+	collageNameTracking  = 6
+	collageNameInkTop    = 679 // 中文库名墨盒顶 y
+)
+
+var collageNavy = color.RGBA{23, 29, 55, 255}     // #171D37
+var collageCream = color.RGBA{233, 226, 210, 255} // #E9E2D2
+
+// collageTape 是半透明灰白胶带色：必须用 NRGBA——color.RGBA 是
+// 预乘 alpha 类型，(238,241,246,112) 当 Uniform 源会再乘一次
+// alpha、画出来是深色（实测 (61,68,117)）；NRGBA 才是正确
+// 的半透明非预乘口径（实测 (183,189,234)，与手工混合一致）。
+var collageTape = color.NRGBA{238, 241, 246, 112}
+
+// templateCollage 是友站式撕纸拼贴模板（2026-12-10 用户拍板）：
+// 整张填深色底 #171D37；左侧横图贴进锯齿撕边多边形、外扩一圈
+// 奶油撕边带；半透明胶带压在图上；顶左 8 条白斜线；右侧文字块
+// （手写体英文词＋渐变大写＋中文库名，中心 x=1490）。圆角不烤
+// 进文件、由客户端切。
+// hero 优先横图、其次第一张海报；都打不开返回 nil（调用方走
+// 纯文字兜底）。与生成器 gen_friend.py 同配方（锯齿边种子 7、
+// 撕边／胶带／斜线／文字几何逐项对齐）；Go 的 rand 与 Python
+// random 的抖动值不同，只保证同分布与确定性，不逐像素复刻样张。
+// 锐化增强（PIL Sharpness 1.12）无 Go 等价实现，略过。
+func (fr *FileRenderer) templateCollage(ctx context.Context, posters []string, backdrop string, titleText, subText string) []byte {
+	var hero image.Image
+	if backdrop != "" {
+		hero = fr.openSource(ctx, backdrop)
+	}
+	if hero == nil {
+		for _, p := range posters {
+			if p == "" {
+				continue
+			}
+			if hero = fr.openSource(ctx, p); hero != nil {
+				break
+			}
+		}
+	}
+	if hero == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, CanvasW, CanvasH))
+	fillAll(canvas, collageNavy)
+
+	// 锯齿边按生成器的调用顺序消费随机数（图区右、图区底、
+	// 外圈右、外圈底），再先画奶油带、后贴照片。
+	rnd := mathrand.New(mathrand.NewSource(collageSeed))
+	photoPoly := collagePhotoPoly(rnd)
+	outerPoly := collageOuterPoly(rnd)
+
+	creamMask := polyMask(CanvasW, CanvasH, outerPoly)
+	draw.DrawMask(canvas, canvas.Bounds(), image.NewUniform(collageCream), image.Point{}, creamMask, image.Point{}, draw.Over)
+	fitted := coverFit(toOpaque(hero), 1080, 1080, 0.42)
+	photoMask := polyMask(CanvasW, CanvasH, photoPoly)
+	draw.DrawMask(canvas, canvas.Bounds(), fitted, image.Point{}, photoMask, image.Point{}, draw.Over)
+
+	// 胶带（半透明灰白，末端 5 点锯齿）→ 顶左 8 条白斜线。
+	tapeMask := polyMask(CanvasW, CanvasH, collageTapePoly())
+	draw.DrawMask(canvas, canvas.Bounds(), image.NewUniform(collageTape), image.Point{}, tapeMask, image.Point{}, draw.Over)
+	slashMask := polyMask(CanvasW, CanvasH, collageSlashPolys()...)
+	draw.DrawMask(canvas, canvas.Bounds(), image.NewUniform(color.RGBA{255, 255, 255, 255}), image.Point{}, slashMask, image.Point{}, draw.Over)
+
+	// 右侧文字块（副标题不用）。
+	word, end := collageWord(titleText)
+	drawCollageTextBlock(canvas, fr.fonts, collageTextCX, titleText, word, end)
+	return fr.encodeCover(canvas)
+}
+
+// renderTextFallback 是拼贴模板的无图兜底：同款深色底＋同一套
+// 文字块（手写体＋渐变大写＋中文库名），居中排布（中心 x=960）；
+// 无照片、无胶带、无斜线、无奶油带。只在轮换路径（renderWith）
+// 使用；旧模板无图仍返回 nil。
+func (fr *FileRenderer) renderTextFallback(titleText string) []byte {
+	canvas := image.NewRGBA(image.Rect(0, 0, CanvasW, CanvasH))
+	fillAll(canvas, collageNavy)
+	if titleText != "" {
+		word, end := collageWord(titleText)
+		drawCollageTextBlock(canvas, fr.fonts, fallbackTextCX, titleText, word, end)
+	}
+	return fr.encodeCover(canvas)
+}
+
+// drawCollageTextBlock 画拼贴模板的三行文字块（中心 x=cx）：手写
+// 体英文词（墨盒中心 y=357）＋渐变大写（墨盒顶 y=510）＋中文
+// 库名（墨盒顶 y=679）。标题为空时不画字（显式无字渲染）。
+func drawCollageTextBlock(canvas *image.RGBA, fonts *fontLoader, cx int, title, word string, end color.RGBA) {
+	if title == "" || word == "" {
+		return
+	}
+	if f := fonts.faceScript(collageScriptSize); f != nil {
+		drawTextInkCentered(canvas, f, word, float64(cx), collageScriptCenterY, color.White)
+	}
+	if f := fonts.face(collageCapsSize, true); f != nil {
+		drawGradientCaps(canvas, f, strings.ToUpper(word), cx, collageCapsInkTop, collageGradientStart, end)
+	}
+	if f := fonts.face(collageNameSize, false); f != nil {
+		w := measureSpacedText(f, title, collageNameTracking)
+		x := float64(cx) - w/2
+		y := float64(collageNameInkTop) - inkTopOffset(f, title)
+		drawSpacedText(canvas, title, f, x, y, color.White, collageNameTracking)
+	}
+}
+
+// drawGradientCaps 画横向渐变大写词：先把白字（带字距）排进
+// Alpha mask，再把横向渐变贴进 mask（与生成器 gradient_text
+// 同法：1 行渐变双线性拉高，忌只填一行再 resize 留黑行）。
+// 渐变横跨字串全宽 [x0, x0+total]，墨盒顶落在 inkTop。
+func drawGradientCaps(canvas *image.RGBA, face font.Face, word string, cx int, inkTop float64, start, end color.RGBA) {
+	total := measureSpacedText(face, word, collageCapsTracking)
+	if total <= 0 {
+		return
+	}
+	x0 := float64(cx) - total/2
+	y := inkTop - inkTopOffset(face, word)
+	mask := image.NewAlpha(image.Rect(0, 0, CanvasW, CanvasH))
+	drawSpacedTextTo(mask, word, face, x0, y, image.White, collageCapsTracking)
+	gw := int(total) + 2
+	if gw < 2 {
+		gw = 2
+	}
+	row := image.NewRGBA(image.Rect(0, 0, gw, 1))
+	for gx := 0; gx < gw; gx++ {
+		t := float64(gx) / float64(gw-1)
+		row.SetRGBA(gx, 0, lerpRGBA(start, end, t))
+	}
+	grad := image.NewRGBA(image.Rect(0, 0, gw, CanvasH))
+	xdraw.CatmullRom.Scale(grad, grad.Bounds(), row, row.Bounds(), draw.Over, nil)
+	x0i := int(math.Round(x0))
+	r := image.Rect(x0i, 0, x0i+gw, CanvasH)
+	draw.DrawMask(canvas, r, grad, image.Point{}, mask, image.Point{x0i, 0}, draw.Over)
+}
+
+// lerpRGBA 在两色之间线性插值（t=0 取 a、t=1 取 b；与生成器的
+// int() 截断口径一致）。
+func lerpRGBA(a, b color.RGBA, t float64) color.RGBA {
+	return color.RGBA{
+		R: uint8(float64(a.R) + float64(int(b.R)-int(a.R))*t),
+		G: uint8(float64(a.G) + float64(int(b.G)-int(a.G))*t),
+		B: uint8(float64(a.B) + float64(int(b.B)-int(a.B))*t),
+		A: 255,
+	}
+}
+
+// polyMask 返回若干多边形并集填充的 Alpha mask：扫描线 even-odd
+// 填充，多边形自动闭合（末点连回首点）。点列含重复点无妨。
+func polyMask(w, h int, polys ...[]image.Point) *image.Alpha {
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	for _, pts := range polys {
+		fillPoly(mask, pts)
+	}
+	return mask
+}
+
+// fillPoly 把一个多边形填进 mask（扫描线 even-odd；水平边不参
+// 与交点计算，共享顶点按半开区间 [lo,hi) 只计一次）。
+func fillPoly(mask *image.Alpha, pts []image.Point) {
+	if len(pts) < 3 {
+		return
+	}
+	b := mask.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		yc := float64(y) + 0.5
+		var xs []float64
+		for i := range pts {
+			a := pts[i]
+			c := pts[(i+1)%len(pts)]
+			if a.Y == c.Y {
+				continue
+			}
+			lo, hi := a.Y, c.Y
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			if yc < float64(lo) || yc >= float64(hi) {
+				continue
+			}
+			t := (yc - float64(a.Y)) / float64(c.Y-a.Y)
+			xs = append(xs, float64(a.X)+t*float64(c.X-a.X))
+		}
+		sort.Float64s(xs)
+		for i := 0; i+1 < len(xs); i += 2 {
+			x0 := int(math.Ceil(xs[i]))
+			x1 := int(math.Floor(xs[i+1]))
+			if x0 < b.Min.X {
+				x0 = b.Min.X
+			}
+			if x1 >= b.Max.X {
+				x1 = b.Max.X - 1
+			}
+			for x := x0; x <= x1; x++ {
+				mask.SetAlpha(x, y, color.Alpha{255})
+			}
+		}
+	}
+}
+
+// jaggedEdge 沿 (x0,y0)->(x1,y1) 生成锯齿折线：与生成器
+// jagged_edge 同算法——沿线插值、法向加均匀抖动（端点无抖动）；
+// rnd 固定种子，同输入同输出。Go 的 rand 与 Python random 的抖
+// 动值不同，只保证同分布与确定性。
+func jaggedEdge(x0, y0, x1, y1, step, amp float64, rnd *mathrand.Rand) []image.Point {
+	dx, dy := x1-x0, y1-y0
+	dist := math.Hypot(dx, dy)
+	n := int(dist / step)
+	if n < 2 {
+		n = 2
+	}
+	nx, ny := -dy/dist, dx/dist
+	pts := make([]image.Point, 0, n+1)
+	for i := 0; i <= n; i++ {
+		t := float64(i) / float64(n)
+		j := 0.0
+		if i > 0 && i < n {
+			j = rnd.Float64()*2*amp - amp
+		}
+		pts = append(pts, image.Point{
+			X: int(math.Round(x0 + dx*t + nx*j)),
+			Y: int(math.Round(y0 + dy*t + ny*j)),
+		})
+	}
+	return pts
+}
+
+// collagePhotoPoly 是左图区多边形（文件坐标）：顶 (0,0)-(1030,0)；
+// 右撕边至 (905,800)；底对角至 (0,1035)。
+func collagePhotoPoly(rnd *mathrand.Rand) []image.Point {
+	right := jaggedEdge(1030, 0, 905, 800, 55, 9, rnd)
+	bottom := jaggedEdge(905, 800, 0, 1035, 60, 7, rnd)
+	poly := []image.Point{{0, 0}, {1030, 0}}
+	poly = append(poly, right[1:]...)
+	poly = append(poly, bottom[1:]...)
+	return poly
+}
+
+// collageOuterPoly 是奶油撕边带的外多边形：图区向外扩约 22px。
+func collageOuterPoly(rnd *mathrand.Rand) []image.Point {
+	right := jaggedEdge(1052, 0, 928, 812, 55, 11, rnd)
+	bottom := jaggedEdge(928, 812, 0, 1058, 60, 8, rnd)
+	poly := []image.Point{{0, 0}, {1052, 0}}
+	poly = append(poly, right[1:]...)
+	poly = append(poly, bottom[1:]...)
+	return poly
+}
+
+// collageTapePoly 是胶带多边形：中心线自顶边 (311,-10) 至
+// (76,289)，半宽 8px；末端 5 点锯齿（奇数点沿走向外凸 10px）。
+func collageTapePoly() []image.Point {
+	cx0, cy0, cx1, cy1 := 311.0, -10.0, 76.0, 289.0
+	ang := math.Atan2(cy1-cy0, cx1-cx0)
+	px, py := -math.Sin(ang), math.Cos(ang) // 条带法向
+	dx, dy := math.Cos(ang), math.Sin(ang)  // 条带走向（指向末端）
+	hw := 8.0
+	var end []image.Point
+	for k := 0; k < 5; k++ {
+		t := float64(k) / 4
+		bx := cx1 + px*hw*(1-2*t)
+		by := cy1 + py*hw*(1-2*t)
+		if k%2 == 1 {
+			bx += dx * 10
+			by += dy * 10
+		}
+		end = append(end, image.Point{int(math.Round(bx)), int(math.Round(by))})
+	}
+	poly := []image.Point{
+		{int(math.Round(cx0 + px*hw)), int(math.Round(cy0 + py*hw))},
+	}
+	poly = append(poly, end...)
+	poly = append(poly, image.Point{int(math.Round(cx0 - px*hw)), int(math.Round(cy0 - py*hw))})
+	return poly
+}
+
+// thickLinePoly 返回宽 width 的线段多边形（方头，半宽沿法向）。
+func thickLinePoly(x0, y0, x1, y1, width float64) []image.Point {
+	dx, dy := x1-x0, y1-y0
+	l := math.Hypot(dx, dy)
+	nx, ny := -dy/l*width/2, dx/l*width/2
+	return []image.Point{
+		{int(math.Round(x0 + nx)), int(math.Round(y0 + ny))},
+		{int(math.Round(x1 + nx)), int(math.Round(y1 + ny))},
+		{int(math.Round(x1 - nx)), int(math.Round(y1 - ny))},
+		{int(math.Round(x0 - nx)), int(math.Round(y0 - ny))},
+	}
+}
+
+// collageSlashPolys 是顶左 8 条白斜线：x=157+i*33，自 (x,46)
+// 至 (x+14,14)，宽 7。
+func collageSlashPolys() [][]image.Point {
+	polys := make([][]image.Point, 0, 8)
+	for i := 0; i < 8; i++ {
+		x := float64(157 + i*33)
+		polys = append(polys, thickLinePoly(x, 46, x+14, 14, 7))
+	}
+	return polys
+}
+
 // renderCollage 复刻 render_collage_bytes：海报截到模板所需张数、
 // 无海报返回 nil；poster/visual 无横图时用第一张海报顶上。
+// 拼贴（collage）不走这条口径：横图可作 hero，无图可贴时返回
+// nil，由 renderWith 走纯文字兜底。
 func (fr *FileRenderer) renderCollage(ctx context.Context, posters []string, backdrop, template, titleText, subText string) []byte {
 	if !validTemplate(template) {
 		template = DefaultTemplate
+	}
+	if template == CollageTemplate {
+		return fr.templateCollage(ctx, posters, backdrop, titleText, subText)
 	}
 	need := templatePosterCount
 	if template == "filmstrip" {
@@ -289,6 +688,12 @@ func (fr *FileRenderer) renderCollage(ctx context.Context, posters []string, bac
 	default:
 		fr.templateFilmstrip(ctx, canvas, kept, titleText, subText)
 	}
+	return fr.encodeCover(canvas)
+}
+
+// encodeCover 把画布编码为 WebP（quality=86/method=5，与旧口径
+// 一致）；编码失败记日志并返回 nil。
+func (fr *FileRenderer) encodeCover(canvas *image.RGBA) []byte {
 	var buf bytes.Buffer
 	if err := webp.Encode(&buf, canvas, webp.Options{Quality: 86, Method: 5}); err != nil {
 		fr.log.Warn("cover render webp encode failed", "error", err)

@@ -217,7 +217,9 @@ type Store interface {
 
 // Renderer 是渲染一侧的全部需求（便于单测替换）。
 type Renderer interface {
-	// RenderCover 按库已保存的模板/标题渲染封面；拼不出图返回 nil。
+	// RenderCover 按拼贴模板渲染封面（已存模板只作“有样式”门禁，
+	// 不决定版式）；无图库走纯文字兜底，不返回 nil。旧模板的
+	// RenderCoverCustom 无图仍返回 nil。
 	RenderCover(ctx context.Context, store Store, lib Library) ([]byte, error)
 }
 
