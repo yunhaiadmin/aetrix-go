@@ -574,11 +574,42 @@ func monthsListPrice(plan *planRow, months int64) string {
 	return ratFormat(ratQuantize(r, 2), 2)
 }
 
-func monthsGrantDays(months int64) int64 {
-	if months == 12 {
-		return 365
+// grantMonthsEnd 按自然月算到期日：从 start 起加 months 个自然月，
+// 锚点日逐月滚动、月末钳制（与 internal/period.Bounds 的 anchorIn
+// 同口径）：1 月 31 日 +1 月 = 2 月 28 日（平年）/29 日（闰年）；
+// 2 月 29 日 +1 月 = 3 月 29 日；3 月 1 日 +12 月 = 次年 3 月 1 日。
+// 时分秒与时区跟 start 走。Go 的 AddDate 会把 1 月 31 日 +1 月
+// 归一成 3 月 3 日，不能直接用。
+func grantMonthsEnd(start time.Time, months int64) time.Time {
+	if months <= 0 {
+		return start
 	}
-	return months * 30
+	y, m, d := start.Date()
+	total := int(m) - 1 + int(months)
+	ty := y + total/12
+	tm := time.Month(total%12 + 1)
+	last := time.Date(ty, tm+1, 0, 0, 0, 0, 0, start.Location()).Day()
+	if d > last {
+		d = last
+	}
+	return time.Date(ty, tm, d, start.Hour(), start.Minute(), start.Second(), start.Nanosecond(), start.Location())
+}
+
+// monthsGrantDays 按自然月换算授予天数：start 与
+// grantMonthsEnd(start, months) 之间的日历天数。旧口径 1 月=30 天、
+// 年=365 天会在闰月/闰年悄悄丢天（1 月 31 日买 1 月到期算成
+// 3 月 2 日；3 月 1 日买年付到期算成次年 2 月 29 日、丢 1 天）。
+// 调用方再用返回的天数 AddDate(0, 0, days) 恰好落回自然月到期日。
+// 注意：签名带 start——只凭月数算不出天数（同为 1 个月，1 月 31 日
+// 起是 28 天、2 月 29 日起是 29 天），批 10 用例的调用行需同步
+// 改成 monthsGrantDays(start, months)。
+func monthsGrantDays(start time.Time, months int64) int64 {
+	end := grantMonthsEnd(start, months)
+	sy, sm, sd := start.Date()
+	ey, em, ed := end.Date()
+	from := time.Date(sy, sm, sd, 0, 0, 0, 0, time.UTC)
+	to := time.Date(ey, em, ed, 0, 0, 0, 0, time.UTC)
+	return int64(to.Sub(from).Hours() / 24)
 }
 
 func (s *Server) lastPurchaseMonths(ctx context.Context, q bizcfg.Querier,
@@ -670,7 +701,11 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 	}
 	months := s.lastPurchaseMonths(ctx, tx, sub, plan)
 	price := monthsListPrice(plan, months)
-	days := monthsGrantDays(months)
+	// 续费按自然月授予：锚点取当前订阅到期日（履约从该日顺延，
+	// 天数往返后恰好落回自然月到期日）。已过期才续费的订阅
+	// （end_date < now，窗口外补偿路径）履约从 now 起新开，天数
+	// 仍按旧到期日算、最多多给约 3 天（窗口宽），不另行处理。
+	days := monthsGrantDays(*sub.EndDate, months)
 	balance, err := s.walletBalance(ctx, tx, user.ID)
 	if err != nil {
 		return s.renewSkipped(sub, renewReasonBalanceLookupFailed, true, err)

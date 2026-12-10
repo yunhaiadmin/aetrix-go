@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
@@ -81,6 +82,11 @@ type Server struct {
 	wsOnce sync.Once
 	wsMgr  *connManager
 	wtHub  *watchTogetherHub
+
+	// topupOrderFlight 合并充值下单的同键并发创建（批 10 第 6 项）：
+	// 同一用户同一 idempotency_key 的两次并发请求只执行一次创建，
+	// 后到的共享首个结果。零值可用。
+	topupOrderFlight singleflight.Group
 }
 
 // New 组装全部组件。secret 为门户 JWT 的 SECRET_KEY（与 Python 同值）。

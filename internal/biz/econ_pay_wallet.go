@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -83,11 +84,14 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	fields, ok := validateFields(w, body, []fieldSpec{
 		strField("amount_usd", 0, 16),
 		defStrField("payment_method", "alipay", 0, -1),
+		defStrField("idempotency_key", "", 0, 60),
 	})
 	if !ok {
 		return
 	}
 	method, _ := fields["payment_method"].(string)
+	idemKey, _ := fields["idempotency_key"].(string)
+	idemKey = strings.TrimSpace(idemKey)
 	// 法币三路固定；数字货币方式＝管理员在 crypto_pay_options
 	// 里启用的「资产.网络」type（配置驱动，代码不写死币种）。
 	isCrypto := false
@@ -106,6 +110,26 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	if allowed, _ := s.limiter.Check(fmt.Sprintf("wallet_topup_order:%d", u.ID), 10, 60); !allowed {
 		writeDetail(w, http.StatusTooManyRequests, "下单过于频繁，请稍后再试")
 		return
+	}
+	// 幂等回放（批 10 第 6 项）：带 idempotency_key 的重试先查原单——
+	// 回放不是新下单，不走新建门禁（金额下限/待付上限只在新建路径查）；
+	// 同键并发在创建段由 topupOrderFlight 合并为一次执行。
+	var idemOrderNo string
+	if idemKey != "" {
+		idemOrderNo = "WT" + idemKey
+		existing, err := s.topupOrderByNo(ctx, s.pool, idemOrderNo)
+		if err != nil {
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		if existing != nil {
+			if existing.UserID != u.ID {
+				writeDetail(w, http.StatusBadRequest, "确认标识已被占用，请重新操作")
+				return
+			}
+			writeJSON(w, http.StatusOK, topupOrderResponse(existing))
+			return
+		}
 	}
 	if !u.IsActive {
 		writeDetail(w, http.StatusForbidden, "账号已被禁用，请联系管理员")
@@ -174,6 +198,11 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		}
 	}
 	orderNo := newTopupOrderNo()
+	if idemOrderNo != "" {
+		// 幂等键派生单号（与 hPaySubscription 的 "WB"+key 同约定）：
+		// 同键重试按单号查到原单回放；order_no 唯一索引兜底库外竞态。
+		orderNo = idemOrderNo
+	}
 	var cnyFen, creditFen int64
 	var rate, payURL string
 	feeSnapshot := cfg.TopupFeePct
@@ -223,6 +252,28 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	}
 	cnyText := fenToYuanText(cnyFen)
 	now := shanghaiNowNaive()
+	if idemKey != "" {
+		// 同键并发合并为一次创建（批 10 第 6 项）：首个请求建单，
+		// 后到的共享同一结果；任一时刻库里同键只有一单。
+		v, ferr, _ := s.topupOrderFlight.Do(
+			fmt.Sprintf("topup-order:%d:%s", u.ID, idemKey),
+			func() (any, error) {
+				return s.createTopupOrderOrReplay(ctx, u.ID, orderNo,
+					amountUsdFen, cnyFen, creditFen, rate, feeSnapshot,
+					method, payURL, now)
+			})
+		if ferr != nil {
+			if errors.Is(ferr, errTopupIdemKeyTaken) {
+				writeDetail(w, http.StatusBadRequest, "确认标识已被占用，请重新操作")
+				return
+			}
+			s.log.Error("biz: topup order create failed", "err", ferr, "user_id", u.ID)
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		writeJSON(w, http.StatusOK, v.(*PyObj))
+		return
+	}
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO wallet_topup_orders
 		 (order_no, user_id, amount_usd_fen, amount_cny_fen,
@@ -258,14 +309,17 @@ func fenToYuanText(fen int64) string {
 // ---------- 充值回调 ----------
 
 type topupOrderRow struct {
-	ID            int64
-	OrderNo       string
-	UserID        int64
-	AmountUsdFen  int64
-	AmountCnyFen  int64
-	CreditUsdFen  int64
-	Status        string
-	PaymentMethod string
+	ID             int64
+	OrderNo        string
+	UserID         int64
+	AmountUsdFen   int64
+	AmountCnyFen   int64
+	CreditUsdFen   int64
+	Status         string
+	PaymentMethod  string
+	RateSnapshot   string
+	FeePctSnapshot int64
+	PaymentURL     string
 }
 
 func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo string) (*topupOrderRow, error) {
@@ -273,16 +327,30 @@ func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo s
 	// status 可空口径：指针中转扫，NULL 按空串落值（R7 硬化）。
 	var status *string
 	var method *string
+	var rateSnap *string
+	var feePct *int64
+	var payURL *string
 	err := q.QueryRow(ctx,
 		`SELECT id, order_no, user_id, amount_usd_fen, amount_cny_fen,
-		 credit_usd_fen, status, payment_method FROM wallet_topup_orders
+		 credit_usd_fen, status, payment_method, rate_snapshot,
+		 fee_pct_snapshot, payment_url FROM wallet_topup_orders
 		 WHERE order_no = $1`, orderNo).Scan(&o.ID, &o.OrderNo, &o.UserID,
-		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &status, &method)
+		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &status, &method,
+		&rateSnap, &feePct, &payURL)
 	if status != nil {
 		o.Status = *status
 	}
 	if method != nil {
 		o.PaymentMethod = *method
+	}
+	if rateSnap != nil {
+		o.RateSnapshot = *rateSnap
+	}
+	if feePct != nil {
+		o.FeePctSnapshot = *feePct
+	}
+	if payURL != nil {
+		o.PaymentURL = *payURL
 	}
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -291,6 +359,77 @@ func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo s
 		return nil, err
 	}
 	return o, nil
+}
+
+// errTopupIdemKeyTaken：充值幂等键已被另一用户占用（与
+// hPaySubscription 的 "确认标识已被占用" 同口径）。
+var errTopupIdemKeyTaken = errors.New("topup idempotency key taken by another user")
+
+// topupOrderResponse 把充值订单行拼成 hTopupCreate 的成功响应体
+// （新建与回放共用同一形态，字段与新建路径逐项一致）。
+func topupOrderResponse(o *topupOrderRow) *PyObj {
+	out := newPyObj()
+	out.Set("ok", true)
+	out.Set("order_no", o.OrderNo)
+	out.Set("amount_usd", fenToYuanText(o.AmountUsdFen))
+	out.Set("amount_usd_fen", o.AmountUsdFen)
+	out.Set("amount_cny", fenToYuanText(o.AmountCnyFen))
+	out.Set("amount_cny_fen", o.AmountCnyFen)
+	out.Set("credit_usd", fenToYuanText(o.CreditUsdFen))
+	out.Set("rate", decNormalizeF(o.RateSnapshot))
+	out.Set("fee_pct", o.FeePctSnapshot)
+	out.Set("pay_url", o.PaymentURL)
+	out.Set("message", "订单已创建，正在跳转支付")
+	return out
+}
+
+// createTopupOrderOrReplay 是充值下单的幂等创建段（批 10 第 6 项）：
+// 同一用户同一 idempotency_key 只建一单。orderNo 由 key 派生
+// （"WT"+key，与 hPaySubscription 的 "WB"+key 同约定），先按
+// orderNo 查已存在订单、命中则回放原单，未命中才 INSERT。
+// order_no 在库里有唯一索引（ix_wallet_topup_orders_order_no）：
+// 同键并发在进程内由 topupOrderFlight 合并为一次执行；库外竞态
+// （多进程/重试）撞唯一冲突时重查回放，不把 500 抛给客户端。
+func (s *Server) createTopupOrderOrReplay(ctx context.Context, userID int64,
+	orderNo string, amountUsdFen, cnyFen, creditFen int64, rate string,
+	feePct int64, method, payURL string, now time.Time) (*PyObj, error) {
+	existing, err := s.topupOrderByNo(ctx, s.pool, orderNo)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		if existing.UserID != userID {
+			return nil, errTopupIdemKeyTaken
+		}
+		return topupOrderResponse(existing), nil
+	}
+	_, err = s.pool.Exec(ctx,
+		`INSERT INTO wallet_topup_orders
+		 (order_no, user_id, amount_usd_fen, amount_cny_fen,
+		  credit_usd_fen, rate_snapshot, fee_pct_snapshot,
+		  payment_method, status, payment_url, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, 'pending', $9, $10)`,
+		orderNo, userID, amountUsdFen, cnyFen, creditFen, rate,
+		feePct, method, payURL, now)
+	if err != nil {
+		if isUniqueViolation(err, nil) {
+			existing, err2 := s.topupOrderByNo(ctx, s.pool, orderNo)
+			if err2 == nil && existing != nil {
+				if existing.UserID != userID {
+					return nil, errTopupIdemKeyTaken
+				}
+				return topupOrderResponse(existing), nil
+			}
+		}
+		return nil, err
+	}
+	return topupOrderResponse(&topupOrderRow{
+		OrderNo: orderNo, UserID: userID,
+		AmountUsdFen: amountUsdFen, AmountCnyFen: cnyFen,
+		CreditUsdFen: creditFen, Status: "pending",
+		PaymentMethod: method, RateSnapshot: rate,
+		FeePctSnapshot: feePct, PaymentURL: payURL,
+	}), nil
 }
 
 // hTopupNotify GET+POST /api/user/wallet/topup/notify
