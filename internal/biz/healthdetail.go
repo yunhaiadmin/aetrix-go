@@ -513,11 +513,13 @@ func (s *Server) collectHealth(ctx context.Context) *healthAgg {
 				return 0
 			}
 			var n int64
-			_ = s.pool.QueryRow(ctx,
+			if err := s.pool.QueryRow(ctx,
 				`SELECT count(*) FROM emby_items
 				 WHERE item_type IN ('movie','episode') AND probe_status=$1
 				 AND deleted_at IS NULL AND merged_into_id IS NULL`,
-				status).Scan(&n)
+				status).Scan(&n); err != nil {
+				s.log.Warn("health probe count read failed", "status", status, "error", err)
+			}
 			return n
 		}
 		done := count("done")
@@ -903,20 +905,24 @@ func (s *Server) projectionHealth(ctx context.Context) projHealth {
 	if s.pool == nil {
 		return res
 	}
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM emby_libraries
 		 WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE`,
-	).Scan(&res.targets)
+	).Scan(&res.targets); err != nil {
+		s.log.Warn("projection targets read failed", "error", err)
+	}
 	if res.targets == 0 {
 		return res
 	}
 	var newest *time.Time
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*), max(computed_at) FROM emby_library_list_projection
 		 WHERE library_id IN (
 			SELECT id FROM emby_libraries
 			WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE)`,
-	).Scan(&res.rows, &newest)
+	).Scan(&res.rows, &newest); err != nil {
+		s.log.Warn("projection rows read failed", "error", err)
+	}
 	if newest == nil {
 		res.stale = true
 		res.reason = "no_rows"

@@ -303,8 +303,10 @@ func (s *Server) teamPayload(ctx context.Context, team *teamRow) (*PyObj, error)
 		return nil, err
 	}
 	var name *string
-	_ = s.pool.QueryRow(ctx,
-		`SELECT username FROM web_users WHERE id = $1`, team.OwnerID).Scan(&name)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT username FROM web_users WHERE id = $1`, team.OwnerID).Scan(&name); err != nil {
+		s.log.Warn("team owner name read failed", "team_id", team.ID, "error", err)
+	}
 	ownerName = strPtrOrNil(name)
 	o := newPyObj()
 	o.Set("id", team.ID)

@@ -1394,8 +1394,11 @@ func (s *Server) whitelistAccountRow(ctx context.Context, userID int64,
 	username := s.usernameOf(ctx, userID)
 	if username == "" {
 		var exists bool
-		_ = s.pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists)
+		if err := s.pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+			s.log.Warn("whitelist user existence read failed", "user_id", userID, "error", err)
+			return nil
+		}
 		if !exists {
 			return nil
 		}
@@ -1407,9 +1410,11 @@ func (s *Server) whitelistAccountRow(ctx context.Context, userID int64,
 	out.Set("username", username)
 	if hasTrace {
 		var codeText string
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT code FROM registration_codes WHERE id = $1`,
-			trace.codeID).Scan(&codeText)
+			trace.codeID).Scan(&codeText); err != nil {
+			s.log.Warn("whitelist code read failed", "code_id", trace.codeID, "error", err)
+		}
 		out.Set("code", codeText)
 		out.Set("redeemed_at", isoOrNull(trace.redeemedAt))
 	} else {
@@ -1464,8 +1469,11 @@ func (s *Server) hAdminWhitelistRevoke(w http.ResponseWriter, r *http.Request, p
 	ctx := r.Context()
 	username := s.usernameOf(ctx, userID)
 	var userExists bool
-	_ = s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&userExists)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&userExists); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		return
+	}
 	if !userExists {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return

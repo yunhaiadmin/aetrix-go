@@ -381,9 +381,12 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 		balanceAfter, _ := s.walletBalance(ctx, s.pool, u.ID)
 		balanceAfter = decMoney2(balanceAfter)
 		var amt, bal *string
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT amount::text, balance_after::text FROM wallet_ledger
-			 WHERE idempotency_key = $1`, key).Scan(&amt, &bal)
+			 WHERE idempotency_key = $1`, key).Scan(&amt, &bal); err != nil && err != pgx.ErrNoRows {
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
 		if amt != nil {
 			neg := new(big.Rat)
 			if r, ok2 := ratParse(*amt); ok2 && r != nil {

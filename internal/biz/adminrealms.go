@@ -1084,9 +1084,11 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 				scopedWhere += " AND " + e
 			}
 		}
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM user_subscriptions`+scopedWhere,
-			scopedArgs...).Scan(&n)
+			scopedArgs...).Scan(&n); err != nil {
+			s.log.Warn("realm subscription count read failed", "error", err)
+		}
 		return n
 	}
 	summary := newPyObj()

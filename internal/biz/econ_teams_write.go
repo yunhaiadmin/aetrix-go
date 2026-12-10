@@ -92,9 +92,11 @@ func (s *Server) switchCreditFull(ctx context.Context, q bizcfg.Querier,
 	paidAmount := paidSum
 	if r, _ := ratParse(paidAmount); r == nil || r.Sign() <= 0 {
 		var oldPrice *string
-		_ = q.QueryRow(ctx,
+		if err := q.QueryRow(ctx,
 			`SELECT price::text FROM subscription_plans WHERE id = $1`,
-			subPlanID).Scan(&oldPrice)
+			subPlanID).Scan(&oldPrice); err != nil {
+			return "0.00", "", nil, err
+		}
 		if oldPrice != nil {
 			paidAmount = *oldPrice
 		} else {

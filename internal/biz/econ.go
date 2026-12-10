@@ -277,6 +277,7 @@ var walletConfigKeys = []string{
 	"wallet_enabled", "wallet_min_topup_amount", "wallet_topup_max_amount",
 	"wallet_topup_fee_pct", "wallet_topup_cny_rate",
 	"wallet_topup_rate_buffer_pct", "wallet_topup_rate_manual_override",
+	"wallet_topup_rate_max_stale_hours",
 	"wallet_invite_rebate_percent", "wallet_invite_rebate_cap",
 	"wallet_invite_rebate_mode", "wallet_invite_rebate_tier_threshold",
 	"wallet_invite_rebate_tier_percent", "traffic_balance_price_per_100gb",
@@ -284,26 +285,27 @@ var walletConfigKeys = []string{
 }
 
 type walletCfg struct {
-	Enabled          bool
-	MinTopupAmount   int64
-	TopupMaxAmount   int64
-	TopupFeePct      int64
-	TopupCnyRate     float64
-	RateBufferPct    int64
-	RateManual       bool
-	RebatePercent    int64
-	RebateCap        int64
-	RebateMode       string
-	RebateTierThresh int64
-	RebateTierPct    int64
-	TrafficPrice     int64
-	RefundToBalance  bool
-	AutoRenewEnabled bool
-	raw              map[string]string
+	Enabled           bool
+	MinTopupAmount    int64
+	TopupMaxAmount    int64
+	TopupFeePct       int64
+	TopupCnyRate      float64
+	RateBufferPct     int64
+	RateManual        bool
+	RateMaxStaleHours int64
+	RebatePercent     int64
+	RebateCap         int64
+	RebateMode        string
+	RebateTierThresh  int64
+	RebateTierPct     int64
+	TrafficPrice      int64
+	RefundToBalance   bool
+	AutoRenewEnabled  bool
+	raw               map[string]string
 }
 
-// walletConfig 对齐 wallet.wallet_config：15 键全走 ttl=0 直查，
-// 默认值串化口径（bool→"true"/"false"、float 7.2→"7.2"）。
+// walletConfig 对齐 wallet.wallet_config：16 键全走 ttl=0 直查，
+// 默认值串化口径（bool→"true"/"false"；手动价缺省为空，非法不再回落 7.2）。
 func (s *Server) walletConfig(ctx context.Context, q bizcfg.Querier) walletCfg {
 	get := func(key, def string) string {
 		return s.ecfgDirect(ctx, q, key, def)
@@ -332,16 +334,17 @@ func (s *Server) walletConfig(ctx context.Context, q bizcfg.Querier) walletCfg {
 	c.TopupMaxAmount = parseInt("wallet_topup_max_amount", 7000)
 	c.TopupFeePct = parseInt("wallet_topup_fee_pct", 0)
 	{
-		v := get("wallet_topup_cny_rate", "7.2")
+		v := get("wallet_topup_cny_rate", "")
 		raw["wallet_topup_cny_rate"] = v
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
-			f = 7.2
+			f = 0
 		}
 		c.TopupCnyRate = f
 	}
 	c.RateBufferPct = parseInt("wallet_topup_rate_buffer_pct", 2)
 	c.RateManual = parseBool("wallet_topup_rate_manual_override", "false")
+	c.RateMaxStaleHours = parseInt("wallet_topup_rate_max_stale_hours", 24)
 	c.RebatePercent = parseInt("wallet_invite_rebate_percent", 5)
 	c.RebateCap = parseInt("wallet_invite_rebate_cap", 0)
 	{
@@ -373,6 +376,7 @@ func (s *Server) walletSettingsPayload(ctx context.Context, q bizcfg.Querier) *P
 		"wallet_topup_cny_rate":               c.TopupCnyRate,
 		"wallet_topup_rate_buffer_pct":        c.RateBufferPct,
 		"wallet_topup_rate_manual_override":   c.RateManual,
+		"wallet_topup_rate_max_stale_hours":   c.RateMaxStaleHours,
 		"wallet_invite_rebate_percent":        c.RebatePercent,
 		"wallet_invite_rebate_cap":            c.RebateCap,
 		"wallet_invite_rebate_mode":           c.RebateMode,
@@ -508,15 +512,18 @@ func (s *Server) walletCredit(ctx context.Context, q bizcfg.Querier,
 
 // ---------- 充值汇率（backend/wallet_topup.py） ----------
 
-// topupManualRate 对齐 _manual_rate：wallet_config 的手填价，
-// ≤0 回 7.2。返回 Decimal 文本（str(float) 口径）。
-func (s *Server) topupManualRate(ctx context.Context, q bizcfg.Querier) string {
-	c := s.walletConfig(ctx, q)
-	text := pyFloatStr(c.TopupCnyRate)
-	if r, ok := ratParse(text); ok && r.Sign() > 0 {
-		return text
+// topupManualRate 对齐 _manual_rate：wallet_config 的手填价。
+// 手填价缺失或非法（≤0/解析失败）时报错，不再静默回 7.2。
+func (s *Server) topupManualRate(ctx context.Context, q bizcfg.Querier) (string, error) {
+	raw := strings.TrimSpace(s.ecfgDirect(ctx, q, "wallet_topup_cny_rate", ""))
+	if raw == "" {
+		return "", fmt.Errorf("manual topup rate not configured")
 	}
-	return "7.2"
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || f <= 0 {
+		return "", fmt.Errorf("invalid manual topup rate %q", raw)
+	}
+	return pyFloatStr(f), nil
 }
 
 // topupReadCache 对齐 _read_cache。
@@ -598,8 +605,25 @@ func topupFetchMarketRate() (string, bool) {
 	return "", false
 }
 
+// topupCacheTooStale 判定缓存价是否超出可用上限：取价时间缺失
+// （无法证明新鲜）或年龄超过上限小时数时，旧价不可再用。
+// 上限 ≤0 时按缺省 24 小时计。
+func topupCacheTooStale(fetchedAt *time.Time, maxStaleHours int64) bool {
+	if fetchedAt == nil {
+		return true
+	}
+	capHours := maxStaleHours
+	if capHours <= 0 {
+		capHours = 24
+	}
+	return shanghaiNowNaive().Sub(*fetchedAt) > time.Duration(capHours)*time.Hour
+}
+
 // topupResolveMarket 对齐 resolve_market_rate（allow_refresh=True）。
-func (s *Server) topupResolveMarket(ctx context.Context, q bizcfg.Querier) string {
+// 缓存过期后拉取失败：限内旧价可继续用（记 Warn），超上限拒绝
+// 成交（返回错误）；无缓存且拉取失败时回落手动价，手动价非法
+// 亦报错。
+func (s *Server) topupResolveMarket(ctx context.Context, q bizcfg.Querier) (string, error) {
 	cfg := s.walletConfig(ctx, q)
 	if cfg.RateManual {
 		return s.topupManualRate(ctx, q)
@@ -611,31 +635,53 @@ func (s *Server) topupResolveMarket(ctx context.Context, q bizcfg.Querier) strin
 		if stale {
 			if fresh, ok := topupFetchMarketRate(); ok {
 				s.topupWriteCache(ctx, q, fresh)
-				return fresh
+				return fresh, nil
 			}
+			if topupCacheTooStale(fetchedAt, cfg.RateMaxStaleHours) {
+				s.log.Error("topup rate cache too stale, refusing stale price",
+					"fetched_at", fetchedTextOf(fetchedAt),
+					"max_stale_hours", cfg.RateMaxStaleHours)
+				return "", fmt.Errorf("topup rate cache too stale")
+			}
+			s.log.Warn("topup rate refresh failed, using cached rate within staleness cap",
+				"fetched_at", fetchedTextOf(fetchedAt),
+				"max_stale_hours", cfg.RateMaxStaleHours)
 		}
-		return cached
+		return cached, nil
 	}
 	if fresh, ok := topupFetchMarketRate(); ok {
 		s.topupWriteCache(ctx, q, fresh)
-		return fresh
+		return fresh, nil
 	}
 	return s.topupManualRate(ctx, q)
 }
 
+// fetchedTextOf 把取价时间格式化为日志用文本，缺失时回 ""。
+func fetchedTextOf(fetchedAt *time.Time) string {
+	if fetchedAt == nil {
+		return ""
+	}
+	return pyISO(*fetchedAt)
+}
+
 // topupWriteCache 对齐 _write_cache（write_values + commit；
-// pgx 池执行即自动提交）。
+// pgx 池执行即自动提交）。写缓存失败记 Error 日志，不再静默丢掉。
 func (s *Server) topupWriteCache(ctx context.Context, q bizcfg.Querier, rate string) {
-	_, _ = s.cfg.WriteValues(ctx, q, map[string]string{
+	if _, err := s.cfg.WriteValues(ctx, q, map[string]string{
 		"wallet_topup_rate_auto":       rate,
 		"wallet_topup_rate_fetched_at": pyISO(shanghaiNowNaive()),
-	})
+	}); err != nil {
+		s.log.Error("topup rate cache write failed", "rate", rate, "error", err)
+	}
 }
 
 // topupEffectiveRate 对齐 effective_rate：市场价 × (1+缓冲%)，
 // 量化 6 位 HALF_UP，返回 Decimal 文本。
 func (s *Server) topupEffectiveRate(ctx context.Context, q bizcfg.Querier) (string, error) {
-	market := s.topupResolveMarket(ctx, q)
+	market, err := s.topupResolveMarket(ctx, q)
+	if err != nil {
+		return "", err
+	}
 	cfg := s.walletConfig(ctx, q)
 	mr, ok := ratParse(market)
 	if !ok {

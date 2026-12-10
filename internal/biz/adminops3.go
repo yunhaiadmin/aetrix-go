@@ -526,8 +526,11 @@ func (s *Server) hAdminLibraryScopeUserPut(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	if s.usernameOf(ctx, userID) == "" {
 		var exists bool
-		_ = s.pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists)
+		if err := s.pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
 		if !exists {
 			writeDetail(w, http.StatusNotFound, "用户不存在")
 			return
@@ -780,8 +783,11 @@ func (s *Server) hAdminInvitationCreate(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	ownerName := s.usernameOf(ctx, ownerID)
 	var ownerExists bool
-	_ = s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, ownerID).Scan(&ownerExists)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, ownerID).Scan(&ownerExists); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if !ownerExists {
 		writeDetail(w, http.StatusNotFound, "归属用户不存在")
 		return
@@ -1458,9 +1464,11 @@ func (s *Server) hAdminAuditEvents(w http.ResponseWriter, r *http.Request, _ map
 				whereSQL = " WHERE " + strings.Join(where, " AND ")
 			}
 			var cnt int64
-			_ = s.pool.QueryRow(ctx,
+			if err := s.pool.QueryRow(ctx,
 				`SELECT COUNT(*) FROM transfer_decision_rounds`+whereSQL,
-				args...).Scan(&cnt)
+				args...).Scan(&cnt); err != nil {
+				s.log.Warn("audit transfer rounds count read failed", "error", err)
+			}
 			total += cnt
 			pageArgs := append(append([]any{}, args...), need)
 			rows, err := s.pool.Query(ctx,
@@ -1574,9 +1582,11 @@ func (s *Server) hAdminAuditEvents(w http.ResponseWriter, r *http.Request, _ map
 				whereSQL = " WHERE " + strings.Join(where, " AND ")
 			}
 			var cnt int64
-			_ = s.pool.QueryRow(ctx,
+			if err := s.pool.QueryRow(ctx,
 				`SELECT COUNT(*) FROM drive_api_error_events`+whereSQL,
-				args...).Scan(&cnt)
+				args...).Scan(&cnt); err != nil {
+				s.log.Warn("audit drive api errors count read failed", "error", err)
+			}
 			total += cnt
 			pageArgs := append(append([]any{}, args...), need)
 			rows, err := s.pool.Query(ctx,
@@ -1664,9 +1674,11 @@ func (s *Server) hAdminAuditEvents(w http.ResponseWriter, r *http.Request, _ map
 				whereSQL = " WHERE " + strings.Join(where, " AND ")
 			}
 			var cnt int64
-			_ = s.pool.QueryRow(ctx,
+			if err := s.pool.QueryRow(ctx,
 				`SELECT COUNT(*) FROM drive_play_access_events`+whereSQL,
-				args...).Scan(&cnt)
+				args...).Scan(&cnt); err != nil {
+				s.log.Warn("audit play access count read failed", "error", err)
+			}
 			total += cnt
 			pageArgs := append(append([]any{}, args...), need)
 			rows, err := s.pool.Query(ctx,

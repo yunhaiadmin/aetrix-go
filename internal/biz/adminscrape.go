@@ -331,8 +331,10 @@ func (s *Server) hChaseNewGet(w http.ResponseWriter, r *http.Request, _ map[stri
 			}
 		}
 	}
-	_ = s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(new_found), 0) FROM chase_run`).Scan(&totalFound)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(new_found), 0) FROM chase_run`).Scan(&totalFound); err != nil {
+		s.log.Warn("chase total found read failed", "error", err)
+	}
 	out.withKV("recent_runs", runs)
 	out.withKV("alerts", alerts)
 	out.withKV("total_found", totalFound)

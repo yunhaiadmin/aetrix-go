@@ -465,8 +465,10 @@ func (s *Server) couponSerialize(ctx context.Context, c *couponRow, stats map[st
 	}
 	if c.PlanID != nil {
 		var pn *string
-		_ = s.pool.QueryRow(ctx,
-			`SELECT name FROM subscription_plans WHERE id = $1`, *c.PlanID).Scan(&pn)
+		if err := s.pool.QueryRow(ctx,
+			`SELECT name FROM subscription_plans WHERE id = $1`, *c.PlanID).Scan(&pn); err != nil {
+			s.log.Warn("coupon plan name read failed", "plan_id", *c.PlanID, "error", err)
+		}
 		if pn != nil {
 			planName = *pn
 		}
@@ -512,8 +514,10 @@ func (s *Server) hAdminCouponSettingsGet(w http.ResponseWriter, r *http.Request,
 	}
 	ctx := r.Context()
 	var activeUsage int64
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM coupon_usages WHERE status = 'reserved'`).Scan(&activeUsage)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM coupon_usages WHERE status = 'reserved'`).Scan(&activeUsage); err != nil {
+		s.log.Warn("coupon active usage count read failed", "error", err)
+	}
 	out := newPyObj()
 	out.Set("enabled", s.couponsEnabled(ctx))
 	out.Set("reserve_hours", s.couponReserveHours(ctx))

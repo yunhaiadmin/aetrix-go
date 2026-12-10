@@ -263,9 +263,11 @@ func (s *Server) followStatus(ctx context.Context, userID int64) (*PyObj, error)
 	followItems := []any{}
 	for _, follow := range follows {
 		var seriesName *string
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT name FROM emby_items WHERE id = $1`,
-			follow.SeriesItemID).Scan(&seriesName)
+			follow.SeriesItemID).Scan(&seriesName); err != nil {
+			s.log.Warn("follow series name read failed", "error", err)
+		}
 		epRows, err := s.pool.Query(ctx,
 			`SELECT id, season_number, episode_number, name, date_added,
 			  file_path FROM emby_items
@@ -521,9 +523,11 @@ func (s *Server) hAdminSeriesFollowCancel(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var seriesName *string
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT name FROM emby_items WHERE id = $1`,
-		follow.SeriesItemID).Scan(&seriesName)
+		follow.SeriesItemID).Scan(&seriesName); err != nil {
+		s.log.Warn("follow cancel series name read failed", "error", err)
+	}
 	s.auditSync(ctx, admin.ID, "series_follow_admin_cancel",
 		"series_follow", &follow.ID,
 		map[string]any{"user_id": follow.UserID,

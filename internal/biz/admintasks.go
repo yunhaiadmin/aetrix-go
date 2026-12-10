@@ -829,7 +829,9 @@ func (s *Server) taskCardThumbnail(ctx context.Context) (*PyObj, error) {
 		lastID = v
 	}
 	var maxID int64
-	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(max(id),0) FROM emby_items`).Scan(&maxID)
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(max(id),0) FROM emby_items`).Scan(&maxID); err != nil {
+		s.log.Warn("thumbnail max id read failed", "error", err)
+	}
 	pct := 100.0
 	if maxID > 0 {
 		pct = float64(lastID) / float64(maxID) * 100
@@ -905,11 +907,15 @@ func (s *Server) taskCardChase(ctx context.Context) (*PyObj, error) {
 	dcRunning, _ := dc.Vals["running"].(bool)
 	dcLastPoll := dc.Vals["last_poll"]
 	var latestStarted *time.Time
-	_ = s.pool.QueryRow(ctx,
-		`SELECT started_at FROM chase_run ORDER BY id DESC LIMIT 1`).Scan(&latestStarted)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT started_at FROM chase_run ORDER BY id DESC LIMIT 1`).Scan(&latestStarted); err != nil {
+		s.log.Warn("chase latest run read failed", "error", err)
+	}
 	var alertSources int64
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM chase_source_state WHERE consec_failures >= 3`).Scan(&alertSources)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM chase_source_state WHERE consec_failures >= 3`).Scan(&alertSources); err != nil {
+		s.log.Warn("chase alert sources count read failed", "error", err)
+	}
 	intervalText := "—"
 	if interval != 0 {
 		intervalText = fmt.Sprintf("每 %d 分钟", interval)
@@ -985,8 +991,10 @@ func (s *Server) taskCardMissing(ctx context.Context) (*PyObj, error) {
 		}
 	}
 	var openSeries int64
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM emby_missing_episode_records WHERE status='open'`).Scan(&openSeries)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM emby_missing_episode_records WHERE status='open'`).Scan(&openSeries); err != nil {
+		s.log.Warn("missing episodes open count read failed", "error", err)
+	}
 	getI := func(k string) int64 {
 		if last == nil {
 			return 0

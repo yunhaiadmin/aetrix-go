@@ -213,8 +213,11 @@ func (s *Server) hUserGovReviewVote(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	// member_level 当刻等级（web_users.member_level）。
 	var level *int64
-	_ = s.pool.QueryRow(ctx,
-		`SELECT member_level FROM web_users WHERE id = $1`, user.ID).Scan(&level)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT member_level FROM web_users WHERE id = $1`, user.ID).Scan(&level); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		return
+	}
 	var lvl int64
 	if level != nil {
 		lvl = *level
@@ -623,8 +626,11 @@ func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	ctx := r.Context()
 	var exists bool
-	_ = s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		return
+	}
 	if !exists {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return

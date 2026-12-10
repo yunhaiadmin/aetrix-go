@@ -2151,7 +2151,9 @@ func (s *Server) hScanAll(w http.ResponseWriter, r *http.Request, _ map[string]s
 	server := &seeksvc.ServerRow{}
 	if selfID := s.selfNodeID(ctx); selfID != nil {
 		var realmID *int64
-		_ = s.pool.QueryRow(ctx, `SELECT realm_id FROM remote_servers WHERE id = $1`, *selfID).Scan(&realmID)
+		if err := s.pool.QueryRow(ctx, `SELECT realm_id FROM remote_servers WHERE id = $1`, *selfID).Scan(&realmID); err != nil {
+			s.log.Warn("scan all realm id read failed", "error", err)
+		}
 		server.ID = *selfID
 		server.RealmID = realmID
 	}

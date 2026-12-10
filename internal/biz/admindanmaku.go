@@ -532,8 +532,11 @@ func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	username := s.usernameOf(ctx, userID)
 	var userExists bool
-	_ = s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&userExists)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&userExists); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if !userExists {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return
@@ -1179,11 +1182,14 @@ func (s *Server) trafficExhausted(ctx context.Context, userID int64) bool {
 				mrows.Close()
 			}
 			var used int64
-			_ = s.pool.QueryRow(ctx, `
+			if err := s.pool.QueryRow(ctx, `
 				SELECT COALESCE(SUM(relay_bytes + local_bytes), 0)
 				FROM user_traffic_usage_daily
 				WHERE user_id = ANY($1) AND day >= $2 AND day < $3`,
-				pool, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&used)
+				pool, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&used); err != nil {
+				s.log.Error("traffic usage read failed, treating as exhausted", "error", err)
+				return true
+			}
 			return used >= *planTraffic
 		}
 	}
@@ -1212,18 +1218,24 @@ func (s *Server) trafficExhausted(ctx context.Context, userID int64) bool {
 	}
 	start, end := periodBoundsBiz(anchor, now)
 	var relay, local int64
-	_ = s.pool.QueryRow(ctx, `
+	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(relay_bytes), 0), COALESCE(SUM(local_bytes), 0)
 		FROM user_traffic_usage_daily
 		WHERE user_id = $1 AND day >= $2 AND day < $3`,
-		effectiveID, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&relay, &local)
+		effectiveID, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&relay, &local); err != nil {
+		s.log.Error("traffic usage read failed, treating as exhausted", "error", err)
+		return true
+	}
 	gross := relay + local
 	var credit int64
-	_ = s.pool.QueryRow(ctx, `
+	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(bytes_credited), 0)
 		FROM user_traffic_exchange_logs
 		WHERE user_id = $1 AND period_start = $2`,
-		effectiveID, start.Format("2006-01-02")).Scan(&credit)
+		effectiveID, start.Format("2006-01-02")).Scan(&credit); err != nil {
+		s.log.Error("traffic credit read failed, treating as exhausted", "error", err)
+		return true
+	}
 	used := gross
 	if credit < gross {
 		used = gross - credit
@@ -1412,8 +1424,10 @@ func (s *Server) danmuCandidateFilenames(ctx context.Context, item *danmuItemInf
 
 func (s *Server) usernameOfItem(ctx context.Context, itemID int64) string {
 	var name *string
-	_ = s.pool.QueryRow(ctx,
-		`SELECT name FROM emby_items WHERE id = $1`, itemID).Scan(&name)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT name FROM emby_items WHERE id = $1`, itemID).Scan(&name); err != nil {
+		s.log.Warn("item name read failed", "item_id", itemID, "error", err)
+	}
 	return strPtrVal(name)
 }
 

@@ -1154,19 +1154,23 @@ func (s *Server) probeStatusSnapshot(ctx context.Context, light bool) *PyObj {
 	var retrying, stale int64
 	if !light {
 		now := nowNaive()
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM emby_items
 			 WHERE probe_status='pending' AND probe_next_retry_at IS NOT NULL
 			 AND probe_next_retry_at > $1 AND merged_into_id IS NULL
-			 AND deleted_at IS NULL`, now).Scan(&retrying)
+			 AND deleted_at IS NULL`, now).Scan(&retrying); err != nil {
+			s.log.Warn("probe retrying count read failed", "error", err)
+		}
 		ttl := envFloatOr("PROBE_CLAIM_TTL_SEC", 900, 30)
 		cut := now.Add(-time.Duration(ttl) * time.Second)
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM emby_items
 			 WHERE probe_status='probing' AND merged_into_id IS NULL
 			 AND deleted_at IS NULL
 			 AND (probe_claimed_at IS NULL OR probe_claimed_at < $1)`,
-			cut).Scan(&stale)
+			cut).Scan(&stale); err != nil {
+			s.log.Warn("probe stale count read failed", "error", err)
+		}
 	}
 	paused := truthyDefault(s.cfgFresh(ctx, "probe_worker_paused", "0"), false)
 	var rt any
