@@ -6,6 +6,7 @@
     :data-seek-guard="seekGuardState"
     @mousemove="pokeControls"
     @touchstart.passive="pokeControls"
+    @pointerdown="onPlayerPointerDown"
   >
     <video
       ref="videoEl"
@@ -319,6 +320,18 @@
       <p v-if="toast" class="wp-toast">{{ toast }}</p>
     </Transition>
 
+    <!-- 软解音频被拦住时的常驻恢复钮：toast 2.6 秒就消失，用户极
+         易错过——此钮一直守到上下文真的 running 或首声到来；点按
+         即手势内解锁（根节点点按同样会补解锁）。 -->
+    <button
+      v-if="audioBlocked && softActive && (phase === 'playing' || phase === 'preparing')"
+      type="button"
+      class="wp-audio-blocked"
+      @click="onAudioBlockedTap"
+    >
+      没声音？点一下恢复声音
+    </button>
+
     <PlayerDanmakuSheet
       :open="danmakuOpen"
       :settings="danmaku"
@@ -437,11 +450,14 @@ import {
   fetchSoftDecodeEnabled,
   humanizeSoftError,
   pickSoftRelayUrl,
+  preloadSoftPlayerClass,
+  prewarmSoftAudioContext,
   probeMseSeekSupport,
   probeSoftMseSupport,
   shouldMseSeekRoute,
   shouldSoftDecode,
   soft4kBlockMessage,
+  softAudioContextState,
   softDecodePipelineDecision,
   softDecodeResolutionGate,
   SOFTDECODE_MSE_ENABLED,
@@ -594,6 +610,14 @@ const diagLines = ref<string[]>([])
 /** 首声时刻（毫秒时间戳）：软解首帧音频渲染时记下，写进诊断层
  * （MSE 模式下 onFirstAudio 不触发，恒为 null，是正常形态）。 */
 const firstAudioAt = ref<number | null>(null)
+/** 软解音频被浏览器拦住（AudioContext suspended/interrupted）：
+ * 2.6 秒 toast 一晃就过，用户极易错过、从此一路无声——改由常驻
+ * 提示钮（点一下恢复声音）守着，直到上下文真的 running 或首声
+ * 到来才撤。只在软解路径上用，原生 <video> 不走 AudioContext。 */
+const audioBlocked = ref(false)
+/** 播放器根节点点按解锁节流（毫秒）：任意点按都顺手补一次解锁，
+ * 1 秒内只试一次，不许每点都调。 */
+let lastRootUnlockAt = 0
 const streamRanges = ref<StreamRangeEntry[]>([])
 const streamSign = ref<StreamSign | null>(null)
 let diagTimer: number | null = null
@@ -1429,6 +1453,12 @@ async function maybeWaitForPreparing(): Promise<boolean> {
 }
 
 async function start(restart: boolean): Promise<void> {
+  // 手势内音频预热（2026-12-11 真机复现）：本函数由“播放”点按
+  // 直接触发，同步前缀仍在手势窗口内——先让 libmedia 的
+  // AudioContext 在此建好（iOS 上即 running），后续异步 load 里
+  // 直接复用，不再走“load 里建 suspended”的老路。类未加载时是无
+  // 操作（挂载时已预加载；没赶上靠起播后自动解锁＋常驻提示兜底）。
+  void prewarmSoftAudioContext()
   const v = videoEl.value
   if (!v || !item.value) return
   startedFromResume = !restart && resumeSeconds.value > 5
@@ -1755,6 +1785,7 @@ async function startSoftPlayerInstance(
         },
         onFirstAudio: () => {
           firstAudioAt.value = Date.now()
+          audioBlocked.value = false
           console.info('[softDecode] firstAudioRendered')
         },
         onPlaying: () => {
@@ -1769,6 +1800,9 @@ async function startSoftPlayerInstance(
         },
         onTime: (s: number) => {
           currentTime.value = s
+          if (audioBlocked.value && softAudioContextState() === 'running') {
+            audioBlocked.value = false
+          }
           const h = softHandle.value
           if (h) {
             const d = h.durationSeconds()
@@ -1796,8 +1830,11 @@ async function startSoftPlayerInstance(
           seekGuardState.value = state
         },
         onAudioBlocked: () => {
-          // iOS 把软解音频上下文拦在手势之外：明说恢复办法，
-          // 不静默无声（点按处理 onSoftTap 里会补解锁）
+          // iOS 把软解音频上下文拦在手势之外：toast 只提示 2.6 秒，
+          // 常驻提示钮一直守到上下文真的 running（2026-12-11 真机
+          // 复现：用户 30 秒无声离场，toast 早已消失）。点按处理
+          // onSoftTap / 根节点点按里会补解锁。
+          audioBlocked.value = true
           showToast('声音被浏览器拦住了，点一下画面恢复声音')
         },
         onSeekFailed: () => {
@@ -2144,8 +2181,48 @@ function onVideoTap(): void {
     只有手势内的 resume 能解开） */
 function onSoftTap(): void {
   const h = softHandle.value
-  if (h) void h.unlockAudio().catch(() => {})
+  if (h) {
+    void h
+      .unlockAudio()
+      .then((state) => {
+        if (state === 'running') audioBlocked.value = false
+      })
+      .catch(() => {})
+  }
   onVideoTap()
+}
+
+/** 播放器根节点任意点按都顺手补一次音频解锁（2026-12-11 真机
+ * 复现）：用户拉进度条、点控制条都不会走到画布点按，唯独这些点
+ * 按才是手势——在手势里 resume 才能解开 iOS 拦住的上下文。只在
+ * 软解路径且上下文未 running 时试，1 秒节流；原生路径不走
+ * AudioContext，不碰。 */
+function onPlayerPointerDown(): void {
+  if (!softActive.value) return
+  if (softAudioContextState() === 'running') return
+  const now = Date.now()
+  if (now - lastRootUnlockAt < 1000) return
+  lastRootUnlockAt = now
+  const h = softHandle.value
+  if (!h) return
+  void h
+    .unlockAudio()
+    .then((state) => {
+      if (state === 'running') audioBlocked.value = false
+    })
+    .catch(() => {})
+}
+
+/** 常驻“没声音”提示钮点按：手势内解锁，解开即撤钮。 */
+function onAudioBlockedTap(): void {
+  const h = softHandle.value
+  if (!h) return
+  void h
+    .unlockAudio()
+    .then((state) => {
+      if (state === 'running') audioBlocked.value = false
+    })
+    .catch(() => {})
 }
 
 /** 软解模式暂不支持弹幕（弹幕挂在原生 video 上，软解画布不走这
@@ -2217,7 +2294,12 @@ function togglePlay(): void {
   if (soft) {
     if (isPaused.value) {
       // 按钮点按是用户手势：恢复播放顺手解锁音频上下文
-      void soft.unlockAudio().catch(() => {})
+      void soft
+        .unlockAudio()
+        .then((state) => {
+          if (state === 'running') audioBlocked.value = false
+        })
+        .catch(() => {})
       void soft.play()
     } else void soft.pause()
     pokeControls()
@@ -2789,6 +2871,10 @@ onMounted(() => {
   document.body.style.overflow = 'hidden'
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibility)
+  // 软解类预加载（2026-12-11 真机复现）：AVPlayer 动态 import 要
+  // 走网络，挂载时先加载好，start() 手势里的音频预热才能同步建
+  // 上下文；失败静默（起播时 createSoftPlayer 再正常加载一次）。
+  void preloadSoftPlayerClass()
   // 播放器设置后端同步（⚠️11）：异步拉服务端设置补本地缺的键，不阻塞起播
   void applyRemotePlayerPrefs()
   // 字幕预选：弹层带了 sub 就按它，没带跟服务端 DefaultSubtitleStreamIndex（在 applyRouteSub 内兜底）
@@ -3574,6 +3660,29 @@ onUnmounted(() => {
 .wp-toast-enter-from,
 .wp-toast-leave-to {
   opacity: 0;
+}
+
+/* 软解音频被拦住时的常驻恢复钮：实底深色胶囊＋白字，置于控制条
+   上方居中；toast 会消失、此钮一直守到声音真的回来。 */
+.wp-audio-blocked {
+  position: absolute;
+  left: 50%;
+  bottom: calc(118px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 25;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  padding: 10px 18px;
+  background: rgba(10, 10, 13, 0.94);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wp-audio-blocked:active {
+  background: rgba(40, 40, 48, 0.96);
 }
 
 @media (max-width: 767px) {
