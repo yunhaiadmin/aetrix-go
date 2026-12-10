@@ -274,14 +274,16 @@ func paidTicketCardInput(d paidTicketCardData, now time.Time) paidCardInput {
 }
 
 // paidTicketCardCaption 是工单卡的 caption（详情摘要；客服回复原文截断）。
+// framing 按「影事」口吻：数据行（标题、回复原文）一字不动，
+// 只把「工单」改成「你的工单」。
 func paidTicketCardCaption(d paidTicketCardData) string {
 	switch {
 	case d.Status == "closed":
-		return "工单 · " + d.Title + "\n这单已关闭，有新问题请重新开单。"
+		return "你的工单 · " + d.Title + "\n这单已关闭，有新问题请重新开单。"
 	case d.LastIsAdmin != nil && *d.LastIsAdmin:
-		return "工单 · " + d.Title + "\n客服已回复：" + paidTruncRunes(d.LastMessage, 120)
+		return "你的工单 · " + d.Title + "\n客服已回复：" + paidTruncRunes(d.LastMessage, 120)
 	default:
-		return "工单 · " + d.Title + "\n已收到，等客服回复。发消息即可追问。"
+		return "你的工单 · " + d.Title + "\n已收到，等客服回复。发消息即可追问。"
 	}
 }
 
@@ -375,6 +377,12 @@ func paidFamilyCardInput(d paidFamilyCardData, now time.Time) paidCardInput {
 		in.BalanceLine = "在「家庭管理」添加成员"
 	}
 	return in
+}
+
+// paidFamilyCardCaption 是家庭卡的 caption（framing 按「影事」口吻：
+// 数据行（PlanName）一字不动，只把「家庭成员」改成「你的家庭」）。
+func paidFamilyCardCaption(in paidCardInput) string {
+	return "你的家庭\n" + in.PlanName
 }
 
 // paidFamilyCardMarkup 是家庭卡的唯一主按钮：管理成员深链。
@@ -482,6 +490,13 @@ func paidWalletCardInput(d paidWalletCardData, now time.Time) paidCardInput {
 		in.BalanceLine = "去钱包充值"
 	}
 	return in
+}
+
+// paidWalletCardCaption 是钱包卡的 caption（framing 按「影事」口吻：
+// 数据行（PlanName、ExpiryLine：金额／笔数／日期）一字不动，
+// 只把「钱包」改成「你的钱包」）。
+func paidWalletCardCaption(in paidCardInput) string {
+	return "你的钱包\n" + in.PlanName + "\n" + in.ExpiryLine
 }
 
 // paidWalletCardMarkup 是钱包卡的唯一主按钮：去钱包深链。
@@ -655,7 +670,7 @@ func (b *Bot) sendFamilyCard(ctx context.Context, gate *paidGate) (handled, ok b
 		strconv.Itoa(d.ActiveCount), strconv.Itoa(d.Limit),
 		strconv.Itoa(len(d.Members)))
 	in := paidFamilyCardInput(*d, wallNow())
-	caption := "家庭成员\n" + in.PlanName
+	caption := paidFamilyCardCaption(in)
 	return b.paidCard2Send(ctx, gate.User.ID, fp, in, caption, paidFamilyCardMarkup(b, ctx))
 }
 
@@ -679,7 +694,7 @@ func (b *Bot) sendWalletCard(ctx context.Context, gate *paidGate) (handled, ok b
 	fp := paidCard2Fingerprint("wallet", strconv.FormatInt(gate.EffectiveID, 10), state,
 		strconv.FormatInt(d.BalanceCents, 10), strconv.Itoa(d.UnpaidCount))
 	in := paidWalletCardInput(*d, wallNow())
-	caption := "钱包\n" + in.PlanName + "\n" + in.ExpiryLine
+	caption := paidWalletCardCaption(in)
 	return b.paidCard2Send(ctx, gate.User.ID, fp, in, caption, paidWalletCardMarkup(b, ctx))
 }
 
