@@ -14,6 +14,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/period"
 )
 
 // ---- CacheManager 口径（database.py） -----------------------------------
@@ -385,7 +389,8 @@ type trafficCacheEntry struct {
 }
 
 // userTrafficExhausted 对齐 traffic_gate.user_traffic_exhausted
-// （30 秒进程内缓存；异常一律放行且不进缓存）。
+// （30 秒进程内缓存；异常一律限流且不进缓存——批 8b fail-closed：
+// 判定出错时按已用完处理，拒绝播放）。
 func (s *Server) userTrafficExhausted(ctx context.Context, userID int64) bool {
 	s.s5TrafficMu.Lock()
 	if e, ok := s.s5TrafficCache[userID]; ok && time.Now().Before(e.expires) {
@@ -395,7 +400,7 @@ func (s *Server) userTrafficExhausted(ctx context.Context, userID int64) bool {
 	s.s5TrafficMu.Unlock()
 	exhausted, ok := s.trafficExhaustedUncached(ctx, userID)
 	if !ok {
-		return false
+		return true
 	}
 	s.s5TrafficMu.Lock()
 	if s.s5TrafficCache == nil {
@@ -406,7 +411,9 @@ func (s *Server) userTrafficExhausted(ctx context.Context, userID int64) bool {
 	return exhausted
 }
 
-// trafficExhaustedUncached 返回 (结论, 是否可信)；不可信 = 判定异常放行。
+// trafficExhaustedUncached 返回 (结论, 是否可信)；不可信 = 判定异常，
+// 按已用完处理（fail-closed，批 8b）：调用方拒绝播放且不进缓存。
+// 判定出错时记一条 Error 级结构化日志（含 request_id 与失败原因）。
 func (s *Server) trafficExhaustedUncached(ctx context.Context, userID int64) (bool, bool) {
 	// 拦截总开关：默认开，只有明确 false/0/no/off 才关。
 	raw := s.shared.ExactConfigValue(ctx, "traffic_enforce_enabled", "")
@@ -419,9 +426,24 @@ func (s *Server) trafficExhaustedUncached(ctx context.Context, userID int64) (bo
 	}
 	exhausted, err := s.usageExhausted(ctx, userID)
 	if err != nil {
-		return false, false
+		s.logTrafficGateError(ctx, userID, err)
+		return true, false
 	}
 	return exhausted, true
+}
+
+// logTrafficGateError 记门禁判定失败的 Error 日志（fail-closed 的
+// 可观测性：无此日志则限流看起来像“无故播不了”）。log 未设时静默
+// 跳过——日志绝不许打断一次请求。
+func (s *Server) logTrafficGateError(ctx context.Context, userID int64, err error) {
+	if s.log == nil {
+		return
+	}
+	args := []any{"user_id", userID, "error", err}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		args = append(args, "request_id", rid)
+	}
+	s.log.Error("traffic gate decision failed, failing closed", args...)
 }
 
 // usageExhausted 对齐 traffic_quota.usage_summary 的 exhausted 结论：
@@ -452,7 +474,10 @@ func (s *Server) usageExhausted(ctx context.Context, userID int64) (bool, error)
 	if quota == nil {
 		return false, nil
 	}
-	start, end := s.currentTrafficPeriod(ctx, effUID)
+	start, end, err := s.currentTrafficPeriod(ctx, effUID)
+	if err != nil {
+		return false, err
+	}
 	used, err := s.trafficUsedBytes(ctx, effUID, start, end)
 	if err != nil {
 		return false, err
@@ -479,44 +504,29 @@ func (s *Server) trafficQuotaBytes(ctx context.Context, userID int64) (*int64, e
 
 // currentTrafficPeriod 对齐 current_period + period_bounds：锚点＝
 // 当前有效订阅 start_date 之日，无订阅回退自然月（锚点 1）。
-func (s *Server) currentTrafficPeriod(ctx context.Context, userID int64) (time.Time, time.Time) {
+// 订阅查询出错时返回错误（调用方 fail-closed 限流）；查无订阅
+// （pgx.ErrNoRows）不是错，回退锚点 1。
+func (s *Server) currentTrafficPeriod(ctx context.Context, userID int64) (time.Time, time.Time, error) {
 	anchor := 1
 	var startDate *time.Time
 	err := s.pool.QueryRow(ctx, `SELECT start_date FROM user_subscriptions
 		WHERE user_id=$1 AND status='active' AND end_date > now()
 		ORDER BY end_date DESC LIMIT 1`, userID).Scan(&startDate)
+	if err != nil && err != pgx.ErrNoRows {
+		return time.Time{}, time.Time{}, err
+	}
 	if err == nil && startDate != nil {
 		anchor = startDate.Day()
 	}
-	now := time.Now()
-	return periodBounds(anchor, now)
+	start, end := period.Bounds(anchor, time.Now())
+	return start, end, nil
 }
 
-// periodBounds 对齐 traffic_quota.period_bounds（锚点日逐月滚动、钳月末）。
+// periodBounds 是 period.Bounds 的包内别名（批 8b 统一口径；旧实现
+// 用 time.Local、与展示口径打架，已删）。保留本别名只因既有用例
+// 与 teamPeriod 直接调用它；计算只在 internal/period 一处。
 func periodBounds(anchorDay int, ref time.Time) (time.Time, time.Time) {
-	anchorIn := func(y int, m time.Month) time.Time {
-		last := time.Date(y, m+1, 0, 0, 0, 0, 0, time.Local).Day()
-		d := anchorDay
-		if d > last {
-			d = last
-		}
-		return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
-	}
-	cur := anchorIn(ref.Year(), ref.Month())
-	if cur.After(time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, time.Local)) {
-		y, m := ref.Year(), ref.Month()-1
-		if m < 1 {
-			m = 12
-			y--
-		}
-		cur = anchorIn(y, m)
-	}
-	y, m := cur.Year(), cur.Month()+1
-	if m > 12 {
-		m = 1
-		y++
-	}
-	return cur, anchorIn(y, m)
+	return period.Bounds(anchorDay, ref)
 }
 
 // trafficUsedBytes 对齐个人口径已用：日账 relay+local 合计 − 本周期
