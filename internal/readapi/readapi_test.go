@@ -1,9 +1,13 @@
 package readapi
 
 import (
+	"bytes"
 	"context"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -293,6 +297,127 @@ func TestThumbVariantPathCached(t *testing.T) {
 	}
 	if !isThumbVariant(p) {
 		t.Error("generated variant should be recognized as thumb variant")
+	}
+}
+
+// ---- 库封面变体判定（2026-12-10「我的媒体」行白卡） ----
+// 根因：库封面文件名是 <guid>.<rand8>.webp，变体是
+// <guid>.<rand8>_w600.jpg，中间有个点；旧 thumbDigest 按首个点
+// 切分，base 只剩 <guid>，正则恒不匹配 → isThumbVariant 恒为假 →
+// serveSized 回退发 1920×1080 原图（约 200KB/张），用户网慢时
+// 「我的媒体」一行 3 张约 600KB 迟迟下不来，第三方客户端画白卡。
+
+func TestThumbDigestLibraryCover(t *testing.T) {
+	cases := []struct {
+		name   string
+		digest string
+		ok     bool
+	}{
+		{"550e8400-e29b-41d4-a716-446655440000.a1b2c3d4_w600.jpg", "550e8400-e29b-41d4-a716-446655440000.a1b2c3d4", true},
+		{"550e8400-e29b-41d4-a716-446655440000.a1b2c3d4_w600.webp", "550e8400-e29b-41d4-a716-446655440000.a1b2c3d4", true},
+		{"550e8400-e29b-41d4-a716-446655440000.a1b2c3d4_w600_h400.jpg", "550e8400-e29b-41d4-a716-446655440000.a1b2c3d4", true},
+		{"550e8400-e29b-41d4-a716-446655440000.a1b2c3d4.webp", "", false},
+		{"abcdef0123456789abcdef0123456789abcdef01_w600.jpg", "abcdef0123456789abcdef0123456789abcdef01", true},
+		{"abcdef0123456789abcdef0123456789abcdef01.jpg", "", false},
+		{"foo.jpg", "", false},
+	}
+	for _, c := range cases {
+		d, ok := thumbDigest(c.name)
+		if ok != c.ok || d != c.digest {
+			t.Errorf("thumbDigest(%q) = (%q, %v), want (%q, %v)", c.name, d, ok, c.digest, c.ok)
+		}
+	}
+}
+
+// writeCoverImage 在临时图片目录里写一张封面原图，返回绝对路径。
+func writeCoverImage(t *testing.T, dir, rel string, w, h int) string {
+	t.Helper()
+	p := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(p, jpegBytes(t, w, h), 0o644); err != nil {
+		t.Fatalf("write cover: %v", err)
+	}
+	return p
+}
+
+// 库封面请求 w=600 必须下发 600 宽变体字节，而不是回退发原图
+// （旧代码在此回 filePath=原图，即本次回归点）。
+func TestServeSizedLibraryCoverServesVariant(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EMBY_IMAGE_DIR", dir)
+	s := testServer(t)
+	src := writeCoverImage(t, dir, "library-covers/550e8400-e29b-41d4-a716-446655440000.a1b2c3d4.jpg", 1920, 1080)
+	resp, herr := s.serveSized(src, dimPtr(600), nil, "jpg")
+	if herr != nil {
+		t.Fatalf("serveSized: %v", herr)
+	}
+	if resp.filePath != "" {
+		t.Fatalf("filePath = %q, want 空（应走变体 serveThumbnail，而不是回退发原图）", resp.filePath)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(resp.body))
+	if err != nil {
+		t.Fatalf("decode variant: %v", err)
+	}
+	if cfg.Width != 600 {
+		t.Errorf("variant width = %d, want 600", cfg.Width)
+	}
+	if resp.contentType != "image/jpeg" {
+		t.Errorf("contentType = %q, want image/jpeg", resp.contentType)
+	}
+	if resp.etag == "" || resp.cacheControl != "private, max-age=86400" {
+		t.Errorf("etag = %q cacheControl = %q", resp.etag, resp.cacheControl)
+	}
+	if _, err := os.Stat(s.thumbVariantPath(src, dimPtr(600), nil, "jpg")); err != nil {
+		t.Errorf("variant file should exist on disk: %v", err)
+	}
+}
+
+// webp 请求也下发 jpg 变体：nativewebp.Encode 只出 VP8L 无损 webp，
+// 无质量参数可调，600 宽照片变体实测 206,944B，并不比原图小
+// （jpg q82 同档约 40KB）。
+func TestServeSizedLibraryCoverWebpRequestServesJpegVariant(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EMBY_IMAGE_DIR", dir)
+	s := testServer(t)
+	src := writeCoverImage(t, dir, "library-covers/550e8400-e29b-41d4-a716-446655440000.a1b2c3d4.jpg", 1920, 1080)
+	resp, herr := s.serveSized(src, dimPtr(600), nil, "webp")
+	if herr != nil {
+		t.Fatalf("serveSized: %v", herr)
+	}
+	if resp.filePath != "" {
+		t.Fatalf("filePath = %q, want 空（webp 请求也应走 jpg 变体）", resp.filePath)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(resp.body))
+	if err != nil {
+		t.Fatalf("decode variant: %v", err)
+	}
+	if cfg.Width != 600 || resp.contentType != "image/jpeg" {
+		t.Errorf("variant width = %d contentType = %q, want 600 + image/jpeg", cfg.Width, resp.contentType)
+	}
+}
+
+// 对照：条目海报（sha1 名）改前改后都应走变体，修库封面判定不许
+// 把它带坏。
+func TestServeSizedSha1PosterStillServesVariant(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EMBY_IMAGE_DIR", dir)
+	s := testServer(t)
+	src := writeCoverImage(t, dir, "ab/abcdef0123456789abcdef0123456789abcdef01.jpg", 1920, 1080)
+	resp, herr := s.serveSized(src, dimPtr(600), nil, "jpg")
+	if herr != nil {
+		t.Fatalf("serveSized: %v", herr)
+	}
+	if resp.filePath != "" {
+		t.Fatalf("filePath = %q, want 空（sha1 海报应走变体）", resp.filePath)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(resp.body))
+	if err != nil {
+		t.Fatalf("decode variant: %v", err)
+	}
+	if cfg.Width != 600 {
+		t.Errorf("variant width = %d, want 600", cfg.Width)
 	}
 }
 
