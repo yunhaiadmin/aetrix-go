@@ -222,10 +222,10 @@ func (b *Bot) collectEpisodeGroups(ctx context.Context, windowStart time.Time, e
 		season   int
 	}
 	groups := map[groupKey]*EpisodeGroup{}
+	// 无集号单集正常成组（不编造集号，渲染按集数）；仍被丢弃的行
+	// （缺 series 链接、series 行缺失、缺 season）只记数、不静默。
+	var dropNoSeries, dropNoSeriesRow, dropNoSeason int
 	for _, ep := range eps {
-		if ep.EpisodeNumber == nil {
-			continue
-		}
 		var seriesID *int64
 		if ep.SeriesID != nil && *ep.SeriesID != 0 {
 			seriesID = ep.SeriesID
@@ -235,10 +235,12 @@ func (b *Bot) collectEpisodeGroups(ctx context.Context, windowStart time.Time, e
 			}
 		}
 		if seriesID == nil {
+			dropNoSeries++
 			continue
 		}
 		series := seriesMap[*seriesID]
 		if series == nil {
+			dropNoSeriesRow++
 			continue
 		}
 		var season *int
@@ -250,6 +252,7 @@ func (b *Bot) collectEpisodeGroups(ctx context.Context, windowStart time.Time, e
 			}
 		}
 		if season == nil {
+			dropNoSeason++
 			continue
 		}
 		key := groupKey{seriesID: series.ID, season: *season}
@@ -262,6 +265,10 @@ func (b *Bot) collectEpisodeGroups(ctx context.Context, windowStart time.Time, e
 		if ep.DateAdded != nil && (g.FirstAdded == nil || ep.DateAdded.Before(*g.FirstAdded)) {
 			g.FirstAdded = ep.DateAdded
 		}
+	}
+	if dropped := dropNoSeries + dropNoSeriesRow + dropNoSeason; dropped > 0 {
+		b.log().Warn("updatedigest 成组丢弃行", "total", dropped,
+			"no_series", dropNoSeries, "no_series_row", dropNoSeriesRow, "no_season", dropNoSeason)
 	}
 	ordered := make([]*EpisodeGroup, 0, len(groups))
 	for _, g := range groups {
@@ -334,20 +341,28 @@ func sortedUniqueInts(in []int) []int {
 	return out
 }
 
-// episodeSegments 对齐 updatedigest._episode_segments。
-func episodeSegments(numbers []int) string {
-	return strings.Join(episodeSegmentParts(numbers), "、")
-}
-
 // FormatEpisodeLine 对齐 updatedigest.format_episode_line。
+// 有集号的段保持原样；无集号单集不编造集号，只追加“新增 N 集”
+// （全组无集号时行尾为“S01 新增 N 集”）。
 func FormatEpisodeLine(g *EpisodeGroup) string {
 	var numbers []int
+	unnumbered := 0
 	for _, ep := range g.Episodes {
 		if ep.EpisodeNumber != nil {
 			numbers = append(numbers, *ep.EpisodeNumber)
+		} else {
+			unnumbered++
 		}
 	}
-	return fmt.Sprintf("📺%s S%02d%s", titleWithYear(g.Series), g.Season, episodeSegments(numbers))
+	segs := episodeSegmentParts(numbers)
+	if unnumbered > 0 {
+		segs = append(segs, fmt.Sprintf("新增 %d 集", unnumbered))
+	}
+	suffix := strings.Join(segs, "、")
+	if len(numbers) == 0 && unnumbered > 0 {
+		suffix = " " + suffix
+	}
+	return fmt.Sprintf("📺%s S%02d%s", titleWithYear(g.Series), g.Season, suffix)
 }
 
 type digestUnit struct {
@@ -359,41 +374,62 @@ type digestUnit struct {
 }
 
 // episodeGroupUnits 对齐 updatedigest._episode_group_units。
+// 有集号的段与分片逻辑保持原样；无集号单集不编造集号，按集数
+// 渲染（“新增 N 集”），并挂进带该文案的 unit 随同记 sent。
 func episodeGroupUnits(group *EpisodeGroup, firstGroup bool) []digestUnit {
 	series := group.Series
 	header := fmt.Sprintf("📺%s S%02d", titleWithYear(series), group.Season)
 	var rawNumbers []int
+	var unnumbered []*Item
 	for _, ep := range group.Episodes {
 		if ep.EpisodeNumber != nil {
 			rawNumbers = append(rawNumbers, *ep.EpisodeNumber)
+		} else {
+			unnumbered = append(unnumbered, ep)
 		}
 	}
 	numbers := sortedUniqueInts(rawNumbers)
-	if len(numbers) == 0 {
-		return nil
-	}
 	type run struct{ a, b int }
 	var runs []run
-	start, prev := numbers[0], numbers[0]
-	for _, n := range numbers[1:] {
-		if n == prev+1 {
-			prev = n
-			continue
+	if len(numbers) > 0 {
+		start, prev := numbers[0], numbers[0]
+		for _, n := range numbers[1:] {
+			if n == prev+1 {
+				prev = n
+				continue
+			}
+			runs = append(runs, run{start, prev})
+			start, prev = n, n
 		}
 		runs = append(runs, run{start, prev})
-		start, prev = n, n
 	}
-	runs = append(runs, run{start, prev})
 	parts := episodeSegmentParts(numbers)
+	countPart := ""
+	if len(unnumbered) > 0 {
+		countPart = fmt.Sprintf("新增 %d 集", len(unnumbered))
+	}
+	if len(parts) == 0 && countPart == "" {
+		return nil
+	}
 	episodes := make([]*Item, len(group.Episodes))
 	copy(episodes, group.Episodes)
+	// 组内按 (date_added, id) 排序，不解引用 EpisodeNumber。
 	sort.SliceStable(episodes, func(i, j int) bool {
-		return *episodes[i].EpisodeNumber < *episodes[j].EpisodeNumber
+		ai, aj := episodes[i].DateAdded, episodes[j].DateAdded
+		if ai != nil && aj != nil && !ai.Equal(*aj) {
+			return ai.Before(*aj)
+		}
+		if (ai == nil) != (aj == nil) {
+			return ai == nil
+		}
+		return episodes[i].ID < episodes[j].ID
 	})
 	var units []digestUnit
 	type batchEntry struct {
-		r    run
-		part string
+		r       run
+		hasRun  bool
+		part    string
+		isCount bool
 	}
 	var batch []batchEntry
 	batchLen := 0
@@ -410,15 +446,32 @@ func episodeGroupUnits(group *EpisodeGroup, firstGroup bool) []digestUnit {
 			prefix = "电视剧更新\n"
 		}
 		var partStrs []string
+		hasNumbered, hasCount := false, false
 		for _, be := range batch {
 			partStrs = append(partStrs, be.part)
+			if be.hasRun {
+				hasNumbered = true
+			}
+			if be.isCount {
+				hasCount = true
+			}
 		}
-		text := prefix + head + strings.Join(partStrs, "、")
+		body := strings.Join(partStrs, "、")
+		if hasCount && !hasNumbered {
+			body = " " + body
+		}
+		text := prefix + head + body
 		var subset []*Item
 		for _, ep := range episodes {
+			if ep.EpisodeNumber == nil {
+				if hasCount {
+					subset = append(subset, ep)
+				}
+				continue
+			}
 			n := *ep.EpisodeNumber
 			for _, be := range batch {
-				if n >= be.r.a && n <= be.r.b {
+				if be.hasRun && n >= be.r.a && n <= be.r.b {
 					subset = append(subset, ep)
 					break
 				}
@@ -432,8 +485,15 @@ func episodeGroupUnits(group *EpisodeGroup, firstGroup bool) []digestUnit {
 		})
 		batch, batchLen = nil, 0
 	}
+	var entries []batchEntry
 	for i, rn := range runs {
-		part := parts[i]
+		entries = append(entries, batchEntry{r: rn, hasRun: true, part: parts[i]})
+	}
+	if countPart != "" {
+		entries = append(entries, batchEntry{part: countPart, isCount: true})
+	}
+	for _, ent := range entries {
+		part := ent.part
 		cont := len(units) > 0
 		headLen := runeLen(header)
 		if cont {
@@ -447,7 +507,7 @@ func episodeGroupUnits(group *EpisodeGroup, firstGroup bool) []digestUnit {
 		if len(batch) > 0 && batchLen+add > budget {
 			flush(len(units) == 0)
 		}
-		batch = append(batch, batchEntry{rn, part})
+		batch = append(batch, ent)
 		batchLen += add
 	}
 	flush(len(units) == 0)
