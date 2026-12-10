@@ -15,9 +15,10 @@
 //   - SIGTERM/SIGINT 转发给全部子进程，25s 优雅退出窗口，超时
 //     SIGKILL 收尾；身为 PID 1 同时回收一切孤儿进程（proto/
 //     worker 拉起的 ffmpeg 等孙进程），不留僵尸。
-//   - 子进程 stdout/stderr 逐行加 [role] 前缀转发到容器输出，
-//     docker logs aetrix-app 一处看全六个角色（旧形态六个容器
-//     六份日志）。
+//   - 子进程 stdout/stderr 逐行转为合法 JSON（注入 role 字段）
+//     转发到容器输出，docker logs aetrix-app 一处看全六个角色
+//     （旧形态六个容器六份日志）。旧口径逐行加 "[role] " 前缀
+//     会破坏 JSON 结构化日志，批 1 起改走 role 字段。
 //   - 聚合健康：状态周期落 /run/aetrix/status.json；子命令
 //     health 读状态（须新鲜、六角色均为 running）并现场探测
 //     五个 HTTP 角色的健康端点，全过才 exit 0——与旧六容器各自
@@ -36,6 +37,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -240,15 +242,56 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// pipeLog 把子进程输出逐行加 [role] 前缀写到容器输出。单行上限
+// pipeLog 把子进程输出逐行转为合法 JSON 写到容器输出。单行上限
 // 1MiB（slog 长行/堆栈行不截断到失真）；超限行由 Scanner 报错
 // 终止本路转发，不影响看护本身。
+//
+//   - 原行已是 JSON 对象：注入 role 字段后输出（conductor 是角色
+//     归属的权威，行内已有 role 也被覆盖）；
+//   - 其余行（纯文本、截断 JSON、非对象 JSON）：包进信封
+//     {"time","level":"INFO","msg":<原行>,"role":<role>}。
+//
+// 这样下游 JSON 解析不再被 "[role] " 前缀打断，六角色仍可按
+// role 字段区分。空行也进信封（与旧口径每行都输出一致）。
 func pipeLog(role string, r io.ReadCloser, w io.Writer) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
-		fmt.Fprintf(w, "[%s] %s\n", role, sc.Text())
+		if !writeJSONLogLine(role, sc.Text(), w) {
+			return
+		}
 	}
+}
+
+func writeJSONLogLine(role, line string, w io.Writer) bool {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(line), &obj); err == nil && obj != nil {
+		obj["role"] = role
+		return writeJSONValue(obj, w)
+	}
+	return writeLogEnvelope(role, line, w)
+}
+
+func writeLogEnvelope(role, line string, w io.Writer) bool {
+	return writeJSONValue(struct {
+		Time  string `json:"time"`
+		Level string `json:"level"`
+		Msg   string `json:"msg"`
+		Role  string `json:"role"`
+	}{Time: time.Now().UTC().Format(time.RFC3339Nano), Level: "INFO", Msg: line, Role: role}, w)
+}
+
+// writeJSONValue 把值编码为一行紧凑 JSON（不转义 HTML 字符，
+// 原行里的 & < > 保持原样，解码值不变）。
+func writeJSONValue(v any, w io.Writer) bool {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return false
+	}
+	_, err := w.Write(buf.Bytes())
+	return err == nil
 }
 
 // launch 拉起一个角色（首次与退避后重启共用）。启动失败按立即

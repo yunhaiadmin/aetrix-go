@@ -108,6 +108,30 @@ func (s *Server) facetCoverFor(ctx context.Context, kind, name string) facetCove
 	return cover
 }
 
+// FacetCoversHot 报告 namedItems 一段的冷/热（批 1 观测先行，
+// 供 /Studios 分段计时）：全部名字的派生封面与 logo 映射都在
+// 进程内 60 秒缓存里才算 hot；任一缺失即 cold（该段会回源逐名
+// LIMIT 200 查询或 logo 全表扫，耗时秒级；热段为毫秒级）。
+// 规则按 kind 分：Studio 看派生封面（逐名）＋logo 映射（整
+// kind）；Network 无派生封面（facetKindOf 不认 Network），只看
+// logo 映射；Genre 无 logo 映射，只看派生封面。空名单为 hot
+// （无回源工作）。只读 peek，不触 DB、不刷新缓存。
+func (s *Server) FacetCoversHot(kind string, names []string) bool {
+	if fk, ok := facetLogoKindOf(kind); ok {
+		if _, ok := s.facetLogos.peek(fk); !ok {
+			return false
+		}
+	}
+	if fk, ok := facetKindOf(kind); ok {
+		for _, name := range names {
+			if _, ok := s.facetCovers.peek(fk + ":" + name); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // resolveFacetCover 查成员并挑选。成员口径与分区查询一致：
 // facet 条件走 candidate_condition 的包含匹配（facets 未就绪时
 // 退文本列 ILIKE），排序与 StudioIds/GenreIds 分区相同

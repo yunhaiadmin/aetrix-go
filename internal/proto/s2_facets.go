@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -27,6 +28,79 @@ import (
 // Python 对齐（_filters_payload 的 TTL 随同名 env 热读）。
 
 const facetKindTTL = 600 * time.Second
+
+// cacheFlag 把冷/热布尔值转成分段日志的 cache 字段值。
+func cacheFlag(hot bool) string {
+	if hot {
+		return "hot"
+	}
+	return "cold"
+}
+
+// studiosSegments 是 H1 /Studios 的四段计时（批 1 观测先行）：
+// 名单段（menuNames）与命名项段（namedItems）各分 Studio /
+// Network，记耗时（毫秒）、条目数与缓存状态。
+type studiosSegments struct {
+	StudioMenuMs      int64
+	StudioMenuCache   string
+	StudioMenuCount   int
+	NetworkMenuMs     int64
+	NetworkMenuCache  string
+	NetworkMenuCount  int
+	StudioItemsMs     int64
+	StudioItemsCache  string
+	StudioItemsCount  int
+	NetworkItemsMs    int64
+	NetworkItemsCache string
+	NetworkItemsCount int
+	TotalMs           int64
+	TotalCount        int
+}
+
+// logStudiosSegments 打一行 H1 分段日志（合法 JSON，带
+// request_id）。只记观测字段，不改响应行为。
+func (s *Server) logStudiosSegments(ctx context.Context, seg studiosSegments) {
+	args := []any{
+		"studio_menu_ms", seg.StudioMenuMs, "studio_menu_cache", seg.StudioMenuCache,
+		"studio_menu_count", seg.StudioMenuCount,
+		"network_menu_ms", seg.NetworkMenuMs, "network_menu_cache", seg.NetworkMenuCache,
+		"network_menu_count", seg.NetworkMenuCount,
+		"studio_items_ms", seg.StudioItemsMs, "studio_items_cache", seg.StudioItemsCache,
+		"studio_items_count", seg.StudioItemsCount,
+		"network_items_ms", seg.NetworkItemsMs, "network_items_cache", seg.NetworkItemsCache,
+		"network_items_count", seg.NetworkItemsCount,
+		"total_ms", seg.TotalMs, "total_count", seg.TotalCount,
+	}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		args = append(args, "request_id", rid)
+	}
+	s.log.Info("studios segments", args...)
+}
+
+// personsSegments 是 H4 /Persons 的两段计时（批 1 观测先行）：
+// 全量分组查询段与内存切片＋DTO 拼装段，记耗时（毫秒）与行数。
+type personsSegments struct {
+	QueryMs  int64
+	Rows     int
+	DTOMs    int64
+	PageRows int
+	Total    int64
+	TotalMs  int64
+}
+
+// logPersonsSegments 打一行 H4 分段日志（合法 JSON，带
+// request_id）。只记观测字段，不改响应行为。
+func (s *Server) logPersonsSegments(ctx context.Context, seg personsSegments) {
+	args := []any{
+		"query_ms", seg.QueryMs, "rows", seg.Rows,
+		"dto_ms", seg.DTOMs, "page_rows", seg.PageRows,
+		"total", seg.Total, "total_ms", seg.TotalMs,
+	}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		args = append(args, "request_id", rid)
+	}
+	s.log.Info("persons segments", args...)
+}
 
 type facetCache struct {
 	mu      sync.Mutex
@@ -49,21 +123,24 @@ func newFacetCache(cfg *config.Config) *facetCache {
 	}
 }
 
-// kindValues 缓存版 facets.kind_values（TTL 600 秒）。
-func (s *Server) kindValues(ctx context.Context, kind string) []string {
+// kindValues 缓存版 facets.kind_values（TTL 600 秒）。第二返回
+// 值报告是否命中 proto 进程内缓存（批 1 观测先行，供 /Studios
+// 分段计时区分冷/热；未命中时回源 readapi.KindValues，readapi
+// 侧自身的缓存/回源不由本标志表达）。
+func (s *Server) kindValues(ctx context.Context, kind string) ([]string, bool) {
 	c := s.facets
 	c.mu.Lock()
 	if e, ok := c.kinds[kind]; ok && time.Since(e.at) < facetKindTTL {
 		v := e.val
 		c.mu.Unlock()
-		return v
+		return v, true
 	}
 	c.mu.Unlock()
 	vals := s.shared.KindValues(ctx, kind, false)
 	c.mu.Lock()
 	c.kinds[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
 	c.mu.Unlock()
-	return vals
+	return vals, false
 }
 
 // kindValuesVisible 缓存版 facets.kind_values_visible（TTL
@@ -206,12 +283,18 @@ func (s *Server) namedItems(ctx context.Context, kind string, names []string) na
 
 // menuNames 对齐 facets._menu_names：分面就绪 → kind_values
 // 排序；未就绪 → 文本列整列切分去重排序（列直查同样带软删
-// 过滤，S2 对拍阶段 B 实证）。
-func (s *Server) menuNames(ctx context.Context, kind, column string) []string {
+// 过滤，S2 对拍阶段 B 实证）。第二返回值是名单来源（批 1 观测
+// 先行）：hit＝命中 proto 600 秒缓存，miss＝分面就绪但缓存未
+// 命中（回源 readapi），fallback＝分面未就绪走整表回退扫描。
+func (s *Server) menuNames(ctx context.Context, kind, column string) ([]string, string) {
 	if s.shared.FacetsReady(ctx) {
-		vals := append([]string(nil), s.kindValues(ctx, kind)...)
-		sort.Strings(vals)
-		return vals
+		vals, hit := s.kindValues(ctx, kind)
+		out := append([]string(nil), vals...)
+		sort.Strings(out)
+		if hit {
+			return out, "hit"
+		}
+		return out, "miss"
 	}
 	where := column + " IS NOT NULL AND " + column + " <> ''"
 	if s.shared.SoftDeleteOn() {
@@ -222,7 +305,7 @@ func (s *Server) menuNames(ctx context.Context, kind, column string) []string {
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+column+` FROM emby_items WHERE `+where)
 	if err != nil {
-		return []string{}
+		return []string{}, "fallback"
 	}
 	defer rows.Close()
 	set := map[string]bool{}
@@ -244,13 +327,14 @@ func (s *Server) menuNames(ctx context.Context, kind, column string) []string {
 		out = append(out, v)
 	}
 	sort.Strings(out)
-	return out
+	return out, "fallback"
 }
 
 // handleGenres 对齐 compat_routes.genres_list
 // （_menu_names(KIND_GENRE, MediaItem.genres)）。
 func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Genre", s.menuNames(r.Context(), "genre", "genres")))
+	names, _ := s.menuNames(r.Context(), "genre", "genres")
+	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Genre", names))
 }
 
 // handleGenreByName 对齐 api.get_genre：单项同形 DTO，不查
@@ -273,9 +357,43 @@ func (s *Server) handleGenreByName(w http.ResponseWriter, r *http.Request, param
 // TMDB logo_path 的 Studio/Network 项在 ImageTags 里发 Logo
 // tag（见 namedItems 的 FacetLogoTag），无 logo 的不发。
 func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-	studios := s.namedItems(r.Context(), "Studio", s.menuNames(r.Context(), "studio", "studios"))
-	networks := s.namedItems(r.Context(), "Network", s.menuNames(r.Context(), "network", "networks"))
+	ctx := r.Context()
+	start := time.Now()
+	// 分段计时（批 1 观测先行）：名单段（menuNames）与命名项段
+	// （namedItems）各两段，分别记耗时、条目数与缓存状态。
+	// 名单段：hit＝proto 600 秒缓存命中，miss＝回源 readapi，
+	// fallback＝分面未就绪走整表回退扫描。命名项段的冷/热由
+	// readapi.FacetCoversHot 在逐名解析前只读 peek 判定：
+	// Studio 看派生封面（逐名 60 秒缓存）＋logo 映射（整 kind
+	// 60 秒缓存），Network 只看 logo 映射（无派生封面），
+	// 冷段耗时为秒级（逐名回源 LIMIT 200 查询＋logo 全表扫），
+	// 热段为毫秒级。
+	t0 := time.Now()
+	studioNames, studioMenuCache := s.menuNames(ctx, "studio", "studios")
+	studioMenuMs := time.Since(t0).Milliseconds()
+	t0 = time.Now()
+	networkNames, networkMenuCache := s.menuNames(ctx, "network", "networks")
+	networkMenuMs := time.Since(t0).Milliseconds()
+	t0 = time.Now()
+	studioItemsCache := cacheFlag(s.shared.FacetCoversHot("Studio", studioNames))
+	studios := s.namedItems(ctx, "Studio", studioNames)
+	studioItemsMs := time.Since(t0).Milliseconds()
+	t0 = time.Now()
+	networkItemsCache := cacheFlag(s.shared.FacetCoversHot("Network", networkNames))
+	networks := s.namedItems(ctx, "Network", networkNames)
+	networkItemsMs := time.Since(t0).Milliseconds()
 	items := append(studios.Items, networks.Items...)
+	s.logStudiosSegments(ctx, studiosSegments{
+		StudioMenuMs: studioMenuMs, StudioMenuCache: studioMenuCache,
+		StudioMenuCount: len(studioNames),
+		NetworkMenuMs:   networkMenuMs, NetworkMenuCache: networkMenuCache,
+		NetworkMenuCount: len(networkNames),
+		StudioItemsMs:    studioItemsMs, StudioItemsCache: studioItemsCache,
+		StudioItemsCount: len(studios.Items),
+		NetworkItemsMs:   networkItemsMs, NetworkItemsCache: networkItemsCache,
+		NetworkItemsCount: len(networks.Items),
+		TotalMs:           time.Since(start).Milliseconds(), TotalCount: len(items),
+	})
 	writeJSON(w, http.StatusOK, namedItemsResult{Items: items, TotalRecordCount: len(items), StartIndex: 0})
 }
 
@@ -342,8 +460,12 @@ type personsResult struct {
 // str 原样参数、不是标准 qlimit）。
 func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
+	segStart := time.Now()
 	limit := qint(r, "Limit", 5000, 0, 5000)
 	start := qstart(r)
+	// 分段计时（批 1 观测先行）：全量分组查询段（含行迭代）与
+	// 内存切片＋DTO 拼装段，分别记耗时与行数。
+	queryT0 := time.Now()
 	rows, err := s.pool.Query(ctx,
 		`SELECT name, MIN(id), MAX(image) FROM emby_people GROUP BY name ORDER BY name`)
 	if err != nil {
@@ -369,6 +491,8 @@ func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request, _ map[str
 		fail500(w)
 		return
 	}
+	queryMs := time.Since(queryT0).Milliseconds()
+	dtoT0 := time.Now()
 	total := int64(len(all))
 	page := all
 	if start >= len(page) {
@@ -393,6 +517,11 @@ func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request, _ map[str
 			BackdropImageTags: []any{},
 		})
 	}
+	s.logPersonsSegments(ctx, personsSegments{
+		QueryMs: queryMs, Rows: len(all),
+		DTOMs: time.Since(dtoT0).Milliseconds(), PageRows: len(items),
+		Total: total, TotalMs: time.Since(segStart).Milliseconds(),
+	})
 	writeJSON(w, http.StatusOK, personsResult{Items: items, TotalRecordCount: total, StartIndex: start})
 }
 

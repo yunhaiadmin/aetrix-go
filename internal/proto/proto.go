@@ -386,9 +386,10 @@ func (s *Server) Handler() http.Handler {
 		writeDetail(w, http.StatusNotFound, "Not Found")
 	})
 	// 全局横切装配（httpx 全站共用一份，三服务同序）：CORS 最外层，
-	// 其内依次是全局限流、前台活跃打点、请求耗时打点、请求体上限、
-	// 安全响应头，最内层是 S7 乱码包装（wrapS7Mangled）。
-	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RateLimit(
+	// 其内依次是 request_id 生成/沿用、全局限流、前台活跃打点、
+	// 请求耗时打点、请求体上限、安全响应头，最内层是 S7 乱码包装
+	// （wrapS7Mangled）。
+	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RequestID(httpx.RateLimit(
 		rateLimitStore(s.cfg),
 		httpx.RateLimitOptions{
 			Namespace: "ea",
@@ -407,7 +408,7 @@ func (s *Server) Handler() http.Handler {
 						}
 					}
 					mux.ServeHTTP(w, r)
-				}))))))))
+				})))))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件

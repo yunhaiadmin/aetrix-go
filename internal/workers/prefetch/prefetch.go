@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -319,16 +320,21 @@ func (r *Runner) callProto(ctx context.Context, c Candidate) protoResult {
 	if r.cfg.Token != "" {
 		req.Header.Set("X-Prefetch-Token", r.cfg.Token)
 	}
+	// request_id 透传（批 1 观测先行）：worker 是后台任务、无入站
+	// 请求可沿用，SetRequestIDHeader 生成新 id 发给 proto；两边
+	// 的日志凭此 id 关联（失败日志里记下该值）。
+	httpx.SetRequestIDHeader(req)
+	rid := req.Header.Get(httpx.RequestIDHeader)
 	resp, err := r.client.Do(req)
 	if err != nil {
-		r.log.Warn("prefetch proto call failed", "item_id", c.ItemID, "error", err)
+		r.log.Warn("prefetch proto call failed", "item_id", c.ItemID, "error", err, "request_id", rid)
 		return protoResult{Reason: "proto_error"}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		r.log.Warn("prefetch proto non-200",
-			"item_id", c.ItemID, "status", resp.StatusCode, "body", string(raw))
+			"item_id", c.ItemID, "status", resp.StatusCode, "body", string(raw), "request_id", rid)
 		return protoResult{Reason: fmt.Sprintf("proto_http_%d", resp.StatusCode)}
 	}
 	var res protoResult
