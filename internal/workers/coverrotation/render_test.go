@@ -162,14 +162,16 @@ func TestRenderCoverUsesSavedConfig(t *testing.T) {
 	if data == nil {
 		t.Fatal("RenderCover returned nil")
 	}
-	// 无海报 → nil（失败保旧的判据）。
+	// 无海报 → 纯文字兜底（2026-12-10 拼贴模板有意变更：轮换路径
+	// 不再返回 nil，旧模板仍返回 nil，见
+	// TestRenderCoverCustomPosterNoPostersStillNil）。
 	store2 := &fakeStore{posters: map[int64][]string{}, backdrop: map[int64]string{}}
 	data, err = fr.RenderCover(context.Background(), store2, lib)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data != nil {
-		t.Error("no posters must produce nil")
+	if data == nil {
+		t.Fatal("no posters must fall back to a text cover, got nil")
 	}
 }
 

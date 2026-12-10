@@ -8,6 +8,15 @@ Noto Sans SC (Simplified Chinese) subset — Regular + Bold
 字体文件由上游 woff2 子集转换为 TTF（用 fontTools 解开 woff2 压缩封装），
 仅做容器封装格式转换，未修改任何字形数据。
 
+Great Vibes — Regular
+
+来源：google/fonts（github.com/googlefonts/great-vibes）
+上游：The Great Vibes Pro Project Authors，2010
+许可：SIL Open Font License, Version 1.1（与上文同款许可，全文附后）——
+      允许商用与再分发，要求随字体附带本许可，且不得单独售卖字体本身。
+用途：媒体库封面友站式拼贴模板的手写体英文词（2026-12-10 引入）。
+文件原样取自上游，未修改任何字形数据。
+
 SIL Open Font License, Version 1.1
 ----------------------------------
 
