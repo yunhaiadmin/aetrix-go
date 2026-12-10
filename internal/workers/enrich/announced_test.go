@@ -54,6 +54,7 @@ CREATE TABLE emby_items (
 	is_hidden boolean, is_announced boolean,
 	enrich_status text, date_added timestamptz, date_modified timestamptz,
 	pinyin_full text, pinyin_initials text,
+	poster_path text, primary_image_url text, backdrop_path text, backdrop_image_url text,
 	file_path text, metadata_locked boolean, manual_unbound boolean,
 	enrich_attempts bigint DEFAULT 0, enrich_priority bigint DEFAULT 0,
 	enrich_next_retry_at timestamptz, enrich_claimed_at timestamptz,
@@ -392,6 +393,107 @@ func TestAnnouncedPlaceholderRecovery(t *testing.T) {
 	}
 	if got := announcedWatermark(t, pool); got != "407" {
 		t.Errorf("第三轮水位 = %s, want 407", got)
+	}
+}
+
+// TestAnnouncedInsertCopiesParentPoster：占位行建行时从父级抄海报／
+// 背景图（季行优先、剧行兜底、两级无图则留空），enrich_status
+// 仍为 'done'，NOT EXISTS 重跑不重复。
+func TestAnnouncedInsertCopiesParentPoster(t *testing.T) {
+	pool := announcedTestPool(t)
+	ctx := context.Background()
+	env := &Env{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	air := time.Now().AddDate(0, 0, 10)
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO emby_items (id, guid, library_id, item_type, name, sort_name, production_year, tmdb_id, identity_bound, has_identity, is_hidden, enrich_status,
+			poster_path, primary_image_url, backdrop_path, backdrop_image_url)
+		VALUES
+			(601, 'series-601', 1, 'series', '有图剧', '有图剧', 2026, '601', true, true, false, 'done',
+				'/img/series601.jpg', '/img/series601.jpg', '/img/series601-bg.jpg', '/img/series601-bg.jpg'),
+			(602, 'season-602', 1, 'season', '第 1 季', '有图剧', 2026, NULL, false, false, false, 'done',
+				'/img/season602.jpg', '/img/season602.jpg', '/img/season602-bg.jpg', '/img/season602-bg.jpg'),
+			(603, 'series-603', 1, 'series', '季无图剧', '季无图剧', 2026, '603', true, true, false, 'done',
+				'/img/series603.jpg', '/img/series603.jpg', '/img/series603-bg.jpg', '/img/series603-bg.jpg'),
+			(604, 'season-604', 1, 'season', '第 1 季', '季无图剧', 2026, NULL, false, false, false, 'done',
+				NULL, NULL, NULL, NULL),
+			(605, 'series-605', 1, 'series', '无图剧', '无图剧', 2026, '605', true, true, false, 'done',
+				NULL, NULL, NULL, NULL),
+			(606, 'season-606', 1, 'season', '第 1 季', '无图剧', 2026, NULL, false, false, false, 'done',
+				NULL, NULL, NULL, NULL);
+	`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	readImages := func(tmdbID int64) (poster, primary, backdrop, backdropImg *string, status string) {
+		t.Helper()
+		err := pool.QueryRow(ctx, `
+			SELECT poster_path, primary_image_url, backdrop_path, backdrop_image_url, enrich_status
+			FROM emby_items WHERE guid = $1 AND deleted_at IS NULL AND merged_into_id IS NULL`,
+			announcedGuid(tmdbID)).Scan(&poster, &primary, &backdrop, &backdropImg, &status)
+		if err != nil {
+			t.Fatalf("read %d: %v", tmdbID, err)
+		}
+		return poster, primary, backdrop, backdropImg, status
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return "<nil>"
+		}
+		return *p
+	}
+
+	// 1. 季行有成对海报＋背景 → 抄季行的（季优先）。
+	if !env.insertAnnouncedEpisode(ctx, announcedSeries{id: 601, libraryID: 1, name: "有图剧", sortName: "有图剧", tmdbID: "601"}, 602, "有图剧", announcedEpisode{TMDBID: 7001, Name: "S1E1", Season: 1, Episode: 1, AirDate: air}) {
+		t.Fatal("case1: 未建行")
+	}
+	poster, primary, backdrop, backdropImg, status := readImages(7001)
+	if str(poster) != "/img/season602.jpg" || str(primary) != "/img/season602.jpg" || str(backdrop) != "/img/season602-bg.jpg" || str(backdropImg) != "/img/season602-bg.jpg" {
+		t.Errorf("case1 季优先 = %q %q %q %q, want 季行四字段", str(poster), str(primary), str(backdrop), str(backdropImg))
+	}
+	if status != "done" {
+		t.Errorf("case1 status = %q, want done", status)
+	}
+
+	// 2. 季行无图、剧行有图 → 抄剧行的。
+	if !env.insertAnnouncedEpisode(ctx, announcedSeries{id: 603, libraryID: 1, name: "季无图剧", sortName: "季无图剧", tmdbID: "603"}, 604, "季无图剧", announcedEpisode{TMDBID: 7002, Name: "S1E1", Season: 1, Episode: 1, AirDate: air}) {
+		t.Fatal("case2: 未建行")
+	}
+	poster, primary, backdrop, backdropImg, status = readImages(7002)
+	if str(poster) != "/img/series603.jpg" || str(primary) != "/img/series603.jpg" || str(backdrop) != "/img/series603-bg.jpg" || str(backdropImg) != "/img/series603-bg.jpg" {
+		t.Errorf("case2 剧兜底 = %q %q %q %q, want 剧行四字段", str(poster), str(primary), str(backdrop), str(backdropImg))
+	}
+	if status != "done" {
+		t.Errorf("case2 status = %q, want done", status)
+	}
+
+	// 3. 两级都无图 → 四字段 NULL、不报错。
+	if !env.insertAnnouncedEpisode(ctx, announcedSeries{id: 605, libraryID: 1, name: "无图剧", sortName: "无图剧", tmdbID: "605"}, 606, "无图剧", announcedEpisode{TMDBID: 7003, Name: "S1E1", Season: 1, Episode: 1, AirDate: air}) {
+		t.Fatal("case3: 未建行")
+	}
+	poster, primary, backdrop, backdropImg, status = readImages(7003)
+	if poster != nil || primary != nil || backdrop != nil || backdropImg != nil {
+		t.Errorf("case3 两级无图 = %q %q %q %q, want 全 NULL", str(poster), str(primary), str(backdrop), str(backdropImg))
+	}
+	if status != "done" {
+		t.Errorf("case3 status = %q, want done", status)
+	}
+
+	// 4. 无季行（parentID=0）→ 抄剧行的。
+	if !env.insertAnnouncedEpisode(ctx, announcedSeries{id: 601, libraryID: 1, name: "有图剧", sortName: "有图剧", tmdbID: "601"}, 0, "有图剧", announcedEpisode{TMDBID: 7004, Name: "S1E2", Season: 1, Episode: 2, AirDate: air}) {
+		t.Fatal("case4: 未建行")
+	}
+	poster, primary, backdrop, backdropImg, _ = readImages(7004)
+	if str(poster) != "/img/series601.jpg" || str(primary) != "/img/series601.jpg" || str(backdrop) != "/img/series601-bg.jpg" || str(backdropImg) != "/img/series601-bg.jpg" {
+		t.Errorf("case4 无季行 = %q %q %q %q, want 剧行四字段", str(poster), str(primary), str(backdrop), str(backdropImg))
+	}
+
+	// 5. 重跑不重复建（NOT EXISTS 守卫）。
+	if env.insertAnnouncedEpisode(ctx, announcedSeries{id: 601, libraryID: 1, name: "有图剧", sortName: "有图剧", tmdbID: "601"}, 602, "有图剧", announcedEpisode{TMDBID: 7001, Name: "S1E1", Season: 1, Episode: 1, AirDate: air}) {
+		t.Error("case5: 重跑又建了一行，want false")
+	}
+	if c := announcedCount(t, pool); c != 4 {
+		t.Errorf("重跑后占位行 %d, want 4", c)
 	}
 }
 
