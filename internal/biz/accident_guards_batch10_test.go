@@ -408,7 +408,7 @@ func TestBatch10GrantDaysCalendarDrift(t *testing.T) {
 		{time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC), 1, "2028-03-29"},
 	}
 	for _, tc := range cases {
-		end := tc.start.AddDate(0, 0, int(monthsGrantDays(tc.months)))
+		end := tc.start.AddDate(0, 0, int(monthsGrantDays(tc.start, tc.months)))
 		if got := end.Format("2006-01-02"); got != tc.want {
 			t.Fatalf("RED: %s 买 %d 个月，到期 %s，want %s（按天授予跨月/闰年漂移）",
 				tc.start.Format("2006-01-02"), tc.months, got, tc.want)
@@ -418,7 +418,7 @@ func TestBatch10GrantDaysCalendarDrift(t *testing.T) {
 
 // 对照组：闰年 2 月 29 日买年付，按天 365 天与自然年同日。
 func TestBatch10GrantDaysLeapYearSameDay(t *testing.T) {
-	end := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(monthsGrantDays(12)))
+	end := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(monthsGrantDays(time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC), 12)))
 	if got := end.Format("2006-01-02"); got != "2029-02-28" {
 		t.Fatalf("2028-02-29 买年付到期 %s, want 2029-02-28", got)
 	}
