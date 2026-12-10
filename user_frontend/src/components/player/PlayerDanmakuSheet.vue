@@ -1,7 +1,8 @@
 <template>
-  <PlayerSheet :open="open" title="弹幕设置" @update:open="emit('update:open', $event)">
+  <PlayerSheet :open="open" title="弹幕" variant="danmaku" hide-close small-title @update:open="emit('update:open', $event)">
+    <!-- 友站弹幕设置（f_50s）：开关 seg 直接在「弹幕」头下，不挂
+         「显示开关」标签 -->
     <div class="wp-group">
-      <p class="wp-label">显示开关</p>
       <div class="wp-seg">
         <button type="button" :class="{ on: settings.enabled }" @click="set('enabled', true)">开启</button>
         <button type="button" :class="{ on: !settings.enabled }" @click="set('enabled', false)">关闭</button>
@@ -25,8 +26,8 @@
 
     <div class="wp-group">
       <p class="wp-label wp-label-row">
-        <span>不透明度</span>
-        <span class="wp-val">{{ settings.opacity }}%</span>
+        <span>透明度</span>
+        <span class="wp-val">{{ settings.opacity }} %</span>
       </p>
       <input
         class="wp-range"
@@ -58,10 +59,9 @@
       <p class="wp-label">时间偏移</p>
       <div class="wp-stepper">
         <button type="button" aria-label="减少偏移" @click="bumpOffset(-0.5)">−</button>
-        <span>{{ settings.offsetSeconds > 0 ? '+' : '' }}{{ settings.offsetSeconds.toFixed(1) }}s</span>
+        <span>{{ settings.offsetSeconds > 0 ? '+' : '' }}{{ settings.offsetSeconds.toFixed(1).replace(/\.0$/, '') }} s</span>
         <button type="button" aria-label="增加偏移" @click="bumpOffset(0.5)">+</button>
       </div>
-      <p class="wp-hint">弹幕出现时间相对画面的偏移，负数提前、正数延后。</p>
     </div>
 
     <!-- 站内弹幕（2026-11-15）：数据来自观众在播放页发的弹幕，
@@ -110,7 +110,7 @@ const SEG_GROUPS: Array<{
   },
   {
     key: 'density',
-    label: '弹幕密度',
+    label: '密度',
     options: [
       { value: 'low', label: '少' },
       { value: 'standard', label: '标准' },
@@ -159,6 +159,11 @@ function bumpOffset(delta: number): void {
 .wp-val {
   color: #fff;
   font-weight: 600;
+  /* 透明度数值 pill（友站 f_50s：右侧深色 pill「70 %」） */
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  padding: 2px 10px;
 }
 .wp-seg {
   display: flex;
@@ -178,25 +183,31 @@ function bumpOffset(delta: number): void {
   cursor: pointer;
 }
 .wp-seg button.on {
-  background: rgba(255, 255, 255, 0.92);
-  color: #111;
+  /* 友站选中态为浅色玻璃 pill＋细边框（f_50s/f_30s），不是实白底黑字 */
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #fff;
   font-weight: 600;
 }
 .wp-range {
   width: 100%;
   accent-color: #fff;
 }
+/* 时间偏移 stepper：单条轨道（友站 f_50s，− / 0 s / ＋ 同一枚 pill） */
 .wp-stepper {
   display: flex;
   align-items: center;
-  gap: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 3px;
+  gap: 3px;
 }
 .wp-stepper button {
-  width: 44px;
+  flex: 1;
   height: 40px;
   border-radius: 999px;
   border: none;
-  background: rgba(255, 255, 255, 0.1);
+  background: transparent;
   color: #fff;
   font-size: 18px;
   cursor: pointer;
@@ -206,14 +217,6 @@ function bumpOffset(delta: number): void {
   text-align: center;
   font-size: 15px;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 999px;
-  padding: 10px 0;
-}
-.wp-hint {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.4);
-  margin: 8px 0 0;
 }
 .wp-note {
   margin: 20px 0 0;

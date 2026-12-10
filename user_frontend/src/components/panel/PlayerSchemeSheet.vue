@@ -114,7 +114,7 @@
             <template v-else>
               <!-- 影片版本（单选） -->
               <div class="psp-sec-head">
-                <span>影片版本</span>
+                <span class="psp-sec-title"><span>影片</span><span>版本</span></span>
                 <span v-if="versions.length" class="psp-sec-count">{{ versions.length }} 个可选版本</span>
               </div>
               <div v-if="versions.length" class="psp-vers">
@@ -146,7 +146,7 @@
                     <AxCopyButton
                       class="psp-tool"
                       icon-only
-                      :icon-size="16"
+                      :icon-size="13"
                       :text="() => versionLink(v)"
                       :guard="() => guardVersionLink(v)"
                       label="播放链接"
@@ -161,7 +161,7 @@
                       :aria-label="expandedId === v.id ? '收起版本详情' : '展开版本详情'"
                       @click.stop="toggleExpand(v, $event)"
                     >
-                      <ChevronDown :size="16" :style="{ transform: expandedId === v.id ? 'rotate(180deg)' : '' }" />
+                      <ChevronDown :size="13" :style="{ transform: expandedId === v.id ? 'rotate(180deg)' : '' }" />
                     </button>
                   </div>
                   <!-- 展开态：两列信息网格（真实探测字段）+ 音轨行 +
@@ -334,7 +334,7 @@
                  真实数据源，不编造分钟数；就绪态即现行的已就绪/准备中。 -->
             <div v-if="lines.length || linesLoading" class="psp-line-sec">
               <div class="psp-line-row">
-                <span class="psp-line-label">播放线路</span>
+                <span class="psp-line-label"><span>播放</span><span>线路</span></span>
                 <!-- 胶囊恒为可点钮带下拉箭头（友站形态：名 · 已就绪 ∨）；
                      只有一条线路时点开选单里就那一条，口径与多条一致 -->
                 <button
@@ -1316,7 +1316,7 @@ async function start() {
   right: 12px;
   /* 固定一屏（2026-11-14 用户亲点）：上留约一截呼吸位、下贴边，
      弹层本体不滚动，只有版本区内部滚动 */
-  top: calc(env(safe-area-inset-top, 0px) + 44px);
+  top: calc(env(safe-area-inset-top, 0px) + 83px);
   bottom: calc(env(safe-area-inset-bottom) + 12px);
   display: flex;
   flex-direction: column;
@@ -1346,7 +1346,7 @@ async function start() {
 }
 .psp-hero {
   position: relative;
-  height: 208px;
+  height: 190px;
   background: linear-gradient(120deg, #3a3f4a, #191b20);
   overflow: hidden;
 }
@@ -1360,7 +1360,8 @@ async function start() {
 .psp-hero__fade {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.05) 40%, rgba(0, 0, 0, 0.55) 100%);
+  /* 友站 f_8s：亮渐变（上透下实亮，meta 文字为深色） */
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 40%, var(--ax-l-surface) 100%);
 }
 .psp-x {
   position: absolute;
@@ -1386,24 +1387,25 @@ async function start() {
   right: 20px;
   bottom: 16px;
   z-index: 1;
-  color: #ffffff;
+  color: var(--ax-l-text, #111111);
 }
 .psp-hero__label {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--ax-l-text-2, #666666);
 }
 .psp-hero__title {
   margin-top: 4px;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.25;
 }
 .psp-hero__sub {
   margin-top: 4px;
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--ax-l-text-2, #666666);
 }
-/* 头图右下眼睛钮（标记已看）：深色毛玻璃圆钮，压在图内右下角 */
+/* 头图右下眼睛钮（标记已看）：友站 f_8s 为浅色圆钮（浅底＋深色图标），
+   ✕ 保持深色玻璃（友站同） */
 .psp-eye {
   position: absolute;
   right: 14px;
@@ -1412,11 +1414,11 @@ async function start() {
   width: 38px;
   height: 38px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(20, 20, 22, 0.45);
+  border: 1px solid rgba(17, 17, 17, 0.12);
+  background: rgba(255, 255, 255, 0.75);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  color: #ffffff;
+  color: #111111;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1549,6 +1551,12 @@ body.ax-stream-dark .psp-failed__retry {
   font-weight: 400;
   color: var(--ax-l-text-2, #6b7280);
 }
+/* 段头两段式（友站 f_8s：「影片 版本」「播放 线路」两词间距 8px） */
+.psp-sec-title,
+.psp-line-label {
+  display: inline-flex;
+  gap: 8px;
+}
 .psp-vers {
   display: flex;
   flex-direction: column;
@@ -1561,25 +1569,30 @@ body.ax-stream-dark .psp-failed__retry {
    垂直居中；展开详情整行全宽落在第四行 */
 .psp-ver {
   display: grid;
-  grid-template-columns: 19px minmax(0, 1fr) auto;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   column-gap: 10px;
   row-gap: 5px;
   align-items: center;
-  padding: 12px 14px;
-  border-radius: 18px;
+  /* 内边距上下 15px：卡总高须落到研究约 103（两行内容约 64.6＋行距 5＋
+     边框 3＋上下内边距 30 ＝ 102.6）；行内元素（圆点 Ø16、工具钮 Ø27、
+     标题/芯片/副行）已对上研究值，余量只能落在内边距（内边距本身未量出）。 */
+  padding: 15px 14px;
+  /* 友站 f_8s：版本卡圆角约 11；底色与本站现行对调——未选近白底、
+     选中浅灰底（2026-12-11 一律学友站） */
+  border-radius: 11px;
   border: 1.5px solid var(--ax-l-border, #e5e5e5);
-  background: var(--ax-l-input-bg, #f5f5f5);
+  background: var(--ax-l-surface, #ffffff);
   cursor: pointer;
 }
 .psp-ver--on {
   border-color: var(--ax-l-text, #111111);
-  background: var(--ax-l-surface, #ffffff);
+  background: var(--ax-l-input-bg, #f5f5f5);
 }
 .psp-ver__radio {
   grid-column: 1;
   grid-row: 2;
-  width: 19px;
-  height: 19px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 2px solid #b6bcc4;
   position: relative;
@@ -1590,7 +1603,7 @@ body.ax-stream-dark .psp-failed__retry {
 .psp-ver--on .psp-ver__radio::after {
   content: '';
   position: absolute;
-  inset: 3px;
+  inset: 2.5px;
   border-radius: 50%;
   background: var(--ax-l-text, #111111);
 }
@@ -1658,8 +1671,8 @@ body.ax-stream-dark .psp-failed__retry {
   color: #d4a017;
 }
 .psp-tool {
-  width: 35px;
-  height: 35px;
+  width: 27px;
+  height: 27px;
   border-radius: 50%;
   border: 1px solid var(--ax-l-border, #e5e5e5);
   background: var(--ax-l-surface, #ffffff);
@@ -1958,13 +1971,14 @@ body.ax-stream-dark .psp-failed__retry {
   justify-content: center;
   gap: 8px;
   width: 100%;
-  height: 56px;
+  /* 友站开始播放钮约 310×43（研究 §2.3） */
+  height: 43px;
   margin-top: 8px;
   /* 友站形态（2026-11-13 用户亲点）：玻璃粉彩填充＋弱化彩虹边——
      与全站主按钮 .btn-primary 浅色配方同一套（粉彩底 padding-box +
      彩虹 border-box + 玻璃栈：blur/saturate + 内高光 + 柔影） */
   border: 1.5px solid transparent;
-  border-radius: 26px;
+  border-radius: 21.5px;
   background:
     var(--ax-rainbow-soft) padding-box,
     var(--ax-rainbow) border-box;
@@ -2136,13 +2150,17 @@ body.ax-stream-dark .psp-failed__retry {
   gap: 7px;
   min-width: 46%;
   max-width: 68%;
-  min-height: 38px;
-  padding: 7px 13px;
+  /* 友站线路 pill 约 180×31（研究 §2.3）。min-height 在此无效——
+     本文件 .psp button { min-height: 0 }（中和全局 mobile.css 44px 触控
+     规则）权重 (0,1,1) 压过本类 (0,1,0)，写了也是死值；高度由内容定：
+     padding 6px ＋ 13px 字 × 行高 1.2（≈15.6）＋ 边框 3px ≈ 30.6px。 */
+  padding: 6px 13px;
+  line-height: 1.2;
   border: 1.5px solid var(--ax-l-border, #e5e5e5);
-  border-radius: 12px;
+  border-radius: 15px;
   background: var(--ax-l-input-bg, #f5f5f5);
   color: var(--ax-l-text, #111111);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
@@ -2310,6 +2328,23 @@ body.ax-stream-dark .psp-sheet {
 body.ax-stream-dark .psp-mask {
   background: var(--modal-scrim-dark);
 }
+/* 深色桥接下头图恢复暗渐变＋白字＋深色眼睛钮（浅色态按友站 f_8s
+   用亮渐变＋深字＋浅色眼睛钮） */
+body.ax-stream-dark .psp-hero__fade {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.05) 40%, rgba(0, 0, 0, 0.55) 100%);
+}
+body.ax-stream-dark .psp-hero__meta {
+  color: #ffffff;
+}
+body.ax-stream-dark .psp-hero__label,
+body.ax-stream-dark .psp-hero__sub {
+  color: rgba(255, 255, 255, 0.85);
+}
+body.ax-stream-dark .psp-eye {
+  background: rgba(20, 20, 22, 0.45);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
 body.ax-stream-dark .psp-sec-head,
 body.ax-stream-dark .psp-sec-count,
 body.ax-stream-dark .psp-ver__meta,
@@ -2336,6 +2371,8 @@ body.ax-stream-dark .psp-ver {
 }
 body.ax-stream-dark .psp-ver--on {
   border-color: #ffffff;
+  /* 深色态选中卡略亮于未选（与浅色态「选中浅灰/未选近白」同向） */
+  background: #2e2e2e;
 }
 body.ax-stream-dark .psp-ver__radio {
   border-color: rgba(255, 255, 255, 0.4);

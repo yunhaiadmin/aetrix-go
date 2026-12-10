@@ -40,11 +40,11 @@ export function formatReceivedMb(bytes: number): string {
 
 /**
  * 末行恒定解码器提示（G-176）。MB 数是我方自托管解码器套件实测：
- * public/wasm 下 getWasm 实际下发的 8 件 wasm（decode 六件
- * 5,597,469 B + resample 264,049 B + stretchpitch 46,124 B）合计
- * 5,907,642 B ≈ 5.9 MB——不许照抄友站的 2–4 MB。
+ * public/wasm 下 getWasm 实际下发的 13 件 wasm（decode 十一件
+ * 8,554,043 B + resample 264,049 B + stretchpitch 46,124 B）合计
+ * 8,864,216 B ≈ 8.9 MB——不许照抄友站的 2–4 MB。
  */
-export const PREP_DECODER_HINT = '首次播放需要下载解码器（约 5.9 MB），缓存后下次秒开。'
+export const PREP_DECODER_HINT = '首次播放需要下载解码器（约 8.9 MB），缓存后下次秒开。'
 
 export function prepStatusText(input: PrepStatusInput): string {
   if (input.slow) {

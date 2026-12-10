@@ -75,4 +75,28 @@ check('B19 房主结束钮文案「结束同看」', together.includes('结束�
 check('B20 旧结束钮文案「结束一起看」已删', !together.includes('结束一起看'))
 check('B21 非房主「退出一起看」保留（友站未覆盖分支不动）', together.includes('退出一起看'))
 
+//  C) 友站播放器 1:1 第二轮 Check 钉子（2026-12-11 一律学友站）：
+//     全局 mobile.css min-height:44px 顶高、控制条 95/40 几何、弹幕默认上半屏、
+//     字幕关闭行 ✓ 在左、两张卡内边距拟合总高。390px 真渲染量取见
+//     ~/workspace/tmp/friend-player-check/measurements.json。
+const wpv = readFileSync(join(ROOT, 'src/views/WebPlayerView.vue'), 'utf8')
+const wpvStyle = wpv.slice(wpv.indexOf('<style'))
+const subtitle = readFileSync(join(ROOT, 'src/components/player/PlayerSubtitleSheet.vue'), 'utf8')
+const deepIdx = wpv.indexOf('.wp-root :deep(button)')
+check('C1 播放器中和全局 min-height:44px 必须用 :deep()（scoped 编译只命中本模板钮，子组件弹层钮带自己 hash）',
+  deepIdx !== -1 && wpv.slice(deepIdx, deepIdx + 160).includes('min-height: 0'))
+check('C2 控制条 padding 11px（条高 95，对研究约 95）',
+  /\.wp-bar \{[^}]*padding: 11px 16px 11px/.test(wpvStyle))
+check('C2 控制条行距 9px（轨中心到钮行中心 40，对研究约 40）',
+  /\.wp-bar-row \{[^}]*margin-top: 9px/.test(wpvStyle))
+check('C3 弹幕默认显示区域上半屏（研究默认；旧 full 为本站自定）',
+  /const DANMAKU_DEFAULTS[\s\S]*?area: 'half'/.test(wpv))
+const closeBtn = subtitle.match(/<button[^>]*class="wp-row"[^>]*>[\s\S]*?关闭字幕[\s\S]*?<\/button>/)
+check('C4 字幕关闭行 ✓ 在左（研究 L126「✓ 关闭字幕」；轨道行同式）',
+  !!closeBtn && closeBtn[0].indexOf('<Check') !== -1 && closeBtn[0].indexOf('<Check') < closeBtn[0].indexOf('关闭字幕'))
+check('C5 准备卡内边距 20px（总高 137.6，对研究约 137）',
+  /\.wp-prep \{[^}]*padding: 20px 20px/.test(wpvStyle))
+check('C5 版本卡内边距上下 15px（总高 102.6，对研究约 103）',
+  /\.psp-ver \{[^}]*padding: 15px 14px/.test(scheme))
+
 console.log(`\n${passed} passed`)

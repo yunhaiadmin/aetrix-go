@@ -84,11 +84,11 @@ check('formatReceivedMb 0.1', formatReceivedMb(100_000), '0.1')
 check('formatReceivedMb 1.4', formatReceivedMb(1_449_999), '1.4')
 check('formatReceivedMb 0', formatReceivedMb(0), '0.0')
 
-// --- G-176：末行恒定解码器提示，MB 数是我方 wasm 套件实测（5,907,642 B ≈ 5.9 MB），不许照抄友站 2–4 MB ---
+// --- G-176：末行恒定解码器提示，MB 数是我方 wasm 套件实测（8,864,216 B ≈ 8.9 MB，2026-12-11 补 5 件解码器后重测），不许照抄友站 2–4 MB ---
 check(
   '解码器提示文案（实测体积）',
   PREP_DECODER_HINT,
-  '首次播放需要下载解码器（约 5.9 MB），缓存后下次秒开。',
+  '首次播放需要下载解码器（约 8.9 MB），缓存后下次秒开。',
 )
 
 // --- 结构断言：WebPlayerView 中央卡形态、旧浮层退役干净 ---

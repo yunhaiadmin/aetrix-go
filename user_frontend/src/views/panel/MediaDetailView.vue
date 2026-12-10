@@ -162,7 +162,9 @@ function playButtonKindOf(input: PlayButtonInput): PlayButtonKind {
   return 'immediate'
 }
 const PLAY_BUTTON_LABELS: Record<PlayButtonKind, string> = {
-  resume: '立即播放',
+  /* 友站详情页主钮（2026-12-11 一律学友站）：续播态文案为「续看」，
+     playLabel 再拼进度成「续看 N%」；next/immediate 不动 */
+  resume: '续看',
   next: '播放下一集',
   immediate: '立即播放',
 }
@@ -189,14 +191,31 @@ const playButtonKind = computed(() =>
     totalCount: item.value?.RecursiveItemCount || 0,
   }),
 )
-const playLabel = computed(() => PLAY_BUTTON_LABELS[playButtonKind.value])
+/** 续看进度（友站详情页主钮「续看 N%」与续看 pill 共用同一份）：
+    剧集走 resumeEntry.progress，电影/通用走 ticks 比值，均封顶 99；
+    无进度信号时 null（主钮只剩「续看」） */
+const resumeProgressPct = computed<number | null>(() => {
+  const e = resumeEntry.value
+  if (e && typeof e.progress === 'number') return Math.min(99, Math.round(e.progress))
+  const pos = item.value?.UserData?.PlaybackPositionTicks || 0
+  if (!pos || !item.value?.RunTimeTicks) return null
+  return Math.min(99, Math.round((pos / item.value.RunTimeTicks) * 100))
+})
+const playLabel = computed(() => {
+  if (playButtonKind.value === 'resume') {
+    const pct = resumeProgressPct.value
+    return pct == null ? '续看' : `续看 ${pct}%`
+  }
+  return PLAY_BUTTON_LABELS[playButtonKind.value]
+})
 
 const resumeText = computed(() => {
   const e = resumeEntry.value
   if (e && e.type === 'series' && e.season_number != null && e.episode_number != null) {
-    /* 封顶 99 与下方 ticks 分支、首页续看同口径（FE-20）：未看完不显示 100% */
-    const pct = typeof e.progress === 'number' ? ` · 已看 ${Math.min(99, Math.round(e.progress))}%` : ''
-    return `续看 S${e.season_number}：E${e.episode_number}${e.episode_name ? `《${e.episode_name}》` : ''}${pct}`
+    /* 友站格式（2026-12-11 一律学友站）：上次看到第 X 季第 X 集 · 集名 N% */
+    const name = e.episode_name ? ` · ${e.episode_name}` : ''
+    const pct = resumeProgressPct.value
+    return `上次看到第${e.season_number}季第${e.episode_number}集${name}${pct == null ? '' : ` ${pct}%`}`
   }
   const pos = item.value?.UserData?.PlaybackPositionTicks || 0
   if (!pos || !item.value?.RunTimeTicks) return ''
@@ -734,18 +753,10 @@ watch(itemId, () => {
                 {{ resumeText }}
               </p>
               <p v-else-if="item.UserData?.Played" class="md-resume md-resume--done">已看完</p>
-              <span v-if="canRemoveRecord || followVisible" class="md-resume-row__slot">
+              <span v-if="!canRemoveRecord && followVisible" class="md-resume-row__slot">
+                <!-- 垃圾桶已移入动作行（友站 f_5s：删除圆钮与主钮同行）；
+                     续看行只剩追剧铃铛（本站功能，友站无对应物，保留） -->
                 <button
-                  v-if="canRemoveRecord"
-                  type="button"
-                  class="md-resume-row__icon md-resume-row__icon--danger"
-                  aria-label="移除观看记录"
-                  @click="removeOpen = true"
-                >
-                  <Trash2 :size="15" />
-                </button>
-                <button
-                  v-else-if="followVisible"
                   type="button"
                   class="md-resume-row__icon"
                   :class="{ 'md-resume-row__icon--on': followSubscribed }"
@@ -820,7 +831,7 @@ watch(itemId, () => {
                 {{ overviewExpanded ? '收起' : '展开' }}
               </button>
             </div>
-            <p class="md-note">点「立即播放」选个播放器就能看；本页也能看这部片齐不齐，缺的集可以直接求补，补齐后会通知你。</p>
+            <p class="md-note">点播放按钮选播放器就能看；本页也能看这部片齐不齐，缺的集可以直接求补，补齐后会通知你。</p>
           </div>
 
           <!-- 右侧信息栏（移动端排在演职人员之后）：竖分隔线 + 键值表。
@@ -1757,14 +1768,15 @@ watch(itemId, () => {
     margin-top: 0;
     padding-top: 0;
   }
-  /* 返回钮：圆形玻璃，悬在顶图左侧约垂直居中（截图采样位） */
+  /* 返回钮：圆形玻璃，悬在顶图左侧（友站 f_5s：Ø40、中心距顶约
+     本站 hero 高的 26% ≈ 80px；translateY(-50%) 保留，中心落 80px） */
   .md-back {
     position: absolute;
-    top: 50%;
+    top: 80px;
     left: 16px;
     transform: translateY(-50%);
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     margin-left: 0;
   }
   .md-wrap {
@@ -1798,7 +1810,7 @@ watch(itemId, () => {
     position: relative;
     z-index: 2;
     margin-top: -64px;
-    font-size: 13.5px;
+    font-size: 15px;
   }
   /* info 也打散：让播放行以整页（.md-wrap）为吸顶容器，全程常驻 */
   .md-info {
@@ -1956,8 +1968,11 @@ watch(itemId, () => {
     font-size: 13px;
   }
   .md-resume {
-    padding: 7px 14px;
+    /* 续看 pill 移动端友站约 28px 高（研究 §2.4）：padding 6px ＋ 13.5px 字
+       ＋ 默认行高 1.5 会撑到约 34px；行高收紧到 1 得约 27.5px，对上约 28px。 */
+    padding: 6px 14px;
     font-size: 13.5px;
+    line-height: 1;
   }
   /* 续看/状态行（移动端）：状态并入本行、副钮挂右端（见模板注释） */
   .md-resume-row {
@@ -1989,7 +2004,7 @@ watch(itemId, () => {
     position: sticky;
     top: 8px;
     z-index: 8;
-    gap: 10px;
+    gap: 14px;
     margin-top: 14px;
     margin-left: -20px;
     margin-right: -20px;
@@ -2027,35 +2042,35 @@ watch(itemId, () => {
       var(--ax-s-shadow-pill);
   }
   .md-btn--fav {
-    flex: 0 0 50px;
-    width: 50px;
-    min-width: 50px;
-    height: 50px;
+    flex: 0 0 35px;
+    width: 35px;
+    min-width: 35px;
+    height: 35px;
     padding: 0;
     border-radius: 50%;
     font-size: 0;
     gap: 0;
   }
   /* 第二副钮与状态 pill 已移入续看行：本行内的副本移动端隐藏
-     （桌面端仍在本行显示，见上方 .md-actions 注释） */
+     （桌面端仍在本行显示，见上方 .md-actions 注释）；删除钮除外——
+     友站 f_5s 里删除圆钮与主钮同行，移动端以 Ø35 圆钮显示 */
   .md-actions .md-btn--follow,
-  .md-actions .md-btn--state,
-  .md-actions .md-btn--remove {
+  .md-actions .md-btn--state {
     display: none;
   }
   /* 移除钮在吸顶条里与收藏钮同形：圆形图标钮（设施与桌面一致，只变排版） */
   .md-btn--remove {
-    flex: 0 0 48px;
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
+    flex: 0 0 35px;
+    width: 35px;
+    min-width: 35px;
+    height: 35px;
     padding: 0;
     border-radius: 50%;
     gap: 0;
   }
-  /* 播放钮高度/字号收小（52→50、16→15） */
+  /* 播放钮高度/字号收小（52→35、16→15） */
   .md-actions .md-btn--play {
-    height: 50px;
+    height: 35px;
     font-size: 15px;
   }
   .md-btn--remove-txt {
