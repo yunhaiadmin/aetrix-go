@@ -508,6 +508,14 @@ import {
 } from '@/utils/videoDiag'
 import { prepStatusText as prepStatusTextFor, PREP_DECODER_HINT } from '@/utils/prepStatus'
 import {
+  PLAY_RESUME_MIN_SECONDS,
+  PLAY_RESUME_SAVE_INTERVAL_MS,
+  clearPlayResume,
+  isFreshPlayResume,
+  readPlayResume,
+  savePlayResume,
+} from '@/utils/playResume'
+import {
   resolveSpecSource,
   resolutionLabel,
   specChipsOf,
@@ -1161,8 +1169,38 @@ const episodeLine = computed(() => {
 const resumeSeconds = computed(() => {
   const at = Number(route.query.at)
   if (Number.isFinite(at) && at > 0) return at
-  return ticksToSeconds(item.value?.UserData?.PlaybackPositionTicks)
+  const server = ticksToSeconds(item.value?.UserData?.PlaybackPositionTicks)
+  // 本地断点（jetsam/刷新后）：服务端进度 15 秒才报一次，本地记录
+  // （5 秒节流＋pagehide 补记）更新，取更新者。
+  return Math.max(server || 0, localResumeSeconds.value || 0)
 })
+
+/** 本地断点续播点（秒）：挂载/切集时从 localStorage 读新鲜记录
+ * （同条目、同版本、24 小时内）；无记录或过期为 0。 */
+const localResumeSeconds = ref(0)
+function applyLocalResume(): void {
+  localResumeSeconds.value = 0
+  const rec = readPlayResume()
+  if (rec && isFreshPlayResume(rec, itemId.value, String(route.query.ms || ''))) {
+    localResumeSeconds.value = rec.positionSeconds
+  }
+}
+
+/** 断点续播存进度：timeupdate 节流 5 秒写一次；pagehide/切后台
+ * 强制补记一次（jetsam 杀进程时 pagehide 未必跑，节流写是底线）。
+ * 播完/点“重启”时清记录（见 onEnded 与 start）。 */
+let lastResumeSaveAt = 0
+function saveResumeProgress(force = false): void {
+  if (phase.value !== 'playing') return
+  const id = item.value?.Id
+  if (!id) return
+  const pos = currentTime.value
+  if (!(pos >= PLAY_RESUME_MIN_SECONDS)) return
+  const now = Date.now()
+  if (!force && now - lastResumeSaveAt < PLAY_RESUME_SAVE_INTERVAL_MS) return
+  lastResumeSaveAt = now
+  savePlayResume({ itemId: id, ms: String(route.query.ms || ''), positionSeconds: pos, at: now })
+}
 
 /**
  * 右下规格标签的源：跟随当前所选/在播版本，解析口径见
@@ -1571,6 +1609,11 @@ async function start(restart: boolean): Promise<void> {
   // playback 路由到媒体声道（iOS 17+；不支持的浏览器是空操作）。
   // 放 prewarm 之前：prewarm 建的上下文要吃到这个会话类型。
   ensurePlaybackAudioSession()
+  // “重启”是从头看：断点记录作废（否则下次挂载又续回旧点）。
+  if (restart) {
+    clearPlayResume()
+    localResumeSeconds.value = 0
+  }
   // 手势内音频预热（2026-12-11 真机复现）：本函数由“播放”点按
   // 直接触发，同步前缀仍在手势窗口内——先让 libmedia 的
   // AudioContext 在此建好（iOS 上即 running），后续异步 load 里
@@ -1920,6 +1963,7 @@ async function startSoftPlayerInstance(
         },
         onTime: (s: number) => {
           currentTime.value = s
+          saveResumeProgress()
           if (audioBlocked.value && softAudioContextState() === 'running') {
             audioBlocked.value = false
           }
@@ -2269,6 +2313,7 @@ function onTimeUpdate(): void {
   nativeDriver?.notifyTimeUpdate()
   if (seeking.value) return
   currentTime.value = v.currentTime || 0
+  saveResumeProgress()
 }
 function onPlayEvent(): void {
   buffering.value = false
@@ -2289,6 +2334,9 @@ function onPauseEvent(): void {
 function onEnded(): void {
   buffering.value = false
   sendStopped()
+  // 播完了：断点记录作废，下次进同集从头开始。
+  clearPlayResume()
+  localResumeSeconds.value = 0
   if (autoPlayNext.value && nextEpisode.value) {
     showToast('已播完，自动接下一集')
     goEpisode(nextEpisode.value)
@@ -3000,7 +3048,17 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 function onVisibility(): void {
-  if (document.hidden) sendProgress(isPaused.value)
+  if (document.hidden) {
+    sendProgress(isPaused.value)
+    // 切后台/锁屏：先把断点补记一次（jetsam 后未必有 pagehide）。
+    saveResumeProgress(true)
+  }
+}
+
+/** 页面卸载/刷新：断点补记一次（正常刷新与回详情都靠它；jetsam
+ * 杀进程时未必跑，节流写是底线）。 */
+function onPageHide(): void {
+  saveResumeProgress(true)
 }
 
 watch(
@@ -3015,6 +3073,8 @@ watch(
       window.clearInterval(progressTimer)
       // 切集：软解实例先停掉（新集按自己的版本重新决策）
       void destroySoft()
+      // 切集：断点是每集自己的，新集重新读记录（旧集的点不许串入）
+      applyLocalResume()
       // 切集：字幕选择是每集自己的，复位后按新集的 query/默认轨重新定
       primarySub.value = null
       secondarySub.value = null
@@ -3027,6 +3087,10 @@ onMounted(() => {
   document.body.style.overflow = 'hidden'
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('pagehide', onPageHide)
+  // 断点续播：挂载时读本地记录（同条目、同版本、24 小时内才认），
+  // 续播点与服务端进度取更新者（见 resumeSeconds）。
+  applyLocalResume()
   // 软解类预加载（2026-12-11 真机复现）：AVPlayer 动态 import 要
   // 走网络，挂载时先加载好，start() 手势里的音频预热才能同步建
   // 上下文；失败静默（起播时 createSoftPlayer 再正常加载一次）。
@@ -3054,6 +3118,7 @@ onUnmounted(() => {
   document.body.style.overflow = ''
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('pagehide', onPageHide)
   window.clearTimeout(controlsTimer)
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
