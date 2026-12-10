@@ -147,7 +147,7 @@ CREATE TABLE emby_items (
 	poster_path text, primary_image_url text, backdrop_path text,
 	backdrop_image_url text, poster_blur_hash text, backdrop_blur_hash text,
 	series_id bigint, parent_id bigint, season_number bigint,
-	episode_number bigint, tmdb_id text, imdb_id text, external_ids text,
+	episode_number bigint, tmdb_id text, imdb_id text, tvdb_id text, external_ids text,
 	metadata_source text, chapters_json text,
 	is_hidden boolean NOT NULL DEFAULT false, has_identity boolean,
 	is_announced boolean NOT NULL DEFAULT false,

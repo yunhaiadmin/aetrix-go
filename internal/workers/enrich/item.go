@@ -25,7 +25,7 @@ var ItemColumns = []string{
 	"sort_name", "overview", "tagline", "parent_id", "series_id",
 	"season_number", "episode_number", "production_year",
 	"community_rating", "official_rating", "genres", "tags", "studios",
-	"networks", "studios_logos", "networks_logos", "platforms", "tmdb_id", "imdb_id", "tmdb_loose_repair_at", "aliases",
+	"networks", "studios_logos", "networks_logos", "platforms", "tmdb_id", "imdb_id", "tvdb_id", "tmdb_loose_repair_at", "aliases",
 	"pinyin_full", "pinyin_initials", "countries", "languages",
 	"file_path", "drive_file_id", "source_id", "provider_file_id",
 	"scan_title", "scan_year", "content_hash", "content_hash_algo",
@@ -191,6 +191,8 @@ func (it *Item) TmdbID() string              { return it.Str("tmdb_id") }
 func (it *Item) SetTmdbID(s string)          { it.Set("tmdb_id", s) }
 func (it *Item) ImdbID() string              { return it.Str("imdb_id") }
 func (it *Item) SetImdbID(s string)          { it.Set("imdb_id", s) }
+func (it *Item) TvdbID() string              { return it.Str("tvdb_id") }
+func (it *Item) SetTvdbID(s string)          { it.Set("tvdb_id", s) }
 func (it *Item) ExternalIDs() string         { return it.Str("external_ids") }
 func (it *Item) SetExternalIDs(s string)     { it.Set("external_ids", s) }
 func (it *Item) MetadataSource() string      { return it.Str("metadata_source") }
@@ -260,7 +262,7 @@ func (it *Item) IsBoundRow() bool {
 	return false
 }
 
-// ExternalID 取某个外部编号：独立列优先（tmdb/imdb），否则
+// ExternalID 取某个外部编号：独立列优先（tmdb/imdb/tvdb），否则
 // external_ids（对应 _external_id 的列优先口径）。
 func (it *Item) ExternalID(key string) string {
 	switch key {
@@ -272,12 +274,16 @@ func (it *Item) ExternalID(key string) string {
 		if v := strings.TrimSpace(it.Str("imdb_id")); v != "" {
 			return v
 		}
+	case "tvdb":
+		if v := strings.TrimSpace(it.Str("tvdb_id")); v != "" {
+			return v
+		}
 	}
 	return strings.TrimSpace(it.ExternalIDsMap()[key])
 }
 
 // MergeExternalID 对应 _merge_external_id：只填空（已有同键非空值
-// 不覆盖）；tmdb/imdb 同步独立列（同样只填空）。返回是否有写入。
+// 不覆盖）；tmdb/imdb/tvdb 同步独立列（同样只填空）。返回是否有写入。
 func (it *Item) MergeExternalID(key, value string) bool {
 	value = strings.TrimSpace(value)
 	if key == "" || value == "" {
@@ -299,6 +305,11 @@ func (it *Item) MergeExternalID(key, value string) bool {
 	case "imdb":
 		if strings.TrimSpace(it.Str("imdb_id")) == "" {
 			it.Set("imdb_id", value)
+			changed = true
+		}
+	case "tvdb":
+		if strings.TrimSpace(it.Str("tvdb_id")) == "" {
+			it.Set("tvdb_id", value)
 			changed = true
 		}
 	}

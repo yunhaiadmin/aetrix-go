@@ -1,8 +1,11 @@
 package readapi
 
-// L-086 回归钉：AnyProviderIdEquals 遇本站无列的提供方（Tvdb/Trakt
-// 等）不得静默丢弃过滤、退化为全库扫描；本站今日无任何 tvdb/trakt
+// L-086 回归钉：AnyProviderIdEquals 遇本站无列的提供方（Trakt
+// 等）不得静默丢弃过滤、退化为全库扫描；本站今日无任何 trakt
 // 数据可查，空列表即真实答案。
+// TVDB 真查到（2026-12-11）后 Tvdb 已映射到 tvdb_id 列，不再
+// 属于本测试的“未映射”情形（Tvdb 查不到号走索引空结果，见
+// items_provider_tvdb_test.go 的 TestItemsTvdbUnknownReturnsEmptyWithoutFullScan）。
 // 真库走 MB_TEST_DATABASE_URL 门控（未设自动 skip）。
 
 import (
@@ -70,10 +73,10 @@ func TestItemsUnmappedProviderReturnsEmpty(t *testing.T) {
 
 	// 未映射提供方：旧代码红——过滤被静默丢弃，返回全库 live 集
 	// （total>0）且触库全表扫描；修后空结果且零 emby_items 查询。
+	// Tvdb 已映射（2026-12-11），不在此列。
 	for _, raw := range []string{
-		"AnyProviderIdEquals=Tvdb.12345&IncludeItemTypes=Episode&Recursive=true&Limit=50",
 		"AnyProviderIdEquals=Trakt.999&IncludeItemTypes=Episode&Recursive=true&Limit=50",
-		"AnyProviderIdEquals=Tvdb.1",
+		"AnyProviderIdEquals=Trakt.1",
 	} {
 		atomic.StoreInt64(&counter.items, 0)
 		n, total := l086Query(t, s, raw)

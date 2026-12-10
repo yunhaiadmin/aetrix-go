@@ -1016,6 +1016,22 @@ func (e *Env) ensureLogosColumns(ctx context.Context) {
 	}
 }
 
+// ensureTvdbIDColumn 幂等建 tvdb_id 列（2026-12-11 TVDB 真查到：
+// enrich 认领 SELECT（ItemColumns）与 scan Store（itemColumns）
+// 均含 tvdb_id，列未建时认领/加载整轮报错；与 ensureNetworksColumn
+// / ensureLogosColumns 同口径，失败只记日志不挡启动；索引由
+// biz 侧 ensure 建回）。
+func (e *Env) ensureTvdbIDColumn(ctx context.Context) {
+	if e.Pool == nil {
+		return
+	}
+	if _, err := e.Pool.Exec(ctx, `
+		ALTER TABLE emby_items
+		ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
+		e.Log.Error("tvdb_id ensure 列失败", "error", err)
+	}
+}
+
 // LogosBackfillRecovery 是 2026-12-09 播出平台 PR-3 的存量
 // 回填通道，与 StudiosBackfillRecovery /
 // NetworksBackfillRecovery 同构。病根：TMDB logo_path 此前
