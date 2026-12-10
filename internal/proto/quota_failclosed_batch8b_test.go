@@ -28,7 +28,10 @@ import (
 // batch8bQuotaPool 建批 8b 专用的真库环境（MB_TEST_DATABASE_URL 实跑，
 // 未设则 skip——但本批要求实跑，CI/本地全量须带 DSN）。
 // schema 只建门禁链实际读到的表；user_traffic_usage_daily 故意不建，
-// 由用例按需补建，模拟“用量读不到”的 DB 出错。
+// 由用例按需补建，模拟“用量读不到”的 DB 出错。门禁链还读 teams /
+// team_members / web_users（批 10 第 8 项起这些读失败也上抛、
+// fail-closed），故三表须在位（空表即可），否则任一用例都会在第
+// 一步就因“表不存在”限流、测不到后面的场景。
 func batch8bQuotaPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("MB_TEST_DATABASE_URL")
@@ -51,6 +54,18 @@ func batch8bQuotaPool(t *testing.T) *pgxpool.Pool {
 		DROP TABLE IF EXISTS subscription_plans;
 		DROP TABLE IF EXISTS system_configs;
 		CREATE TABLE system_configs (key text PRIMARY KEY, value text);
+		CREATE TABLE teams (
+			id bigint PRIMARY KEY, owner_id bigint NOT NULL,
+			status text NOT NULL,
+			plan_traffic_bytes bigint, plan_period_anchor_day bigint,
+			plan_started_at timestamptz, plan_expires_at timestamptz);
+		CREATE TABLE team_members (
+			id bigint PRIMARY KEY, team_id bigint NOT NULL,
+			user_id bigint NOT NULL, role text NOT NULL DEFAULT 'member');
+		CREATE TABLE web_users (
+			id bigint PRIMARY KEY, username text,
+			is_active boolean, is_staff boolean,
+			parent_user_id bigint, admin_role text);
 		CREATE TABLE subscription_plans (
 			id bigint PRIMARY KEY, entitlements text);
 		CREATE TABLE user_subscriptions (

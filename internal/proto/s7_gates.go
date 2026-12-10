@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yunhaiadmin/aetrix-go/internal/period"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -1074,7 +1075,7 @@ func (c *trafficCell) add(o *trafficCell) {
 
 type trafficKey struct {
 	UserID int64
-	Day    string // YYYY-MM-DD（本地日期，与 datetime.now().date() 同口径）
+	Day    string // YYYY-MM-DD（上海日期，与 period.Bounds 的周期口径一致；批 10 前是容器本地日期，旧 UTC 日键行由读侧 dayWindowForPeriod 兼容）
 }
 
 type lineTrafficKey struct {
@@ -1094,7 +1095,10 @@ func (s *Server) trafficNoteBytes(userID int64, entryHost string, count int64, s
 		return
 	}
 	host := normalizeEntryHost(entryHost)
-	day := time.Now().Format("2006-01-02")
+	// 日键按上海日期：与 period.Bounds 的周期口径一致；容器 TZ=UTC
+	// 时旧写法 time.Now().Format 会把北京时间 00:00–08:00 的播放
+	// 记到前一日键，与周期边界错开一日（批 10 #239 第 7 项）。
+	day := time.Now().In(period.Location()).Format("2006-01-02")
 	st := s.s7
 	st.trafficMu.Lock()
 	key := trafficKey{UserID: userID, Day: day}
@@ -1134,7 +1138,8 @@ func (s *Server) trafficNoteDirectPlay(userID int64) {
 	if !s.s7.trafficOn || userID <= 0 {
 		return
 	}
-	day := time.Now().Format("2006-01-02")
+	// 日键口径同 trafficNoteBytes：上海日期（批 10 第 7 项）。
+	day := time.Now().In(period.Location()).Format("2006-01-02")
 	st := s.s7
 	st.trafficMu.Lock()
 	key := trafficKey{UserID: userID, Day: day}
