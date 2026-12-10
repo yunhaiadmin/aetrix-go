@@ -10,9 +10,10 @@ package enrich
 // 缺口另立身份决议单）。
 //
 // 占位行自带 identity_bound/has_identity（过身份门进日历，见
-// §4.1 核查）、enrich_status='done'（元数据建行时已取全，不进
-// 常规认领）、guid 形如 announced:tmdb:<TMDB 单集 id>（TMDB 单
-// 集 id 全局唯一，文件 guid 永不取此形）。
+// §4.1 核查）、enrich_status='done'（文字元数据建行时已取全，不进
+// 常规认领；海报／背景图建行时从父级抄，TMDB 未播出集无剧照可取）、
+// guid 形如 announced:tmdb:<TMDB 单集 id>（TMDB 单集 id 全局唯一，
+// 文件 guid 永不取此形）。
 //
 // 转正（方案 §5.5，建后合并）：扫描正常建真实行后，processOne
 // 末尾（scan 侧）与本轮对账（reconcileAnnounced，竞态兜底）把
@@ -363,9 +364,19 @@ func (e *Env) insertAnnouncedEpisode(ctx context.Context, c announcedSeries, par
 			 production_year, premiere_date, season_number, episode_number,
 			 series_id, parent_id, tmdb_id, metadata_source,
 			 identity_bound, has_identity, is_hidden, is_announced,
-			 enrich_status, date_added, date_modified, pinyin_full, pinyin_initials)
+			 enrich_status, date_added, date_modified, pinyin_full, pinyin_initials,
+			 poster_path, primary_image_url, backdrop_path, backdrop_image_url)
 		SELECT $1, $2, 'episode', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'tmdb',
-			true, true, false, true, 'done', NOW(), NOW(), $13, $14
+			true, true, false, true, 'done', NOW(), NOW(), $13, $14,
+			COALESCE(NULLIF(season.poster_path, ''), NULLIF(series.poster_path, '')),
+			COALESCE(NULLIF(season.primary_image_url, ''), NULLIF(series.primary_image_url, '')),
+			COALESCE(NULLIF(season.backdrop_path, ''), NULLIF(series.backdrop_path, '')),
+			COALESCE(NULLIF(season.backdrop_image_url, ''), NULLIF(series.backdrop_image_url, ''))
+		FROM (SELECT 1) AS dummy
+		LEFT JOIN emby_items season
+		  ON season.id = $11 AND season.deleted_at IS NULL AND season.merged_into_id IS NULL
+		LEFT JOIN emby_items series
+		  ON series.id = $10 AND series.deleted_at IS NULL AND series.merged_into_id IS NULL
 		WHERE NOT EXISTS (
 			SELECT 1 FROM emby_items
 			WHERE series_id = $10 AND season_number = $8 AND episode_number = $9
