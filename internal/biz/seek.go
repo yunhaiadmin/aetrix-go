@@ -47,6 +47,22 @@ func (s *Server) seekHandlers() *seeksvc.Handlers {
 				// bizcore Notify.UserEvent 只落 in_app（TG 通道在 Go 侧
 				// 由主动通知链承担，与 S2 口径一致）。
 				s.core.Notify.UserEvent(ctx, eventType, userID, title, content, relatedID, fromAdminID)
+				// 第二批：求片状态变化（media_seek.*）且 channels 含 telegram 时，
+				// 发求片状态卡（caption 沿用通知原文；卡路未接手时只剩站内信，
+				// 符合 bot 维护期无 TG DM 的口径）。best-effort，不阻塞通知主链路。
+				// 覆盖设计稿 §8.1「求片状态变化不带图」原口径。
+				if s.bot == nil || relatedID == nil || *relatedID <= 0 {
+					return
+				}
+				if !strings.HasPrefix(eventType, "media_seek.") {
+					return
+				}
+				for _, ch := range channels {
+					if ch == "telegram" {
+						_, _ = s.bot.SendSeekStatusCard(ctx, userID, *relatedID, title, content)
+						return
+					}
+				}
 			},
 			Audit: func(ctx context.Context, q seeksvc.Querier, adminID int64, action, targetType string, targetID *int64, details map[string]any, ip string) error {
 				bq, ok := q.(bizcore.Querier)

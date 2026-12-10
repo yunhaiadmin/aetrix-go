@@ -750,6 +750,11 @@ func (m *ticketsModule) hAdminUpdate(ctx context.Context, req *plugins.Request) 
 			"工单状态已更新",
 			fmt.Sprintf("您的工单「%s」状态已变更为：%s", title, newStatus),
 			&ticketID, &adminID)
+		// 第二批：状态变更后发工单状态卡（覆盖设计稿 §8.1 工单回复「不带图」原口径）。
+		// 工单卡按默认开发送（库里无 tg_notify_ticket 列）；Bot 未接线时跳过。
+		if m.deps.Bot != nil {
+			_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
+		}
 		return 200, map[string]any{"success": true, "message": "工单更新成功"}, nil
 	})
 }
@@ -846,6 +851,10 @@ func (m *ticketsModule) hAdminReply(ctx context.Context, req *plugins.Request) (
 		}
 		m.ctx.Core.Notify.UserEvent(ctx, eventType, ownerID, title, message,
 			&ticketID, &adminID)
+		// 第二批：客服回复／关闭后发工单状态卡（覆盖设计稿 §8.1 原口径）。
+		if m.deps.Bot != nil {
+			_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
+		}
 		return 200, map[string]any{"success": true, "message": "回复成功"}, nil
 	})
 }
@@ -891,6 +900,10 @@ func (m *ticketsModule) hAdminClose(ctx context.Context, req *plugins.Request) (
 			"工单已关闭",
 			fmt.Sprintf("您的工单「%s」已被管理员关闭", title),
 			&ticketID, &adminID)
+		// 第二批：关闭后发工单已关闭卡（覆盖设计稿 §8.1 原口径）。
+		if m.deps.Bot != nil {
+			_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
+		}
 		return 200, map[string]any{"success": true, "message": "工单已关闭"}, nil
 	})
 }

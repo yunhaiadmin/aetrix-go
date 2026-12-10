@@ -63,7 +63,50 @@ const paidbotTestSchema = `
 	CREATE TABLE tg_bind_codes (
 		id bigserial PRIMARY KEY, user_id bigint, code text,
 		telegram_id bigint, used_at timestamp, expires_at timestamp,
-		fail_count int NOT NULL DEFAULT 0);`
+		fail_count int NOT NULL DEFAULT 0);
+	-- 第二批：求片／工单／钱包卡的读表（与 paidbot2Schema 同口径；
+	-- 共享 schema 贴近生产，/vip 的钱包卡才能在 P1 测试里真实发图）。
+	CREATE TABLE IF NOT EXISTS movie_requests (
+		id bigint PRIMARY KEY, user_id bigint NOT NULL, movie_name text NOT NULL,
+		year text, type text, tmdb_id text, season text, note text,
+		status text NOT NULL DEFAULT 'pending', admin_note text,
+		emby_item_id text, realm_id bigint, push_target text,
+		push_status text, push_message text, pushed_at timestamp,
+		created_at timestamp, updated_at timestamp,
+		vote_count int NOT NULL DEFAULT 0, title_only boolean,
+		request_kind text, request_detail text, poster_url text);
+	CREATE TABLE IF NOT EXISTS emby_missing_episode_records (
+		id bigserial PRIMARY KEY, series_item_id bigint, series_name text,
+		tmdb_id text, library_id bigint, missing_detail text,
+		missing_count bigint, first_detected_at timestamp,
+		last_checked_at timestamp, status text NOT NULL DEFAULT 'open');
+	CREATE TABLE IF NOT EXISTS emby_items (
+		id bigint PRIMARY KEY, guid text, item_type text,
+		series_id bigint, merged_into_id bigint);
+	CREATE TABLE IF NOT EXISTS tickets (
+		id bigint PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL,
+		category text NOT NULL DEFAULT 'other', status text NOT NULL DEFAULT 'open',
+		priority text NOT NULL DEFAULT 'normal',
+		created_at timestamp, updated_at timestamp);
+	CREATE TABLE IF NOT EXISTS ticket_messages (
+		id bigserial PRIMARY KEY, ticket_id bigint NOT NULL, user_id bigint,
+		admin_id bigint, message text NOT NULL,
+		is_admin boolean NOT NULL DEFAULT false, created_at timestamp);
+	CREATE TABLE IF NOT EXISTS wallet_topup_orders (
+		id bigint PRIMARY KEY, order_no text, user_id bigint NOT NULL,
+		amount_usd_fen bigint NOT NULL DEFAULT 0, amount_cny_fen bigint,
+		credit_usd_fen bigint, status text, payment_method text,
+		created_at timestamp);
+	CREATE TABLE IF NOT EXISTS station_messages (
+		id bigserial PRIMARY KEY, from_user_id bigint, to_user_id bigint,
+		title text, content text, message_type text, related_id bigint,
+		is_read boolean NOT NULL DEFAULT false, created_at timestamp);
+	CREATE TABLE IF NOT EXISTS tg_proactive_notices (
+		id bigserial PRIMARY KEY, kind text NOT NULL, subject_id bigint NOT NULL,
+		user_id bigint NOT NULL, title text, detail text, status text NOT NULL,
+		attempts int NOT NULL DEFAULT 0, next_attempt_at timestamp,
+		created_at timestamp, updated_at timestamp,
+		UNIQUE (kind, subject_id, user_id));`
 
 func paidbotTestBot(t *testing.T) (*Bot, *pgxpool.Pool) {
 	t.Helper()
@@ -256,16 +299,9 @@ func TestPaidBotHelpListsNewSetOnly(t *testing.T) {
 	}
 }
 
-func TestPaidBotTicketIsStubOnly(t *testing.T) {
-	b := &Bot{}
-	r := b.HandleTicket(context.Background(), paidbotTGUser(777001), 777001, "")
-	if !strings.Contains(r.Text, "即将上线") {
-		t.Fatalf("HandleTicket 应为占位提示，got %q", r.Text)
-	}
-	if strings.Contains(r.Text, "工单编号") || strings.Contains(r.Text, "待回复") {
-		t.Errorf("HandleTicket 泄露了 P2 工单功能实现：%q", r.Text)
-	}
-}
+// TestPaidBotTicketIsStubOnly 已随 P2 删除：/ticket 占位已由真实现取代，
+// 见 paidbot2_test.go 的 TestPaidBot2TicketList /
+// TestPaidBot2TicketViewAndFollowup。
 
 // ---- /vip 文字版四态（纯 builder） ----
 
@@ -453,6 +489,8 @@ func TestVipFourStatesViaHandler(t *testing.T) {
 	paidcardEnsureFonts(t)
 	// Slice B：/vip 走 sendVipCard 发图，caption 即文字版；四态断言
 	// 改走捕获到的 sendPhoto caption（Handler 本身回 Silent）。
+	// 第二批契约变更：一次 /vip 发两张卡（订阅卡＋钱包卡），
+	// vip 卡在偶数位、钱包卡在奇数位；封禁仍不发图。
 	b, pool := paidbotTestBot(t)
 	ctx := context.Background()
 	capSrv := &paidCardCaptureServer{}
@@ -475,35 +513,49 @@ func TestVipFourStatesViaHandler(t *testing.T) {
 		t.Errorf("/vip 生效中应发图回 Silent，got %+v", r)
 	}
 	caps := capSrv.photoCaptions()
-	if len(caps) != 1 || !strings.Contains(caps[0], "会员生效中") ||
+	if len(caps) != 2 || !strings.Contains(caps[0], "会员生效中") ||
 		!strings.Contains(caps[0], "钱包余额") || !strings.Contains(caps[0], "$12.50") {
 		t.Errorf("/vip 生效中 caption 不对：%v", caps)
+	}
+	if !strings.Contains(caps[1], "余额正常") {
+		t.Errorf("/vip 生效中应顺带发钱包余额正常卡：%v", caps)
 	}
 	// 将到期（3 天）。
 	tg2 := int64(920002)
 	paidbotSeedUser(t, pool, 12, "u2", &tg2, true, nil)
 	paidbotSeedSub(t, pool, 12, 12, 1, now.AddDate(0, -1, 0), now.AddDate(0, 0, 3))
+	paidbotSeedWallet(t, pool, 12, "12.50")
 	b.HandleVip(ctx, paidbotTGUser(tg2), tg2, "")
 	caps = capSrv.photoCaptions()
-	if len(caps) != 2 || !strings.Contains(caps[1], "剩 3 天") {
+	if len(caps) != 4 || !strings.Contains(caps[2], "剩 3 天") {
 		t.Errorf("/vip 将到期 caption 不对：%v", caps)
+	}
+	if !strings.Contains(caps[3], "余额正常") {
+		t.Errorf("/vip 将到期应顺带发钱包卡：%v", caps)
 	}
 	// 已过期。
 	tg3 := int64(920003)
 	paidbotSeedUser(t, pool, 13, "u3", &tg3, true, nil)
 	paidbotSeedSub(t, pool, 13, 13, 1, now.AddDate(0, -2, 0), now.AddDate(0, 0, -5))
+	paidbotSeedWallet(t, pool, 13, "12.50")
 	b.HandleVip(ctx, paidbotTGUser(tg3), tg3, "")
 	caps = capSrv.photoCaptions()
-	if len(caps) != 3 || !strings.Contains(caps[2], "已过期") || strings.Contains(caps[2], "流量") {
+	if len(caps) != 6 || !strings.Contains(caps[4], "已过期") || strings.Contains(caps[4], "流量") {
 		t.Errorf("/vip 已过期 caption 不对：%v", caps)
 	}
-	// 从未订阅。
+	if !strings.Contains(caps[5], "余额正常") {
+		t.Errorf("/vip 已过期应顺带发钱包卡：%v", caps)
+	}
+	// 从未订阅（无钱包行 → 余额 $0.00 → 余额不足卡）。
 	tg4 := int64(920004)
 	paidbotSeedUser(t, pool, 14, "u4", &tg4, true, nil)
 	b.HandleVip(ctx, paidbotTGUser(tg4), tg4, "")
 	caps = capSrv.photoCaptions()
-	if len(caps) != 4 || !strings.Contains(caps[3], "你还没有订阅") || strings.Contains(caps[3], "流量") {
+	if len(caps) != 8 || !strings.Contains(caps[6], "你还没有订阅") || strings.Contains(caps[6], "流量") {
 		t.Errorf("/vip 未订阅 caption 不对：%v", caps)
+	}
+	if !strings.Contains(caps[7], "余额不足") {
+		t.Errorf("/vip 未订阅应顺带发钱包余额不足卡：%v", caps)
 	}
 	// 封禁：只有冻结提示（文字回，不发图）。
 	tg5 := int64(920005)
@@ -513,7 +565,7 @@ func TestVipFourStatesViaHandler(t *testing.T) {
 	if r.Text != paidBotFrozenText {
 		t.Errorf("/vip 封禁应只回冻结提示，got %q", r.Text)
 	}
-	if len(capSrv.photoCaptions()) != 4 {
+	if len(capSrv.photoCaptions()) != 8 {
 		t.Errorf("/vip 封禁不应发图，captions=%v", capSrv.photoCaptions())
 	}
 }

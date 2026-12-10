@@ -533,11 +533,24 @@ func (s *Service) NotifySeekCompleted(ctx context.Context, adminID int64, out *m
 		tail = "已入库，可以直接观看了。"
 	}
 	content := fmt.Sprintf("您求的《%s》%s%s", info.MovieName, seasonPart, tail)
-	s.deps.NotifyUserEvent(ctx, info.UserID, "media_seek.completed", "求片已入库", content, []string{"in_app"}, &info.ID, &adminID)
+	// 第二批：channels 按人算 tgAllowed——请求人与附议人各算各的偏好；
+	// 含 telegram 时 biz 接线发求片状态卡（完成态卡替代请求人的
+	// proactive 到货文字，见 tgbot.NoteStoreRequestCompleted）。
+	s.deps.NotifyUserEvent(ctx, info.UserID, "media_seek.completed", "求片已入库", content, s.seekChannels(ctx, info.UserID), &info.ID, &adminID)
 	voterContent := fmt.Sprintf("您附议的《%s》%s已入库，可以直接观看了。", info.MovieName, seasonPart)
 	for _, voter := range out.VoterIDs {
-		s.deps.NotifyUserEvent(ctx, voter, "media_seek.completed", "求片已入库", voterContent, []string{"in_app"}, &info.ID, &adminID)
+		s.deps.NotifyUserEvent(ctx, voter, "media_seek.completed", "求片已入库", voterContent, s.seekChannels(ctx, voter), &info.ID, &adminID)
 	}
+}
+
+// seekChannels 返回某用户的求片通知通道：in_app 恒有，
+// tg_notify_seek 为真时加 telegram。
+func (s *Service) seekChannels(ctx context.Context, userID int64) []string {
+	channels := []string{"in_app"}
+	if s.tgAllowed(ctx, s.deps.Pool, userID) {
+		channels = append(channels, "telegram")
+	}
+	return channels
 }
 
 // PushSeek 对齐 POST /api/admin/media-seek/{id}/push 全流程。

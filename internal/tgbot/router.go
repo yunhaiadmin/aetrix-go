@@ -460,6 +460,13 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 		b.verifyBindCodeUpdate(ctx, update)
 		return
 	}
+	// 第二批：工单追问——详情卡挂起的 pending 态消费下一条私聊非命令文本
+	// （6 位绑定码优先、命令优先；只对私聊生效；无 pending 态时不消费）。
+	if !inGroup {
+		if tgID, ok := tgIDOf(tgUser); ok && b.consumeTicketFollowup(ctx, tgID, text) {
+			return
+		}
+	}
 	if inGroup && !strings.HasPrefix(text, "/") {
 		return
 	}
