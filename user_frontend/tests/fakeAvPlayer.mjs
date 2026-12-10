@@ -35,6 +35,9 @@ export default class FakeAVPlayer {
   // MSE 首帧补发回归用（一次）：play() 不发 'playing'，模拟开播
   // 信号未到、只靠时间推进补发首帧的情形。
   static nextPlaySilent = undefined
+  // 实例级 resume() 挂起回归用（一次）：模拟 resume() 永不返回，
+  // 测 handle.unlockAudio 是否被拖住（2026-12-11 无声修复）。
+  static nextResumeHangs = undefined
   // 字幕注册注入（均为一次有效，用后清空）：
   //   nextLoadExternalSubtitleDelayMs：loadExternalSubtitle 耗时（毫秒）；
   //   nextLoadExternalSubtitleError：loadExternalSubtitle 抛的错
@@ -90,6 +93,14 @@ export default class FakeAVPlayer {
     this.nextStreamId = 1
     this.externalSubtitleSources = new Set()
     this.selectedSubtitleStreamId = -1
+    this.selectedAudioStreamId = -1
+    // 音频统计（libmedia GlobalData.stats 产物实证的最小建模）：
+    // getStats() 返回的音频计数；测试直接改本实例的字段操控读数。
+    this.audioStats = {
+      audioFrameDecodeCount: 0,
+      audioFrameRenderCount: 0,
+      audioDecodeErrorPacketCount: 0,
+    }
     this.subtitleRenderBuilt = false
     // 调用记录（测试断言用）
     this.loadCalls = []
@@ -129,6 +140,7 @@ export default class FakeAVPlayer {
     this.nextStreamId = 3
     this.externalSubtitleSources = new Set()
     this.selectedSubtitleStreamId = -1
+    this.selectedAudioStreamId = 2
     this.subtitleRenderBuilt = false
     for (const ext of options.externalSubtitles ?? []) {
       await this.loadExternalSubtitle(ext)
@@ -139,6 +151,7 @@ export default class FakeAVPlayer {
   async stop() {
     this.status = 0
     this.selectedSubtitleStreamId = -1
+    this.selectedAudioStreamId = -1
     this.subtitleRenderBuilt = false
   }
 
@@ -174,6 +187,14 @@ export default class FakeAVPlayer {
 
   getSelectedSubtitleStreamId() {
     return this.selectedSubtitleStreamId
+  }
+
+  getSelectedAudioStreamId() {
+    return this.selectedAudioStreamId
+  }
+
+  getStats() {
+    return { bufferReceiveBytes: 0n, ...this.audioStats }
   }
 
   async selectSubtitle(id) {
@@ -214,6 +235,12 @@ export default class FakeAVPlayer {
 
   async resume() {
     this.resumeCalls += 1
+    if (FakeAVPlayer.nextResumeHangs) {
+      FakeAVPlayer.nextResumeHangs = undefined
+      await new Promise(() => {
+        /* 永不返回：模拟挂起的实例级 resume */
+      })
+    }
     const ctx = FakeAVPlayer.audioContext
     if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
       await ctx.resume()

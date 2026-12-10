@@ -100,6 +100,17 @@ export function shouldSoftDecode(
   return softDecodeCodecSubset(source).supported
 }
 
+/**
+ * 原生 code=4 回落用的强制软解判定（2026-12-11 真机：2160p HEVC
+ * MP4 探测说能播、原生 <video> 实际报源不支持）：探测结论已被真
+ * 错误证伪，不再信 verdict.status；只看开关开、wasm 子集覆盖该源
+ * 编解码。4K 护栏与失败守卫仍在 startSoftDecode 里另行把关。
+ */
+export function shouldSoftDecodeForce(source: DecodeSourceLike, enabled: boolean): boolean {
+  if (!enabled) return false
+  return softDecodeCodecSubset(source).supported
+}
+
 // ---------- 软解分辨率护栏（4K 不许软解） ----------
 
 /** 4K判定线：宽达此值或高达 SOFT_4K_MIN_HEIGHT 任一命中即按 4K 算 */
@@ -1247,6 +1258,18 @@ export interface SoftPlayerHandle {
   unlockAudio(): Promise<string | null>
   /** 当前 AudioContext 状态（running/suspended/…；未建时 null） */
   audioContextState(): string | null
+  /**
+   * 音频计数（libmedia GlobalData.stats，产物实证）：已解码帧数 /
+   * 已渲染帧数 / 解码错误包数；统计不可用时各项为 null（不编数）。
+   * MSE 管线音频走 <video>，三项恒为 null，是正常形态。
+   */
+  audioStats(): {
+    decodeCount: number | null
+    renderCount: number | null
+    decodeErrors: number | null
+  }
+  /** 已选音频流 id（Emby 流 Index；未选中时 -1） */
+  selectedAudioStreamId(): number
   destroy(): Promise<void>
 }
 
@@ -1399,8 +1422,18 @@ type AVPlayerInstance = {
   readonly currentTime: bigint
   /** play() 内管线判定结果（产物实证的实例属性）：true = 真走了 MSE */
   useMSE?: boolean
-  /** libmedia 统计（产物实证）：bufferReceiveBytes 是 IO 层实读字节累计（int64） */
-  getStats?: () => { bufferReceiveBytes?: bigint | number } | null | undefined
+  /** libmedia 统计（产物实证）：bufferReceiveBytes 是 IO 层实读字节累计（int64）；
+   *  audioFrameDecodeCount / audioFrameRenderCount /
+   *  audioDecodeErrorPacketCount 是 GlobalData.stats 的音频计数
+   *  （2026-12-11 产物实证：解码帧数、渲染帧数、解码错误包数） */
+  getStats?: () => {
+    bufferReceiveBytes?: bigint | number
+    audioFrameDecodeCount?: number
+    audioFrameRenderCount?: number
+    audioDecodeErrorPacketCount?: number
+  } | null | undefined
+  /** 已选音频流 id（Emby 流 Index；未选中时 -1） */
+  getSelectedAudioStreamId(): number
   /** 外挂字幕（1.3.1 产物实证）：注册一条外挂字幕流，返回状态码（0=成功），不是流 id */
   loadExternalSubtitle(ext: SoftExternalSubtitle): Promise<number>
   /** 切换当前渲染的字幕流（id 取自 getStreams）；无已选流时 libmedia 内部记错不抛 */
@@ -1438,6 +1471,79 @@ export function audioContextNeedsUnlock(state: string | null | undefined): boole
 }
 
 /**
+ * iOS 静音开关层（2026-12-11 真机复现：手机侧边静音开关开着时，
+ * Web Audio 默认走环境声道，即使 AudioContext running 也没声，
+ * 且 API 全程“报喜”无任何报错）：在建 AudioContext 之前、同一
+ * 手势内同步把 audioSession 置为 playback，路由到媒体声道，静音
+ * 开关不再静音它（iOS 17+/Safari 17+，WebKit bug 237322 的官方解
+ * 法）。调用方必须在手势里同步调、在 prewarm 之前；不支持的浏览
+ * 器是空操作（回 false）。nav 只为测试注入，生产不传。
+ */
+export function ensurePlaybackAudioSession(
+  nav?: { audioSession?: { type?: string } } | null,
+): boolean {
+  try {
+    const target =
+      nav ??
+      (globalThis as { navigator?: { audioSession?: { type?: string } } }).navigator
+    if (!target?.audioSession) return false
+    target.audioSession.type = 'playback'
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * resume() 无界挂起的竞速上限（毫秒）：照 libmedia 内部的 0.1 秒
+ * 竞速——resume 在无手势时被拒是常态、但挂起（既不 resolve 也不
+ * reject）会把解锁链拖死、常驻钮永不出现。超时按未解开处理，调用
+ * 方在手势里重试；后台的 resume 若稍后完成，状态由下一次读取见证。
+ */
+export const AUDIO_RESUME_TIMEOUT_MS = 100
+
+/** resume() 的 0.1 秒竞速：按时完成回 true，超时回 false，抛错照常上抛。 */
+async function raceResume(resume: () => Promise<void>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      resume().then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), AUDIO_RESUME_TIMEOUT_MS)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** libmedia AudioWorklet 处理器是否已注册（startAudioContext 成功、
+ *  或抛 NotSupportedError——处理器名已被注册——即算已注册；注册在
+ *  页生命周期内持续有效，标志只增不减）。注意：libmedia 内部
+ *  play() 路也可能自己调 startAudioContext 建上下文，那种情况下
+ *  本标志仍为 false——诊断层以渲染帧计数为准、标志只作佐证。 */
+let audioWorkletRegistered = false
+export function softAudioWorkletRegistered(): boolean {
+  return audioWorkletRegistered
+}
+
+/**
+ * 起播后音频帧一直为 0 即判“管线没出声”的宽限（毫秒）：首帧音频
+ * 正常在起播后 1–2 秒内渲染；5 秒仍为 0 已远超正常，常驻钮该亮
+ * 了（2026-12-11 真机：首声恒为 —、上下文却 running、旧钮只守
+ * 被拦状态而永不亮）。45 秒首帧超时太晚，不许拿它当提示口径。
+ * renderCount 为 null（无统计）时不判、不编数。
+ */
+export const NO_AUDIO_FRAMES_THRESHOLD_MS = 5000
+export function audioFramesMissing(
+  renderCount: number | null,
+  playingMs: number,
+  thresholdMs: number = NO_AUDIO_FRAMES_THRESHOLD_MS,
+): boolean {
+  return renderCount === 0 && playingMs >= thresholdMs
+}
+
+/**
  * 对给定的 AVPlayer 静态面做一次音频解锁：
  *  - 上下文已存在且未被拦住时直接回状态；
  *  - 上下文已存在且被拦住（suspended/interrupted）时**只 resume，
@@ -1450,7 +1556,10 @@ export function audioContextNeedsUnlock(state: string | null | undefined): boole
  *    被拦住再 resume()。返回解锁后的上下文状态（类未加载/无此
  *    API 时返回 null）。resume 在无手势时被拒是常态——吞掉错误、
  *    回真实状态，靠调用方在手势里重试；startAudioContext 本身抛
- *    错是真故障，记 error、不许静默吞掉。
+ *    错是真故障，记 error、不许静默吞掉。resume 用 0.1 秒竞速
+ *    （AUDIO_RESUME_TIMEOUT_MS）：挂起不拖住解锁链。
+ *    startAudioContext 成功、或抛 NotSupportedError（处理器名已被
+ *    注册）时，worklet 注册标志置位（见 softAudioWorkletRegistered）。
  */
 export async function unlockAudioContextOf(
   host: SoftAudioContextHost | null,
@@ -1462,7 +1571,7 @@ export async function unlockAudioContextOf(
       return existing.state
     }
     try {
-      await existing.resume()
+      await raceResume(() => existing.resume())
     } catch {
       /* 无手势的 resume 被拒：保持原状态，等手势内重试 */
     }
@@ -1470,14 +1579,18 @@ export async function unlockAudioContextOf(
   }
   try {
     await host.startAudioContext()
+    audioWorkletRegistered = true
   } catch (e) {
+    if ((e as { name?: string })?.name === 'NotSupportedError') {
+      audioWorkletRegistered = true
+    }
     console.error('[softDecode] 音频解锁失败:', e)
     return host.audioContext?.state ?? null
   }
   const ctx = host.audioContext
   if (ctx && audioContextNeedsUnlock(ctx.state)) {
     try {
-      await ctx.resume()
+      await raceResume(() => ctx.resume())
     } catch {
       /* 无手势的 resume 被拒：保持原状态，等手势内重试 */
     }
@@ -1496,20 +1609,43 @@ export async function unlockSoftAudioContext(): Promise<string | null> {
 }
 
 /**
+ * AVPlayer 类预加载状态（诊断层可读）：失败不再静默（2026-12-11
+ * 真机：类未加载导致 prewarm 无操作，而挂载时预加载失败无任何
+ * 日志、无法区分“没赶上”与“加载失败”）。'failed' 只记最近一次
+ * 预加载尝试的结果；createSoftPlayer 另行加载成功时会翻成 'ready'。
+ */
+export type SoftPlayerClassState = 'idle' | 'loading' | 'ready' | 'failed'
+let softPlayerClassState: SoftPlayerClassState = 'idle'
+let softPlayerClassError: string | null = null
+export function softPlayerClassLoadState(): SoftPlayerClassState {
+  return softPlayerClassState
+}
+export function softPlayerClassLoadError(): string | null {
+  return softPlayerClassError
+}
+
+/**
  * AVPlayer 类预加载（一次）：播放器页挂载时调用，类加载完后
  * softAVPlayerClass 即就位，start() 手势里的 prewarm 才能同步建
- * 上下文。加载失败吞掉并清缓存（起播时 createSoftPlayer 再正常
- * 加载一次），不许挡住页面、不许向调用方抛错。
+ * 上下文。加载失败记 error 日志、状态翻 failed（诊断层可读）、
+ * 清缓存（起播时 createSoftPlayer 再正常加载一次），不许挡住页
+ * 面、不许向调用方抛错。
  */
 let softPlayerClassPromise: Promise<void> | null = null
 export function preloadSoftPlayerClass(): Promise<void> {
   if (!softPlayerClassPromise) {
+    softPlayerClassState = 'loading'
     softPlayerClassPromise = (async () => {
       const { default: AVPlayer } = (await import(
         /* @vite-ignore */ SOFT_PLAYER_SCRIPT_URL
       )) as { default: AVPlayerClass }
       softAVPlayerClass = AVPlayer
-    })().catch(() => {
+      softPlayerClassState = 'ready'
+      softPlayerClassError = null
+    })().catch((e) => {
+      softPlayerClassState = 'failed'
+      softPlayerClassError = e instanceof Error ? e.message : String(e)
+      console.error('[softDecode] AVPlayer 类预加载失败:', e)
       softPlayerClassPromise = null
     })
   }
@@ -1557,6 +1693,10 @@ export async function createSoftPlayer(
     /* @vite-ignore */ SOFT_PLAYER_SCRIPT_URL
   )) as { default: AVPlayerClass }
   softAVPlayerClass = AVPlayer
+  // 类经此路加载成功：预加载状态同步翻 ready（预加载曾失败时诊断
+  // 层不再错报“预加载失败”）。
+  softPlayerClassState = 'ready'
+  softPlayerClassError = null
   // 取流地址先过软解口径：直链（302 跳跨源）换中继，fetch 才读得到
   const playUrl = await resolveSoftDecodeUrl(url)
   let errorReported = false
@@ -1839,6 +1979,35 @@ export async function createSoftPlayer(
       /* 统计不可用：保持 null */
     }
     return null
+  }
+  // 音频计数口径：getStats() 的 audioFrameDecodeCount（已解码帧数）
+  // / audioFrameRenderCount（已渲染帧数）/ audioDecodeErrorPacketCount
+  // （解码错误包数）。渲染帧数是“管线真的出声没有”的硬判据：首帧
+  // 渲染即 firstAudioRendered，计数为 0 且起播已过宽限即管线没出
+  // 声（与静音开关无关——开关只静输出，不拦帧渲染）。
+  const readAudioStats = (): {
+    decodeCount: number | null
+    renderCount: number | null
+    decodeErrors: number | null
+  } => {
+  const none: {
+    decodeCount: number | null
+    renderCount: number | null
+    decodeErrors: number | null
+  } = { decodeCount: null, renderCount: null, decodeErrors: null }
+    try {
+      const s = player.getStats?.()
+      if (!s) return none
+      const num = (v: unknown): number | null =>
+        typeof v === 'number' && Number.isFinite(v) ? v : null
+      return {
+        decodeCount: num(s.audioFrameDecodeCount),
+        renderCount: num(s.audioFrameRenderCount),
+        decodeErrors: num(s.audioDecodeErrorPacketCount),
+      }
+    } catch {
+      return none
+    }
   }
   let statsTimer: ReturnType<typeof setInterval> | undefined
   if (options.onReceivedBytes) {
@@ -2126,9 +2295,10 @@ export async function createSoftPlayer(
       // 解锁成功后补调一次实例级 resume()：实例 resume 直接对共享
       // AudioContext 做 0.1 秒竞速 resume（1.3.1 产物实证），是
       // startAudioContext 之外的第二条恢复路径；失败不改解锁结果。
+      // resume 同样用 0.1 秒竞速（raceResume）：挂起不拖住解锁链。
       if (state === 'running') {
         try {
-          await player.resume()
+          await raceResume(() => player.resume())
         } catch {
           /* resume 失败：上下文已 running，解锁结果不变 */
         }
@@ -2136,6 +2306,14 @@ export async function createSoftPlayer(
       return state
     },
     audioContextState: () => softAudioContextState(),
+    audioStats: () => readAudioStats(),
+    selectedAudioStreamId: () => {
+      try {
+        return player.getSelectedAudioStreamId?.() ?? -1
+      } catch {
+        return -1
+      }
+    },
     setSubtitleSelection: (primary: number | null, secondary: number | null) =>
       applySubtitleSelection(primary, secondary),
     setSubtitleDelayMs: (ms: number) => {

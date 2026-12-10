@@ -340,7 +340,9 @@
 
     <!-- 软解音频被拦住时的常驻恢复钮：toast 2.6 秒就消失，用户极
          易错过——此钮一直守到上下文真的 running 或首声到来；点按
-         即手势内解锁（根节点点按同样会补解锁）。 -->
+         即手势内解锁（根节点点按同样会补解锁）。2026-12-11 真机：
+         钮也守“管线没出声”（渲染帧计数为 0 超阈值），因为静音开
+         关开着时上下文是 running、旧钮永远不亮。 -->
     <button
       v-if="audioBlocked && softActive && (phase === 'playing' || phase === 'preparing')"
       type="button"
@@ -348,6 +350,7 @@
       @click="onAudioBlockedTap"
     >
       没声音？点一下恢复声音
+      <span class="wp-audio-blocked-sub">点了还没声，也看看手机侧边的静音开关</span>
     </button>
 
     <PlayerDanmakuSheet
@@ -464,7 +467,9 @@ import {
 } from '@/utils/audioTranscode'
 import { detectDevice } from '@/utils/deviceDetect'
 import {
+  audioFramesMissing,
   createSoftPlayer,
+  ensurePlaybackAudioSession,
   fetchSoftDecodeEnabled,
   humanizeSoftError,
   pickSoftRelayUrl,
@@ -474,10 +479,14 @@ import {
   probeSoftMseSupport,
   shouldMseSeekRoute,
   shouldSoftDecode,
+  shouldSoftDecodeForce,
   soft4kBlockMessage,
   softAudioContextState,
+  softAudioWorkletRegistered,
   softDecodePipelineDecision,
   softDecodeResolutionGate,
+  softPlayerClassLoadError,
+  softPlayerClassLoadState,
   SOFTDECODE_MSE_ENABLED,
   type SoftPlayerHandle,
   type SoftSubtitleTrack,
@@ -641,6 +650,37 @@ const audioBlocked = ref(false)
 /** 播放器根节点点按解锁节流（毫秒）：任意点按都顺手补一次解锁，
  * 1 秒内只试一次，不许每点都调。 */
 let lastRootUnlockAt = 0
+/** wasm 软解“有画面没声音”守望（2026-12-11 真机复现：首声恒为
+ *  —、上下文却 running、旧常驻钮只守被拦状态而永不亮）：起播后
+ *  每秒读一次音频渲染帧计数，有音轨且计数为 0 超过阈值即亮常驻
+ *  钮。MSE/原生音频走 <video>，不守。 */
+let noAudioTimer: number | null = null
+let wasmPlayingSinceMs: number | null = null
+let noAudioHeard = false
+function startNoAudioWatch(): void {
+  stopNoAudioWatch()
+  noAudioHeard = false
+  noAudioTimer = window.setInterval(() => {
+    if (phase.value !== 'playing' || softPipeline.value !== 'wasm') {
+      wasmPlayingSinceMs = null
+      return
+    }
+    const h = softHandle.value
+    if (!h || !h.hasAudio()) return
+    if (noAudioHeard) return
+    if (wasmPlayingSinceMs === null) wasmPlayingSinceMs = Date.now()
+    if (
+      audioFramesMissing(h.audioStats().renderCount, Date.now() - wasmPlayingSinceMs)
+    ) {
+      audioBlocked.value = true
+    }
+  }, 1000)
+}
+function stopNoAudioWatch(): void {
+  if (noAudioTimer !== null) window.clearInterval(noAudioTimer)
+  noAudioTimer = null
+  wasmPlayingSinceMs = null
+}
 const streamRanges = ref<StreamRangeEntry[]>([])
 const streamSign = ref<StreamSign | null>(null)
 let diagTimer: number | null = null
@@ -650,6 +690,39 @@ const diagVisible = computed(
     (phase.value === 'playing' && (softSeeking.value || nativeSeeking.value)) ||
     phase.value === 'error',
 )
+/** 已选音频流的编码（Emby 流表按 Index 查；查不到只露 id，不编数） */
+function selectedAudioCodec(streamId: number): string {
+  if (streamId < 0) return ''
+  const s = currentSource.value?.MediaStreams?.find(
+    (m) => m.Type === 'Audio' && m.Index === streamId,
+  )
+  return s?.Codec || ''
+}
+
+/** 诊断区音频行：上下文状态、音频流（含编码）、解码/渲染帧数、
+ *  worklet 注册状态。MSE 管线与原生音频走 <video>，不进这套仪表；
+ *  渲染帧数是“管线真的出声没有”的硬判据（静音开关只静输出，不拦
+ *  帧渲染——渲染 0 帧与“开关开着”是两层不同的无声）。 */
+function audioDiagLine(): string {
+  const h = softHandle.value
+  if (!h) return '原生：音频走 <video>'
+  if (softPipeline.value === 'mse') return 'MSE 管线：音频走 <video>'
+  const ctxState = h.audioContextState() ?? '未建'
+  const streamId = h.selectedAudioStreamId()
+  const codec = selectedAudioCodec(streamId)
+  const streamPart = streamId >= 0 ? `#${streamId}${codec ? ` ${codec}` : ''}` : '未选中'
+  const stats = h.audioStats()
+  const decodePart = stats.decodeCount === null ? '解码 —' : `解码 ${stats.decodeCount} 帧`
+  const renderPart = stats.renderCount === null ? '渲染 —' : `渲染 ${stats.renderCount} 帧`
+  const workletPart =
+    stats.renderCount !== null && stats.renderCount > 0
+      ? 'worklet 已渲染'
+      : softAudioWorkletRegistered()
+        ? 'worklet 已注册'
+        : 'worklet 未知'
+  return `上下文 ${ctxState} · 流 ${streamPart} · ${decodePart} · ${renderPart} · ${workletPart}`
+}
+
 function refreshDiag(): void {
   const v = videoEl.value
   if (!v) {
@@ -670,8 +743,12 @@ function refreshDiag(): void {
     `可定位：${formatTimeRanges(v.seekable)}`,
     `时间：${clockSeconds.toFixed(2)}s${clockSeeking ? '（seeking）' : ''}`,
     `首声：${firstAudioAt.value ? new Date(firstAudioAt.value).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`,
+    `音频：${audioDiagLine()}`,
     `看门狗：${seekGuardState.value}`,
   ]
+  if (softPlayerClassLoadState() === 'failed') {
+    lines.push(`类预加载：失败（${softPlayerClassLoadError() || '未知原因'}）`)
+  }
   if (streamRanges.value.length) {
     lines.push('流请求（近 3 次，新在上）：')
     for (const e of [...streamRanges.value].reverse()) {
@@ -1488,6 +1565,12 @@ async function maybeWaitForPreparing(): Promise<boolean> {
 }
 
 async function start(restart: boolean): Promise<void> {
+  // iOS 静音开关层（2026-12-11 真机复现）：Web Audio 默认走环境
+  // 声道，手机侧边静音开关开着时即使 AudioContext running 也没声；
+  // 必须在建上下文之前、同一手势内同步把 audioSession 置为
+  // playback 路由到媒体声道（iOS 17+；不支持的浏览器是空操作）。
+  // 放 prewarm 之前：prewarm 建的上下文要吃到这个会话类型。
+  ensurePlaybackAudioSession()
   // 手势内音频预热（2026-12-11 真机复现）：本函数由“播放”点按
   // 直接触发，同步前缀仍在手势窗口内——先让 libmedia 的
   // AudioContext 在此建好（iOS 上即 running），后续异步 load 里
@@ -1676,6 +1759,7 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
 
 /** 销毁软解实例（切版本/回落/卸载时调用），失败不影响回落。 */
 async function destroySoft(): Promise<void> {
+  stopNoAudioWatch()
   const h = softHandle.value
   softHandle.value = null
   softStarting.value = false
@@ -1820,6 +1904,7 @@ async function startSoftPlayerInstance(
         },
         onFirstAudio: () => {
           firstAudioAt.value = Date.now()
+          noAudioHeard = true
           audioBlocked.value = false
           console.info('[softDecode] firstAudioRendered')
         },
@@ -1924,6 +2009,8 @@ async function startSoftPlayerInstance(
   // load() 已返回：容器分析完成，准备卡阶段切「正在分析容器」
   softLoadDone.value = true
   started = true
+  // wasm 管线起播：启动无声守望（MSE 音频走 <video>，不守）
+  if (!opts.mse) startNoAudioWatch()
   return true
 }
 
@@ -1938,11 +2025,21 @@ async function startSoftDecode(
   source: EmbyMediaSource,
   verdict: DecodeVerdict,
   atSeconds: number,
+  opts: { force?: boolean } = {},
 ): Promise<boolean> {
   if (softFailedFor.value === source.Id) return false
   const container = softEl.value
   if (!container) return false
-  if (!shouldSoftDecode(verdict, source, await fetchSoftDecodeEnabled())) return false
+  const enabled = await fetchSoftDecodeEnabled()
+  // force（原生 code=4 回落）：探测结论已被原生真错误证伪，不再
+  // 信 verdict.status，只看开关与 wasm 子集；其余（4K 护栏、失败
+  // 守卫）都在下面照常把关。
+  if (
+    opts.force
+      ? !shouldSoftDecodeForce(source, enabled)
+      : !shouldSoftDecode(verdict, source, enabled)
+  )
+    return false
   // 4K 分流：4K HEVC 纯 wasm 解码在 iOS Safari 上内存爆掉、页面被
   // 系统反复杀（2026-11-17 事故，阈值口径见 softDecode.ts 的
   // softDecodeResolutionGate，用所选源视频流的实际宽高）。达 4K 线
@@ -2197,7 +2294,7 @@ function onEnded(): void {
     goEpisode(nextEpisode.value)
   }
 }
-function onVideoError(): void {
+async function onVideoError(): Promise<void> {
   const v = videoEl.value
   if (!v || phase.value === 'idle' || phase.value === 'loading') return
   // 刚换 src 的 800ms 内、或已经有可播数据时，error 多半是旧资源/轨道的
@@ -2210,7 +2307,20 @@ function onVideoError(): void {
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
-  if (currentSource.value) failWithDiagnosis(currentSource.value, '浏览器拒绝了这个视频流')
+  const source = currentSource.value
+  if (!source) return
+  // 原生报源不支持（code=4）：探测结论已被真错误证伪（探测说能播、
+  // 实际播不了，2026-12-11 真机 2160p HEVC MP4 一案）——不直接上
+  // 错误页，先强制试一次软解（4K 走 MSE 试播、不过则 4K 提示卡，
+  // 都在 startSoftDecode 内把关；video.error 的 code/message 已由
+  // 诊断区“错误”行如实显示）。软解不接才走原有报错路径。
+  if (v.error?.code === 4) {
+    const verdict = verdictCache.value.get(source.Id) || probeDecodeSync(source)
+    const at =
+      currentTime.value > 0 ? currentTime.value : startedFromResume ? resumeSeconds.value : 0
+    if (await startSoftDecode(source, verdict, at, { force: true })) return
+  }
+  failWithDiagnosis(source, '浏览器拒绝了这个视频流')
 }
 
 function onVideoTap(): void {
@@ -2949,6 +3059,7 @@ onUnmounted(() => {
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
   stopDiagTimer()
+  stopNoAudioWatch()
   window.clearInterval(progressTimer)
   window.clearInterval(wtStateTimer)
   window.clearInterval(wtAlignTimer)
@@ -3767,6 +3878,10 @@ onUnmounted(() => {
   bottom: calc(118px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
   padding: 10px 18px;
@@ -3774,9 +3889,14 @@ onUnmounted(() => {
   color: #fff;
   font-size: 14px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
+}
+.wp-audio-blocked-sub {
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.75;
 }
 .wp-audio-blocked:active {
   background: rgba(40, 40, 48, 0.96);
