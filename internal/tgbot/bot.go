@@ -26,7 +26,7 @@ import (
 )
 
 // Bot 是 tg_bot 本体的组合根：router / handlers / poller /
-// rankpush / playrank / updatedigest 共用一个实例。
+// playrank / updatedigest 共用一个实例。
 type Bot struct {
 	Pool   *pgxpool.Pool
 	Cfg    *bizcfg.Reader
@@ -175,8 +175,7 @@ func wallNow() time.Time {
 	return time.Now()
 }
 
-// nowShanghai 对齐 rankpush._now_shanghai：Asia/Shanghai 墙钟，
-// 时区库不可用时回落本地时间。
+// nowShanghai：Asia/Shanghai 墙钟，时区库不可用时回落本地时间。
 func nowShanghai() time.Time {
 	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
 		return time.Now().In(loc)

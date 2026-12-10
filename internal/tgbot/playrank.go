@@ -25,6 +25,25 @@ const (
 	playrankMaxTopN     = 20
 )
 
+// TargetGroupID 对齐 rankpush.target_group_id：bot_group_ids
+// 名单里数值最小的一个（确定性口径）。原定义在 rankpush.go，
+// rankpush 删除后移至此（playrank / digest / announce 共用）。
+func (b *Bot) TargetGroupID(ctx context.Context) *int64 {
+	groups := ParseGroupIDs(b.ReadCfg(ctx, "bot_group_ids", ""))
+	if len(groups) == 0 {
+		return nil
+	}
+	var min int64
+	first := true
+	for gid := range groups {
+		if first || gid < min {
+			min = gid
+			first = false
+		}
+	}
+	return &min
+}
+
 // playrankSwitch 对齐 playrank._switch。
 func (b *Bot) playrankSwitch(ctx context.Context, key string, def bool) bool {
 	defStr := "false"
@@ -418,8 +437,21 @@ func (b *Bot) tryPin(ctx context.Context, groupID int64, messageID *int64) {
 	}
 }
 
+// hmAtLeast 判定 t 是否达到当天 hour:minute（原定义在
+// rankpush.go，rankpush 删除后移至此，唯一剩余调用方是
+// PlayrankTick）。
+func hmAtLeast(t time.Time, hour, minute int) bool {
+	if t.Hour() != hour {
+		return t.Hour() > hour
+	}
+	return t.Minute() >= minute
+}
+
 // PlayrankTick 对齐 playrank.run_scheduled_tick。
 func (b *Bot) PlayrankTick(ctx context.Context, nowSH time.Time) []string {
+	// 边界归一化：调用方（插件 tick / S4）传的是 UTC 墙钟，在此
+	// 统一转上海时间，后续发送时刻与日期键判定全按上海口径。
+	nowSH = nowSH.In(shanghaiLoc())
 	if !b.PlayrankEnabled(ctx) {
 		return nil
 	}

@@ -1,5 +1,5 @@
 // Package tgbot 是 cedar backend/tg_bot 的 Go 形态（第 6 步 S1 先落
-// sender 的 send_message 与 proactive 主动播报；rankpush /
+// sender 的 send_message 与 proactive 主动播报；playrank /
 // updatedigest 等推送本体随 S4 收编）。
 package tgbot
 

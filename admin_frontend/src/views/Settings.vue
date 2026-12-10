@@ -972,7 +972,6 @@ const BOT_FIELD_GROUPS: BotFieldGroup[] = [
       { key: 'bot_update_digest_enabled', label: '入库播报', type: 'bool', hint: '新内容入库后攒批播报，默认开' },
       { key: 'bot_update_digest_interval_minutes', label: '播报攒批间隔', type: 'int', suffix: '分钟', hint: '攒够一批再发的间隔，默认 30（范围 1~1440）' },
       { key: 'bot_update_digest_chat_id', label: '播报发送目标', type: 'str', hint: '留空发交流群；填频道 @用户名或 -100 开头的频道 ID 则发到频道' },
-      { key: 'bot_rankpush_enabled', label: '观影榜海报日推', type: 'bool', hint: '每天把观影榜海报推到交流群，默认开' },
     ],
   },
   {
@@ -1022,7 +1021,6 @@ const BOT_DEFAULTS: Record<string, string> = {
   bot_group_ids: '',
   bot_rate_limit_seconds: '3',
   bot_group_rate_limit: '20',
-  bot_rankpush_enabled: 'true',
   bot_update_digest_enabled: 'true',
   bot_update_digest_interval_minutes: '30',
   bot_update_digest_chat_id: '',

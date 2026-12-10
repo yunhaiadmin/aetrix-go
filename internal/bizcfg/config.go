@@ -7,7 +7,7 @@
 //     缓存（60 秒，与 readapi store 同口径），写后 Invalidate 立即失效；
 //     行存在即 found（哪怕值是空串）。
 //   - ReadValue：对齐 integrations/store.py 的 read_value——直查库、不走
-//     缓存（rankpush 开关、site_url 等「改完立即生效」读点走这条）。
+//     缓存（排行榜开关、site_url 等「改完立即生效」读点走这条）。
 package bizcfg
 
 import (
