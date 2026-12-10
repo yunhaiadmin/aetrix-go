@@ -351,7 +351,18 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		return "fail", nil
 	}
 	expected := fenToYuanText(order.AmountCnyFen)
-	if reported := notifyAmount(raw["money"]); reported != nil && *reported != expected {
+	// 批 9a H4（钱包侧一半）：回调缺 money 字段时拒绝入账并记错，
+	// 不得跳过金额校验照常发货。
+	reported := notifyAmount(raw["money"])
+	if reported == nil {
+		s.log.Error("充值回调缺金额拒绝入账",
+			"order_no", order.OrderNo, "user_id", order.UserID)
+		return "fail", nil
+	}
+	if *reported != expected {
+		s.log.Warn("充值回调金额不符拒绝入账",
+			"order_no", order.OrderNo, "user_id", order.UserID,
+			"expected", expected, "reported", *reported)
 		return "fail", nil
 	}
 	if order.Status == "paid" || order.Status == "refunded" || order.Status == "closed" {
@@ -410,6 +421,18 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		rebateSourceTopup, order.OrderNo, paidText)
 	if rerr != nil {
 		_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_topup_rebate`)
+		// 批 9a H8：返利计提失败落持久化失败表（可重试），并记
+		// Error 日志；钱已到账、返利不补记的状态不得再只剩一条
+		// 站内通知。落表失败本身也记错（不挡充值成功返回）。
+		if ferr := s.recordRebateFailure(ctx, tx, rebateSourceTopup,
+			order.OrderNo, order.UserID, paidText, rerr); ferr != nil {
+			s.log.Error("返利失败落表失败",
+				"order_no", order.OrderNo, "user_id", order.UserID,
+				"error", ferr)
+		}
+		s.log.Error("返利计提失败",
+			"order_no", order.OrderNo, "user_id", order.UserID,
+			"source", rebateSourceTopup, "error", rerr)
 		pending = append(pending, pendingNotify{
 			EventType: notify.EventFulfillPartial,
 			UserID:    order.UserID,
@@ -433,6 +456,173 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		return "fail", nil
 	}
 	return "success", pending
+}
+
+// ---------- 返利失败持久化表＋重试队列（批 9a，§4 H8） ----------
+
+// rebateFailuresDDL 是 rebate_failures 表的建表口径（与
+// deploy/migrations/20261210_rebate_failures.sql 存档逐字一致）：
+// 返利计提失败时落 pending 行（source/source_ref 幂等唯一），
+// 重试成功改 resolved、超 10 次改 dead。仓内无迁移运行器，
+// 新表靠 ensureRebateFailureTable 自愈（与
+// ensureLibrarySettingsTable 同口径）。
+const rebateFailuresDDL = `CREATE TABLE IF NOT EXISTS rebate_failures (
+	id bigserial PRIMARY KEY,
+	source text NOT NULL,
+	source_ref text NOT NULL,
+	payer_id bigint NOT NULL,
+	inviter_id bigint,
+	paid_amount numeric,
+	error text NOT NULL DEFAULT '',
+	status text NOT NULL DEFAULT 'pending',
+	attempts int NOT NULL DEFAULT 0,
+	created_at timestamp,
+	updated_at timestamp,
+	resolved_at timestamp);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rebate_failures_pending_unique
+	ON rebate_failures (source, source_ref) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_rebate_failures_status
+	ON rebate_failures (status, id);`
+
+// ensureRebateFailureTable 幂等建 rebate_failures 表及索引。
+func (s *Server) ensureRebateFailureTable(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, rebateFailuresDDL)
+	return err
+}
+
+// ensureRebateFailureTableQ 是 ensureRebateFailureTable 的事务版
+// （调用方事务内建表，如充值回调的返利失败落表路径）。
+func (s *Server) ensureRebateFailureTableQ(ctx context.Context, q bizcfg.Querier) error {
+	_, err := q.Exec(ctx, rebateFailuresDDL)
+	return err
+}
+
+// recordRebateFailure 把一次返利计提失败落持久化失败表（pending，
+// 同 source/source_ref 重复失败只更新原因与时间，不重复建行）。
+// inviter_id 尽力从邀请记录反查，查不到落 NULL。由调用方事务提交。
+func (s *Server) recordRebateFailure(ctx context.Context, tx pgx.Tx,
+	source, sourceRef string, payerID int64, paidAmount string, recErr error) error {
+	if err := s.ensureRebateFailureTableQ(ctx, tx); err != nil {
+		return err
+	}
+	var inviterID *int64
+	_ = tx.QueryRow(ctx,
+		`SELECT inviter_id FROM invitation_records WHERE invitee_id = $1 LIMIT 1`,
+		payerID).Scan(&inviterID)
+	errText := ""
+	if recErr != nil {
+		errText = recErr.Error()
+	}
+	now := shanghaiNowNaive()
+	_, err := tx.Exec(ctx,
+		`INSERT INTO rebate_failures
+		 (source, source_ref, payer_id, inviter_id, paid_amount, error,
+		  status, attempts, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5::numeric, $6, 'pending', 0, $7, $7)
+		 ON CONFLICT (source, source_ref) WHERE status = 'pending'
+		 DO UPDATE SET error = EXCLUDED.error,
+		  paid_amount = EXCLUDED.paid_amount,
+		  inviter_id = COALESCE(EXCLUDED.inviter_id, rebate_failures.inviter_id),
+		  updated_at = EXCLUDED.updated_at`,
+		source, sourceRef, payerID, inviterID, paidAmount, errText, now)
+	return err
+}
+
+// rebateFailureMaxAttempts 是单条返利失败行的重试上限，超限改 dead
+// （不再自动重放，待人工处理）。
+const rebateFailureMaxAttempts = 10
+
+// retryRebateFailures 重放 pending 的返利失败行：逐行开独立事务
+// 重跑 recordPaymentRebate，成功（或确认无返利可计提）改 resolved，
+// 仍失败则 attempts+1 并更新原因，超上限改 dead。返回
+// （resolved 数，仍失败数，错误）。
+func (s *Server) retryRebateFailures(ctx context.Context, limit int64) (resolved, failed int64, err error) {
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if err := s.ensureRebateFailureTable(ctx); err != nil {
+		return 0, 0, err
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, source, source_ref, payer_id,
+		  COALESCE(paid_amount::text, '0.00')
+		 FROM rebate_failures WHERE status = 'pending'
+		 ORDER BY id ASC LIMIT $1`, limit)
+	if err != nil {
+		return 0, 0, err
+	}
+	type failureRow struct {
+		id         int64
+		source     string
+		sourceRef  string
+		payerID    int64
+		paidAmount string
+	}
+	var items []failureRow
+	for rows.Next() {
+		var item failureRow
+		if err := rows.Scan(&item.id, &item.source, &item.sourceRef,
+			&item.payerID, &item.paidAmount); err != nil {
+			rows.Close()
+			return resolved, failed, err
+		}
+		items = append(items, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return resolved, failed, err
+	}
+	for _, item := range items {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			failed++
+			s.log.Error("返利失败重试开事务失败",
+				"failure_id", item.id, "source_ref", item.sourceRef, "error", err)
+			continue
+		}
+		_, rerr := s.recordPaymentRebate(ctx, tx, item.payerID,
+			item.source, item.sourceRef, item.paidAmount)
+		if rerr != nil {
+			_ = tx.Rollback(ctx)
+			failed++
+			now := shanghaiNowNaive()
+			if _, uerr := s.pool.Exec(ctx,
+				`UPDATE rebate_failures
+				 SET attempts = attempts + 1, error = $2, updated_at = $3,
+				  status = CASE WHEN attempts + 1 >= $4 THEN 'dead' ELSE status END
+				 WHERE id = $1`,
+				item.id, rerr.Error(), now, rebateFailureMaxAttempts); uerr != nil {
+				s.log.Error("返利失败重试计数更新失败",
+					"failure_id", item.id, "error", uerr)
+			}
+			s.log.Error("返利失败重试仍失败",
+				"failure_id", item.id, "source_ref", item.sourceRef,
+				"error", rerr)
+			continue
+		}
+		now := shanghaiNowNaive()
+		if _, err := tx.Exec(ctx,
+			`UPDATE rebate_failures
+			 SET status = 'resolved', resolved_at = $2, updated_at = $2
+			 WHERE id = $1`, item.id, now); err != nil {
+			_ = tx.Rollback(ctx)
+			failed++
+			s.log.Error("返利失败重试标记失败",
+				"failure_id", item.id, "error", err)
+			continue
+		}
+		if err := tx.Commit(ctx); err != nil {
+			failed++
+			s.log.Error("返利失败重试提交失败",
+				"failure_id", item.id, "error", err)
+			continue
+		}
+		resolved++
+	}
+	return resolved, failed, nil
 }
 
 // ---------- 余额买订阅 ----------

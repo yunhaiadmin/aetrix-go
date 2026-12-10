@@ -601,40 +601,79 @@ func (s *Server) lastPurchaseMonths(ctx context.Context, q bizcfg.Querier,
 	return planBaseMonths(plan)
 }
 
+// renewReason* 是 renewOne 的失败分级原因（批 9a，§4 H3）：
+// 用户侧原因（余额不足、用户停用、套餐缺失、重复订单）与系统侧
+// 原因（DB/事务/扣款/履约出错）分开，日志与轮次汇总共用同一口径，
+// 不得再归一成裸 "skipped"。
+const (
+	renewReasonPlanMissing         = "plan_missing"
+	renewReasonUserInactive        = "user_missing_or_inactive"
+	renewReasonDuplicateOrder      = "duplicate_order"
+	renewReasonInsufficientBalance = "insufficient_balance"
+	renewReasonTxBeginFailed       = "tx_begin_failed"
+	renewReasonPlanLookupFailed    = "plan_lookup_failed"
+	renewReasonOrderLookupFailed   = "order_lookup_failed"
+	renewReasonBalanceLookupFailed = "balance_lookup_failed"
+	renewReasonClosedOrderFailed   = "closed_order_failed"
+	renewReasonDebitFailed         = "debit_failed"
+	renewReasonOrderInsertFailed   = "order_insert_failed"
+	renewReasonFulfillFailed       = "fulfill_failed"
+	renewReasonCommitFailed        = "commit_failed"
+)
+
+// renewSkipped 记一条分级跳过日志并返回 skipped：系统侧原因记
+// Error，用户侧原因记 Warn，均带订阅 id 与原因。
+func (s *Server) renewSkipped(sub *subRow, reason string, system bool, err error) (string, string, []pendingNotify) {
+	args := []any{"subscription_id", sub.ID, "user_id", sub.UserID, "reason", reason}
+	if err != nil {
+		args = append(args, "error", err)
+	}
+	if system {
+		s.log.Error("自动续费跳过：系统错误", args...)
+	} else {
+		s.log.Warn("自动续费跳过", args...)
+	}
+	return "skipped", reason, nil
+}
+
 // renewOne 处理一条订阅的自动续费（独立事务）。
-// 返回 outcome 与待发通知。
-func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (string, []pendingNotify) {
+// 返回 outcome、失败分级 reason 与待发通知。outcome 为
+// renewed/failed/skipped；reason 为空只在 renewed 时。
+func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (string, string, []pendingNotify) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonTxBeginFailed, true, err)
 	}
 	defer tx.Rollback(ctx)
 	var plan *planRow
 	if sub.PlanID != nil {
 		plan, err = s.planByIDQ(ctx, tx, *sub.PlanID)
 		if err != nil {
-			return "skipped", nil
+			return s.renewSkipped(sub, renewReasonPlanLookupFailed, true, err)
 		}
 	}
 	user := s.fullUserByIDOpt(ctx, sub.UserID)
-	if plan == nil || user == nil || !user.IsActive {
-		return "skipped", nil
+	if plan == nil {
+		return s.renewSkipped(sub, renewReasonPlanMissing, false, nil)
+	}
+	if user == nil || !user.IsActive {
+		return s.renewSkipped(sub, renewReasonUserInactive, false, nil)
 	}
 	orderID := fmt.Sprintf("AR%d-%s", sub.ID,
 		(*sub.EndDate).Format("200601021504"))
 	existing, err := s.subOrderByOrderID(ctx, tx, orderID)
 	if err != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonOrderLookupFailed, true, err)
 	}
 	if existing != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonDuplicateOrder, false, nil)
 	}
 	months := s.lastPurchaseMonths(ctx, tx, sub, plan)
 	price := monthsListPrice(plan, months)
 	days := monthsGrantDays(months)
 	balance, err := s.walletBalance(ctx, tx, user.ID)
 	if err != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonBalanceLookupFailed, true, err)
 	}
 	priceRat, _ := ratParse(price)
 	balanceRat, _ := ratParse(balance)
@@ -649,13 +688,17 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 			  $6, $7)`,
 			orderID, user.ID, plan.ID, plan.Name, price, days, now)
 		if err != nil {
-			return "skipped", nil
+			return s.renewSkipped(sub, renewReasonClosedOrderFailed, true, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return "skipped", nil
+			return s.renewSkipped(sub, renewReasonClosedOrderFailed, true, err)
 		}
 		subID := sub.ID
-		return "failed", []pendingNotify{{
+		s.log.Warn("自动续费失败：余额不足",
+			"subscription_id", sub.ID, "user_id", user.ID,
+			"reason", renewReasonInsufficientBalance,
+			"price", price, "balance", balance)
+		return "failed", renewReasonInsufficientBalance, []pendingNotify{{
 			EventType: "economy.subscription_auto_renew_failed",
 			UserID:    user.ID,
 			Title:     "⚠️ 自动续费失败：余额不足",
@@ -671,7 +714,7 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 			"subscription_purchase", &orderID, &note, nil,
 			"auto-renew-"+orderID, false)
 		if err != nil {
-			return "skipped", nil
+			return s.renewSkipped(sub, renewReasonDebitFailed, true, err)
 		}
 	}
 	var newOrderID int64
@@ -684,7 +727,7 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 		  $6, $7) RETURNING id`,
 		orderID, user.ID, plan.ID, plan.Name, price, days, now).Scan(&newOrderID)
 	if err != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonOrderInsertFailed, true, err)
 	}
 	daysPtr := days
 	order := &subOrderRow{
@@ -694,7 +737,7 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 	}
 	pending, err := s.fulfillOrder(ctx, tx, order)
 	if err != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonFulfillFailed, true, err)
 	}
 	if order.SubscriptionID != nil && *order.SubscriptionID != sub.ID {
 		_, _ = tx.Exec(ctx,
@@ -702,12 +745,53 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 			 WHERE id = $1`, *order.SubscriptionID)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "skipped", nil
+		return s.renewSkipped(sub, renewReasonCommitFailed, true, err)
 	}
-	return "renewed", pending
+	return "renewed", "", pending
+}
+
+// listMissedAutoRenewals 是窗口外补偿清单的查询口径（批 9a，§4 H3）：
+// auto_renew 开、status 仍 active、end_date 已落到续费窗口
+// （到期前 1 天～到期后 3 天）之外——即本应续费但未续的订阅，
+// 供人工复核与补偿。limit<=0 默认 100，上限 1000。
+func (s *Server) listMissedAutoRenewals(ctx context.Context, now time.Time, limit int64) ([]*subRow, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+subCols+` FROM user_subscriptions
+		 WHERE auto_renew = true AND status = 'active'
+		  AND end_date < $1
+		 ORDER BY end_date ASC LIMIT $2`,
+		now.AddDate(0, 0, -3), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*subRow
+	for rows.Next() {
+		sb, err := scanSub(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // processAutoRenewals 对齐 auto_renew.process_auto_renewals。
+// 批 9a（§4 H3）：候选扫描出错记 Error 日志；每轮必打一条汇总
+// 日志（renewed/failed/skipped、各原因计数、窗口外错过数），
+// 全 skipped 的轮次也不许零日志。
+// 注意：签名保持 4 返回值——G9c 对拍夹具
+// （autorenew_parity_fixture_test.go，另一批的文件）按此签名调用，
+// 扫描错误以 Error 日志＋零计数向上传递，不静默。
 func (s *Server) processAutoRenewals(ctx context.Context, now time.Time) (int64, int64, int64, []pendingNotify) {
 	var renewed, failed, skipped int64
 	cfg := s.walletConfig(ctx, s.pool)
@@ -721,25 +805,35 @@ func (s *Server) processAutoRenewals(ctx context.Context, now time.Time) (int64,
 		 ORDER BY end_date ASC`,
 		now.Add(24*time.Hour), now.AddDate(0, 0, -3))
 	if err != nil {
-		s.log.Warn("自动续费候选查询失败", "error", err)
+		s.log.Error("自动续费候选查询失败", "error", err)
 		return 0, 0, 0, nil
 	}
 	subs := []*subRow{}
+	scanFailed := false
 	for rows.Next() {
 		sb, err := scanSub(rows)
 		if err != nil {
-			rows.Close()
-			return 0, 0, 0, nil
+			s.log.Error("自动续费候选扫描失败", "error", err)
+			scanFailed = true
+			break
 		}
 		subs = append(subs, sb)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		s.log.Error("自动续费候选扫描失败", "error", err)
 		return 0, 0, 0, nil
 	}
+	if scanFailed {
+		return 0, 0, 0, nil
+	}
+	reasons := map[string]int64{}
 	var pendings []pendingNotify
 	for _, sub := range subs {
-		outcome, pending := s.renewOne(ctx, sub, now)
+		outcome, reason, pending := s.renewOne(ctx, sub, now)
+		if reason != "" {
+			reasons[reason]++
+		}
 		switch outcome {
 		case "renewed":
 			renewed++
@@ -750,6 +844,20 @@ func (s *Server) processAutoRenewals(ctx context.Context, now time.Time) (int64,
 		}
 		pendings = append(pendings, pending...)
 	}
+	// 窗口外补偿清单：错过窗口、本应续费但未续的订阅（查询口径见
+	// listMissedAutoRenewals），每轮汇总记一条，不得静默丢掉。
+	missed, merr := s.listMissedAutoRenewals(ctx, now, 100)
+	if merr != nil {
+		s.log.Warn("自动续费窗口外清单查询失败", "error", merr)
+	}
+	missedIDs := make([]int64, 0, len(missed))
+	for _, m := range missed {
+		missedIDs = append(missedIDs, m.ID)
+	}
+	s.log.Info("自动续费轮次汇总",
+		"renewed", renewed, "failed", failed, "skipped", skipped,
+		"missed", len(missed), "missed_subscription_ids", missedIDs,
+		"reasons", reasons)
 	return renewed, failed, skipped, pendings
 }
 
@@ -809,6 +917,14 @@ func (s *Server) startLedgerScheduler(ctx context.Context) {
 					s.log.Info("自动续费周期完成",
 						"renewed", renewed, "failed", failed,
 						"skipped", skipped)
+				}
+				// 批 9a H8：返利失败重试队列随账本调度线每轮重放。
+				resolved, retryFailed, rerr := s.retryRebateFailures(rctx, 100)
+				if rerr != nil {
+					s.log.Warn("返利失败重试轮次出错", "error", rerr)
+				} else if resolved > 0 || retryFailed > 0 {
+					s.log.Info("返利失败重试完成",
+						"resolved", resolved, "failed", retryFailed)
 				}
 			}()
 			timer.Reset(time.Duration(interval) * time.Second)
