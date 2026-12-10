@@ -32,7 +32,10 @@ type store struct {
 type cfgEntry struct {
 	value string
 	found bool
-	at    time.Time
+	// err 是本次读缓存时的 DB 错误（nil = 读成功；行不存在时也是
+	// nil）。GetValueCtx 把失败坍缩成 found=false，Err 变体把它透出。
+	err error
+	at  time.Time
 }
 
 const cfgTTL = 60 * time.Second
@@ -58,10 +61,24 @@ func (s *store) GetValue(key string) (string, bool) {
 // GetValueCtx 的 ctx 由调用方（请求处理链）透传，查询另加 5 秒上限
 // （与 relay PgStore.GetValue 同口径，审计 2a）。
 func (s *store) GetValueCtx(ctx context.Context, key string) (string, bool) {
+	v, found, _ := s.GetValueCtxErr(ctx, key)
+	return v, found
+}
+
+// GetValueCtxErr 与 GetValueCtx 同口径（60 秒热读缓存、行不存在
+// found=false），但把 DB 读失败以 error 透出：行不存在回
+// ("", false, nil)，DB 读失败回 ("", false, err)。
+// 失败也进缓存（60 秒 TTL）：TTL 内的后续读直接拿到缓存的错误，
+// 不再打 DB；TTL 过后自动重试。缓存的错误只对本变体可见，
+// GetValueCtx 仍按旧口径回 ("", false)，其余调用方行为不变。
+// 门禁类调用方必须用本变体：冷缓存＋DB 抖动时 found=false 与“行不
+// 存在”无法区分，吞掉错误就是 fail-open（批 10 #239 第 8 项：
+// traffic_default_monthly_bytes 读不到 → 配额 nil → “无限额”放行）。
+func (s *store) GetValueCtxErr(ctx context.Context, key string) (string, bool, error) {
 	s.mu.Lock()
 	if e, ok := s.cfgCache[key]; ok && time.Since(e.at) < cfgTTL {
 		s.mu.Unlock()
-		return e.value, e.found
+		return e.value, e.found, e.err
 	}
 	s.mu.Unlock()
 
@@ -70,6 +87,12 @@ func (s *store) GetValueCtx(ctx context.Context, key string) (string, bool) {
 	defer cancel()
 	err := s.pool.QueryRow(qctx,
 		`SELECT value FROM system_configs WHERE key = $1`, key).Scan(&v)
+	if err != nil && err != pgx.ErrNoRows {
+		s.mu.Lock()
+		s.cfgCache[key] = cfgEntry{err: err, at: time.Now()}
+		s.mu.Unlock()
+		return "", false, err
+	}
 	found := err == nil
 	val := ""
 	if found && v != nil {
@@ -78,7 +101,7 @@ func (s *store) GetValueCtx(ctx context.Context, key string) (string, bool) {
 	s.mu.Lock()
 	s.cfgCache[key] = cfgEntry{value: val, found: found, at: time.Now()}
 	s.mu.Unlock()
-	return val, found
+	return val, found, nil
 }
 
 // invalidateConfig 删掉 cfgCache 里指定键（S3 写配置后调用，

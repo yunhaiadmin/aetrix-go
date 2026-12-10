@@ -66,7 +66,10 @@ func TestEligibleTeamRowMemberJoin(t *testing.T) {
 
 	// 成员路径（本缺陷本体）：202 不是团长、是团队 10 的成员，
 	// 只能经 JOIN 分支命中。修复前该查询报 id 二义、回 (nil,false)。
-	row, ok := s.eligibleTeamRow(ctx, 202)
+	row, ok, err := s.eligibleTeamRow(ctx, 202)
+	if err != nil {
+		t.Fatalf("eligibleTeamRow(202): %v", err)
+	}
 	if !ok || row == nil {
 		t.Fatal("eligibleTeamRow(202): 无团队（旧代码在此复现 JOIN id 二义报错被吞）")
 	}
@@ -78,18 +81,25 @@ func TestEligibleTeamRowMemberJoin(t *testing.T) {
 	}
 
 	// 团长路径不回归：101 是团队 10 的团长，第一条单表查询命中。
-	row, ok = s.eligibleTeamRow(ctx, 101)
+	row, ok, err = s.eligibleTeamRow(ctx, 101)
+	if err != nil {
+		t.Fatalf("eligibleTeamRow(101): %v", err)
+	}
 	if !ok || row == nil || row.ID != 10 {
 		t.Fatalf("eligibleTeamRow(101) = %v, %v；want 团队 10", row, ok)
 	}
 
 	// 解散团队的成员不算数：404 只在已解散的团队 11 里。
-	if _, ok := s.eligibleTeamRow(ctx, 404); ok {
+	if _, ok, err := s.eligibleTeamRow(ctx, 404); err != nil {
+		t.Fatalf("eligibleTeamRow(404): %v", err)
+	} else if ok {
 		t.Error("eligibleTeamRow(404): 解散团队成员应判无团队")
 	}
 
 	// 无关用户无团队。
-	if _, ok := s.eligibleTeamRow(ctx, 999); ok {
+	if _, ok, err := s.eligibleTeamRow(ctx, 999); err != nil {
+		t.Fatalf("eligibleTeamRow(999): %v", err)
+	} else if ok {
 		t.Error("eligibleTeamRow(999): 应判无团队")
 	}
 }

@@ -63,6 +63,25 @@ func (s *Server) ExactConfigValue(ctx context.Context, key, def string) string {
 	return def
 }
 
+// ExactConfigValueErr 是 ExactConfigValue 的错误透传版：行不存在回
+// def 且 err=nil（与旧口径一致）；DB 读失败回 error。门禁判定等
+// fail-closed 路径必须用本变体——冷缓存＋DB 抖动时旧口径把“读失败”
+// 与“行不存在”都坍缩成 def，配额缺省 nil 会被当成“无限额”放行
+// （批 10 #239 第 8 项）。
+func (s *Server) ExactConfigValueErr(ctx context.Context, key, def string) (string, error) {
+	if envName, ok := panelRemovedEnv[key]; ok {
+		if v := os.Getenv(envName); strings.TrimSpace(v) != "" {
+			return v, nil
+		}
+	}
+	if v, found, err := s.store.GetValueCtxErr(ctx, key); err != nil {
+		return "", err
+	} else if found {
+		return v, nil
+	}
+	return def, nil
+}
+
 // HotlinkEnabledExact 对齐 play_sign.hotlink_enabled（经 store 热读
 // ＋env 接管）：默认开；真值集 true/1/yes/on（大小写不敏感、去空白）。
 func (s *Server) HotlinkEnabledExact(ctx context.Context) bool {

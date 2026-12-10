@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -994,31 +995,41 @@ type teamTrafficRow struct {
 }
 
 // eligibleTeamRow 与 eligibleTeam 同归属口径，取完整行（供流量池）。
-func (s *Server) eligibleTeamRow(ctx context.Context, userID int64) (*teamTrafficRow, bool) {
-	scan := func(q string, args ...any) (*teamTrafficRow, bool) {
+// 返回 (行, 是否命中, 错误)：DB 读失败必须上抛（调用方 fail-closed），
+// 查无团队（ErrNoRows / 未命中）不是错，回 (nil, false, nil)。
+// 旧口径把一切错误吞成“无团队”，死库时门禁会滑到个人口径、再因
+// 配额读不到判“无限额”放行（批 10 #239 第 8 项）。
+func (s *Server) eligibleTeamRow(ctx context.Context, userID int64) (*teamTrafficRow, bool, error) {
+	scan := func(q string, args ...any) (*teamTrafficRow, bool, error) {
 		var row teamTrafficRow
 		var status string
 		var expires *time.Time
 		err := s.pool.QueryRow(ctx, q, args...).Scan(&row.ID, &row.OwnerID, &status,
 			&row.PlanTrafficBytes, &row.PlanPeriodAnchorDay, &row.PlanStartedAt, &expires)
 		if err != nil {
-			return nil, false
+			if err == pgx.ErrNoRows {
+				return nil, false, nil
+			}
+			return nil, false, err
 		}
 		if status != "active" || expires == nil || !expires.After(readapi.NowWall()) {
-			return nil, false
+			return nil, false, nil
 		}
-		return &row, true
+		return &row, true, nil
 	}
 	const cols = `id, owner_id, status, plan_traffic_bytes, plan_period_anchor_day, plan_started_at, plan_expires_at`
-	if row, ok := scan(`SELECT `+cols+` FROM teams WHERE owner_id = $1 AND status != 'dissolved' ORDER BY id DESC LIMIT 1`, userID); ok {
-		return row, true
+	if row, ok, err := scan(`SELECT `+cols+` FROM teams WHERE owner_id = $1 AND status != 'dissolved' ORDER BY id DESC LIMIT 1`, userID); err != nil || ok {
+		return row, ok, err
 	}
 	// 团长占位：团长团队存在（未解散）即占位，不再看成员归属——与
 	// eligibleTeam 的两步法等价：先判团长行是否存在。
 	var ownerTeamExists bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams WHERE owner_id=$1 AND status != 'dissolved')`, userID).Scan(&ownerTeamExists)
-	if err == nil && ownerTeamExists {
-		return nil, false
+	if err != nil {
+		return nil, false, err
+	}
+	if ownerTeamExists {
+		return nil, false, nil
 	}
 	// L-062：JOIN 形态下 id 在 teams/team_members 两表都有，裸 id
 	// 二义 100% 报错（错误被吞→成员误判无团队）；列一律 t. 限定。
@@ -1047,11 +1058,11 @@ func teamPeriod(team *teamTrafficRow, now time.Time) (time.Time, time.Time) {
 	return periodBounds(int(anchor), now)
 }
 
-func (s *Server) teamPoolUserIDs(ctx context.Context, teamID, ownerID int64) []int64 {
+func (s *Server) teamPoolUserIDs(ctx context.Context, teamID, ownerID int64) ([]int64, error) {
 	pool := []int64{ownerID}
 	rows, err := s.pool.Query(ctx, `SELECT user_id FROM team_members WHERE team_id=$1`, teamID)
 	if err != nil {
-		return pool
+		return nil, err
 	}
 	defer rows.Close()
 	seen := map[int64]bool{ownerID: true}
@@ -1062,7 +1073,10 @@ func (s *Server) teamPoolUserIDs(ctx context.Context, teamID, ownerID int64) []i
 			pool = append(pool, uid)
 		}
 	}
-	return pool
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return pool, nil
 }
 
 func (s *Server) userByID(ctx context.Context, userID int64) *readapi.User {
@@ -1080,34 +1094,44 @@ func (s *Server) userByID(ctx context.Context, userID int64) *readapi.User {
 
 // userEntitlement 对齐 subscriptions.get_user_entitlement：有效订阅
 // （end_date 倒序第一）的套餐权益 JSON 中取键；只有正整数算数。
-func (s *Server) userEntitlement(ctx context.Context, userID int64, key string) (int64, bool) {
+// 返回 (值, 是否命中, 错误)：订阅查询失败 / 权益 JSON 损坏都上抛
+// （调用方 fail-closed）；查无订阅（ErrNoRows）不是错，回
+// (0, false, nil)。旧口径把一切错误吞成“无权益”，死库时配额判
+// nil → “无限额”放行（批 10 #239 第 8 项）。
+func (s *Server) userEntitlement(ctx context.Context, userID int64, key string) (int64, bool, error) {
 	var entRaw *string
 	err := s.pool.QueryRow(ctx, `SELECT sp.entitlements FROM user_subscriptions us
 		JOIN subscription_plans sp ON sp.id = us.plan_id
 		WHERE us.user_id=$1 AND us.status='active' AND us.end_date > now()
 		ORDER BY us.end_date DESC LIMIT 1`, userID).Scan(&entRaw)
-	if err != nil || entRaw == nil {
-		return 0, false
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	if entRaw == nil {
+		return 0, false, nil
 	}
 	var ent map[string]any
 	if err := json.Unmarshal([]byte(*entRaw), &ent); err != nil {
-		return 0, false
+		return 0, false, err
 	}
 	v, ok := ent[key]
 	if !ok {
-		return 0, false
+		return 0, false, nil
 	}
 	switch n := v.(type) {
 	case float64:
 		if n > 0 {
-			return int64(n), true
+			return int64(n), true, nil
 		}
 	case json.Number:
 		if iv, err := n.Int64(); err == nil && iv > 0 {
-			return iv, true
+			return iv, true, nil
 		}
 	}
-	return 0, false
+	return 0, false, nil
 }
 
 // ---- 剧级落集（api._resolve_series_playback_episode） -----------------------------

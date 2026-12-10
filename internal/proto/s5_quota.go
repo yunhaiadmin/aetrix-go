@@ -450,13 +450,20 @@ func (s *Server) logTrafficGateError(ctx context.Context, userID int64, err erro
 // 团队池口径优先，否则个人口径（套餐权益 monthly_traffic_bytes →
 // 配置 traffic_default_monthly_bytes → 未启用）。
 func (s *Server) usageExhausted(ctx context.Context, userID int64) (bool, error) {
-	if team, ok := s.eligibleTeamRow(ctx, userID); ok {
+	team, ok, err := s.eligibleTeamRow(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if ok {
 		quota := team.PlanTrafficBytes
 		if quota == nil {
 			return false, nil
 		}
 		start, end := teamPeriod(team, time.Now())
-		pool := s.teamPoolUserIDs(ctx, team.ID, team.OwnerID)
+		pool, err := s.teamPoolUserIDs(ctx, team.ID, team.OwnerID)
+		if err != nil {
+			return false, err
+		}
 		used, err := s.trafficUsageSum(ctx, pool, start, end)
 		if err != nil {
 			return false, err
@@ -486,18 +493,27 @@ func (s *Server) usageExhausted(ctx context.Context, userID int64) (bool, error)
 }
 
 // trafficQuotaBytes 对齐 quota_bytes_for（权益声明 → 配置默认 → None）。
+// 配额读不到与“未配置配额”是两回事：权益/配置读失败、配置值解析
+// 失败都上抛（调用方 fail-closed）；只有两路都确认无配额才回
+// (nil, nil)。旧口径把读失败与解析失败都吞成 nil，死库时门禁按
+// “无限额”放行（批 10 #239 第 8 项）。
 func (s *Server) trafficQuotaBytes(ctx context.Context, userID int64) (*int64, error) {
-	if v, ok := s.userEntitlement(ctx, userID, "monthly_traffic_bytes"); ok {
+	if v, ok, err := s.userEntitlement(ctx, userID, "monthly_traffic_bytes"); err != nil {
+		return nil, err
+	} else if ok {
 		return &v, nil
 	}
-	raw := s.shared.ExactConfigValue(ctx, "traffic_default_monthly_bytes", "")
+	raw, err := s.shared.ExactConfigValueErr(ctx, "traffic_default_monthly_bytes", "")
+	if err != nil {
+		return nil, err
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
 	}
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	return &v, nil
 }
@@ -529,13 +545,38 @@ func periodBounds(anchorDay int, ref time.Time) (time.Time, time.Time) {
 	return period.Bounds(anchorDay, ref)
 }
 
+// dayWindowForPeriod 把上海周期 [start, end) 换算成日键查询窗口
+// [fromDay, toDay)。日键只有日期精度、且新旧两代写法并存：
+//   - 新写侧（批 10 起）按上海日期写日键：周期内的上海日键恰为
+//     [start 日期, end 日期)，窗口全覆盖、不多不少；
+//   - 旧写侧按容器 UTC 日期写日键：一次播放 t 的 UTC 日键是 t 所在
+//     的 UTC 日期，上海零点 S 对应 UTC 前一日 16:00——只按上海日期
+//     查会把北京时间 00:00–08:00 的播放（UTC 日键是前一日）整段
+//     漏掉（批 10 #239 第 7 项的 legacy 行正是如此）。
+//
+// 读侧取两者并集：fromDay = start 的 UTC 日期，toDay = end 前一瞬
+// 的 UTC 日期 +1 天（end 若恰为 UTC 零点则 toDay = end 的 UTC 日
+// 期）。代价只落在旧行：起止两条边界日的旧 UTC 日键行会被相邻两
+// 周期各计一次（日粒度无日内时刻，无法再分；多计方向是 fail-closed，
+// 且旧行随时间滑出当前周期窗口后自然消失）。不存在既不丢 legacy
+// 行、又不在边界日多计的方案——本函数取“宁可多计边界日、不漏计”
+// 这一侧，与测试断言一致。
+func dayWindowForPeriod(start, end time.Time) (string, string) {
+	fromDay := start.In(time.UTC).Format("2006-01-02")
+	toDay := end.In(time.UTC).Add(-time.Nanosecond).AddDate(0, 0, 1).Format("2006-01-02")
+	return fromDay, toDay
+}
+
 // trafficUsedBytes 对齐个人口径已用：日账 relay+local 合计 − 本周期
-// 抵扣（抵扣封顶为毛已用）。
+// 抵扣（抵扣封顶为毛已用）。日账窗口走 dayWindowForPeriod：上海
+// 周期边界换算到日键域，兼容旧 UTC 日键行（批 10 第 7 项）。
+// 抵扣行 period_start 仍按周期起点的上海日期匹配（写侧同口径）。
 func (s *Server) trafficUsedBytes(ctx context.Context, userID int64, start, end time.Time) (int64, error) {
+	fromDay, toDay := dayWindowForPeriod(start, end)
 	var gross int64
 	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(relay_bytes,0)+COALESCE(local_bytes,0)),0)
 		FROM user_traffic_usage_daily WHERE user_id=$1 AND day >= $2 AND day < $3`,
-		userID, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&gross)
+		userID, fromDay, toDay).Scan(&gross)
 	if err != nil {
 		return 0, err
 	}
@@ -553,15 +594,17 @@ func (s *Server) trafficUsedBytes(ctx context.Context, userID int64, start, end 
 	return gross - applied, nil
 }
 
-// trafficUsageSum 团队池口径已用（池内全员日账合计）。
+// trafficUsageSum 团队池口径已用（池内全员日账合计）。日账窗口与
+// trafficUsedBytes 同口径（dayWindowForPeriod，兼容旧 UTC 日键行）。
 func (s *Server) trafficUsageSum(ctx context.Context, pool []int64, start, end time.Time) (int64, error) {
 	if len(pool) == 0 {
 		return 0, nil
 	}
+	fromDay, toDay := dayWindowForPeriod(start, end)
 	var used int64
 	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(relay_bytes,0)+COALESCE(local_bytes,0)),0)
 		FROM user_traffic_usage_daily WHERE user_id = ANY($1) AND day >= $2 AND day < $3`,
-		pool, start.Format("2006-01-02"), end.Format("2006-01-02")).Scan(&used)
+		pool, fromDay, toDay).Scan(&used)
 	return used, err
 }
 
