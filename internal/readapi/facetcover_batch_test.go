@@ -13,10 +13,13 @@ package readapi
 
 import (
 	"context"
+	"math/rand"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -347,4 +350,89 @@ func TestFacetCoverNameHits(t *testing.T) {
 	if _, ok := got[""]; ok {
 		t.Fatalf("空名不应进映射：%v", got)
 	}
+}
+
+// naiveNameHits 是 facetCoverNameHits 的朴素参照实现（逐对比较，
+// 批 2 原版算法）：只作对拍基准，不用于生产路径。
+func naiveNameHits(wanted, values []string) map[string][]string {
+	out := make(map[string][]string, len(wanted))
+	for _, w := range wanted {
+		t := strings.TrimSpace(w)
+		if t == "" {
+			continue
+		}
+		lw := strings.ToLower(t)
+		for _, v := range values {
+			lv := strings.ToLower(v)
+			if lv == lw || strings.Contains(lv, lw) {
+				out[w] = append(out[w], v)
+			}
+		}
+	}
+	return out
+}
+
+// TestFacetCoverNameHitsEquivalence 随机对拍：新实现（子串枚举）
+// 必须与朴素逐对比较逐字一致（含顺序、大小写、空名、重复名、
+// 子串重叠、中文）。种子固定，可复现。2000 组随机输入。
+func TestFacetCoverNameHitsEquivalence(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	tokens := []string{"Paramount", "paramount", "PARAMOUNT", "Pictures", "A24", "a24", "Films", "动作", "动作片", "片", "", " ", "Warner", "Warner Bros", "Bros", "x", "xx", "Xx", "é", "Éclair", "  Paramount  ", "Paramount", "a"}
+	for i := 0; i < 2000; i++ {
+		nw := 1 + rng.Intn(8)
+		nv := 1 + rng.Intn(8)
+		wanted := make([]string, 0, nw)
+		values := make([]string, 0, nv)
+		for j := 0; j < nw; j++ {
+			wanted = append(wanted, tokens[rng.Intn(len(tokens))])
+		}
+		for j := 0; j < nv; j++ {
+			values = append(values, tokens[rng.Intn(len(tokens))])
+		}
+		got := facetCoverNameHits(wanted, values)
+		want := naiveNameHits(wanted, values)
+		if len(got) != len(want) {
+			t.Fatalf("case %d: 映射 %d 项，want %d：got=%v want=%v", i, len(got), len(want), got, want)
+		}
+		for name, w := range want {
+			g := got[name]
+			if len(g) != len(w) {
+				t.Fatalf("case %d: %q 命中 %v，want %v", i, name, g, w)
+			}
+			for k := range w {
+				if g[k] != w[k] {
+					t.Fatalf("case %d: %q 命中 %v，want %v", i, name, g, w)
+				}
+			}
+		}
+	}
+}
+
+// TestFacetCoverNameHitsScale 规模回归：16,064 名生产量级下
+// facetCoverNameHits 必须在 10 秒内完成（批 2 原版 O(n²) 实测
+// 本机 44.6 秒，必红；子串枚举版应 <1 秒）。
+func TestFacetCoverNameHitsScale(t *testing.T) {
+	const n = 16064
+	first := []string{"Paramount", "Warner", "Disney", "Universal", "Columbia", "MGM", "Lionsgate", "A24", "Silver", "Golden", "Red", "Blue", "Iron", "Crown", "Atlas", "Beacon", "Harbor", "Summit"}
+	second := []string{"Pictures", "Films", "Entertainment", "Productions", "Media", "Studios", "Works", "Releasing"}
+	values := make([]string, 0, n)
+	seen := map[string]bool{}
+	for i := 0; len(values) < n; i++ {
+		name := first[i%len(first)] + " " + second[(i/len(first))%len(second)] + " " + strconv.Itoa(i)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		values = append(values, name)
+	}
+	start := time.Now()
+	hits := facetCoverNameHits(values, values)
+	elapsed := time.Since(start)
+	if elapsed > 10*time.Second {
+		t.Fatalf("16,064 名匹配耗时 %s，超过 10 秒上限", elapsed)
+	}
+	if len(hits) != n {
+		t.Fatalf("映射 %d 项，want %d", len(hits), n)
+	}
+	t.Logf("16,064 名 facetCoverNameHits 耗时 %s", elapsed)
 }
