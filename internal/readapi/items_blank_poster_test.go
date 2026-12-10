@@ -83,9 +83,10 @@ func nullIfEmpty(s string) any {
 }
 
 // blankPosterSetup 建库、写两张真实小 JPEG 海报、起 server。
+// 数据库走环境变量 MB_TEST_DATABASE_URL（与 projTestPool 同口径，
+// 未设时跳过）；不许在测试里写死本机测试库地址，否则 CI 上无库可连。
 func blankPosterSetup(t *testing.T) (*Server, *pgxpool.Pool) {
 	t.Helper()
-	t.Setenv("MB_TEST_DATABASE_URL", "postgres://postgres@127.0.0.1:55433/blank_poster_verify?sslmode=disable")
 	imgDir := t.TempDir()
 	for _, rel := range []string{
 		filepath.Join("94", "9465b60f87ba4ec6d174a411.jpg"),
