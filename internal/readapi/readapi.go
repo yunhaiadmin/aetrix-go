@@ -22,11 +22,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liuzl/gocc"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
@@ -101,6 +103,12 @@ type Server struct {
 	facetCovers *ttlMap[string, facetCover]
 	facetLogos  *ttlMap[string, map[string]string]
 	libEarliest *ttlMap[int64, *time.Time]
+
+	// facetCoverBatch 合并并发的 facet 封面冷重建（批 2 /Studios
+	// 100 倍）：同一 kind 的批量查询只跑一份，其余调用方等同一
+	// 份结果；facetCoverBatchRuns 计实际执行次数（观测用）。
+	facetCoverBatch     singleflight.Group
+	facetCoverBatchRuns atomic.Int64
 
 	// libClass 是媒体库设置的片库主题分类器（internal/libsettings，
 	// 零值可用、进程内缓存），Views 的设置应用面使用。

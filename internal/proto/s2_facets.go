@@ -334,6 +334,9 @@ func (s *Server) menuNames(ctx context.Context, kind, column string) ([]string, 
 // （_menu_names(KIND_GENRE, MediaItem.genres)）。
 func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	names, _ := s.menuNames(r.Context(), "genre", "genres")
+	// 批 2：先一次批量算出全部流派的派生封面回填缓存，
+	// 再逐名拼 DTO（逐名取只命中缓存，不再每名两次回源）。
+	s.shared.FacetCoversFor(r.Context(), "Genre", names)
 	writeJSON(w, http.StatusOK, s.namedItems(r.Context(), "Genre", names))
 }
 
@@ -374,8 +377,14 @@ func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[str
 	t0 = time.Now()
 	networkNames, networkMenuCache := s.menuNames(ctx, "network", "networks")
 	networkMenuMs := time.Since(t0).Milliseconds()
+	// 批 2：先一次批量算出全部厂牌的派生封面回填缓存，再逐名
+	// 拼 DTO（逐名取只命中缓存，不再每名跑 DISTINCT + 成员查询）。
+	// Network 无派生封面（facetKindOf 不认），不预热。
+	// 冷/热判定必须在预热前 peek（预热后恒为 hot），预热计入
+	// Studio 命名项段（分段日志仍能闭合 total）。
 	t0 = time.Now()
 	studioItemsCache := cacheFlag(s.shared.FacetCoversHot("Studio", studioNames))
+	s.shared.FacetCoversFor(ctx, "Studio", studioNames)
 	studios := s.namedItems(ctx, "Studio", studioNames)
 	studioItemsMs := time.Since(t0).Milliseconds()
 	t0 = time.Now()
