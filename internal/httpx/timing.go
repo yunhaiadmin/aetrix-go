@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,6 +45,23 @@ const (
 	timingMaxKeys   = 8192
 	timingSlowLogMs = 1000.0
 )
+
+// inflightSlowThreshold 是在途慢请求的上报阈值：请求进行中超过
+// 该时长即打一条结构化日志，不等 handler 返回（批 1 观测先行）。
+// 由 REQUEST_SLOW_INFLIGHT_SECONDS 配置（1–300 秒，缺省 10 秒，
+// 非法值回落缺省）。口径：不采样——每条越阈请求恰好打一条（慢
+// 请求稀少，每条都是 P0 信号）；WebSocket 升级请求是长连接，
+// 跳过上报。
+var inflightSlowThreshold = inflightSlowThresholdFromEnv()
+
+func inflightSlowThresholdFromEnv() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("REQUEST_SLOW_INFLIGHT_SECONDS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 300 {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return 10 * time.Second
+}
 
 // TimingEntry 是一个聚合键的累计（对齐 request_timing 的 entry dict）。
 type TimingEntry struct {
@@ -231,8 +250,44 @@ func RequestTiming(next http.Handler) http.Handler {
 		method := strings.ToUpper(r.Method)
 		path := NormalizeTimingPath(r.URL.Path)
 		start := time.Now()
+		rid := RequestIDFromContext(r.Context())
 		tw := &timingResponseWriter{ResponseWriter: w, status: 500}
+
+		// 在途慢请求上报（批 1 观测先行）：请求进行中超过
+		// inflightSlowThreshold 即打一条结构化日志，不等 handler
+		// 返回——慢到超时的请求往往根本等不到返回日志（如
+		// /Studios 冷重建 125 秒、Cloudflare 524）。done 通道 +
+		// finished 标志保证：返回后不再误报、goroutine 不泄漏；
+		// 每请求最多一条；WebSocket 升级请求是长连接，跳过。
+		var inflightDone chan struct{}
+		var inflightFinished atomic.Bool
+		if !isWebSocketUpgrade(r) {
+			inflightDone = make(chan struct{})
+			go func() {
+				t := time.NewTimer(inflightSlowThreshold)
+				defer t.Stop()
+				select {
+				case <-t.C:
+					if inflightFinished.Load() {
+						return
+					}
+					args := []any{"method", method, "path", path,
+						"elapsed_ms", inflightSlowThreshold.Milliseconds()}
+					if rid != "" {
+						args = append(args, "request_id", rid)
+					}
+					slog.Warn("在途慢请求", args...)
+				case <-inflightDone:
+					return
+				}
+			}()
+		}
+
 		defer func() {
+			inflightFinished.Store(true)
+			if inflightDone != nil {
+				close(inflightDone)
+			}
 			if tw.hijacked {
 				return
 			}
@@ -248,12 +303,32 @@ func RequestTiming(next http.Handler) http.Handler {
 				}
 				recordTiming(method, path, status, ms)
 				if ms >= timingSlowLogMs {
-					slog.Warn(fmt.Sprintf("慢请求 %s %s -> %d %.0fms", method, path, status, ms))
+					args := []any{"method", method, "path", path,
+						"status", status, "duration_ms", int64(ms)}
+					if rid != "" {
+						args = append(args, "request_id", rid)
+					}
+					slog.Warn("慢请求", args...)
 				}
 			}()
 		}()
 		next.ServeHTTP(tw, r)
 	})
+}
+
+// isWebSocketUpgrade 判 WebSocket 升级请求（长连接）：Upgrade 头
+// 为 websocket 且 Connection 含 upgrade。Go 的 Hijack 只认这种
+// 组合；只带 Upgrade 不带 Connection 的不算升级。
+func isWebSocketUpgrade(r *http.Request) bool {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return false
+	}
+	for _, v := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(v), "upgrade") {
+			return true
+		}
+	}
+	return false
 }
 
 // timingResponseWriter 捕获响应状态码（对齐 ASGI 在 response.start

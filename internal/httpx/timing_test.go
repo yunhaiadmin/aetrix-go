@@ -1,9 +1,13 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,5 +136,139 @@ func TestRequestTimingWrittenThenCanceledKeepsStatus(t *testing.T) {
 	snap := TimingSnapshotNow()
 	if _, ok := snap.Routes["GET /Users/{id}/Items 200"]; !ok {
 		t.Fatalf("200 not recorded: %v", snap.Routes)
+	}
+}
+
+// captureSlogJSON 把包级 slog 默认输出换成写 buf 的 JSON handler，
+// 测试结束恢复（在途慢请求与慢请求日志都走包级 slog）。
+func captureSlogJSON(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func slogJSONLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("slog 输出不是合法 JSON：%v，行：%s", err, line)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func slogLinesWithMsg(lines []map[string]any, msg string) []map[string]any {
+	var out []map[string]any
+	for _, m := range lines {
+		if m["msg"] == msg {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// TestRequestTimingInflightSlowLogsOnce：在途慢请求——handler 睡
+// 300ms、阈值 100ms，应在返回前打恰好一条「在途慢请求」，带
+// request_id（与响应头一致），返回后不再补打。
+func TestRequestTimingInflightSlowLogsOnce(t *testing.T) {
+	resetTimingForTests()
+	old := inflightSlowThreshold
+	inflightSlowThreshold = 100 * time.Millisecond
+	t.Cleanup(func() { inflightSlowThreshold = old })
+	buf := captureSlogJSON(t)
+	h := RequestID(RequestTiming(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})))
+	req := httptest.NewRequest(http.MethodGet, "/emby/Studios", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	rid := rec.Header().Get(RequestIDHeader)
+	if rid == "" {
+		t.Fatal("响应头缺 X-Request-Id")
+	}
+	got := slogLinesWithMsg(slogJSONLines(t, buf), "在途慢请求")
+	if len(got) != 1 {
+		t.Fatalf("在途慢请求行数 = %d, want 1，全部日志：%s", len(got), buf.String())
+	}
+	if got[0]["request_id"] != rid {
+		t.Fatalf("在途慢请求 request_id = %v, want %s", got[0]["request_id"], rid)
+	}
+	if got[0]["method"] != "GET" || got[0]["path"] != "/emby/Studios" {
+		t.Fatalf("在途慢请求缺 method/path：%v", got[0])
+	}
+	if got[0]["elapsed_ms"] == nil {
+		t.Fatalf("在途慢请求缺 elapsed_ms：%v", got[0])
+	}
+}
+
+// TestRequestTimingInflightSkipsFast：快请求不应打在途慢请求。
+func TestRequestTimingInflightSkipsFast(t *testing.T) {
+	resetTimingForTests()
+	old := inflightSlowThreshold
+	inflightSlowThreshold = 100 * time.Millisecond
+	t.Cleanup(func() { inflightSlowThreshold = old })
+	buf := captureSlogJSON(t)
+	h := RequestID(RequestTiming(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/emby/Studios", nil))
+	if got := slogLinesWithMsg(slogJSONLines(t, buf), "在途慢请求"); len(got) != 0 {
+		t.Fatalf("快请求打了在途慢请求：%v", got)
+	}
+}
+
+// TestRequestTimingInflightSkipsWebSocket：WebSocket 升级请求是
+// 长连接，永不触发在途慢请求（否则每个长连接都误报）。
+func TestRequestTimingInflightSkipsWebSocket(t *testing.T) {
+	resetTimingForTests()
+	old := inflightSlowThreshold
+	inflightSlowThreshold = 100 * time.Millisecond
+	t.Cleanup(func() { inflightSlowThreshold = old })
+	buf := captureSlogJSON(t)
+	h := RequestID(RequestTiming(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})))
+	req := httptest.NewRequest(http.MethodGet, "/embywebsocket", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got := slogLinesWithMsg(slogJSONLines(t, buf), "在途慢请求"); len(got) != 0 {
+		t.Fatalf("WebSocket 请求打了在途慢请求：%v", got)
+	}
+}
+
+// TestRequestTimingSlowLogHasRequestID：返回后的慢请求日志（>1s）
+// 必须是结构化字段，且带 request_id（与响应头一致）。
+func TestRequestTimingSlowLogHasRequestID(t *testing.T) {
+	resetTimingForTests()
+	buf := captureSlogJSON(t)
+	h := RequestID(RequestTiming(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1100 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})))
+	req := httptest.NewRequest(http.MethodGet, "/emby/Studios", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	rid := rec.Header().Get(RequestIDHeader)
+	got := slogLinesWithMsg(slogJSONLines(t, buf), "慢请求")
+	if len(got) != 1 {
+		t.Fatalf("慢请求行数 = %d, want 1，全部日志：%s", len(got), buf.String())
+	}
+	if got[0]["request_id"] != rid {
+		t.Fatalf("慢请求 request_id = %v, want %s", got[0]["request_id"], rid)
+	}
+	if got[0]["method"] != "GET" || got[0]["status"] == nil || got[0]["duration_ms"] == nil {
+		t.Fatalf("慢请求缺 method/status/duration_ms 结构化字段：%v", got[0])
 	}
 }

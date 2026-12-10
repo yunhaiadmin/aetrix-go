@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/text/cases"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // 本文件对齐 api.py 的 get_items / _query_items（含搜索/随机/普通三
@@ -157,6 +159,40 @@ func (s *Server) recordSearchTerm(ctx context.Context, raw string) {
 		key, display, day, now); err != nil {
 		s.log.Warn("热搜统计落库失败（不影响搜索）", "error", err)
 	}
+}
+
+// itemsSegments 是 H2 /Items 普通分支的三段计时（批 1 观测先行）：
+// 候选拉取（queryCandRows 窄行全集）、去重（dedupPrimaryIDs
+// 进程内去重）、回取＋DTO（itemsByIDs 按页回取全行＋buildResult
+// 逐条 DTO＋fillListMediaSources），记耗时（毫秒）与行数。
+// 投影/搜索/随机分支不在此列（H2 热点即普通分支，p95 8.7s
+// 的根因在两段式全集拉取与进程内去重）。
+type itemsSegments struct {
+	Branch        string
+	CandidateMs   int64
+	CandidateRows int
+	DedupMs       int64
+	DedupIn       int
+	DedupOut      int
+	PageMs        int64
+	PageRows      int
+	TotalMs       int64
+}
+
+// logItemsSegments 打一行 H2 分段日志（合法 JSON，带 request_id）。
+// 只记观测字段，不改响应行为。
+func (s *Server) logItemsSegments(ctx context.Context, seg itemsSegments) {
+	args := []any{
+		"branch", seg.Branch,
+		"candidate_ms", seg.CandidateMs, "candidate_rows", seg.CandidateRows,
+		"dedup_ms", seg.DedupMs, "dedup_in", seg.DedupIn, "dedup_out", seg.DedupOut,
+		"page_ms", seg.PageMs, "page_rows", seg.PageRows,
+		"total_ms", seg.TotalMs,
+	}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		args = append(args, "request_id", rid)
+	}
+	s.log.Info("items segments", args...)
 }
 
 // queryItems 对齐 _query_items（+ get_items 的 Fields 补齐；热搜
@@ -838,16 +874,23 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// 口径不变），二期按页 id 集回取全行。旧形态把全集宽行
 	// （约 1550B/行）整表拉回再切片：14 万行的递归剧集形态在
 	// PG 侧排序外排、进程侧全量扫描，是列表 p95 8.7s 的根因。
+	// 分段计时（批 1 观测先行）：候选拉取 / 去重 / 回取＋DTO
+	// 三段，分别记耗时与行数（total 为三段外加分页切片开销）。
+	segStart := time.Now()
+	candT0 := time.Now()
 	orderCols = append(orderCols, "i.id ASC")
 	cands, err := s.store.queryCandRows(ctx,
 		"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
 	if err != nil {
 		return nil, &httpError{status: 500, detail: "Internal Server Error"}
 	}
+	candidateMs := time.Since(candT0).Milliseconds()
+	dedupT0 := time.Now()
 	primaryIDs, err := s.dedupPrimaryIDs(ctx, cands)
 	if err != nil {
 		return nil, &httpError{status: 500, detail: "Internal Server Error"}
 	}
+	dedupMs := time.Since(dedupT0).Milliseconds()
 	var total int64
 	var hasMore *bool
 	var pageIDs []int64
@@ -860,6 +903,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		pageIDs = pageSlice(primaryIDs, start, limit)
 		total = int64(len(pageIDs))
 	}
+	pageT0 := time.Now()
 	page := make([]*Item, 0, len(pageIDs))
 	if len(pageIDs) > 0 {
 		byID, err := s.store.itemsByIDs(ctx, pageIDs)
@@ -874,6 +918,13 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	}
 	res := buildResult(page, total, hasMore)
 	s.fillListMediaSources(ctx, r, user, dc, res)
+	s.logItemsSegments(ctx, itemsSegments{
+		Branch:      "ordinary",
+		CandidateMs: candidateMs, CandidateRows: len(cands),
+		DedupMs: dedupMs, DedupIn: len(cands), DedupOut: len(primaryIDs),
+		PageMs: time.Since(pageT0).Milliseconds(), PageRows: len(page),
+		TotalMs: time.Since(segStart).Milliseconds(),
+	})
 	return res, nil
 }
 

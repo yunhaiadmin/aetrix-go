@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
 )
 
@@ -186,7 +187,10 @@ func main() {
 	})
 
 	addr := cfg.Get("RELAY_GO_ADDR", ":18081")
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	// request_id 入口中间件（批 1 观测先行）：流面请求也生成/沿用
+	// X-Request-Id 并写回响应头；relay 本身无 slog 请求日志，id
+	// 先随响应头出站，供下游（conductor/客户端）关联。
+	srv := &http.Server{Addr: addr, Handler: httpx.RequestID(mux), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {

@@ -99,8 +99,22 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		// 不设 WriteTimeout：与 readapi 对齐批 D 的裁定一致（流面
-		// 在后续切片，写超时会误杀长响应）。
+		// WriteTimeout 90 秒（批 1 观测先行，推翻此前批 D「不设」
+		// 的裁定）：Cloudflare 约 100 秒切断无字节停滞的响应，
+		// 90 秒让我们先于 CF 失败、拿到可归因的服务端侧信号
+		// （在途慢请求日志 10 秒即报，见 httpx.RequestTiming），
+		// 而不是等 CF 524。
+		//
+		// 取舍（已实测，见 PR 描述）：Go 的 WriteTimeout 是绝对
+		// 截止——handler 每 200ms 写一个 chunk 的 3 秒响应，
+		// WriteTimeout=1s 时 1.0 秒即被切断，周期性 Flush 不重
+		// 置它；与 CF「只切无字节停滞」不等同。proto 的 relay
+		// 流面（serveMountRelayProc/serveDriveRelayProc、音频
+		// 转码分片）与 API 共用本 server：单个 range 传输超过
+		// 90 秒会被切断，客户端须重发该 range（Emby 播放器按
+		// range 重试可续播）。若后续观测到流面误杀率上升，应把
+		// 流面拆到独立 server/端口再调，不要只调大本值。
+		WriteTimeout: 90 * time.Second,
 	}
 
 	go func() {

@@ -341,9 +341,9 @@ func (s *Server) Handler() http.Handler {
 		writeDetail(w, 404, "Not Found")
 	})
 	// 全局横切装配（httpx 全站共用一份，三服务同序）：CORS 最外层，
-	// 其内依次是全局限流、前台活跃打点、请求耗时打点、请求体上限、
-	// 安全响应头。
-	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RateLimit(
+	// 其内依次是 request_id 生成/沿用、全局限流、前台活跃打点、
+	// 请求耗时打点、请求体上限、安全响应头。
+	return httpx.CORS(corsRawOrigins(s.cfg), httpx.RequestID(httpx.RateLimit(
 		rateLimitStore(s.cfg),
 		httpx.RateLimitOptions{
 			Namespace: "ea",
@@ -365,7 +365,7 @@ func (s *Server) Handler() http.Handler {
 						}
 					}
 					mux.ServeHTTP(w, r)
-				})))))))
+				}))))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件
@@ -437,7 +437,8 @@ type reqStartCtxKey struct{}
 // 错误记日志后回 500（回客户端行为不变）。客户端中途断开
 // （context.Canceled）不是服务端故障，降级为 Info，避免 ERROR 噪音
 // 淹没真故障；两档日志都带 method/path，入口打点在场时另带
-// duration_ms——慢响应触发的客户端超时与用户正常切走可据此区分。
+// duration_ms，request_id 中间件在场时另带 request_id——慢响应
+// 触发的客户端超时与用户正常切走可据此区分。
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	if errors.As(err, &he) {
@@ -449,6 +450,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		args = append(args, "method", r.Method, "path", r.URL.Path)
 		if st, ok := r.Context().Value(reqStartCtxKey{}).(time.Time); ok {
 			args = append(args, "duration_ms", time.Since(st).Milliseconds())
+		}
+		if rid := httpx.RequestIDFromContext(r.Context()); rid != "" {
+			args = append(args, "request_id", rid)
 		}
 	}
 	if errors.Is(err, context.Canceled) {
