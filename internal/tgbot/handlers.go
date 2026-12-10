@@ -219,37 +219,28 @@ func (b *Bot) VerifyBindCode(ctx context.Context, tgUserID int64, chatID int64, 
 	return b.bindSuccessText(ctx, user)
 }
 
-// linkedName 对齐 handlers._linked_name。
-func linkedName(tgUser map[string]any, fallback string) string {
-	name := fallback
-	if fn, ok := tgUser["first_name"].(string); ok && fn != "" {
-		name = fn
-	}
-	if name == "" {
-		name = "朋友"
-	}
-	name = escHTML(name)
-	if id, ok := tgIDOf(tgUser); ok {
-		return fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, id, name)
-	}
-	return name
-}
-
-// MainCardText 是新 /start 的主卡文案（付费服务台；旧版「想看的片」
-// 文案随旧命令集一并删除）。
+// MainCardText 是新 /start 的主卡文案（Aetrix · 影事；
+// 欢迎图 caption 与文字回落共用同一份）。
+// 旧版「✨ 付费服务台／🍉 你好呀，春暖花开（中奖幸运版）…」已退：
+// 「春暖花开（中奖幸运版）」不是轮换问候语，是用户本人的 TG
+// 展示名经 linkedName 原样拼进旧文案——全仓无该字面量、
+// 无问候轮换表；新文案只拼展示名（paidWelcomeGreetingHTML）。
 func MainCardText(tgUser map[string]any, webUser *BotUser) string {
 	fallback := ""
 	if webUser != nil {
 		fallback = webUser.Username
 	}
-	return "✨ 付费服务台\n" +
-		fmt.Sprintf("🍉 你好呀，%s，会员状态、流量、工单都在这儿 👇", linkedName(tgUser, fallback))
+	return "✨ Aetrix · 影事\n" +
+		"光影之事，皆可托付。\n\n" +
+		paidWelcomeGreetingHTML(tgUser, fallback) + "\n" +
+		"会员、流量、求片与工单，都在这儿。\n" +
+		"点下面的按钮就好，我在。"
 }
 
 // UnboundCardText 是未绑定主卡（绑定入口：/bind＋绑定码）。
 func UnboundCardText(tgUser map[string]any, siteName string) string {
-	return Card("✨ 付费服务台", []string{
-		Row("🍉", "你好呀", fmt.Sprintf("%s 请选择功能 👇", linkedName(tgUser, "朋友"))),
+	return Card("✨ Aetrix · 影事", []string{
+		Row("👋", paidWelcomeGreetingHTML(tgUser, ""), "绑定账号后，会员、流量、求片与工单都在这儿"),
 		Row("🏠", "站点名称", siteName),
 		Row("🔗", "账号绑定", "未绑定"),
 		Row("1️⃣", "第一步", "在网页端登录 → <b>个人中心</b> → <b>绑定 Telegram</b> 获取 6 位绑定码"),
@@ -323,6 +314,9 @@ func GroupStartText() string {
 }
 
 // HandleStart 对齐 handlers.handle_start（回 (text, markup)）。
+// 私聊先发欢迎图（2026-12-10 用户亲令）：发图成功回 Silent
+// （router 不再补发文字）；卡开关关闭／渲染或发图失败回落
+// 文字版（caption 与文字版同一份）。群里仍只回私密入口、不发图。
 func (b *Bot) HandleStart(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
 	siteName := escHTML(b.GetCfg(ctx, "site_name", "Aetrix"))
 	tgID, hasID := tgIDOf(tgUser)
@@ -334,22 +328,31 @@ func (b *Bot) HandleStart(ctx context.Context, tgUser map[string]any, chatID int
 	if !isPrivate {
 		return pairReply(GroupStartText(), b.MainMarkup(ctx, webUser, false))
 	}
+	var text string
 	if webUser != nil {
-		return pairReply(MainCardText(tgUser, webUser), b.MainMarkup(ctx, webUser, true))
+		text = MainCardText(tgUser, webUser)
+	} else {
+		text = UnboundCardText(tgUser, siteName)
 	}
-	return pairReply(UnboundCardText(tgUser, siteName), b.MainMarkup(ctx, nil, isPrivate))
+	mk := b.MainMarkup(ctx, webUser, true)
+	if b.sendWelcomeCard(ctx, tgID, chatID, tgUser, webUser, text, mk) {
+		return Reply{Silent: true}
+	}
+	return pairReply(text, mk)
 }
 
-// HandleHelp 是新 /help（按新命令集分组重写；旧版文案已删）。
+// HandleHelp 是新 /help（按「影事」口吻重调；只改措辞，
+// 命令清单与行为不变。「/ticket 工单查询与追问（即将上线）」
+// 已过期——/ticket 真实现随第二批状态图上线，文案同步去掉）。
 func (b *Bot) HandleHelp(ctx context.Context, tgUser map[string]any, chatID int64, args string) Reply {
-	return textReply(Card(Title("付费服务台", nil), []string{
-		Row("💳", "我的会员", "/vip：查订阅、流量、余额"),
-		Row("📊", "流量查询", "/traffic：查本月流量用量与重置日"),
-		Row("🎫", "我的工单", "/ticket：工单查询与追问（即将上线）"),
-		Row("⚙️", "服务台设置", "/settings：解绑 Telegram"),
-		Row("🔗", "绑定账号", "/bind 绑定码：在网页端获取 6 位绑定码后发送"),
-		Row("💬", "遇到问题", "请在网页端联系客服"),
-	}))
+	return textReply(Card(Title("Aetrix · 影事", nil), []string{
+		Row("💳", "我的会员", "/vip：订阅、流量、余额都在这儿"),
+		Row("📊", "流量查询", "/traffic：本月用了多少、哪天重置"),
+		Row("🎫", "我的工单", "/ticket：查工单、接着追问"),
+		Row("⚙️", "设置", "/settings：解绑 Telegram"),
+		Row("🔗", "绑定账号", "/bind 绑定码：网页端取 6 位码，发给我就好"),
+		Row("💬", "还有问题", "在网页端找客服就好"),
+	}, "光影之事，皆可托付。"))
 }
 
 // HandleBind 是新 /bind（按新结构重写的实现：仅核码＋指引；
