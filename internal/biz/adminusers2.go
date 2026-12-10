@@ -459,8 +459,11 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 	if staffChange {
 		if *isStaffPtr {
 			var cnt int64
-			_ = tx.QueryRow(ctx,
-				`SELECT count(*) FROM web_users WHERE is_staff IS TRUE`).Scan(&cnt)
+			if err := tx.QueryRow(ctx,
+				`SELECT count(*) FROM web_users WHERE is_staff IS TRUE`).Scan(&cnt); err != nil {
+				writeDetail(w, http.StatusInternalServerError, "更新失败")
+				return
+			}
 			if cnt >= 50 {
 				writeDetail(w, http.StatusBadRequest, "管理员已达上限（50 个）")
 				return
@@ -626,8 +629,11 @@ func (s *Server) hAdminUserMessage(w http.ResponseWriter, r *http.Request, param
 	msgType, _ := fields["message_type"].(string)
 	ctx := r.Context()
 	var exists bool
-	_ = s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "消息发送失败")
+		return
+	}
 	if !exists {
 		writeDetail(w, http.StatusNotFound, "用户不存在")
 		return
@@ -1147,10 +1153,12 @@ func (s *Server) migratePersonFavorites(ctx context.Context, tx pgx.Tx, oldKeys 
 			continue
 		}
 		var clash bool
-		_ = tx.QueryRow(ctx,
+		if err := tx.QueryRow(ctx,
 			`SELECT EXISTS(SELECT 1 FROM emby_user_person_favorites
 			  WHERE user_id = $1 AND person_key = $2)`,
-			f.userID, newKey).Scan(&clash)
+			f.userID, newKey).Scan(&clash); err != nil {
+			return handled, err
+		}
 		if clash {
 			if _, err := tx.Exec(ctx,
 				`DELETE FROM emby_user_person_favorites WHERE id = $1`, f.id); err != nil {
@@ -1502,9 +1510,11 @@ func (s *Server) personMergePlan(ctx context.Context, srcKind, srcVal, tgtKind, 
 		}
 	}
 	var cnt int64
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM emby_user_person_favorites
-		  WHERE person_key = ANY($1)`, keyList).Scan(&cnt)
+		  WHERE person_key = ANY($1)`, keyList).Scan(&cnt); err != nil {
+		s.log.Warn("person merge favorites count read failed", "error", err)
+	}
 	plan.favoritesToMove = cnt
 	// merged_tmdb：目标优先，否则源。
 	var tgtTmdb *string

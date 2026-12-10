@@ -415,12 +415,13 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 }
 
 // amountMismatch 对齐 _amount_mismatch：回调带金额且与订单应付
-// 不符时回说明串；未带金额回 ""（照常发货）。
+// 不符时回说明串；未带金额（或解析不了）时回拒绝说明串，
+// 不再回 ""（照常发货）。
 func amountMismatch(order *subOrderRow, raw map[string]string) string {
 	expected := decMoney2(order.Amount)
 	reported := notifyAmount(raw["money"])
 	if reported == nil {
-		return ""
+		return "回调未带金额，拒绝履约"
 	}
 	if *reported != expected {
 		return fmt.Sprintf("金额不符：订单应付 %s，回调报 %s", expected, *reported)
@@ -816,6 +817,8 @@ func (s *Server) hPaymentNotify(w http.ResponseWriter, r *http.Request, _ map[st
 		return
 	}
 	if mismatch := amountMismatch(order, raw); mismatch != "" {
+		s.log.Error("payment notify refused",
+			"order_id", order.OrderID, "reason", mismatch)
 		writePlain(w, "fail")
 		return
 	}

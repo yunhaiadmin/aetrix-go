@@ -52,7 +52,8 @@ const l066Schema = `
 		('payment_partner_id', 'testpid'),
 		('payment_partner_key', 'testkey'),
 		('site_url', 'https://example.com'),
-		('wallet_topup_rate_manual_override', 'true');`
+		('wallet_topup_rate_manual_override', 'true'),
+		('wallet_topup_cny_rate', '7.2');`
 
 const l066OrderTables = `
 	CREATE TABLE subscription_orders (

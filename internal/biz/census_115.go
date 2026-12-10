@@ -683,7 +683,10 @@ func (s *Server) hCreate115Account(w http.ResponseWriter, r *http.Request, _ map
 		return
 	}
 	var dup int
-	_ = s.pool.QueryRow(ctx, `SELECT 1 FROM pan115_accounts WHERE name = $1`, name).Scan(&dup)
+	if err := s.pool.QueryRow(ctx, `SELECT 1 FROM pan115_accounts WHERE name = $1`, name).Scan(&dup); err != nil && err != pgx.ErrNoRows {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if dup == 1 {
 		writeDetail(w, http.StatusBadRequest, fmt.Sprintf("账号名称「%s」已存在", name))
 		return
@@ -759,7 +762,10 @@ func (s *Server) hUpdate115Account(w http.ResponseWriter, r *http.Request, param
 		name := strings.TrimSpace(raw.(string))
 		if name != "" && name != account.Name {
 			var dup int
-			_ = s.pool.QueryRow(ctx, `SELECT 1 FROM pan115_accounts WHERE name = $1`, name).Scan(&dup)
+			if err := s.pool.QueryRow(ctx, `SELECT 1 FROM pan115_accounts WHERE name = $1`, name).Scan(&dup); err != nil && err != pgx.ErrNoRows {
+				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				return
+			}
 			if dup == 1 {
 				writeDetail(w, http.StatusBadRequest, fmt.Sprintf("账号名称「%s」已存在", name))
 				return

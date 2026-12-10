@@ -188,13 +188,17 @@ func (s *Server) radarTasks(ctx context.Context, backlog int64) []any {
 	// scan
 	func() {
 		var running int64
-		_ = s.pool.QueryRow(ctx,
-			`SELECT count(*) FROM emby_scan_runs WHERE status='running'`).Scan(&running)
+		if err := s.pool.QueryRow(ctx,
+			`SELECT count(*) FROM emby_scan_runs WHERE status='running'`).Scan(&running); err != nil {
+			s.log.Warn("radar scan running count read failed", "error", err)
+		}
 		active := running > 0
 		if !active {
 			var n int64
-			_ = s.pool.QueryRow(ctx,
-				`SELECT count(*) FROM emby_libraries WHERE is_scanning IS TRUE`).Scan(&n)
+			if err := s.pool.QueryRow(ctx,
+				`SELECT count(*) FROM emby_libraries WHERE is_scanning IS TRUE`).Scan(&n); err != nil {
+				s.log.Warn("radar libraries scanning count read failed", "error", err)
+			}
 			active = n > 0
 		}
 		o := newPyObj()
@@ -285,11 +289,13 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 	{
 		count := func(status string) int64 {
 			var n int64
-			_ = s.pool.QueryRow(ctx,
+			if err := s.pool.QueryRow(ctx,
 				`SELECT count(*) FROM emby_items
 				 WHERE item_type IN ('movie','episode') AND probe_status=$1
 				 AND deleted_at IS NULL AND merged_into_id IS NULL`,
-				status).Scan(&n)
+				status).Scan(&n); err != nil {
+				s.log.Warn("health probe count read failed", "status", status, "error", err)
+			}
 			return n
 		}
 		done := count("done")
@@ -389,8 +395,10 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 	// 扫描失败
 	{
 		var failed int64
-		_ = s.pool.QueryRow(ctx,
-			`SELECT count(*) FROM emby_libraries WHERE scan_status='failed'`).Scan(&failed)
+		if err := s.pool.QueryRow(ctx,
+			`SELECT count(*) FROM emby_libraries WHERE scan_status='failed'`).Scan(&failed); err != nil {
+			s.log.Warn("health failed libraries count read failed", "error", err)
+		}
 		if failed > 0 {
 			bump("warn")
 		}
@@ -399,17 +407,21 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 	{
 		if envIntOrObs("LIST_PROJECTION_ENABLED", 1) == 1 {
 			var targets int64
-			_ = s.pool.QueryRow(ctx,
+			if err := s.pool.QueryRow(ctx,
 				`SELECT count(*) FROM emby_libraries
-				 WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE`).Scan(&targets)
+				 WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE`).Scan(&targets); err != nil {
+				s.log.Warn("health projection targets read failed", "error", err)
+			}
 			if targets > 0 {
 				var rows int64
 				var newest *time.Time
-				_ = s.pool.QueryRow(ctx,
+				if err := s.pool.QueryRow(ctx,
 					`SELECT count(*), max(computed_at) FROM emby_library_list_projection
 					 WHERE library_id IN (
 						SELECT id FROM emby_libraries
-						WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE)`).Scan(&rows, &newest)
+						WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE)`).Scan(&rows, &newest); err != nil {
+					s.log.Warn("health projection rows read failed", "error", err)
+				}
 				maxStale := envIntOrObs("LIST_PROJECTION_MAX_STALE_SEC", 900)
 				if newest == nil {
 					bump("warn")
@@ -426,10 +438,12 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 func (s *Server) enrichRecentDone(ctx context.Context, minutes int) int64 {
 	var n int64
 	cut := nowNaive().Add(-time.Duration(minutes) * time.Minute)
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM emby_items
 		 WHERE enrich_status='done' AND last_scraped_at >= $1
-		 AND deleted_at IS NULL AND merged_into_id IS NULL`, cut).Scan(&n)
+		 AND deleted_at IS NULL AND merged_into_id IS NULL`, cut).Scan(&n); err != nil {
+		s.log.Warn("enrich recent done count read failed", "error", err)
+	}
 	return n
 }
 

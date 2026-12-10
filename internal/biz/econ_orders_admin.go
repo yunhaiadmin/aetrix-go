@@ -853,8 +853,10 @@ func (s *Server) hAdminRebatesSettle(w http.ResponseWriter, r *http.Request, _ m
 	s.auditSync(ctx, admin.ID, "invite_rebate_settle", "invite_rebate", nil,
 		map[string]any{"settled": settled}, clientIP(r))
 	var remaining int64
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM invite_rebate_accruals WHERE status = 'pending'`).Scan(&remaining)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM invite_rebate_accruals WHERE status = 'pending'`).Scan(&remaining); err != nil {
+		s.log.Warn("rebate pending remaining read failed", "error", err)
+	}
 	out := newPyObj()
 	out.Set("settled", settled)
 	out.Set("pending_remaining", remaining)
@@ -1103,9 +1105,12 @@ func (s *Server) hAdminPlanDelete(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	var inUse bool
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM subscription_orders WHERE plan_id = $1)`,
-		planID).Scan(&inUse)
+		planID).Scan(&inUse); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if inUse {
 		if _, err := s.pool.Exec(ctx,
 			`UPDATE subscription_plans SET is_active = false WHERE id = $1`,

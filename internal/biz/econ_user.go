@@ -685,9 +685,11 @@ func (s *Server) switchCredit(ctx context.Context, userID int64, plan *planRow) 
 	paidAmount := paidSum
 	if r, _ := ratParse(paidAmount); r == nil || r.Sign() <= 0 {
 		var oldPrice *string
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT price::text FROM subscription_plans WHERE id = $1`,
-			subPlanID).Scan(&oldPrice)
+			subPlanID).Scan(&oldPrice); err != nil {
+			return "0.00", "", err
+		}
 		if oldPrice != nil {
 			paidAmount = *oldPrice
 		} else {

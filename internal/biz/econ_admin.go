@@ -212,6 +212,7 @@ var economyConfigKeys = []struct{ Key, Type string }{
 	{"wallet_topup_cny_rate", "float"},
 	{"wallet_topup_rate_buffer_pct", "int"},
 	{"wallet_topup_rate_manual_override", "bool"},
+	{"wallet_topup_rate_max_stale_hours", "int"},
 	{"wallet_invite_rebate_percent", "int"},
 	{"wallet_invite_rebate_cap", "int"},
 	{"wallet_invite_rebate_mode", "str"},
@@ -1760,9 +1761,11 @@ func (s *Server) hAdminUserDetail(w http.ResponseWriter, r *http.Request, params
 		}
 	}
 	var paidTotal *string
-	_ = s.pool.QueryRow(ctx,
+	if err := s.pool.QueryRow(ctx,
 		`SELECT coalesce(sum(amount), 0)::text FROM subscription_orders
-		 WHERE user_id = $1 AND status = 'paid'`, userID).Scan(&paidTotal)
+		 WHERE user_id = $1 AND status = 'paid'`, userID).Scan(&paidTotal); err != nil {
+		s.log.Warn("admin user paid total read failed", "user_id", userID, "error", err)
+	}
 	paidFloat := 0.0
 	if paidTotal != nil {
 		paidFloat = pyRoundN(decFloat(*paidTotal), 2)
@@ -1785,12 +1788,18 @@ func (s *Server) hAdminUserDetail(w http.ResponseWriter, r *http.Request, params
 	}
 	// 邀请。
 	var inviteCount, plays, watched int64
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM invitation_records WHERE inviter_id = $1`, userID).Scan(&inviteCount)
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM emby_playback_sessions WHERE user_id = $1`, userID).Scan(&plays)
-	_ = s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM emby_user_media_data WHERE user_id = $1 AND played = true`, userID).Scan(&watched)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM invitation_records WHERE inviter_id = $1`, userID).Scan(&inviteCount); err != nil {
+		s.log.Warn("admin user invite count read failed", "user_id", userID, "error", err)
+	}
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM emby_playback_sessions WHERE user_id = $1`, userID).Scan(&plays); err != nil {
+		s.log.Warn("admin user plays count read failed", "user_id", userID, "error", err)
+	}
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM emby_user_media_data WHERE user_id = $1 AND played = true`, userID).Scan(&watched); err != nil {
+		s.log.Warn("admin user watched count read failed", "user_id", userID, "error", err)
+	}
 	irows, err := s.pool.Query(ctx,
 		`SELECT invitee_id, created_at FROM invitation_records
 		 WHERE inviter_id = $1 ORDER BY created_at DESC LIMIT 10`, userID)

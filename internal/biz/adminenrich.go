@@ -582,16 +582,21 @@ func (s *Server) episodeQuotaStatus(ctx context.Context) *PyObj {
 	now := time.Now()
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	var used int64
-	_ = s.pool.QueryRow(ctx, `
+	usedUnknown := false
+	if err := s.pool.QueryRow(ctx, `
 SELECT count(*) FROM emby_items
-WHERE item_type = 'episode' AND enrich_claimed_at >= $1`, midnight).Scan(&used)
+WHERE item_type = 'episode' AND enrich_claimed_at >= $1`, midnight).Scan(&used); err != nil {
+		s.log.Error("episode quota read failed, used unknown", "error", err)
+		usedUnknown = true
+	}
 	night := s.episodeNightConfig(ctx)
 	effective := quota
-	allowed := !mode || !night.Enabled || night.InWindow || used < effective
+	allowed := !usedUnknown && (!mode || !night.Enabled || night.InWindow || used < effective)
 	return newPyObj().
 		withKV("mode", mode).
 		withKV("day_quota", quota).
 		withKV("used_today", used).
+		withKV("used_unknown", usedUnknown).
 		withKV("banned", false).
 		withKV("effective_quota", effective).
 		withKV("night_enabled", night.Enabled).
@@ -880,10 +885,12 @@ GROUP BY 1`, probeTypes)
 		}
 	}
 	var retrying int64
-	_ = s.pool.QueryRow(ctx, `
+	if err := s.pool.QueryRow(ctx, `
 SELECT count(*) FROM emby_items
 WHERE `+visibleItems+` AND enrich_status = 'pending'
-AND enrich_next_retry_at IS NOT NULL`).Scan(&retrying)
+AND enrich_next_retry_at IS NOT NULL`).Scan(&retrying); err != nil {
+		s.log.Warn("enrich retrying count read failed", "error", err)
+	}
 	enrichOut := newPyObj()
 	for _, k := range []string{"pending", "enriching", "done", "failed"} {
 		v, _ := enrichCounts.Get(k)

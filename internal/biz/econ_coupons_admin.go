@@ -464,10 +464,13 @@ func (s *Server) hAdminCouponUpdate(w http.ResponseWriter, r *http.Request, para
 	if v, present := fields["max_uses"]; present && v != nil {
 		mu, _ := v.(int64)
 		var activeUse int64
-		_ = s.pool.QueryRow(ctx,
+		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM coupon_usages
 			 WHERE coupon_id = $1 AND status IN ('reserved', 'consumed')`,
-			couponID).Scan(&activeUse)
+			couponID).Scan(&activeUse); err != nil {
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
 		if mu != 0 && mu < activeUse {
 			writeDetail(w, http.StatusBadRequest,
 				fmt.Sprintf("该券已有 %d 次占用（含未支付订单），总次数不能低于这个数", activeUse))
@@ -556,8 +559,11 @@ func (s *Server) hAdminCouponDelete(w http.ResponseWriter, r *http.Request, para
 		return
 	}
 	var code *string
-	_ = s.pool.QueryRow(ctx,
-		`SELECT code FROM coupon_codes WHERE id = $1`, couponID).Scan(&code)
+	if err := s.pool.QueryRow(ctx,
+		`SELECT code FROM coupon_codes WHERE id = $1`, couponID).Scan(&code); err != nil && err != pgx.ErrNoRows {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if code == nil {
 		writeDetail(w, http.StatusNotFound, "优惠券不存在")
 		return

@@ -469,11 +469,13 @@ func (s *Server) hAdminLoginLogs(w http.ResponseWriter, r *http.Request, _ map[s
 	rows.Close()
 	since := webauth.NowWall().Add(-24 * time.Hour)
 	var failed24, risk24 int64
-	_ = s.pool.QueryRow(ctx, `
+	if err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*) FILTER (WHERE success IS FALSE AND created_at >= $1),
 		  COUNT(*) FILTER (WHERE reason IN ('device_limit', 'decoy_code')
 		    AND created_at >= $1)
-		FROM login_logs`, since).Scan(&failed24, &risk24)
+		FROM login_logs`, since).Scan(&failed24, &risk24); err != nil {
+		s.log.Warn("login summary counts read failed", "error", err)
+	}
 	summary := newPyObj()
 	summary.Set("failed_24h", failed24)
 	summary.Set("risk_24h", risk24)
@@ -773,13 +775,15 @@ func (s *Server) hAdminShareGuardGet(w http.ResponseWriter, r *http.Request, _ m
 	}
 	since := webauth.NowWall().Add(-24 * time.Hour)
 	var travel24, conc24, enforced24 int64
-	_ = s.pool.QueryRow(ctx, `
+	if err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*) FILTER (WHERE kind = 'travel'),
 		  COUNT(*) FILTER (WHERE kind = 'concurrent'),
 		  COUNT(*) FILTER (WHERE action = 'enforce')
 		FROM share_guard_events
 		WHERE is_baseline IS FALSE AND created_at >= $1`, since).Scan(
-		&travel24, &conc24, &enforced24)
+		&travel24, &conc24, &enforced24); err != nil {
+		s.log.Warn("share guard summary counts read failed", "error", err)
+	}
 	summary := newPyObj()
 	summary.Set("total", total)
 	summary.Set("travel_24h", travel24)

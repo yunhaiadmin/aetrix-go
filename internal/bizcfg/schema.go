@@ -638,6 +638,7 @@ var Schemas = map[string]map[string]Spec{
 		"wallet_topup_cny_rate":               FloatSpec(0.0001, 1000000),
 		"wallet_topup_rate_buffer_pct":        IntSpec(0, 100),
 		"wallet_topup_rate_manual_override":   BoolSpec(),
+		"wallet_topup_rate_max_stale_hours":   IntSpec(1, 8760),
 		"wallet_invite_rebate_percent":        IntSpec(0, 100),
 		"wallet_invite_rebate_cap":            IntSpec(0, 1000000000),
 		"wallet_invite_rebate_mode":           EnumSpec("tiered", "flat"),

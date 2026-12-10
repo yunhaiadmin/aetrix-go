@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/yunhaiadmin/aetrix-go/internal/mountcreds"
 	seeksvc "github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -1777,7 +1778,9 @@ func (s *Server) mountsHealth(ctx context.Context, realmID int64) (*PyObj, error
 	}
 	node := s.playbackNodeForRealm(ctx, realmID)
 	var slug string
-	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(slug,'') FROM server_realms WHERE id = $1`, realmID).Scan(&slug)
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(slug,'') FROM server_realms WHERE id = $1`, realmID).Scan(&slug); err != nil {
+		s.log.Warn("mounts health realm slug read failed", "error", err)
+	}
 	unreachable := []any{}
 	if node == "ea" {
 		for _, item := range failedItems {
@@ -2056,7 +2059,10 @@ func (s *Server) hCreateMount(w http.ResponseWriter, r *http.Request, _ map[stri
 		return
 	}
 	var dup int
-	_ = s.pool.QueryRow(ctx, `SELECT 1 FROM storage_mounts WHERE name = $1`, name).Scan(&dup)
+	if err := s.pool.QueryRow(ctx, `SELECT 1 FROM storage_mounts WHERE name = $1`, name).Scan(&dup); err != nil && err != pgx.ErrNoRows {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	if dup == 1 {
 		writeDetail(w, http.StatusBadRequest, "挂载名称已存在: "+name)
 		return
@@ -2167,8 +2173,11 @@ func (s *Server) hUpdateMount(w http.ResponseWriter, r *http.Request, params map
 			return
 		}
 		var dup int
-		_ = s.pool.QueryRow(ctx,
-			`SELECT 1 FROM storage_mounts WHERE name = $1 AND id != $2`, name, mountID).Scan(&dup)
+		if err := s.pool.QueryRow(ctx,
+			`SELECT 1 FROM storage_mounts WHERE name = $1 AND id != $2`, name, mountID).Scan(&dup); err != nil && err != pgx.ErrNoRows {
+			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
 		if dup == 1 {
 			writeDetail(w, http.StatusBadRequest, "挂载名称已存在: "+name)
 			return
