@@ -177,6 +177,10 @@ type itemsSegments struct {
 	PageMs        int64
 	PageRows      int
 	TotalMs       int64
+	// Shape 是 C0 形态键（普通分支）：类型集/排序键/方向/
+	// Recursive/ParentId 有无/各过滤维度有无，只记形态，不记
+	// 用户身份、不记具体参数值（见 itemsShape）。
+	Shape string
 }
 
 // logItemsSegments 打一行 H2 分段日志（合法 JSON，带 request_id）。
@@ -188,6 +192,112 @@ func (s *Server) logItemsSegments(ctx context.Context, seg itemsSegments) {
 		"dedup_ms", seg.DedupMs, "dedup_in", seg.DedupIn, "dedup_out", seg.DedupOut,
 		"page_ms", seg.PageMs, "page_rows", seg.PageRows,
 		"total_ms", seg.TotalMs,
+	}
+	if seg.Shape != "" {
+		args = append(args, "shape", seg.Shape)
+	}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		args = append(args, "request_id", rid)
+	}
+	s.log.Info("items segments", args...)
+}
+
+// itemsShapeInput 是普通分支分段日志 shape 键的输入：只含已解析的
+// 请求形态维度，不含任何用户身份与具体参数值。ParentId 只记有无与
+// 种类（none/library/other），不记其值。
+type itemsShapeInput struct {
+	explicitTypes bool
+	mappedTypes   []string // mapTypes(includeTypes) 的结果（显式类型时）
+	recursive     bool
+	sortBy        []string
+	desc          bool
+	hasParent     bool
+	projLib       bool // projLibID != nil：ParentId 命中普通库
+	facet         bool // 任一 facet 过滤（Genres/StudioIds/Years/OfficialRatings/Tags）在位
+	userFilter    bool // 任一用户态过滤（Filters/IsFavorite/IsPlayed/IsUnplayed/IsResumable）在位
+	hasIDs        bool
+	provider      bool // 可映射的提供方过滤或 HasAnyProviderId=true 在位
+	exclude       bool
+	scoped        bool // allowed != nil：限可见范围用户
+	dynamic       bool // 动态库联结或动态排序在位
+}
+
+// itemsShape 把请求形态压成一条定长字符串（分号分隔的 key=value，
+// 键序固定，便于日志聚合时按 C 形态直测占比）：
+//
+//	types=movie,series;sort=sortname;dir=asc;recursive=true;parent=none;
+//	facet=false;userfilter=false;ids=false;provider=false;exclude=false;
+//	scoped=false;dynamic=false
+//
+// 类型集口径与 queryItems 的条件生成一致：显式类型取映射后集合
+// （排序＋去重，Movie,Series 与 Series,Movie 同值）；无显式类型
+// 时递归即全类型、非递归默认 movie,series。排序键小写化、去空，
+// 空则回落 sortname（与 orderCols 缺省一致）。
+func itemsShape(in itemsShapeInput) string {
+	types := ""
+	switch {
+	case in.explicitTypes:
+		seen := map[string]bool{}
+		var ts []string
+		for _, t := range in.mappedTypes {
+			t = strings.ToLower(strings.TrimSpace(t))
+			if t == "" || seen[t] {
+				continue
+			}
+			seen[t] = true
+			ts = append(ts, t)
+		}
+		sort.Strings(ts)
+		types = strings.Join(ts, ",")
+	case in.recursive:
+		types = "all"
+	default:
+		types = "movie,series"
+	}
+	var sorts []string
+	for _, k := range in.sortBy {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k != "" {
+			sorts = append(sorts, k)
+		}
+	}
+	if len(sorts) == 0 {
+		sorts = []string{"sortname"}
+	}
+	dir := "asc"
+	if in.desc {
+		dir = "desc"
+	}
+	parent := "none"
+	if in.hasParent {
+		parent = "other"
+		if in.projLib {
+			parent = "library"
+		}
+	}
+	return "types=" + types +
+		";sort=" + strings.Join(sorts, ",") +
+		";dir=" + dir +
+		";recursive=" + strconv.FormatBool(in.recursive) +
+		";parent=" + parent +
+		";facet=" + strconv.FormatBool(in.facet) +
+		";userfilter=" + strconv.FormatBool(in.userFilter) +
+		";ids=" + strconv.FormatBool(in.hasIDs) +
+		";provider=" + strconv.FormatBool(in.provider) +
+		";exclude=" + strconv.FormatBool(in.exclude) +
+		";scoped=" + strconv.FormatBool(in.scoped) +
+		";dynamic=" + strconv.FormatBool(in.dynamic)
+}
+
+// logProjectionSegments 打一行投影分支分段日志（C2 的 projection-c
+// 读分支将按此口径调用；C0 只定义口径、不建读分支）。
+// 与普通分支共用 "items segments" 消息，便于同一口径聚合；只含
+// total_ms 与页行数，不含候选/去重字段（投影读法无此两段，
+// 零值会误导聚合，故不出现）。
+func (s *Server) logProjectionSegments(ctx context.Context, branch string, totalMs int64, pageRows int) {
+	args := []any{
+		"branch", branch,
+		"total_ms", totalMs, "page_rows", pageRows,
 	}
 	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
 		args = append(args, "request_id", rid)
@@ -943,12 +1053,32 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	}
 	res := buildResult(page, total, hasMore)
 	s.fillListMediaSources(ctx, r, user, dc, res)
+	// C0 形态键：普通分支分段日志带 shape，供 C 形态 24 小时
+	// 占比直测（计划 §3.3 的 70% 是分桶推断，以此实测修正）。
+	shape := itemsShape(itemsShapeInput{
+		explicitTypes: explicitTypes,
+		mappedTypes:   mapTypes(includeTypes),
+		recursive:     recursive,
+		sortBy:        sortBy,
+		desc:          desc,
+		hasParent:     hasParent,
+		projLib:       projLibID != nil,
+		facet: len(genreNames) > 0 || len(studioNames) > 0 || len(yearValues) > 0 ||
+			len(ratingValues) > 0 || len(tagNames) > 0,
+		userFilter: len(filters) > 0,
+		hasIDs:     len(ids) > 0,
+		provider:   hasProv || strings.ToLower(qget(r, "HasAnyProviderId")) == "true",
+		exclude:    len(excludeTypes) > 0 && excludeTypes[0] != "",
+		scoped:     allowed != nil,
+		dynamic:    dynamicJoin != "" || dynamicRankOrder,
+	})
 	s.logItemsSegments(ctx, itemsSegments{
 		Branch:      "ordinary",
 		CandidateMs: candidateMs, CandidateRows: len(cands),
 		DedupMs: dedupMs, DedupIn: len(cands), DedupOut: len(primaryIDs),
 		PageMs: time.Since(pageT0).Milliseconds(), PageRows: len(page),
 		TotalMs: time.Since(segStart).Milliseconds(),
+		Shape:   shape,
 	})
 	return res, nil
 }
