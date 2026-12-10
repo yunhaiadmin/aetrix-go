@@ -11,7 +11,7 @@
  * 选版本 + 选线路，开始播放默认进网页播放器 /watch、第三方播放器保留），
  * 海报卡只进详情页、不挂播放入口。
  */
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { Clapperboard, Play, Trash2 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
@@ -645,6 +645,14 @@ function scrollToTop() {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
+/* 左下悬浮钮只在滚出一段后出现（2026-12-11 用户截图：常驻会压住首屏
+   下一集副标题“下一集 ·”前缀；回到顶部在顶部本就无意义）。
+   阈值与日历页回到顶部（ChaseCalendarView showTop）同口径：scrollY > 600。 */
+const showFab = ref(false)
+function onWindowScroll() {
+  showFab.value = window.scrollY > 600
+}
+
 function reloadAll() {
   void load()
 }
@@ -841,6 +849,14 @@ onMounted(() => {
   } else {
     void load()
   }
+
+  /* 悬浮钮显隐跟随滚动（见 onWindowScroll；卸载时摘掉监听） */
+  onWindowScroll()
+  window.addEventListener('scroll', onWindowScroll, { passive: true })
+})
+
+onUnmounted(() => {
+  window.removeEventListener('scroll', onWindowScroll)
 })
 
 /* 保活切回：数据还新鲜（< 5 分钟）就不重拉；过期才静默刷新，不闪占位 */
@@ -1067,10 +1083,13 @@ onActivated(() => {
          功能按站内现有口径定为回到顶部（同 LibraryBrowseView「回到顶部」
          幽灵钮的 window.scrollTo 平滑回顶）。放 AxPullRefresh 外面：
          其 .ax-pull__body 有 will-change: transform，会把 fixed 按钮的
-         定位基准吸到容器上；放外面才相对视口固定。仅移动端显示。 -->
+         定位基准吸到容器上；放外面才相对视口固定。仅移动端显示。
+         2026-12-11：顶部常驻会压住首屏下一集副标题，改为滚出 600px 后
+         才出现（同日历页 showTop 口径），顶部不出现。 -->
     <button
       type="button"
       class="sl-fab"
+      :class="{ 'sl-fab--show': showFab }"
       aria-label="回到顶部"
       title="回到顶部"
       @click="scrollToTop"
@@ -1310,7 +1329,10 @@ onActivated(() => {
   /* 左下悬浮钮（补遗14）：56×56 圆钮，与右上搜索钮同尺寸；pill 玻璃底
      （与 DetailTopPill 同口径：--ax-s-pill-border / --ax-s-pill-bg /
      --ax-glass-filter）；底坞高约 58、底距 safe+10，钮底 safe+80 避开底坞；
-     z-index 64 在底坞 65 与搜索弹窗 70 之下 */
+     z-index 64 在底坞 65 与搜索弹窗 70 之下。
+     2026-12-11：默认隐藏，只在滚出 600px 后出现（showFab，见脚本
+     onWindowScroll；阈值与日历页 showTop 同口径），顶部不压首屏内容；
+     显隐形态同日历页 .cal-top（淡入＋上浮 8px）。 */
   .sl-fab {
     position: fixed;
     left: 16px;
@@ -1330,6 +1352,17 @@ onActivated(() => {
     font-size: 24px;
     font-weight: var(--ax-fw-extrabold);
     cursor: pointer;
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition:
+      opacity 0.2s ease,
+      transform 0.2s ease;
+  }
+  .sl-fab--show {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
   }
 }
 </style>
