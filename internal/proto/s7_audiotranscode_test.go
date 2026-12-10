@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/period"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -339,9 +340,12 @@ func audioTranscodeTrafficServer(t *testing.T) *Server {
 }
 
 // audioTranscodeTrafficLocal 读某用户当日待刷账的 local 桶字节数。
+// 日键必须与生产 trafficNoteBytes 同口径（上海日期）：容器 TZ=UTC 时
+// 本地 time.Now().Format 会在北京时间 00:00–08:00 读到前一日键，
+// 与生产写入的上海日键错开一日，local 恒为 0（#239 CI 00:00 轮实证）。
 func audioTranscodeTrafficLocal(t *testing.T, s *Server, userID int64) int64 {
 	t.Helper()
-	day := time.Now().Format("2006-01-02")
+	day := time.Now().In(period.Location()).Format("2006-01-02")
 	s.s7.trafficMu.Lock()
 	defer s.s7.trafficMu.Unlock()
 	cell := s.s7.trafficPending[trafficKey{UserID: userID, Day: day}]
