@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/period"
 )
 
 // 本文件是流量读面（api/traffic.py GET + traffic_quota.py 汇总口径）。
@@ -21,30 +23,11 @@ func (s *Server) trafficConfigInt(ctx context.Context, key string) *int64 {
 	return &n
 }
 
-// periodBounds 对齐 traffic_quota.period_bounds（锚点日逐月滚动、
-// 钳月末）。入出均为日期（零点墙钟）。
+// periodBounds 是 period.Bounds 的包内别名（批 8b 统一口径；旧实现
+// 用 time.UTC、与门禁口径打架，已删）。保留本别名只因 currentPeriod
+// 与 teamPeriodOf 直接调用它；计算只在 internal/period 一处。
 func periodBounds(anchorDay int, ref time.Time) (time.Time, time.Time) {
-	anchorInMonth := func(year int, month time.Month) time.Time {
-		last := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
-		d := anchorDay
-		if d > last {
-			d = last
-		}
-		return time.Date(year, month, d, 0, 0, 0, 0, time.UTC)
-	}
-	cur := anchorInMonth(ref.Year(), ref.Month())
-	if cur.After(ref) {
-		year, month := ref.Year(), ref.Month()-1
-		if month == 0 {
-			year, month = year-1, time.December
-		}
-		cur = anchorInMonth(year, month)
-	}
-	year, month := cur.Year(), cur.Month()+1
-	if month == 13 {
-		year, month = year+1, time.January
-	}
-	return cur, anchorInMonth(year, month)
+	return period.Bounds(anchorDay, ref)
 }
 
 // currentPeriod 对齐 traffic_quota.current_period：回 (start, end)。
