@@ -1,5 +1,5 @@
 <template>
-  <PlayerSheet :open="open" :title="inRoom ? '' : '邀请朋友一起看'" @update:open="emit('update:open', $event)">
+  <PlayerSheet :open="open" :title="inRoom ? '' : joinCode ? '邀请朋友一起看' : '创建同看房间'" variant="together" @update:open="emit('update:open', $event)">
     <!-- 未进房 -->
     <template v-if="!inRoom">
       <template v-if="joinCode">
@@ -195,7 +195,10 @@ async function copyLink(): Promise<void> {
 }
 /* 邀请卡主钮（G-190）：彩虹描边长胶囊＋文字左对齐，配方与深色主钮同口径
    （深玻璃面＋ ::before mask 彩虹环切，texture-tokens-3） */
-.wt-create {
+/* 友站一起看创建钮约 290×43、文案左对齐、左内距约 17px
+   （研究 §2.5，2026-12-11 一律学友站）；双类选择器压过
+   后面的 .wt-primary（同级 50px 高） */
+.wt-primary.wt-create {
   position: relative;
   overflow: hidden;
   border: 1.5px solid transparent;
@@ -203,7 +206,8 @@ async function copyLink(): Promise<void> {
   background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
   color: #fff;
   text-align: left;
-  padding: 0 22px;
+  height: 43px;
+  padding: 0 17px;
 }
 /* 彩虹环切（texture-tokens-3）：彩虹只走 1.5px 细环（::before mask 环切），
    钮面只留玻璃层。 */

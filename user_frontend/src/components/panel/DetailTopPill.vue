@@ -36,6 +36,18 @@
         <Sun v-else :size="17" />
       </button>
       <span v-if="theme" class="dtp__sep" aria-hidden="true"></span>
+      <!-- 分享（友站 f_5s：详情页右上胶囊三钮 [亮度，分享，×]，2026-12-11
+           一律学友站；片库首页 menu 模式不加——友站帧是详情页） -->
+      <button
+        v-if="!menu"
+        type="button"
+        class="dtp__btn"
+        aria-label="分享"
+        @click="sharePage"
+      >
+        <Share :size="17" />
+      </button>
+      <span v-if="!menu" class="dtp__sep" aria-hidden="true"></span>
       <button
         type="button"
         class="dtp__btn dtp__btn--close"
@@ -81,7 +93,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, type ComputedRef, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Settings, Sun, X } from 'lucide-vue-next'
+import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Settings, Share, Sun, X } from 'lucide-vue-next'
 import { subscriptionApi } from '@/api'
 import { useUserStore } from '@/stores/user'
 
@@ -111,6 +123,25 @@ interface StreamThemeCtx {
     此时只保留关闭钮（不假造主题能力） */
 const theme = inject<StreamThemeCtx | null>('stream-theme', null)
 const isDark = computed(() => theme?.resolved.value === 'dark')
+
+/** 分享本页：优先系统分享面板，不支持时静默复制链接到剪贴板
+    （用户取消分享同样静默，不弹提示、不降级复制） */
+async function sharePage(): Promise<void> {
+  const url = location.href
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: document.title, url })
+    } catch {
+      /* 取消/失败均静默 */
+    }
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(url)
+  } catch {
+    /* 剪贴板不可用：静默 */
+  }
+}
 
 /* ---------- 用户菜单（menu 模式，片库首页） ---------- */
 const router = useRouter()

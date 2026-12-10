@@ -1,8 +1,9 @@
 // 详情页主钮三态测试（2026-11-18 参考站 差异定案 G-99）：
 // 运行：cd user_frontend && node tests/playButtonState.test.mjs
 // 定案（reports/参考站-gap-decisions-20261118.md G-99）：剧集主钮三态——
-//  ① 有未看完的续播点 →「立即播放」（弹层定位该集、起播带续播点；
-//     文案 2026-12-08 批 C 统一：resume 与 immediate 同为「立即播放」，
+//  ① 有未看完的续播点 →「续看」（弹层定位该集、起播带续播点；
+//     文案 2026-12-11 一律学友站：友站主钮为「续看 N%」，取代
+//     2026-12-08 批 C「resume 与 immediate 同为立即播放」旧统一；
 //     三态判定本身不变）；
 //  ② 无续播点但有下一未看集 →「播放下一集」（定位第一个未看集、从头播）；
 //  ③ 无观看记录或全看完 →「立即播放」（定位第一集）。
@@ -66,7 +67,7 @@ checkEq(
   kindOf({ isSeries: true, hasResumePoint: true, watchedCount: 3, totalCount: 10 }),
   'resume',
 )
-checkEq('S3 resume 文案「立即播放」（批 C 统一文案）', LABELS[kindOf({ isSeries: true, hasResumePoint: true, watchedCount: 3, totalCount: 10 })], '立即播放')
+checkEq('S3 resume 文案「续看」（2026-12-11 一律学友站）', LABELS[kindOf({ isSeries: true, hasResumePoint: true, watchedCount: 3, totalCount: 10 })], '续看')
 // ② 下一未看集：已看完 2 集、无续播点、后面有未看 → 播放下一集（定位第一个未看集）
 checkEq(
   'S4 已看完前 2 集且无续播点 → next',
@@ -115,10 +116,14 @@ check(
   'C3 已看计数走 UnplayedItemCount/RecursiveItemCount 口径',
   script.includes('UnplayedItemCount') && script.includes('RecursiveItemCount'),
 )
-check('C4 旧主钮长文案「上次看到第X季第X集」已删', !script.includes('上次看到第'))
+check(
+  'C4 续看 pill 用友站格式「上次看到第X季第X集 · 集名 N%」',
+  script.includes('上次看到第${e.season_number}季第${e.episode_number}集'),
+)
 check(
   'C5 主钮点击仍只开选集弹层（定位在弹层内现行口径）',
   mdv.includes('class="md-btn md-btn--play" @click="sheetOpen = true"'),
 )
+check('C6 playLabel 对 resume 态拼出「续看 N%」', script.includes('`续看 ${pct}%`'))
 
 console.log(`\n${passed} passed`)

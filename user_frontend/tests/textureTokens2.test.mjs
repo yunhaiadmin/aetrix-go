@@ -129,8 +129,8 @@ const landing = read('src/views/marketing/LandingView.vue')
 check('T5 LandingView .m-scrim 引深色遮罩档（背景＋滤镜）',
   /\.m-scrim\s*\{[^}]*background:\s*var\(--modal-scrim-dark\)[^}]*backdrop-filter:\s*var\(--modal-scrim-dark-filter\)/.test(landing))
 const psh = read('src/components/player/PlayerSheet.vue')
-check('T5 PlayerSheet 遮罩只换背景值、不加 blur（浮动气泡面）',
-  blockOf(psh, 'wp-sheet-root').includes('var(--modal-scrim-dark)') && !blockOf(psh, 'wp-sheet-root').includes('var(--modal-scrim-dark-filter)'))
+check('T5 PlayerSheet 根无遮罩（2026-12-11 一律学友站：友站弹层外不罩暗）',
+  blockOf(psh, 'wp-sheet-root').includes('background: transparent') && !blockOf(psh, 'wp-sheet-root').includes('var(--modal-scrim-dark)'))
 const psp = read('src/components/panel/PlayerSchemeSheet.vue')
 check('T5 选版本弹层浅色态引浅色遮罩档',
   blockOf(psp, 'psp-mask').includes('var(--modal-scrim-light)') && blockOf(psp, 'psp-mask').includes('var(--modal-scrim-light-filter)'))
@@ -155,12 +155,12 @@ check('T6 ui/Modal 入场动画段内 neo 时长清零（关闭钮 150ms 微交�
 check('T6 AxModal 仍为基准（fade .52s＋blur-in .56s＋ease-pop）',
   read('src/components/ax/AxModal.vue').includes('var(--ax-dur-fade)') && read('src/components/ax/AxModal.vue').includes('var(--ax-dur-blur-in)'))
 
-/* ---------- 大浮件圆角收齐 24（准备卡 20 除外） ---------- */
+/* ---------- 大浮件圆角收齐 24（准备卡 13 除外） ---------- */
 check('T7 选版本弹层 .psp-sheet 圆角 24',
   /border-radius:\s*24px/.test(blockOf(psp, 'psp-sheet')))
 check('T7 选版本弹层内无 28px 圆角', !psp.includes('border-radius: 28px'))
-check('T7 准备播放卡圆角 20 不动（#306 落定）',
-  /border-radius:\s*20px/.test(blockOf(read('src/views/WebPlayerView.vue'), 'wp-prep')))
+check('T7 准备播放卡圆角 13（2026-12-11 友站研究实测）',
+  /border-radius:\s*13px/.test(blockOf(read('src/views/WebPlayerView.vue'), 'wp-prep')))
 
 /* ---------- 彩虹钮分档与停点校准 ---------- */
 const btn = read('src/components/ax/AxButton.vue')

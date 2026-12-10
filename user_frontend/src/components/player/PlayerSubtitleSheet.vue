@@ -1,20 +1,25 @@
 <template>
-  <PlayerSheet :open="open" title="字幕" @update:open="emit('update:open', $event)">
+  <PlayerSheet :open="open" title="字幕" variant="subtitle" @update:open="emit('update:open', $event)">
     <div class="wp-seg" role="tablist" aria-label="字幕槽位">
       <button type="button" :class="{ on: slot === 'primary' }" @click="slot = 'primary'">主字幕</button>
       <button type="button" :class="{ on: slot === 'secondary' }" @click="slot = 'secondary'">副字幕</button>
     </div>
 
     <div class="wp-list">
-      <button type="button" class="wp-row" @click="pick(null)">
-        <span>关闭字幕</span>
-        <Check v-if="current === null" :size="17" class="wp-check" />
+      <button type="button" class="wp-row" :class="{ 'wp-row--current': current === null }" @click="pick(null)">
+        <!-- ✓ 在左（研究 L126；与下方轨道行同式，旧版 ✓ 在右） -->
+        <span class="wp-row-main">
+          <Check v-if="current === null" :size="17" class="wp-check" />
+          <span v-else class="wp-check-ph" />
+          关闭字幕
+        </span>
       </button>
       <button
         v-for="t in tracks"
         :key="t.index"
         type="button"
         class="wp-row"
+        :class="{ 'wp-row--current': current === t.index }"
         @click="pick(t.index)"
       >
         <span class="wp-row-main">
@@ -124,8 +129,10 @@ function bumpDelay(delta: number): void {
   cursor: pointer;
 }
 .wp-seg button.on {
-  background: rgba(255, 255, 255, 0.92);
-  color: #111;
+  /* 友站选中态为浅色玻璃 pill＋细边框（f_30s/f_60s），不是实白底黑字 */
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #fff;
   font-weight: 600;
 }
 .wp-list {
@@ -142,7 +149,7 @@ function bumpDelay(delta: number): void {
   border: none;
   background: transparent;
   color: #fff;
-  font-size: 15px;
+  font-size: 16px;
   text-align: left;
   padding: 11px 10px;
   border-radius: 12px;
@@ -150,6 +157,11 @@ function bumpDelay(delta: number): void {
 }
 .wp-row:hover {
   background: rgba(255, 255, 255, 0.06);
+}
+/* 选中行玻璃 pill（友站 f_60s：选中行带浅色玻璃底＋细边） */
+.wp-row--current {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
 }
 .wp-row-main {
   display: flex;
@@ -165,11 +177,11 @@ function bumpDelay(delta: number): void {
   flex: none;
 }
 .wp-code {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 6px;
-  padding: 2px 6px;
+  /* 友站语言码为无边框素灰字（f_60s：MAY/CHI 为素字，13px、半透明） */
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.5);
+  border: none;
+  padding: 0;
 }
 .wp-empty {
   color: rgba(255, 255, 255, 0.45);
@@ -185,17 +197,21 @@ function bumpDelay(delta: number): void {
   color: rgba(255, 255, 255, 0.55);
   margin: 0 0 8px;
 }
+/* 延迟 stepper：单条轨道（与弹幕偏移同款，友站 f_60s） */
 .wp-stepper {
   display: flex;
   align-items: center;
-  gap: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 3px;
+  gap: 3px;
 }
 .wp-stepper button {
-  width: 44px;
+  flex: 1;
   height: 40px;
   border-radius: 999px;
   border: none;
-  background: rgba(255, 255, 255, 0.1);
+  background: transparent;
   color: #fff;
   font-size: 18px;
   cursor: pointer;
@@ -205,8 +221,5 @@ function bumpDelay(delta: number): void {
   text-align: center;
   font-size: 15px;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 999px;
-  padding: 10px 0;
 }
 </style>

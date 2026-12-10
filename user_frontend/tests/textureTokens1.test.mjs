@@ -8,9 +8,10 @@
 //     非骨架占位，不在翻转之列。
 //  #13/#14 播放器面：WebPlayerView 全部浮件收进 ax 四档玻璃令牌
 //     （navpill/pill/slab/float 的 *-filter＋*-shadow＋--ax-glass-d 底），
-//     不许再留裸写 backdrop-filter 数值与裸写玻璃底色。准备播放卡后经
-//     友站补测实测改口径（2026-11-18 下午）：近黑实底＋顶部渐变高光＋
-//     底部亮线＋圆角 20，仅保留 float 外阴影束，见 W11–W15。
+//     不许再留裸写 backdrop-filter 数值与裸写玻璃底色。准备播放卡与
+//     底部控制条后经友站研究改口径（2026-12-11 一律学友站）：准备卡
+//     改 #060407 实底＋统一细边＋圆角 13（高光/亮线摘除，见 W11–W15），
+//     控制条改 #060409 实底＋圆角 22（摘 slab filter，见 W8）。
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -108,18 +109,19 @@ check('W4 一起看钮引 pill 档玻璃', blockOf('wp-together').includes('var(
 check('W5 锁屏钮引 pill 档玻璃', blockOf('wp-lock').includes('var(--ax-glass-pill-filter)'))
 check('W6 中央开始钮引 slab 档玻璃', blockOf('wp-start-main').includes('var(--ax-glass-slab-filter)'))
 check('W7 信息叠显引 pill 档玻璃', blockOf('wp-info-overlay').includes('var(--ax-glass-pill-filter)'))
-check('W8 底部控制条引 slab 档玻璃（filter＋shadow）',
-  blockOf('wp-bar').includes('var(--ax-glass-slab-filter)') && blockOf('wp-bar').includes('var(--ax-glass-slab-shadow)'))
+check('W8 底部控制条实底 #060409＋slab 外阴影束（实底下摘 slab filter）',
+  blockOf('wp-bar').includes('#060409') && blockOf('wp-bar').includes('var(--ax-glass-slab-shadow)') &&
+  !blockOf('wp-bar').includes('var(--ax-glass-slab-filter)') && !blockOf('wp-bar').includes('backdrop-filter'))
 check('W9 弹幕发送行引 slab 档玻璃', blockOf('wp-dm-send').includes('var(--ax-glass-slab-filter)'))
 check('W10 吐司引 pill 档玻璃', blockOf('wp-toast').includes('var(--ax-glass-pill-filter)'))
 const prep = blockOf('wp-prep')
-check('W11 准备播放卡近黑实底＋float 外阴影束保留（不再引 --ax-glass-d 透底）',
-  prep.includes('rgba(10, 10, 13, 0.96)') && prep.includes('var(--ax-glass-float-shadow)') && !prep.includes('var(--ax-glass-d)'))
-check('W12 准备播放卡圆角 20（友站补测实测）', /border-radius:\s*20px/.test(prep))
-check('W13 准备播放卡顶部渐变高光（自上而下衰减）',
-  /linear-gradient\(180deg,\s*rgba\(255, 255, 255,/.test(prep))
-check('W14 准备播放卡底部亮线（底边色亮于其余边）',
-  /border-bottom-color:\s*rgba\(255, 255, 255, 0\.3\)/.test(prep))
+check('W11 准备播放卡实底 #060407＋float 外阴影束保留（不再引 --ax-glass-d 透底）',
+  prep.includes('#060407') && prep.includes('var(--ax-glass-float-shadow)') && !prep.includes('var(--ax-glass-d)'))
+check('W12 准备播放卡圆角 13（2026-12-11 友站研究实测）', /border-radius:\s*13px/.test(prep))
+check('W13 准备播放卡无顶部渐变高光（平底，2026-12-11 一律学友站）',
+  !/linear-gradient/.test(prep))
+check('W14 准备播放卡边框统一（无特殊底边色，2026-12-11 一律学友站）',
+  !/border-bottom-color/.test(prep) && /border:\s*1px solid rgba\(255, 255, 255, 0\.14\)/.test(prep))
 check('W15 准备播放卡实底下摘除 backdrop-filter（无视觉作用）',
   !prep.includes('backdrop-filter'))
 

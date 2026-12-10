@@ -18,6 +18,8 @@
       @click="onVideoTap"
       @loadedmetadata="onLoadedMetadata"
       @canplay="onCanPlay"
+      @waiting="onVideoWaiting"
+      @playing="onVideoPlaying"
       @timeupdate="onTimeUpdate"
       @play="onPlayEvent"
       @pause="onPauseEvent"
@@ -45,7 +47,7 @@
         :key="f.key"
         class="wp-dm-item"
         :style="{
-          top: `${f.lane * 12.5}%`,
+          top: `${(f.lane * 100) / DM_LANES}%`,
           animationDuration: `${f.duration}s`,
           fontSize: `${f.sizePx}px`,
           opacity: danmaku.opacity / 100,
@@ -53,11 +55,10 @@
       >{{ f.text }}</span>
     </div>
 
-    <!-- 顶部栏：返回钮 + 标题 + 一起看（差距 #1/#2，2026-11-26 皮肤重做
-         以友站实拍 d-01/d-03/m-01/m-03 校正）：标题在位时返回是 Ø40 玻
-         璃圆钮、标题以 14px 白字并列于钮右（剧集为「剧名 S1E1 · 集名」、
-         电影为片名，单行截断）；标题未载入（displayTitle 为空）时手机
-         退回「← 返回」文字胶囊、桌面只留圆钮。 -->
+    <!-- 顶部栏：返回钮 + 标题 + 一起看（2026-12-11 一律学友站）：
+         标题只在播放中出现（返回是 Ø43 玻璃圆钮、标题 14px 白字并列
+         于钮右，剧集为「剧名 S1E1 · 集名」、电影为片名，单行截断）；
+         未开始/准备态退回「← 返回」文字胶囊、无标题。 -->
     <header v-show="chromeVisible" class="wp-top">
       <div class="wp-top-left">
         <button
@@ -97,26 +98,31 @@
     <div v-if="phase === 'idle'" class="wp-center">
       <!-- 桌面端：大圆形彩虹环播放键（Check 批 C #17；直径 112px 为设计
            取值，报告未给参考圆键实测直径，不冒充实测值）。圆环内只放
-           播放三角；下方文案沿用同一份“播放/开始播放”逻辑（resumeSeconds
-           > 5 时为“播放”，否则“开始播放”），“重启”仍为独立小钮，
+           播放三角；下方文案沿用同一份“继续播放/开始播放”逻辑
+           （resumeSeconds > 5 时为“继续播放”，否则“开始播放”，
+           2026-12-11 友站 f_10s），“从头播放”仍为独立小钮，
            行为与状态机一律不动 -->
-      <button type="button" class="wp-start-ring" @click="start(false)" :aria-label="resumeSeconds > 5 ? '播放' : '开始播放'">
+      <button type="button" class="wp-start-ring" @click="start(false)" :aria-label="resumeSeconds > 5 ? '继续播放' : '开始播放'">
         <span class="wp-start-core">
           <Play :size="44" class="wp-start-icon" />
         </span>
       </button>
-      <span class="wp-start-label" aria-hidden="true">{{ resumeSeconds > 5 ? '播放' : '开始播放' }}</span>
-      <button v-if="resumeSeconds > 5" type="button" class="wp-start-restart-text" @click="start(true)">重启</button>
-      <!-- 移动端：保留横向彩虹边开始胶囊 -->
-      <div class="wp-start-pill">
-        <button type="button" class="wp-start-main" @click="start(false)">
-          <Play :size="19" class="wp-start-icon" />
-          <span>{{ resumeSeconds > 5 ? '播放' : '开始播放' }}</span>
+      <span class="wp-start-label" aria-hidden="true">{{ resumeSeconds > 5 ? '继续播放' : '开始播放' }}</span>
+      <button v-if="resumeSeconds > 5" type="button" class="wp-start-restart-text" @click="start(true)">从头播放</button>
+      <!-- 移动端：上下双钮（友站 f_10s，2026-12-11 一律学友站）——
+           上为彩虹边「继续播放/开始播放」胶囊（157×46），下为深色
+           「从头播放」胶囊（119×42），取代旧的横向分段胶囊 -->
+      <div class="wp-start-stack">
+        <div class="wp-start-pill">
+          <button type="button" class="wp-start-main" @click="start(false)">
+            <Play :size="19" class="wp-start-icon" />
+            <span>{{ resumeSeconds > 5 ? '继续播放' : '开始播放' }}</span>
+          </button>
+        </div>
+        <button v-if="resumeSeconds > 5" type="button" class="wp-start-restart" @click="start(true)">
+          <RotateCcw :size="16" />
+          <span>从头播放</span>
         </button>
-        <template v-if="resumeSeconds > 5">
-          <span class="wp-start-div" />
-          <button type="button" class="wp-start-restart" @click="start(true)">重启</button>
-        </template>
       </div>
     </div>
 
@@ -143,7 +149,7 @@
     <div v-if="phase === 'preparing'" class="wp-prep-wrap">
       <div class="wp-prep" role="status">
         <div class="wp-prep-head">
-          <LoaderCircle :size="19" class="wp-spin" />
+          <LoaderCircle :size="20" class="wp-spin" />
           <strong>准备播放</strong>
         </div>
         <p v-if="prepStatusText" class="wp-prep-step">{{ prepStatusText }}</p>
@@ -165,6 +171,18 @@
       <LoaderCircle :size="16" class="wp-spin" />
       <span>正在定位</span>
       <span v-if="seekGuardShort" class="wp-seeking-state">{{ seekGuardShort }}</span>
+    </div>
+
+    <!-- 缓冲转圈（友站加载态 14–18s 形态：白弧＋深色圆底，屏幕正中；
+         只在播放中数据断流时亮，准备态由准备卡承担、seek 由
+         「正在定位」承担，不叠加。软解路径无等价事件，未接线。） -->
+    <div
+      v-if="phase === 'playing' && buffering && !softSeeking && !nativeSeeking"
+      class="wp-buffering"
+      role="status"
+      aria-label="正在缓冲"
+    >
+      <LoaderCircle :size="24" class="wp-spin" />
     </div>
 
     <!-- 诊断区（seek 取证轮）：seeking 时常驻在胶囊下方，错误页另有一块 -->
@@ -230,42 +248,42 @@
         <div class="wp-bar-row">
           <div class="wp-bar-group">
             <button type="button" class="wp-icon" aria-label="上一集" :disabled="!prevEpisode" @click="goEpisode(prevEpisode)">
-              <SkipBack :size="20" />
+              <SkipBack :size="18" />
             </button>
             <button type="button" class="wp-icon" :class="{ 'wp-icon--locked': wtGuestLocked }" :aria-label="isPaused ? '播放' : '暂停'" @click="togglePlay">
-              <Play v-if="isPaused" :size="22" />
-              <Pause v-else :size="22" />
+              <Play v-if="isPaused" :size="20" />
+              <Pause v-else :size="20" />
             </button>
             <button type="button" class="wp-icon" aria-label="下一集" :disabled="!nextEpisode" @click="goEpisode(nextEpisode)">
-              <SkipForward :size="20" />
+              <SkipForward :size="18" />
             </button>
           </div>
           <div class="wp-bar-group">
+            <!-- 右组三钮（友站 f_20s/f_25s）：D 形弹幕钮、列表形字幕钮、
+                 齿轮设置钮；白圆底＝对应弹层正开着（不是功能开着），
+                 弹幕关时 D 字置灰。友站控制条无全屏钮（2026-12-11
+                 一律学友站，本批删全屏钮；小窗仍在设置弹层里）。 -->
             <button
               v-if="danmakuSiteOn"
               type="button"
               class="wp-icon wp-danmaku-btn"
-              :class="{ off: !danmaku.enabled, on: danmaku.enabled }"
+              :class="{ off: !danmaku.enabled, on: danmakuOpen }"
               aria-label="弹幕设置"
               @click="openDanmaku"
             >
-              <span class="wp-danmaku-txt">弹</span>
-              <span v-if="!danmaku.enabled" class="wp-danmaku-slash" />
+              <span class="wp-danmaku-txt">D</span>
             </button>
             <button
               type="button"
               class="wp-icon"
-              :class="{ on: primarySub !== null }"
+              :class="{ on: subtitleOpen }"
               aria-label="字幕"
               @click="openSubtitles"
             >
-              <Captions :size="20" />
+              <Captions :size="18" />
             </button>
-            <button type="button" class="wp-icon" aria-label="播放设置" @click="settingsOpen = true">
-              <Settings2 :size="20" />
-            </button>
-            <button type="button" class="wp-icon" aria-label="全屏" @click="toggleFullscreen">
-              <Maximize :size="19" />
+            <button type="button" class="wp-icon" :class="{ on: settingsOpen }" aria-label="播放设置" @click="settingsOpen = true">
+              <Settings :size="18" />
             </button>
           </div>
         </div>
@@ -401,10 +419,10 @@ import {
   LoaderCircle,
   Lock,
   LockOpen,
-  Maximize,
   Pause,
   Play,
-  Settings2,
+  RotateCcw,
+  Settings,
   SkipBack,
   SkipForward,
   TriangleAlert,
@@ -535,7 +553,8 @@ const RISKY_CONTAINERS = new Set(['mkv', 'avi', 'wmv', 'flv', 'rmvb', 'asf', 'ts
 // 放函数体外靠后会 TDZ（loadDanmaku 在 setup 前段就被调用）。
 const DANMAKU_DEFAULTS: DanmakuSettings = {
   enabled: true,
-  area: 'full',
+  // 默认显示区域“上半屏”（研究 §3/§5：友站默认上半屏；旧 'full' 为本站自定）
+  area: 'half',
   opacity: 100,
   fontSize: 'medium',
   density: 'standard',
@@ -589,6 +608,10 @@ const softSeeking = ref(false)
  * softSeeking 共用同一枚「正在定位」胶囊（第五轮：原生路径此前
  * 没有任何 seek 看门狗，冷段卡住就是静默冻结） */
 const nativeSeeking = ref(false)
+/** 播放中数据断流（原生 video 'waiting' 事件）：模板据此亮中央
+ * 缓冲转圈（友站加载态形态，白弧＋深色圆底）；'playing'/
+ * canplay/暂停/播完即灭。软解路径无等价事件，未接线。 */
+const buffering = ref(false)
 /** 看门狗状态串（写到 .wp-root 的 data-seek-guard）：复测直接读
  * DOM 即可定案看门狗走到了哪一步，不用打开控制台抓日志 */
 const seekGuardState = ref('idle')
@@ -1037,18 +1060,25 @@ const displayTitle = computed(() => {
   return it.Name
 })
 
-/** 顶栏标题是否在位（差距 #1/#2，2026-11-26 皮肤重做）：displayTitle
-    非空时返回钮收成 Ø40 圆钮、标题并列于钮右；为空（元数据未载入）
-    时手机退回「← 返回」文字胶囊、桌面只留圆钮 */
-const hasTopTitle = computed(() => displayTitle.value !== '')
+/** 顶栏标题是否在位（2026-12-11 友站录屏 f_10s/f_20s：一律学友站——
+    标题只在播放中出现（圆钮 Ø43＋14px 标题并列）；未开始/准备态
+    （idle/preparing）顶栏只有「← 返回」文字胶囊＋一起看，无标题。
+    displayTitle 为空（元数据未载入）时同样退回文字胶囊。 */
+const hasTopTitle = computed(() => phase.value === 'playing' && displayTitle.value !== '')
 
 const episodeLine = computed(() => {
   const it = item.value
-  if (!it || it.Type !== 'Episode') return ''
-  const s = it.ParentIndexNumber
-  const e = it.IndexNumber
-  if (s == null || e == null) return it.Name
-  return `第${s}季第${e}集 · ${it.Name}`
+  if (!it) return ''
+  /* 友站 f_10s 左下小行（2026-12-11）：「剧集 · 45 分钟 · 从 0:35 继续」——
+     类型 · 片长 · 续播点，不重复集名（集名由下方大标题承担）。
+     无续播点时只剩「类型 · 片长」；电影同式（「电影 · 片长」）。 */
+  const durSec = ticksToSeconds(it.RunTimeTicks)
+  const dur = durSec > 0 ? ` · ${Math.round(durSec / 60)} 分钟` : ''
+  const kind = it.Type === 'Episode' ? '剧集' : '电影'
+  if (resumeSeconds.value > 5) {
+    return `${kind}${dur} · 从 ${formatClock(resumeSeconds.value)} 继续`
+  }
+  return `${kind}${dur}`
 })
 
 const resumeSeconds = computed(() => {
@@ -1122,7 +1152,12 @@ const progressPermille = computed(() => {
 })
 const progressBackground = computed(() => {
   const p = progressPermille.value / 10
-  return `linear-gradient(90deg, #fff ${p}%, rgba(255,255,255,.33) ${p}%)`
+  /* 友站进度条专节（2026-12-11）：轨道视觉高 4.3 CSS px、未播段
+     #302E33、已播段白。输入框本身在手机上保持 23px 高作触摸热区，
+     渐变以 center / 100% 4px 画成 4px 细轨（桌面输入框高即 4px，
+     同值正好填满）；已播段颜色录屏未量出（占比太小全被滑块盖住），
+     沿用现行白色。 */
+  return `linear-gradient(90deg, #fff ${p}%, #302E33 ${p}%) center / 100% 4px no-repeat`
 })
 
 const subtitleTracks = computed<SubtitleTrackOption[]>(() => {
@@ -2111,7 +2146,14 @@ function onLoadedMetadata(): void {
   duration.value = Number.isFinite(d) && d > 0 ? d : ticksToSeconds(item.value?.RunTimeTicks)
   if (phase.value === 'preparing') prepStepIndex.value = 3
 }
+function onVideoWaiting(): void {
+  buffering.value = true
+}
+function onVideoPlaying(): void {
+  buffering.value = false
+}
 function onCanPlay(): void {
+  buffering.value = false
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
@@ -2132,6 +2174,7 @@ function onTimeUpdate(): void {
   currentTime.value = v.currentTime || 0
 }
 function onPlayEvent(): void {
+  buffering.value = false
   nativeDriver?.notifyPlay()
   nativePausedAt = null
   isPaused.value = false
@@ -2139,6 +2182,7 @@ function onPlayEvent(): void {
   wtBroadcast('play')
 }
 function onPauseEvent(): void {
+  buffering.value = false
   nativeDriver?.notifyPause()
   nativePausedAt = Date.now()
   isPaused.value = true
@@ -2146,6 +2190,7 @@ function onPauseEvent(): void {
   wtBroadcast('pause')
 }
 function onEnded(): void {
+  buffering.value = false
   sendStopped()
   if (autoPlayNext.value && nextEpisode.value) {
     showToast('已播完，自动接下一集')
@@ -2357,11 +2402,6 @@ function toggleLock(): void {
   controlsVisible.value = !locked.value
   if (!locked.value) pokeControls()
 }
-function toggleFullscreen(): void {
-  const root = videoEl.value?.closest('.wp-root') as HTMLElement | null
-  if (document.fullscreenElement) void document.exitFullscreen()
-  else if (root) void root.requestFullscreen?.()
-}
 function onDanmakuSettings(s: DanmakuSettings): void {
   danmaku.value = s
   persistDanmaku()
@@ -2369,10 +2409,16 @@ function onDanmakuSettings(s: DanmakuSettings): void {
 
 // ---------- 站内弹幕（拉取 / 冒出 / 发送） ----------
 
-const DM_FONT_PX = { small: 15, medium: 18, large: 22 } as const
+/* 友站弹幕字号（2026-12-11 研究 §3）：中档字形高约 21.7 CSS px、
+   字号推算约 24px；小/大两档录屏未量出，按既有比例（小/中 0.83、
+   大/中 1.22）锚定中档 24 换算，标为推算值。 */
+const DM_FONT_PX = { small: 20, medium: 24, large: 29 } as const
 const DM_DURATION_S = { slow: 13, standard: 10, fast: 7.5 } as const
 const DM_CAP = { low: 6, standard: 14, high: 26 } as const
-const DM_LANES = 8
+/* 弹幕行道：友站行距约 36 CSS px。半屏（默认区域，上半屏 422px）
+   下 12 道行距 ≈ 35px，与实测行距对上；全屏时行距约 70px
+   （录屏未量出）。 */
+const DM_LANES = 12
 /** 自己刚发的弹幕已手动冒出过，播放头走到点上时不要再冒第二遍 */
 const danmakuLocalPosted = new Set<number>()
 
@@ -2926,6 +2972,20 @@ onUnmounted(() => {
   overflow: hidden;
   font-family: inherit;
 }
+/* 中和全局 mobile.css 的老触控规则（≤768px 时 button/a 一律
+   min-height:44px）：播放器面按友站数值走（返回胶囊 35、锁钮 Ø43、
+   控制条图标 38、开始钮 46/42），不许被全局规则撑高。
+   同 StreamShell（片库面）与 PlayerSchemeSheet（.psp）口径。
+   播放器不在 StreamShell 内、选版本弹层 Teleport 到 body，
+   两处都拿不到 .stream-scope 的中和，必须在各自作用域里补。
+   注意：必须用 :deep()——scoped 编译会把 `.wp-root button` 编成
+   `button[data-v-本组件]`，只命中本模板的钮；弹层（子组件模板）的钮
+   带子组件自己的 hash，中和不到（Check 第二轮实证：一起看创建钮
+   仍被顶成 44px）；:deep() 之后才真正覆盖全部后代钮。 */
+.wp-root :deep(button),
+.wp-root :deep(a) {
+  min-height: 0;
+}
 .wp-idle-cursor {
   cursor: none;
 }
@@ -2991,7 +3051,8 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 12px;
   padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent);
+  /* 友站顶栏无渐隐罩（f_10s/f_20s：胶囊直接压在画面上），去渐变 */
+  background: transparent;
 }
 .wp-top-left {
   display: flex;
@@ -2999,20 +3060,19 @@ onUnmounted(() => {
   gap: 10px;
   min-width: 0;
 }
-/* 返回钮（差距 #1/#2，2026-11-26 皮肤重做以友站实拍校正）：标题未
-   载入时手机＝「← 返回」文字胶囊（高 40、圆角 20，与 .wp-together
-   同款玻璃：--ax-glass-d 底＋pill-filter＋pill-shadow、白字 14px）；
-   标题在位时（.wp-back--titled，双端）与桌面（≥768px）一样是 Ø40
-   玻璃圆钮，标题以 14px 白字并列于钮右（.wp-top-title，单行截断） */
+/* 返回钮（友站 f_10s/f_20s，2026-12-11）：文字胶囊高 35、圆角 18；
+   标题在位时（.wp-back--titled）为 Ø43 玻璃圆钮，标题以 14px 白字
+   并列于钮右；标题只在播放中出现（见 hasTopTitle），未开始/准备态
+   退回「← 返回」文字胶囊 */
 .wp-back {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 40px;
+  height: 35px;
   max-width: min(52vw, 320px);
   padding: 0 16px 0 10px;
-  border-radius: 20px;
+  border-radius: 18px;
   border: 1px solid var(--ax-glass-border);
   background: var(--ax-glass-d);
   backdrop-filter: var(--ax-glass-pill-filter);
@@ -3030,9 +3090,10 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 标题在位时的圆钮形态（双端）：宽 40、居中 chevron，与桌面圆钮同形 */
+/* 标题在位时的圆钮形态（双端）：Ø43、居中 chevron，与桌面圆钮同形 */
 .wp-back--titled {
-  width: 40px;
+  width: 43px;
+  height: 43px;
   padding: 0;
   border-radius: 50%;
   justify-content: center;
@@ -3052,9 +3113,10 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 40px;
+  /* 友站一起看胶囊约 79×35（研究 §2.2） */
+  height: 35px;
   padding: 0 16px;
-  border-radius: 20px;
+  border-radius: 18px;
   border: 1px solid var(--ax-glass-border);
   background: var(--ax-glass-d);
   backdrop-filter: var(--ax-glass-pill-filter);
@@ -3083,19 +3145,29 @@ onUnmounted(() => {
   gap: 12px;
   pointer-events: none;
 }
+/* 移动端上下双钮（友站 f_10s）：上彩虹胶囊 157×46、下深色胶囊
+   119×42，纵向居中、间距 12px */
+.wp-start-stack {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
 .wp-start-pill {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  height: 58px;
-  border-radius: 29px;
+  height: 46px;
+  border-radius: 23px;
   padding: 2px;
   background: var(--ax-rainbow, linear-gradient(135deg, #a4de91 0%, #3cdce7 10%, #f5c165 18%, #e8766f 26%, rgba(159, 177, 255, 0.28) 48%, rgba(157, 124, 195, 0.10) 70%, rgba(157, 124, 195, 0) 100%));
   box-shadow: var(--ax-glass-slab-shadow);
 }
-.wp-start-main,
-.wp-start-restart {
+.wp-start-main {
   height: 100%;
+  min-width: 157px;
+  justify-content: center;
   border: none;
   background: var(--ax-glass-btn-d);
   backdrop-filter: var(--ax-glass-slab-filter);
@@ -3107,26 +3179,27 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  border-radius: 21px;
+  padding: 0 24px;
 }
-.wp-start-main {
-  border-radius: 27px;
-  padding: 0 26px;
-}
-.wp-start-pill:has(.wp-start-restart) .wp-start-main {
-  border-radius: 27px 4px 4px 27px;
-  padding: 0 18px 0 24px;
-}
+/* 下钮「从头播放」：深色胶囊 119×42、细浅边、白字 15px */
 .wp-start-restart {
-  border-radius: 4px 27px 27px 4px;
-  padding: 0 22px 0 16px;
+  height: 42px;
+  min-width: 119px;
+  padding: 0 20px;
+  border-radius: 21px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: var(--ax-glass-pill-filter);
+  -webkit-backdrop-filter: var(--ax-glass-pill-filter);
+  color: #fff;
+  font-size: 15px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.85);
-}
-.wp-start-div {
-  width: 1px;
-  align-self: stretch;
-  margin: 10px 0;
-  background: rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 .wp-start-icon {
   fill: #fff;
@@ -3190,12 +3263,12 @@ onUnmounted(() => {
 }
 .wp-meta-title {
   margin: 0;
-  /* D1-09：标题用无衬线特粗，不用衬线 */
+  /* D1-09：标题用无衬线特粗，不用衬线；友站 f_10s 约 34px 粗体两行 */
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  font-size: 24px;
+  font-size: 34px;
   line-height: 1.25;
-  font-weight: 800;
+  font-weight: 700;
 }
 .wp-spec {
   position: absolute;
@@ -3311,16 +3384,17 @@ onUnmounted(() => {
 }
 .wp-prep {
   width: calc(100% - 40px);
-  max-width: 480px;
-  /* 近黑实底 α 0.96（原玻璃底再压深）＋首层顶部渐变高光（亮度自上而下衰减） */
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 45%),
-    rgba(10, 10, 13, 0.96);
-  border: 1px solid var(--ax-glass-border);
-  /* 底部亮线：底边色亮于其余三边（--ax-glass-border 为 0.14） */
-  border-bottom-color: rgba(255, 255, 255, 0.3);
-  border-radius: 20px;
-  padding: 16px 20px;
+  max-width: 348px;
+  /* 友站准备卡（研究 §2.2，约 348×137）：深色面板底 #060407＋细亮
+     边框、圆角 13，无顶部渐变高光、无底部亮线（2026-12-11 一律学友站；
+     旧 20px 圆角/高光/亮线为本站自加，见 textureTokens W11–W14 更新） */
+  background: #060407;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 13px;
+  /* 内边距 20px：卡总高须落到研究约 137（标题 22.1＋状态 20.3＋提示两行
+     37.2＋行距 16＋边框 2＋上下内边距 40 ＝ 137.6）；行距/字号已对上
+     研究值，余量只能落在内边距（内边距本身录屏未量出）。 */
+  padding: 20px 20px;
   box-shadow: var(--ax-glass-float-shadow);
 }
 .wp-prep-head {
@@ -3340,15 +3414,33 @@ onUnmounted(() => {
 }
 .wp-prep-step {
   margin: 9px 0 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.45;
-  color: rgba(255, 255, 255, 0.92);
+  color: rgba(255, 255, 255, 0.65);
 }
 .wp-prep-hint {
   margin: 7px 0 0;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.55;
   color: rgba(255, 255, 255, 0.45);
+}
+
+/* 缓冲转圈（友站加载态形态）：白弧＋深色圆底，屏幕正中 */
+.wp-buffering {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 16;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
 
 .wp-lock {
@@ -3357,8 +3449,9 @@ onUnmounted(() => {
   top: 50%;
   transform: translateY(-50%);
   z-index: 22;
-  width: 40px;
-  height: 40px;
+  /* 友站锁钮 Ø43（研究 §2.2） */
+  width: 43px;
+  height: 43px;
   border-radius: 50%;
   border: 1px solid var(--ax-glass-border);
   background: var(--ax-glass-d);
@@ -3379,12 +3472,16 @@ onUnmounted(() => {
   bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: 20;
   width: min(680px, calc(100% - 24px));
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: 20px;
-  padding: 10px 16px 12px;
-  backdrop-filter: var(--ax-glass-slab-filter);
-  -webkit-backdrop-filter: var(--ax-glass-slab-filter);
+  /* 友站控制条（研究 §2.2/§4，约 364×95）：实底 #060409＋细边、
+     圆角 22；实底下 backdrop 无视觉作用，摘除（textureTokens W8 更新） */
+  background: #060409;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 22px;
+  /* 条高推导（边框各 1px）：上 padding 11 ＋ 进度行 24（触摸热区高）＋
+     行距 9 ＋ 钮行 38 ＋ 下 padding 11 ＋ 边框 2 ＝ 95，对上研究 §3 的约 95；
+     轨中心到钮行中心 ＝ 12（进度行半高）＋ 9 ＋ 19（钮行半高）＝ 40，
+     对上研究 §4.1 的约 40 CSS px。 */
+  padding: 11px 16px 11px;
   box-shadow: var(--ax-glass-slab-shadow);
 }
 .wp-bar-progress {
@@ -3393,9 +3490,10 @@ onUnmounted(() => {
   gap: 10px;
 }
 .wp-time {
-  font-size: 12px;
+  /* 友站时间字号推算约 15–16px（研究 §4.1，字形高 11.4 CSS px） */
+  font-size: 15px;
   color: rgba(255, 255, 255, 0.8);
-  min-width: 38px;
+  min-width: 40px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -3405,22 +3503,26 @@ onUnmounted(() => {
   appearance: none;
   height: 4px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.33);
+  /* 未播段 #302E33（研究 §4.1）；JS 的 progressBackground 以
+     center / 100% 4px 把渐变画成 4px 细轨（手机输入框 23px 高
+     只作触摸热区），此处为 JS 未起前的同值兜底 */
+  background: #302E33 center / 100% 4px no-repeat;
   outline: none;
   cursor: pointer;
 }
 .wp-progress::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 13px;
-  height: 13px;
+  /* 友站滑块白圆 Ø12（研究 §4.1，#F3F2F7） */
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: #fff;
   border: none;
   box-shadow: var(--ax-shadow-thumb-d);
 }
 .wp-progress::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: #fff;
   border: none;
@@ -3434,7 +3536,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 6px;
+  /* 行距 9px：与 .wp-bar 上下 padding 11px 配合，条高 95、轨中心到钮行
+     中心 40（见 .wp-bar 注释推导；研究 §4.1）。 */
+  margin-top: 9px;
 }
 .wp-bar-group {
   display: flex;
@@ -3469,7 +3573,8 @@ onUnmounted(() => {
 .wp-icon:disabled:hover {
   background: transparent;
 }
-/* 激活态图标带圆底（照录屏：激活者白圆底黑图标） */
+/* 激活态图标带圆底（照录屏：激活者白圆底黑图标；白圆底＝对应弹层
+   正开着，见模板 :class 绑定） */
 .wp-icon.on {
   background: rgba(255, 255, 255, 0.92);
   color: #111;
@@ -3481,14 +3586,6 @@ onUnmounted(() => {
 }
 .wp-danmaku-btn.off {
   color: rgba(255, 255, 255, 0.45);
-}
-.wp-danmaku-slash {
-  position: absolute;
-  width: 22px;
-  height: 2px;
-  background: currentColor;
-  transform: rotate(-45deg);
-  border-radius: 1px;
 }
 
 /* 站内弹幕层：覆盖画面上部（area=half 时只占上半屏），不挡点击 */
@@ -3686,34 +3783,14 @@ onUnmounted(() => {
 }
 
 @media (max-width: 767px) {
-  /* 手机皮肤（2026-11-26 皮肤重做，实测值见 m-01/m-03）：控制条
-     加粗——进度条 23px pill、时间字 14px、图标钮 44px、激活白圆
-     48px；条高随之约 99px、一起看胶囊高 44px。桌面（d-03）现行
-     4px 轨 / 38px 钮 / 12px 时间已对，不动。 */
-  .wp-together {
-    height: 44px;
-  }
-  .wp-bar {
-    padding: 12px 16px 10px;
-  }
+  /* 手机皮肤（2026-12-11 一律学友站修订）：控制条按友站实测——
+     进度条只留 23px 高作触摸热区（轨道仍由 background-size 画成
+     4px 细轨）、时间字 15px、图标钮 38px（激活态不再放大）。
+     旧 23px 粗轨 / 44px 钮 / 48px 激活态 / 44px 一起看均为本站
+     自加，已删。 */
   .wp-progress {
     height: 23px;
-    border-radius: 12px;
-  }
-  .wp-time {
-    font-size: 14px;
-    min-width: 44px;
-  }
-  .wp-icon {
-    width: 44px;
-    height: 44px;
-  }
-  .wp-icon.on {
-    width: 48px;
-    height: 48px;
-  }
-  .wp-danmaku-slash {
-    width: 28px;
+    border-radius: 2px;
   }
 }
 
@@ -3722,6 +3799,7 @@ onUnmounted(() => {
      2026-11-26 皮肤重做：标题在位时 .wp-top-title 并列于钮右） */
   .wp-back {
     width: 40px;
+    height: 40px;
     padding: 0;
     border-radius: 50%;
     justify-content: center;
@@ -3731,8 +3809,8 @@ onUnmounted(() => {
   }
   /* 桌面端中央键：横向胶囊换成大圆形彩虹环（Check 批 C #17）——
      外圈 3px 彩虹渐变（与 --ax-rainbow 正典同口径），内圆深色毛玻璃；
-     下方文案与“重启”小钮沿用同一份文案/行为逻辑 */
-  .wp-start-pill {
+     下方文案与“从头播放”小钮沿用同一份文案/行为逻辑 */
+  .wp-start-stack {
     display: none;
   }
   .wp-start-ring {

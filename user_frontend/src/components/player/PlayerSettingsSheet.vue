@@ -1,60 +1,31 @@
 <template>
-  <PlayerSheet :open="open" :title="sheetTitle" @update:open="onOpenChange">
-    <!-- 主菜单 -->
-    <template v-if="view === 'main'">
-      <p class="wp-sec">片源</p>
-      <div class="wp-list">
+  <PlayerSheet :open="open" title="播放设置" variant="settings" @update:open="onOpenChange">
+    <!-- 片源段：主态显示「版本」「选集」两行；子页在本段内展开
+         （友站 f_30s：版本子页展开时下方仍见倍速/截图/播放信息，
+         子页头为「‹ 返回播放设置」），其余段保留 -->
+    <p class="wp-sec">片源</p>
+    <div class="wp-list">
+      <template v-if="view === 'main' || view === 'speed'">
         <button type="button" class="wp-row" @click="view = 'versions'">
-          <span>切换版本</span>
-          <ChevronRight :size="17" class="wp-dim" />
+          <span class="wp-row-main"><Layers :size="17" class="wp-dim" /><span>版本</span></span>
+          <span class="wp-row-val">{{ currentSourceLabel }} <ChevronRight :size="15" class="wp-dim-i" /></span>
         </button>
         <button v-if="episodes.length > 1" type="button" class="wp-row" @click="view = 'episodes'">
-          <span>选集</span>
-          <ChevronRight :size="17" class="wp-dim" />
+          <span class="wp-row-main"><ListVideo :size="17" class="wp-dim" /><span>选集</span></span>
+          <span class="wp-row-val">{{ currentEpisodeLabel }} <ChevronRight :size="15" class="wp-dim-i" /></span>
         </button>
-      </div>
-
-      <p class="wp-sec">播放</p>
-      <div class="wp-list">
-        <button type="button" class="wp-row" @click="view = 'speed'">
-          <span>播放速度</span>
-          <span class="wp-row-val">{{ rate }}x <ChevronRight :size="15" class="wp-dim-i" /></span>
+      </template>
+      <template v-else-if="view === 'versions'">
+        <button type="button" class="wp-row wp-back-row" @click="view = 'main'">
+          <span class="wp-row-main"><ChevronLeft :size="17" class="wp-dim" /><span>返回播放设置</span></span>
         </button>
-      </div>
-
-      <p class="wp-sec">工具</p>
-      <div class="wp-list">
-        <button type="button" class="wp-row" @click="emit('screenshot')">
-          <span>截图保存</span>
-          <Camera :size="17" class="wp-dim" />
-        </button>
-        <button v-if="pipSupported" type="button" class="wp-row" @click="emit('pip')">
-          <span>小窗播放</span>
-          <PictureInPicture2 :size="17" class="wp-dim" />
-        </button>
-        <div class="wp-row wp-row-toggle">
-          <span>播放信息</span>
-          <button
-            type="button"
-            class="wp-switch"
-            :class="{ 'is-on': infoVisible }"
-            role="switch"
-            :aria-checked="infoVisible"
-            aria-label="播放信息"
-            @click="emit('update:info-visible', !infoVisible)"
-          ></button>
-        </div>
-      </div>
-    </template>
-
-    <!-- 切换版本 -->
-    <template v-else-if="view === 'versions'">
-      <div class="wp-list">
+        <p class="wp-sec">影片版本</p>
         <button
           v-for="s in sources"
           :key="s.id"
           type="button"
           class="wp-row"
+          :class="{ 'wp-row--current': s.id === currentSourceId }"
           @click="emit('select-source', s.id)"
         >
           <span class="wp-row-main">
@@ -65,12 +36,12 @@
           <span v-if="s.meta" class="wp-row-val">{{ s.meta }}</span>
         </button>
         <p v-if="sources.length === 0" class="wp-empty">没有其他版本。</p>
-      </div>
-    </template>
-
-    <!-- 选集 -->
-    <template v-else-if="view === 'episodes'">
-      <div class="wp-list wp-list-mb">
+      </template>
+      <template v-else-if="view === 'episodes'">
+        <button type="button" class="wp-row wp-back-row" @click="view = 'main'">
+          <span class="wp-row-main"><ChevronLeft :size="17" class="wp-dim" /><span>返回播放设置</span></span>
+        </button>
+        <p class="wp-sec">选集</p>
         <div class="wp-row wp-row-toggle">
           <span>自动连播</span>
           <button
@@ -83,13 +54,12 @@
             @click="emit('update:auto-play-next', !autoPlayNext)"
           ></button>
         </div>
-      </div>
-      <div class="wp-list">
         <button
           v-for="ep in episodes"
           :key="ep.id"
           type="button"
           class="wp-row"
+          :class="{ 'wp-row--current': ep.id === currentEpisodeId }"
           @click="emit('select-episode', ep.id)"
         >
           <span class="wp-row-main">
@@ -98,43 +68,81 @@
             {{ ep.label }}
           </span>
         </button>
-      </div>
-    </template>
+      </template>
+    </div>
 
-    <!-- 播放速度 -->
-    <template v-else-if="view === 'speed'">
-      <div class="wp-speed-grid">
-        <button
-          v-for="r in RATES"
-          :key="r"
-          type="button"
-          :class="{ on: rate === r }"
-          @click="emit('update:rate', r)"
-        >
-          {{ r }}x
+    <!-- 播放段：主态显示「倍速」行；倍速子页在本段内展开 -->
+    <p class="wp-sec">播放</p>
+    <div class="wp-list">
+      <template v-if="view !== 'speed'">
+        <button type="button" class="wp-row" @click="view = 'speed'">
+          <span class="wp-row-main"><Gauge :size="17" class="wp-dim" /><span>倍速</span></span>
+          <span class="wp-row-val">{{ rate }}× <ChevronRight :size="15" class="wp-dim-i" /></span>
         </button>
+      </template>
+      <template v-else>
+        <button type="button" class="wp-row wp-back-row" @click="view = 'main'">
+          <span class="wp-row-main"><ChevronLeft :size="17" class="wp-dim" /><span>返回播放设置</span></span>
+        </button>
+        <p class="wp-sec">倍速</p>
+        <div class="wp-speed-seg">
+          <button
+            v-for="r in RATES"
+            :key="r"
+            type="button"
+            :class="{ on: rate === r }"
+            @click="emit('update:rate', r)"
+          >
+            {{ r }}×
+          </button>
+        </div>
+        <p class="wp-label wp-label-row">
+          <span>自定义速度</span>
+          <span class="wp-val">{{ rate.toFixed(2) }}×</span>
+        </p>
+        <input
+          class="wp-range"
+          type="range"
+          min="0.5"
+          max="2"
+          step="0.05"
+          :value="rate"
+          @input="emit('update:rate', Number(($event.target as HTMLInputElement).value))"
+        />
+      </template>
+    </div>
+
+    <!-- 工具段：常驻（友站 f_30s：版本子页展开时下方仍见截图/播放信息；
+         音轨行未加：WebPlayerView 里无音轨切换状态/能力，加行是死钮，
+         属引擎能力缺口，记入 PR 未做项） -->
+    <p class="wp-sec">工具</p>
+    <div class="wp-list">
+      <button type="button" class="wp-row" @click="emit('screenshot')">
+        <span class="wp-row-main"><Camera :size="17" class="wp-dim" /><span>截图</span></span>
+      </button>
+      <button v-if="pipSupported" type="button" class="wp-row" @click="emit('pip')">
+        <span class="wp-row-main"><PictureInPicture2 :size="17" class="wp-dim" /><span>小窗播放</span></span>
+      </button>
+      <div class="wp-row wp-row-toggle">
+        <span class="wp-row-main"><Activity :size="17" class="wp-dim" /><span>播放信息</span></span>
+        <button
+          type="button"
+          class="wp-switch"
+          :class="{ 'is-on': infoVisible }"
+          role="switch"
+          :aria-checked="infoVisible"
+          aria-label="播放信息"
+          @click="emit('update:info-visible', !infoVisible)"
+        ></button>
       </div>
-      <p class="wp-label wp-label-row">
-        <span>自定义速度</span>
-        <span class="wp-val">{{ rate.toFixed(2) }}x</span>
-      </p>
-      <input
-        class="wp-range"
-        type="range"
-        min="0.5"
-        max="2"
-        step="0.05"
-        :value="rate"
-        @input="emit('update:rate', Number(($event.target as HTMLInputElement).value))"
-      />
-    </template>
+    </div>
 
   </PlayerSheet>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Camera, Check, ChevronRight, PictureInPicture2 } from 'lucide-vue-next'
+import { Activity, Camera, Check, ChevronLeft, ChevronRight, Gauge, Layers, ListVideo, PictureInPicture2 } from 'lucide-vue-next'
 import PlayerSheet from './PlayerSheet.vue'
 
 export interface SourceOption {
@@ -179,18 +187,9 @@ const emit = defineEmits<{
 const view = ref<'main' | 'versions' | 'episodes' | 'speed'>('main')
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
-const sheetTitle = computed(() => {
-  switch (view.value) {
-    case 'versions':
-      return '切换版本'
-    case 'episodes':
-      return '选集'
-    case 'speed':
-      return '播放速度'
-    default:
-      return '播放设置'
-  }
-})
+/** 主行右侧当前值（友站 f_30s：版本行右侧为当前源 label，如 "4K SDR HEVC"） */
+const currentSourceLabel = computed(() => props.sources.find((s) => s.id === props.currentSourceId)?.label ?? '')
+const currentEpisodeLabel = computed(() => props.episodes.find((ep) => ep.id === props.currentEpisodeId)?.label ?? '')
 
 watch(
   () => props.open,
@@ -200,10 +199,6 @@ watch(
 )
 
 function onOpenChange(v: boolean): void {
-  if (!v && view.value !== 'main') {
-    view.value = 'main'
-    return
-  }
   emit('update:open', v)
 }
 </script>
@@ -230,7 +225,7 @@ function onOpenChange(v: boolean): void {
   border: none;
   background: transparent;
   color: #fff;
-  font-size: 15px;
+  font-size: 16px;
   text-align: left;
   padding: 12px 10px;
   border-radius: 12px;
@@ -238,6 +233,15 @@ function onOpenChange(v: boolean): void {
 }
 button.wp-row:hover {
   background: rgba(255, 255, 255, 0.06);
+}
+/* 选中行玻璃 pill（友站 f_30s：版本/选集子页选中 pill 玻璃高亮＋✓） */
+.wp-row--current {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+/* 子页返回行「‹ 返回播放设置」（友站 f_30s 子页头） */
+.wp-back-row {
+  color: rgba(255, 255, 255, 0.75);
 }
 .wp-row-toggle {
   cursor: default;
@@ -320,25 +324,30 @@ button.wp-row:hover {
   padding: 8px 10px;
   margin: 0;
 }
-.wp-speed-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+/* 倍速：单行分段控制器（友站 f_30s，3×2 网格改为一行 seg） */
+.wp-speed-seg {
+  display: flex;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 3px;
+  gap: 3px;
   margin-top: 10px;
 }
-.wp-speed-grid button {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
-  color: #fff;
-  font-size: 15px;
-  padding: 12px 0;
-  border-radius: 14px;
+.wp-speed-seg button {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 14px;
+  padding: 8px 0;
+  border-radius: 999px;
   cursor: pointer;
 }
-.wp-speed-grid button.on {
-  background: rgba(255, 255, 255, 0.92);
-  color: #111;
-  font-weight: 700;
+.wp-speed-seg button.on {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #fff;
+  font-weight: 600;
 }
 .wp-label {
   font-size: 13px;
