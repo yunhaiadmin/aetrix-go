@@ -55,8 +55,9 @@ type Server struct {
 
 	// logoFile 是 Branding/Logo 的台标文件（启动时解析一次）：
 	// BRANDING_LOGO_FILE 显式指定 > 工作目录下
-	// user_frontend/public/favicon.ico（全量部署形态）；都没有则
-	// handler 回 1x1 透明 PNG，与 Python 后端独立镜像形态一致。
+	// user_frontend/public/favicon.ico（全量部署形态）；都没有
+	// 则 handler 发内嵌 logo（assets/branding-logo.png），
+	// 不再回 1x1 透明图让客户端显示默认绿图标。
 	logoFile string
 
 	// tmdb 是 S2 剧集组/缺集用的 TMDB 客户端（第 4 步工人侧
@@ -254,6 +255,9 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/System/Ext/ServerDomains", getOnly(), false, s.handleServerDomains})
 	both(route{"/Branding/Configuration", getOnly(), false, s.handleBrandingConfig})
 	embyOnly(route{"/branding/config", getOnly(), false, s.handleBrandingConfig})
+	// Branding/Splashscreen（Jellyfin 口径，免鉴权）：发内嵌
+	// logo，补此前缺失的路由（无条件探它的客户端不再吃 404）。
+	both(route{"/Branding/Splashscreen", getOnly(), false, s.handleBrandingSplashscreen})
 	both(route{"/LiveTV/Channels", getOnly(), false, s.handleLiveTVChannels})
 	both(route{"/Localization/Culture", getOnly(), false, s.handleCultures})
 	both(route{"/Localization/countries", getOnly(), false, s.handleCountries})
