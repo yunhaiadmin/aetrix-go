@@ -137,3 +137,54 @@ func TestWriteDetailNon500Unchanged(t *testing.T) {
 		}
 	}
 }
+
+// 批 11c：biz 面 401/422 套错误信封（detail 原文案保留 +
+// code/message/request_id）；401 code=unauthorized、
+// 422 code=validation_failed。proto/readapi 协议面不走 biz
+// writeDetail，形状不变。
+func TestWriteDetail401422Envelope(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		msg    string
+		code   string
+	}{
+		{401, "用户名或密码错误", "unauthorized"},
+		{422, "user_id 不合法", "validation_failed"},
+	} {
+		rec := httptest.NewRecorder()
+		writeDetail(rec, c.status, c.msg)
+		if rec.Code != c.status {
+			t.Fatalf("writeDetail(%d) status = %d", c.status, rec.Code)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("body not json: %s", rec.Body.String())
+		}
+		if body["detail"] != c.msg || body["message"] != c.msg || body["code"] != c.code {
+			t.Fatalf("writeDetail(%d, %q) body = %s", c.status, c.msg, rec.Body.String())
+		}
+		if rid, _ := body["request_id"].(string); rid == "" {
+			t.Fatalf("request_id missing: %s", rec.Body.String())
+		}
+	}
+}
+
+// 批 11c：钱包核销面 error_code 与 code 并表——双键同值输出，
+// error_code 保留给既有消费方，code 与全站信封词表对齐。
+func TestWriteDetailErrCodeDualKey(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeDetailErrCode(rec, 400, "兑换码不存在", "code_not_found")
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body not json: %s", rec.Body.String())
+	}
+	if body["detail"] != "兑换码不存在" || body["error_code"] != "code_not_found" || body["code"] != "code_not_found" {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	// errorCode 为空时双键都不出（原口径不变）。
+	rec = httptest.NewRecorder()
+	writeDetailErrCode(rec, 400, "兑换失败", "")
+	if rec.Body.String() != `{"detail":"兑换失败"}` {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+}

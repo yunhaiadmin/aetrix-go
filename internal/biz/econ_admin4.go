@@ -147,7 +147,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		 WHERE provider = 'drive' AND status = 'active'
 		 ORDER BY id ASC LIMIT 51`)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_quota_dashboard_query_user_storage_bindings_failed")
 		return
 	}
 	defer diskRows.Close()
@@ -157,7 +157,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		var id, uid int64
 		var label *string
 		if err := diskRows.Scan(&id, &uid, &label); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_quota_dashboard_scan_user_storage_bindings_failed")
 			return
 		}
 		nDisks++
@@ -167,7 +167,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		diskItems = append(diskItems, s.quotaDiskRow(ctx, id, uid, label))
 	}
 	if err := diskRows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_quota_dashboard_rows_err_user_storage_bindings_failed")
 		return
 	}
 	userDisks := newPyObj()
@@ -180,7 +180,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		`SELECT status, error_kind, count(*) FROM emby_transfer_jobs
 		 GROUP BY status, error_kind`)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_quota_dashboard_count_emby_transfer_jobs_failed")
 		return
 	}
 	defer qrows.Close()
@@ -189,7 +189,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		var kind *string
 		var n int64
 		if err := qrows.Scan(&st, &kind, &n); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_quota_dashboard_scan_job_status_counts_failed")
 			return
 		}
 		k := ""
@@ -204,7 +204,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		}
 	}
 	if err := qrows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_quota_dashboard_rows_err_job_status_counts_failed")
 		return
 	}
 	frows, err := s.pool.Query(ctx,
@@ -214,7 +214,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		   AND (error_kind IS NULL OR error_kind != 'ops_cancelled')
 		 ORDER BY id DESC LIMIT 5`)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_quota_dashboard_query_emby_transfer_jobs_failed")
 		return
 	}
 	defer frows.Close()
@@ -224,7 +224,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		var itemID *int64
 		var trigger, kind, detail *string
 		if err := frows.Scan(&id, &itemID, &trigger, &kind, &detail); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_quota_dashboard_scan_recent_failed_jobs_failed")
 			return
 		}
 		d := ""
@@ -243,7 +243,7 @@ func (s *Server) hAdminQuotaDashboard(w http.ResponseWriter, r *http.Request, _ 
 		recentFailed = append(recentFailed, o)
 	}
 	if err := frows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_quota_dashboard_rows_err_recent_failed_jobs_failed")
 		return
 	}
 	countsObj := newPyObj()
@@ -292,7 +292,7 @@ func (s *Server) hAdminStatsOverview(w http.ResponseWriter, r *http.Request, _ m
 	}
 	for _, q := range queries {
 		if err := s.pool.QueryRow(ctx, q.sql, q.args...).Scan(q.dst); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_stats_overview_counts_query_failed")
 			return
 		}
 	}
@@ -329,7 +329,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT user_id) FROM emby_playback_sessions
 		 WHERE start_time >= $1`, dayStart).Scan(&todayPlays, &todayUsers); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_count_emby_playback_sessions_failed")
 		return
 	}
 	// 用户排行（按用户名分组，同名同组）。
@@ -339,7 +339,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		 WHERE s.start_time >= $1
 		 GROUP BY u.username ORDER BY count(s.id) DESC LIMIT 10`, weekStart)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_query_user_ranking_failed")
 		return
 	}
 	defer urows.Close()
@@ -348,7 +348,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		var name string
 		var plays int64
 		if err := urows.Scan(&name, &plays); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_stats_playback_scan_user_ranking_failed")
 			return
 		}
 		o := newPyObj()
@@ -357,7 +357,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		userRanking = append(userRanking, o)
 	}
 	if err := urows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_rows_err_user_ranking_failed")
 		return
 	}
 	// 条目排行（按条目 id 分组，显式排除软删）。
@@ -369,7 +369,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		 GROUP BY i.id, i.name, i.item_type, i.series_id
 		 ORDER BY count(s.id) DESC LIMIT 10`, weekStart)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_query_item_ranking_failed")
 		return
 	}
 	defer irows.Close()
@@ -386,7 +386,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		var ir itemRank
 		if err := irows.Scan(&ir.id, &ir.name, &ir.typ, &ir.seriesID,
 			&ir.plays); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_stats_playback_scan_item_ranking_failed")
 			return
 		}
 		ranks = append(ranks, ir)
@@ -395,7 +395,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		}
 	}
 	if err := irows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_rows_err_item_ranking_failed")
 		return
 	}
 	seriesNames := s.itemNames(ctx, seriesIDs)
@@ -419,7 +419,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		 FROM emby_playback_sessions WHERE ended_at IS NULL
 		 ORDER BY last_update_at DESC, id DESC LIMIT 10`)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_query_now_playing_failed")
 		return
 	}
 	defer nrows.Close()
@@ -438,7 +438,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		var uid, iid *int64
 		if err := nrows.Scan(&nr.id, &uid, &iid, &nr.client, &nr.device,
 			&nr.paused, &nr.posTicks, &nr.startTime); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_stats_playback_scan_now_playing_failed")
 			return
 		}
 		if uid != nil {
@@ -452,7 +452,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		nps = append(nps, nr)
 	}
 	if err := nrows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_stats_playback_rows_err_now_playing_failed")
 		return
 	}
 	npNames := s.usernameMap(ctx, npUserIDs)
@@ -472,7 +472,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 			`SELECT id, name, item_type, series_id, duration_ticks
 			 FROM emby_items WHERE id = ANY($1)`, ids)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_stats_playback_query_now_playing_items_failed")
 			return
 		}
 		defer prows.Close()
@@ -481,13 +481,13 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 			var it npItem
 			if err := prows.Scan(&id, &it.name, &it.typ, &it.seriesID,
 				&it.durTicks); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "admin_stats_playback_scan_now_playing_items_failed")
 				return
 			}
 			npItems[id] = it
 		}
 		if err := prows.Err(); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_stats_playback_rows_err_now_playing_items_failed")
 			return
 		}
 	}

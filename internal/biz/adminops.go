@@ -456,7 +456,7 @@ func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[s
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM registration_codes`+whereSQL, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_codes_list_count_registration_codes_failed", "查询失败")
 		return
 	}
 	limit, offset := pgParams(r, 100, 300)
@@ -466,7 +466,7 @@ func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[s
 			` ORDER BY created_at DESC LIMIT $`+strconv.Itoa(len(pageArgs)-1)+
 			` OFFSET $`+strconv.Itoa(len(pageArgs)), pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_codes_list_query_registration_codes_failed", "查询失败")
 		return
 	}
 	codes := []*regCodeRow{}
@@ -474,7 +474,7 @@ func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[s
 		c, serr := scanRegCode(rows)
 		if serr != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_codes_list_scan_reg_code_failed", "查询失败")
 			return
 		}
 		codes = append(codes, c)
@@ -543,14 +543,14 @@ func (s *Server) hAdminCodeRedemptions(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_redemptions_query_registration_codes_failed", "查询失败")
 		return
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT user_id, created_at FROM code_redemptions
 		 WHERE code_kind = 'reg' AND code_id = $1 ORDER BY created_at ASC`, codeID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_redemptions_query_code_redemptions_failed", "查询失败")
 		return
 	}
 	type redRow struct {
@@ -562,7 +562,7 @@ func (s *Server) hAdminCodeRedemptions(w http.ResponseWriter, r *http.Request, p
 		var rr redRow
 		if err := rows.Scan(&rr.userID, &rr.createdAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_code_redemptions_scan_code_redemptions_failed", "查询失败")
 			return
 		}
 		reds = append(reds, rr)
@@ -626,7 +626,7 @@ func (s *Server) hAdminCodesStats(w http.ResponseWriter, r *http.Request, _ map[
 		&total, &active, &disabled, &expired, &usedUp,
 		&decoyTotal, &decoyTrig, &daysGranted)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_codes_stats_count_registration_codes_failed", "查询失败")
 		return
 	}
 	byType := []any{}
@@ -709,7 +709,7 @@ func (s *Server) hAdminCodeBatches(w http.ResponseWriter, r *http.Request, _ map
 		FROM registration_codes WHERE %s
 		GROUP BY batch_id ORDER BY MAX(created_at) DESC`, stateExpr, where), args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_batches_query_registration_code_batches_failed", "查询失败")
 		return
 	}
 	type batchRow struct {
@@ -732,7 +732,7 @@ func (s *Server) hAdminCodeBatches(w http.ResponseWriter, r *http.Request, _ map
 			&b.active, &b.codeType, &b.rewardType, &b.realmID,
 			&b.createdBy, &b.first, &b.last); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_code_batches_scan_registration_code_batches_failed", "查询失败")
 			return
 		}
 		all = append(all, b)
@@ -822,7 +822,7 @@ func (s *Server) hAdminCodeBatchDisable(w http.ResponseWriter, r *http.Request, 
 	batchID := params["batch_id"]
 	rows, err := s.batchRows(ctx, batchID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_batch_disable_batch_rows_failed", "查询失败")
 		return
 	}
 	if len(rows) == 0 {
@@ -832,7 +832,7 @@ func (s *Server) hAdminCodeBatchDisable(w http.ResponseWriter, r *http.Request, 
 	changed := int64(0)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_batch_disable_tx_begin_failed", "操作失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -841,14 +841,14 @@ func (s *Server) hAdminCodeBatchDisable(w http.ResponseWriter, r *http.Request, 
 			if _, err := tx.Exec(ctx,
 				`UPDATE registration_codes SET is_active = false WHERE id = $1`,
 				c.id); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_code_batch_disable_update_registration_codes_is_active_failed", "操作失败")
 				return
 			}
 			changed++
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_batch_disable_tx_commit_failed", "操作失败")
 		return
 	}
 	details := newPyObj()
@@ -875,7 +875,7 @@ func (s *Server) hAdminCodeBatchExport(w http.ResponseWriter, r *http.Request, p
 	batchID := params["batch_id"]
 	rows, err := s.batchRows(r.Context(), batchID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_batch_export_batch_rows_failed", "查询失败")
 		return
 	}
 	if len(rows) == 0 {
@@ -1026,7 +1026,7 @@ func (s *Server) hAdminCodesGenerate(w http.ResponseWriter, r *http.Request, _ m
 	if targetRealmID == 0 {
 		active, err := s.activeRealmID(ctx, nil)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_codes_generate_active_realm_id_failed", "查询失败")
 			return
 		}
 		targetRealmID = active
@@ -1101,7 +1101,7 @@ func (s *Server) hAdminCodesGenerate(w http.ResponseWriter, r *http.Request, _ m
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "生成失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_codes_generate_tx_begin_failed", "生成失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1136,17 +1136,17 @@ func (s *Server) hAdminCodesGenerate(w http.ResponseWriter, r *http.Request, _ m
 				break
 			}
 			if err != pgx.ErrNoRows {
-				writeDetail(w, http.StatusInternalServerError, "生成失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_codes_generate_insert_registration_codes_failed", "生成失败")
 				return
 			}
 		}
 		if !inserted {
-			writeDetail(w, http.StatusInternalServerError, "卡码生成冲突，请重试")
+			writeCodedError(w, http.StatusInternalServerError, "admin_codes_generate_code_collision_failed", "卡码生成冲突，请重试")
 			return
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "生成失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_codes_generate_tx_commit_failed", "生成失败")
 		return
 	}
 	names := s.realmNamesAll(ctx)
@@ -1270,7 +1270,7 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_update_tx_begin_failed", "操作失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1279,7 +1279,7 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 			if _, err := tx.Exec(ctx,
 				`UPDATE registration_codes SET is_active = $1 WHERE id = $2`,
 				b, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_code_update_update_registration_codes_is_active_failed", "操作失败")
 				return
 			}
 		}
@@ -1292,7 +1292,7 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 		if _, err := tx.Exec(ctx,
 			`UPDATE registration_codes SET note = $1 WHERE id = $2`,
 			noteVal, codeID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "操作失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_code_update_update_registration_codes_note_failed", "操作失败")
 			return
 		}
 	}
@@ -1310,13 +1310,13 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 			if _, err := tx.Exec(ctx,
 				`UPDATE registration_codes SET realm_id = $1 WHERE id = $2`,
 				n, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_code_update_update_registration_codes_realm_id_failed", "操作失败")
 				return
 			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_update_tx_commit_failed", "操作失败")
 		return
 	}
 	updated := s.regCodeByID(ctx, s.pool, codeID)
@@ -1355,7 +1355,7 @@ func (s *Server) hAdminCodeDelete(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_code_delete_query_registration_codes_failed", "查询失败")
 		return
 	}
 	tag, err := s.pool.Exec(ctx,
@@ -1471,7 +1471,7 @@ func (s *Server) hAdminWhitelistRevoke(w http.ResponseWriter, r *http.Request, p
 	var userExists bool
 	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&userExists); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_whitelist_revoke_exists_web_users_failed", "操作失败")
 		return
 	}
 	if !userExists {
@@ -1483,7 +1483,7 @@ func (s *Server) hAdminWhitelistRevoke(w http.ResponseWriter, r *http.Request, p
 	newEnd := now.Add(-time.Second)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_whitelist_revoke_tx_begin_failed", "操作失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1491,11 +1491,11 @@ func (s *Server) hAdminWhitelistRevoke(w http.ResponseWriter, r *http.Request, p
 		UPDATE user_subscriptions SET end_date = $1
 		 WHERE user_id = $2 AND status = 'active' AND end_date > $3`,
 		newEnd, userID, threshold); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_whitelist_revoke_update_user_subscriptions_end_date_failed", "操作失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_whitelist_revoke_tx_commit_failed", "操作失败")
 		return
 	}
 	// Python 侧此处 entitlements.invalidate(user_id) 清进程缓存；

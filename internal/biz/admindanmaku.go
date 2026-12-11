@@ -225,7 +225,7 @@ func (s *Server) hAdminDanmakuConfigPut(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_config_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -241,11 +241,11 @@ func (s *Server) hAdminDanmakuConfigPut(w http.ResponseWriter, r *http.Request, 
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_config_put_save_config_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_config_put_tx_commit_failed", "保存失败")
 		return
 	}
 	s.cfg.Invalidate()
@@ -327,7 +327,7 @@ func (s *Server) hAdminDanmakuComments(w http.ResponseWriter, r *http.Request, _
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM danmaku_comments c`+whereSQL,
 		args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_comments_count_danmaku_comments_failed", "查询失败")
 		return
 	}
 	limit, offset := pgParams(r, 50, 200)
@@ -339,7 +339,7 @@ func (s *Server) hAdminDanmakuComments(w http.ResponseWriter, r *http.Request, _
 			strconv.Itoa(len(pageArgs)-1)+` OFFSET $`+strconv.Itoa(len(pageArgs)),
 		pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_comments_query_danmaku_comments_failed", "查询失败")
 		return
 	}
 	type commentRow struct {
@@ -351,7 +351,7 @@ func (s *Server) hAdminDanmakuComments(w http.ResponseWriter, r *http.Request, _
 		if err := rows.Scan(&row.id, &row.userID, &row.itemID,
 			&row.positionSeconds, &row.text, &row.createdAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_comments_scan_danmaku_comments_failed", "查询失败")
 			return
 		}
 		comments = append(comments, row)
@@ -423,7 +423,7 @@ func (s *Server) hAdminDanmakuCommentDelete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_comment_delete_query_danmaku_comments_failed", "查询失败")
 		return
 	}
 	details := newPyObj()
@@ -435,7 +435,7 @@ func (s *Server) hAdminDanmakuCommentDelete(w http.ResponseWriter, r *http.Reque
 		strPtr("danmaku_comment"), &row.id, details, strPtr(clientIP(r)))
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM danmaku_comments WHERE id = $1`, commentID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "删除失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_comment_delete_delete_danmaku_comments_failed", "删除失败")
 		return
 	}
 	out := newPyObj()
@@ -468,7 +468,7 @@ func (s *Server) hAdminDanmakuMutes(w http.ResponseWriter, r *http.Request, _ ma
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM danmaku_mutes`).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mutes_count_danmaku_mutes_failed", "查询失败")
 		return
 	}
 	limit, offset := pgParams(r, 50, 200)
@@ -477,7 +477,7 @@ func (s *Server) hAdminDanmakuMutes(w http.ResponseWriter, r *http.Request, _ ma
 		 FROM danmaku_mutes ORDER BY updated_at DESC, id DESC
 		 LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mutes_query_danmaku_mutes_failed", "查询失败")
 		return
 	}
 	mutes := []*danmakuMuteRow{}
@@ -487,7 +487,7 @@ func (s *Server) hAdminDanmakuMutes(w http.ResponseWriter, r *http.Request, _ ma
 			&row.reason, &row.createdBy, &row.createdAt,
 			&row.updatedAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mutes_scan_danmaku_mutes_failed", "查询失败")
 			return
 		}
 		mutes = append(mutes, row)
@@ -534,7 +534,7 @@ func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request,
 	var userExists bool
 	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&userExists); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_danmaku_mute_create_exists_web_users_failed")
 		return
 	}
 	if !userExists {
@@ -564,7 +564,7 @@ func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request,
 	reason := truncateRunesBiz(strings.TrimSpace(strFieldVal(fields, "reason")), 255)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mute_create_tx_begin_failed", "操作失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -575,11 +575,11 @@ func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request,
 		  muted_until = EXCLUDED.muted_until, reason = EXCLUDED.reason,
 		  created_by = EXCLUDED.created_by, updated_at = EXCLUDED.updated_at`,
 		userID, mutedUntil, reason, admin.ID, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mute_create_insert_danmaku_mutes_failed", "操作失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mute_create_tx_commit_failed", "操作失败")
 		return
 	}
 	row := s.danmakuMuteByUser(ctx, userID)
@@ -613,7 +613,7 @@ func (s *Server) hAdminDanmakuMuteDelete(w http.ResponseWriter, r *http.Request,
 		strPtr("user"), &userID, details, strPtr(clientIP(r)))
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM danmaku_mutes WHERE user_id = $1`, userID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "删除失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmaku_mute_delete_delete_danmaku_mutes_failed", "删除失败")
 		return
 	}
 	out := newPyObj()
@@ -707,7 +707,7 @@ func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params
 	}
 	items, err := s.listDanmaku(ctx, itemID, start, end, limit, user.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "user_danmaku_list_list_danmaku_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -807,7 +807,7 @@ func (s *Server) hUserDanmakuPost(w http.ResponseWriter, r *http.Request, params
 		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 		user.ID, itemID, position, text, now).Scan(&newID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "发送失败")
+		writeCodedError(w, http.StatusInternalServerError, "user_danmaku_post_insert_danmaku_comments_failed", "发送失败")
 		return
 	}
 	row := &danmakuRow{id: newID, userID: user.ID, itemID: itemID,
@@ -1940,7 +1940,7 @@ func (s *Server) hAdminDanmuConfigPut(w http.ResponseWriter, r *http.Request, _ 
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmu_config_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1955,11 +1955,11 @@ func (s *Server) hAdminDanmuConfigPut(w http.ResponseWriter, r *http.Request, _ 
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmu_config_put_save_config_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_danmu_config_put_tx_commit_failed", "保存失败")
 		return
 	}
 	s.cfg.Invalidate()
@@ -2158,7 +2158,7 @@ func (s *Server) hAdminInstallAppPut(w http.ResponseWriter, r *http.Request, _ m
 	if len(values) > 0 {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_install_app_put_tx_begin_failed", "保存失败")
 			return
 		}
 		defer tx.Rollback(ctx)
@@ -2169,12 +2169,12 @@ func (s *Server) hAdminInstallAppPut(w http.ResponseWriter, r *http.Request, _ m
 				writeDetail(w, http.StatusBadRequest, ve.Msg)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_install_app_put_save_config_failed", "保存失败")
 			return
 		}
 		saved = savedList
 		if err := tx.Commit(ctx); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_install_app_put_tx_commit_failed", "保存失败")
 			return
 		}
 		s.cfg.Invalidate()
@@ -2374,13 +2374,13 @@ func (s *Server) hAdminSetupPost(w http.ResponseWriter, r *http.Request, _ map[s
 	// PG 会话级咨询锁内做完成判定与建号。
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "初始化失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_setup_post_pool_acquire_failed", "初始化失败")
 		return
 	}
 	defer conn.Release()
 	lockKey := setupAdvisoryKey()
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "初始化失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_setup_post_advisory_lock_failed", "初始化失败")
 		return
 	}
 	defer conn.Exec(ctx, `SELECT pg_advisory_unlock($1)`, lockKey)
