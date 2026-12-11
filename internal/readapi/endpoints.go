@@ -3,7 +3,6 @@ package readapi
 import (
 	"context"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -541,211 +540,21 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		})
 		return
 	}
-	// 主分支。
-	watched, err := s.store.pool.Query(ctx,
-		`SELECT item_id, last_played_at FROM emby_user_media_data
-		 WHERE user_id = $1 AND (played = true OR playback_position_ticks > 0 OR play_count > 0)`,
-		user.ID)
+	// 主分支：单查询下推（工程攻坚批 6a）。旧实现先拉用户全部
+	// watched 行与所看剧集全部集到内存再排序分批，现改为一条
+	// CTE 查询在库内完成候选剧聚合、下一集挑选、dismissal 与
+	// 看完门过滤、排序与分页，只回一页集 id 与过滤后总数。
+	// 语义与旧实现逐项对齐（对拍见 nextup_equiv_test.go）：
+	// 候选剧＝用户碰过（played/有进度/play_count>0）的集所属剧，
+	// 按每剧最近播放倒序（无 last_played_at 排最后、并列按
+	// series_id 升序）；下一集＝首部未 played 集（跳过 hidden/
+	// merged/announced）；dismissal 恰为下一集、或下一集已开看
+	// 未看完（看完门，用户 2026-12-10 亲令）的剧整条剔除。
+	page, total, err := s.nextUpPage(ctx, user.ID, allowed, limit, start)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	lastPlayed := map[int64]*time.Time{}
-	watchedCount := 0
-	for watched.Next() {
-		var itemID int64
-		var lp *time.Time
-		if err := watched.Scan(&itemID, &lp); err != nil {
-			watched.Close()
-			s.fail(w, r, err)
-			return
-		}
-		watchedCount++
-		if lp != nil {
-			if _, ok := lastPlayed[itemID]; !ok {
-				lastPlayed[itemID] = lp
-			}
-		}
-	}
-	watched.Close()
-	if err := watched.Err(); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if watchedCount == 0 {
-		writeJSON(w, 200, empty)
-		return
-	}
-	b := &argBuilder{}
-	epWhere := `EXISTS (SELECT 1 FROM emby_user_media_data u WHERE u.item_id = i.id AND u.user_id = ` +
-		b.ph(user.ID) + ` AND (u.played = true OR u.playback_position_ticks > 0 OR u.play_count > 0))` + `
-		AND i.series_id IS NOT NULL`
-	if s.softDelete {
-		epWhere += " AND i.deleted_at IS NULL"
-	}
-	if sf := scopeFilterSQL(allowed, "i", b); sf != "" {
-		epWhere += " AND " + sf
-	}
-	epRows, err := s.store.pool.Query(ctx,
-		`SELECT i.id, i.series_id FROM emby_items i WHERE `+epWhere, b.args...)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	type epSeries struct{ epID, sid int64 }
-	var epSeriesList []epSeries
-	seriesSet := map[int64]bool{}
-	for epRows.Next() {
-		var eid int64
-		var sid *int64
-		if err := epRows.Scan(&eid, &sid); err != nil {
-			epRows.Close()
-			s.fail(w, r, err)
-			return
-		}
-		if sid == nil {
-			continue
-		}
-		epSeriesList = append(epSeriesList, epSeries{eid, *sid})
-		seriesSet[*sid] = true
-	}
-	epRows.Close()
-	if err := epRows.Err(); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	seriesIDs := idMapList(seriesSet)
-	sort.Slice(seriesIDs, func(i, j int) bool { return seriesIDs[i] < seriesIDs[j] })
-	if s.phase2On() && len(seriesIDs) > 0 {
-		bound, err := s.store.pool.Query(ctx,
-			`SELECT id FROM emby_items WHERE id = ANY($1) AND `+identityClauseSQL, seriesIDs)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		boundSet := map[int64]bool{}
-		for bound.Next() {
-			var id int64
-			if err := bound.Scan(&id); err == nil {
-				boundSet[id] = true
-			}
-		}
-		bound.Close()
-		var kept []int64
-		for _, sid := range seriesIDs {
-			if boundSet[sid] {
-				kept = append(kept, sid)
-			}
-		}
-		seriesIDs = kept
-	}
-	if len(seriesIDs) == 0 {
-		writeJSON(w, 200, empty)
-		return
-	}
-	seriesRecent := map[int64]*time.Time{}
-	for _, es := range epSeriesList {
-		ts := lastPlayed[es.epID]
-		if ts == nil {
-			continue
-		}
-		if cur, ok := seriesRecent[es.sid]; !ok || ts.After(*cur) {
-			seriesRecent[es.sid] = ts
-		}
-	}
-	ordered := append([]int64{}, seriesIDs...)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		ti, tj := seriesRecent[ordered[i]], seriesRecent[ordered[j]]
-		if ti == nil && tj == nil {
-			return false
-		}
-		if ti == nil {
-			return false
-		}
-		if tj == nil {
-			return true
-		}
-		return ti.After(*tj)
-	})
-	batch := limit * 2
-	if batch < 32 {
-		batch = 32
-	}
-	var ranked []*Item
-	for i := 0; i < len(ordered); i += batch {
-		end := i + batch
-		if end > len(ordered) {
-			end = len(ordered)
-		}
-		chunk := ordered[i:end]
-		nextMap, err := s.nextUnwatchedEpisode(ctx, user.ID, chunk)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		for _, sid := range chunk {
-			if nxt := nextMap[sid]; nxt != nil {
-				ranked = append(ranked, nxt)
-			}
-		}
-	}
-	// dismissals：当前下一集恰为被关集的剧剔除。
-	if len(ranked) > 0 {
-		var sids []int64
-		for _, e := range ranked {
-			if e.SeriesID != nil {
-				sids = append(sids, *e.SeriesID)
-			}
-		}
-		dmap, err := s.dismissalMap(ctx, user.ID, sids)
-		if err == nil && len(dmap) > 0 {
-			var kept []*Item
-			for _, e := range ranked {
-				if e.SeriesID != nil && dmap[*e.SeriesID] == e.GUID {
-					continue
-				}
-				kept = append(kept, e)
-			}
-			ranked = kept
-		}
-	}
-	// 看完门（用户 2026-12-10 亲令）：候选集已开看未看完的剧整条
-	// 剔除，不顺延到再下一集。查库失败时沿用 dismissals 的容错口径，
-	// 不挡整次请求。
-	if len(ranked) > 0 {
-		epIDs := make([]int64, 0, len(ranked))
-		for _, e := range ranked {
-			epIDs = append(epIDs, e.ID)
-		}
-		started := map[int64]bool{}
-		srows, serr := s.store.pool.Query(ctx,
-			`SELECT item_id FROM emby_user_media_data
-			 WHERE user_id = $1 AND item_id = ANY($2)
-			   AND (playback_position_ticks > 0 OR play_count > 0)`,
-			user.ID, epIDs)
-		if serr == nil {
-			for srows.Next() {
-				var id int64
-				if err := srows.Scan(&id); err == nil {
-					started[id] = true
-				}
-			}
-			serr = srows.Err()
-			srows.Close()
-		}
-		if serr == nil && len(started) > 0 {
-			var kept []*Item
-			for _, e := range ranked {
-				if started[e.ID] {
-					continue
-				}
-				kept = append(kept, e)
-			}
-			ranked = kept
-		}
-	}
-	total := len(ranked)
-	page := pageSlice(ranked, start, limit)
 	_ = dc.prefetch(page)
 	out := make([]any, 0, len(page))
 	for _, it := range page {
@@ -756,6 +565,116 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request, params map
 		"TotalRecordCount": total,
 		"StartIndex":       start,
 	})
+}
+
+// nextUpPage 是 NextUp 主分支的单查询实现：返回一页下一集条目与
+// 过滤后总数。dismissal/看完门两处旧实现对查库失败容错（保留
+// 条目），单查询下表缺失会整请求失败——user_nextup_dismissals
+// 为生产既有表（biz 侧 dismissal 接口同依赖），不另设容错。
+func (s *Server) nextUpPage(ctx context.Context, userID int64, allowed idSet, limit, start int) ([]*Item, int, error) {
+	b := &argBuilder{}
+	uid := b.ph(userID)
+	touchedWhere := "i.series_id IS NOT NULL"
+	if s.softDelete {
+		touchedWhere += " AND i.deleted_at IS NULL"
+	}
+	if sf := scopeFilterSQL(allowed, "i", b); sf != "" {
+		touchedWhere += " AND " + sf
+	}
+	candWhere := ""
+	if s.phase2On() {
+		candWhere = " WHERE EXISTS (SELECT 1 FROM emby_items sx WHERE sx.id = touched.sid AND " + identityClauseSQL + ")"
+	}
+	delCond := ""
+	if s.softDelete {
+		delCond = " AND i2.deleted_at IS NULL"
+	}
+	lim := b.ph(limit)
+	off := b.ph(start)
+	rows, err := s.store.pool.Query(ctx, `
+		WITH touched AS (
+			SELECT i.series_id AS sid, MAX(u.last_played_at) AS recent
+			FROM emby_items i
+			JOIN emby_user_media_data u
+			  ON u.item_id = i.id AND u.user_id = `+uid+`
+			 AND (u.played = true OR u.playback_position_ticks > 0 OR u.play_count > 0)
+			WHERE `+touchedWhere+`
+			GROUP BY i.series_id
+		),
+		cand AS (SELECT sid, recent FROM touched`+candWhere+`),
+		nxt AS (
+			SELECT eid, sid FROM (
+				SELECT i2.id AS eid, i2.series_id AS sid,
+					ROW_NUMBER() OVER (PARTITION BY i2.series_id ORDER BY
+						i2.season_number ASC NULLS LAST, i2.episode_number ASC NULLS LAST, i2.id ASC) AS rn
+				FROM emby_items i2
+				WHERE i2.item_type = 'episode'
+				  AND i2.series_id IN (SELECT sid FROM cand)
+				  AND i2.is_hidden = false AND i2.merged_into_id IS NULL
+				  AND i2.is_announced IS NOT TRUE`+delCond+`
+				  AND NOT EXISTS (SELECT 1 FROM emby_user_media_data u
+					WHERE u.item_id = i2.id AND u.user_id = `+uid+`
+					  AND u.played = true)
+			) ranked WHERE rn = 1
+		),
+		filtered AS (
+			SELECT n.eid AS eid, c.recent AS recent, n.sid AS sid
+			FROM nxt n
+			JOIN cand c ON c.sid = n.sid
+			JOIN emby_items e ON e.id = n.eid
+			WHERE NOT EXISTS (SELECT 1 FROM user_nextup_dismissals d
+					WHERE d.user_id = `+uid+` AND d.series_id = n.sid
+					  AND d.dismissed_episode_guid = e.guid)
+			  AND NOT EXISTS (SELECT 1 FROM emby_user_media_data u
+					WHERE u.user_id = `+uid+` AND u.item_id = n.eid
+					  AND (u.playback_position_ticks > 0 OR u.play_count > 0))
+		)
+		SELECT f.eid, t.total
+		FROM (SELECT COUNT(*) AS total FROM filtered) t
+		LEFT JOIN (
+			SELECT eid FROM filtered
+			ORDER BY recent DESC NULLS LAST, sid ASC
+			LIMIT `+lim+` OFFSET `+off+`
+		) f ON true`, b.args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var ids []int64
+	total := 0
+	for rows.Next() {
+		var eid *int64
+		var tot int64
+		if err := rows.Scan(&eid, &tot); err != nil {
+			return nil, 0, err
+		}
+		total = int(tot)
+		if eid != nil {
+			ids = append(ids, *eid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) == 0 {
+		return nil, total, nil
+	}
+	items, err := s.store.queryItems(ctx,
+		`SELECT `+itemCols+` FROM emby_items WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	byID := make(map[int64]*Item, len(items))
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	page := make([]*Item, 0, len(ids))
+	for _, id := range ids {
+		if it := byID[id]; it != nil {
+			page = append(page, it)
+		}
+	}
+	return page, total, nil
 }
 
 // nextUnwatchedEpisode 对齐 _next_up_first_unwatched：一批剧各自第一
