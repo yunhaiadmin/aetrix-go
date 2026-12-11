@@ -55,7 +55,7 @@ func (s *Server) hAdminInviteOverview(w http.ResponseWriter, r *http.Request, _ 
 		err = s.pool.QueryRow(ctx, `SELECT count(*) FROM invite_trial_grants`).Scan(&trialGrants)
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_overview_aggregate_query_failed")
 		return
 	}
 	var conv any = int64(0)
@@ -69,7 +69,7 @@ func (s *Server) hAdminInviteOverview(w http.ResponseWriter, r *http.Request, _ 
 		 WHERE created_at >= $1 GROUP BY inviter_id
 		 HAVING count(*) >= 20 ORDER BY count(*) DESC LIMIT 20`, since)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_overview_query_invitation_burst_failed")
 		return
 	}
 	type burst struct {
@@ -81,14 +81,14 @@ func (s *Server) hAdminInviteOverview(w http.ResponseWriter, r *http.Request, _ 
 		var b burst
 		if err := burstRows.Scan(&b.uid, &b.count); err != nil {
 			burstRows.Close()
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_invite_overview_scan_invitation_burst_failed")
 			return
 		}
 		bursts = append(bursts, b)
 	}
 	burstRows.Close()
 	if err := burstRows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_overview_rows_err_invitation_burst_failed")
 		return
 	}
 	burstIDs := map[int64]bool{}
@@ -152,7 +152,7 @@ func (s *Server) hAdminInviteRebates(w http.ResponseWriter, r *http.Request, _ m
 	q += ` ORDER BY id DESC LIMIT ` + strconv.FormatInt(limit, 10)
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_rebates_query_invite_rebate_accruals_failed")
 		return
 	}
 	defer rows.Close()
@@ -172,7 +172,7 @@ func (s *Server) hAdminInviteRebates(w http.ResponseWriter, r *http.Request, _ m
 		if err := rows.Scan(&a.id, &a.inviter, &a.invitee, &a.source,
 			&a.sourceRef, &a.paid, &a.rebate, &a.percent, &a.status,
 			&a.createdAt, &a.creditedAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_invite_rebates_scan_invite_rebate_accruals_failed")
 			return
 		}
 		accs = append(accs, a)
@@ -180,7 +180,7 @@ func (s *Server) hAdminInviteRebates(w http.ResponseWriter, r *http.Request, _ m
 		ids[a.invitee] = true
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_rebates_rows_err_invite_rebate_accruals_failed")
 		return
 	}
 	names := s.usernameMap(ctx, ids)
@@ -456,7 +456,7 @@ func (s *Server) hAdminInvitePromoters(w http.ResponseWriter, r *http.Request, _
 	}
 	rows, err := s.promoterSummaryRows(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_promoters_promoter_summary_rows_failed")
 		return
 	}
 	search := strings.ToLower(strings.TrimSpace(q.Get("search")))
@@ -507,7 +507,7 @@ func (s *Server) hAdminInvitePromotersExport(w http.ResponseWriter, r *http.Requ
 	ctx := r.Context()
 	rows, err := s.promoterSummaryRows(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_promoters_export_promoter_summary_rows_failed")
 		return
 	}
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
@@ -580,7 +580,7 @@ func (s *Server) hAdminInviteTrialCodes(w http.ResponseWriter, r *http.Request, 
 	q += ` ORDER BY id DESC LIMIT ` + strconv.FormatInt(limit, 10)
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_trial_codes_query_invite_trial_codes_failed")
 		return
 	}
 	defer rows.Close()
@@ -589,7 +589,7 @@ func (s *Server) hAdminInviteTrialCodes(w http.ResponseWriter, r *http.Request, 
 	for rows.Next() {
 		tc, err := scanTrialCode(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_invite_trial_codes_scan_trial_code_failed")
 			return
 		}
 		codes = append(codes, tc)
@@ -599,7 +599,7 @@ func (s *Server) hAdminInviteTrialCodes(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invite_trial_codes_rows_err_invite_trial_codes_failed")
 		return
 	}
 	names := s.usernameMap(ctx, ids)
@@ -680,7 +680,7 @@ func (s *Server) hAdminWelfareConfigGet(w http.ResponseWriter, r *http.Request, 
 	rows, err := s.pool.Query(ctx,
 		`SELECT key, value FROM system_configs WHERE key = ANY($1)`, keys)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_welfare_config_get_query_system_configs_failed")
 		return
 	}
 	defer rows.Close()
@@ -688,13 +688,13 @@ func (s *Server) hAdminWelfareConfigGet(w http.ResponseWriter, r *http.Request, 
 		var k string
 		var v *string
 		if err := rows.Scan(&k, &v); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_welfare_config_get_scan_system_configs_failed")
 			return
 		}
 		vals[k] = v
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_welfare_config_get_rows_err_system_configs_failed")
 		return
 	}
 	out := newPyObj()
@@ -926,7 +926,7 @@ func (s *Server) hAdminExpiryReminders(w http.ResponseWriter, r *http.Request, _
 	if enabled {
 		nr, ne, err := s.collectDueCounts(ctx, time.Now(), thresholds)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_expiry_reminders_collect_due_counts_failed")
 			return
 		}
 		pendingReminders, pendingExpired = nr, ne
@@ -934,14 +934,14 @@ func (s *Server) hAdminExpiryReminders(w http.ResponseWriter, r *http.Request, _
 	var totalSent int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM subscription_reminders`).Scan(&totalSent); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_expiry_reminders_count_subscription_reminders_failed")
 		return
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, user_id, kind, sent_at FROM subscription_reminders
 		 ORDER BY sent_at DESC LIMIT 10`)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_expiry_reminders_query_subscription_reminders_failed")
 		return
 	}
 	defer rows.Close()
@@ -955,14 +955,14 @@ func (s *Server) hAdminExpiryReminders(w http.ResponseWriter, r *http.Request, _
 	for rows.Next() {
 		var rc rec
 		if err := rows.Scan(&rc.id, &rc.userID, &rc.kind, &rc.sentAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_expiry_reminders_scan_subscription_reminders_failed")
 			return
 		}
 		recs = append(recs, rc)
 		ids[rc.userID] = true
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_expiry_reminders_rows_err_subscription_reminders_failed")
 		return
 	}
 	names := s.usernameMap(ctx, ids)
@@ -1047,7 +1047,7 @@ func (s *Server) hAdminSeriesFollows(w http.ResponseWriter, r *http.Request, _ m
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM emby_series_follows`+wc, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_series_follows_count_emby_series_follows_failed")
 		return
 	}
 	rows, err := s.pool.Query(ctx,
@@ -1057,7 +1057,7 @@ func (s *Server) hAdminSeriesFollows(w http.ResponseWriter, r *http.Request, _ m
 			strconv.Itoa(len(args)+1)+` OFFSET $`+strconv.Itoa(len(args)+2),
 		append(args, limit, offset)...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_series_follows_query_emby_series_follows_failed")
 		return
 	}
 	defer rows.Close()
@@ -1073,7 +1073,7 @@ func (s *Server) hAdminSeriesFollows(w http.ResponseWriter, r *http.Request, _ m
 		var f follow
 		if err := rows.Scan(&f.id, &f.userID, &f.itemID, &f.status,
 			&f.createdAt, &f.updatedAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_series_follows_scan_emby_series_follows_failed")
 			return
 		}
 		follows = append(follows, f)
@@ -1081,7 +1081,7 @@ func (s *Server) hAdminSeriesFollows(w http.ResponseWriter, r *http.Request, _ m
 		itemIDs[f.itemID] = true
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_series_follows_rows_err_emby_series_follows_failed")
 		return
 	}
 	names := s.usernameMap(ctx, userIDs)
@@ -1183,7 +1183,7 @@ func (s *Server) hAdminTeamsList(w http.ResponseWriter, r *http.Request, _ map[s
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM `+from+wc, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_teams_list_count_teams_failed")
 		return
 	}
 	rows, err := s.pool.Query(ctx,
@@ -1196,7 +1196,7 @@ func (s *Server) hAdminTeamsList(w http.ResponseWriter, r *http.Request, _ map[s
 			` OFFSET $`+strconv.Itoa(len(args)+2),
 		append(args, limit, offset)...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_teams_list_query_teams_failed")
 		return
 	}
 	defer rows.Close()
@@ -1204,20 +1204,20 @@ func (s *Server) hAdminTeamsList(w http.ResponseWriter, r *http.Request, _ map[s
 	for rows.Next() {
 		t, err := scanTeam(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_teams_list_scan_team_failed")
 			return
 		}
 		teams = append(teams, t)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_teams_list_rows_err_teams_failed")
 		return
 	}
 	items := []any{}
 	for _, t := range teams {
 		p, err := s.teamPayload(ctx, t)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_teams_list_team_payload_failed")
 			return
 		}
 		items = append(items, p)
@@ -1244,7 +1244,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 	}
 	t, err := s.teamByID(ctx, teamID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_detail_team_by_id_failed")
 		return
 	}
 	if t == nil {
@@ -1253,14 +1253,14 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 	}
 	payload, err := s.teamPayload(ctx, t)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_detail_team_payload_failed")
 		return
 	}
 	mrows, err := s.pool.Query(ctx,
 		`SELECT id, team_id, user_id, role, joined_at FROM team_members
 		 WHERE team_id = $1 ORDER BY id ASC`, t.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_detail_query_team_members_failed")
 		return
 	}
 	defer mrows.Close()
@@ -1270,7 +1270,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 		var role *string
 		if err := mrows.Scan(&m.ID, &m.TeamID, &m.UserID, &role,
 			&m.JoinedAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_team_detail_scan_team_members_failed")
 			return
 		}
 		if role != nil {
@@ -1279,7 +1279,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 		members = append(members, m)
 	}
 	if err := mrows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_detail_rows_err_team_members_failed")
 		return
 	}
 	now := shanghaiNowNaive()
@@ -1287,7 +1287,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 	for _, m := range members {
 		mp, err := s.memberPayload(ctx, t, m, now)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_team_detail_member_payload_failed")
 			return
 		}
 		memberItems = append(memberItems, mp)
@@ -1297,7 +1297,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 		        list_price_fen, credit_fen, amount_fen, status, created_at
 		 FROM team_orders WHERE team_id = $1 ORDER BY id DESC`, t.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_detail_query_team_orders_failed")
 		return
 	}
 	defer orows.Close()
@@ -1311,7 +1311,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 		if err := orows.Scan(&orderID, &teamID, &line, &gb, &months,
 			&streams, &listFen, &creditFen, &amountFen, &status,
 			&createdAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_team_detail_scan_team_orders_failed")
 			return
 		}
 		orderItems = append(orderItems, teamOrderPayload(orderID, teamID,
@@ -1319,7 +1319,7 @@ func (s *Server) hAdminTeamDetail(w http.ResponseWriter, r *http.Request, p map[
 			status, createdAt))
 	}
 	if err := orows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_detail_rows_err_team_orders_failed")
 		return
 	}
 	out := newPyObj()

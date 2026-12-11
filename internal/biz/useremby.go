@@ -2574,7 +2574,7 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 			found = true
 		} else if err != pgx.ErrNoRows {
 			s.log.Error("session stop lookup failed", "error", err)
-			writeInternalError(w, "session_stop_lookup_failed")
+			writeInternalError(w, "session_stop_lookup_by_server_session_failed")
 			return
 		}
 		if !found {
@@ -2588,7 +2588,7 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 				found = true
 			} else if err != pgx.ErrNoRows {
 				s.log.Error("session stop lookup failed", "error", err)
-				writeInternalError(w, "session_stop_lookup_failed")
+				writeInternalError(w, "session_stop_lookup_by_session_key_failed")
 				return
 			}
 		}

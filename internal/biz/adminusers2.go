@@ -187,7 +187,7 @@ func (s *Server) hAdminUsersList(w http.ResponseWriter, r *http.Request, _ map[s
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM web_users u WHERE `+where, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_users_list_count_user_failed", "查询失败")
 		return
 	}
 	pNow := next()
@@ -213,7 +213,7 @@ func (s *Server) hAdminUsersList(w http.ResponseWriter, r *http.Request, _ map[s
 		   FROM web_users u WHERE `+where+`
 		  ORDER BY u.id DESC LIMIT `+pLim+` OFFSET `+pOff, args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_users_list_query_user_failed", "查询失败")
 		return
 	}
 	defer rows.Close()
@@ -409,7 +409,7 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_update_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -451,7 +451,7 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 	changed := newPyObj()
 	if isActivePtr != nil {
 		if _, err := tgbot.SetUserActiveTx(ctx, tx, userID, *isActivePtr); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "更新失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_user_update_set_user_active_tx_failed", "更新失败")
 			return
 		}
 		changed.Set("is_active", *isActivePtr)
@@ -461,7 +461,7 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 			var cnt int64
 			if err := tx.QueryRow(ctx,
 				`SELECT count(*) FROM web_users WHERE is_staff IS TRUE`).Scan(&cnt); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "更新失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_user_update_count_user_failed", "更新失败")
 				return
 			}
 			if cnt >= 50 {
@@ -471,7 +471,7 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 			if _, err := tx.Exec(ctx,
 				`UPDATE web_users SET is_staff = TRUE, admin_role = 'viewer' WHERE id = $1`,
 				userID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "更新失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_user_update_grant_staff_failed", "更新失败")
 				return
 			}
 			changed.Set("admin_role", "viewer")
@@ -479,14 +479,14 @@ func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params
 			if _, err := tx.Exec(ctx,
 				`UPDATE web_users SET is_staff = FALSE, admin_role = NULL WHERE id = $1`,
 				userID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "更新失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_user_update_revoke_staff_failed", "更新失败")
 				return
 			}
 		}
 		changed.Set("is_staff", *isStaffPtr)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "更新失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_update_tx_commit_failed", "更新失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "update_user", "user", &userID,
@@ -565,12 +565,12 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 	}
 	hash, err := webauth.HashPassword(newPassword)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_reset_password_hash_password_failed", "重置失败")
 		return
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_reset_password_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -578,17 +578,17 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 		`UPDATE web_users SET password_hash = $2,
 		        token_version = COALESCE(token_version, 0) + 1
 		  WHERE id = $1`, userID, hash); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_reset_password_update_user_password_hash_failed", "重置失败")
 		return
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE emby_api_tokens SET is_revoked = TRUE WHERE user_id = $1`,
 		userID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_reset_password_update_api_tokens_is_revoked_failed", "重置失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_reset_password_tx_commit_failed", "重置失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "reset_user_password", "user", &userID,
@@ -631,7 +631,7 @@ func (s *Server) hAdminUserMessage(w http.ResponseWriter, r *http.Request, param
 	var exists bool
 	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "消息发送失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_message_exists_user_failed", "消息发送失败")
 		return
 	}
 	if !exists {
@@ -643,7 +643,7 @@ func (s *Server) hAdminUserMessage(w http.ResponseWriter, r *http.Request, param
 	results := s.notify.NotifyAdminEvent(ctx, "station."+msgType, userID,
 		title, content, notify.AdminEventOptions{FromAdminID: &admin.ID})
 	if !results["in_app"] {
-		writeDetail(w, http.StatusInternalServerError, "消息发送失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_message_notify_admin_event_failed", "消息发送失败")
 		return
 	}
 	out := newPyObj()
@@ -684,7 +684,7 @@ func (s *Server) hAdminUserPasskeys(w http.ResponseWriter, r *http.Request, para
 		`SELECT id, device_name, transports, sign_count, created_at, last_used_at
 		   FROM user_passkeys WHERE user_id = $1 ORDER BY id`, userID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_passkeys_query_passkey_failed", "查询失败")
 		return
 	}
 	defer rows.Close()
@@ -736,14 +736,14 @@ func (s *Server) hAdminUserPasskeyRevoke(w http.ResponseWriter, r *http.Request,
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_passkey_revoke_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2`,
 		passkeyID, userID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "撤销失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_passkey_revoke_delete_passkey_failed", "撤销失败")
 		return
 	}
 	ip := clientIP(r)
@@ -755,11 +755,11 @@ func (s *Server) hAdminUserPasskeyRevoke(w http.ResponseWriter, r *http.Request,
 		strPtr("web_user"), &userID,
 		map[string]any{"passkey_id": passkeyID, "device_name": strOrNilVal(deviceName)},
 		ipPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "撤销失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_passkey_revoke_audit_write_failed", "撤销失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "撤销失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_passkey_revoke_tx_commit_failed", "撤销失败")
 		return
 	}
 	out := newPyObj()
@@ -828,12 +828,12 @@ func (s *Server) hAdminUserTOTPReset(w http.ResponseWriter, r *http.Request, par
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_totp_reset_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `DELETE FROM user_totp WHERE user_id = $1`, userID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_totp_reset_delete_totp_failed", "重置失败")
 		return
 	}
 	ip := clientIP(r)
@@ -844,11 +844,11 @@ func (s *Server) hAdminUserTOTPReset(w http.ResponseWriter, r *http.Request, par
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "user_totp_reset",
 		strPtr("web_user"), &userID,
 		map[string]any{"was_enabled": *wasEnabled}, ipPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_totp_reset_audit_write_failed", "重置失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_totp_reset_tx_commit_failed", "重置失败")
 		return
 	}
 	out := newPyObj()
@@ -879,7 +879,7 @@ func (s *Server) hAdminUserFavorites(w http.ResponseWriter, r *http.Request, par
 		  WHERE d.user_id = $1 AND d.is_favorite IS TRUE
 		  ORDER BY d.updated_at DESC`, userID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_favorites_query_emby_user_media_data_failed", "查询失败")
 		return
 	}
 	defer rows.Close()
@@ -922,7 +922,7 @@ func (s *Server) hAdminUserFavorites(w http.ResponseWriter, r *http.Request, par
 		   FROM emby_user_person_favorites
 		  WHERE user_id = $1 ORDER BY created_at DESC`, userID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_user_favorites_query_emby_user_person_favorites_failed", "查询失败")
 		return
 	}
 	defer prows.Close()
@@ -1442,7 +1442,7 @@ func (s *Server) hAdminPeopleRename(w http.ResponseWriter, r *http.Request, _ ma
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_rename_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1452,13 +1452,13 @@ func (s *Server) hAdminPeopleRename(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE emby_people SET name = $2 WHERE id = ANY($1)`, ids, newName); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "改名失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_rename_update_emby_people_name_failed", "改名失败")
 		return
 	}
 	namePtr := &newName
 	migrated, err := s.migratePersonFavorites(ctx, tx, oldKeys, newKey, &namePtr, nil, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "改名失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_rename_migrate_person_favorites_failed", "改名失败")
 		return
 	}
 	ip := "" // admin_people 家族对齐 Python：审计不记 ip
@@ -1473,11 +1473,11 @@ func (s *Server) hAdminPeopleRename(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "person_rename",
 		strPtr("person"), nil, details, ipPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "改名失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_rename_audit_write_failed", "改名失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "改名失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_rename_tx_commit_failed", "改名失败")
 		return
 	}
 	out := newPyObj()
@@ -1675,7 +1675,7 @@ func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1703,12 +1703,12 @@ func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map
 			if _, err := tx.Exec(ctx,
 				`UPDATE emby_people SET `+strings.Join(sets, ", ")+` WHERE id = $1`,
 				args...); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "合并失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_update_emby_people_failed", "合并失败")
 				return
 			}
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM emby_people WHERE id = $1`, src.ID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "合并失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_delete_emby_people_failed", "合并失败")
 			return
 		}
 	}
@@ -1718,14 +1718,14 @@ func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map
 			if _, err := tx.Exec(ctx,
 				`UPDATE emby_people SET name = $2, person_tmdb_id = $3 WHERE id = $1`,
 				src.ID, tgtName.(string), *tgtTmdb); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "合并失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_update_emby_people_name_tmdb_failed", "合并失败")
 				return
 			}
 		} else {
 			if _, err := tx.Exec(ctx,
 				`UPDATE emby_people SET name = $2 WHERE id = $1`,
 				src.ID, tgtName.(string)); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "合并失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_update_emby_people_name_failed", "合并失败")
 				return
 			}
 		}
@@ -1764,7 +1764,7 @@ func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map
 	migrated, err := s.migratePersonFavorites(ctx, tx, srcKeys,
 		tgtKey.(string), &namePtr, favImage, tmdbPtr)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "合并失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_migrate_person_favorites_failed", "合并失败")
 		return
 	}
 	ip := "" // admin_people 家族对齐 Python：审计不记 ip
@@ -1786,11 +1786,11 @@ func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map
 	}
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "person_merge",
 		strPtr("person"), nil, details, ipPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "合并失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_audit_write_failed", "合并失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "合并失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_people_merge_tx_commit_failed", "合并失败")
 		return
 	}
 	out := newPyObj()
@@ -1878,7 +1878,7 @@ func (s *Server) hAdminAnnouncementsList(w http.ResponseWriter, r *http.Request,
 		`SELECT `+announcementCols+` FROM announcements `+cond+`
 		  ORDER BY is_pinned DESC, created_at DESC LIMIT $1`, limit)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_announcements_list_query_announcements_failed", "查询失败")
 		return
 	}
 	defer rows.Close()
@@ -1920,7 +1920,7 @@ func (s *Server) hAdminAnnouncementCreate(w http.ResponseWriter, r *http.Request
 		 VALUES ($1, $2, $3, TRUE, $4, $5, $5) RETURNING id`,
 		title, content, typ, pinned, now).Scan(&id)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "创建失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_announcement_create_insert_announcements_failed", "创建失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "create_announcement", "announcement", &id,
@@ -2015,7 +2015,7 @@ func (s *Server) hAdminAnnouncementUpdate(w http.ResponseWriter, r *http.Request
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE announcements SET `+strings.Join(sets, ", ")+` WHERE id = $1`,
 		args...); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "更新失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_announcement_update_update_announcements_failed", "更新失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "update_announcement", "announcement", &annID,
@@ -2053,7 +2053,7 @@ func (s *Server) hAdminAnnouncementDelete(w http.ResponseWriter, r *http.Request
 	}
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM announcements WHERE id = $1`, annID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "删除失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_announcement_delete_delete_announcements_failed", "删除失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "delete_announcement", "announcement", &annID,
@@ -2097,7 +2097,7 @@ func (s *Server) hAdminLogs(w http.ResponseWriter, r *http.Request, _ map[string
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM admin_logs WHERE `+where, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_logs_count_admin_logs_failed", "查询失败")
 		return
 	}
 	pLim := next()
@@ -2110,7 +2110,7 @@ func (s *Server) hAdminLogs(w http.ResponseWriter, r *http.Request, _ map[string
 		   FROM admin_logs WHERE `+where+`
 		  ORDER BY created_at DESC, id DESC LIMIT `+pLim+` OFFSET `+pOff, args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_logs_query_admin_logs_failed", "查询失败")
 		return
 	}
 	defer rows.Close()
@@ -2323,7 +2323,7 @@ func (s *Server) hAdminRegistrationPut(w http.ResponseWriter, r *http.Request, _
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_registration_put_save_config_failed", "保存失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "set_registration_mode", "system", nil,
