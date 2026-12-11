@@ -77,7 +77,7 @@ func (s *Server) pan115Cookie(ctx context.Context, p *pan115Provider) (string, e
 	if env := strings.TrimSpace(os.Getenv("PAN115_COOKIE")); env != "" {
 		return normalizeCookie115(env), nil
 	}
-	return "", &mountAuthError{"未解析到 115 Cookie（来源：未配置）"}
+	return "", &mountAuthError{Msg: "未解析到 115 Cookie（来源：未配置）"}
 }
 
 func (s *Server) pan115AccountByID(ctx context.Context, id int64) (*pan115Account, bool, error) {
@@ -130,9 +130,9 @@ func (p *pan115Provider) resolveFinal(ctx context.Context, rel string) (playTarg
 		return playTarget{}, err
 	}
 	if cookie == "" {
-		return playTarget{}, &mountAuthError{"未解析到 115 Cookie（来源：未配置）"}
+		return playTarget{}, &mountAuthError{Msg: "未解析到 115 Cookie（来源：未配置）"}
 	}
 	// Cookie 在位 → Python 走 Pan115Client 活 API（目录步行取
 	// pickcode → 下载直链）。该腿未移植：响亮报错（§18 DV）。
-	return playTarget{}, &mountError{"115 换链活 API 未移植（见规格 §18 偏差登记）"}
+	return playTarget{}, &mountError{Msg: "115 换链活 API 未移植（见规格 §18 偏差登记）"}
 }

@@ -26,13 +26,13 @@ package drivechanges
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 )
 
 // 常量与 Python 模块常量同值。
@@ -48,10 +48,10 @@ const (
 	HeartbeatKey         = "drive_changes_heartbeat"
 	HeartbeatDescription = "Drive Changes 守护线程心跳（管理后台跨进程读）"
 
-	FolderMimeType = "application/vnd.google-apps.folder"
+	FolderMimeType = mountx.DriveFolderMIME
 
-	GuardMaxPages = 1000  // DRIVE_PAGE_GUARD_MAX_PAGES
-	GuardMaxItems = 20000 // DRIVE_PAGE_GUARD_MAX_ITEMS
+	GuardMaxPages = mountx.GuardMaxPages // DRIVE_PAGE_GUARD_MAX_PAGES
+	GuardMaxItems = mountx.GuardMaxItems // DRIVE_PAGE_GUARD_MAX_ITEMS
 
 	StartupDelaySec = 60 // 守护循环启动先等 60 秒（让主流程先完成）
 
@@ -237,19 +237,8 @@ type pageGuardError struct{ msg string }
 func (e *pageGuardError) Error() string { return e.msg }
 
 // PageGuardReason 复刻 _page_guard_reason：只在还有下一页时判
-// （批 13a：changewatcher/probe 两份复刻合一到此）。
-func PageGuardReason(pages, total int, requestToken, nextToken string) string {
-	if nextToken == requestToken {
-		return "nextPageToken 卡住（与本页请求 token 相同）"
-	}
-	if pages >= GuardMaxPages {
-		return fmt.Sprintf("页数达到上限 %d", GuardMaxPages)
-	}
-	if total >= GuardMaxItems {
-		return fmt.Sprintf("条数达到上限 %d", GuardMaxItems)
-	}
-	return ""
-}
+// （批 13a 合一到此，批 15d 迁入 mountx，此处留别名）。
+var PageGuardReason = mountx.PageGuardReason
 
 // sortKeys 是 map 键的稳定排序（Python sorted(set) 同口径）。
 func sortKeys(set map[string]struct{}) []string {

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 )
 
 // DefaultMountUA 是 MOUNT_UA / PAN115_USER_AGENT 都未配时的回退
@@ -24,10 +26,9 @@ import (
 // 缺省为此串，逐字对齐 transfer115.py）。
 const DefaultMountUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
 
-// MountError 对应 mounts.MountError（挂载层一切解析失败的统一类型）。
-type MountError struct{ Msg string }
-
-func (e *MountError) Error() string { return e.Msg }
+// MountError 对应 mounts.MountError（挂载层一切解析失败的统一类型；
+// 批 15d 起为 mountx.Error 别名）。
+type MountError = mountx.Error
 
 // ErrProviderDeferred 标记「该挂载类型的 provider 尚未移植到 Go」
 // （115 / Drive / 云 139，属第 4 步供给侧子系统）。探测工人对这类
