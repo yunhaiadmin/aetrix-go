@@ -452,7 +452,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			case parent.ItemType == "series":
 				dups, err := s.findDuplicateIDs(ctx, parent)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				set := map[int64]bool{parent.ID: true}
 				for _, d := range dups {
@@ -467,12 +467,12 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			lib, _ := s.store.libraryByGUID(ctx, parentID)
 			if lib != nil {
 				if allowed != nil && !allowed[lib.ID] {
-					return nil, &httpError{status: 404, detail: "Not found"}
+					return nil, &httpError{Status: 404, Detail: "Not found"}
 				}
 				switch {
 				case lib.IsVirtual:
 					if !envx.FlagTruthyOnly(s.cfg.Get("ENABLE_VIRTUAL_LIBRARIES", ""), true) || !lib.IsEnabled {
-						return nil, &httpError{status: 404, detail: "Not found"}
+						return nil, &httpError{Status: 404, Detail: "Not found"}
 					}
 					platform := strings.TrimSpace(strVal(lib.Platform))
 					if platform != "" {
@@ -486,11 +486,11 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 					}
 				case lib.Kind == "dynamic":
 					if !envx.FlagTruthyOnly(s.cfg.Get("ENABLE_DYNAMIC_LIBRARIES", ""), true) || !lib.IsEnabled {
-						return nil, &httpError{status: 404, detail: "Not found"}
+						return nil, &httpError{Status: 404, Detail: "Not found"}
 					}
 					gen, err := s.currentGeneration(ctx, lib.ID)
 					if err != nil {
-						return nil, &httpError{status: 500, detail: "Internal Server Error"}
+						return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 					}
 					dynamicJoin = " JOIN emby_dynamic_library_items dyn ON dyn.item_id = i.id" +
 						" AND dyn.library_id = " + b.ph(lib.ID) + " AND dyn.generation = " + b.ph(gen)
@@ -508,7 +508,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			} else {
 				lookup, err := s.syntheticMap(ctx)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				hit, ok := lookup[parentID]
 				switch {
@@ -774,7 +774,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			if len(pageIDs) > 0 {
 				byID, err := s.store.itemsByIDs(ctx, pageIDs)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				for _, id := range pageIDs {
 					if it := byID[id]; it != nil {
@@ -811,7 +811,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			if len(pageIDs) > 0 {
 				byID, err := s.store.itemsByIDs(ctx, pageIDs)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				for _, id := range pageIDs {
 					if it := byID[id]; it != nil {
@@ -850,7 +850,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			if len(pageIDs) > 0 {
 				byID, err := s.store.itemsByIDs(ctx, pageIDs)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				for _, id := range pageIDs {
 					if it := byID[id]; it != nil {
@@ -888,7 +888,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			if len(pageIDs) > 0 {
 				byID, err := s.store.itemsByIDs(ctx, pageIDs)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				for _, id := range pageIDs {
 					if it := byID[id]; it != nil {
@@ -907,13 +907,13 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	if search != "" && !randomSort {
 		var total int64
 		if err := s.store.pool.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
-			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 		}
 		coarse := s.coarseOrderSQL(search, b)
 		cands, err := s.store.queryItems(ctx,
 			"SELECT "+itemColsAliased("i")+from+" ORDER BY "+coarse+" LIMIT 500", b.args...)
 		if err != nil {
-			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 		}
 		ranked := s.rankItems(cands, search)
 		folded := deduplicateSearchItems(ranked, s.phase3On())
@@ -931,7 +931,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 				"SELECT "+itemColsAliased("i")+from+" ORDER BY random() OFFSET "+strconv.Itoa(start)+
 					" LIMIT "+strconv.Itoa(limit+1), b.args...)
 			if err != nil {
-				return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 			}
 			hasMore := len(rows) > limit
 			page := rows
@@ -944,7 +944,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 		var total int64
 		if err := s.store.pool.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
-			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 		}
 		if total == 0 {
 			return M{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": start}, nil
@@ -966,7 +966,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 					FROM emby_items i`+dynamicJoin+umdJoin+` WHERE `+where+`
 				) numbered WHERE rn = ANY(`+ph+`)`, b.args...)
 			if err != nil {
-				return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 			}
 			rnToID := map[int64]int64{}
 			var pickedIDs []int64
@@ -974,13 +974,13 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 				var id, rn int64
 				if err := pairs.Scan(&id, &rn); err != nil {
 					pairs.Close()
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				rnToID[rn] = id
 			}
 			pairs.Close()
 			if err := pairs.Err(); err != nil {
-				return nil, &httpError{status: 500, detail: "Internal Server Error"}
+				return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 			}
 			for _, rn := range offsets {
 				if id, ok := rnToID[rn]; ok {
@@ -991,7 +991,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 				rows, err := s.store.queryItems(ctx,
 					`SELECT `+itemCols+` FROM emby_items WHERE id = ANY($1)`, pickedIDs)
 				if err != nil {
-					return nil, &httpError{status: 500, detail: "Internal Server Error"}
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}
 				byID := map[int64]*Item{}
 				for _, row := range rows {
@@ -1023,13 +1023,13 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	cands, err := s.store.queryCandRows(ctx,
 		"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
 	if err != nil {
-		return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 	}
 	candidateMs := time.Since(candT0).Milliseconds()
 	dedupT0 := time.Now()
 	primaryIDs, err := s.dedupPrimaryIDs(ctx, cands)
 	if err != nil {
-		return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 	}
 	dedupMs := time.Since(dedupT0).Milliseconds()
 	var total int64
@@ -1049,7 +1049,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	if len(pageIDs) > 0 {
 		byID, err := s.store.itemsByIDs(ctx, pageIDs)
 		if err != nil {
-			return nil, &httpError{status: 500, detail: "Internal Server Error"}
+			return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 		}
 		for _, id := range pageIDs {
 			if it := byID[id]; it != nil {

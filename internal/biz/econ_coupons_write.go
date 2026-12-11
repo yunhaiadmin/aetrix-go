@@ -23,7 +23,7 @@ func (s *Server) couponReserve(ctx context.Context, q bizcfg.Querier,
 	locked, err := scanCoupon(q.QueryRow(ctx,
 		`SELECT `+couponCols+` FROM coupon_codes WHERE id = $1 FOR UPDATE`, couponID))
 	if err == pgx.ErrNoRows {
-		return 0, &httpError{status: 400, detail: "优惠码不存在"}
+		return 0, &httpError{Status: 400, Detail: "优惠码不存在"}
 	}
 	if err != nil {
 		return 0, err
@@ -48,7 +48,7 @@ func (s *Server) couponReserve(ctx context.Context, q bizcfg.Querier,
 			couponID, userID, orderID, kind, decMoney2(listPrice),
 			decMoney2(discount), decMoney2(paid), now, perUserLimit).Scan(&usageID)
 		if err == pgx.ErrNoRows {
-			return 0, &httpError{status: 400, detail: "该券每人限用 " +
+			return 0, &httpError{Status: 400, Detail: "该券每人限用 " +
 				formatInt64(perUserLimit) + " 次，你已用完"}
 		}
 		if err != nil {
@@ -77,7 +77,7 @@ func (s *Server) couponReserve(ctx context.Context, q bizcfg.Querier,
 		return 0, err
 	}
 	if tag.RowsAffected() == 0 {
-		return 0, &httpError{status: 400, detail: "该优惠券已被领用完"}
+		return 0, &httpError{Status: 400, Detail: "该优惠券已被领用完"}
 	}
 	return usageID, nil
 }

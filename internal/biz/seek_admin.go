@@ -12,7 +12,7 @@ import (
 func (s *Server) seekAdmin(w http.ResponseWriter, r *http.Request) (*webUser, bool) {
 	user, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return nil, false
 	}
 	return user, true

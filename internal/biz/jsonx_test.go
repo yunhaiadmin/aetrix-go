@@ -3,6 +3,7 @@ package biz
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -186,5 +187,16 @@ func TestWriteDetailErrCodeDualKey(t *testing.T) {
 	writeDetailErrCode(rec, 400, "兑换失败", "")
 	if rec.Body.String() != `{"detail":"兑换失败"}` {
 		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+// 批 13b 钉死：biz writeInternalError 文案「服务器内部错误」，
+// 与 proto 面 "Internal Server Error" 不同，两面各保留。
+func TestWriteInternalErrorDetailPinned(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeInternalError(rec, "some_failed")
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), `"detail":"服务器内部错误"`) ||
+		!strings.Contains(rec.Body.String(), `"code":"some_failed"`) {
+		t.Fatalf("biz internal: %d %s", rec.Code, rec.Body.String())
 	}
 }

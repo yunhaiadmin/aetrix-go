@@ -1016,7 +1016,7 @@ func (s *Server) homeSafe(name string, fn func() (any, error)) any {
 func (s *Server) hHomeSummary(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1434,7 +1434,7 @@ func (s *Server) homeTickets(ctx context.Context, userID int64) (any, error) {
 func (s *Server) hProbe4kResult(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if !u.IsStaff {

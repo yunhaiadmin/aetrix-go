@@ -92,3 +92,18 @@ func TestCleanTitleAlt(t *testing.T) {
 		t.Fatalf("clean = %q", got)
 	}
 }
+
+// 批 13b 钉死：altmeta httpError 是出站客户端错误（status 可为
+// 0 表示网络层失败、字段 msg），与 httpx.HTTPError（入站
+// detail 形状）语义不同，保留原地不并入。
+func TestHTTPErrorOutboundSemanticsPinned(t *testing.T) {
+	if got := breakerStatus(&httpError{status: 0, msg: "dial fail"}); got != 0 {
+		t.Fatalf("network status = %d", got)
+	}
+	if got := breakerStatus(&httpError{status: 429, msg: "HTTP 429"}); got != 429 {
+		t.Fatalf("http status = %d", got)
+	}
+	if got := (&httpError{status: 0, msg: "返回的不是 JSON"}).Error(); got != "返回的不是 JSON" {
+		t.Fatalf("Error() = %q", got)
+	}
+}

@@ -235,7 +235,7 @@ func strictJSONInt(v any) (int64, bool) {
 func (s *Server) hTrafficGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

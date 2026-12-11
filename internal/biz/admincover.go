@@ -63,7 +63,7 @@ func (l *coverLibRow) toRotationLib() coverrotation.Library {
 	}
 }
 
-func validateCoverTemplate(raw *string) (string, *httpErr) {
+func validateCoverTemplate(raw *string) (string, *httpError) {
 	v := ""
 	if raw != nil {
 		v = strings.TrimSpace(*raw)
@@ -73,7 +73,7 @@ func validateCoverTemplate(raw *string) (string, *httpErr) {
 			return v, nil
 		}
 	}
-	return "", &httpErr{http.StatusBadRequest,
+	return "", &httpError{Status: http.StatusBadRequest, Detail:
 		"封面样式必须是 " + strings.Join(coverTemplates, "、") + " 之一"}
 }
 
@@ -192,7 +192,7 @@ func (s *Server) hCoverPreview(w http.ResponseWriter, r *http.Request, params ma
 	}
 	template, herr := validateCoverTemplate(templateRaw)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	title := truncateRunesBiz(payloadStr(body, "title"), 100)
@@ -252,7 +252,7 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	}
 	template, herr := validateCoverTemplate(templateRaw)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	titleRaw := payloadStr(body, "title")

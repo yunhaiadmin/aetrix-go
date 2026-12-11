@@ -202,7 +202,7 @@ func TestFacetLogoImageProxiesAnd404(t *testing.T) {
 	_, herr = s.itemImageImpl(req2, map[string]string{
 		"id": facetLogoGUID("Network", "Netflix"), "type": "Logo",
 	}, &User{})
-	if herr == nil || herr.status != 404 {
+	if herr == nil || herr.Status != 404 {
 		t.Fatalf("无 logo 的 Logo 请求 err = %+v, want 404", herr)
 	}
 	if called {

@@ -115,7 +115,7 @@ func (s *Server) hAdminCouponCreate(w http.ResponseWriter, r *http.Request, _ ma
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -324,7 +324,7 @@ func (s *Server) hAdminCouponUpdate(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	couponID, err := strconv.ParseInt(params["coupon_id"], 10, 64)
@@ -550,7 +550,7 @@ func (s *Server) hAdminCouponDelete(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	couponID, err := strconv.ParseInt(params["coupon_id"], 10, 64)

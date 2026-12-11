@@ -54,7 +54,7 @@ func parseISODateTimeLoose(raw string) (time.Time, error) {
 // hAdminWalletBalance GET /economy/wallet/balance
 func (s *Server) hAdminWalletBalance(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := requiredIntQuery(w, r, "user_id")
@@ -99,7 +99,7 @@ func (s *Server) hAdminWalletBalance(w http.ResponseWriter, r *http.Request, _ m
 // hAdminWalletLedger GET /economy/wallet/ledger
 func (s *Server) hAdminWalletLedger(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -222,7 +222,7 @@ func (s *Server) hAdminWalletLedger(w http.ResponseWriter, r *http.Request, _ ma
 // hAdminWalletSettingsGet GET /economy/wallet/settings
 func (s *Server) hAdminWalletSettingsGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()
@@ -234,7 +234,7 @@ func (s *Server) hAdminWalletSettingsGet(w http.ResponseWriter, r *http.Request,
 func (s *Server) hAdminWalletSettingsPost(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -290,7 +290,7 @@ func (s *Server) hAdminWalletSettingsPost(w http.ResponseWriter, r *http.Request
 // hAdminWalletRebateReversals GET /economy/wallet/rebate-reversals
 func (s *Server) hAdminWalletRebateReversals(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	status := r.URL.Query().Get("status")
@@ -509,7 +509,7 @@ func int64OrZero(p *int64) int64 {
 // hAdminCouponSettingsGet GET /economy/coupons/settings
 func (s *Server) hAdminCouponSettingsGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -529,7 +529,7 @@ func (s *Server) hAdminCouponSettingsGet(w http.ResponseWriter, r *http.Request,
 func (s *Server) hAdminCouponSettingsPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -700,7 +700,7 @@ func (s *Server) couponUsagesPayload(ctx context.Context, limit int64, couponID 
 
 func (s *Server) hAdminCouponUsages(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryIntBounded(w, r, "limit", 30, math.MinInt64, math.MaxInt64)
@@ -725,7 +725,7 @@ func (s *Server) hAdminCouponUsages(w http.ResponseWriter, r *http.Request, _ ma
 
 func (s *Server) hAdminCouponUsagesByID(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	couponID, ok := parseIntParam(w, params["coupon_id"], []any{"path", "coupon_id"})
@@ -747,7 +747,7 @@ func (s *Server) hAdminCouponUsagesByID(w http.ResponseWriter, r *http.Request, 
 // hAdminCouponsList GET /economy/coupons
 func (s *Server) hAdminCouponsList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryIntBounded(w, r, "limit", 200, math.MinInt64, math.MaxInt64)
@@ -840,7 +840,7 @@ func (s *Server) hAdminCouponsList(w http.ResponseWriter, r *http.Request, _ map
 // hAdminRefunds GET /economy/refunds
 func (s *Server) hAdminRefunds(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryIntBounded(w, r, "limit", 20, math.MinInt64, math.MaxInt64)

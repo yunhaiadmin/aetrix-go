@@ -456,7 +456,7 @@ func (s *Server) hAdminReminderSettings(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -537,7 +537,7 @@ func (s *Server) hAdminReminderRun(w http.ResponseWriter, r *http.Request, _ map
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	dryRun := false

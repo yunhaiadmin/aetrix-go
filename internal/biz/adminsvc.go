@@ -24,7 +24,7 @@ import (
 func (s *Server) staffGuard(w http.ResponseWriter, r *http.Request) (*webUser, bool) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return nil, false
 	}
 	if status, detail, blocked := s.seekHandlers().S.EmbyBackendGate(r.Context(), s.pool); blocked {
@@ -38,7 +38,7 @@ func (s *Server) staffGuard(w http.ResponseWriter, r *http.Request) (*webUser, b
 func (s *Server) adminGuard(w http.ResponseWriter, r *http.Request) (*webUser, bool) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return nil, false
 	}
 	return admin, true

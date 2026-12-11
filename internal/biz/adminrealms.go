@@ -827,7 +827,7 @@ func (s *Server) realmsListPayload(ctx context.Context) (*PyObj, error) {
 
 func (s *Server) hAdminRealmsList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out, err := s.realmsListPayload(r.Context())
@@ -840,7 +840,7 @@ func (s *Server) hAdminRealmsList(w http.ResponseWriter, r *http.Request, _ map[
 
 func (s *Server) hAdminRealmsOverview(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -905,7 +905,7 @@ func boolFieldVal(fields map[string]any, key string, def bool) bool {
 // 鉴权口径与原 handler 一致（先验管理员身份再回 410）。
 func (s *Server) hAdminRealmWriteGone(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeDetail(w, http.StatusGone, "单服运营：服的创建、修改、删除与切换已下线")
@@ -913,7 +913,7 @@ func (s *Server) hAdminRealmWriteGone(w http.ResponseWriter, r *http.Request, _ 
 
 func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1181,7 +1181,7 @@ func (s *Server) lineViewForRealm(ctx context.Context, realm *realmFullRow, line
 
 func (s *Server) hAdminRealmLinesList(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1205,7 +1205,7 @@ func (s *Server) hAdminRealmLinesList(w http.ResponseWriter, r *http.Request, pa
 func (s *Server) hAdminRealmLineCreate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1307,7 +1307,7 @@ func (s *Server) hAdminRealmLineCreate(w http.ResponseWriter, r *http.Request, p
 func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1442,7 +1442,7 @@ func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, p
 func (s *Server) hAdminRealmLineDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1492,7 +1492,7 @@ func (s *Server) hAdminRealmLineDelete(w http.ResponseWriter, r *http.Request, p
 func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1568,7 +1568,7 @@ func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Requ
 func (s *Server) hAdminRealmSync(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	realmID, _ := strconv.ParseInt(params["realm_id"], 10, 64)
@@ -1747,7 +1747,7 @@ func (s *Server) entryName(ctx context.Context, kind string, scopeID int64) stri
 
 func (s *Server) hAdminEmbyServersGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -2007,7 +2007,7 @@ func firstNonEmpty(vals ...string) string {
 func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -2173,7 +2173,7 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 func (s *Server) hAdminEmbyServerNamePut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -2214,7 +2214,7 @@ func (s *Server) hAdminEmbyServerNamePut(w http.ResponseWriter, r *http.Request,
 func (s *Server) hAdminEmbyMountsRefresh(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -2247,7 +2247,7 @@ func (s *Server) hAdminEmbyMountsRefresh(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) hAdminEmbyServersTest(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -2865,7 +2865,7 @@ func licensePostJSON(ctx context.Context, target string, body *PyObj) (int, *PyO
 
 func (s *Server) hAdminLicenseStatus(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.licenseMaskedStatus(r.Context()))
@@ -2874,7 +2874,7 @@ func (s *Server) hAdminLicenseStatus(w http.ResponseWriter, r *http.Request, _ m
 func (s *Server) hAdminLicenseConfigPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -2929,7 +2929,7 @@ func (s *Server) hAdminLicenseConfigPut(w http.ResponseWriter, r *http.Request, 
 func (s *Server) hAdminLicenseVerify(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

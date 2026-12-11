@@ -450,7 +450,7 @@ func (s *Server) scopeSaveOverrides(ctx context.Context, overrides map[int64]*sc
 
 func (s *Server) hAdminLibraryScopeGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()
@@ -480,7 +480,7 @@ func idsFromAnyList(v any) []int64 {
 func (s *Server) hAdminLibraryScopePut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -519,7 +519,7 @@ func (s *Server) hAdminLibraryScopePut(w http.ResponseWriter, r *http.Request, _
 func (s *Server) hAdminLibraryScopeUserPut(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, _ := strconv.ParseInt(params["user_id"], 10, 64)
@@ -577,7 +577,7 @@ func (s *Server) hAdminLibraryScopeUserPut(w http.ResponseWriter, r *http.Reques
 func (s *Server) hAdminLibraryScopeUserDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, _ := strconv.ParseInt(params["user_id"], 10, 64)
@@ -742,7 +742,7 @@ func generateInviteCode() string {
 func (s *Server) hAdminInvitationCreate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -923,7 +923,7 @@ func invCodeAuditShape(c *invCodeRow) *PyObj {
 func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1045,7 +1045,7 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 func (s *Server) hAdminInvitationRevoke(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1125,7 +1125,7 @@ func (s *Server) hAdminInvitationRevoke(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) hAdminInvitationList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1341,7 +1341,7 @@ func decisionOutcome(decision string) string {
 
 func (s *Server) hAdminAuditEvents(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1819,7 +1819,7 @@ func bindingErrorMessage(kind, provider string) string {
 
 func (s *Server) hAdminStorageBindings(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

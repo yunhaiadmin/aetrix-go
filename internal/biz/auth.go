@@ -15,13 +15,9 @@ import (
 // get_current_user / get_current_admin 的流程口径（api/user.py、
 // api/admin_core.py）＋ admin_roles.py 的角色门。
 
-// httpError 是带状态码的 detail 错误（FastAPI HTTPException 形状）。
-type httpError struct {
-	status int
-	detail string
-}
-
-func (e *httpError) Error() string { return e.detail }
+// httpError 是带状态码的 detail 错误（FastAPI HTTPException
+// 形状），唯一实现在 httpx（批 13b 与 readapi 合一）。
+type httpError = httpx.HTTPError
 
 // webUser 是鉴权与插件面用到的 web_users 子集。
 type webUser struct {
@@ -111,7 +107,7 @@ func (s *Server) isRevoked(ctx context.Context, cache *revokedSet, table, column
 // （实现在 webauth.Validator）。
 func (s *Server) enforceTokenFreshness(ctx context.Context, payload map[string]any, user *webUser) *httpError {
 	if err := s.validator.EnforceFreshness(ctx, payload, user.TokenVersion); err != nil {
-		return &httpError{status: err.Status, detail: err.Detail}
+		return &httpError{Status: err.Status, Detail: err.Detail}
 	}
 	return nil
 }
@@ -124,22 +120,22 @@ func bearerToken(r *http.Request) (string, bool) { return httpx.BearerToken(r) }
 func (s *Server) currentUser(ctx context.Context, r *http.Request) (*webUser, *httpError) {
 	token, ok := bearerToken(r)
 	if !ok {
-		return nil, &httpError{status: 401, detail: "未提供认证凭证"}
+		return nil, &httpError{Status: 401, Detail: "未提供认证凭证"}
 	}
 	payload := s.jwtDecode(token, "access")
 	if payload == nil {
-		return nil, &httpError{status: 401, detail: "无效或已过期的凭证"}
+		return nil, &httpError{Status: 401, Detail: "无效或已过期的凭证"}
 	}
 	uid, ok := pyIntLoose(payload["sub"])
 	if !ok {
-		return nil, &httpError{status: 401, detail: "无效或已过期的凭证"}
+		return nil, &httpError{Status: 401, Detail: "无效或已过期的凭证"}
 	}
 	user, err := s.userByID(ctx, uid)
 	if err != nil {
-		return nil, &httpError{status: 401, detail: "用户不存在"}
+		return nil, &httpError{Status: 401, Detail: "用户不存在"}
 	}
 	if !user.IsActive {
-		return nil, &httpError{status: 403, detail: "用户已被禁用"}
+		return nil, &httpError{Status: 403, Detail: "用户已被禁用"}
 	}
 	if herr := s.enforceTokenFreshness(ctx, payload, user); herr != nil {
 		return nil, herr
@@ -151,28 +147,28 @@ func (s *Server) currentUser(ctx context.Context, r *http.Request) (*webUser, *h
 func (s *Server) currentAdmin(ctx context.Context, r *http.Request) (*webUser, *httpError) {
 	token, ok := bearerToken(r)
 	if !ok {
-		return nil, &httpError{status: 401, detail: "未提供认证凭证"}
+		return nil, &httpError{Status: 401, Detail: "未提供认证凭证"}
 	}
 	payload := s.jwtDecode(token, "access")
 	if payload == nil {
-		return nil, &httpError{status: 401, detail: "无效或已过期的凭证"}
+		return nil, &httpError{Status: 401, Detail: "无效或已过期的凭证"}
 	}
 	uid, ok := pyIntLoose(payload["sub"])
 	if !ok {
-		return nil, &httpError{status: 401, detail: "无效或已过期的凭证"}
+		return nil, &httpError{Status: 401, Detail: "无效或已过期的凭证"}
 	}
 	user, err := s.userByID(ctx, uid)
 	if err != nil || !user.IsStaff {
-		return nil, &httpError{status: 403, detail: "需要管理员权限"}
+		return nil, &httpError{Status: 403, Detail: "需要管理员权限"}
 	}
 	if !user.IsActive {
-		return nil, &httpError{status: 403, detail: "管理员已被禁用"}
+		return nil, &httpError{Status: 403, Detail: "管理员已被禁用"}
 	}
 	if herr := s.enforceTokenFreshness(ctx, payload, user); herr != nil {
 		return nil, herr
 	}
 	if reason := adminBlockedReason(r.Method, r.URL.Path, user.AdminRole); reason != "" {
-		return nil, &httpError{status: 403, detail: reason}
+		return nil, &httpError{Status: 403, Detail: reason}
 	}
 	return user, nil
 }

@@ -176,12 +176,12 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	}
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if full := s.fullUserByIDOpt(ctx, u.ID); full != nil {
 		if herr := forbidSubAccount(full); herr != nil {
-			writeDetail(w, herr.status, herr.detail)
+			writeDetail(w, herr.Status, herr.Detail)
 			return
 		}
 	}
@@ -1027,7 +1027,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -1036,7 +1036,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1118,7 +1118,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	price, perr := s.pricePurchaseFull(ctx, u.ID, plan, couponCode, months)
 	if perr != nil {
-		writeDetail(w, perr.status, perr.detail)
+		writeDetail(w, perr.Status, perr.Detail)
 		return
 	}
 	balanceText, err := s.walletBalance(ctx, tx, u.ID)
@@ -1214,7 +1214,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 			price.CouponDiscountAmount, price.PaidAmount)
 		if cerr != nil {
 			if he, isHE := cerr.(*httpError); isHE {
-				writeDetail(w, he.status, he.detail)
+				writeDetail(w, he.Status, he.Detail)
 				return
 			}
 			writeInternalError(w, "pay_subscription_coupon_reserve_failed")
@@ -1284,7 +1284,7 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -1293,7 +1293,7 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1386,7 +1386,7 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -1395,7 +1395,7 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

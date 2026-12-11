@@ -384,7 +384,7 @@ func (s *Server) realmLabelOf(ctx context.Context, realmID *int64, names map[int
 
 func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -530,7 +530,7 @@ func (s *Server) hAdminCodesList(w http.ResponseWriter, r *http.Request, _ map[s
 
 func (s *Server) hAdminCodeRedemptions(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	codeID, _ := strconv.ParseInt(params["code_id"], 10, 64)
@@ -591,7 +591,7 @@ func (s *Server) hAdminCodeRedemptions(w http.ResponseWriter, r *http.Request, p
 
 func (s *Server) hAdminCodesStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -680,7 +680,7 @@ func (s *Server) hAdminCodesStats(w http.ResponseWriter, r *http.Request, _ map[
 
 func (s *Server) hAdminCodeBatches(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -815,7 +815,7 @@ func (s *Server) batchRows(ctx context.Context, batchID string) ([]*regCodeRow, 
 func (s *Server) hAdminCodeBatchDisable(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -869,7 +869,7 @@ func (s *Server) hAdminCodeBatchDisable(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) hAdminCodeBatchExport(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	batchID := params["batch_id"]
@@ -919,7 +919,7 @@ func rangeCheck(w http.ResponseWriter, field string, val, lo, hi int64) bool {
 func (s *Server) hAdminCodesGenerate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1246,7 +1246,7 @@ func (s *Server) regCodeByID(ctx context.Context, q interface {
 func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1342,7 +1342,7 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 func (s *Server) hAdminCodeDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	codeID, _ := strconv.ParseInt(params["code_id"], 10, 64)
@@ -1428,7 +1428,7 @@ func (s *Server) whitelistAccountRow(ctx context.Context, userID int64,
 
 func (s *Server) hAdminWhitelistList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1462,7 +1462,7 @@ func sortInt64s(v []int64) {
 func (s *Server) hAdminWhitelistRevoke(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, _ := strconv.ParseInt(params["user_id"], 10, 64)

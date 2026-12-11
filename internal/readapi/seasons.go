@@ -217,14 +217,14 @@ func idMapList(m map[int64]bool) []int64 {
 func (s *Server) requireVisibleItem(ctx context.Context, user *User, guid string) (*Item, *httpError) {
 	it, err := s.store.itemByGUID(ctx, guid, true)
 	if err != nil {
-		return nil, &httpError{status: 500, detail: "Internal Server Error"}
+		return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 	}
 	if it == nil {
-		return nil, &httpError{status: 404, detail: "Item not found"}
+		return nil, &httpError{Status: 404, Detail: "Item not found"}
 	}
 	allowed := s.effectiveIDsSafe(ctx, user)
 	if !itemVisible(allowed, it) {
-		return nil, &httpError{status: 403, detail: "Library not accessible"}
+		return nil, &httpError{Status: 403, Detail: "Library not accessible"}
 	}
 	return it, nil
 }

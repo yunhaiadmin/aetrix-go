@@ -110,7 +110,7 @@ func (s *Server) hEmbyDevices(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	devices, err := s.listDevices(ctx, s.pool, user.ID)
@@ -156,7 +156,7 @@ func (s *Server) hEmbyDeviceDelete(w http.ResponseWriter, r *http.Request, param
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	done, err := s.removeDevice(ctx, nil, user.ID, params["device_id"], true)
@@ -178,7 +178,7 @@ func (s *Server) hStreamRanges(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	itemID, ok := requireQuery(w, r, "item_id")
@@ -256,7 +256,7 @@ func recordStreamRange(sign string, entry *PyObj) {
 
 func (s *Server) hNetworkInfo(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentUser(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()

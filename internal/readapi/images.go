@@ -281,14 +281,14 @@ func (s *Server) anonImageGate(ctx context.Context, r *http.Request, item *Item,
 	}
 	typ := imageType
 	if !(typ == "Primary" || typ == "Backdrop" || typ == "Logo") {
-		return &httpError{status: 401, detail: "Invalid access token"}
+		return &httpError{Status: 401, Detail: "Invalid access token"}
 	}
 	if !s.libraryPubliclyVisible(ctx, libraryID) {
-		return &httpError{status: 401, detail: "Invalid access token"}
+		return &httpError{Status: 401, Detail: "Invalid access token"}
 	}
 	key := "image-anon:" + s.clientIP(r)
 	if ok, _ := s.anonLimiter.Check(key, 600, 60); !ok {
-		return &httpError{status: 429, detail: "Too many requests"}
+		return &httpError{Status: 429, Detail: "Too many requests"}
 	}
 	return nil
 }
@@ -369,7 +369,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 			} else {
 				allowed := s.effectiveIDsSafe(ctx, user)
 				if allowed != nil && !allowed[lib.ID] {
-					return nil, &httpError{status: 403, detail: "Library not accessible"}
+					return nil, &httpError{Status: 403, Detail: "Library not accessible"}
 				}
 			}
 			if lib.CoverPath != nil && *lib.CoverPath != "" {
@@ -418,7 +418,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 			if pid, err := strconv.ParseInt(itemID, 10, 64); err == nil {
 				if person := dc.personByID(pid); person != nil {
 					if anon {
-						return nil, &httpError{status: 401, detail: "Invalid access token"}
+						return nil, &httpError{Status: 401, Detail: "Invalid access token"}
 					}
 					return s.servePersonImage(ctx, strVal(person.Name), ew, eh, imgFmt)
 				}
@@ -469,7 +469,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 	if !anon {
 		allowed := s.effectiveIDsSafe(ctx, user)
 		if !itemVisible(allowed, item) {
-			return nil, &httpError{status: 403, detail: "Library not accessible"}
+			return nil, &httpError{Status: 403, Detail: "Library not accessible"}
 		}
 	} else {
 		if herr := s.anonImageGate(ctx, r, item, nil, imageType); herr != nil {
@@ -554,7 +554,7 @@ func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params 
 	resp, herr := s.itemImageImpl(r, params, user)
 	if herr != nil {
 		// 无凭据时外层收敛 404（F5-C），429 除外。
-		if user == nil && herr.status != 429 {
+		if user == nil && herr.Status != 429 {
 			herr = errNotFound("Image not found")
 		}
 		s.fail(w, r, herr)

@@ -165,7 +165,7 @@ func (s *Server) hTmdbPreview(w http.ResponseWriter, r *http.Request, params map
 	kind := tmdbKindOf(item.ItemType)
 	resolved, imdbID, herr := s.resolveExternalID2(ctx, tid, kind)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	tid = resolved
@@ -251,23 +251,18 @@ func (s *Server) hTmdbBind(w http.ResponseWriter, r *http.Request, params map[st
 	res, herr := s.bindTmdbCore(r.Context(), itemID,
 		fields["tmdb_id"].(string), fields["verify"].(bool), fields["mode"].(string))
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-type httpErr struct {
-	status int
-	detail string
-}
-
 // bindTmdbCore 是 bind_tmdb_id 的共享实现（identify-review 复用）。
-// 返回响应对象或 httpErr。
+// 返回响应对象或 httpError。
 func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
-	tmdbIDRaw string, verify bool, mode string) (*PyObj, *httpErr) {
-	fail := func(status int, detail string) (*PyObj, *httpErr) {
-		return nil, &httpErr{status, detail}
+	tmdbIDRaw string, verify bool, mode string) (*PyObj, *httpError) {
+	fail := func(status int, detail string) (*PyObj, *httpError) {
+		return nil, &httpError{Status: status, Detail: detail}
 	}
 	item, err := s.loadBindItem(ctx, itemID)
 	if err != nil {
@@ -294,12 +289,12 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 		}
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
-			return nil, &httpErr{500, err.Error()}
+			return nil, &httpError{Status: 500, Detail: err.Error()}
 		}
 		defer tx.Rollback(ctx)
 		it, err := enrich.LoadItem(ctx, tx, itemID)
 		if err != nil {
-			return nil, &httpErr{500, err.Error()}
+			return nil, &httpError{Status: 500, Detail: err.Error()}
 		}
 		it.Set("tmdb_id", nil)
 		it.Set("last_scraped_at", nil)
@@ -310,15 +305,15 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 		it.Set("metadata_locked", false)
 		it.Set("manual_unbound", true)
 		if err := enrich.SaveItem(ctx, tx, it); err != nil {
-			return nil, &httpErr{500, err.Error()}
+			return nil, &httpError{Status: 500, Detail: err.Error()}
 		}
 		if item.LibraryID != nil {
 			if err := s.bumpLibVersionTx(ctx, tx, *item.LibraryID); err != nil {
-				return nil, &httpErr{500, err.Error()}
+				return nil, &httpError{Status: 500, Detail: err.Error()}
 			}
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return nil, &httpErr{500, err.Error()}
+			return nil, &httpError{Status: 500, Detail: err.Error()}
 		}
 		return newPyObj().
 			withKV("success", true).
@@ -357,7 +352,7 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 				return fail(http.StatusServiceUnavailable,
 					"TMDB 暂时不可用（网络/限流），请稍后再试")
 			}
-			return nil, &httpErr{500, derr.Error()}
+			return nil, &httpError{Status: 500, Detail: derr.Error()}
 		}
 		data = d
 		if data == nil {
@@ -375,12 +370,12 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, &httpErr{500, err.Error()}
+		return nil, &httpError{Status: 500, Detail: err.Error()}
 	}
 	defer tx.Rollback(ctx)
 	it, err := enrich.LoadItem(ctx, tx, itemID)
 	if err != nil {
-		return nil, &httpErr{500, err.Error()}
+		return nil, &httpError{Status: 500, Detail: err.Error()}
 	}
 	wasManualUnbound := it.Bool("manual_unbound")
 	it.SetTmdbID(tid)
@@ -435,15 +430,15 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 		notes = append(notes, "已清除人工解绑标记（手动绑定生效）")
 	}
 	if err := enrich.SaveItem(ctx, tx, it); err != nil {
-		return nil, &httpErr{500, err.Error()}
+		return nil, &httpError{Status: 500, Detail: err.Error()}
 	}
 	if item.LibraryID != nil {
 		if err := s.bumpLibVersionTx(ctx, tx, *item.LibraryID); err != nil {
-			return nil, &httpErr{500, err.Error()}
+			return nil, &httpError{Status: 500, Detail: err.Error()}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, &httpErr{500, err.Error()}
+		return nil, &httpError{Status: 500, Detail: err.Error()}
 	}
 	return newPyObj().
 		withKV("success", true).
@@ -457,13 +452,13 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 }
 
 // resolveExternalID2 是 resolveExternalID 的无 ResponseWriter 版。
-func (s *Server) resolveExternalID2(ctx context.Context, tid, kind string) (string, *string, *httpErr) {
+func (s *Server) resolveExternalID2(ctx context.Context, tid, kind string) (string, *string, *httpError) {
 	if !imdbIDRe.MatchString(tid) {
 		return tid, nil, nil
 	}
 	payload, err := s.tmdb().FindByImdb(ctx, tid, "")
 	if err != nil {
-		return "", nil, &httpErr{500, err.Error()}
+		return "", nil, &httpError{Status: 500, Detail: err.Error()}
 	}
 	primaryKey, secondaryKey := "movie_results", "tv_results"
 	if kind == "series" {
@@ -489,7 +484,7 @@ func (s *Server) resolveExternalID2(ctx context.Context, tid, kind string) (stri
 	if id, ok := pick(secondaryKey); ok {
 		return id, &tid, nil
 	}
-	return "", nil, &httpErr{http.StatusNotFound,
+	return "", nil, &httpError{Status: http.StatusNotFound, Detail:
 		"IMDb " + tid + " 在 TMDB 上找不到对应的条目"}
 }
 
@@ -539,10 +534,10 @@ func prewarmTmdbImages(ctx context.Context, cli *wtmdb.Client, data map[string]a
 
 // ---- lock / unlock / get ----
 
-func (s *Server) itemLockView(ctx context.Context, itemID int64) (*PyObj, *httpErr) {
+func (s *Server) itemLockView(ctx context.Context, itemID int64) (*PyObj, *httpError) {
 	item, err := s.loadBindItem(ctx, itemID)
 	if err != nil {
-		return nil, &httpErr{http.StatusNotFound, "条目不存在"}
+		return nil, &httpError{Status: http.StatusNotFound, Detail: "条目不存在"}
 	}
 	return newPyObj().
 		withKV("id", item.ID).
@@ -563,7 +558,7 @@ func (s *Server) hScrapeItemGet(w http.ResponseWriter, r *http.Request, params m
 	}
 	view, herr := s.itemLockView(r.Context(), itemID)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
@@ -589,7 +584,7 @@ func (s *Server) scrapeItemLockSet(w http.ResponseWriter, r *http.Request, param
 	}
 	ctx := r.Context()
 	if _, herr := s.itemLockView(ctx, itemID); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if _, err := s.pool.Exec(ctx, `
@@ -600,7 +595,7 @@ func (s *Server) scrapeItemLockSet(w http.ResponseWriter, r *http.Request, param
 	}
 	view, herr := s.itemLockView(ctx, itemID)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().

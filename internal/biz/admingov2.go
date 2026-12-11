@@ -82,7 +82,7 @@ func suspensionObj(s *bizcore.GovSuspension) *PyObj {
 func (s *Server) hUserGovReportCreate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -127,7 +127,7 @@ func (s *Server) hUserGovReportCreate(w http.ResponseWriter, r *http.Request, _ 
 func (s *Server) hUserGovReportsList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryLimitGov(w, r, 100)
@@ -179,7 +179,7 @@ func (s *Server) reportDetail(w http.ResponseWriter, r *http.Request, reportID i
 func (s *Server) hUserGovReportGet(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	reportID, ok := intParam(params, "report_id")
@@ -193,7 +193,7 @@ func (s *Server) hUserGovReportGet(w http.ResponseWriter, r *http.Request, param
 func (s *Server) hUserGovReviewVote(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	reportID, ok := intParam(params, "report_id")
@@ -245,7 +245,7 @@ func (s *Server) hUserGovReviewVote(w http.ResponseWriter, r *http.Request, para
 
 func (s *Server) hAdminGovReportQueue(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryLimitGov(w, r, 100)
@@ -271,7 +271,7 @@ func (s *Server) hAdminGovReportQueue(w http.ResponseWriter, r *http.Request, _ 
 func (s *Server) hAdminGovReportGet(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	reportID, ok := intParam(params, "report_id")
@@ -285,7 +285,7 @@ func (s *Server) hAdminGovReportGet(w http.ResponseWriter, r *http.Request, para
 func (s *Server) hAdminGovReportDecide(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	reportID, ok := intParam(params, "report_id")
@@ -338,7 +338,7 @@ func (s *Server) hAdminGovReportDecide(w http.ResponseWriter, r *http.Request, p
 
 func (s *Server) hAdminGovSuspensionsList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryLimitGov(w, r, 100)
@@ -366,7 +366,7 @@ func (s *Server) hAdminGovSuspensionsList(w http.ResponseWriter, r *http.Request
 func (s *Server) hAdminGovSuspensionCreate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -412,7 +412,7 @@ func (s *Server) hAdminGovSuspensionCreate(w http.ResponseWriter, r *http.Reques
 func (s *Server) hAdminGovSuspensionRevoke(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	suspID, ok := intParam(params, "suspension_id")
@@ -471,7 +471,7 @@ func (s *Server) usernameMap(ctx context.Context, ids map[int64]bool) map[int64]
 
 func (s *Server) hAdminGovAuditLogs(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryLimitGov(w, r, 50)
@@ -556,7 +556,7 @@ func (s *Server) hAdminGovAuditLogs(w http.ResponseWriter, r *http.Request, _ ma
 
 func (s *Server) hAdminGovFreezes(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -601,7 +601,7 @@ func (s *Server) hAdminGovFreezes(w http.ResponseWriter, r *http.Request, _ map[
 func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -680,7 +680,7 @@ func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[s
 func (s *Server) hAdminGovFreezeRelease(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

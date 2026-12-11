@@ -23,11 +23,10 @@ type trafficErr struct {
 
 func (e *trafficErr) Error() string { return e.msg }
 
+// writeTrafficError 与钱包面 writeDetailCode 同形 {detail, code}
+// （批 13b 合一），状态码固定 400。
 func writeTrafficError(w http.ResponseWriter, e *trafficErr) {
-	out := newPyObj()
-	out.Set("detail", e.msg)
-	out.Set("code", e.code)
-	writeJSON(w, http.StatusBadRequest, out)
+	writeDetailCode(w, http.StatusBadRequest, e.msg, e.code)
 }
 
 type trafficLogRow struct {
@@ -115,7 +114,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -124,7 +123,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -302,7 +301,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -311,7 +310,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

@@ -17,7 +17,7 @@ func (s *Server) hMySubscriptions(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -113,7 +113,7 @@ func (s *Server) hMySubscriptionRecords(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	type record struct {
@@ -295,7 +295,7 @@ func (s *Server) hMySubscriptionCancel(w http.ResponseWriter, r *http.Request, p
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	subID, err := strconv.ParseInt(params["sub_id"], 10, 64)
@@ -334,7 +334,7 @@ func (s *Server) hMySubscriptionAutoRenew(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	subID, err := strconv.ParseInt(params["sub_id"], 10, 64)
@@ -460,7 +460,7 @@ func (s *Server) hMembershipRedeemPreview(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -498,7 +498,7 @@ func (s *Server) hMembershipRedeem(w http.ResponseWriter, r *http.Request, _ map
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -507,7 +507,7 @@ func (s *Server) hMembershipRedeem(w http.ResponseWriter, r *http.Request, _ map
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

@@ -37,7 +37,7 @@ var (
 func (s *Server) requirePortalUser(w http.ResponseWriter, r *http.Request) *webUser {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return nil
 	}
 	return user

@@ -117,20 +117,14 @@ var errPluginNotFound = errors.New("插件不存在")
 
 // ---- 422 校验错误（FastAPI Body 口径） ----
 
+// validationError 是单字段的 writeFieldErrors（批 13b 合一，
+// 字节形状不变：ctx 单键 {"error": ...}）。
 func validationError(w http.ResponseWriter, typ string, loc []any, msg string, input any, ctxErr string) {
-	inner := newPyObj()
-	inner.Set("type", typ)
-	inner.Set("loc", loc)
-	inner.Set("msg", msg)
-	inner.Set("input", input)
+	fe := fieldError{typ: typ, loc: loc, msg: msg, input: input}
 	if ctxErr != "" {
-		c := newPyObj()
-		c.Set("error", ctxErr)
-		inner.Set("ctx", c)
+		fe.ctx = map[string]any{"error": ctxErr}
 	}
-	outer := newPyObj()
-	outer.Set("detail", []any{inner})
-	writeJSON(w, 422, outer)
+	writeFieldErrors(w, []fieldError{fe})
 }
 
 // parseDictBody 解析 dict 型 Body 端点请求体（config / purge-data）：
@@ -187,7 +181,7 @@ func toPluginValue(v any) any {
 func (s *Server) adminList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	rows, err := s.registry.ListRows(ctx, s.pool)
@@ -210,7 +204,7 @@ func (s *Server) adminList(w http.ResponseWriter, r *http.Request, _ map[string]
 func (s *Server) adminGet(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	view, err := s.detailView(ctx, params["plugin_id"])
@@ -230,7 +224,7 @@ func (s *Server) adminSetEnabled(w http.ResponseWriter, r *http.Request, params 
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	pluginID := params["plugin_id"]
@@ -275,7 +269,7 @@ func (s *Server) adminSaveConfig(w http.ResponseWriter, r *http.Request, params 
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	pluginID := params["plugin_id"]
@@ -321,7 +315,7 @@ func (s *Server) adminInstall(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
@@ -374,7 +368,7 @@ func (s *Server) adminUninstall(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	pluginID := params["plugin_id"]
@@ -440,7 +434,7 @@ func (s *Server) adminReinstall(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	pluginID := params["plugin_id"]
@@ -477,7 +471,7 @@ func (s *Server) adminReinstall(w http.ResponseWriter, r *http.Request, params m
 func (s *Server) adminPurgePreview(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	pluginID := params["plugin_id"]
@@ -521,7 +515,7 @@ func (s *Server) adminPurgeData(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	pluginID := params["plugin_id"]

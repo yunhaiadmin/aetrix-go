@@ -583,7 +583,7 @@ func (s *Server) hTgBindCode(w http.ResponseWriter, r *http.Request, _ map[strin
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.tgBindRateGuard(w, user.ID) {
@@ -612,7 +612,7 @@ func (s *Server) hTgBindSendCode(w http.ResponseWriter, r *http.Request, _ map[s
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if user.Email == "" {
@@ -668,7 +668,7 @@ func (s *Server) hTgBindVerifyWeb(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -804,7 +804,7 @@ func (s *Server) hTgVerify(w http.ResponseWriter, r *http.Request, _ map[string]
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.tgBindRateGuard(w, user.ID) {
@@ -833,7 +833,7 @@ func (s *Server) hTgStatus(w http.ResponseWriter, r *http.Request, _ map[string]
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	guideVal := strings.ToLower(strings.TrimSpace(s.tgCfg(ctx, "tg_bind_guide_enabled", "1")))
@@ -854,7 +854,7 @@ func (s *Server) hTgUnbind(w http.ResponseWriter, r *http.Request, _ map[string]
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.tgBindRateGuard(w, user.ID) {

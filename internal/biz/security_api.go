@@ -59,7 +59,7 @@ func (s *Server) hSecurityOverview(w http.ResponseWriter, r *http.Request, _ map
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	totpEnabled, err := s.totpEnabledFor(ctx, user.ID)
@@ -112,7 +112,7 @@ func (s *Server) hTOTPSetup(w http.ResponseWriter, r *http.Request, _ map[string
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.acctsecRateGuard(w, user.ID, "totp_setup", 10) {
@@ -133,7 +133,7 @@ func (s *Server) hTOTPEnable(w http.ResponseWriter, r *http.Request, _ map[strin
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -168,7 +168,7 @@ func (s *Server) hTOTPDisable(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -202,7 +202,7 @@ func (s *Server) hPasskeyRegisterOptions(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.acctsecRateGuard(w, user.ID, "passkey_options", 10) {
@@ -233,7 +233,7 @@ func (s *Server) hPasskeyRegisterVerify(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -274,7 +274,7 @@ func (s *Server) hReauthPasskeyOptions(w http.ResponseWriter, r *http.Request, _
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.acctsecRateGuard(w, user.ID, "reauth_passkey_options", 10) {
@@ -299,7 +299,7 @@ func (s *Server) hReauthPasskeyVerify(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -342,7 +342,7 @@ func (s *Server) hPasskeyDelete(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	passkeyID, ok := parseIntParam(w, params["passkey_id"], []any{"path", "passkey_id"})
@@ -374,7 +374,7 @@ func (s *Server) hAPIKeyCreate(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -416,7 +416,7 @@ func (s *Server) hAPIKeyList(w http.ResponseWriter, r *http.Request, _ map[strin
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	keys, err := s.listPlatformAPIKeys(ctx, user.ID)
@@ -437,7 +437,7 @@ func (s *Server) hAPIKeyRevoke(w http.ResponseWriter, r *http.Request, params ma
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	keyRowID, ok := parseIntParam(w, params["key_row_id"], []any{"path", "key_row_id"})
@@ -465,7 +465,7 @@ func (s *Server) hSessionsList(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, 200, s.listActiveSessions(ctx, user))
@@ -475,7 +475,7 @@ func (s *Server) hSessionLock(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -508,7 +508,7 @@ func (s *Server) hSessionRename(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -541,7 +541,7 @@ func (s *Server) hSessionRevoke(w http.ResponseWriter, r *http.Request, params m
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if s.acctsecRateGuard(w, user.ID, "session_revoke", 10) {

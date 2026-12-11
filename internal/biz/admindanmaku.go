@@ -197,7 +197,7 @@ var danmakuConfigDescriptions = map[string]string{
 
 func (s *Server) hAdminDanmakuConfigGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.danmakuGetSettings(r.Context()).payload())
@@ -206,7 +206,7 @@ func (s *Server) hAdminDanmakuConfigGet(w http.ResponseWriter, r *http.Request, 
 func (s *Server) hAdminDanmakuConfigPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -267,7 +267,7 @@ func (s *Server) hAdminDanmakuConfigPut(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) hAdminDanmakuComments(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -407,7 +407,7 @@ func (s *Server) hAdminDanmakuComments(w http.ResponseWriter, r *http.Request, _
 func (s *Server) hAdminDanmakuCommentDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	commentID, _ := strconv.ParseInt(params["comment_id"], 10, 64)
@@ -461,7 +461,7 @@ func muteOut(row *danmakuMuteRow, username string, now time.Time) *PyObj {
 
 func (s *Server) hAdminDanmakuMutes(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -512,7 +512,7 @@ func (s *Server) hAdminDanmakuMutes(w http.ResponseWriter, r *http.Request, _ ma
 func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -596,7 +596,7 @@ func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request,
 func (s *Server) hAdminDanmakuMuteDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, _ := strconv.ParseInt(params["user_id"], 10, 64)
@@ -639,7 +639,7 @@ func (s *Server) danmakuResolveItem(ctx context.Context, guid string) (int64, bo
 func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -721,7 +721,7 @@ func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params
 func (s *Server) hUserDanmakuPost(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1670,7 +1670,7 @@ func (s *Server) danmuRequireViewGrant(ctx context.Context, user *webUser) bool 
 func (s *Server) hUserDanmuTokenGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1684,7 +1684,7 @@ func (s *Server) hUserDanmuTokenGet(w http.ResponseWriter, r *http.Request, _ ma
 func (s *Server) hUserDanmuTokenPost(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1702,7 +1702,7 @@ func (s *Server) hUserDanmuTokenPost(w http.ResponseWriter, r *http.Request, _ m
 func (s *Server) hUserDanmuTokenDelete(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1717,7 +1717,7 @@ func (s *Server) hUserDanmuTokenDelete(w http.ResponseWriter, r *http.Request, _
 func (s *Server) hUserDanmuLines(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1737,7 +1737,7 @@ func (s *Server) hUserDanmuLines(w http.ResponseWriter, r *http.Request, _ map[s
 func (s *Server) hUserDanmuAddress(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	lineID := r.URL.Query().Get("line")
@@ -1823,7 +1823,7 @@ func (s *Server) danmuConfigPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminDanmuConfigGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.danmuConfigPayload(r.Context()))
@@ -1832,7 +1832,7 @@ func (s *Server) hAdminDanmuConfigGet(w http.ResponseWriter, r *http.Request, _ 
 func (s *Server) hAdminDanmuConfigPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -2027,7 +2027,7 @@ func (s *Server) installAppURLs(ctx context.Context) map[string]string {
 func (s *Server) hUserInstallApp(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -2088,7 +2088,7 @@ func (s *Server) installAppAdminPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminInstallAppGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.installAppAdminPayload(r.Context()))
@@ -2109,7 +2109,7 @@ func validateInstallURL(key, value string) (string, error) {
 func (s *Server) hAdminInstallAppPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

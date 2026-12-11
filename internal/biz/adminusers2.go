@@ -125,7 +125,7 @@ type adminUserRow struct {
 func (s *Server) hAdminUsersList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	_ = admin
@@ -344,7 +344,7 @@ func (s *Server) requireCanManageTarget(w http.ResponseWriter, admin *webUser, t
 func (s *Server) hAdminUserUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -523,7 +523,7 @@ func pyObjToMap(o *PyObj) map[string]any {
 func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -604,7 +604,7 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 func (s *Server) hAdminUserMessage(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -667,7 +667,7 @@ func (s *Server) adminTargetUser(w http.ResponseWriter, ctx context.Context, use
 
 func (s *Server) hAdminUserPasskeys(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -716,7 +716,7 @@ func (s *Server) hAdminUserPasskeys(w http.ResponseWriter, r *http.Request, para
 func (s *Server) hAdminUserPasskeyRevoke(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -769,7 +769,7 @@ func (s *Server) hAdminUserPasskeyRevoke(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) hAdminUserTOTP(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -810,7 +810,7 @@ func (s *Server) hAdminUserTOTP(w http.ResponseWriter, r *http.Request, params m
 func (s *Server) hAdminUserTOTPReset(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -858,7 +858,7 @@ func (s *Server) hAdminUserTOTPReset(w http.ResponseWriter, r *http.Request, par
 
 func (s *Server) hAdminUserFavorites(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := intParam(params, "user_id")
@@ -1204,7 +1204,7 @@ type adminPersonGroup struct {
 
 func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1369,7 +1369,7 @@ func (s *Server) ensurePeopleIndexes(ctx context.Context) error {
 func (s *Server) hAdminPeopleRename(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1511,18 +1511,18 @@ type personMergePlan struct {
 func (s *Server) personMergePlan(ctx context.Context, srcKind, srcVal, tgtKind, tgtVal string) (*personMergePlan, *httpError) {
 	srcRows := s.rowsForPersonGroup(ctx, srcKind, srcVal)
 	if len(srcRows) == 0 {
-		return nil, &httpError{http.StatusNotFound, "源人物不存在"}
+		return nil, &httpError{Status: http.StatusNotFound, Detail: "源人物不存在"}
 	}
 	tgtRows := s.rowsForPersonGroup(ctx, tgtKind, tgtVal)
 	if len(tgtRows) == 0 {
-		return nil, &httpError{http.StatusNotFound, "目标人物不存在"}
+		return nil, &httpError{Status: http.StatusNotFound, Detail: "目标人物不存在"}
 	}
 	srcAgg := aggregatePerson(srcRows)
 	tgtAgg := aggregatePerson(tgtRows)
 	srcKey, _ := srcAgg.Get("key")
 	tgtKey, _ := tgtAgg.Get("key")
 	if srcKey == tgtKey {
-		return nil, &httpError{http.StatusBadRequest, "不能把人物合并到自己"}
+		return nil, &httpError{Status: http.StatusBadRequest, Detail: "不能把人物合并到自己"}
 	}
 	tgtItems := map[int64]bool{}
 	for _, pr := range tgtRows {
@@ -1614,7 +1614,7 @@ func (s *Server) parseMergeKeys(w http.ResponseWriter, r *http.Request) (string,
 
 func (s *Server) hAdminPeopleMergePreview(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	sk, sv, tk, tv, ok := s.parseMergeKeys(w, r)
@@ -1623,7 +1623,7 @@ func (s *Server) hAdminPeopleMergePreview(w http.ResponseWriter, r *http.Request
 	}
 	plan, herr := s.personMergePlan(r.Context(), sk, sv, tk, tv)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	result := newPyObj()
@@ -1643,7 +1643,7 @@ func (s *Server) hAdminPeopleMergePreview(w http.ResponseWriter, r *http.Request
 func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	sk, sv, tk, tv, ok := s.parseMergeKeys(w, r)
@@ -1653,7 +1653,7 @@ func (s *Server) hAdminPeopleMerge(w http.ResponseWriter, r *http.Request, _ map
 	ctx := r.Context()
 	plan, herr2 := s.personMergePlan(ctx, sk, sv, tk, tv)
 	if herr2 != nil {
-		writeDetail(w, herr2.status, herr2.detail)
+		writeDetail(w, herr2.Status, herr2.Detail)
 		return
 	}
 	srcName, _ := plan.srcAgg.Get("name")
@@ -1853,7 +1853,7 @@ func announcementObj(a *announcementRow) *PyObj {
 
 func (s *Server) hAdminAnnouncementsList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1894,7 +1894,7 @@ func (s *Server) hAdminAnnouncementsList(w http.ResponseWriter, r *http.Request,
 func (s *Server) hAdminAnnouncementCreate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1941,7 +1941,7 @@ func (s *Server) hAdminAnnouncementCreate(w http.ResponseWriter, r *http.Request
 func (s *Server) hAdminAnnouncementUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	annID, ok := intParam(params, "announcement_id")
@@ -2035,7 +2035,7 @@ func (s *Server) hAdminAnnouncementUpdate(w http.ResponseWriter, r *http.Request
 func (s *Server) hAdminAnnouncementDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	annID, ok := intParam(params, "announcement_id")
@@ -2070,7 +2070,7 @@ var logErrorPrefilter = regexp.MustCompile(`(?i)fail|error|异常|失败|超时|
 
 func (s *Server) hAdminLogs(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -2237,7 +2237,7 @@ func (s *Server) registrationSettings(ctx context.Context) (mode string, msg str
 
 func (s *Server) hAdminRegistrationGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	mode, msg, rlEnabled, rlMax, rlWindow := s.registrationSettings(r.Context())
@@ -2253,7 +2253,7 @@ func (s *Server) hAdminRegistrationGet(w http.ResponseWriter, r *http.Request, _
 func (s *Server) hAdminRegistrationPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

@@ -158,7 +158,7 @@ func (s *Server) hAdminMe(w http.ResponseWriter, r *http.Request, _ map[string]s
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	role := normalizeRole(admin.AdminRole)
@@ -182,7 +182,7 @@ func (s *Server) hAdminChangePassword(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -255,7 +255,7 @@ func (s *Server) hAdminLogout(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -519,7 +519,7 @@ func (s *Server) hMagicLinkStatus(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	link := s.magicLinkByAdmin(ctx, admin.ID)
@@ -546,7 +546,7 @@ func (s *Server) hMagicLinkGenerate(w http.ResponseWriter, r *http.Request, _ ma
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	raw, err := tokenURLSafe(32)
@@ -594,7 +594,7 @@ func (s *Server) hMagicLinkDisable(w http.ResponseWriter, r *http.Request, _ map
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	link := s.magicLinkByAdmin(ctx, admin.ID)
@@ -659,7 +659,7 @@ func lockoutPayload(cfg webauth.LockoutConfig) *PyObj {
 func (s *Server) hLoginLockoutGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, 200, lockoutPayload(s.lockoutConfig(ctx)))
@@ -706,7 +706,7 @@ func (s *Server) hLoginLockoutPut(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -864,7 +864,7 @@ func (s *Server) hAdminsList(w http.ResponseWriter, r *http.Request, _ map[strin
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	users, err := s.listStaffUsers(ctx)
@@ -905,7 +905,7 @@ func (s *Server) hAdminsCreate(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1052,7 +1052,7 @@ func (s *Server) hAdminsUpdate(w http.ResponseWriter, r *http.Request, params ma
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := parseIntParam(w, params["user_id"], []any{"path", "user_id"})
@@ -1200,7 +1200,7 @@ func (s *Server) hAdminsDelete(w http.ResponseWriter, r *http.Request, params ma
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := parseIntParam(w, params["user_id"], []any{"path", "user_id"})

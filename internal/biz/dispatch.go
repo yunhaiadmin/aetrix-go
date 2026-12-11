@@ -52,7 +52,7 @@ func (s *Server) dispatchUser(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body := readDispatchBody(r)
@@ -66,7 +66,7 @@ func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, params ma
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body := readDispatchBody(r)

@@ -426,7 +426,7 @@ func genInviteCode() string {
 func (s *Server) hInviteMyCode(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -507,7 +507,7 @@ func (s *Server) hInviteMyCode(w http.ResponseWriter, r *http.Request, _ map[str
 func (s *Server) hInviteRecords(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := reqQueryInt(w, r, "limit", 50)
@@ -613,7 +613,7 @@ func (s *Server) hInviteRecords(w http.ResponseWriter, r *http.Request, _ map[st
 func (s *Server) hInviteRebates(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := reqQueryInt(w, r, "limit", 50)
@@ -727,7 +727,7 @@ func trialCodeDTO(t *trialCodeRow, creatorName, claimerName *string, now time.Ti
 func (s *Server) hInviteTrialCodes(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := reqQueryInt(w, r, "limit", 50)

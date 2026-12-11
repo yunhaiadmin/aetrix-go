@@ -213,7 +213,7 @@ func TestEnforceTokenFreshnessTV(t *testing.T) {
 	user := &fullUser{TokenVersion: 3}
 	user.ID = 1
 	// payload 为空。
-	if herr := s.enforceTokenFreshness(context.Background(), nil, user); herr == nil || herr.status != 401 || herr.detail != "无效或已过期的凭证" {
+	if herr := s.enforceTokenFreshness(context.Background(), nil, user); herr == nil || herr.Status != 401 || herr.Detail != "无效或已过期的凭证" {
 		t.Errorf("nil payload: %+v", herr)
 	}
 	// tv 一致（无 jti/fid 不查库）。
@@ -221,15 +221,15 @@ func TestEnforceTokenFreshnessTV(t *testing.T) {
 		t.Errorf("tv match: %+v", herr)
 	}
 	// tv 缺失 = 0，与用户 tv=3 不符。
-	if herr := s.enforceTokenFreshness(context.Background(), map[string]any{}, user); herr == nil || herr.detail != "密码已变更，请重新登录" {
+	if herr := s.enforceTokenFreshness(context.Background(), map[string]any{}, user); herr == nil || herr.Detail != "密码已变更，请重新登录" {
 		t.Errorf("tv missing: %+v", herr)
 	}
 	// tv 假值（空串）折叠为 0。
-	if herr := s.enforceTokenFreshness(context.Background(), map[string]any{"tv": ""}, user); herr == nil || herr.detail != "密码已变更，请重新登录" {
+	if herr := s.enforceTokenFreshness(context.Background(), map[string]any{"tv": ""}, user); herr == nil || herr.Detail != "密码已变更，请重新登录" {
 		t.Errorf("tv empty str: %+v", herr)
 	}
 	// tv 真值非法串 → 500（Python int() 未捕获）。
-	if herr := s.enforceTokenFreshness(context.Background(), map[string]any{"tv": "x"}, user); herr == nil || herr.status != 500 {
+	if herr := s.enforceTokenFreshness(context.Background(), map[string]any{"tv": "x"}, user); herr == nil || herr.Status != 500 {
 		t.Errorf("tv bad str: %+v", herr)
 	}
 	// tv 字符串数字可转。

@@ -314,7 +314,7 @@ func (s *Server) disableSubAccount(ctx context.Context, parent *fullUser, subUse
 // 经济动作统一 403（S6/S7 经济面在入口调用）。
 func forbidSubAccount(u *fullUser) *httpError {
 	if isSubAccount(u) {
-		return &httpError{403, "子账号不能进行购买、充值、兑换等操作，请使用主账号"}
+		return &httpError{Status: 403, Detail: "子账号不能进行购买、充值、兑换等操作，请使用主账号"}
 	}
 	return nil
 }
@@ -379,7 +379,7 @@ func (s *Server) managementPayload(ctx context.Context, user *fullUser) (*PyObj,
 func (s *Server) handleGetSubAccounts(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentFullUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	payload, err := s.managementPayload(r.Context(), user)
@@ -393,7 +393,7 @@ func (s *Server) handleGetSubAccounts(w http.ResponseWriter, r *http.Request, _ 
 func (s *Server) handleCreateSubAccount(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentFullUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -454,7 +454,7 @@ func (s *Server) handleCreateSubAccount(w http.ResponseWriter, r *http.Request, 
 func (s *Server) handleDeleteSubAccount(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.currentFullUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	subUserID, ok := parseIntParam(w, params["sub_user_id"], []any{"path", "sub_user_id"})

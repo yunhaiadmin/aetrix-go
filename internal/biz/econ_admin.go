@@ -101,7 +101,7 @@ func daysLeftFloor(end, now time.Time) int64 {
 
 func (s *Server) hAdminEconomyInvitations(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryIntBounded(w, r, "limit", 100, math.MinInt64, math.MaxInt64)
@@ -275,7 +275,7 @@ var economyMissingOn = map[string]string{
 
 func (s *Server) hAdminEconomySettingsGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -409,7 +409,7 @@ func validateAccelDomain(raw string) error {
 func (s *Server) hAdminEconomySettingsPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -694,7 +694,7 @@ func (s *Server) hotlinkPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminHotlinkGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.hotlinkPayload(r.Context()))
@@ -703,7 +703,7 @@ func (s *Server) hAdminHotlinkGet(w http.ResponseWriter, r *http.Request, _ map[
 func (s *Server) hAdminHotlinkPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -785,7 +785,7 @@ func (s *Server) itemsCachePayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminItemsCacheGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.itemsCachePayload(r.Context()))
@@ -794,7 +794,7 @@ func (s *Server) hAdminItemsCacheGet(w http.ResponseWriter, r *http.Request, _ m
 func (s *Server) hAdminItemsCachePut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1056,7 +1056,7 @@ func (s *Server) transferPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminTransferGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.transferPayload(r.Context()))
@@ -1065,7 +1065,7 @@ func (s *Server) hAdminTransferGet(w http.ResponseWriter, r *http.Request, _ map
 func (s *Server) hAdminTransferPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1254,7 +1254,7 @@ func (s *Server) mountServingPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminMountServingGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.mountServingPayload(r.Context()))
@@ -1320,7 +1320,7 @@ func pyRepr(v any) string {
 func (s *Server) hAdminMountServingPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1428,7 +1428,7 @@ func (s *Server) deliveryPlanPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminDeliveryPlanGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.deliveryPlanPayload(r.Context()))
@@ -1437,7 +1437,7 @@ func (s *Server) hAdminDeliveryPlanGet(w http.ResponseWriter, r *http.Request, _
 func (s *Server) hAdminDeliveryPlanPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1498,7 +1498,7 @@ func (s *Server) driveAPIPayload(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminDriveAPIGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.driveAPIPayload(r.Context()))
@@ -1507,7 +1507,7 @@ func (s *Server) hAdminDriveAPIGet(w http.ResponseWriter, r *http.Request, _ map
 func (s *Server) hAdminDriveAPIPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1563,7 +1563,7 @@ func (s *Server) hAdminDriveAPIPut(w http.ResponseWriter, r *http.Request, _ map
 
 func (s *Server) hAdminEconomyStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1599,7 +1599,7 @@ func (s *Server) hAdminEconomyStats(w http.ResponseWriter, r *http.Request, _ ma
 
 func (s *Server) hAdminUserDetail(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := parseIntParam(w, params["user_id"], []any{"path", "user_id"})
@@ -1877,7 +1877,7 @@ func (s *Server) hAdminUserDetail(w http.ResponseWriter, r *http.Request, params
 // hAdminStatsTrend GET /stats/trend
 func (s *Server) hAdminStatsTrend(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	days, ok := queryIntBounded(w, r, "days", 14, math.MinInt64, math.MaxInt64)
@@ -2073,7 +2073,7 @@ func (s *Server) hAdminStatsTrend(w http.ResponseWriter, r *http.Request, _ map[
 // hAdminEconomySubscriptions GET /economy/subscriptions
 func (s *Server) hAdminEconomySubscriptions(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	statusFilter := r.URL.Query().Get("status_filter")
@@ -2231,7 +2231,7 @@ func (s *Server) hAdminEconomySubscriptions(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) hAdminEconomyPlans(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -2383,7 +2383,7 @@ func queryBoolParam(w http.ResponseWriter, r *http.Request, name string) (bool, 
 
 func (s *Server) hAdminEconomyOrders(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := queryIntBounded(w, r, "limit", 50, math.MinInt64, math.MaxInt64)

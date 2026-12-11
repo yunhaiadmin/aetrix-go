@@ -163,7 +163,7 @@ func (s *Server) hAdminWalletAdjust(w http.ResponseWriter, r *http.Request, _ ma
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -242,7 +242,7 @@ func (s *Server) hAdminOrderClose(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	orderID := params["order_id"]
@@ -409,7 +409,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	orderID := params["order_id"]
@@ -622,7 +622,7 @@ func (s *Server) hAdminOrderMarkPaid(w http.ResponseWriter, r *http.Request, par
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	orderID := params["order_id"]
@@ -699,7 +699,7 @@ func (s *Server) hAdminRebateRetry(w http.ResponseWriter, r *http.Request, param
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	accrualID, err := strconv.ParseInt(params["accrual_id"], 10, 64)
@@ -783,7 +783,7 @@ func (s *Server) hAdminRebateWaive(w http.ResponseWriter, r *http.Request, param
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	accrualID, err := strconv.ParseInt(params["accrual_id"], 10, 64)
@@ -832,7 +832,7 @@ func (s *Server) hAdminRebatesSettle(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -972,7 +972,7 @@ func (s *Server) hAdminPlanCreate(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	in, ok := parsePlanUpsert(w, r)
@@ -1028,7 +1028,7 @@ func (s *Server) hAdminPlanUpdate(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	planID, err := strconv.ParseInt(params["plan_id"], 10, 64)
@@ -1091,7 +1091,7 @@ func (s *Server) hAdminPlanDelete(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	planID, err := strconv.ParseInt(params["plan_id"], 10, 64)
@@ -1144,7 +1144,7 @@ func (s *Server) hAdminGrantSubscription(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, err := strconv.ParseInt(params["user_id"], 10, 64)
@@ -1229,7 +1229,7 @@ func (s *Server) hAdminExtendSubscription(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	subID, err := strconv.ParseInt(params["sub_id"], 10, 64)

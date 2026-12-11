@@ -400,7 +400,7 @@ func (s *Server) hSeriesFollowsList(w http.ResponseWriter, r *http.Request, _ ma
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if !s.requireSeriesFollowEnabled(w) {
@@ -419,7 +419,7 @@ func (s *Server) hSeriesFollowsSubscribe(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if !s.requireSeriesFollowEnabled(w) {
@@ -466,7 +466,7 @@ func (s *Server) hSeriesFollowsUnsubscribe(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if !s.requireSeriesFollowEnabled(w) {
@@ -494,7 +494,7 @@ func (s *Server) hAdminSeriesFollowCancel(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	followID, err := strconv.ParseInt(params["follow_id"], 10, 64)

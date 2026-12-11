@@ -231,7 +231,7 @@ func (s *Server) hIrevBind(w http.ResponseWriter, r *http.Request, params map[st
 	ctx := r.Context()
 	res, herr := s.bindTmdbCore(ctx, t.ItemID, tid, true, "missing")
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	// 第二步落账：失败只记日志（绑定已生效）。

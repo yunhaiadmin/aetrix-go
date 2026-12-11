@@ -531,7 +531,7 @@ func (s *Server) hPlayStatus(w http.ResponseWriter, r *http.Request, params map[
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	item := s.resolvePlayItemRef(ctx, params["item_id"])
@@ -572,7 +572,7 @@ func (s *Server) hPlayerPrefsGet(w http.ResponseWriter, r *http.Request, _ map[s
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()
@@ -584,7 +584,7 @@ func (s *Server) hPlayerPrefsPut(w http.ResponseWriter, r *http.Request, _ map[s
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	raw, err := io.ReadAll(r.Body)
