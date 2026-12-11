@@ -30,11 +30,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // DRIVE_HOSTS（drive_auth.DRIVE_HOSTS，host 小写比较）。
@@ -118,8 +119,8 @@ func ConfigFromEnv(getenv func(string) string) Config {
 		RcloneConf:        strings.TrimSpace(getenv("MOUNT_RCLONE_CONF")),
 		FallbackSADir:     "/opt/rclone-sa",
 		TokenURL:          tokenURLDefault,
-		CooldownBaseSec:   envFloat(getenv, "DRIVE_SA_COOLDOWN_SECONDS", 600, 0, 86400),
-		CooldownJitterSec: envFloat(getenv, "DRIVE_SA_COOLDOWN_JITTER_SECONDS", 300, 0, 86400),
+		CooldownBaseSec:   envx.FloatRange(getenv("DRIVE_SA_COOLDOWN_SECONDS"), 600, 0, 86400),
+		CooldownJitterSec: envx.FloatRange(getenv("DRIVE_SA_COOLDOWN_JITTER_SECONDS"), 300, 0, 86400),
 	}
 	if cfg.SADir == "" {
 		cfg.SADir = "/sa-accounts"
@@ -128,26 +129,6 @@ func ConfigFromEnv(getenv func(string) string) Config {
 		cfg.RcloneConf = "/config/rclone/rclone.conf"
 	}
 	return cfg
-}
-
-// envFloat 复刻 drive_auth._env_float：缺失/非法回默认，钳 [lo,hi]，
-// 永不抛。
-func envFloat(getenv func(string) string, name string, def, lo, hi float64) float64 {
-	raw := strings.TrimSpace(getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		v = lo
-	}
-	if v > hi {
-		v = hi
-	}
-	return v
 }
 
 // Pool 是 SA 池的进程内状态全集（对应 drive_auth＋drive_changes

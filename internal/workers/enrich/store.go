@@ -7,17 +7,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 )
 
-// Querier 是 pgx 连接池与事务的共同面。
-type Querier interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // normalizeValue 把 pgx 扫描值归一为 item.go 约定的类型集。
 func normalizeValue(v any) any {

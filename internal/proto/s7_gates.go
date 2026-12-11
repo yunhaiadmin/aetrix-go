@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/period"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
@@ -341,7 +342,7 @@ return 1
 `
 
 func streamLimitLeaseTTL() int {
-	return envIntOrDefault("STREAM_LIMIT_LEASE_TTL_SEC", 600, 30, 3600)
+	return envx.Int(os.Getenv("STREAM_LIMIT_LEASE_TTL_SEC"), 600, 30, 3600)
 }
 
 func streamScopeKey(p streamPolicy) string {

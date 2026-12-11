@@ -11,29 +11,9 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
-// writeJSON 对齐 Starlette JSONResponse 的渲染形状：紧凑分隔符、
-// 不转义 HTML、无尾随换行。
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
-	body := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
-}
-
-// writeDetail 写 FastAPI HTTPException 的标准形状 {"detail": msg}；
-// 5xx 走批 11a 错误信封（detail 原文案保留 + code/message/
-// request_id），非 5xx 逐字节不变。
-func writeDetail(w http.ResponseWriter, status int, msg string) {
-	if code := httpx.DefaultCodeFor(status, msg); code != "" {
-		httpx.WriteError(w, status, code, msg)
-		return
-	}
-	writeJSON(w, status, map[string]any{"detail": msg})
-}
+// writeJSON/writeDetail 委托 httpx 唯一实现（批 13a 合一）。
+func writeJSON(w http.ResponseWriter, status int, v any)        { httpx.WriteJSON(w, status, v) }
+func writeDetail(w http.ResponseWriter, status int, msg string) { httpx.WriteDetail(w, status, msg) }
 
 // writeInternalError 写带专属稳定码的 500（批 11a 逐失败点换码用）：
 // 文案保持「服务器内部错误」不变，只把 code 细化到失败点。

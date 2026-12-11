@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/dedupcache"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
@@ -78,7 +79,7 @@ type Runner struct {
 	cfgCache  *mergeConfig
 	cfgCached time.Time
 
-	hbMu       sync.Mutex
+	hbMu        sync.Mutex
 	hbLastWrite time.Time
 }
 
@@ -93,8 +94,8 @@ func New(pool *pgxpool.Pool, tmdbClient searcher, redis *workers.RedisMini, cfg 
 		log: log.With("runner", "merge_versions"), counters: workers.NewCounters(),
 		wake: make(chan struct{}, 1),
 	}
-	gate := envIntOr(cfg.Getenv, "IDENTITY_SHELF_GATE", 1)
-	phase3 := envIntOr(cfg.Getenv, "IDENTITY_SHELF_PHASE3_ENABLED", 1)
+	gate := envx.IntPlainGetenv(cfg.Getenv, "IDENTITY_SHELF_GATE", 1)
+	phase3 := envx.IntPlainGetenv(cfg.Getenv, "IDENTITY_SHELF_PHASE3_ENABLED", 1)
 	r.phase3 = gate > 0 && phase3 > 0
 	return r
 }
@@ -110,51 +111,20 @@ func (r *Runner) Wake() {
 	}
 }
 
-func envIntOr(getenv func(string) string, key string, def int) int {
-	if getenv == nil {
-		return def
-	}
-	v := strings.TrimSpace(getenv(key))
-	if v == "" {
-		return def
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-func envFlag(getenv func(string) string, key, def string, offSet ...string) bool {
-	v := def
-	if getenv != nil {
-		if got := getenv(key); got != "" {
-			v = got
-		}
-	}
-	lv := strings.ToLower(strings.TrimSpace(v))
-	for _, off := range offSet {
-		if lv == off {
-			return false
-		}
-	}
-	return true
-}
-
 // moduleEnabled 对应 MERGE_VERSIONS_ENABLED（模块加载时读一次的
 // env 开关；Go 侧在 Run/RunOnce 入口判定）。
 func (r *Runner) moduleEnabled() bool {
-	return envFlag(r.cfg.Getenv, "MERGE_VERSIONS_ENABLED", "1", "0", "false", "no")
+	return envx.FlagOffSet(r.cfg.Getenv, "MERGE_VERSIONS_ENABLED", "1", "0", "false", "no")
 }
 
 // episodeVersionsEnabled 对应 EPISODE_VERSIONS_ENABLED（_env_flag）。
 func (r *Runner) episodeVersionsEnabled() bool {
-	return envFlag(r.cfg.Getenv, "EPISODE_VERSIONS_ENABLED", "1", "0", "false", "no", "off")
+	return envx.FlagOffSet(r.cfg.Getenv, "EPISODE_VERSIONS_ENABLED", "1", "0", "false", "no", "off")
 }
 
 // strictLimit 对应 MERGE_VERSIONS_BATCH_LIMIT（env_int 钳制）。
 func (r *Runner) strictLimit() int {
-	n := envIntOr(r.cfg.Getenv, "MERGE_VERSIONS_BATCH_LIMIT", 1000)
+	n := envx.IntPlainGetenv(r.cfg.Getenv, "MERGE_VERSIONS_BATCH_LIMIT", 1000)
 	if n < 10 {
 		n = 10
 	}
@@ -175,9 +145,9 @@ type mergeConfig struct {
 }
 
 var switchEnvKeys = map[string]string{
-	"series_merge_enabled":           "SERIES_MERGE_ENABLED",
-	"series_merge_loose_enabled":     "SERIES_MERGE_LOOSE_ENABLED",
-	"series_merge_require_year":      "SERIES_MERGE_REQUIRE_YEAR",
+	"series_merge_enabled":             "SERIES_MERGE_ENABLED",
+	"series_merge_loose_enabled":       "SERIES_MERGE_LOOSE_ENABLED",
+	"series_merge_require_year":        "SERIES_MERGE_REQUIRE_YEAR",
 	"series_merge_season_fold_enabled": "SERIES_MERGE_SEASON_FOLD_ENABLED",
 }
 

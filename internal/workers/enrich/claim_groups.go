@@ -39,9 +39,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // claimGroupVariants 是变体维度全集（与触发器 VALUES 一致）。
@@ -258,7 +261,7 @@ func (e *Env) ensureClaimGroupTable(ctx context.Context) bool {
 		e.Log.Warn("enrich claim groups ensure func failed", slog.Any("err", err))
 		return false
 	}
-	if !existed || EnvFlag("ENRICH_CLAIM_GROUPS_REBUILD", false) {
+	if !existed || envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_GROUPS_REBUILD"), false) {
 		if _, err := tx.Exec(ctx, `SELECT enrich_claim_groups_rebuild()`); err != nil {
 			e.Log.Warn("enrich claim groups rebuild failed", slog.Any("err", err))
 			return false
@@ -296,12 +299,12 @@ func (e *Env) fetchClaimGroupsFromTable(ctx context.Context, pred claimPredicate
 	queue string, skipEp, ban bool, now time.Time, fetchLimit int) ([]claimGroup, bool) {
 	freshCutoff := time.Time{}
 	hasFresh := false
-	if hours := EnvInt("ENRICH_FRESH_FIRST_HOURS", 48); hours > 0 {
+	if hours := envx.IntPlain(os.Getenv("ENRICH_FRESH_FIRST_HOURS"), 48); hours > 0 {
 		hasFresh = true
 		freshCutoff = now.Add(-time.Duration(hours) * time.Hour)
 	}
 	turn := e.libraryTurn()
-	fairness := EnvFlag("ENRICH_LIBRARY_FAIRNESS", true)
+	fairness := envx.FlagZeroOnly(os.Getenv("ENRICH_LIBRARY_FAIRNESS"), true)
 	rows, err := e.Pool.Query(ctx, `
 		SELECT gid, library_id,
 		       a_count, a_max_priority, a_max_date_added, a_gate,

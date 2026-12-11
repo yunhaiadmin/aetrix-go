@@ -21,9 +21,7 @@
 package proto
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -477,34 +475,10 @@ func foregroundWriter(cfg *config.Config) httpx.ForegroundWriter {
 
 // ---- 响应写入（FastAPI 形状） ----
 
-// writeJSON 以 Starlette JSONResponse 的形状写出：紧凑分隔符、
-// 不转义 HTML、UTF-8 原样、无尾随换行。payload 用结构体保证字段
-// 顺序与 Python dict 插入序一致。
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(payload); err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, httpx.CodeInternalError, "Internal Server Error")
-		return
-	}
-	body := bytes.TrimRight(buf.Bytes(), "\n")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
-}
-
-// writeDetail 写 FastAPI 的 HTTPException 形状 {"detail": ...}；
-// 5xx 走批 11a 错误信封（detail 原文案保留 + code/message/
-// request_id），非 5xx 逐字节不变（Emby 客户端依赖）。
+// writeJSON/writeDetail 委托 httpx 唯一实现（批 13a 合一）。
+func writeJSON(w http.ResponseWriter, status int, payload any) { httpx.WriteJSON(w, status, payload) }
 func writeDetail(w http.ResponseWriter, status int, detail string) {
-	if code := httpx.DefaultCodeFor(status, detail); code != "" {
-		httpx.WriteError(w, status, code, detail)
-		return
-	}
-	writeJSON(w, status, struct {
-		Detail string `json:"detail"`
-	}{Detail: detail})
+	httpx.WriteDetail(w, status, detail)
 }
 
 // writeText 写 PlainTextResponse 形状（text/plain; charset=utf-8）。

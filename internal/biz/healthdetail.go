@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -186,11 +187,11 @@ func (s *Server) obsSnapshot(ctx context.Context) *PyObj {
 		subs.Set(p.key, sub)
 	}
 	th := newPyObj()
-	th.Set("probe_queue_warn", pyNumInt(envIntOrObs("OBS_PROBE_QUEUE_WARN", 1000)))
-	th.Set("enrich_backlog_warn", pyNumInt(envIntOrObs("OBS_ENRICH_BACKLOG_WARN", 500)))
-	th.Set("api_p99_ms_warn", pyNumOfFloat(envFloatObs("OBS_API_P99_MS_WARN", 2000.0)))
-	th.Set("api_error_ratio_warn", pyNumOfFloat(envFloatObs("OBS_API_ERROR_RATIO_WARN", 0.05)))
-	th.Set("disk_free_warn", pyNumOfFloat(envFloatObs("OBS_DISK_FREE_WARN", 15.0)))
+	th.Set("probe_queue_warn", pyNumInt(envx.Int64Plain(os.Getenv("OBS_PROBE_QUEUE_WARN"), 1000)))
+	th.Set("enrich_backlog_warn", pyNumInt(envx.Int64Plain(os.Getenv("OBS_ENRICH_BACKLOG_WARN"), 500)))
+	th.Set("api_p99_ms_warn", pyNumOfFloat(envx.Float(os.Getenv("OBS_API_P99_MS_WARN"), 2000.0)))
+	th.Set("api_error_ratio_warn", pyNumOfFloat(envx.Float(os.Getenv("OBS_API_ERROR_RATIO_WARN"), 0.05)))
+	th.Set("disk_free_warn", pyNumOfFloat(envx.Float(os.Getenv("OBS_DISK_FREE_WARN"), 15.0)))
 	body := newPyObj()
 	body.Set("enabled", true)
 	body.Set("level", worst)
@@ -387,7 +388,7 @@ var healthAggCache struct {
 // 聚合本身抛错时有旧快照回旧快照、无旧快照回 warn 兜底体
 // （兜底 issue 不带 hint，对齐 Python 兜底构造路径）。
 func (s *Server) collectHealthAgg(ctx context.Context) (agg *healthAgg) {
-	ttl := envFloatObs("HEALTH_REPORT_TTL_SECONDS", 60)
+	ttl := envx.Float(os.Getenv("HEALTH_REPORT_TTL_SECONDS"), 60)
 	if ttl > 0 {
 		healthAggCache.mu.Lock()
 		if healthAggCache.result != nil &&
@@ -635,8 +636,8 @@ func (s *Server) collectHealth(ctx context.Context) *healthAgg {
 		// 进展/停滞判定（Python 内层 try 段）：本进程吞吐恒零态，
 		// 证据只取近窗口完成数与 worker Redis 快照。
 		seg(func() {
-			windowMin := envIntOrObs("HEALTH_ENRICH_PROGRESS_MIN", 10)
-			floor := envIntOrObs("HEALTH_ENRICH_BACKLOG_FLOOR", 500)
+			windowMin := envx.Int64Plain(os.Getenv("HEALTH_ENRICH_PROGRESS_MIN"), 10)
+			floor := envx.Int64Plain(os.Getenv("HEALTH_ENRICH_BACKLOG_FLOOR"), 500)
 			metrics.Set("enrich_done_per_min", pyNumOfFloat(0))
 			metrics.Set("enrich_idle_sec", nil)
 			var recentDone int64
@@ -899,7 +900,7 @@ type projHealth struct {
 
 func (s *Server) projectionHealth(ctx context.Context) projHealth {
 	res := projHealth{}
-	if envIntOrObs("LIST_PROJECTION_ENABLED", 1) != 1 {
+	if envx.Int64Plain(os.Getenv("LIST_PROJECTION_ENABLED"), 1) != 1 {
 		return res
 	}
 	if s.pool == nil {
@@ -931,7 +932,7 @@ func (s *Server) projectionHealth(ctx context.Context) projHealth {
 	res.newest = newest
 	age := time.Since(*newest).Seconds()
 	res.ageSec = &age
-	if age > float64(envIntOrObs("LIST_PROJECTION_MAX_STALE_SEC", 900)) {
+	if age > float64(envx.Int64Plain(os.Getenv("LIST_PROJECTION_MAX_STALE_SEC"), 900)) {
 		res.stale = true
 		res.reason = "expired"
 	}

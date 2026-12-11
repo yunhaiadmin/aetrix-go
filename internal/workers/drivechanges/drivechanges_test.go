@@ -380,16 +380,16 @@ func TestIsVideoName(t *testing.T) {
 }
 
 func TestPageGuardReason(t *testing.T) {
-	if r := pageGuardReason(1, 10, "t1", "t1"); r == "" {
+	if r := PageGuardReason(1, 10, "t1", "t1"); r == "" {
 		t.Error("stuck token should trip guard")
 	}
-	if r := pageGuardReason(GuardMaxPages, 10, "t1", "t2"); r == "" {
+	if r := PageGuardReason(GuardMaxPages, 10, "t1", "t2"); r == "" {
 		t.Error("max pages should trip guard")
 	}
-	if r := pageGuardReason(1, GuardMaxItems, "t1", "t2"); r == "" {
+	if r := PageGuardReason(1, GuardMaxItems, "t1", "t2"); r == "" {
 		t.Error("max items should trip guard")
 	}
-	if r := pageGuardReason(1, 10, "t1", "t2"); r != "" {
+	if r := PageGuardReason(1, 10, "t1", "t2"); r != "" {
 		t.Errorf("normal page should not trip guard, got %q", r)
 	}
 }

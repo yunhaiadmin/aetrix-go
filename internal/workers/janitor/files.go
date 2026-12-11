@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/thumbname"
 )
 
 // isCachedPath 复刻 image_store.is_cached_path：非 http 开头且
@@ -163,24 +165,10 @@ func pruneTmdbCache(dir string, enabled bool, capBytes int64, maxTTLSeconds int,
 	return expired, evicted
 }
 
-var (
-	thumbNameRe = regexp.MustCompile(`^[0-9a-f]{8,}(_[wh][0-9]+)+$`)
-	shardDirRe  = regexp.MustCompile(`^[0-9a-f]{2}$`)
-)
+var shardDirRe = regexp.MustCompile(`^[0-9a-f]{2}$`)
 
-// thumbDigest 复刻 image_store._thumb_digest：文件名首个点之前
-// 的部分命中缩略图命名式时返回原图 digest，否则空。
-func thumbDigest(name string) string {
-	idx := strings.Index(name, ".")
-	if idx < 0 {
-		return ""
-	}
-	base := name[:idx]
-	if !thumbNameRe.MatchString(base) {
-		return ""
-	}
-	return strings.SplitN(base, "_", 2)[0]
-}
+// thumbDigest 委托 thumbname.DigestLegacy（批 13a 合一，旧口径保留）。
+func thumbDigest(name string) string { return thumbname.DigestLegacy(name) }
 
 // stripExtLast 复刻 Python name.rsplit(".", 1)[0]。
 func stripExtLast(name string) string {

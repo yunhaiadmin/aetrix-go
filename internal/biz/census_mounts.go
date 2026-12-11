@@ -40,6 +40,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/errutil"
 	"github.com/yunhaiadmin/aetrix-go/internal/mountcreds"
 	seeksvc "github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -637,8 +639,7 @@ func errnoOfBiz(err error) int {
 	if os.IsPermission(err) {
 		return 13
 	}
-	type syscallErr interface{ Errno() uintptr }
-	if se, ok := err.(syscallErr); ok {
+	if se, ok := err.(errutil.Errnoer); ok {
 		return int(se.Errno())
 	}
 	return 1
@@ -876,7 +877,7 @@ func (p *pan115Provider) listDir(ctx context.Context, rel string) ([]mountEntry,
 // ---- RcloneMount（mount_rclone.py） ----
 
 func mountTimeout() time.Duration {
-	return time.Duration(envFloatBiz("MOUNT_TIMEOUT", 120) * float64(time.Second))
+	return time.Duration(envx.Float(os.Getenv("MOUNT_TIMEOUT"), 120) * float64(time.Second))
 }
 
 func mountUA() string {

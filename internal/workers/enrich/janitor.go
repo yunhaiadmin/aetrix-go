@@ -8,12 +8,14 @@ package enrich
 
 import (
 	"context"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -624,7 +626,7 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 	if len(cands) == 0 {
 		noneEmptyMu.Lock()
 		noneEmptyUntil = time.Now().Add(
-			time.Duration(EnvInt("ENRICH_NONE_EMPTY_CACHE_SECONDS", 600)) * time.Second)
+			time.Duration(envx.IntPlain(os.Getenv("ENRICH_NONE_EMPTY_CACHE_SECONDS"), 600)) * time.Second)
 		noneEmptyMu.Unlock()
 		return 0
 	}

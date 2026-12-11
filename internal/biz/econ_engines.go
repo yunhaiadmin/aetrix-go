@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 )
 
@@ -441,7 +443,7 @@ func (s *Server) reminderStatusObj(ctx context.Context) (*PyObj, error) {
 	out := newPyObj()
 	out.Set("enabled", enabled)
 	out.Set("thresholds", th)
-	out.Set("interval_seconds", int64(envIntOr("REMINDER_INTERVAL", 3600, 300)))
+	out.Set("interval_seconds", int64(envx.Int64Min(os.Getenv("REMINDER_INTERVAL"), 3600, 300)))
 	out.Set("pending_reminders", pendingReminders)
 	out.Set("pending_expired", pendingExpired)
 	out.Set("total_sent", totalSent)
@@ -902,7 +904,7 @@ func (s *Server) processAutoRenewals(ctx context.Context, now time.Time) (int64,
 // 调度线：每轮依次跑到期提醒、券预订清理、自动续费。
 // 仅任务角色（BIZ_START_TASKS=1）启动。
 func (s *Server) startLedgerScheduler(ctx context.Context) {
-	interval := envIntOr("REMINDER_INTERVAL", 3600, 300)
+	interval := envx.Int64Min(os.Getenv("REMINDER_INTERVAL"), 3600, 300)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

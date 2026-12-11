@@ -18,31 +18,16 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
-// envFlagEnabled 对齐 unified_search.unified_search_enabled 与
-// play_preflight.preflight_enabled 的同一 env 解析（两模块在
-// Python 侧实现逐字相同）：每次调用现读、默认 "0"、strip+lower
-// 后不在 {"0","false","no","off",""} 才算开。
-func envFlagEnabled(key string) bool {
-	v := os.Getenv(key)
-	if v == "" {
-		v = "0"
-	}
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "0", "false", "no", "off", "":
-		return false
-	}
-	return true
-}
-
 // unifiedSearchEnabled 对齐 unified_search.unified_search_enabled。
-func unifiedSearchEnabled() bool { return envFlagEnabled("UNIFIED_SEARCH_ENABLED") }
+func unifiedSearchEnabled() bool { return envx.Flag(os.Getenv("UNIFIED_SEARCH_ENABLED"), false) }
 
 // preflightEnabled 对齐 play_preflight.preflight_enabled（实现体
 // 在 s8_preflight.go）。
-func preflightEnabled() bool { return envFlagEnabled("PLAY_PREFLIGHT_ENABLED") }
+func preflightEnabled() bool { return envx.Flag(os.Getenv("PLAY_PREFLIGHT_ENABLED"), false) }
 
 func strOrNil(p *string) any {
 	if p == nil {

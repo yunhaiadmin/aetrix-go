@@ -29,6 +29,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // VideoExts 是 scanner.VIDEO_EXTS（媒体扩展名集合，小写带点）。
@@ -325,7 +327,7 @@ type RcloneProvider struct {
 // 12 倍以上的余量；单个目录卡死时靠它把「无限拖住整轮」变成
 // 「一条子目录错误」，不再重演 run 1598 式僵死。
 func ListTimeout() time.Duration {
-	return time.Duration(envInt("SCAN_LIST_TIMEOUT_SEC", 60, 5, 600)) * time.Second
+	return time.Duration(envx.Int(os.Getenv("SCAN_LIST_TIMEOUT_SEC"), 60, 5, 600)) * time.Second
 }
 
 // NewRcloneProvider 构造。

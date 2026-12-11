@@ -28,11 +28,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // 常量与 Python 模块常量同值。
@@ -112,32 +112,6 @@ type Config struct {
 	Now func() time.Time
 }
 
-func envInt(cfg *config.Config, key string, def, min int) int {
-	v := cfg.GetInt(key, def)
-	if v < min {
-		v = min
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def, lo, hi float64) float64 {
-	raw := strings.TrimSpace(cfg.Get(key, ""))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		v = lo
-	}
-	if v > hi {
-		v = hi
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。rcloneConf 由调用
 // 方从 driveauth.ConfigFromEnv 同源传入（MOUNT_RCLONE_CONF）。
 func ConfigFromEnv(cfg *config.Config, rcloneConf string) Config {
@@ -145,11 +119,11 @@ func ConfigFromEnv(cfg *config.Config, rcloneConf string) Config {
 		rcloneConf = "/config/rclone/rclone.conf"
 	}
 	return Config{
-		IntervalSec:       envInt(cfg, "DRIVE_CHANGES_INTERVAL", DefaultIntervalSec, MinIntervalSec),
-		JitterRatio:       envFloat(cfg, "DRIVE_CHANGES_JITTER_RATIO", DefaultJitterRatio, 0, 0.5),
-		DeadRetrySec:      envInt(cfg, "DRIVE_CHANGES_DEAD_RETRY_SEC", DefaultDeadRetrySec, MinDeadRetrySec),
+		IntervalSec:       envx.IntMinClampDef(cfg.Get("DRIVE_CHANGES_INTERVAL", ""), DefaultIntervalSec, MinIntervalSec),
+		JitterRatio:       envx.FloatRange(cfg.Get("DRIVE_CHANGES_JITTER_RATIO", ""), DefaultJitterRatio, 0, 0.5),
+		DeadRetrySec:      envx.IntMinClampDef(cfg.Get("DRIVE_CHANGES_DEAD_RETRY_SEC", ""), DefaultDeadRetrySec, MinDeadRetrySec),
 		RcloneConf:        rcloneConf,
-		ParentConcurrency: envInt(cfg, "DRIVE_CHANGES_PARENT_CONCURRENCY", 8, 1),
+		ParentConcurrency: envx.IntMinClampDef(cfg.Get("DRIVE_CHANGES_PARENT_CONCURRENCY", ""), 8, 1),
 	}
 }
 
@@ -262,8 +236,9 @@ type pageGuardError struct{ msg string }
 
 func (e *pageGuardError) Error() string { return e.msg }
 
-// pageGuardReason 复刻 _page_guard_reason：只在还有下一页时判。
-func pageGuardReason(pages, total int, requestToken, nextToken string) string {
+// PageGuardReason 复刻 _page_guard_reason：只在还有下一页时判
+// （批 13a：changewatcher/probe 两份复刻合一到此）。
+func PageGuardReason(pages, total int, requestToken, nextToken string) string {
 	if nextToken == requestToken {
 		return "nextPageToken 卡住（与本页请求 token 相同）"
 	}

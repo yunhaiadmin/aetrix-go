@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ---- transfer-jobs 列表（list_transfer_jobs） ----
@@ -506,8 +508,8 @@ func (s *Server) hTasksOverview(w http.ResponseWriter, r *http.Request, _ map[st
 // 的 scan/preempt/circuit/scheduler_enabled 字段（进程内队列恒空，
 // Redis 队列长度计入 waiting 与 dispatchable）。
 func (s *Server) unifiedStatusLight(ctx context.Context) (waiting, running int64, circuitOpen, preempt, schedEnabled bool) {
-	schedEnabled = envFlagDefault("TASK_SCHEDULER_ENABLED", "1")
-	preemptEnabled := envFlagDefault("SCAN_PREEMPT_ENRICH", "1")
+	schedEnabled = envx.FlagDefaultStr(os.Getenv("TASK_SCHEDULER_ENABLED"), "1")
+	preemptEnabled := envx.FlagDefaultStr(os.Getenv("SCAN_PREEMPT_ENRICH"), "1")
 	var redisLen int64
 	if rc := svcRedis(); rc != nil {
 		if v, err := rc.do("LLEN", scanQueueKey); err == nil {

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -27,14 +28,14 @@ import (
 var episodePlaceholderRe = regexp.MustCompile(`^第\s*\d+\s*集$`)
 
 // IdentifyEnabled / FillEnabled / FrodoFillEnabled 是两段式三开关。
-func IdentifyEnabled() bool { return EnvFlag("IDENTIFY_STAGE_ENABLED", true) }
-func FillEnabled() bool     { return EnvFlag("IDENTIFY_FILL_STAGE_ENABLED", true) }
+func IdentifyEnabled() bool { return envx.FlagZeroOnly(os.Getenv("IDENTIFY_STAGE_ENABLED"), true) }
+func FillEnabled() bool     { return envx.FlagZeroOnly(os.Getenv("IDENTIFY_FILL_STAGE_ENABLED"), true) }
 func FrodoFillEnabled() bool {
-	return EnvFlag("IDENTIFY_FRODO_FILL_ENABLED", false)
+	return envx.FlagZeroOnly(os.Getenv("IDENTIFY_FRODO_FILL_ENABLED"), false)
 }
 
 // UnfilledRetrySec 是 IDENTIFY_UNFILLED_RETRY_SEC（缺省 300）。
-func UnfilledRetrySec() int { return EnvInt("IDENTIFY_UNFILLED_RETRY_SEC", 300) }
+func UnfilledRetrySec() int { return envx.IntPlain(os.Getenv("IDENTIFY_UNFILLED_RETRY_SEC"), 300) }
 
 // ---- 规则包（rule_pack.default_pack） ----
 
@@ -60,29 +61,11 @@ type RulePack struct {
 	EffectiveHash  string
 }
 
-func envTermList(key string) []string {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return nil
-	}
-	var parsed []string
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return nil
-	}
-	out := []string{}
-	for _, t := range parsed {
-		if t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // DefaultRulePack 是 rule_pack.default_pack()：env 三层覆盖 + effective_hash。
 func DefaultRulePack() RulePack {
-	custom := envTermList("RULE_PACK_CUSTOM_TERMS")
-	disabled := envTermList("RULE_PACK_DISABLED_DEFAULT_TERMS")
-	protected := envTermList("RULE_PACK_PROTECTED_TERMS")
+	custom := envx.TermListEmpty(os.Getenv("RULE_PACK_CUSTOM_TERMS"))
+	disabled := envx.TermListEmpty(os.Getenv("RULE_PACK_DISABLED_DEFAULT_TERMS"))
+	protected := envx.TermListEmpty(os.Getenv("RULE_PACK_PROTECTED_TERMS"))
 	disabledSet := map[string]bool{}
 	for _, t := range disabled {
 		disabledSet[strings.ToLower(t)] = true
@@ -1221,7 +1204,7 @@ func (e *Env) applyPeopleFill(ctx context.Context, q Querier, it *Item, f *Fetch
 		return created
 	}
 	// 有行：人物刮削补缺（开关默认关）。
-	if !EnvFlag("PEOPLE_SCRAPE_ENABLED", false) {
+	if !envx.FlagZeroOnly(os.Getenv("PEOPLE_SCRAPE_ENABLED"), false) {
 		return 0
 	}
 	if f == nil || f.TMDBDetails == nil {

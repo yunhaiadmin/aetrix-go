@@ -13,11 +13,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
 )
@@ -218,11 +220,11 @@ func newS7ExistsState() *s7ExistsState {
 }
 
 func driveExistsCacheTTL() int {
-	return envIntOrDefault("DRIVE_EXISTS_CACHE_TTL_SEC", 600, 0, 86400)
+	return envx.Int(os.Getenv("DRIVE_EXISTS_CACHE_TTL_SEC"), 600, 0, 86400)
 }
 
 func driveExistsRetryWindow() int {
-	return envIntOrDefault("DRIVE_EXISTS_RETRY_WINDOW_SEC", 15, 0, 600)
+	return envx.Int(os.Getenv("DRIVE_EXISTS_RETRY_WINDOW_SEC"), 15, 0, 600)
 }
 
 func (s *Server) existsTombstone(ctx context.Context, fileID string) bool {
@@ -509,7 +511,7 @@ func (s *Server) retrySeenRedis(ctx context.Context, identity, fileID string, to
 
 // forceRecheckAllowed 对齐 _force_recheck_allowed。
 func (s *Server) forceRecheckAllowed(ctx context.Context, fileID string) bool {
-	interval := envIntOrDefault("DRIVE_EXISTS_FORCE_MIN_INTERVAL_SEC", 60, 0, 3600)
+	interval := envx.Int(os.Getenv("DRIVE_EXISTS_FORCE_MIN_INTERVAL_SEC"), 60, 0, 3600)
 	if interval <= 0 {
 		return true
 	}

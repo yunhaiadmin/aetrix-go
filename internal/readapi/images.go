@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // 本文件对齐 image_routes.py + media_routes.py 的图片下发三端点。
@@ -217,7 +219,7 @@ func (dc *dtoCtx) imageSrcs(it *Item, kind string) []string {
 // imageChain 对齐 _image_chain（含 L2 人工覆盖层）。
 func (s *Server) imageChain(dc *dtoCtx, it *Item, kind string) []string {
 	var chain []string
-	if envInt(s.cfg, "ITEM_ARTWORK_OVERRIDE_ENABLED", 0, 0, 1) > 0 &&
+	if envx.Int(s.cfg.Get("ITEM_ARTWORK_OVERRIDE_ENABLED", ""), 0, 0, 1) > 0 &&
 		(kind == "Primary" || kind == "Backdrop") {
 		if url := s.store.artworkOverride(dc.ctx, it.ID, kind); url != "" {
 			chain = append(chain, url)

@@ -17,8 +17,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -26,15 +24,9 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/biz"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 )
-
-func envInt(raw string, def int) int {
-	if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
-		return v
-	}
-	return def
-}
 
 func main() {
 	log := logging.Setup("biz")
@@ -59,8 +51,8 @@ func main() {
 		log.Error("pg pool config", "error", err)
 		os.Exit(1)
 	}
-	poolCfg.MaxConns = int32(envInt(cfg.Get("BIZ_POOL_MAX_CONNS", ""), 32))
-	poolCfg.MinConns = int32(envInt(cfg.Get("BIZ_POOL_MIN_CONNS", ""), 4))
+	poolCfg.MaxConns = int32(envx.IntPositive(cfg.Get("BIZ_POOL_MAX_CONNS", ""), 32))
+	poolCfg.MinConns = int32(envx.IntPositive(cfg.Get("BIZ_POOL_MIN_CONNS", ""), 4))
 	poolCfg.MaxConnLifetime = 30 * time.Minute
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
 	poolCfg.HealthCheckPeriod = 30 * time.Second

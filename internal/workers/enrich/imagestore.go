@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
 )
@@ -83,21 +84,21 @@ func ExistingLocalPath(url string) string {
 }
 
 // LocalizeEnabled 对应 enabled()：EMBY_LOCALIZE_IMAGES（默认关）。
-func LocalizeEnabled() bool { return EnvFlag("EMBY_LOCALIZE_IMAGES", false) }
+func LocalizeEnabled() bool { return envx.FlagZeroOnly(os.Getenv("EMBY_LOCALIZE_IMAGES"), false) }
 
 // PrewarmEnabled 对应 prewarm_enabled()：EMBY_IMAGE_PREWARM（默认关）。
-func PrewarmEnabled() bool { return EnvFlag("EMBY_IMAGE_PREWARM", false) }
+func PrewarmEnabled() bool { return envx.FlagZeroOnly(os.Getenv("EMBY_IMAGE_PREWARM"), false) }
 
 // BackfillEnabled 对应巡检侧开关：image_store.enabled() &&
 // EMBY_IMAGE_BACKFILL（默认开）。
 func BackfillEnabled() bool {
-	return LocalizeEnabled() && EnvFlag("EMBY_IMAGE_BACKFILL", true)
+	return LocalizeEnabled() && envx.FlagZeroOnly(os.Getenv("EMBY_IMAGE_BACKFILL"), true)
 }
 
-func webpEnabled() bool { return EnvFlag("EMBY_IMAGE_WEBP", true) }
+func webpEnabled() bool { return envx.FlagZeroOnly(os.Getenv("EMBY_IMAGE_WEBP"), true) }
 
 func webpQuality() int {
-	q := EnvInt("EMBY_IMAGE_WEBP_QUALITY", 85)
+	q := envx.IntPlain(os.Getenv("EMBY_IMAGE_WEBP_QUALITY"), 85)
 	if q < 1 {
 		q = 1
 	}
@@ -108,7 +109,7 @@ func webpQuality() int {
 }
 
 func downloadAttempts() int {
-	n := EnvInt("EMBY_IMAGE_RETRIES", 3)
+	n := envx.IntPlain(os.Getenv("EMBY_IMAGE_RETRIES"), 3)
 	if n < 1 {
 		n = 1
 	}
@@ -122,7 +123,7 @@ var (
 )
 
 func downloadConcurrency() int {
-	n := EnvInt("EMBY_IMAGE_DOWNLOAD_CONCURRENCY", 8)
+	n := envx.IntPlain(os.Getenv("EMBY_IMAGE_DOWNLOAD_CONCURRENCY"), 8)
 	if n < 1 {
 		n = 1
 	}

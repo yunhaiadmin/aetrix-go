@@ -9,6 +9,7 @@ package enrich
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -336,7 +338,7 @@ func (e *Env) writeFill(ctx context.Context, snap *Item, f *Fetched, hadTmdb boo
 
 // SplitBatchForInherit 对应 _split_batch_for_inherit。
 func SplitBatchForInherit(batch []*Item) [][]*Item {
-	if !EnvFlag("ENRICH_EPISODE_INHERIT_PARENT", true) || len(batch) == 0 {
+	if !envx.FlagZeroOnly(os.Getenv("ENRICH_EPISODE_INHERIT_PARENT"), true) || len(batch) == 0 {
 		return [][]*Item{batch}
 	}
 	var heads, eps []*Item

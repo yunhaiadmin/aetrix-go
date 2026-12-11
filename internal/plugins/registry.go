@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // 本文件移植 cedar backend/plugins/registry.py：插件注册表（启停状态
@@ -45,12 +45,8 @@ const SeekCenterPluginID = "aetrix.seek-center"
 
 const statusTTL = 10 * time.Second
 
-// Querier 抽象 pgxpool.Pool 与 pgx.Tx。
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // PluginStateError 状态变更被拒（文案直接回给管理端）。
 type PluginStateError struct{ Msg string }

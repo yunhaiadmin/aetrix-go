@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
@@ -48,27 +49,14 @@ type Config struct {
 	DoubanItemsPerRun  int // PERSON_DOUBAN_ITEMS_PER_RUN，默认 10
 }
 
-func envInt(cfg *config.Config, key string, def, min int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	return Config{
-		RefreshIntervalSec: envInt(cfg, "PERSON_REFRESH_INTERVAL_SEC", 86400, 1),
-		FillIntervalSec:    envInt(cfg, "PERSON_FILL_INTERVAL_SEC", 1800, 1),
-		RetryAfterSec:      envInt(cfg, "PERSON_FILL_RETRY_SEC", 86400, 1),
-		FillBatch:          envInt(cfg, "PERSON_FILL_BATCH", 50, 1),
-		DoubanItemsPerRun:  envInt(cfg, "PERSON_DOUBAN_ITEMS_PER_RUN", 10, 0),
+		RefreshIntervalSec: envx.IntMinClampDef(cfg.Get("PERSON_REFRESH_INTERVAL_SEC", ""), 86400, 1),
+		FillIntervalSec:    envx.IntMinClampDef(cfg.Get("PERSON_FILL_INTERVAL_SEC", ""), 1800, 1),
+		RetryAfterSec:      envx.IntMinClampDef(cfg.Get("PERSON_FILL_RETRY_SEC", ""), 86400, 1),
+		FillBatch:          envx.IntMinClampDef(cfg.Get("PERSON_FILL_BATCH", ""), 50, 1),
+		DoubanItemsPerRun:  envx.IntMinClampDef(cfg.Get("PERSON_DOUBAN_ITEMS_PER_RUN", ""), 10, 0),
 	}
 }
 

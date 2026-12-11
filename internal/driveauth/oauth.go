@@ -9,15 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
-
-// parseFloat64 是 strconv.ParseFloat 的薄封装（供包内 env 解析共用）。
-func parseFloat64(s string) (float64, error) {
-	return strconv.ParseFloat(strings.TrimSpace(s), 64)
-}
 
 // AuthError 对应 drive_changes.DriveAuthError：个人盘凭据失败的
 // 显式错误，禁止静默回退 SA 池（回退会查错盘）。

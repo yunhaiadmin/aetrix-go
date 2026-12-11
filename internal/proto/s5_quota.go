@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/period"
 )
@@ -66,7 +67,7 @@ func (s *Server) cacheDelete(ctx context.Context, key, domain string) {
 // ---- 额度探针 --------------------------------------------------------------
 
 func usercopyQuotaProbeEnabled() bool {
-	return envOnS5("TRANSFER_USERCOPY_QUOTA_PROBE_ENABLED", true)
+	return envx.FlagPresentLookup("TRANSFER_USERCOPY_QUOTA_PROBE_ENABLED", true)
 }
 
 func usercopyQuotaProbeTTL() int {

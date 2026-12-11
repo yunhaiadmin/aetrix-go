@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 const (
@@ -47,30 +49,11 @@ func scanMountSerial() bool {
 }
 
 func scanMaxParallel() int64 {
-	return envIntRange("EMBY_SCAN_MAX_PARALLEL", 2, 1, 8)
+	return envx.Int64(os.Getenv("EMBY_SCAN_MAX_PARALLEL"), 2, 1, 8)
 }
 
 func scanHistorySize() int64 {
-	return envIntRange("EMBY_SCAN_QUEUE_HISTORY", 12, 0, 50)
-}
-
-// envIntRange 对齐 env_int(name, def, min, max)。
-func envIntRange(name string, def, min, max int64) int64 {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return def
-	}
-	if v < min {
-		return min
-	}
-	if v > max {
-		return max
-	}
-	return v
+	return envx.Int64(os.Getenv("EMBY_SCAN_QUEUE_HISTORY"), 12, 0, 50)
 }
 
 func redisStrList(v any) []string {

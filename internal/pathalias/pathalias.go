@@ -10,16 +10,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
-// Querier 抽象 pgxpool.Pool 与 pgx.Tx。
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // Rule 是一条 (内部路径前缀, 显示名) 规则。
 type Rule struct {

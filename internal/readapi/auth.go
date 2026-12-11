@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // 本文件对齐 backend/emby_server/auth.py 的令牌校验（与现行逐字一致，
@@ -42,18 +44,8 @@ func parseEmbyAuthorization(raw string) map[string]string {
 	return out
 }
 
-// bearerToken 取 Authorization: Bearer 的凭据（scheme 不分大小写）。
-func bearerToken(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if auth == "" {
-		return ""
-	}
-	scheme, rest, ok := strings.Cut(auth, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return ""
-	}
-	return strings.TrimSpace(rest)
-}
+// bearerToken 委托 httpx 唯一实现（批 13a 合一）。
+func bearerToken(r *http.Request) string { return httpx.BearerTokenTrimmed(r) }
 
 // tokenCandidates 按 Python 的尝试顺序给出候选令牌原文（去重保序）：
 // Bearer → X-Emby-Token / X-MediaBrowser-Token →

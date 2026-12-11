@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -117,17 +118,7 @@ func (s *Server) enforceTokenFreshness(ctx context.Context, payload map[string]a
 
 // ---- Bearer 提取（HTTPBearer auto_error=False 口径） ----
 
-func bearerToken(r *http.Request) (string, bool) {
-	h := r.Header.Get("Authorization")
-	if h == "" {
-		return "", false
-	}
-	scheme, param, found := strings.Cut(h, " ")
-	if !found || !strings.EqualFold(scheme, "bearer") {
-		return "", false
-	}
-	return param, true
-}
+func bearerToken(r *http.Request) (string, bool) { return httpx.BearerToken(r) }
 
 // currentUser 对齐 api/user.py get_current_user。
 func (s *Server) currentUser(ctx context.Context, r *http.Request) (*webUser, *httpError) {

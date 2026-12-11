@@ -14,9 +14,12 @@ import (
 	"log/slog"
 	"math"
 	mathrand "math/rand"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // 队列名（enrich_queues）。
@@ -27,7 +30,7 @@ const (
 
 // TwoQueueEnabled 是 ENRICH_TWO_QUEUE_ENABLED（启动读一次的等价：
 // 每次读 env，进程内不变）。
-func TwoQueueEnabled() bool { return EnvFlag("ENRICH_TWO_QUEUE_ENABLED", true) }
+func TwoQueueEnabled() bool { return envx.FlagZeroOnly(os.Getenv("ENRICH_TWO_QUEUE_ENABLED"), true) }
 
 // QueueOf 是 enrich_queues.queue_of。
 func QueueOf(it *Item) string {
@@ -110,7 +113,7 @@ func (e *Env) buildClaimPredicates(ctx context.Context, queue string, now time.T
 		// 未知队列名不静默回落：谓词恒假，调用方在 ClaimBatch 先校验。
 		conds = append(conds, "FALSE")
 	}
-	if EnvFlag("ENRICH_CLAIM_EPISODE_PARENT_READY", true) {
+	if envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_EPISODE_PARENT_READY"), true) {
 		conds = append(conds, parentReadySQL)
 	}
 	return claimPredicates{where: strings.Join(conds, " AND "), args: args}
@@ -198,7 +201,7 @@ func (e *Env) claimsState() *claimState {
 // 靠 TTL 兜底（与 Python 的跨进程口径一致）。
 func (e *Env) NoteClaimGroupsStale() {
 	cs := e.claimsState()
-	minRefresh := EnvInt("ENRICH_CLAIM_GROUPS_MIN_REFRESH_SEC", 60)
+	minRefresh := envx.IntPlain(os.Getenv("ENRICH_CLAIM_GROUPS_MIN_REFRESH_SEC"), 60)
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	if minRefresh <= 0 {
@@ -219,8 +222,8 @@ func (e *Env) NoteClaimGroupsStale() {
 // claimGroupsSnapshot 是 _claim_groups_snapshot。
 func (e *Env) claimGroupsSnapshot(key claimSnapshotKey, fetch func() []claimGroup) *claimSnapshotEntry {
 	cs := e.claimsState()
-	ttl := EnvInt("ENRICH_CLAIM_GROUPS_TTL_SEC", 300)
-	minRefresh := EnvInt("ENRICH_CLAIM_GROUPS_MIN_REFRESH_SEC", 60)
+	ttl := envx.IntPlain(os.Getenv("ENRICH_CLAIM_GROUPS_TTL_SEC"), 300)
+	minRefresh := envx.IntPlain(os.Getenv("ENRICH_CLAIM_GROUPS_MIN_REFRESH_SEC"), 60)
 	now := time.Now()
 	cs.mu.Lock()
 	if entry, ok := cs.cache[key]; ok && entry.gen == cs.gen && entry.expires.After(now) {
@@ -298,8 +301,8 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 	fetchGroups := func() []claimGroup {
 		// 批 4：增量组表优先；kill-switch 关、parentReady 关或
 		// 建表失败时回落下方旧现算 GROUP BY（口径一致）。
-		if EnvFlag("ENRICH_CLAIM_GROUPS_TABLE", true) &&
-			EnvFlag("ENRICH_CLAIM_EPISODE_PARENT_READY", true) &&
+		if envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_GROUPS_TABLE"), true) &&
+			envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_EPISODE_PARENT_READY"), true) &&
 			e.ensureClaimGroupTable(ctx) {
 			fetchLimit := 400
 			if limit > fetchLimit {
@@ -311,11 +314,11 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 		}
 		order := []string{"MAX(enrich_priority) DESC"}
 		args := append([]any{}, pred.args...)
-		if hours := EnvInt("ENRICH_FRESH_FIRST_HOURS", 48); hours > 0 {
+		if hours := envx.IntPlain(os.Getenv("ENRICH_FRESH_FIRST_HOURS"), 48); hours > 0 {
 			args = append(args, now.Add(-time.Duration(hours)*time.Hour))
 			order = append(order, fmt.Sprintf("CASE WHEN MAX(date_added)>=$%d THEN 0 ELSE 1 END", len(args)))
 		}
-		if EnvFlag("ENRICH_LIBRARY_FAIRNESS", true) {
+		if envx.FlagZeroOnly(os.Getenv("ENRICH_LIBRARY_FAIRNESS"), true) {
 			if turn := e.libraryTurn(); turn != nil {
 				args = append(args, *turn)
 				order = append(order, fmt.Sprintf("CASE WHEN library_id=$%d THEN 1 ELSE 0 END", len(args)))
@@ -363,7 +366,7 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 		return out
 	}
 
-	reservePct := EnvInt("ENRICH_CLAIM_SERIES_RESERVE_PCT", 50)
+	reservePct := envx.IntPlain(os.Getenv("ENRICH_CLAIM_SERIES_RESERVE_PCT"), 50)
 	if reservePct < 0 {
 		reservePct = 0
 	}
@@ -381,7 +384,7 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 
 	var groups []claimGroup
 	var consumed map[int64]bool
-	useSnapshot := EnvInt("ENRICH_CLAIM_GROUPS_TTL_SEC", 300) > 0
+	useSnapshot := envx.IntPlain(os.Getenv("ENRICH_CLAIM_GROUPS_TTL_SEC"), 300) > 0
 	if useSnapshot {
 		key := claimSnapshotKey{queue: queue, skipEpisode: skipEp, banHold: ban}
 		entry := e.claimGroupsSnapshot(key, fetchGroups)
@@ -456,7 +459,7 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 			out = append(out, it)
 		}
 	}
-	if len(out) > 0 && EnvFlag("ENRICH_LIBRARY_FAIRNESS", true) {
+	if len(out) > 0 && envx.FlagZeroOnly(os.Getenv("ENRICH_LIBRARY_FAIRNESS"), true) {
 		e.setLibraryTurn(out[0].Int("library_id"))
 	}
 	return out, nil
@@ -647,7 +650,7 @@ func (e *Env) RequeueMountUnavailable(ctx context.Context, itemID int64, token s
 	if !e.ClaimStillOurs(ctx, e.Pool, itemID, token) {
 		return "skip"
 	}
-	retrySec := EnvInt("MOUNT_UNAVAILABLE_RETRY_SEC", 1800)
+	retrySec := envx.IntPlain(os.Getenv("MOUNT_UNAVAILABLE_RETRY_SEC"), 1800)
 	_, err := e.Pool.Exec(ctx, `
 		UPDATE emby_items SET enrich_status='pending', enrich_claimed_at=NULL,
 		       enrich_claim_token=NULL, enrich_next_retry_at=$1

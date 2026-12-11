@@ -4,8 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // 本文件移植 cedar backend/notify_prefs.py 的 tg_allowed：用户级
@@ -22,12 +21,8 @@ var prefFields = map[string]string{
 	CatExpiry: "tg_notify_expiry",
 }
 
-// Querier 抽象 pgxpool.Pool 与 pgx.Tx。
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // FieldFor 类别 → web_users 列名（未知类别回 error，对齐 ValueError）。
 func FieldFor(category string) (string, error) {

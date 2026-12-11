@@ -34,6 +34,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -58,44 +59,6 @@ type Config struct {
 	ScanRunKeep         int     // EMBY_SCAN_HISTORY，默认 20，钳 [1,10000]
 	FacetsBatch         int     // ITEM_FACETS_BACKFILL_BATCH，默认 2000
 	AIUsageKeepDays     int     // prune_ai_usage 固定 90（Python 签名默认，tick 不改）
-}
-
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def float64) float64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			v = f
-		}
-	}
-	return v
-}
-
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
 }
 
 // thumbWidths 复刻 Python image_store.thumb_widths：逗号分隔、非法跳过、
@@ -138,9 +101,9 @@ func deriveDir(cfg *config.Config, key, sub string) string {
 
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
-	ttlSearch := envInt(cfg, "EMBY_TMDB_TTL_SEARCH", 7*86400, 60, 0)
-	ttlNegative := envInt(cfg, "EMBY_TMDB_TTL_NEGATIVE", 86400, 60, 0)
-	ttlDetails := envInt(cfg, "EMBY_TMDB_TTL_DETAILS", 30*86400, 60, 0)
+	ttlSearch := envx.IntClampDef(cfg.Get("EMBY_TMDB_TTL_SEARCH", ""), 7*86400, 60, 0)
+	ttlNegative := envx.IntClampDef(cfg.Get("EMBY_TMDB_TTL_NEGATIVE", ""), 86400, 60, 0)
+	ttlDetails := envx.IntClampDef(cfg.Get("EMBY_TMDB_TTL_DETAILS", ""), 30*86400, 60, 0)
 	maxTTL := ttlSearch
 	if ttlNegative > maxTTL {
 		maxTTL = ttlNegative
@@ -149,24 +112,24 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		maxTTL = ttlDetails
 	}
 	return Config{
-		IntervalSec:         envInt(cfg, "MAINTENANCE_INTERVAL", 600, 60, 0),
-		StaleSessionMinutes: envInt(cfg, "SESSION_STALE_MINUTES", 10, 0, 0),
-		SessionRetentionDay: envFloat(cfg, "SESSION_RETENTION_DAYS", 0),
+		IntervalSec:         envx.IntClampDef(cfg.Get("MAINTENANCE_INTERVAL", ""), 600, 60, 0),
+		StaleSessionMinutes: envx.IntClampDef(cfg.Get("SESSION_STALE_MINUTES", ""), 10, 0, 0),
+		SessionRetentionDay: envx.Float(cfg.Get("SESSION_RETENTION_DAYS", ""), 0),
 		SubCacheDir:         deriveDir(cfg, "EMBY_SUBTITLE_DIR", "subs"),
-		SubCacheMaxFiles:    envInt(cfg, "SUB_CACHE_MAX_FILES", 2000, 0, 0),
-		SubCacheMaxDays:     envFloat(cfg, "SUB_CACHE_MAX_DAYS", 7),
+		SubCacheMaxFiles:    envx.IntClampDef(cfg.Get("SUB_CACHE_MAX_FILES", ""), 2000, 0, 0),
+		SubCacheMaxDays:     envx.Float(cfg.Get("SUB_CACHE_MAX_DAYS", ""), 7),
 		ImageDir:            deriveDir(cfg, "EMBY_IMAGE_DIR", "images"),
-		LocalizeImages:      envFlag(cfg, "EMBY_LOCALIZE_IMAGES", false),
-		ImageGraceSeconds:   envInt(cfg, "EMBY_IMAGE_GRACE_SECONDS", 3600, 0, 0),
-		ImageCacheMB:        envInt(cfg, "EMBY_IMAGE_CACHE_MB", 2048, 0, 0),
-		ImageRefTTLSeconds:  envInt(cfg, "EMBY_IMAGE_REF_CACHE_TTL_SECONDS", 21600, 0, 0),
+		LocalizeImages:      envx.Flag(cfg.Get("EMBY_LOCALIZE_IMAGES", ""), false),
+		ImageGraceSeconds:   envx.IntClampDef(cfg.Get("EMBY_IMAGE_GRACE_SECONDS", ""), 3600, 0, 0),
+		ImageCacheMB:        envx.IntClampDef(cfg.Get("EMBY_IMAGE_CACHE_MB", ""), 2048, 0, 0),
+		ImageRefTTLSeconds:  envx.IntClampDef(cfg.Get("EMBY_IMAGE_REF_CACHE_TTL_SECONDS", ""), 21600, 0, 0),
 		ThumbWidths:         thumbWidths(cfg),
 		TmdbCacheDir:        deriveDir(cfg, "EMBY_TMDB_CACHE_DIR", "tmdb"),
-		TmdbCacheEnabled:    envFlag(cfg, "EMBY_TMDB_CACHE", true),
-		TmdbCacheMB:         envInt(cfg, "EMBY_TMDB_CACHE_MB", 256, 0, 0),
+		TmdbCacheEnabled:    envx.Flag(cfg.Get("EMBY_TMDB_CACHE", ""), true),
+		TmdbCacheMB:         envx.IntClampDef(cfg.Get("EMBY_TMDB_CACHE_MB", ""), 256, 0, 0),
 		TmdbMaxTTLSeconds:   maxTTL,
-		ScanRunKeep:         envInt(cfg, "EMBY_SCAN_HISTORY", 20, 1, 10000),
-		FacetsBatch:         envInt(cfg, "ITEM_FACETS_BACKFILL_BATCH", 2000, 1, 0),
+		ScanRunKeep:         envx.IntClampDef(cfg.Get("EMBY_SCAN_HISTORY", ""), 20, 1, 10000),
+		FacetsBatch:         envx.IntClampDef(cfg.Get("ITEM_FACETS_BACKFILL_BATCH", ""), 2000, 1, 0),
 		AIUsageKeepDays:     90,
 	}
 }

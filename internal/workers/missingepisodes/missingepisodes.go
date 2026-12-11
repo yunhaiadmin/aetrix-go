@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -66,65 +67,19 @@ type Config struct {
 	LoadRatio         float64 // MISSING_EPISODES_LOAD_RATIO，默认 0.85，钳 0.1-10
 }
 
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	}
-	return def
-}
-
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def, min, max float64) float64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			v = f
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	return Config{
-		Enabled:           envFlag(cfg, "MISSING_EPISODES_ENABLED", true),
-		IntervalSec:       envFloat(cfg, "MISSING_EPISODES_INTERVAL_SEC", 3600, 60, 86400),
-		RefreshDays:       envFloat(cfg, "MISSING_EPISODES_REFRESH_DAYS", 7, 0, 90),
-		MaxSeriesPerRound: envInt(cfg, "MISSING_EPISODES_MAX_SERIES_PER_ROUND", 200, 1, 5000),
-		MaxTmdbCalls:      envInt(cfg, "MISSING_EPISODES_MAX_TMDB_CALLS_PER_ROUND", 400, 1, 100000),
-		RoundBudgetSec:    envFloat(cfg, "MISSING_EPISODES_ROUND_BUDGET_SEC", 600, 10, 7200),
-		IncludeSpecials:   envFlag(cfg, "MISSING_EPISODES_INCLUDE_SPECIALS", false),
-		JitterSec:         envFloat(cfg, "MISSING_EPISODES_JITTER_SEC", 2, 0, 60),
-		BusyPlays5Min:     envInt(cfg, "MISSING_EPISODES_BUSY_PLAYS_5MIN", 30, 1, 100000),
-		LoadRatio:         envFloat(cfg, "MISSING_EPISODES_LOAD_RATIO", 0.85, 0.1, 10),
+		Enabled:           envx.FlagStrict(cfg.Get("MISSING_EPISODES_ENABLED", ""), true),
+		IntervalSec:       envx.FloatRangeClampDef(cfg.Get("MISSING_EPISODES_INTERVAL_SEC", ""), 3600, 60, 86400),
+		RefreshDays:       envx.FloatRangeClampDef(cfg.Get("MISSING_EPISODES_REFRESH_DAYS", ""), 7, 0, 90),
+		MaxSeriesPerRound: envx.IntClampDef(cfg.Get("MISSING_EPISODES_MAX_SERIES_PER_ROUND", ""), 200, 1, 5000),
+		MaxTmdbCalls:      envx.IntClampDef(cfg.Get("MISSING_EPISODES_MAX_TMDB_CALLS_PER_ROUND", ""), 400, 1, 100000),
+		RoundBudgetSec:    envx.FloatRangeClampDef(cfg.Get("MISSING_EPISODES_ROUND_BUDGET_SEC", ""), 600, 10, 7200),
+		IncludeSpecials:   envx.FlagStrict(cfg.Get("MISSING_EPISODES_INCLUDE_SPECIALS", ""), false),
+		JitterSec:         envx.FloatRangeClampDef(cfg.Get("MISSING_EPISODES_JITTER_SEC", ""), 2, 0, 60),
+		BusyPlays5Min:     envx.IntClampDef(cfg.Get("MISSING_EPISODES_BUSY_PLAYS_5MIN", ""), 30, 1, 100000),
+		LoadRatio:         envx.FloatRangeClampDef(cfg.Get("MISSING_EPISODES_LOAD_RATIO", ""), 0.85, 0.1, 10),
 	}
 }
 

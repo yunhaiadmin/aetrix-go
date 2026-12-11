@@ -2,11 +2,11 @@ package probe
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // Config 是 probe 工人的全部旋钮，键名与 Python env 逐字对齐
@@ -94,73 +94,10 @@ const (
 	PauseConfigKey        = "probe_worker_paused"
 )
 
-// envFlag 复刻 Python _env_flag：空→默认；不在 {0,false,no,off} 为真。
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-// envInt 复刻 Python env_int（非法回落默认＋上下限钳制）。
-func envInt(cfg *config.Config, key string, def, lo, hi int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < lo {
-		v = lo
-	}
-	if hi > 0 && v > hi {
-		v = hi
-	}
-	return v
-}
-
-func envInt64(cfg *config.Config, key string, def, lo int64) int64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			v = n
-		}
-	}
-	if v < lo {
-		v = lo
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def float64, lo float64) float64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			v = f
-		}
-	}
-	if v < lo {
-		v = lo
-	}
-	return v
-}
-
-func envStr(cfg *config.Config, key, def string) string {
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		return raw
-	}
-	return def
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	types := map[string]bool{}
-	for _, t := range strings.Split(envStr(cfg, "PROBE_ITEM_TYPES", "movie,episode"), ",") {
+	for _, t := range strings.Split(envx.Str(cfg.Get("PROBE_ITEM_TYPES", ""), "movie,episode"), ",") {
 		if t = strings.TrimSpace(t); t != "" {
 			types[t] = true
 		}
@@ -170,65 +107,65 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		sorted = append(sorted, t)
 	}
 	sort.Strings(sorted)
-	workers := envInt(cfg, "PROBE_WORKERS", 6, 1, 16)
-	burst := envInt(cfg, "PROBE_SUBMIT_BURST", 0, 0, 0)
+	workers := envx.IntClampDef(cfg.Get("PROBE_WORKERS", ""), 6, 1, 16)
+	burst := envx.IntClampDef(cfg.Get("PROBE_SUBMIT_BURST", ""), 0, 0, 0)
 	if burst <= 0 {
 		burst = workers
 	}
 	return Config{
-		Enabled:               envFlag(cfg, "PROBE_ONDEMAND_ENABLED", true),
+		Enabled:               envx.Flag(cfg.Get("PROBE_ONDEMAND_ENABLED", ""), true),
 		ItemTypes:             types,
 		ItemTypesSorted:       sorted,
 		Workers:               workers,
-		RemoteConcurrency:     envInt(cfg, "PROBE_REMOTE_CONCURRENCY", 4, 1, 16),
-		LocalConcurrency:      envInt(cfg, "PROBE_LOCAL_CONCURRENCY", 4, 1, 16),
-		ClaimTTLSec:           envFloat(cfg, "PROBE_CLAIM_TTL_SEC", 900, 0),
-		TriageIntervalSec:     envFloat(cfg, "PROBE_TRIAGE_INTERVAL_SEC", 21600, 0),
-		BreakerThreshold:      envInt(cfg, "PROBE_BREAKER_THRESHOLD", 3, 0, 0),
-		BreakerCooldownSec:    envFloat(cfg, "PROBE_BREAKER_COOLDOWN_SEC", 300, 0),
-		BreakerMaxCooldownSec: envFloat(cfg, "PROBE_BREAKER_MAX_COOLDOWN_SEC", 3600, 0),
-		BacklogFactor:         envInt(cfg, "PROBE_BACKLOG_FACTOR", 2, 0, 0),
-		ClaimBatch:            envInt(cfg, "PROBE_CLAIM_BATCH", 20, 1, 200),
-		BufferMaxSec:          envFloat(cfg, "PROBE_BUFFER_MAX_SEC", 60, 0),
-		MinIntervalSec:        envFloat(cfg, "PROBE_MIN_INTERVAL_SEC", 0.5, 0),
+		RemoteConcurrency:     envx.IntClampDef(cfg.Get("PROBE_REMOTE_CONCURRENCY", ""), 4, 1, 16),
+		LocalConcurrency:      envx.IntClampDef(cfg.Get("PROBE_LOCAL_CONCURRENCY", ""), 4, 1, 16),
+		ClaimTTLSec:           envx.FloatMinClampDef(cfg.Get("PROBE_CLAIM_TTL_SEC", ""), 900, 0),
+		TriageIntervalSec:     envx.FloatMinClampDef(cfg.Get("PROBE_TRIAGE_INTERVAL_SEC", ""), 21600, 0),
+		BreakerThreshold:      envx.IntClampDef(cfg.Get("PROBE_BREAKER_THRESHOLD", ""), 3, 0, 0),
+		BreakerCooldownSec:    envx.FloatMinClampDef(cfg.Get("PROBE_BREAKER_COOLDOWN_SEC", ""), 300, 0),
+		BreakerMaxCooldownSec: envx.FloatMinClampDef(cfg.Get("PROBE_BREAKER_MAX_COOLDOWN_SEC", ""), 3600, 0),
+		BacklogFactor:         envx.IntClampDef(cfg.Get("PROBE_BACKLOG_FACTOR", ""), 2, 0, 0),
+		ClaimBatch:            envx.IntClampDef(cfg.Get("PROBE_CLAIM_BATCH", ""), 20, 1, 200),
+		BufferMaxSec:          envx.FloatMinClampDef(cfg.Get("PROBE_BUFFER_MAX_SEC", ""), 60, 0),
+		MinIntervalSec:        envx.FloatMinClampDef(cfg.Get("PROBE_MIN_INTERVAL_SEC", ""), 0.5, 0),
 		SubmitBurst:           burst,
-		PlaybackWorkers:       envInt(cfg, "PROBE_PLAYBACK_WORKERS", 1, 0, 0),
-		PlaybackCheckSec:      envFloat(cfg, "PROBE_PLAYBACK_CHECK_SEC", 30, 0),
-		IdleSleepSec:          envFloat(cfg, "PROBE_IDLE_SLEEP_SEC", 5, 0),
-		IdleMaxSleepSec:       envFloat(cfg, "PROBE_IDLE_MAX_SLEEP_SEC", 300, 0),
-		CooldownSec:           envFloat(cfg, "PROBE_COOLDOWN_SEC", 0, 0),
-		ResolveTimeoutSec:     envFloat(cfg, "PROBE_RESOLVE_TIMEOUT_SEC", 20, 0),
-		ItemTimeoutSec:        envFloat(cfg, "PROBE_ITEM_TIMEOUT_SEC", 60, 0),
+		PlaybackWorkers:       envx.IntClampDef(cfg.Get("PROBE_PLAYBACK_WORKERS", ""), 1, 0, 0),
+		PlaybackCheckSec:      envx.FloatMinClampDef(cfg.Get("PROBE_PLAYBACK_CHECK_SEC", ""), 30, 0),
+		IdleSleepSec:          envx.FloatMinClampDef(cfg.Get("PROBE_IDLE_SLEEP_SEC", ""), 5, 0),
+		IdleMaxSleepSec:       envx.FloatMinClampDef(cfg.Get("PROBE_IDLE_MAX_SLEEP_SEC", ""), 300, 0),
+		CooldownSec:           envx.FloatMinClampDef(cfg.Get("PROBE_COOLDOWN_SEC", ""), 0, 0),
+		ResolveTimeoutSec:     envx.FloatMinClampDef(cfg.Get("PROBE_RESOLVE_TIMEOUT_SEC", ""), 20, 0),
+		ItemTimeoutSec:        envx.FloatMinClampDef(cfg.Get("PROBE_ITEM_TIMEOUT_SEC", ""), 60, 0),
 
-		MaxAttempts:  envInt(cfg, "PROBE_MAX_ATTEMPTS", 3, 0, 0),
-		RetryBaseSec: envFloat(cfg, "PROBE_RETRY_BASE_SEC", 60, 0),
-		RetryMaxSec:  envFloat(cfg, "PROBE_RETRY_MAX_SEC", 21600, 0),
+		MaxAttempts:  envx.IntClampDef(cfg.Get("PROBE_MAX_ATTEMPTS", ""), 3, 0, 0),
+		RetryBaseSec: envx.FloatMinClampDef(cfg.Get("PROBE_RETRY_BASE_SEC", ""), 60, 0),
+		RetryMaxSec:  envx.FloatMinClampDef(cfg.Get("PROBE_RETRY_MAX_SEC", ""), 21600, 0),
 
-		FFprobeProbesize:       envInt64(cfg, "FFPROBE_PROBESIZE", 10485760, 0),
-		FFprobeAnalyzeDuration: envInt64(cfg, "FFPROBE_ANALYZEDURATION", 10000000, 0),
-		FileTimeoutSec:         envFloat(cfg, "PROBE_FILE_TIMEOUT_SEC", 30, 5),
-		RemoteTimeoutSec:       envFloat(cfg, "PROBE_REMOTE_TIMEOUT_SEC", 90, 10),
-		RemoteRangeBytes:       envInt64(cfg, "PROBE_REMOTE_RANGE_BYTES", 1048576, 262144),
-		HeadTailEnabled:        envFlag(cfg, "PROBE_HEADTAIL_ENABLED", true),
-		HeadTailHeadBytes:      envInt64(cfg, "PROBE_HEADTAIL_HEAD_BYTES", 4194304, 0),
-		HeadTailTailBytes:      envInt64(cfg, "PROBE_HEADTAIL_TAIL_BYTES", 16777216, 0),
-		HeadTailProbesize:      envInt64(cfg, "PROBE_HEADTAIL_PROBESIZE", 5242880, 0),
-		HeadTailAnalyzeDur:     envInt64(cfg, "PROBE_HEADTAIL_ANALYZEDURATION", 0, 0),
-		HeadTailTimeoutSec:     envFloat(cfg, "PROBE_HEADTAIL_TIMEOUT_SEC", 5, 1),
-		RemoteTailBytes:        envInt64(cfg, "PROBE_REMOTE_TAIL_BYTES", 2097152, 0),
-		MoovMaxBytes:           envInt64(cfg, "PROBE_MOOV_MAX_BYTES", 8388608, 0),
-		WholeFileMaxBytes:      envInt64(cfg, "PROBE_WHOLE_FILE_MAX_BYTES", 209715200, 0),
-		HTTPTimeoutSec:         envFloat(cfg, "PROBE_HTTP_TIMEOUT", 45, 0),
-		ScanIONice:             envInt(cfg, "SCAN_IO_NICE", 10, 0, 19),
+		FFprobeProbesize:       envx.Int64MinClampDef(cfg.Get("FFPROBE_PROBESIZE", ""), 10485760, 0),
+		FFprobeAnalyzeDuration: envx.Int64MinClampDef(cfg.Get("FFPROBE_ANALYZEDURATION", ""), 10000000, 0),
+		FileTimeoutSec:         envx.FloatMinClampDef(cfg.Get("PROBE_FILE_TIMEOUT_SEC", ""), 30, 5),
+		RemoteTimeoutSec:       envx.FloatMinClampDef(cfg.Get("PROBE_REMOTE_TIMEOUT_SEC", ""), 90, 10),
+		RemoteRangeBytes:       envx.Int64MinClampDef(cfg.Get("PROBE_REMOTE_RANGE_BYTES", ""), 1048576, 262144),
+		HeadTailEnabled:        envx.Flag(cfg.Get("PROBE_HEADTAIL_ENABLED", ""), true),
+		HeadTailHeadBytes:      envx.Int64MinClampDef(cfg.Get("PROBE_HEADTAIL_HEAD_BYTES", ""), 4194304, 0),
+		HeadTailTailBytes:      envx.Int64MinClampDef(cfg.Get("PROBE_HEADTAIL_TAIL_BYTES", ""), 16777216, 0),
+		HeadTailProbesize:      envx.Int64MinClampDef(cfg.Get("PROBE_HEADTAIL_PROBESIZE", ""), 5242880, 0),
+		HeadTailAnalyzeDur:     envx.Int64MinClampDef(cfg.Get("PROBE_HEADTAIL_ANALYZEDURATION", ""), 0, 0),
+		HeadTailTimeoutSec:     envx.FloatMinClampDef(cfg.Get("PROBE_HEADTAIL_TIMEOUT_SEC", ""), 5, 1),
+		RemoteTailBytes:        envx.Int64MinClampDef(cfg.Get("PROBE_REMOTE_TAIL_BYTES", ""), 2097152, 0),
+		MoovMaxBytes:           envx.Int64MinClampDef(cfg.Get("PROBE_MOOV_MAX_BYTES", ""), 8388608, 0),
+		WholeFileMaxBytes:      envx.Int64MinClampDef(cfg.Get("PROBE_WHOLE_FILE_MAX_BYTES", ""), 209715200, 0),
+		HTTPTimeoutSec:         envx.FloatMinClampDef(cfg.Get("PROBE_HTTP_TIMEOUT", ""), 45, 0),
+		ScanIONice:             envx.IntClampDef(cfg.Get("SCAN_IO_NICE", ""), 10, 0, 19),
 
-		PersistMode: envStr(cfg, "MEDIAINFO_PERSIST_MODE", "1"),
-		PersistDir:  envStr(cfg, "MEDIAINFO_JSON_DIR", "/data/mediainfo"),
+		PersistMode: envx.Str(cfg.Get("MEDIAINFO_PERSIST_MODE", ""), "1"),
+		PersistDir:  envx.Str(cfg.Get("MEDIAINFO_JSON_DIR", ""), "/data/mediainfo"),
 
 		MountUA:               mountUA(cfg),
-		RcloneRCURL:           strings.TrimRight(envStr(cfg, "MOUNT_RCLONE_RC_URL", "http://127.0.0.1:5572"), "/"),
+		RcloneRCURL:           strings.TrimRight(envx.Str(cfg.Get("MOUNT_RCLONE_RC_URL", ""), "http://127.0.0.1:5572"), "/"),
 		RcloneRCUser:          cfg.Get("MOUNT_RCLONE_RC_USER", ""),
 		RcloneRCPass:          cfg.Get("MOUNT_RCLONE_RC_PASS", ""),
-		BlockPrivateMediaURLs: envFlag(cfg, "EMBY_BLOCK_PRIVATE_MEDIA_URLS", false),
+		BlockPrivateMediaURLs: envx.Flag(cfg.Get("EMBY_BLOCK_PRIVATE_MEDIA_URLS", ""), false),
 	}
 }
 

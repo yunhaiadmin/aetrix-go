@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/mountcreds"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
@@ -88,9 +89,9 @@ func (s *Server) initS7Fields() {
 	}
 	f.tokens = &s7StaticTokenSource{token: os.Getenv("AETRIX_GO_DRIVE_TOKEN")}
 	f.creds = mountcreds.FromEnv(s.cfg.Get("SECRET_KEY", ""), os.Getenv, s.log)
-	f.playEventsOn = envOnS5("PLAY_START_EVENTS_ENABLED", true)
-	f.watchEventsOn = envOnS5("WATCH_ACTIVITY_ENABLED", true)
-	f.trafficOn = envOnS5("TRAFFIC_METER_ENABLED", true)
+	f.playEventsOn = envx.FlagPresentLookup("PLAY_START_EVENTS_ENABLED", true)
+	f.watchEventsOn = envx.FlagPresentLookup("WATCH_ACTIVITY_ENABLED", true)
+	f.trafficOn = envx.FlagPresentLookup("TRAFFIC_METER_ENABLED", true)
 	// 中继进程内实例（与 cmd/relay 同口径装配：LoadConfig +
 	// 热缓存上限走 SystemConfig 热读）。
 	relayCfg := relay.LoadConfig(s.cfg)

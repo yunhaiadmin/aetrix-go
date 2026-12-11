@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 )
 
@@ -537,26 +538,10 @@ type PremintEnv struct {
 // PremintEnvFromEnv 组装启动钩子参数。
 func PremintEnvFromEnv(getenv func(string) string) PremintEnv {
 	return PremintEnv{
-		DelaySeconds:   envFloatLo(getenv, "SA_PREMINT_STARTUP_DELAY_SECONDS", 60, 0),
-		StaggerSeconds: envFloatLo(getenv, "SA_PREMINT_STAGGER_SECONDS", 180, 0),
+		DelaySeconds:   envx.FloatMin(getenv("SA_PREMINT_STARTUP_DELAY_SECONDS"), 60, 0),
+		StaggerSeconds: envx.FloatMin(getenv("SA_PREMINT_STAGGER_SECONDS"), 180, 0),
 		MaxWorkers:     2,
 	}
-}
-
-// envFloatLo 复刻 env_util.env_float(name, default, lo)（无上限钳）。
-func envFloatLo(getenv func(string) string, name string, def, lo float64) float64 {
-	raw := strings.TrimSpace(getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := parseFloat64(raw)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		v = lo
-	}
-	return v
 }
 
 // StartPremintHook 对应 background_tasks._start_sa_premint 的后台

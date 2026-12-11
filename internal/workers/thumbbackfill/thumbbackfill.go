@@ -18,7 +18,6 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +26,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -51,45 +51,6 @@ type Config struct {
 	RatePerSec      float64 // GO_WORKER_THUMB_BACKFILL_RATE，默认 0=不限速
 }
 
-// envFlag 复刻 Python _env_flag：空→默认；不在 {0,false,no,off} 为真。
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-// envInt 复刻 Python env_int 的「缺省＋下限」再叠加本处上限钳制。
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def float64) float64 {
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			return f
-		}
-	}
-	return def
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	imageDir := strings.TrimSpace(cfg.Get("EMBY_IMAGE_DIR", ""))
@@ -100,19 +61,19 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		}
 		imageDir = filepath.Join(base, "images")
 	}
-	maxDim := envInt(cfg, "EMBY_THUMB_MAX_DIM", 4096, 64, 0)
+	maxDim := envx.IntClampDef(cfg.Get("EMBY_THUMB_MAX_DIM", ""), 4096, 64, 0)
 	return Config{
-		LocalizeEnabled: envFlag(cfg, "EMBY_LOCALIZE_IMAGES", false),
+		LocalizeEnabled: envx.Flag(cfg.Get("EMBY_LOCALIZE_IMAGES", ""), false),
 		ImageDir:        imageDir,
 		Widths:          thumbWidths(cfg.Get("EMBY_THUMB_WIDTHS", ""), maxDim),
 		MaxDim:          maxDim,
-		MaxPixels:       int64(envInt(cfg, "EMBY_THUMB_MAX_MEGAPIXELS", 25, 1, 0)) * 1000000,
-		Concurrency:     envInt(cfg, "EMBY_THUMB_CONCURRENCY", 4, 1, 0),
-		BatchSize:       envInt(cfg, "GO_WORKER_THUMB_BACKFILL_BATCH", 200, 1, 2000),
-		MaxSeconds:      envInt(cfg, "GO_WORKER_THUMB_BACKFILL_MAX_SECONDS", 240, 1, 0),
-		PollSeconds:     envInt(cfg, "GO_WORKER_THUMB_BACKFILL_POLL_SEC", 600, 1, 0),
-		ForegroundSec:   envFloat(cfg, "FOREGROUND_ACTIVE_SECONDS", 60),
-		RatePerSec:      envFloat(cfg, "GO_WORKER_THUMB_BACKFILL_RATE", 0),
+		MaxPixels:       int64(envx.IntClampDef(cfg.Get("EMBY_THUMB_MAX_MEGAPIXELS", ""), 25, 1, 0)) * 1000000,
+		Concurrency:     envx.IntClampDef(cfg.Get("EMBY_THUMB_CONCURRENCY", ""), 4, 1, 0),
+		BatchSize:       envx.IntClampDef(cfg.Get("GO_WORKER_THUMB_BACKFILL_BATCH", ""), 200, 1, 2000),
+		MaxSeconds:      envx.IntClampDef(cfg.Get("GO_WORKER_THUMB_BACKFILL_MAX_SECONDS", ""), 240, 1, 0),
+		PollSeconds:     envx.IntClampDef(cfg.Get("GO_WORKER_THUMB_BACKFILL_POLL_SEC", ""), 600, 1, 0),
+		ForegroundSec:   envx.Float(cfg.Get("FOREGROUND_ACTIVE_SECONDS", ""), 60),
+		RatePerSec:      envx.Float(cfg.Get("GO_WORKER_THUMB_BACKFILL_RATE", ""), 0),
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
 
@@ -83,7 +84,7 @@ func SnapshotOf(lib *Library, forceFull bool) *Snapshot {
 			}
 		}
 	}
-	incremental := envFlag("SCAN_INCREMENTAL", true)
+	incremental := envx.Flag(os.Getenv("SCAN_INCREMENTAL"), true)
 	if lib.Incremental != nil && !*lib.Incremental {
 		incremental = false
 	}

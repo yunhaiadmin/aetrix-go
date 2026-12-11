@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // 本文件是 S6 的管理端经济面（api/admin_economy.py 的读端点与
@@ -863,11 +864,11 @@ func (s *Server) sysConfigInt(ctx context.Context, key string) (int64, bool) {
 }
 
 func workerConcurrency() int64 {
-	return clampInt64(envIntOr("TRANSFER_WORKER_CONCURRENCY", 4, 1), 1, 16)
+	return clampInt64(envx.Int64Min(os.Getenv("TRANSFER_WORKER_CONCURRENCY"), 4, 1), 1, 16)
 }
 
 func workerPerUserMax() int64 {
-	return envIntOr("TRANSFER_WORKER_PER_USER_MAX", 2, 1)
+	return envx.Int64Min(os.Getenv("TRANSFER_WORKER_PER_USER_MAX"), 2, 1)
 }
 
 type pausedRule struct {
