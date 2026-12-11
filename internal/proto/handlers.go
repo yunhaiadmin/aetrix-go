@@ -1,6 +1,7 @@
 package proto
 
 import (
+	_ "embed"
 	"encoding/base64"
 	"net/http"
 	"os"
@@ -206,8 +207,22 @@ var logoFallbackPNG, _ = base64.StdEncoding.DecodeString(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk" +
 		"+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
-// handleBrandingLogo 对齐 compat.branding_logo：台标文件在位则发
-// 其字节（image/x-icon），否则 1x1 透明 PNG（image/png）。
+// brandingLogoPNG 是内嵌的服务器头像（512x512 PNG，彩虹三角＋
+// 熊猫，与 TG 头像 avatar-light.png 同图、由其下采样生成）。
+// 单容器生产形态下工作目录里没有 user_frontend/public/
+// favicon.ico、BRANDING_LOGO_FILE 也未配，旧逻辑恒回 1x1
+// 透明图，第三方客户端资源库里本站显示 Emby 默认绿图标
+// （2026-12-11 用户截图）。内嵌进二进制后头像不依赖部署
+// 文件位置，任何形态都发得出真图。
+//
+//go:embed assets/branding-logo.png
+var brandingLogoPNG []byte
+
+// handleBrandingLogo 对齐 compat.branding_logo 并补内嵌兜底：
+// 配了台标文件（BRANDING_LOGO_FILE / 工作目录 favicon.ico）
+// 且读得到则发其字节（image/x-icon，现行行为不变）；否则发
+// 内嵌 logo（image/png）；内嵌图也不可用时才回 1x1 透明
+// PNG（理论上不会发生，保留防线）。
 func (s *Server) handleBrandingLogo(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if s.logoFile != "" {
 		if data, err := os.ReadFile(s.logoFile); err == nil {
@@ -217,8 +232,25 @@ func (s *Server) handleBrandingLogo(w http.ResponseWriter, r *http.Request, _ ma
 			return
 		}
 	}
+	writeBrandingLogoPNG(w)
+}
+
+// handleBrandingSplashscreen 对齐 Jellyfin GET
+// /Branding/Splashscreen（加载图登录前展示，免鉴权）：发同一
+// 张内嵌 logo。此前路由缺失，无条件探它的客户端吃 404；
+// Branding/Configuration 的 SplashscreenEnabled 保持 false，
+// 不让守规矩的客户端把方图拉伸成加载背景。
+func (s *Server) handleBrandingSplashscreen(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeBrandingLogoPNG(w)
+}
+
+func writeBrandingLogoPNG(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "image/png")
 	w.WriteHeader(http.StatusOK)
+	if len(brandingLogoPNG) > 0 {
+		_, _ = w.Write(brandingLogoPNG)
+		return
+	}
 	_, _ = w.Write(logoFallbackPNG)
 }
 
