@@ -3,6 +3,7 @@ package dynamiclibrary
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,21 +52,96 @@ type computeResult struct {
 	Stats   refreshStats
 }
 
-func (r *Runner) baseItemQuery(ctx context.Context, rule *Rule, libIDs []int64) ([]itemRow, error) {
-	args := []any{rule.ContentTypes, libIDs}
+// pushdown 是可下推到 baseItemQuery WHERE 的过滤谓词（批17 H11）：
+// 年份/评分走列比较，流派/人物走 EXISTS 子查询，谓词定义与旧
+// Go 内过滤逐字等价（NULL 年份/评分在比较中落选，与 Go 的 nil
+// 判定一致；EXISTS 集合与旧 genreItemIDs/personItemIDs 集合一致），
+// 只把候选集拉回内存。流派 facets 未就绪或流派名全空白时不下推
+// 流派，仍走旧 ILIKE 兜底。
+type pushdown struct {
+	genreValues  []string // 非 nil（含空）= 已下推流派 EXISTS
+	genrePushed  bool
+	personPushed bool
+}
+
+// resolvePushdown 解析流派下推所需的 facet 匹配值（facets 就绪才下推）。
+func (r *Runner) resolvePushdown(ctx context.Context, rule *Rule) (*pushdown, error) {
+	pd := &pushdown{}
+	f := rule.Filters
+	if len(f.Genres) > 0 {
+		ready, err := r.facetsReady(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if ready {
+			values, wanted, err := r.genreMatchValues(ctx, f.Genres)
+			if err != nil {
+				return nil, err
+			}
+			if wanted {
+				pd.genreValues = values
+				pd.genrePushed = true
+			}
+		}
+	}
+	if f.PersonTMDBID != "" || f.PersonName != "" {
+		pd.personPushed = true
+	}
+	return pd, nil
+}
+
+// baseWhere 是 baseItemQuery 与榜单 MatchedLocal 共用的基础条件
+// （源库/类型/可见性/身份门），args 前两项固定为类型与源库 id 集。
+func (r *Runner) baseWhere() string {
 	gate := ""
 	if r.identityGate {
 		gate = " AND has_identity"
+	}
+	return `item_type = ANY($1) AND library_id = ANY($2)
+		   AND deleted_at IS NULL AND merged_into_id IS NULL
+		   AND is_announced IS NOT TRUE
+		   AND is_hidden = false` + gate
+}
+
+func (r *Runner) baseItemQuery(ctx context.Context, rule *Rule, libIDs []int64, pd *pushdown) ([]itemRow, error) {
+	args := []any{rule.ContentTypes, libIDs}
+	where := r.baseWhere()
+	f := rule.Filters
+	if f.YearMin != nil {
+		args = append(args, *f.YearMin)
+		where += fmt.Sprintf(" AND production_year >= $%d", len(args))
+	}
+	if f.YearMax != nil {
+		args = append(args, *f.YearMax)
+		where += fmt.Sprintf(" AND production_year <= $%d", len(args))
+	}
+	if f.RatingMin != nil {
+		args = append(args, *f.RatingMin)
+		where += fmt.Sprintf(" AND community_rating >= $%d", len(args))
+	}
+	if pd != nil && pd.genrePushed {
+		args = append(args, pd.genreValues)
+		where += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM emby_item_facets gf
+			WHERE gf.item_id = emby_items.id AND gf.kind = 'genre' AND gf.value = ANY($%d))`, len(args))
+	}
+	if pd != nil && pd.personPushed {
+		if f.PersonTMDBID != "" {
+			args = append(args, f.PersonTMDBID)
+			where += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM emby_people pp
+				WHERE pp.item_id = emby_items.id AND pp.person_tmdb_id = $%d)`, len(args))
+		} else {
+			args = append(args, f.PersonName)
+			where += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM emby_people pp
+				WHERE pp.item_id = emby_items.id AND pp.name = $%d)`, len(args))
+		}
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, item_type, tmdb_id, imdb_id, external_ids,
 		       production_year, community_rating, date_added,
 		       sort_name, name, file_path, width, genres
 		  FROM emby_items
-		 WHERE item_type = ANY($1) AND library_id = ANY($2)
-		   AND deleted_at IS NULL AND merged_into_id IS NULL
-		   AND is_announced IS NOT TRUE
-		   AND is_hidden = false`+gate, args...)
+		 WHERE `+where+`
+		 ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -143,34 +219,36 @@ func (r *Runner) facetsReady(ctx context.Context) (bool, error) {
 	return int64(wm) >= mx, nil
 }
 
-// genreItemIDs 是 facets.candidate_condition(KIND_GENRE, ...) 的
-// 结果集：命中分类的条目 id；返回 (nil, nil) 表示不加条件，
-// (空集, nil) 表示条件恒假。
-func (r *Runner) genreItemIDs(ctx context.Context, genres []string) (map[int64]bool, error) {
-	wanted := []string{}
+// genreMatchValues 是 facets.candidate_condition(KIND_GENRE, ...) 的
+// 匹配值集：facet 流派值中与任一 wanted 名相等或包含 wanted 名的
+// （大小写不敏感，与旧 genreItemIDs 同口径）。wanted 全空白时
+// 返回 wanted=false（不加条件、走 ILIKE 兜底）；匹配值为空集时
+// 条件恒假。
+func (r *Runner) genreMatchValues(ctx context.Context, genres []string) (values []string, wanted bool, err error) {
+	var want []string
 	for _, g := range genres {
 		if s := strings.TrimSpace(g); s != "" {
-			wanted = append(wanted, s)
+			want = append(want, s)
 		}
 	}
-	if len(wanted) == 0 {
-		return nil, nil
+	if len(want) == 0 {
+		return nil, false, nil
 	}
 	rows, err := r.pool.Query(ctx,
 		`SELECT DISTINCT value FROM emby_item_facets WHERE kind = 'genre'`)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	defer rows.Close()
-	var values []string
-	folded := make([]string, len(wanted))
-	for i, w := range wanted {
+	values = []string{}
+	folded := make([]string, len(want))
+	for i, w := range want {
 		folded[i] = strings.ToLower(w)
 	}
 	for rows.Next() {
 		var v string
 		if err := rows.Scan(&v); err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		low := strings.ToLower(v)
 		for _, w := range folded {
@@ -180,61 +258,54 @@ func (r *Runner) genreItemIDs(ctx context.Context, genres []string) (map[int64]b
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := map[int64]bool{}
-	if len(values) == 0 {
-		return out, nil
-	}
-	rows2, err := r.pool.Query(ctx,
-		`SELECT item_id FROM emby_item_facets WHERE kind = 'genre' AND value = ANY($1)`,
-		values)
-	if err != nil {
-		return nil, err
-	}
-	defer rows2.Close()
-	for rows2.Next() {
-		var id int64
-		if err := rows2.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[id] = true
-	}
-	return out, rows2.Err()
+	return values, true, rows.Err()
 }
 
-// personItemIDs 对应 compute_members 的人物子查询。
-func (r *Runner) personItemIDs(ctx context.Context, f filterRule) (map[int64]bool, error) {
-	var rows interface {
-		Next() bool
-		Scan(...any) error
-		Close()
-		Err() error
+// chartMatchedLocal 算榜单条目在本地源库的命中数（stats.MatchedLocal
+// 旧口径：不受本地过滤影响）。批17 下推后 base 行已过滤，改走
+// 同基础条件的独立查询，集合与旧全量行扫描逐字一致。
+func (r *Runner) chartMatchedLocal(ctx context.Context, rule *Rule, libIDs []int64, chartRank map[chartEntry]int) (int, error) {
+	ids := make([]string, 0, len(chartRank))
+	seen := map[string]bool{}
+	for e := range chartRank {
+		if !seen[e.TMDBID] {
+			seen[e.TMDBID] = true
+			ids = append(ids, e.TMDBID)
+		}
 	}
-	var err error
-	if f.PersonTMDBID != "" {
-		pgRows, e := r.pool.Query(ctx,
-			`SELECT item_id FROM emby_people WHERE person_tmdb_id = $1`, f.PersonTMDBID)
-		rows, err = pgRows, e
-	} else {
-		pgRows, e := r.pool.Query(ctx,
-			`SELECT item_id FROM emby_people WHERE name = $1`, f.PersonName)
-		rows, err = pgRows, e
-	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT tmdb_id, item_type FROM emby_items
+		 WHERE `+r.baseWhere()+` AND tmdb_id = ANY($3)`,
+		rule.ContentTypes, libIDs, ids)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer rows.Close()
-	out := map[int64]bool{}
+	localKeys := map[chartEntry]bool{}
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		var tmdbID, itemType *string
+		if err := rows.Scan(&tmdbID, &itemType); err != nil {
+			return 0, err
 		}
-		out[id] = true
+		if tmdbID == nil || *tmdbID == "" || itemType == nil {
+			continue
+		}
+		kind := "tv"
+		if *itemType == "movie" {
+			kind = "movie"
+		}
+		localKeys[chartEntry{TMDBID: *tmdbID, Kind: kind}] = true
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	matched := 0
+	for e := range chartRank {
+		if localKeys[e] {
+			matched++
+		}
+	}
+	return matched, nil
 }
 
 func widthBucket(width *int) string {
@@ -393,77 +464,45 @@ func (r *Runner) ComputeMembers(ctx context.Context, rule *Rule) (*computeResult
 	if len(libIDs) == 0 {
 		return &computeResult{Members: []member{}, Stats: stats}, nil
 	}
-	rows, err := r.baseItemQuery(ctx, rule, libIDs)
+	// 批17 H11：过滤谓词下推 SQL，只拉候选集（语义等价见 pushdown）。
+	pd, err := r.resolvePushdown(ctx, rule)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.baseItemQuery(ctx, rule, libIDs, pd)
 	if err != nil {
 		return nil, err
 	}
 
 	if rule.Chart != nil {
-		localKeys := map[chartEntry]bool{}
-		for _, it := range rows {
-			if it.TMDBID == nil || *it.TMDBID == "" {
-				continue
-			}
-			kind := "tv"
-			if it.ItemType == "movie" {
-				kind = "movie"
-			}
-			localKeys[chartEntry{TMDBID: *it.TMDBID, Kind: kind}] = true
+		matched, err := r.chartMatchedLocal(ctx, rule, libIDs, chartRank)
+		if err != nil {
+			return nil, err
 		}
-		for e := range chartRank {
-			if localKeys[e] {
-				stats.MatchedLocal++
-			}
-		}
+		stats.MatchedLocal = matched
 	}
 
 	f := rule.Filters
 	filtered := rows[:0]
-	// genres：facets 就绪走关联表，否则 ILIKE 兜底（Python 同口径；
-	// ensure_ready 的顺手回填是写侧维护行为，Go 侧不做，见规格）。
-	var genreSet map[int64]bool
-	useGenreSet := false
-	if len(f.Genres) > 0 {
-		ready, err := r.facetsReady(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if ready {
-			genreSet, err = r.genreItemIDs(ctx, f.Genres)
-			if err != nil {
-				return nil, err
-			}
-			useGenreSet = genreSet != nil
-		}
-	}
-	var personSet map[int64]bool
-	if f.PersonTMDBID != "" || f.PersonName != "" {
-		personSet, err = r.personItemIDs(ctx, f)
-		if err != nil {
-			return nil, err
-		}
-	}
+	// genres：facets 就绪已下推 EXISTS；未就绪（或流派名全空白）
+	// 走 ILIKE 兜底（Python 同口径；ensure_ready 的顺手回填是写侧
+	// 维护行为，Go 侧不做，见规格）。人物已下推 EXISTS。年份/评分
+	// 已下推且此处复核（同一谓词，零成本防线）。
 	for _, it := range rows {
-		if len(f.Genres) > 0 {
-			if useGenreSet {
-				if !genreSet[it.ID] {
-					continue
+		if len(f.Genres) > 0 && !pd.genrePushed {
+			genres := ""
+			if it.Genres != nil {
+				genres = *it.Genres
+			}
+			hit := false
+			for _, g := range f.Genres {
+				if ilikeContains(genres, g) {
+					hit = true
+					break
 				}
-			} else {
-				genres := ""
-				if it.Genres != nil {
-					genres = *it.Genres
-				}
-				hit := false
-				for _, g := range f.Genres {
-					if ilikeContains(genres, g) {
-						hit = true
-						break
-					}
-				}
-				if !hit {
-					continue
-				}
+			}
+			if !hit {
+				continue
 			}
 		}
 		if f.YearMin != nil && (it.ProductionYear == nil || *it.ProductionYear < *f.YearMin) {
@@ -473,9 +512,6 @@ func (r *Runner) ComputeMembers(ctx context.Context, rule *Rule) (*computeResult
 			continue
 		}
 		if f.RatingMin != nil && (it.CommunityRating == nil || *it.CommunityRating < *f.RatingMin) {
-			continue
-		}
-		if personSet != nil && !personSet[it.ID] {
 			continue
 		}
 		filtered = append(filtered, it)

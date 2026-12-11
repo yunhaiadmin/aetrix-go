@@ -294,6 +294,96 @@ func (s *Store) ClaimGUID(ctx context.Context, q pgxQuerier, guid string, libID 
 	return id, true, nil
 }
 
+// valuesPlaceholders 生成多行 VALUES 占位符（批17 H12 批量写共用）：
+// rows 行 × perRow 参，编号从 $1 起。调用方按参数上限分 chunk
+// （PG 单语句参数上限 65535）。
+func valuesPlaceholders(rows, perRow int) string {
+	var b strings.Builder
+	n := 0
+	for i := 0; i < rows; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('(')
+		for j := 0; j < perRow; j++ {
+			if j > 0 {
+				b.WriteByte(',')
+			}
+			n++
+			fmt.Fprintf(&b, "$%d", n)
+		}
+		b.WriteByte(')')
+	}
+	return b.String()
+}
+
+// ClaimRequest 是 ClaimGUIDs 的单条占位请求。
+type ClaimRequest struct {
+	GUID     string
+	ItemType string
+	Name     string
+	FilePath string
+}
+
+// ClaimGUIDs 是 ClaimGUID 的批量形态（批17 H12）：一条多行
+// INSERT ... ON CONFLICT (guid) DO NOTHING RETURNING 占完整批，
+// 返回赢下的 guid → id。语义与逐条 ClaimGUID 一致：已存在或批内
+// 重复的 guid 不赢（批内首次赢）；占位行列值口径同 ClaimGUID。
+func (s *Store) ClaimGUIDs(ctx context.Context, q pgxQuerier, libID int64, claims []ClaimRequest) (map[string]int64, error) {
+	won := map[string]int64{}
+	now := time.Now()
+	for start := 0; start < len(claims); start += 500 {
+		end := start + 500
+		if end > len(claims) {
+			end = len(claims)
+		}
+		chunk := claims[start:end]
+		args := make([]any, 0, len(chunk)*8)
+		for _, c := range chunk {
+			args = append(args, c.GUID, libID, c.ItemType, c.Name, c.FilePath,
+				now, pinyin.Full(c.Name), pinyin.Initials(c.Name))
+		}
+		// VALUES 每行 8 参对应列序 guid/library_id/item_type/name/
+		// file_path/date_added/pinyin_full/pinyin_initials，其余列
+		// 常量与 ClaimGUID 逐字一致；date_modified 复用 date_added
+		// 同一参数（与逐条形态同值）。
+		var tuples []string
+		for i := range chunk {
+			b := i * 8
+			tuples = append(tuples, fmt.Sprintf(
+				"($%d,$%d,$%d,$%d,$%d,'','','','','','','','','',0,0,0,0,0,0,0,0,0,false,false,$%d,false,false,0,0,0,0,false,$%d,$%d,$%d)",
+				b+1, b+2, b+3, b+4, b+5, b+6, b+7, b+8, b+6))
+		}
+		rows, err := q.Query(ctx, `INSERT INTO emby_items (guid, library_id, item_type, name, file_path,
+			genres, tags, studios, platforms, aliases, countries, languages,
+			audio_languages, subtitle_languages, size, file_mtime, duration_ticks,
+			metadata_runtime_ticks, bitrate, width, height, probe_priority, probe_attempts,
+			identity_bound, has_identity, date_added,
+			is_hidden, metadata_locked, enrich_attempts, enrich_priority,
+			enrich_failed_reschedules, enrich_none_reschedules, enrich_field_refill_done,
+			pinyin_full, pinyin_initials, date_modified)
+		VALUES `+strings.Join(tuples, ",")+`
+		ON CONFLICT (guid) DO NOTHING RETURNING guid, id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var guid string
+			var id int64
+			if err := rows.Scan(&guid, &id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			won[guid] = id
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return won, nil
+}
+
 // UpdateItemDiff 把 new 相对 old 变化的列写回（对应 ORM flush 的脏字段写回）。
 func (s *Store) UpdateItemDiff(ctx context.Context, q pgxQuerier, old, new *Item) error {
 	// Python 侧 onupdate / before_update 钩子的等价维护（MB-03 /
@@ -387,28 +477,41 @@ type DirStateWrite struct {
 }
 
 func (s *Store) UpsertDirStates(ctx context.Context, q pgxQuerier, libID int64, writes []DirStateWrite) error {
+	// 批17 H12：多行 VALUES 一条语句写一批（旧逐条 Exec）。
+	// 重复键先 last-wins 去重（多行 ON CONFLICT 同键会报错；
+	// 去重后与逐条顺序写结果一致）。空指纹行不冲既有指纹：
+	// CASE 保留旧值，与旧双语句口径等价（新行落 ''，fingerprint
+	// 列 NOT NULL，INSERT 侧显式给 ''）。
+	byKey := map[string]DirStateWrite{}
+	order := []string{}
 	for _, w := range writes {
-		var err error
-		if w.Fingerprint == "" {
-			// 只有排期没有指纹（_store_dir_states 的双脏集口径）：只推进
-			// next_due_at/last_decision，不许把既有指纹冲成空。
-			// 注意：fingerprint 列 NOT NULL，INSERT 侧必须显式给 ''
-			// （PG 在冲突检测前就校验 NOT NULL）；DO UPDATE 不引用
-			// fingerprint，既有指纹原样保留。新行落 '' 与 Python 的
-			// NULL 在该列 NOT NULL 口径下等价（Python 同样插不进 NULL）。
-			_, err = q.Exec(ctx, `INSERT INTO emby_scan_dirs (library_id, dir_key, fingerprint, updated_at, next_due_at, last_decision)
-				VALUES ($1,$2,'',now(),$3,$4)
-				ON CONFLICT (library_id, dir_key) DO UPDATE SET
-					updated_at=now(), next_due_at=EXCLUDED.next_due_at, last_decision=EXCLUDED.last_decision`,
-				libID, w.Key, w.NextDueAt, w.Decision)
-		} else {
-			_, err = q.Exec(ctx, `INSERT INTO emby_scan_dirs (library_id, dir_key, fingerprint, updated_at, next_due_at, last_decision)
-				VALUES ($1,$2,$3,now(),$4,$5)
-				ON CONFLICT (library_id, dir_key) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,
-					updated_at=now(), next_due_at=EXCLUDED.next_due_at, last_decision=EXCLUDED.last_decision`,
-				libID, w.Key, w.Fingerprint, w.NextDueAt, w.Decision)
+		if _, ok := byKey[w.Key]; !ok {
+			order = append(order, w.Key)
 		}
-		if err != nil {
+		byKey[w.Key] = w
+	}
+	for start := 0; start < len(order); start += 1000 {
+		end := start + 1000
+		if end > len(order) {
+			end = len(order)
+		}
+		chunk := order[start:end]
+		args := make([]any, 0, len(chunk)*5)
+		for _, k := range chunk {
+			w := byKey[k]
+			args = append(args, libID, w.Key, w.Fingerprint, w.NextDueAt, w.Decision)
+		}
+		var tuples []string
+		for i := range chunk {
+			b := i * 5
+			tuples = append(tuples, fmt.Sprintf("($%d,$%d,$%d,now(),$%d,$%d)", b+1, b+2, b+3, b+4, b+5))
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO emby_scan_dirs (library_id, dir_key, fingerprint, updated_at, next_due_at, last_decision)
+			VALUES `+strings.Join(tuples, ",")+`
+			ON CONFLICT (library_id, dir_key) DO UPDATE SET
+				fingerprint=CASE WHEN EXCLUDED.fingerprint='' THEN emby_scan_dirs.fingerprint ELSE EXCLUDED.fingerprint END,
+				updated_at=now(), next_due_at=EXCLUDED.next_due_at, last_decision=EXCLUDED.last_decision`,
+			args...); err != nil {
 			return err
 		}
 	}
@@ -453,17 +556,40 @@ type SnapWrite struct {
 }
 
 func (s *Store) UpsertSnapshots(ctx context.Context, q pgxQuerier, libID int64, writes []SnapWrite) error {
+	// 批17 H12：多行 VALUES 批量写；重复路径 last-wins 去重
+	// （与逐条顺序写等价，多行 ON CONFLICT 同键会报错故先去重）。
+	byPath := map[string]SnapWrite{}
+	order := []string{}
 	for _, w := range writes {
-		_, err := q.Exec(ctx, `INSERT INTO directory_scan_snapshots
+		if _, ok := byPath[w.Path]; !ok {
+			order = append(order, w.Path)
+		}
+		byPath[w.Path] = w
+	}
+	for start := 0; start < len(order); start += 1000 {
+		end := start + 1000
+		if end > len(order) {
+			end = len(order)
+		}
+		chunk := order[start:end]
+		args := make([]any, 0, len(chunk)*6)
+		var tuples []string
+		for i, k := range chunk {
+			w := byPath[k]
+			args = append(args, w.SourceID, libID, w.Path, w.Fingerprint, w.EntryCount, w.NextDueAt)
+			b := i * 6
+			tuples = append(tuples, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,now(),now(),$%d,now())",
+				b+1, b+2, b+3, b+4, b+5, b+6))
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO directory_scan_snapshots
 			(library_source_id, library_id, directory_path, listing_fingerprint, entry_count, last_scan_at, last_refresh_at, next_due_at, updated_at)
-			VALUES ($1,$2,$3,$4,$5,now(),now(),$6,now())
+			VALUES `+strings.Join(tuples, ",")+`
 			ON CONFLICT (library_id, directory_path) DO UPDATE SET
 				library_source_id=EXCLUDED.library_source_id,
 				listing_fingerprint=EXCLUDED.listing_fingerprint,
 				entry_count=EXCLUDED.entry_count, last_scan_at=now(),
 				last_refresh_at=now(), next_due_at=EXCLUDED.next_due_at, updated_at=now()`,
-			w.SourceID, libID, w.Path, w.Fingerprint, w.EntryCount, w.NextDueAt)
-		if err != nil {
+			args...); err != nil {
 			return err
 		}
 	}
@@ -625,39 +751,45 @@ func (s *Store) DeleteExternalStreams(ctx context.Context, q pgxQuerier, itemID 
 }
 
 func (s *Store) InsertStreams(ctx context.Context, q pgxQuerier, itemID int64, rows []StreamRow) error {
-	for _, r := range rows {
-		// 写前截断（MB-09）：Python models 的 before_insert 钩子对
-		// MediaStream 全部字符串列按列宽截断（sanitize_stream_strings），
-		// 本闸是全仓唯一截断口径 probe.SanitizeStreamText 的复用，
-		// 盖住 InsertStreams 的全部调用方（含字幕合并）；先走既有
-		// sanitizeStreamStr 剥 NUL 再截断。created_at 补 Python ORM
-		// 默认 now（probe 写路径已显式写）。
-		_, err := q.Exec(ctx, `INSERT INTO emby_media_streams
+	// 批17 H12：多行 VALUES 批量插（旧逐条 Exec）。写前截断口径
+	// 不变（MB-09：probe.SanitizeStreamText 全仓唯一截断口径，
+	// 先剥 NUL 再截断）；created_at 整批同一时刻（旧逐行 now，
+	// 同批内差异无语义）。
+	now := time.Now()
+	for start := 0; start < len(rows); start += 500 {
+		end := start + 500
+		if end > len(rows) {
+			end = len(rows)
+		}
+		chunk := rows[start:end]
+		args := make([]any, 0, len(chunk)*24)
+		for _, r := range chunk {
+			args = append(args, itemID, r.StreamIndex,
+				probe.SanitizeStreamText("stream_type", strings.ReplaceAll(r.StreamType, "\x00", "")),
+				probe.SanitizeStreamPtr("codec", sanitizeStreamStr(r.Codec)),
+				probe.SanitizeStreamPtr("language", sanitizeStreamStr(r.Language)),
+				probe.SanitizeStreamPtr("display_title", sanitizeStreamStr(r.DisplayTitle)),
+				probe.SanitizeStreamPtr("title", sanitizeStreamStr(r.Title)),
+				r.IsDefault, r.IsForced, r.IsExternal,
+				probe.SanitizeStreamPtr("external_path", sanitizeStreamStr(r.ExternalPath)),
+				r.Channels, r.BitRate,
+				probe.SanitizeStreamPtr("frame_rate", sanitizeStreamStr(r.FrameRate)),
+				probe.SanitizeStreamPtr("video_range", sanitizeStreamStr(r.VideoRange)),
+				probe.SanitizeStreamPtr("profile", sanitizeStreamStr(r.Profile)),
+				probe.SanitizeStreamPtr("level", sanitizeStreamStr(r.Level)),
+				probe.SanitizeStreamPtr("pixel_format", sanitizeStreamStr(r.PixelFormat)),
+				probe.SanitizeStreamPtr("aspect_ratio", sanitizeStreamStr(r.AspectRatio)),
+				r.BitDepth, r.SampleRate,
+				probe.SanitizeStreamPtr("channel_layout", sanitizeStreamStr(r.ChannelLayout)),
+				probe.SanitizeStreamPtr("sample_format", sanitizeStreamStr(r.SampleFormat)),
+				now)
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO emby_media_streams
 			(item_id, stream_index, stream_type, codec, language, display_title, title,
 			 is_default, is_forced, is_external, external_path, channels, bit_rate,
 			 frame_rate, video_range, profile, level, pixel_format, aspect_ratio,
 			 bit_depth, sample_rate, channel_layout, sample_format, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
-			itemID, r.StreamIndex,
-			probe.SanitizeStreamText("stream_type", strings.ReplaceAll(r.StreamType, "\x00", "")),
-			probe.SanitizeStreamPtr("codec", sanitizeStreamStr(r.Codec)),
-			probe.SanitizeStreamPtr("language", sanitizeStreamStr(r.Language)),
-			probe.SanitizeStreamPtr("display_title", sanitizeStreamStr(r.DisplayTitle)),
-			probe.SanitizeStreamPtr("title", sanitizeStreamStr(r.Title)),
-			r.IsDefault, r.IsForced, r.IsExternal,
-			probe.SanitizeStreamPtr("external_path", sanitizeStreamStr(r.ExternalPath)),
-			r.Channels, r.BitRate,
-			probe.SanitizeStreamPtr("frame_rate", sanitizeStreamStr(r.FrameRate)),
-			probe.SanitizeStreamPtr("video_range", sanitizeStreamStr(r.VideoRange)),
-			probe.SanitizeStreamPtr("profile", sanitizeStreamStr(r.Profile)),
-			probe.SanitizeStreamPtr("level", sanitizeStreamStr(r.Level)),
-			probe.SanitizeStreamPtr("pixel_format", sanitizeStreamStr(r.PixelFormat)),
-			probe.SanitizeStreamPtr("aspect_ratio", sanitizeStreamStr(r.AspectRatio)),
-			r.BitDepth, r.SampleRate,
-			probe.SanitizeStreamPtr("channel_layout", sanitizeStreamStr(r.ChannelLayout)),
-			probe.SanitizeStreamPtr("sample_format", sanitizeStreamStr(r.SampleFormat)),
-			time.Now())
-		if err != nil {
+			VALUES `+valuesPlaceholders(len(chunk), 24), args...); err != nil {
 			return err
 		}
 	}
@@ -719,9 +851,19 @@ func (s *Store) ReplacePeople(ctx context.Context, q pgxQuerier, itemID int64, p
 	if _, err := q.Exec(ctx, `DELETE FROM emby_people WHERE item_id=$1`, itemID); err != nil {
 		return err
 	}
-	for _, p := range people {
+	// 批17 H12：多行 VALUES 批量插（旧逐条 Exec）。
+	for start := 0; start < len(people); start += 1000 {
+		end := start + 1000
+		if end > len(people) {
+			end = len(people)
+		}
+		chunk := people[start:end]
+		args := make([]any, 0, len(chunk)*6)
+		for _, p := range chunk {
+			args = append(args, itemID, p.Name, p.Role, p.Image, p.SortOrder, p.PersonTmdbID)
+		}
 		if _, err := q.Exec(ctx, `INSERT INTO emby_people (item_id, name, role, image, sort_order, person_tmdb_id)
-			VALUES ($1,$2,$3,$4,$5,$6)`, itemID, p.Name, p.Role, p.Image, p.SortOrder, p.PersonTmdbID); err != nil {
+			VALUES `+valuesPlaceholders(len(chunk), 6), args...); err != nil {
 			return err
 		}
 	}
