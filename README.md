@@ -18,10 +18,8 @@ Go 工程骨架、对拍工具。本步不含任何业务实现。
 |---|---|---|
 | `cmd/server` | 最小可运行服务（仅健康端点） | 第 0 步 |
 | `cmd/dbcheck` | PostgreSQL 只读连通自检 | 第 0 步 |
-| `cmd/parity` | 对拍命令行 | 第 0 步 |
 | `internal/config` | 配置加载（与现行 .env 同键名） | 横切 |
 | `internal/httpserver` | 健康端点（形状与现行 /api/health 对齐） | 第 0 步 |
-| `internal/parity` | 对拍核心库 | 横切 |
 | `internal/relay` | 占位 | 第 1 步 中继/网关 |
 | `internal/readapi` | 占位 | 第 2 步 图片与只读接口 |
 | `internal/workers` | 占位 | 第 3 步 后台工人 |
@@ -40,9 +38,6 @@ GO_SERVER_ADDR=:8080 go run ./cmd/server
 # PG 连通自检（只读；DATABASE_URL 取自 .env 或环境变量）
 AETRIX_GO_ENV_FILE=/path/to/.env go run ./cmd/dbcheck
 
-# 对拍：同一份请求清单打新旧两个服务
-go run ./cmd/parity -old http://127.0.0.1:8000 -new http://127.0.0.1:8080 \
-    -file tools/parity/cases.example.json -ignore timestamp
 ```
 
 ## 红线
