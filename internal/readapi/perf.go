@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 )
 
 // 本文件是第 2 步「强化」小阶段的性能层设施（规格 §20）：并发扇出

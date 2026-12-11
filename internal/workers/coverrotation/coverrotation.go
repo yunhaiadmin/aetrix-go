@@ -41,8 +41,8 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
-	"golang.org/x/time/rate"
 )
 
 // 与 Python 同名同值的常量/键。
@@ -346,9 +346,9 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 	selected := selectLibraries(libs, r.cfg.MaxLibsPerRun)
 	res.Selected = len(selected)
 
-	var limiter *rate.Limiter
+	var limiter *tokenbucket.Limiter
 	if r.cfg.MinIntervalSec > 0 {
-		limiter = rate.NewLimiter(rate.Every(time.Duration(r.cfg.MinIntervalSec*float64(time.Second))), 1)
+		limiter = tokenbucket.New(1/r.cfg.MinIntervalSec, 1)
 	}
 	tasks := make([]func(ctx context.Context) error, len(selected))
 	outcomes := make([]string, len(selected))

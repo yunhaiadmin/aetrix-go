@@ -25,11 +25,11 @@ import (
 	"time"
 
 	"github.com/gen2brain/webp"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 	_ "golang.org/x/image/bmp" // 解码广度对齐 Pillow
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	_ "golang.org/x/image/tiff" // 解码广度对齐 Pillow
-	"golang.org/x/sync/errgroup"
 
 	_ "image/gif"  // 注册 GIF 解码
 	_ "image/jpeg" // 注册 JPEG 解码

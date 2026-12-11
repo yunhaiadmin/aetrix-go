@@ -10,12 +10,12 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
-	"golang.org/x/sync/errgroup"
 )
 
 // renderBands 是渲染内部的行分带并行度（有界：min(8, GOMAXPROCS)）。

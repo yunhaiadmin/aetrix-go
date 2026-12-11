@@ -7,7 +7,7 @@ import (
 	"runtime/debug"
 	"sync"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 )
 
 // ErrPoolClosed 在 Pool 关闭后 Submit 时返回。

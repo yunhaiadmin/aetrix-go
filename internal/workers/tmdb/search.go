@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/singleflight"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 )
 
 // languageOptions 见 client.go（zh-CN/zh-TW/en-US/ja-JP）。

@@ -13,8 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oschwald/maxminddb-golang"
-
+	"github.com/yunhaiadmin/aetrix-go/internal/mmdb"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -220,7 +219,7 @@ func (s *Server) geoipFromMMDB(ctx context.Context, ip string) geoipResult {
 	if path == "" {
 		return geoipResult{Message: "未配置 MMDB 文件路径"}
 	}
-	reader, err := maxminddb.Open(path)
+	reader, err := mmdb.Open(path)
 	if err != nil {
 		return geoipResult{Message: "库文件不存在：" + path}
 	}
