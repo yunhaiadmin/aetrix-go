@@ -455,6 +455,7 @@ import {
 import { validatePlayLine } from '@/composables/usePlayLines'
 import {
   isVideoTranscodeable,
+  normalizeVideoCodec,
   probeDecode,
   probeDecodeSync,
   type DecodeVerdict,
@@ -496,6 +497,12 @@ import {
   type NativeSeekDriver,
 } from '@/utils/nativeSeek'
 import { LateRecoveryWatcher } from '@/utils/lateRecovery'
+import {
+  RISKY_CONTAINERS,
+  decidePlayRoute,
+  shouldRetrySoftOnNativeStall,
+} from '@/utils/playRoute'
+import { playerErrorText } from '@/utils/playerErrorText'
 import {
   formatRangeEntry,
   formatTimeRanges,
@@ -564,8 +571,6 @@ import {
 type Phase = 'loading' | 'idle' | 'preparing' | 'playing' | 'unsupported' | 'error'
 
 
-/** 浏览器基本播不动的容器：先尝试，失败/超时落到不支持提示，不黑屏装死 */
-const RISKY_CONTAINERS = new Set(['mkv', 'avi', 'wmv', 'flv', 'rmvb', 'asf', 'ts', 'm2ts', 'vob', 'mpg', 'mpeg'])
 // 弹幕设置默认值：必须声明在 danmaku ref（loadDanmaku 调用点）之前，
 // 放函数体外靠后会 TDZ（loadDanmaku 在 setup 前段就被调用）。
 const DANMAKU_DEFAULTS: DanmakuSettings = {
@@ -647,7 +652,8 @@ const seekGuardShort = computed(() => {
  * <video> 实况，流请求 Range 每 2 秒向服务端拉一次。纯展示，
  * 任何失败都静默，不改播放行为。 */
 const diagLines = ref<string[]>([])
-/** 首声时刻（毫秒时间戳）：软解首帧音频渲染时记下，写进诊断层
+/** 首声时刻（毫秒时间戳）：wasm 软解首帧音频渲染时记下，写进
+ * 诊断层；每次 playSource 开始时清零，切管线/重试后旧值不保留
  * （MSE 模式下 onFirstAudio 不触发，恒为 null，是正常形态）。 */
 const firstAudioAt = ref<number | null>(null)
 /** 软解音频被浏览器拦住（AudioContext suspended/interrupted）：
@@ -1396,30 +1402,7 @@ function loadDanmaku(): DanmakuSettings {
   return withDanmakuDefaults(loadLocalPlayerPrefs().danmaku)
 }
 function errorText(e: unknown, fallback: string): string {
-  const err = e as {
-    response?: {
-      status?: number
-      data?: {
-        detail?: string | { error_code?: string; message?: string }
-        message?: string
-        msg?: string
-      }
-    }
-    message?: string
-  }
-  const data = err?.response?.data
-  // 流量拦截（后端 403 + 结构化 detail）：透出它的人话 message，
-  // 不许落到下面 403 的播放门禁文案上（那是另一件事）。
-  const detail = data?.detail
-  if (detail && typeof detail === 'object') {
-    if (detail.error_code === 'TRAFFIC_EXHAUSTED' && detail.message) return detail.message
-    if (typeof detail.message === 'string' && detail.message) return detail.message
-  }
-  const text = (typeof detail === 'string' ? detail : undefined) || data?.message || data?.msg
-  if (typeof text === 'string' && text) return text
-  if (err?.response?.status === 403) return '还没过播放门禁：先绑定自己的网盘，或等公共池副本就绪后再来。'
-  if (err?.response?.status === 409) return '这部片正在准备中（转存/搬运），过一会儿再点播放。'
-  return err?.message || fallback
+  return playerErrorText(e, fallback)
 }
 
 // ---------- 数据加载 ----------
@@ -1750,54 +1733,73 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
 }
 
 /**
- * 选定版本后的统一入口：解不了的版本先看能不能走站内软解兜底，
- * 不行再按现行口径（硬拦的出解码提示卡，其余先试着播）。
+ * 选定版本后的统一入口：路由决策在 utils/playRoute 的纯函数里
+ * （风险容器绝不以原生收尾），这里只按路由顺序执行每一步。
  */
 async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<void> {
+  const verdict = verdictCache.value.get(source.Id)
+  stopWait(false)
   // 每次起播尝试都从干净的准备态开始：慢标记、已接收字节、软解
   // load 完成标记不许串到下一个版本/下一集
   prepSlow.value = false
   prepReceivedBytes.value = null
   softLoadDone.value = false
+  firstAudioAt.value = null
   seekGuardState.value = 'idle'
   lateRecovery.reset()
   window.clearInterval(prepByteTimer)
   // 切版本：旧的软解实例先停掉，新版本再按决策重建（软解/原生二选一）
   if (softHandle.value) await destroySoft()
   softFailReason.value = ''
-  const verdict = verdictCache.value.get(source.Id)
-  if (verdict?.status === 'unsupported' && (verdict.badVideo || verdict.badAudio)) {
-    // 音频转码兜底（2026-12-08 用户亲点“开”）：只坏音频（画面能解）
-    // 时，服务端转码源（HLS：画面原码 + AAC）优先于 wasm 软解——
-    // 软解 1080p 在 iOS 上是半速的根因，硬解才有满速。门禁按视频
-    // “编码”可转码判断，不按 verdict.badVideo：Safari 对 MKV 容器
-    // 的 canPlayType 恒回 ""，badVideo 会把所有 MKV 都判坏、转码
-    // 分支永假（2026-12-08 真机事故）。画面也坏时不适用（转码源
-    // 不转视频），维持原路；浏览器播不了 HLS 或转码源探测未过时
-    // findAudioTranscodeAlt 返回 null，同样维持原路。
-    if (verdict.badAudio && isVideoTranscodeable(source)) {
-      const alt = findAudioTranscodeAlt(
-        playbackInfo.value?.MediaSources,
-        verdictCache.value,
-        canPlayHlsNatively(videoEl.value),
-      )
-      if (alt) {
-        await openSource(alt, atSeconds)
-        return
-      }
+  const v = verdict ?? probeDecodeSync(source)
+  // 音频转码兜底（2026-12-08 用户亲点“开”）：只坏音频（画面能解）
+  // 时，服务端转码源（HLS：画面原码 + AAC）优先于 wasm 软解——
+  // 软解 1080p 在 iOS 上是半速的根因，硬解才有满速。门禁按视频
+  // “编码”可转码判断，不按 verdict.badVideo：Safari 对 MKV 容器
+  // 的 canPlayType 恒回 ""，badVideo 会把所有 MKV 都判坏、转码
+  // 分支永假（2026-12-08 真机事故）。画面也坏时不适用（转码源
+  // 不转视频），维持原路；浏览器播不了 HLS 或转码源探测未过时
+  // findAudioTranscodeAlt 返回 null，同样维持原路。
+  const alt =
+    verdict?.status === 'unsupported' && verdict.badAudio && isVideoTranscodeable(source)
+      ? findAudioTranscodeAlt(
+          playbackInfo.value?.MediaSources,
+          verdictCache.value,
+          canPlayHlsNatively(videoEl.value),
+        )
+      : null
+  const mseSupported = probeMseSeekSupport(source).supported
+  const enabled = await fetchSoftDecodeEnabled()
+  const route = decidePlayRoute({
+    container: source.Container || '',
+    videoCodec: normalizeVideoCodec(videoStreamOf(source)?.Codec || ''),
+    verdict,
+    atSeconds,
+    softFailed: softFailedFor.value === source.Id,
+    softEnabled: enabled,
+    mseSeekSupported: mseSupported,
+    is4k: softDecodeResolutionGate(source, true).blocked,
+    hasTranscodeAlt: !!alt,
+  })
+  for (const step of route) {
+    if (step === 'transcode-alt' && alt) {
+      await openSource(alt, atSeconds)
+      return
     }
-    if (await startSoftDecode(source, verdict, atSeconds)) return
-    if (verdict.hardBlock) {
-      showDecodeUnsupported(source, verdict)
+    if (step === 'soft' && (await startSoftDecode(source, verdict!, atSeconds))) return
+    if (step === 'soft-force' && (await startSoftDecode(source, v, atSeconds, { force: true }))) {
+      return
+    }
+    if (step === 'mse-seek' && (await startMseSeekRoute(source, atSeconds))) return
+    if (step === 'native') {
+      await openSource(source, atSeconds)
+      return
+    }
+    if (step === 'card') {
+      showDecodeUnsupported(source, v)
       return
     }
   }
-  // 第十一轮：探测没说解不了时，原生 <video> 的冷跳对 HEVC MKV
-  // 是顺序扫描（十轮诊断定案）——容器 mkv 且本机 MSE+HEVC 通
-  // 时改走 MSE 精确取簇（libmedia demuxer 按 Cues 跳簇）；不
-  // 支持就保持原生（startMseSeekRoute 返回 false 即走 openSource）。
-  if (await startMseSeekRoute(source, atSeconds)) return
-  await openSource(source, atSeconds)
 }
 
 /** 销毁软解实例（切版本/回落/卸载时调用），失败不影响回落。 */
@@ -1828,13 +1830,41 @@ function ensureNativeDriver(): NativeSeekDriver | null {
       onSeekingChange: (seeking: boolean) => {
         nativeSeeking.value = seeking
       },
-      onSeekFailed: (_message: string, actualSeconds: number, targetSeconds: number) => {
+      onSeekFailed: async (_message: string, actualSeconds: number, targetSeconds: number) => {
         // 原生 seek 看门狗判失败：显示时间先 snap 回 video 的真
-        // 实位置（去掉提交时的乐观值假死），再上与软解同款的、
-        // 带「再试一次」的错误页
+        // 实位置（去掉提交时的乐观值假死）。零帧、无缓冲、无
+        // video.error 的停滞多半是容器 demux 不了（Safari 对
+        // MKV 静默卡住不报错）：先试一次强制软解，启动期
+        // preparing 阶段也试，不等 phase 进 playing。
         nativeSeeking.value = false
         currentTime.value = actualSeconds
+        const v0 = videoEl.value
+        const src0 = currentSource.value
+        if (v0 && src0) {
+          const verdict0 = verdictCache.value.get(src0.Id) ?? probeDecodeSync(src0)
+          const enabled = await fetchSoftDecodeEnabled()
+          if (
+            shouldRetrySoftOnNativeStall({
+              container: src0.Container || '',
+              verdict: verdict0,
+              readyState: v0.readyState,
+              bufferedLength: v0.buffered.length,
+              hasVideoError: !!v0.error,
+              currentTimeSeconds: actualSeconds,
+              softFailed: softFailedFor.value === src0.Id,
+              softEnabled: enabled,
+              subsetOk: shouldSoftDecodeForce(src0, enabled),
+            })
+          ) {
+            if (await startSoftDecode(src0, verdict0, targetSeconds, { force: true })) return
+          }
+        }
         if (phase.value !== 'playing') return
+        const src1 = currentSource.value
+        if (src1 && RISKY_CONTAINERS.has((src1.Container || '').toLowerCase())) {
+          showDecodeUnsupported(src1, verdictCache.value.get(src1.Id) ?? probeDecodeSync(src1))
+          return
+        }
         noticeText.value =
           '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或返回详情换个版本。'
         phase.value = 'error'
@@ -2137,9 +2167,9 @@ async function startSoftDecode(
  * MSE 精确取簇起播（第十一轮）：探测说「解不了」时走旧软解路；
  * 探测没说解不了、但容器是 mkv 且本机 MSE+HEVC 通时，原生
  * <video> 的冷跳是顺序扫描（十轮诊断定案），改走 AVPlayer MSE
- * 管线（libmedia demuxer 按 Cues 跳簇）。起播失败静默回落原
- * 生（看门狗＋#522 观察器仍在）；中途失败上带「再试一次」的
- * 错误页，不回落解码提示卡（探测没说解不了）。
+ * 管线（libmedia demuxer 按 Cues 跳簇）。起播失败返回 false，
+ * 由 playSource 路由的下一步收口（风险容器软解/提示卡，非风险
+ * 容器原生）；中途失败上带「再试一次」的错误页。
  */
 async function startMseSeekRoute(source: EmbyMediaSource, atSeconds: number): Promise<boolean> {
   if (softFailedFor.value === source.Id) return false
