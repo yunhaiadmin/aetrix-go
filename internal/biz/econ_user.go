@@ -143,7 +143,7 @@ func exchangeDiscountAmount(listPrice string, pct int64) (discount, paid string)
 func (s *Server) hEconDiscountCredit(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -460,15 +460,15 @@ func (s *Server) couponByID(ctx context.Context, id int64) (*couponRow, error) {
 }
 
 // couponResolveItem 对齐 coupons.resolve_item（仅 subscription）。
-// 返回 (listPrice, realmID, itemName, planID, httpErr)。
+// 返回 (listPrice, realmID, itemName, planID, httpError)。
 func (s *Server) couponResolveItem(ctx context.Context, kind string, itemID int64) (string, *int64, string, *int64, *httpError) {
 	if kind != "subscription" {
-		return "", nil, "", nil, &httpError{status: 400, detail: "kind 必须是 subscription"}
+		return "", nil, "", nil, &httpError{Status: 400, Detail: "kind 必须是 subscription"}
 	}
 	p, err := scanPlan(s.pool.QueryRow(ctx,
 		`SELECT `+planCols+` FROM subscription_plans WHERE id = $1 AND is_active = true`, itemID))
 	if err != nil || p == nil {
-		return "", nil, "", nil, &httpError{status: 404, detail: "套餐不存在"}
+		return "", nil, "", nil, &httpError{Status: 404, Detail: "套餐不存在"}
 	}
 	return decMoney2(p.Price), p.RealmID, p.Name, &p.ID, nil
 }
@@ -478,14 +478,14 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 	kind string, realmID *int64, amount string, planID *int64) *httpError {
 	now := shanghaiNowNaive()
 	if !c.IsActive {
-		return &httpError{status: 400, detail: "该优惠券已停用"}
+		return &httpError{Status: 400, Detail: "该优惠券已停用"}
 	}
 	if c.ValidFrom != nil && now.Before(*c.ValidFrom) {
-		return &httpError{status: 400, detail: fmt.Sprintf(
+		return &httpError{Status: 400, Detail: fmt.Sprintf(
 			"该优惠券将于 %s 开始可用", c.ValidFrom.Format("2006-01-02 15:04"))}
 	}
 	if c.ValidUntil != nil && now.After(*c.ValidUntil) {
-		return &httpError{status: 400, detail: "该优惠券已过期"}
+		return &httpError{Status: 400, Detail: "该优惠券已过期"}
 	}
 	// allowed_kinds：kind 列为 all/NULL → (subscription, recharge)；
 	// 否则只许券面 kind。报错文案：券面 kind != "all" 时用
@@ -499,18 +499,18 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 	}
 	if !kindInAllowed {
 		if kindIsAll {
-			return &httpError{status: 400, detail: "券类型无效"}
+			return &httpError{Status: 400, Detail: "券类型无效"}
 		}
-		return &httpError{status: 400, detail: "该优惠券不适用于此商品"}
+		return &httpError{Status: 400, Detail: "该优惠券不适用于此商品"}
 	}
 	if c.RealmID != nil {
 		if kind != "subscription" || realmID == nil || *realmID != *c.RealmID {
-			return &httpError{status: 400, detail: "该优惠券仅适用于指定服的会员购买"}
+			return &httpError{Status: 400, Detail: "该优惠券仅适用于指定服的会员购买"}
 		}
 	}
 	if c.PlanID != nil {
 		if kind != "subscription" || planID == nil || *planID != *c.PlanID {
-			return &httpError{status: 400, detail: "该优惠券仅适用于指定套餐"}
+			return &httpError{Status: 400, Detail: "该优惠券仅适用于指定套餐"}
 		}
 	}
 	if c.MinAmount != nil {
@@ -518,7 +518,7 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 		if mr, _ := ratParse(minAmt); mr.Sign() > 0 {
 			ar, _ := ratParse(amount)
 			if ar.Cmp(mr) < 0 {
-				return &httpError{status: 400, detail: fmt.Sprintf(
+				return &httpError{Status: 400, Detail: fmt.Sprintf(
 					"该券满 $%s 可用，当前金额不足", minAmt)}
 			}
 		}
@@ -531,10 +531,10 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 			c.ID, userID).Scan(&cnt); err != nil {
 			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
 			s.log.Error("biz: coupon per-user usage count failed", "err", err, "coupon_id", c.ID, "user_id", userID)
-			return &httpError{status: 500, detail: "服务器内部错误"}
+			return &httpError{Status: 500, Detail: "服务器内部错误"}
 		}
 		if cnt >= *c.PerUserLimit {
-			return &httpError{status: 400, detail: fmt.Sprintf(
+			return &httpError{Status: 400, Detail: fmt.Sprintf(
 				"该券每人限用 %d 次，你已用完", *c.PerUserLimit)}
 		}
 	}
@@ -546,10 +546,10 @@ func (s *Server) couponValidate(ctx context.Context, c *couponRow, userID int64,
 			c.ID).Scan(&cnt); err != nil {
 			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
 			s.log.Error("biz: coupon total usage count failed", "err", err, "coupon_id", c.ID)
-			return &httpError{status: 500, detail: "服务器内部错误"}
+			return &httpError{Status: 500, Detail: "服务器内部错误"}
 		}
 		if cnt >= *c.MaxUses {
-			return &httpError{status: 400, detail: "该优惠券已被领用完"}
+			return &httpError{Status: 400, Detail: "该优惠券已被领用完"}
 		}
 	}
 	return nil
@@ -603,18 +603,18 @@ func mustRat(text string) *big.Rat {
 // couponQuote 对齐 coupons.quote（纯读）。返回结果 PyObj 或错误。
 func (s *Server) couponQuote(ctx context.Context, userID int64, code, kind string, itemID int64) (*PyObj, *couponRow, *httpError) {
 	if !s.couponsEnabled(ctx) {
-		return nil, nil, &httpError{status: 400, detail: "优惠券功能未开启"}
+		return nil, nil, &httpError{Status: 400, Detail: "优惠券功能未开启"}
 	}
 	text := strings.TrimSpace(code)
 	if text == "" {
-		return nil, nil, &httpError{status: 400, detail: "请填写优惠码"}
+		return nil, nil, &httpError{Status: 400, Detail: "请填写优惠码"}
 	}
 	coupon, err := s.couponByCode(ctx, strings.ToUpper(text))
 	if err != nil {
-		return nil, nil, &httpError{status: 500, detail: "服务器内部错误"}
+		return nil, nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 	}
 	if coupon == nil {
-		return nil, nil, &httpError{status: 400, detail: "优惠码不存在"}
+		return nil, nil, &httpError{Status: 400, Detail: "优惠码不存在"}
 	}
 	listPrice, realmID, itemName, planID, herr := s.couponResolveItem(ctx, kind, itemID)
 	if herr != nil {
@@ -744,7 +744,7 @@ func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
 		}
 		couponObj, err := s.couponByID(ctx, coupon.ID)
 		if err != nil || couponObj == nil {
-			return nil, &httpError{status: 400, detail: "优惠码不存在"}
+			return nil, &httpError{Status: 400, Detail: "优惠码不存在"}
 		}
 		d, p := couponCompute(listPrice, couponObj)
 		discountAmount = d
@@ -752,7 +752,7 @@ func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
 	} else {
 		credit, err := s.bestDiscountCredit(ctx, userID)
 		if err != nil {
-			return nil, &httpError{status: 500, detail: "服务器内部错误"}
+			return nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 		}
 		if credit != nil && credit.DiscountPct != nil {
 			d, p := exchangeDiscountAmount(listPrice, *credit.DiscountPct)
@@ -762,7 +762,7 @@ func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
 	}
 	creditText, switchType, err := s.switchCredit(ctx, userID, plan)
 	if err != nil {
-		return nil, &httpError{status: 500, detail: "服务器内部错误"}
+		return nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 	}
 	payable := paidAmount
 	{
@@ -830,7 +830,7 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -845,7 +845,7 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 	if code != "" {
 		res, _, herr := s.couponQuote(ctx, u.ID, code, kind, itemID)
 		if herr != nil {
-			writeDetail(w, herr.status, herr.detail)
+			writeDetail(w, herr.Status, herr.Detail)
 			return
 		}
 		result = res
@@ -856,7 +856,7 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 		}
 		listPrice, _, itemName, _, herr := s.couponResolveItem(ctx, kind, itemID)
 		if herr != nil {
-			writeDetail(w, herr.status, herr.detail)
+			writeDetail(w, herr.Status, herr.Detail)
 			return
 		}
 		result = newPyObj()
@@ -900,7 +900,7 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 		if err == nil && plan != nil {
 			price, herr := s.priceSubscriptionPurchase(ctx, u.ID, plan, code, months)
 			if herr != nil {
-				writeDetail(w, herr.status, herr.detail)
+				writeDetail(w, herr.Status, herr.Detail)
 				return
 			}
 			result.Set("list_price", decFloat(price["list_price"].(string)))
@@ -920,7 +920,7 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 func (s *Server) hEconMyOrders(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	limit, ok := reqQueryInt(w, r, "limit", 30)
@@ -1063,7 +1063,7 @@ func (s *Server) hEconMyOrders(w http.ResponseWriter, r *http.Request, _ map[str
 func (s *Server) hWalletGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1145,7 +1145,7 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 func (s *Server) hWalletLedger(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	page, ok := reqQueryInt(w, r, "page", 1)
@@ -1285,7 +1285,7 @@ func (s *Server) refundExpiredGiftCodes(ctx context.Context, q bizcfg.Querier, u
 func (s *Server) hWalletGiftCodes(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1366,7 +1366,7 @@ func (s *Server) hWalletGiftCodes(w http.ResponseWriter, r *http.Request, _ map[
 func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

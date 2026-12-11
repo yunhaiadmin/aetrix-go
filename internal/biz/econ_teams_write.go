@@ -276,7 +276,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -584,7 +584,7 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -718,7 +718,7 @@ func (s *Server) hTeamsRemoveMember(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -773,7 +773,7 @@ func (s *Server) hTeamsRename(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -828,7 +828,7 @@ func (s *Server) hAdminTeamActivate(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	teamID, err := strconv.ParseInt(params["team_id"], 10, 64)
@@ -883,7 +883,7 @@ func (s *Server) hAdminTeamsConfigPut(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

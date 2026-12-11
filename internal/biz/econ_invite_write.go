@@ -100,12 +100,12 @@ func (s *Server) hInviteTrialGenerate(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if full := s.fullUserByIDOpt(ctx, u.ID); full != nil {
 		if herr := forbidSubAccount(full); herr != nil {
-			writeDetail(w, herr.status, herr.detail)
+			writeDetail(w, herr.Status, herr.Detail)
 			return
 		}
 	}
@@ -258,7 +258,7 @@ func (s *Server) hInviteTrialClaim(w http.ResponseWriter, r *http.Request, _ map
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
@@ -308,7 +308,7 @@ func (s *Server) hInviteMyCodeRegenerate(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if _, err := s.pool.Exec(ctx,
@@ -327,7 +327,7 @@ func (s *Server) hAdminPromoterUpdate(w http.ResponseWriter, r *http.Request, pa
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, err := strconv.ParseInt(params["user_id"], 10, 64)
@@ -499,7 +499,7 @@ func (s *Server) hAdminTrialPolicyUpdate(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

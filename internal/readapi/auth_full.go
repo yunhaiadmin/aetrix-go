@@ -352,7 +352,7 @@ func (s *Server) authenticateFull(ctx context.Context, r *http.Request) (*User, 
 		}
 	}
 	if user == nil {
-		return nil, &httpError{status: 401, detail: "Invalid access token"}
+		return nil, &httpError{Status: 401, Detail: "Invalid access token"}
 	}
 
 	// last_used_at 节流写（auth.py 的校验尾巴，两腿共用）。
@@ -408,7 +408,7 @@ func (s *Server) isRevoked(ctx context.Context, cache *revokedSet, table, column
 // 唯一实现）；此处只做错误形态转换。
 func (s *Server) enforceTokenFreshness(ctx context.Context, payload map[string]any, user *fullUser) *httpError {
 	if err := s.validator.EnforceFreshness(ctx, payload, user.TokenVersion); err != nil {
-		return &httpError{status: err.Status, detail: err.Detail}
+		return &httpError{Status: err.Status, Detail: err.Detail}
 	}
 	return nil
 }
@@ -436,7 +436,7 @@ func (s *Server) authenticateMixed(ctx context.Context, r *http.Request) (*User,
 	if u, _, _, ok := s.resolveTokenFull(ctx, r); ok {
 		return u, nil
 	}
-	return nil, &httpError{status: 401, detail: "未提供认证凭证"}
+	return nil, &httpError{Status: 401, Detail: "未提供认证凭证"}
 }
 
 // ---- 门户网页专用令牌（rotate_web_portal_token，规格 B6） ----

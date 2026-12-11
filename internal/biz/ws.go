@@ -467,7 +467,7 @@ var broadcastFields = []fieldSpec{
 func (s *Server) hNotificationSend(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -495,7 +495,7 @@ func (s *Server) hNotificationSend(w http.ResponseWriter, r *http.Request, _ map
 func (s *Server) hNotificationBroadcast(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -522,7 +522,7 @@ func (s *Server) hNotificationBroadcast(w http.ResponseWriter, r *http.Request, 
 func (s *Server) hNotificationOnline(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	mgr := s.wsManager()

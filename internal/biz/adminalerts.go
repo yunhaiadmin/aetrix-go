@@ -186,7 +186,7 @@ func scanAlertRule(rows pgx.Rows) (*alertRuleRow, error) {
 
 func (s *Server) hAdminAlertRulesGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -276,7 +276,7 @@ func sanitizeAlertRuleInput(severity string, channels []any, recipients *PyObj, 
 func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ruleID, _ := strconv.ParseInt(params["rule_id"], 10, 64)
@@ -397,7 +397,7 @@ func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, p
 
 func (s *Server) hAdminAlertSettingsGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -429,7 +429,7 @@ var alertSettingsDescriptions = map[string]string{
 func (s *Server) hAdminAlertSettingsPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -517,7 +517,7 @@ func (s *Server) hAdminAlertSettingsPut(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) hAdminAlertsList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -596,7 +596,7 @@ func (s *Server) hAdminAlertsList(w http.ResponseWriter, r *http.Request, _ map[
 func (s *Server) hAdminAlertAck(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	alertID, _ := strconv.ParseInt(params["alert_id"], 10, 64)
@@ -642,7 +642,7 @@ func (s *Server) hAdminAlertAck(w http.ResponseWriter, r *http.Request, params m
 func (s *Server) hAdminAlertTest(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	channel := "in_app"

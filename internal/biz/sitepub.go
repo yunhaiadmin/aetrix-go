@@ -406,7 +406,7 @@ func (s *Server) guideServerAddress(ctx context.Context) string {
 func (s *Server) hUserGuideServerAddress(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

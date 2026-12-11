@@ -204,7 +204,7 @@ func (s *Server) pricePurchaseFull(ctx context.Context, userID int64,
 		}
 		couponObj, err := s.couponByID(ctx, coupon.ID)
 		if err != nil || couponObj == nil {
-			return nil, &httpError{status: 400, detail: "优惠码不存在"}
+			return nil, &httpError{Status: 400, Detail: "优惠码不存在"}
 		}
 		d, p := couponCompute(listPrice, couponObj)
 		res.CouponDiscountAmount = d
@@ -214,7 +214,7 @@ func (s *Server) pricePurchaseFull(ctx context.Context, userID int64,
 	} else {
 		credit, err := s.bestDiscountCredit(ctx, userID)
 		if err != nil {
-			return nil, &httpError{status: 500, detail: "服务器内部错误"}
+			return nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 		}
 		res.CouponDiscountAmount = "0.00"
 		if credit != nil && credit.DiscountPct != nil {
@@ -226,7 +226,7 @@ func (s *Server) pricePurchaseFull(ctx context.Context, userID int64,
 	}
 	creditText, switchType, err := s.switchCredit(ctx, userID, plan)
 	if err != nil {
-		return nil, &httpError{status: 500, detail: "服务器内部错误"}
+		return nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 	}
 	res.SwitchCredit = creditText
 	res.SwitchType = switchType
@@ -606,12 +606,12 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	u, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if full := s.fullUserByIDOpt(ctx, u.ID); full != nil {
 		if herr := forbidSubAccount(full); herr != nil {
-			writeDetail(w, herr.status, herr.detail)
+			writeDetail(w, herr.Status, herr.Detail)
 			return
 		}
 	}
@@ -695,7 +695,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	couponCode, _ := fields["coupon_code"].(string)
 	price, pherr := s.pricePurchaseFull(ctx, u.ID, plan, couponCode, months)
 	if pherr != nil {
-		writeDetail(w, pherr.status, pherr.detail)
+		writeDetail(w, pherr.Status, pherr.Detail)
 		return
 	}
 	orderID := newOrderID()
@@ -739,7 +739,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 			resCouponDiscountOnly(price), price.PaidAmount)
 		if err != nil {
 			if he, isHE := err.(*httpError); isHE {
-				writeDetail(w, he.status, he.detail)
+				writeDetail(w, he.Status, he.Detail)
 				return
 			}
 			writeInternalError(w, "payment_create_order_coupon_reserve_failed")

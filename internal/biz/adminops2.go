@@ -67,7 +67,7 @@ func deviceAutoEvict(ctx context.Context, s *Server) bool {
 
 func (s *Server) hAdminDevicesStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -96,7 +96,7 @@ func (s *Server) hAdminDevicesStats(w http.ResponseWriter, r *http.Request, _ ma
 
 func (s *Server) hAdminDevicesList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -215,7 +215,7 @@ func deviceUserIDQuery(w http.ResponseWriter, r *http.Request) (int64, bool) {
 func (s *Server) hAdminDeviceUpdate(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	// FastAPI 口径：query 与 body 的校验错误聚合一次返回。
@@ -303,7 +303,7 @@ func (s *Server) hAdminDeviceUpdate(w http.ResponseWriter, r *http.Request, para
 func (s *Server) hAdminDeviceDelete(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, okQ := deviceUserIDQuery(w, r)
@@ -331,7 +331,7 @@ func (s *Server) hAdminDeviceDelete(w http.ResponseWriter, r *http.Request, para
 func (s *Server) hAdminEmbyTokenRevoke(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	tokenID, _ := strconv.ParseInt(params["token_id"], 10, 64)
@@ -385,7 +385,7 @@ var loginReasonOrder = []string{
 
 func (s *Server) hAdminLoginLogs(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -497,7 +497,7 @@ func (s *Server) hAdminLoginLogs(w http.ResponseWriter, r *http.Request, _ map[s
 func (s *Server) hAdminLoginLogsPurge(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -680,7 +680,7 @@ func pyFloatOfAny(v any) (float64, error) {
 
 func (s *Server) hAdminShareGuardGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -810,7 +810,7 @@ func (s *Server) hAdminShareGuardGet(w http.ResponseWriter, r *http.Request, _ m
 func (s *Server) hAdminShareGuardPolicyPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -840,7 +840,7 @@ func (s *Server) hAdminShareGuardPolicyPut(w http.ResponseWriter, r *http.Reques
 func (s *Server) hAdminShareGuardPurge(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1166,7 +1166,7 @@ func accessGuardEvaluateRegion(rl *accessGuardRules, country, region string, res
 
 func (s *Server) hAdminAccessGuardGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()
@@ -1178,7 +1178,7 @@ func (s *Server) hAdminAccessGuardGet(w http.ResponseWriter, r *http.Request, _ 
 func (s *Server) hAdminAccessGuardPolicyPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1208,7 +1208,7 @@ func (s *Server) hAdminAccessGuardPolicyPut(w http.ResponseWriter, r *http.Reque
 func (s *Server) hAdminAccessGuardPreview(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

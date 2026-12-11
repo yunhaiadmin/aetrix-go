@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -76,5 +77,17 @@ func TestDefaultCodeForVague500(t *testing.T) {
 		if got := DefaultCodeFor(c.status, c.message); got != c.want {
 			t.Errorf("DefaultCodeFor(%d, %q) = %q, want %q", c.status, c.message, got, c.want)
 		}
+	}
+}
+
+func TestHTTPErrorType(t *testing.T) {
+	e := &HTTPError{Status: 404, Detail: "源人物不存在"}
+	if e.Error() != "源人物不存在" {
+		t.Fatalf("Error() = %q", e.Error())
+	}
+	var err error = e
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Status != 404 {
+		t.Fatalf("errors.As: %+v", he)
 	}
 }

@@ -265,7 +265,7 @@ func (s *Server) hAdminSARotate(w http.ResponseWriter, r *http.Request, _ map[st
 	ctx := r.Context()
 	admin, herr := s.currentAdmin(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	saDir := os.Getenv("RCLONE_SA_DIR")

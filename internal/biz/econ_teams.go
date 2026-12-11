@@ -447,7 +447,7 @@ func writeTeamError(w http.ResponseWriter, code, message string) {
 func (s *Server) hTeamsDetail(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -477,7 +477,7 @@ func (s *Server) hTeamsDetail(w http.ResponseWriter, r *http.Request, _ map[stri
 func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	q := r.URL.Query().Get("q")
@@ -623,7 +623,7 @@ func (s *Server) hTeamsPreview(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	u, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

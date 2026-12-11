@@ -26,6 +26,19 @@ import (
 // 后续批次再并入词表。同一 handler 内不同失败点必须不同码——
 // 调用方用 WriteError 传具体码；DefaultCodeFor 只是存量含糊文案
 // 的兜底分类，不是终点。
+// HTTPError 是带状态码的 detail 错误（FastAPI HTTPException
+// 形状），biz/readapi 两面唯一实现（批 13b 合一：原两份
+// {status, detail} 逐字段等价）。渲染出口各面不同（biz 401/422
+// 套信封、readapi 流式写出带尾换行），类型合一不改渲染口径。
+// workers/altmeta 的同名类型是出站客户端错误（status 可为 0、
+// 字段 msg），语义不同，不并入。
+type HTTPError struct {
+	Status int
+	Detail string
+}
+
+func (e *HTTPError) Error() string { return e.Detail }
+
 const (
 	CodeInternalError    = "internal_error"    // 未分类的服务端失败（兜底）
 	CodeQueryFailed      = "query_failed"      // 读查询失败

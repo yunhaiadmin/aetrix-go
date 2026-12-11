@@ -115,25 +115,25 @@ func (s *Server) clientIPFull(r *http.Request) string {
 func (s *Server) currentFullUser(ctx context.Context, r *http.Request) (*fullUser, *httpError) {
 	token, ok := bearerToken(r)
 	if !ok {
-		return nil, &httpError{status: 401, detail: "未提供认证凭证"}
+		return nil, &httpError{Status: 401, Detail: "未提供认证凭证"}
 	}
 	payload := s.jwtDecode(token, "access")
 	if payload == nil {
-		return nil, &httpError{status: 401, detail: "无效或已过期的凭证"}
+		return nil, &httpError{Status: 401, Detail: "无效或已过期的凭证"}
 	}
 	uid, ok := pyIntLoose(payload["sub"])
 	if !ok {
-		return nil, &httpError{status: 401, detail: "无效或已过期的凭证"}
+		return nil, &httpError{Status: 401, Detail: "无效或已过期的凭证"}
 	}
 	user, err := s.fullUserByID(ctx, nil, uid)
 	if err != nil {
-		return nil, &httpError{status: 401, detail: "用户不存在"}
+		return nil, &httpError{Status: 401, Detail: "用户不存在"}
 	}
 	if !user.IsActive {
-		return nil, &httpError{status: 403, detail: "用户已被禁用"}
+		return nil, &httpError{Status: 403, Detail: "用户已被禁用"}
 	}
 	if werr := s.validator.EnforceFreshness(ctx, payload, user.TokenVersion); werr != nil {
-		return nil, &httpError{status: werr.Status, detail: werr.Detail}
+		return nil, &httpError{Status: werr.Status, Detail: werr.Detail}
 	}
 	return user, nil
 }

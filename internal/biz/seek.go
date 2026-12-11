@@ -183,7 +183,7 @@ func queryBool(w http.ResponseWriter, r *http.Request, name string, def bool) (b
 func (s *Server) seekUser(w http.ResponseWriter, r *http.Request) (*fullUser, bool) {
 	user, herr := s.currentFullUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return nil, false
 	}
 	return user, true

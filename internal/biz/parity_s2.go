@@ -24,8 +24,8 @@ func (s *Server) paritySubForbid(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	out := newPyObj()
 	if herr := forbidSubAccount(user); herr != nil {
-		out.Set("status", PyNum{Raw: strconv.Itoa(herr.status)})
-		out.Set("detail", herr.detail)
+		out.Set("status", PyNum{Raw: strconv.Itoa(herr.Status)})
+		out.Set("detail", herr.Detail)
 	} else {
 		out.Set("status", PyNum{Raw: "200"})
 		out.Set("detail", "")

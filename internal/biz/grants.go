@@ -219,7 +219,7 @@ func (s *Server) userGrantsCards(ctx context.Context, user *fullUser) *PyObj {
 func (s *Server) hUserGrants(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	ctx := r.Context()
 	if _, herr := s.currentAdmin(ctx, r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	userID, ok := parseIntParam(w, params["user_id"], []any{"path", "user_id"})

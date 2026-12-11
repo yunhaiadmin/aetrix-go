@@ -31,7 +31,7 @@ func (s *Server) hPanelServer(w http.ResponseWriter, r *http.Request, _ map[stri
 	}
 	user, herr := s.currentUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()

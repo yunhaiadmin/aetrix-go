@@ -31,7 +31,7 @@ func (s *Server) hUserMessages(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	unreadOnly, ok := queryBool(w, r, "unread_only", false)
@@ -112,7 +112,7 @@ func (s *Server) hUserMessagesUnreadCount(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()
@@ -124,7 +124,7 @@ func (s *Server) hUserMessageRead(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	mid, ok := parseIntParam(w, params["message_id"], []any{"path", "message_id"})
@@ -147,7 +147,7 @@ func (s *Server) hUserMessagesReadAll(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	s.notify.MarkAllAsRead(ctx, user.ID)
@@ -197,7 +197,7 @@ func (s *Server) hPanelNotifyPrefsGet(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	seek, expiry := s.notifyPrefsOf(ctx, user.ID)
@@ -212,7 +212,7 @@ func (s *Server) hPanelNotifyPrefsPut(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	user, herr := s.currentUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

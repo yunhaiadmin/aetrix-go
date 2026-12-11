@@ -129,7 +129,7 @@ func (s *Server) requireUser(ctx context.Context, r *http.Request) (*User, *http
 			return u, nil
 		}
 	}
-	return nil, &httpError{status: 401, detail: "Invalid access token"}
+	return nil, &httpError{Status: 401, Detail: "Invalid access token"}
 }
 
 // optionalUser = optional_emby_user（图片专用）：完全无凭据 → (nil, nil)；

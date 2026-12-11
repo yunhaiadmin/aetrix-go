@@ -21,7 +21,7 @@ import (
 func (s *Server) Authenticate(ctx context.Context, r *http.Request) (*User, int, string) {
 	u, herr := s.authenticateFull(ctx, r)
 	if herr != nil {
-		return nil, herr.status, herr.detail
+		return nil, herr.Status, herr.Detail
 	}
 	return u, 0, ""
 }
@@ -33,7 +33,7 @@ func (s *Server) Authenticate(ctx context.Context, r *http.Request) (*User, int,
 func (s *Server) AuthenticateMixed(ctx context.Context, r *http.Request) (*User, int, string) {
 	u, herr := s.authenticateMixed(ctx, r)
 	if herr != nil {
-		return nil, herr.status, herr.detail
+		return nil, herr.Status, herr.Detail
 	}
 	return u, 0, ""
 }

@@ -30,7 +30,7 @@ func (s *Server) SetDBTracer(tr *dbtrace.Tracer) { s.dbTracer = tr }
 
 func (s *Server) hAdminMetrics(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

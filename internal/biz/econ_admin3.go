@@ -718,7 +718,7 @@ func (s *Server) hAdminWelfareConfigGet(w http.ResponseWriter, r *http.Request, 
 func (s *Server) hAdminWelfareConfigPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

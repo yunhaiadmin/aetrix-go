@@ -646,7 +646,7 @@ func (s *Server) embyUser(ctx context.Context, r *http.Request) (*webUser, *http
 	if user := s.resolveEmbyToken(ctx, r); user != nil {
 		return user, nil
 	}
-	return nil, &httpError{status: 401, detail: "未提供认证凭证"}
+	return nil, &httpError{Status: 401, Detail: "未提供认证凭证"}
 }
 
 // requireEmbyUser 是 user_emby_router 的 handler 前置：闸门 →
@@ -657,7 +657,7 @@ func (s *Server) requireEmbyUser(w http.ResponseWriter, r *http.Request) *webUse
 	}
 	user, herr := s.embyUser(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return nil
 	}
 	return user

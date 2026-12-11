@@ -379,7 +379,7 @@ func capSlugKnown(slug string) bool {
 
 func (s *Server) hAdminCapabilitiesList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -410,7 +410,7 @@ func (s *Server) hAdminCapabilitiesList(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) hAdminCapabilityGet(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	slug := params["slug"]
@@ -424,7 +424,7 @@ func (s *Server) hAdminCapabilityGet(w http.ResponseWriter, r *http.Request, par
 func (s *Server) hAdminCapabilitySave(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	slug := params["slug"]
@@ -603,7 +603,7 @@ func parsePyIntBiz(s string) (int64, bool) {
 func (s *Server) hAdminCapabilityTest(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	slug := params["slug"]
@@ -1083,7 +1083,7 @@ func (s *Server) landingResponse(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminLandingGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.landingResponse(r.Context()))
@@ -1344,7 +1344,7 @@ func mustGet(o *PyObj, key string) any {
 func (s *Server) hAdminLandingPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1418,7 +1418,7 @@ func pyListLen(root *PyObj, path ...string) int {
 func (s *Server) hAdminLandingDelete(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	ctx := r.Context()
@@ -1546,7 +1546,7 @@ func (s *Server) drawerResponse(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminDrawerGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.drawerResponse(r.Context()))
@@ -1694,7 +1694,7 @@ func drawerModelDump(body *PyObj) (*PyObj, bool) {
 func (s *Server) hAdminDrawerPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1858,7 +1858,7 @@ func (s *Server) privacyResponse(ctx context.Context) *PyObj {
 
 func (s *Server) hAdminPrivacyGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.privacyResponse(r.Context()))
@@ -1867,7 +1867,7 @@ func (s *Server) hAdminPrivacyGet(w http.ResponseWriter, r *http.Request, _ map[
 func (s *Server) hAdminPrivacyPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1967,7 +1967,7 @@ func (s *Server) hHomepageOrderGet(w http.ResponseWriter, r *http.Request, _ map
 
 func (s *Server) hHomepageOrderPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -2071,7 +2071,7 @@ func (s *Server) softdecodeEnabled(ctx context.Context) bool {
 
 func (s *Server) hAdminSoftdecodeGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	out := newPyObj()
@@ -2082,7 +2082,7 @@ func (s *Server) hAdminSoftdecodeGet(w http.ResponseWriter, r *http.Request, _ m
 func (s *Server) hAdminSoftdecodePut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	admin, herr := s.currentAdmin(r.Context(), r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)

@@ -430,7 +430,7 @@ func (s *Server) hRefresh(w http.ResponseWriter, r *http.Request, _ map[string]s
 		}
 	} else {
 		if herr := s.enforceTokenFreshness(ctx, payload, user.web()); herr != nil {
-			writeDetail(w, herr.status, herr.detail)
+			writeDetail(w, herr.Status, herr.Detail)
 			return
 		}
 	}
@@ -487,7 +487,7 @@ func (s *Server) hMe(w http.ResponseWriter, r *http.Request, _ map[string]string
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	writeJSON(w, 200, s.userOut(ctx, s.pool, user))
@@ -497,7 +497,7 @@ func (s *Server) hAdminHandoff(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if !user.IsStaff {
@@ -524,7 +524,7 @@ func (s *Server) hLogout(w http.ResponseWriter, r *http.Request, _ map[string]st
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	auth := r.Header.Get("Authorization")
@@ -739,7 +739,7 @@ func (s *Server) hChangePasswordSendCode(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	if user.Email == "" {
@@ -786,7 +786,7 @@ func (s *Server) hChangePassword(w http.ResponseWriter, r *http.Request, _ map[s
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -936,7 +936,7 @@ func (s *Server) hChangeEmailSendCode(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -994,7 +994,7 @@ func (s *Server) hChangeEmail(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -1077,7 +1077,7 @@ func (s *Server) hLoginHistory(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	user, herr := s.currentFullUser(ctx, r)
 	if herr != nil {
-		writeDetail(w, herr.status, herr.detail)
+		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
 	q := r.URL.Query()

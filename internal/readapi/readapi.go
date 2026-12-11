@@ -43,19 +43,15 @@ import (
 // 单源在 internal/dedup（IdentityClauseSQL），此处只留别名。
 const identityClauseSQL = dedup.IdentityClauseSQL
 
-// httpError 对齐 FastAPI HTTPException：{"detail": ...}。
-type httpError struct {
-	status int
-	detail string
-}
-
-func (e *httpError) Error() string { return e.detail }
+// httpError 对齐 FastAPI HTTPException：{"detail": ...}，
+// 唯一实现在 httpx（批 13b 与 biz 合一）。
+type httpError = httpx.HTTPError
 
 func errNotFound(detail string) *httpError {
 	if detail == "" {
 		detail = "Not found"
 	}
-	return &httpError{status: 404, detail: detail}
+	return &httpError{Status: 404, Detail: detail}
 }
 
 // Server 是只读服务主体。
@@ -373,7 +369,7 @@ type reqStartCtxKey struct{}
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	if errors.As(err, &he) {
-		writeDetail(w, he.status, he.detail)
+		writeDetail(w, he.Status, he.Detail)
 		return
 	}
 	args := []any{"error", err}
