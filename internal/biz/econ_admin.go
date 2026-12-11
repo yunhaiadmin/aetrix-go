@@ -244,6 +244,7 @@ var economyConfigKeys = []struct{ Key, Type string }{
 	{"device_limit_auto_evict", "bool"},
 	{"login_log_retention_days", "int"},
 	{"max_pending_orders_per_user", "int"},
+	{"topup_order_expire_minutes", "int"},
 	{"stream_accel_enabled", "bool"},
 	{"stream_accel_domain", "str"},
 	{"series_merge_interval_sec", "int"},

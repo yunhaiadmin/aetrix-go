@@ -183,6 +183,7 @@ const GROUPS: Group[] = [
       { key: 'crypto_pay_options', label: '数字货币收款选项', type: 'str', hint: '逗号分隔的「资产.网络」列表，如 usdt.tron,usdt.ton,ton.ton（即网关 EPay 的 type 值）；收款地址在网关后台维护，这里只启用币种与网络，留空不启用数字货币' },
       { key: 'site_url', label: '站点地址', type: 'str', hint: '用于支付回调，必须是外网可访问地址' },
       { key: 'max_pending_orders_per_user', label: '待支付订单上限', type: 'int', suffix: '单/人', hint: '每人同时未支付的订单上限，默认 5，r40 补后台入口' },
+      { key: 'topup_order_expire_minutes', label: '充值订单有效期', type: 'int', suffix: '分钟', hint: '充值待支付订单超过此分钟数未支付自动过期、不再占上限，默认 30，填 0 永不过期' },
       // 钱包（批 1，2026-11-14）：余额/流水在「钱包管理」页，这里只放配置；
       // 无库行时按代码默认生效（开/$10/0/5%/不限/分档·门槛$50·二档1%/$0.30/开/关，见钱包管理页）
       { key: 'wallet_min_topup_amount', label: '最低充值额（美分）', type: 'int', suffix: '美分', hint: '默认 100 ＝ $1，在线充值（批 3）用' },

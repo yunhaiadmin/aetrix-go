@@ -128,7 +128,8 @@ func TestL066TopupCountFailClosed(t *testing.T) {
 	if code != http.StatusInternalServerError {
 		t.Fatalf("计数失败时充值应回 500 fail-closed，实际 %d：%s", code, body)
 	}
-	if !strings.Contains(logBuf.String(), "pending topup order count failed") {
+	if !strings.Contains(logBuf.String(), "pending topup order count failed") &&
+		!strings.Contains(logBuf.String(), "expire stale topup orders failed") {
 		t.Fatalf("计数失败应记 ERROR 日志，日志实际：%q", logBuf.String())
 	}
 }

@@ -289,6 +289,23 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 			fmt.Sprintf("法币单笔充值不能超过 $%s", fenToUSDText(cfg.TopupMaxAmount)))
 		return
 	}
+	// L-068：上限判定前先过期超期 pending 单——此前 pending
+	// 永不过期、无取消入口，弃单攒满上限即永久 429 锁死
+	// 充值（2026-12-11 站长实际发生）。过期只动仍 pending
+	// 的行；已过期单迟到回调仍走 topupNotifyCore 入账
+	// （其状态门只拦 paid/refunded/closed），资金不误伤。
+	// 扫荡失败与计数失败同口径 fail-closed（L-066）。
+	if expireMin := s.topupOrderExpireMinutes(ctx); expireMin > 0 {
+		cutoff := shanghaiNowNaive().Add(-time.Duration(expireMin) * time.Minute)
+		if _, err := s.pool.Exec(ctx,
+			`UPDATE wallet_topup_orders SET status = 'expired'
+			 WHERE user_id = $1 AND status = 'pending'
+			   AND created_at < $2`, u.ID, cutoff); err != nil {
+			s.log.Error("biz: expire stale topup orders failed", "err", err, "user_id", u.ID)
+			writeInternalError(w, "topup_create_expire_stale_topup_orders_failed")
+			return
+		}
+	}
 	if maxPending := s.maxPendingOrders(ctx); maxPending > 0 {
 		var pending int64
 		if err := s.pool.QueryRow(ctx,
@@ -301,7 +318,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		}
 		if pending >= maxPending {
 			writeDetail(w, http.StatusTooManyRequests,
-				fmt.Sprintf("待支付订单过多（%d 笔），请先完成或取消后再下单", pending))
+				fmt.Sprintf("待支付订单过多（%d 笔），请先完成支付，或等旧订单过期后再下单", pending))
 			return
 		}
 	}
