@@ -889,90 +889,14 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request, params map
 		return
 	}
 	allowed := s.effectiveIDsSafe(ctx, user)
-	b := &argBuilder{}
-	where := "is_hidden = false"
-	if s.softDelete {
-		where += " AND deleted_at IS NULL"
-	}
-	if s.gateShelf {
-		where += " AND " + identityClauseSQL
-	}
-	if sf := scopeFilterSQL(allowed, "", b); sf != "" {
-		where += " AND " + sf
-	}
-	rows, err := s.store.pool.Query(ctx,
-		`SELECT item_type, COUNT(*) FROM emby_items WHERE `+where+` GROUP BY item_type`, b.args...)
+	res, err := s.computeCounts(ctx, allowed)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	byType := map[string]int64{}
-	var total int64
-	for rows.Next() {
-		var t string
-		var n int64
-		if err := rows.Scan(&t, &n); err != nil {
-			rows.Close()
-			s.fail(w, r, err)
-			return
-		}
-		byType[t] = n
-		total += n
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	movieC, seriesC, episodeC := byType["movie"], byType["series"], byType["episode"]
-	if s.phase3On() {
-		gb := &argBuilder{}
-		gwhere := "is_hidden = false AND item_type IN ('movie','series')"
-		if s.softDelete {
-			gwhere += " AND deleted_at IS NULL"
-		}
-		if s.gateShelf {
-			gwhere += " AND " + identityClauseSQL
-		}
-		if sf := scopeFilterSQL(allowed, "", gb); sf != "" {
-			gwhere += " AND " + sf
-		}
-		grows, err := s.store.pool.Query(ctx,
-			`SELECT item_type,
-				COUNT(DISTINCT CASE WHEN tmdb_id IS NOT NULL AND TRIM(tmdb_id) <> ''
-					THEN CAST(library_id AS TEXT) || '|' || TRIM(tmdb_id) END) +
-				COUNT(DISTINCT CASE WHEN (tmdb_id IS NULL OR TRIM(tmdb_id) = '')
-					AND imdb_id IS NOT NULL AND TRIM(imdb_id) <> ''
-					THEN CAST(library_id AS TEXT) || '|' || TRIM(imdb_id) END)
-			 FROM emby_items WHERE `+gwhere+` GROUP BY item_type`, gb.args...)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		groups := map[string]int64{}
-		for grows.Next() {
-			var t string
-			var n int64
-			if err := grows.Scan(&t, &n); err != nil {
-				grows.Close()
-				s.fail(w, r, err)
-				return
-			}
-			groups[t] = n
-		}
-		grows.Close()
-		if err := grows.Err(); err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		others := total - movieC - seriesC - episodeC
-		movieC = groups["movie"]
-		seriesC = groups["series"]
-		total = movieC + seriesC + episodeC + others
-	}
 	writeJSON(w, 200, M{
-		"MovieCount": movieC, "SeriesCount": seriesC,
-		"EpisodeCount": episodeC, "ItemCount": total,
+		"MovieCount": res.movie, "SeriesCount": res.series,
+		"EpisodeCount": res.episode, "ItemCount": res.total,
 		"AlbumCount": 0, "SongCount": 0, "ArtistCount": 0, "AlbumArtistCount": 0,
 		"MusicVideoCount": 0, "TrailerCount": 0, "BoxSetCount": 0, "BookCount": 0,
 	})

@@ -16,9 +16,13 @@ import (
 // 与 _query_items 搜索分支的差异逐项对齐 search_api.py 本体：
 //   - 不挂身份门（identityClauseSQL）：搜索建议/统一搜索是独立
 //     出口，Python 侧同样不挂（案 A 搜索宽口径）；
-//   - 不挂字元预筛（searchTSQuery）：Hints/Unified 的 Python
-//     实现只有 _search_clauses 的 ILIKE 子句；预筛本是结果等价
-//     的收窄，这里按 Python 本体逐字不加；
+//   - 字元预筛（searchTSQuery，2026-12-11 工程攻坚批 6c）：
+//     与 /Items 搜索分支同口径挂 gram tsvector 预筛——候选
+//     超集收窄、原 ILIKE 原样保留作 recheck，结果集与排序
+//     不变。生产实测 2 字词 COUNT 644ms → 4.7ms、1 字词
+//     546ms → 34ms（pg_trgm 对 <3 字符提不出 trigram，
+//     无预筛必然全表 ILIKE）。函数缺失/纯符号词时
+//     searchTSQuery 返回 ok=false，回落原 ILIKE 扫描。
 //   - 可见范围按 library_scope.scope_query 的 SQL 形：
 //     library_id IS NULL 一并放行（scopeFilterSQL 的 = ANY 形是
 //     /Items 面的既有口径，本桥按 search_api 的出处逐字对齐）；
@@ -76,8 +80,9 @@ func (s *Server) SearchSurface(ctx context.Context, user *User, term string, inc
 		}
 	}
 	if term != "" {
+		variants := s.searchVariants(term)
 		var ors []string
-		for _, v := range s.searchVariants(term) {
+		for _, v := range variants {
 			like := "%" + v + "%"
 			for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials"} {
 				ors = append(ors, "i."+col+" ILIKE "+b.ph(like))
@@ -85,6 +90,9 @@ func (s *Server) SearchSurface(ctx context.Context, user *User, term string, inc
 		}
 		if len(ors) > 0 {
 			conds = append(conds, "("+strings.Join(ors, " OR ")+")")
+		}
+		if sq, ok := s.searchTSQuery(ctx, variants); ok {
+			conds = append(conds, "aetrix_item_search_vec(i.name, i.original_title, i.sort_name, i.aliases, i.pinyin_full, i.pinyin_initials) @@ CAST("+b.ph(sq)+" AS tsquery)")
 		}
 	}
 	if types := normalizeSearchTypes(includeRaw); len(types) > 0 {
