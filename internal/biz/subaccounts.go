@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -220,7 +221,7 @@ func (s *Server) createSubAccount(ctx context.Context, parent *fullUser, usernam
 	if used >= limit {
 		return nil, &subAccountError{"子账号数量已达当前套餐上限", "limit_reached"}
 	}
-	name := webauth.PyStrip(username)
+	name := strings.TrimSpace(username)
 	if !usernameRe.MatchString(name) {
 		return nil, &subAccountError{"用户名需为 3-32 位字母、数字或下划线", "bad_username"}
 	}

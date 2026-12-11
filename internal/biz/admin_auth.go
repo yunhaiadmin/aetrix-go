@@ -91,7 +91,7 @@ func (s *Server) hAdminLogin(w http.ResponseWriter, r *http.Request, _ map[strin
 	ua := requestUserAgent(r)
 	if allowed, retry := s.limiter.Check("admin_login:"+ip, 8, 60); !allowed {
 		s.recordEvent(ctx, loginEvent{
-			Username: webauth.PyStrip(reqUsername), IP: logIP, Agent: ua,
+			Username: strings.TrimSpace(reqUsername), IP: logIP, Agent: ua,
 			Success: false, Reason: "admin_login_failed",
 			Detail: fmt.Sprintf("尝试过于频繁，已限流（%ds）", retry),
 		})
@@ -101,14 +101,14 @@ func (s *Server) hAdminLogin(w http.ResponseWriter, r *http.Request, _ map[strin
 	cfg := s.lockoutConfig(ctx)
 	if blocked, retry := s.lockout.Check("admin", reqUsername, ip, cfg); blocked {
 		s.recordEvent(ctx, loginEvent{
-			Username: webauth.PyStrip(reqUsername), IP: logIP, Agent: ua,
+			Username: strings.TrimSpace(reqUsername), IP: logIP, Agent: ua,
 			Success: false, Reason: "admin_login_failed",
 			Detail: fmt.Sprintf("登录失败次数过多，已临时锁定（%ds）", retry),
 		})
 		writeDetail(w, 429, "登录失败次数过多，请稍后再试")
 		return
 	}
-	user := s.fullUserByUsernameOpt(ctx, webauth.PyStrip(reqUsername))
+	user := s.fullUserByUsernameOpt(ctx, strings.TrimSpace(reqUsername))
 	passwordOK := false
 	if user == nil {
 		webauth.VerifyPassword(reqPassword, webauth.DummyPasswordHash)
@@ -122,7 +122,7 @@ func (s *Server) hAdminLogin(w http.ResponseWriter, r *http.Request, _ map[strin
 			uid = &user.ID
 		}
 		s.recordEvent(ctx, loginEvent{
-			UserID: uid, Username: webauth.PyStrip(reqUsername), IP: logIP, Agent: ua,
+			UserID: uid, Username: strings.TrimSpace(reqUsername), IP: logIP, Agent: ua,
 			Success: false, Reason: "admin_login_failed", Detail: "用户名或密码错误",
 		})
 		writeDetail(w, 401, "用户名或密码错误")
@@ -437,7 +437,7 @@ func (s *Server) hMagicExchange(w http.ResponseWriter, r *http.Request, _ map[st
 	var rowExpires *time.Time
 	rowFound := false
 	if allowed && code != "" {
-		digest := sha256Hex(webauth.PyStrip(code))
+		digest := sha256Hex(strings.TrimSpace(code))
 		err := s.pool.QueryRow(ctx,
 			`SELECT id, admin_user_id, code_hash, expires_at
 			 FROM admin_magic_exchange_codes
@@ -893,7 +893,7 @@ func (s *Server) hAdminsList(w http.ResponseWriter, r *http.Request, _ map[strin
 }
 
 func parseAdminRole(raw string) (string, bool) {
-	role := strings.ToLower(webauth.PyStrip(raw))
+	role := strings.ToLower(strings.TrimSpace(raw))
 	switch role {
 	case roleSuper, roleOperator, roleViewer:
 		return role, true
@@ -928,8 +928,8 @@ func (s *Server) hAdminsCreate(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	username, _ := vals["username"].(string)
 	email, _ := vals["email"].(string)
-	username = webauth.PyStrip(username)
-	email = webauth.PyStrip(email)
+	username = strings.TrimSpace(username)
+	email = strings.TrimSpace(email)
 	if username == "" && email == "" {
 		writeDetail(w, 400, "请填写用户名或邮箱")
 		return

@@ -704,8 +704,8 @@ func (s *Server) hTgBindVerifyWeb(w http.ResponseWriter, r *http.Request, _ map[
 	// reauth token 时免密码与动态码（token 在此步即核销）。
 	reauthToken, _ := vals["reauth_token"].(string)
 	reauthOK := false
-	if webauth.PyStrip(reauthToken) != "" {
-		ok, err := s.consumeReauthToken(ctx, user.ID, s.currentAccessFid(r), webauth.PyStrip(reauthToken))
+	if strings.TrimSpace(reauthToken) != "" {
+		ok, err := s.consumeReauthToken(ctx, user.ID, s.currentAccessFid(r), strings.TrimSpace(reauthToken))
 		if err != nil {
 			s.acctSecDetail(w, err)
 			return
@@ -719,7 +719,7 @@ func (s *Server) hTgBindVerifyWeb(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	if !reauthOK {
 		password, _ := vals["password"].(string)
-		if webauth.PyStrip(password) == "" {
+		if strings.TrimSpace(password) == "" {
 			writeDetail(w, 400, "请输入当前密码或使用 Passkey 验证")
 			return
 		}
@@ -735,7 +735,7 @@ func (s *Server) hTgBindVerifyWeb(w http.ResponseWriter, r *http.Request, _ map[
 		}
 		if totpEnabled {
 			code, _ := vals["totp_code"].(string)
-			if webauth.PyStrip(code) == "" {
+			if strings.TrimSpace(code) == "" {
 				writeDetail(w, 400, "请输入 6 位动态验证码")
 				return
 			}

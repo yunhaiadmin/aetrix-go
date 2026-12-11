@@ -322,8 +322,6 @@ type Stats struct {
 	M map[string]int64
 }
 
-func NewStats() *Stats { return &Stats{M: map[string]int64{}} }
-
 func (s *Stats) Inc(key string, n int64) {
 	if s == nil {
 		return

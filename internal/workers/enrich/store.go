@@ -276,16 +276,6 @@ func LoadLibrary(ctx context.Context, q Querier, id int64) (*Library, error) {
 	return &lib, nil
 }
 
-// LibraryHasUpstream 对应 dirty/field_refill 巡检的 CMS 库判定：
-// upstream_source_ids 非空（JSON 数组解析后非空）。
-func (l *Library) HasUpstream() bool {
-	if l == nil {
-		return false
-	}
-	s := strings.TrimSpace(l.UpstreamSourceIDs)
-	return s != "" && s != "[]" && s != "null"
-}
-
 // ---- enrich_stage_records（两段式段记录） ----
 
 // UpsertStageRecord 对应两段式的 _upsert_stage_record：item_id 唯一，

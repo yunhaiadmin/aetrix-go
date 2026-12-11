@@ -37,7 +37,7 @@ var shareGuardUnknownRegions = map[string]bool{
 }
 
 func (s *Server) shareGuardRaw(ctx context.Context, key string) string {
-	return webauth.PyStrip(s.cfg.GetString(ctx, key, shareGuardDefaults[key]))
+	return strings.TrimSpace(s.cfg.GetString(ctx, key, shareGuardDefaults[key]))
 }
 
 func (s *Server) shareGuardAction(ctx context.Context, key string) string {
@@ -81,11 +81,11 @@ func (s *Server) travelWindowMinutes(ctx context.Context) int64 {
 
 // cityOf 对齐 share_guard.city_of：查不到/占位地区 → ""。
 func (s *Server) cityOf(ctx context.Context, ip string) string {
-	v := webauth.PyStrip(ip)
+	v := strings.TrimSpace(ip)
 	if v == "" {
 		return ""
 	}
-	region := webauth.PyStrip(s.geoipRegionOf(ctx, v))
+	region := strings.TrimSpace(s.geoipRegionOf(ctx, v))
 	if shareGuardUnknownRegions[strings.ToLower(region)] {
 		return ""
 	}

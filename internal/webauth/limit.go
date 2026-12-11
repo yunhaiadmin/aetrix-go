@@ -157,10 +157,10 @@ func LoadLockoutConfig(ctx context.Context, q Querier, envOverride func(key stri
 	cfg.IPMax = parseInt("login_lockout_ip_max_failures", 30)
 	cfg.WindowSec = parseInt("login_lockout_window_sec", 900)
 	cfg.LockSec = parseInt("login_lockout_lock_sec", 900)
-	rawEnabled := strings.ToLower(PyStrip(values["login_lockout_enabled"]))
+	rawEnabled := strings.ToLower(strings.TrimSpace(values["login_lockout_enabled"]))
 	if envOverride != nil {
 		if v, ok := envOverride("login_lockout_enabled"); ok {
-			rawEnabled = strings.ToLower(PyStrip(v))
+			rawEnabled = strings.ToLower(strings.TrimSpace(v))
 		}
 	}
 	switch rawEnabled {
@@ -187,7 +187,7 @@ func NewLockoutGuard() *LockoutGuard {
 }
 
 func lockoutAcctKey(scope, account string) string {
-	a := strings.ToLower(PyStrip(account))
+	a := strings.ToLower(strings.TrimSpace(account))
 	if a == "" {
 		a = "-"
 	}
@@ -195,7 +195,7 @@ func lockoutAcctKey(scope, account string) string {
 }
 
 func lockoutIPKey(scope, ip string) string {
-	v := PyStrip(ip)
+	v := strings.TrimSpace(ip)
 	if v == "" {
 		v = "unknown"
 	}

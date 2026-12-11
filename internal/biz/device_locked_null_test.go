@@ -18,6 +18,7 @@ package biz
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"testing"
 
@@ -104,7 +105,9 @@ func TestListActiveSessionsNullLocked(t *testing.T) {
 	// validator 须就绪（缺表时 IsFamilyRevoked 回错、会话按
 	// 未吊销处理，不影响 locked 断言）。
 	s := &Server{pool: pool,
-		validator: webauth.NewValidator([]byte("test-secret"), pool, nil)}
+		validator: &webauth.Validator{Secret: []byte("test-secret"), Pool: pool,
+			Log: slog.Default(), RevokedJTI: webauth.NewRevokedSet(),
+			RevokedFam: webauth.NewRevokedSet()}}
 	out := s.listActiveSessions(ctx, &fullUser{webUser: webUser{ID: 1}})
 	if out == nil {
 		t.Fatal("listActiveSessions: nil")

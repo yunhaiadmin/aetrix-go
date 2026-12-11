@@ -128,7 +128,7 @@ func (u *fullUser) web() *webUser { return &u.webUser }
 // ---- usernames.py（大小写不敏感撞名，全站唯一口径） ----
 
 func ciKey(username string) string {
-	return strings.ToLower(webauth.PyStrip(username))
+	return strings.ToLower(strings.TrimSpace(username))
 }
 
 // findUsersByUsernameCI 对齐 usernames.find_users_by_username_ci：
@@ -202,10 +202,10 @@ func (s *Server) configValueDirect(ctx context.Context, q webauth.Querier, key s
 // Python int 无界：超大值以 ±2^62 哨兵等价（比较语义不变）。
 func (s *Server) configIntDirect(ctx context.Context, q webauth.Querier, key string, def int64) int64 {
 	v, err := s.configValueDirect(ctx, q, key)
-	if err != nil || v == nil || webauth.PyStrip(*v) == "" {
+	if err != nil || v == nil || strings.TrimSpace(*v) == "" {
 		return def
 	}
-	bi, ok := new(big.Int).SetString(strings.ReplaceAll(webauth.PyStrip(*v), "_", ""), 10)
+	bi, ok := new(big.Int).SetString(strings.ReplaceAll(strings.TrimSpace(*v), "_", ""), 10)
 	if !ok {
 		// Python int() 还认正负号与首尾空白（已 strip）；SetString
 		// 对 "+5" 不认，补一手。
@@ -239,7 +239,7 @@ func (s *Server) configBoolDirect(ctx context.Context, q webauth.Querier, key st
 	if v == nil {
 		return false
 	}
-	t := webauth.PyStrip(*v)
+	t := strings.TrimSpace(*v)
 	if t == "" {
 		return def
 	}
@@ -507,17 +507,17 @@ func (s *Server) subscriptionRequired(ctx context.Context, q webauth.Querier) (b
 	if err != nil {
 		return true, err
 	}
-	if v == nil || webauth.PyStrip(*v) == "" {
+	if v == nil || strings.TrimSpace(*v) == "" {
 		return true, nil
 	}
-	return strings.ToLower(webauth.PyStrip(*v)) == "true", nil
+	return strings.ToLower(strings.TrimSpace(*v)) == "true", nil
 }
 
 // gateMessage 对齐 subscriptions.gate_message。
 func (s *Server) gateMessage(ctx context.Context, q webauth.Querier) string {
 	v, err := s.configValueDirect(ctx, q, "subscription_gate_message")
 	if err == nil && v != nil {
-		if t := webauth.PyStrip(*v); t != "" {
+		if t := strings.TrimSpace(*v); t != "" {
 			return t
 		}
 	}
@@ -654,8 +654,8 @@ func (s *Server) downloadAllowed(ctx context.Context, q webauth.Querier, realmID
 		return false, err
 	}
 	globalAllowed := true
-	if v != nil && webauth.PyStrip(*v) != "" {
-		globalAllowed = strings.ToLower(webauth.PyStrip(*v)) == "true"
+	if v != nil && strings.TrimSpace(*v) != "" {
+		globalAllowed = strings.ToLower(strings.TrimSpace(*v)) == "true"
 	}
 	if !globalAllowed {
 		return false, nil
@@ -710,7 +710,7 @@ func parseEntitlements(raw any) map[string]any {
 			if !ok {
 				continue
 			}
-			trimmed := webauth.PyStrip(str)
+			trimmed := strings.TrimSpace(str)
 			if n := utf8.RuneCountInString(trimmed); n < 1 || n > spec.maxLen {
 				continue
 			}
@@ -903,7 +903,7 @@ func softDeleteEnabled() bool {
 	if !ok {
 		raw = "1"
 	}
-	switch strings.ToLower(webauth.PyStrip(raw)) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
 		return true
 	}
@@ -982,7 +982,7 @@ func (s *Server) whitelistTraces(ctx context.Context, q webauth.Querier) (map[in
 	}
 	for cid, ci := range codes {
 		for _, part := range strings.Split(ci.usedBy, ",") {
-			part = webauth.PyStrip(part)
+			part = strings.TrimSpace(part)
 			if part == "" || !pyIsDigit(part) {
 				continue
 			}

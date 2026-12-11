@@ -135,9 +135,6 @@ func (s *ScanStats) Get(key string) int64 {
 	return s.counts[key]
 }
 
-// Removed 便捷读 removed 计数。
-func (s *ScanStats) RemovedCount() int64 { return s.Get("removed") }
-
 // AddRemoved removed 直接累加（清理段写回）。
 func (s *ScanStats) AddRemoved(n int64) { s.Inc("removed", n) }
 

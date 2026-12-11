@@ -37,7 +37,7 @@ func (s *Server) loadMailConfig(ctx context.Context) map[string]string {
 }
 
 func mailProvider(cfg map[string]string) string {
-	p := webauth.PyStrip(cfg["email_provider"])
+	p := strings.TrimSpace(cfg["email_provider"])
 	if p == "" {
 		p = "smtp"
 	}
@@ -46,7 +46,7 @@ func mailProvider(cfg map[string]string) string {
 
 // seekliMailboxID 对齐 mail._mailbox_id：空 → 82449；非法 → 0。
 func seekliMailboxID(cfg map[string]string) int64 {
-	text := webauth.PyStrip(cfg["seekli_mailbox_id"])
+	text := strings.TrimSpace(cfg["seekli_mailbox_id"])
 	if text == "" {
 		return 82449
 	}
@@ -68,7 +68,7 @@ func (s *Server) buildMailChannel(ctx context.Context) mailChannel {
 		return nil
 	}
 	if mailProvider(cfg) == "seekli" {
-		apiKey := webauth.PyStrip(cfg["seekli_api_key"])
+		apiKey := strings.TrimSpace(cfg["seekli_api_key"])
 		mailboxID := seekliMailboxID(cfg)
 		if apiKey == "" || mailboxID <= 0 {
 			return nil
@@ -79,9 +79,9 @@ func (s *Server) buildMailChannel(ctx context.Context) mailChannel {
 		return nil
 	}
 	port := int64(587)
-	if p, ok := webauth.PyIntFromString(webauth.PyStrip(cfg["email_smtp_port"])); ok {
+	if p, ok := webauth.PyIntFromString(strings.TrimSpace(cfg["email_smtp_port"])); ok {
 		port = p
-	} else if webauth.PyStrip(cfg["email_smtp_port"]) != "" {
+	} else if strings.TrimSpace(cfg["email_smtp_port"]) != "" {
 		// Python: int(cfg or 587) 抛 ValueError → 回 587；
 		// 空串走 or 587。两路同为 587。
 		port = 587
@@ -89,8 +89,8 @@ func (s *Server) buildMailChannel(ctx context.Context) mailChannel {
 	return &smtpChannel{
 		host: cfg["email_smtp_host"], port: port,
 		user: cfg["email_smtp_user"], password: cfg["email_smtp_password"],
-		fromName: webauth.PyStrip(cfg["email_from_name"]),
-		fromMail: webauth.PyStrip(cfg["email_from_email"]),
+		fromName: strings.TrimSpace(cfg["email_from_name"]),
+		fromMail: strings.TrimSpace(cfg["email_from_email"]),
 	}
 }
 

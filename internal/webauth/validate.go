@@ -110,20 +110,6 @@ type Validator struct {
 	wmFam       time.Time
 }
 
-func NewValidator(secret []byte, pool *pgxpool.Pool, log *slog.Logger) *Validator {
-	if log == nil {
-		log = slog.Default()
-	}
-	return &Validator{
-		Secret:     secret,
-		Pool:       pool,
-		Log:        log,
-		RevokedJTI: NewRevokedSet(),
-		RevokedFam: NewRevokedSet(),
-		cache:      newDecodeCache(),
-	}
-}
-
 // Decode 与包级 Decode 同语义，走进程内解码缓存。
 func (v *Validator) Decode(token, expectedType string) map[string]any {
 	v.cacheOnce.Do(func() {
