@@ -7,11 +7,13 @@ package enrich
 import (
 	"context"
 	"log/slog"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/altmeta"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/douban"
@@ -609,7 +611,7 @@ func (e *Env) buildAliasIndex(ctx context.Context) map[string]string {
 		}
 	}
 	// 别名独立表（开关开时并入，列别名优先）。
-	if EnvFlag("MEDIA_ALIAS_TABLE_ENABLED", false) {
+	if envx.FlagZeroOnly(os.Getenv("MEDIA_ALIAS_TABLE_ENABLED"), false) {
 		trows, err := e.Pool.Query(ctx, `
 			SELECT a.alias, COALESCE(i.tmdb_id,'')
 			FROM emby_media_aliases a JOIN emby_items i ON i.id = a.item_id
@@ -730,7 +732,7 @@ func (e *Env) InheritParentInfo(ctx context.Context, it *Item) *InheritInfo {
 	if series.PosterPath() != "" || series.PrimaryImageURL() != "" || series.TmdbID() != "" {
 		return &InheritInfo{SeriesID: seriesID, TMDBID: series.TmdbID()}
 	}
-	if EnvFlag("ENRICH_EPISODE_INHERIT_PARENT", true) &&
+	if envx.FlagZeroOnly(os.Getenv("ENRICH_EPISODE_INHERIT_PARENT"), true) &&
 		series.MetadataSource() == "none" && series.TmdbID() == "" {
 		return &InheritInfo{SeriesID: seriesID, Negative: true}
 	}

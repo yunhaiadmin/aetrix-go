@@ -8,34 +8,15 @@ import (
 	"strings"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // 本文件对齐 api.py 的 _media_source / _stream_dto / _chapters_for_item /
 // _signed_local_stream_url 与 media_segments.build_chapters_dto、
 // public_url.client_base_url（签名 URL 与 base 在 fill.go）。
 
-// stripNulls 对齐 _strip_nulls：dict 去 None 键（递归），list 保留元素递归。
-func stripNulls(v any) any {
-	switch t := v.(type) {
-	case M:
-		out := M{}
-		for k, val := range t {
-			if val == nil {
-				continue
-			}
-			out[k] = stripNulls(val)
-		}
-		return out
-	case []any:
-		out := make([]any, 0, len(t))
-		for _, e := range t {
-			out = append(out, stripNulls(e))
-		}
-		return out
-	default:
-		return v
-	}
-}
+// stripNulls 委托 httpx.StripNulls（批 13a 合一）。
+func stripNulls(v any) any { return httpx.StripNulls(v) }
 
 // containerOf 对齐 _container_of。
 func containerOf(it *Item) string {

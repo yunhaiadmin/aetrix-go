@@ -36,11 +36,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -73,35 +73,6 @@ type Config struct {
 	FakeNow        time.Time     // GO_WORKER_COVER_ROTATION_FAKE_NOW（RFC3339）；对拍/测试用，零值 = 真实时间
 }
 
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def, min float64) float64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.ParseFloat(raw, 64); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	return v
-}
-
 // imageDirFromEnv 复刻 image_store.image_dir() 的派生口径。
 func imageDirFromEnv(cfg *config.Config) string {
 	root := strings.TrimSpace(cfg.Get("EMBY_IMAGE_DIR", ""))
@@ -118,11 +89,11 @@ func imageDirFromEnv(cfg *config.Config) string {
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	c := Config{
-		CheckInterval:  time.Duration(envFloat(cfg, "COVER_ROTATION_CHECK_SECONDS", 1800, 60) * float64(time.Second)),
-		RotationHour:   envInt(cfg, "COVER_DAILY_ROTATION_HOUR", 5, 0, 23),
-		MaxLibsPerRun:  envInt(cfg, "COVER_DAILY_ROTATION_MAX_LIBS", 200, 1, 0),
-		MinIntervalSec: envFloat(cfg, "COVER_MIN_INTERVAL_SEC", 2.0, 0),
-		Concurrency:    envInt(cfg, "GO_WORKER_COVER_ROTATION_CONCURRENCY", 4, 1, 4),
+		CheckInterval:  time.Duration(envx.FloatMinClampDef(cfg.Get("COVER_ROTATION_CHECK_SECONDS", ""), 1800, 60) * float64(time.Second)),
+		RotationHour:   envx.IntClampDef(cfg.Get("COVER_DAILY_ROTATION_HOUR", ""), 5, 0, 23),
+		MaxLibsPerRun:  envx.IntClampDef(cfg.Get("COVER_DAILY_ROTATION_MAX_LIBS", ""), 200, 1, 0),
+		MinIntervalSec: envx.FloatMinClampDef(cfg.Get("COVER_MIN_INTERVAL_SEC", ""), 2.0, 0),
+		Concurrency:    envx.IntClampDef(cfg.Get("GO_WORKER_COVER_ROTATION_CONCURRENCY", ""), 4, 1, 4),
 		ImageDir:       imageDirFromEnv(cfg),
 		FontDir:        strings.TrimSpace(cfg.Get("GO_WORKER_COVER_ROTATION_FONT_DIR", "")),
 	}

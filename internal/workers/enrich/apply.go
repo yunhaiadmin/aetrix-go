@@ -9,9 +9,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -60,7 +62,7 @@ func (e *Env) MaybeQueueProbe(it *Item) {
 
 // ParentShouldWait 对应 _parent_should_wait：单集等父级（计次＋指数退避）。
 func (e *Env) ParentShouldWait(ctx context.Context, q Querier, it *Item) bool {
-	noFalseNone := EnvFlag("ENRICH_PARENT_WAIT_NO_FALSE_NONE", true)
+	noFalseNone := envx.FlagZeroOnly(os.Getenv("ENRICH_PARENT_WAIT_NO_FALSE_NONE"), true)
 	parentStatus := ""
 	parentMerged := false
 	if sid := it.Int("series_id"); sid != 0 {
@@ -153,7 +155,7 @@ func (e *Env) ApplyAltHit(ctx context.Context, it *Item, hit *AltHit, source str
 // 开关（env IDENTIFY_REVIEW_QUEUE_ENABLED，默认关）开 + 有候选证据才入队；
 // 证据抓取失败只跳过；入队写失败上抛（调用方整轮回滚走重试）。
 func (e *Env) EnqueueTerminalNone(ctx context.Context, q Querier, it *Item, kind string) error {
-	if !EnvFlag("IDENTIFY_REVIEW_QUEUE_ENABLED", false) {
+	if !envx.FlagZeroOnly(os.Getenv("IDENTIFY_REVIEW_QUEUE_ENABLED"), false) {
 		return nil
 	}
 	if kind != "series" && kind != "movie" {

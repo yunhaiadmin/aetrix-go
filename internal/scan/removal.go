@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // CleanupResult 是一轮清理的结果（_CLEANUP_LAST 的等价物）。
@@ -58,23 +59,23 @@ func removalBudget(ctx context.Context, st *Store, pool *pgxpool.Pool, libID int
 const removalMinSeen = 1
 
 func removalMaxAbsolute() int {
-	return envInt("SCAN_REMOVAL_MAX_ABSOLUTE", 20, 1, 1000000)
+	return envx.Int(os.Getenv("SCAN_REMOVAL_MAX_ABSOLUTE"), 20, 1, 1000000)
 }
 
 func removalMaxRatio() float64 {
-	return envFloat("SCAN_REMOVAL_MAX_RATIO", 0.5)
+	return envx.Float(os.Getenv("SCAN_REMOVAL_MAX_RATIO"), 0.5)
 }
 
 func credibilityGuardEnabled() bool {
-	return envInt("SCAN_CREDIBILITY_GUARD_ENABLED", 1, 0, 1) == 1
+	return envx.Int(os.Getenv("SCAN_CREDIBILITY_GUARD_ENABLED"), 1, 0, 1) == 1
 }
 
 func credibilityMaxRatio() float64 {
-	return envFloat("SCAN_CREDIBILITY_MAX_RATIO", 0.5)
+	return envx.Float(os.Getenv("SCAN_CREDIBILITY_MAX_RATIO"), 0.5)
 }
 
 func credibilityMinDirEntries() int64 {
-	return int64(envInt("SCAN_CREDIBILITY_MIN_DIR_ENTRIES", 10, 1, 1000000))
+	return int64(envx.Int(os.Getenv("SCAN_CREDIBILITY_MIN_DIR_ENTRIES"), 10, 1, 1000000))
 }
 
 // existsChecker 是 RemoveMissingItems 一轮内的 media_exists

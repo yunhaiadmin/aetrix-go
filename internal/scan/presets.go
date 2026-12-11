@@ -11,13 +11,16 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // PresetsEnabled 总开关（模块加载读一次的 Python 口径在 Go 里按调用读）。
 func PresetsEnabled() bool {
-	return envInt("LIBRARY_SCAN_PRESETS_ENABLED", 0, 0, 1) > 0
+	return envx.Int(os.Getenv("LIBRARY_SCAN_PRESETS_ENABLED"), 0, 0, 1) > 0
 }
 
 var presetValues = map[string]bool{"movies": true, "tvshows": true, "mixed": true}

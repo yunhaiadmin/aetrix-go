@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -168,51 +169,6 @@ func splitKeys(raw string) []string {
 	return out
 }
 
-func envFlag(raw string, def bool) bool {
-	raw = strings.ToLower(strings.TrimSpace(raw))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-func envFloat(cfg *config.Config, key string, def, lo float64) float64 {
-	raw := strings.TrimSpace(cfg.Get(key, ""))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		return lo
-	}
-	return v
-}
-
-func envInt(cfg *config.Config, key string, def, lo, hi int) int {
-	raw := strings.TrimSpace(cfg.Get(key, ""))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		v = lo
-	}
-	if hi > 0 && v > hi {
-		v = hi
-	}
-	return v
-}
-
 func normalizeBase(raw, def string) string {
 	v := strings.TrimSpace(raw)
 	if v == "" {
@@ -240,8 +196,8 @@ func (c *Client) loadSettings(ctx context.Context) *settings {
 		s.preferredLang = v
 	}
 	// 冷却时长：env > SystemConfig > 默认
-	coolSec := envFloat(c.cfg, "TMDB_KEY_COOLDOWN_SEC", 0, 0)
-	invalidSec := envFloat(c.cfg, "TMDB_KEY_INVALID_COOLDOWN_SEC", 0, 0)
+	coolSec := envx.FloatMin(c.cfg.Get("TMDB_KEY_COOLDOWN_SEC", ""), 0, 0)
+	invalidSec := envx.FloatMin(c.cfg.Get("TMDB_KEY_INVALID_COOLDOWN_SEC", ""), 0, 0)
 	if c.sys != nil {
 		if v, err := c.sys.Get(ctx, "tmdb_api_base", ""); err == nil && strings.TrimSpace(v) != "" && strings.TrimSpace(c.cfg.Get("TMDB_API_BASE", "")) == "" {
 			s.apiBase = normalizeBase(v, defaultAPIBase)
@@ -490,8 +446,8 @@ func retryAfterSeconds(resp *http.Response) *float64 {
 // 失败返回 (nil, nil)。
 func (c *Client) doRequest(ctx context.Context, path string, params map[string]string, key string) (*http.Response, context.CancelFunc) {
 	st := c.loadSettings(ctx)
-	timeout := envFloat(c.cfg, "TMDB_TIMEOUT", float64(defaultTimeout/time.Second), 5.0)
-	netRetries := envInt(c.cfg, "TMDB_NET_RETRIES", defaultNetRetries, 0, 4)
+	timeout := envx.FloatMin(c.cfg.Get("TMDB_TIMEOUT", ""), float64(defaultTimeout/time.Second), 5.0)
+	netRetries := envx.IntClampDef(c.cfg.Get("TMDB_NET_RETRIES", ""), defaultNetRetries, 0, 4)
 	lang := st.preferredLang
 	q := url.Values{}
 	q.Set("language", lang)

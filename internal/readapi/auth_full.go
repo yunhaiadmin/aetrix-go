@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -418,7 +419,7 @@ func (s *Server) enforceTokenFreshness(ctx context.Context, payload map[string]a
 // 抛出的 401 原样返回）；JWT 腿不通 → 回落 resolve_token；
 // 全败 401「未提供认证凭证」。
 func (s *Server) authenticateMixed(ctx context.Context, r *http.Request) (*User, *httpError) {
-	raw := strings.TrimSpace(strings.ReplaceAll(r.Header.Get("Authorization"), "Bearer ", ""))
+	raw := httpx.BearerReplaceAll(r)
 	if raw != "" {
 		if uid, ok := s.resolveJWTUserID(raw); ok {
 			fu, err := s.userFullByID(ctx, uid)

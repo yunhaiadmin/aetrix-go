@@ -14,7 +14,6 @@ package scan
 import (
 	"crypto/md5"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path"
 	"regexp"
@@ -24,6 +23,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ---------------------------------------------------------------- 中文数字
@@ -509,28 +510,10 @@ type RulePack struct {
 // DefaultPack 对应 rule_pack.default_pack()：每次调用重读 env 三键。
 func DefaultPack() *RulePack {
 	return &RulePack{
-		CustomTerms:    envTermList("RULE_PACK_CUSTOM_TERMS"),
-		DisabledTerms:  envTermList("RULE_PACK_DISABLED_DEFAULT_TERMS"),
-		ProtectedTerms: envTermList("RULE_PACK_PROTECTED_TERMS"),
+		CustomTerms:    envx.TermList(os.Getenv("RULE_PACK_CUSTOM_TERMS")),
+		DisabledTerms:  envx.TermList(os.Getenv("RULE_PACK_DISABLED_DEFAULT_TERMS")),
+		ProtectedTerms: envx.TermList(os.Getenv("RULE_PACK_PROTECTED_TERMS")),
 	}
-}
-
-func envTermList(key string) []string {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return nil
-	}
-	var arr []string
-	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
-		return nil
-	}
-	var out []string
-	for _, t := range arr {
-		if t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 // EffectiveTerms 对应 RulePack.effective_terms。

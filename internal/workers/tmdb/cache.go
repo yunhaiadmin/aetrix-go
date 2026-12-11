@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // diskCache 是 tmdb_cache.py 的 Go 移植：信封与 Python 共读
@@ -41,7 +42,7 @@ func (d *diskCache) enabled() bool {
 	if d.disabled {
 		return false
 	}
-	return envFlag(d.cfg.Get("EMBY_TMDB_CACHE", "1"), true)
+	return envx.Flag(d.cfg.Get("EMBY_TMDB_CACHE", "1"), true)
 }
 
 func (d *diskCache) dir() string {
@@ -56,7 +57,7 @@ func (d *diskCache) dir() string {
 }
 
 func (d *diskCache) maxBytes() int64 {
-	mb := envInt(d.cfg, "EMBY_TMDB_CACHE_MB", 256, 0, 0)
+	mb := envx.IntClampDef(d.cfg.Get("EMBY_TMDB_CACHE_MB", ""), 256, 0, 0)
 	if mb < 0 {
 		mb = 0
 	}
@@ -64,19 +65,19 @@ func (d *diskCache) maxBytes() int64 {
 }
 
 func (d *diskCache) ttlSearch() time.Duration {
-	return time.Duration(envInt(d.cfg, "EMBY_TMDB_TTL_SEARCH", 7*86400, 60, 0)) * time.Second
+	return time.Duration(envx.IntClampDef(d.cfg.Get("EMBY_TMDB_TTL_SEARCH", ""), 7*86400, 60, 0)) * time.Second
 }
 
 func (d *diskCache) ttlNegative() time.Duration {
-	return time.Duration(envInt(d.cfg, "EMBY_TMDB_TTL_NEGATIVE", 86400, 60, 0)) * time.Second
+	return time.Duration(envx.IntClampDef(d.cfg.Get("EMBY_TMDB_TTL_NEGATIVE", ""), 86400, 60, 0)) * time.Second
 }
 
 func (d *diskCache) ttlDetails() time.Duration {
-	return time.Duration(envInt(d.cfg, "EMBY_TMDB_TTL_DETAILS", 30*86400, 60, 0)) * time.Second
+	return time.Duration(envx.IntClampDef(d.cfg.Get("EMBY_TMDB_TTL_DETAILS", ""), 30*86400, 60, 0)) * time.Second
 }
 
 func (d *diskCache) rawMaxBytes() int64 {
-	return int64(envInt(d.cfg, "EMBY_TMDB_CACHE_RAW_MAX_KB", 64, 0, 0)) * 1024
+	return int64(envx.IntClampDef(d.cfg.Get("EMBY_TMDB_CACHE_RAW_MAX_KB", ""), 64, 0, 0)) * 1024
 }
 
 func (d *diskCache) warnOnce(reason string) {

@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/dedupcache"
 )
@@ -68,7 +69,7 @@ func New(pool *pgxpool.Pool, tmdb chartFetcher, cfg Config, log *slog.Logger) *R
 		log: log.With("runner", "dynamic_library"), counters: workers.NewCounters(),
 		now: time.Now,
 	}
-	r.identityGate = envIntDefault(cfg.Getenv, "IDENTITY_SHELF_GATE", 1) > 0
+	r.identityGate = envx.IntStrictGetenv(cfg.Getenv, "IDENTITY_SHELF_GATE", 1) > 0
 	return r
 }
 
@@ -79,46 +80,6 @@ func (r *Runner) Counters() *workers.Counters { return r.counters }
 func ConfigFromEnv(getenv func(string) string) Config {
 	return Config{Getenv: getenv, CheckInterval: checkInterval}
 }
-
-func envIntDefault(getenv func(string) string, key string, def int) int {
-	if getenv == nil {
-		return def
-	}
-	v := strings.TrimSpace(getenv(key))
-	if v == "" {
-		return def
-	}
-	n, err := parseIntStrict(v)
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-func parseIntStrict(s string) (int, error) {
-	var n int
-	var neg bool
-	i := 0
-	if i < len(s) && (s[i] == '+' || s[i] == '-') {
-		neg = s[i] == '-'
-		i++
-	}
-	if i >= len(s) {
-		return 0, errParse
-	}
-	for ; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, errParse
-		}
-		n = n*10 + int(s[i]-'0')
-	}
-	if neg {
-		n = -n
-	}
-	return n, nil
-}
-
-var errParse = errors.New("parse int")
 
 // Enabled 对应 dynamic_libraries_enabled()：env
 // ENABLE_DYNAMIC_LIBRARIES（默认开），不在 ("0","false","no") 内。
@@ -219,9 +180,9 @@ func (r *Runner) Tick(ctx context.Context) {
 }
 
 type libraryRow struct {
-	ID       int64
-	Kind     string
-	Rule     *string
+	ID        int64
+	Kind      string
+	Rule      *string
 	ItemCount int
 }
 

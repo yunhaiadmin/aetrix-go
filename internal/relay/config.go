@@ -6,11 +6,11 @@
 package relay
 
 import (
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // 常量口径（streaming.py / relay_hot_cache.py 的模块常量）。
@@ -146,82 +146,6 @@ type Config struct {
 	DriveAPIBase         string
 }
 
-func envInt(c *config.Config, key string, def, lo, hi int) int {
-	raw := c.Get(key, "")
-	if strings.TrimSpace(raw) == "" {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil {
-		return def
-	}
-	if n < lo {
-		return lo
-	}
-	if n > hi {
-		return hi
-	}
-	return n
-}
-
-func envInt64(c *config.Config, key string, def, lo, hi int64) int64 {
-	raw := c.Get(key, "")
-	if strings.TrimSpace(raw) == "" {
-		return def
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-	if err != nil {
-		return def
-	}
-	if n < lo {
-		return lo
-	}
-	if n > hi {
-		return hi
-	}
-	return n
-}
-
-func envFloat(c *config.Config, key string, def float64) float64 {
-	raw := c.Get(key, "")
-	if strings.TrimSpace(raw) == "" {
-		return def
-	}
-	f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-	if err != nil {
-		return def
-	}
-	return f
-}
-
-// envOn 对齐 relay_hot_cache._env_on：{1,true,yes,on}（小写去空白）为开，
-// 缺失回默认。
-func envOn(c *config.Config, key string, def bool) bool {
-	raw, present := lookup(c, key)
-	if !present {
-		return def
-	}
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	}
-	return def
-}
-
-// lookup 区分「键不存在」与「键为空串」：internal/config 的 Get 用默认
-// 值吞掉了这个区别，这里直接查原始映射语义——Config.Get(key, "")
-// 在键缺失与空串时都返回 ""，与 Python os.getenv 的 None/"" 之别在
-// 本包所有键上都不改变结果（空串一律按未配处理），故不另设接口。
-func lookup(c *config.Config, key string) (string, bool) {
-	v := c.Get(key, "")
-	if v == "" {
-		return "", false
-	}
-	return v, true
-}
-
 // edgeCacheMode 对齐 edge_cache.mode()：别名 query-ignore/queryignore
 // 归一为 query_ignore，非法值归一为 off。
 func edgeCacheMode(c *config.Config) string {
@@ -255,22 +179,22 @@ func alignDown(n int64) int64 {
 
 // LoadConfig 按 Python 侧各 _env_* 函数的口径解析全部中继配置。
 func LoadConfig(c *config.Config) Config {
-	mountMax := envInt(c, "RELAY_MAX_CONNECTIONS", defaultRelayMaxConns, poolConnsMin, poolConnsMax)
-	mountKeep := envInt(c, "RELAY_MAX_KEEPALIVE_CONNECTIONS", defaultRelayKeepalive, poolKeepaliveMin, poolKeepaliveMax)
+	mountMax := envx.Int(c.Get("RELAY_MAX_CONNECTIONS", ""), defaultRelayMaxConns, poolConnsMin, poolConnsMax)
+	mountKeep := envx.Int(c.Get("RELAY_MAX_KEEPALIVE_CONNECTIONS", ""), defaultRelayKeepalive, poolKeepaliveMin, poolKeepaliveMax)
 	if mountKeep > mountMax {
 		mountKeep = mountMax
 	}
-	driveMax := envInt(c, "DRIVE_RELAY_MAX_CONNECTIONS", defaultRelayMaxConns, poolConnsMin, poolConnsMax)
-	driveKeep := envInt(c, "DRIVE_RELAY_MAX_KEEPALIVE_CONNECTIONS", defaultRelayKeepalive, poolKeepaliveMin, poolKeepaliveMax)
+	driveMax := envx.Int(c.Get("DRIVE_RELAY_MAX_CONNECTIONS", ""), defaultRelayMaxConns, poolConnsMin, poolConnsMax)
+	driveKeep := envx.Int(c.Get("DRIVE_RELAY_MAX_KEEPALIVE_CONNECTIONS", ""), defaultRelayKeepalive, poolKeepaliveMin, poolKeepaliveMax)
 	if driveKeep > driveMax {
 		driveKeep = driveMax
 	}
 
-	stall := envFloat(c, "MOUNT_RELAY_STALL_TIMEOUT_SEC", defaultStallTimeoutSeconds)
+	stall := envx.Float(c.Get("MOUNT_RELAY_STALL_TIMEOUT_SEC", ""), defaultStallTimeoutSeconds)
 	if stall < 0 {
 		stall = 0 // Python 口径 max(0.0, value)：负数钳到 0=关看门狗
 	}
-	cooldown := envFloat(c, "DRIVE_RELAY_POOL_BREAKER_COOLDOWN_SEC", defaultBreakerCooldown)
+	cooldown := envx.Float(c.Get("DRIVE_RELAY_POOL_BREAKER_COOLDOWN_SEC", ""), defaultBreakerCooldown)
 	if cooldown < breakerCooldownMin {
 		cooldown = breakerCooldownMin
 	}
@@ -288,16 +212,16 @@ func LoadConfig(c *config.Config) Config {
 	}
 
 	return Config{
-		HotCacheEnabled:        envOn(c, "RELAY_HOT_CACHE_ENABLED", true),
+		HotCacheEnabled:        envx.FlagStrict(c.Get("RELAY_HOT_CACHE_ENABLED", ""), true),
 		HotCacheDir:            c.Get("RELAY_HOT_CACHE_DIR", defaultHotCacheDir),
-		HotCacheMinFreeBytes:   uint64(envInt64(c, "RELAY_HOT_CACHE_MIN_FREE_BYTES", defaultMinFreeBytes, 0, minFreeBytesCeil)),
-		HotCachePartialEnabled: envOn(c, "RELAY_HOT_CACHE_PARTIAL_ENABLED", true),
-		PrefetchBytes:          alignDown(envInt64(c, "RELAY_HOT_CACHE_PREFETCH_BYTES", defaultPrefetchBytes, 0, prefetchBytesCeil)),
-		PrefetchFetchBytes:     alignDown(envInt64(c, "RELAY_HOT_CACHE_PREFETCH_FETCH_BYTES", defaultPrefetchFetchBytes, SegmentSize, prefetchFetchBytesCeil)),
-		PrefetchConcurrency:    envInt(c, "RELAY_HOT_CACHE_PREFETCH_CONCURRENCY", defaultPrefetchConcurrency, prefetchConcurrencyMin, prefetchConcurrencyMax),
-		WarmupBytes:            alignDown(envInt64(c, "RELAY_HOT_CACHE_WARMUP_BYTES", defaultWarmupBytes, 0, warmupBytesCeil)),
-		StartupBytes:           alignDown(envInt64(c, "RELAY_HOT_CACHE_STARTUP_BYTES", defaultStartupBytes, 0, startupBytesCeil)),
-		StartupWait:            time.Duration(envInt(c, "RELAY_HOT_CACHE_STARTUP_WAIT_MS", defaultStartupWaitMS, 0, startupWaitMSCeil)) * time.Millisecond,
+		HotCacheMinFreeBytes:   uint64(envx.Int64(c.Get("RELAY_HOT_CACHE_MIN_FREE_BYTES", ""), defaultMinFreeBytes, 0, minFreeBytesCeil)),
+		HotCachePartialEnabled: envx.FlagStrict(c.Get("RELAY_HOT_CACHE_PARTIAL_ENABLED", ""), true),
+		PrefetchBytes:          alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_BYTES", ""), defaultPrefetchBytes, 0, prefetchBytesCeil)),
+		PrefetchFetchBytes:     alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_FETCH_BYTES", ""), defaultPrefetchFetchBytes, SegmentSize, prefetchFetchBytesCeil)),
+		PrefetchConcurrency:    envx.Int(c.Get("RELAY_HOT_CACHE_PREFETCH_CONCURRENCY", ""), defaultPrefetchConcurrency, prefetchConcurrencyMin, prefetchConcurrencyMax),
+		WarmupBytes:            alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_WARMUP_BYTES", ""), defaultWarmupBytes, 0, warmupBytesCeil)),
+		StartupBytes:           alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_STARTUP_BYTES", ""), defaultStartupBytes, 0, startupBytesCeil)),
+		StartupWait:            time.Duration(envx.Int(c.Get("RELAY_HOT_CACHE_STARTUP_WAIT_MS", ""), defaultStartupWaitMS, 0, startupWaitMSCeil)) * time.Millisecond,
 
 		MountMaxConns:   mountMax,
 		MountKeepalive:  mountKeep,
@@ -310,11 +234,11 @@ func LoadConfig(c *config.Config) Config {
 		PoolTimeout:     time.Duration(poolTimeoutSeconds * float64(time.Second)),
 
 		StallTimeout:          time.Duration(stall * float64(time.Second)),
-		StreamPrefetchChunks:  envInt(c, "STREAM_RELAY_PREFETCH_CHUNKS", defaultPrefetchChunks, prefetchChunksMin, prefetchChunksMax),
-		FinalURLCacheTTL:      time.Duration(envInt(c, "DRIVE_RELAY_FINAL_URL_CACHE_TTL_SEC", defaultFinalURLCacheTTL, finalURLCacheTTLMin, finalURLCacheTTLMax)) * time.Second,
-		BreakerThreshold:      envInt(c, "DRIVE_RELAY_POOL_BREAKER_THRESHOLD", defaultBreakerThreshold, breakerThresholdMin, 1<<30),
+		StreamPrefetchChunks:  envx.Int(c.Get("STREAM_RELAY_PREFETCH_CHUNKS", ""), defaultPrefetchChunks, prefetchChunksMin, prefetchChunksMax),
+		FinalURLCacheTTL:      time.Duration(envx.Int(c.Get("DRIVE_RELAY_FINAL_URL_CACHE_TTL_SEC", ""), defaultFinalURLCacheTTL, finalURLCacheTTLMin, finalURLCacheTTLMax)) * time.Second,
+		BreakerThreshold:      envx.Int(c.Get("DRIVE_RELAY_POOL_BREAKER_THRESHOLD", ""), defaultBreakerThreshold, breakerThresholdMin, 1<<30),
 		BreakerCooldown:       time.Duration(cooldown * float64(time.Second)),
-		SAFailoverMaxAttempts: envInt(c, "RELAY_SA_FAILOVER_MAX_ATTEMPTS", defaultSAFailoverAttempts, 1, 1<<30),
+		SAFailoverMaxAttempts: envx.Int(c.Get("RELAY_SA_FAILOVER_MAX_ATTEMPTS", ""), defaultSAFailoverAttempts, 1, 1<<30),
 
 		MediaURLAllowlist:    allowlist,
 		DNSPinningEnabled:    pinningEnabled(c),

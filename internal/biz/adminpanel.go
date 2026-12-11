@@ -15,6 +15,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 func panelV4Enabled() bool {
@@ -109,7 +112,7 @@ func (s *Server) hPanelServer(w http.ResponseWriter, r *http.Request, _ map[stri
 	// growth：过去 7 天（上海自然日）每天新入库数。
 	growth := []any{}
 	{
-		weekStart := todayStartUTCNaive().AddDate(0, 0, -6)
+		weekStart := clockutil.TodayStartUTCNaive().AddDate(0, 0, -6)
 		byDay := map[string]int64{}
 		rows, err := s.pool.Query(ctx,
 			`SELECT date_added, count(id) FROM emby_items
@@ -353,9 +356,9 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 			if etotal >= 20 && float64(failed)/float64(etotal) >= 0.30 {
 				bump("warn")
 			}
-			floor := envIntOrObs("HEALTH_ENRICH_BACKLOG_FLOOR", 500)
+			floor := envx.Int64Plain(os.Getenv("HEALTH_ENRICH_BACKLOG_FLOOR"), 500)
 			if backlog >= floor {
-				windowMin := envIntOrObs("HEALTH_ENRICH_PROGRESS_MIN", 10)
+				windowMin := envx.Int64Plain(os.Getenv("HEALTH_ENRICH_PROGRESS_MIN"), 10)
 				recentDone := s.enrichRecentDone(ctx, int(windowMin))
 				snapState := "unknown"
 				if snap := s.enrichWorkerSnapshot(ctx); snap != nil {
@@ -405,7 +408,7 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 	}
 	// 列表投影新鲜度
 	{
-		if envIntOrObs("LIST_PROJECTION_ENABLED", 1) == 1 {
+		if envx.Int64Plain(os.Getenv("LIST_PROJECTION_ENABLED"), 1) == 1 {
 			var targets int64
 			if err := s.pool.QueryRow(ctx,
 				`SELECT count(*) FROM emby_libraries
@@ -422,7 +425,7 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 						WHERE is_enabled IS TRUE AND COALESCE(is_virtual,false) IS FALSE)`).Scan(&rows, &newest); err != nil {
 					s.log.Warn("health projection rows read failed", "error", err)
 				}
-				maxStale := envIntOrObs("LIST_PROJECTION_MAX_STALE_SEC", 900)
+				maxStale := envx.Int64Plain(os.Getenv("LIST_PROJECTION_MAX_STALE_SEC"), 900)
 				if newest == nil {
 					bump("warn")
 				} else if time.Since(*newest).Seconds() > float64(maxStale) {

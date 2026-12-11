@@ -27,21 +27,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
 
-// Querier 抽象 pgxpool 与事务（与仓内既有口径一致）。
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // Error 是业务错误 → (status, {"detail": ...})，对齐 FastAPI
 // HTTPException 的出口形状。
@@ -197,14 +193,6 @@ var shanghaiLoc = func() *time.Location {
 	}
 	return loc
 }()
-
-// todayStartUTCNaive 对齐 economy._today_start_utc_naive：上海自然
-// 日 00:00 换算成 UTC naive 分量。
-func todayStartUTCNaive() time.Time {
-	now := time.Now().In(shanghaiLoc)
-	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, shanghaiLoc)
-	return utcNaive(start)
-}
 
 // monthStartUTCNaive 对齐 economy._month_start_utc_naive。
 func monthStartUTCNaive() time.Time {

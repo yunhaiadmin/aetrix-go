@@ -36,6 +36,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -78,7 +79,7 @@ func pan115WebAPIBase() string {
 }
 
 func pan115Timeout() time.Duration {
-	f := envFloatBiz("PAN115_TIMEOUT", 20)
+	f := envx.Float(os.Getenv("PAN115_TIMEOUT"), 20)
 	return time.Duration(f * float64(time.Second))
 }
 

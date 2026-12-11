@@ -24,26 +24,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpserver"
 	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 	"github.com/yunhaiadmin/aetrix-go/internal/proto"
 )
-
-// envInt 解析正整数 env 值，非法/缺失回默认。
-func envInt(raw string, def int) int {
-	if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
-		return v
-	}
-	return def
-}
 
 func main() {
 	log := logging.Setup("proto")
@@ -66,8 +57,8 @@ func main() {
 	// 连接池口径与 readapi 同（规格 §20.3 的调参结论沿用）：上限
 	// 32 与 Python 侧同量级、下限 4 保热、30 分钟最长存活、5 分
 	// 钟空闲回收、30 秒健康检查。均可 env 覆盖。
-	poolCfg.MaxConns = int32(envInt(cfg.Get("PROTO_POOL_MAX_CONNS", ""), 32))
-	poolCfg.MinConns = int32(envInt(cfg.Get("PROTO_POOL_MIN_CONNS", ""), 4))
+	poolCfg.MaxConns = int32(envx.IntPositive(cfg.Get("PROTO_POOL_MAX_CONNS", ""), 32))
+	poolCfg.MinConns = int32(envx.IntPositive(cfg.Get("PROTO_POOL_MIN_CONNS", ""), 4))
 	poolCfg.MaxConnLifetime = 30 * time.Minute
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
 	poolCfg.HealthCheckPeriod = 30 * time.Second

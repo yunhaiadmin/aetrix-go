@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -46,10 +47,10 @@ func isNonDriveVariant(v *readyVariant) bool {
 
 // ---- 等流 / 当场办 -------------------------------------------------------------
 
-func waitStreamEnabled() bool { return envOnS5("TRANSFER_WAIT_STREAM_ENABLED", true) }
+func waitStreamEnabled() bool { return envx.FlagPresentLookup("TRANSFER_WAIT_STREAM_ENABLED", true) }
 
 func waitStreamMaxSec() float64 {
-	v := envFloatOrDefault("TRANSFER_WAIT_STREAM_MAX_SEC", 15)
+	v := envx.Float(os.Getenv("TRANSFER_WAIT_STREAM_MAX_SEC"), 15)
 	if v < 1 {
 		return 1
 	}
@@ -74,18 +75,6 @@ func waitStreamPollSec() float64 {
 	}
 	if v > 1 {
 		return 1
-	}
-	return v
-}
-
-func envFloatOrDefault(name string, def float64) float64 {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
 	}
 	return v
 }
@@ -143,8 +132,8 @@ type quotaSignal struct {
 }
 
 func quotaAutoEnqueueEnabled() bool {
-	return envOnS5("TRANSFER_VARIANT_AUTO_ENABLED", false) ||
-		envOnS5("TRANSFER_VARIANT_QUOTA_AUTO_ENQUEUE", false)
+	return envx.FlagPresentLookup("TRANSFER_VARIANT_AUTO_ENABLED", false) ||
+		envx.FlagPresentLookup("TRANSFER_VARIANT_QUOTA_AUTO_ENQUEUE", false)
 }
 
 // noteQuotaSignal 对齐 note_quota_signal（永不抛）。

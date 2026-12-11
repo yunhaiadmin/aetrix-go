@@ -8,18 +8,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // Querier 是 pgx 池/事务的公共面（吊销写入既要独立提交、也要能
 // 随业务事务走）。
-type Querier interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // Error 是鉴权失败的载体（对齐 FastAPI HTTPException 的
 // status/detail 两元组）。

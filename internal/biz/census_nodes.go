@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -51,7 +52,7 @@ func (s *Server) nodeSharedSecret() string {
 }
 
 func nodeSignMaxSkew() int64 {
-	return envIntBiz("NODE_AUTH_MAX_SKEW", 300)
+	return envx.Int64FloatFallback(os.Getenv("NODE_AUTH_MAX_SKEW"), 300)
 }
 
 func nodeSign(secret, ts, nonce, method, path string) string {

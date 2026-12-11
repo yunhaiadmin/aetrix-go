@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
 )
 
 // ==================== 额度驾驶舱 ====================
@@ -270,7 +272,7 @@ func (s *Server) hAdminStatsOverview(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	var totalUsers, activeUsers, openTickets, pendingReq int64
 	var totalItems, activeSessions, todayNew int64
-	dayStart := todayStartUTCNaive()
+	dayStart := clockutil.TodayStartUTCNaive()
 	queries := []struct {
 		sql  string
 		args []any
@@ -321,7 +323,7 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		return
 	}
 	ctx := r.Context()
-	dayStart := todayStartUTCNaive()
+	dayStart := clockutil.TodayStartUTCNaive()
 	weekStart := dayStart.AddDate(0, 0, -6)
 	var todayPlays, todayUsers int64
 	if err := s.pool.QueryRow(ctx,

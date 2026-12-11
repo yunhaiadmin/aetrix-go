@@ -11,12 +11,14 @@ import (
 	"encoding/csv"
 	"math/big"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ==================== 邀请管理 ====================
@@ -986,7 +988,7 @@ func (s *Server) hAdminExpiryReminders(w http.ResponseWriter, r *http.Request, _
 	out := newPyObj()
 	out.Set("enabled", enabled)
 	out.Set("thresholds", th)
-	out.Set("interval_seconds", int64(envIntOr("REMINDER_INTERVAL", 3600, 300)))
+	out.Set("interval_seconds", int64(envx.Int64Min(os.Getenv("REMINDER_INTERVAL"), 3600, 300)))
 	out.Set("pending_reminders", pendingReminders)
 	out.Set("pending_expired", pendingExpired)
 	out.Set("total_sent", totalSent)

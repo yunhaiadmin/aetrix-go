@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 )
 
@@ -390,7 +391,7 @@ func (s *Service) usedToday(ctx context.Context, q Querier, userID int64) (int64
 	var n int64
 	err := q.QueryRow(ctx,
 		`SELECT count(*) FROM movie_requests WHERE user_id = $1 AND created_at >= $2`,
-		userID, todayStartUTCNaive()).Scan(&n)
+		userID, clockutil.TodayStartUTCNaive()).Scan(&n)
 	return n, err
 }
 
@@ -543,7 +544,7 @@ func (s *Service) dailyVotesUsed(ctx context.Context, q Querier, userID int64) (
 	var n int64
 	err := q.QueryRow(ctx,
 		`SELECT count(*) FROM movie_request_votes WHERE user_id = $1 AND created_at >= $2`,
-		userID, todayStartUTCNaive()).Scan(&n)
+		userID, clockutil.TodayStartUTCNaive()).Scan(&n)
 	return n, err
 }
 

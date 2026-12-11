@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +23,8 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/thumbname"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -140,7 +141,7 @@ func (c *memLRU) put(key string, data []byte) {
 // ---- 尺寸口径（image_store._clamp_dim / pick_dim / 档位吸附） ----
 
 func (s *Server) thumbMaxDim() int {
-	return envInt(s.cfg, "EMBY_THUMB_MAX_DIM", 4096, 64, 1<<30)
+	return envx.Int(s.cfg.Get("EMBY_THUMB_MAX_DIM", ""), 4096, 64, 1<<30)
 }
 
 // clampDim 对齐 _clamp_dim（字符串入参走 Python int() 口径）。
@@ -263,32 +264,8 @@ func (s *Server) thumbVariantPath(path string, w, h *int, format string) string 
 	return filepath.Join(s.imageDir(), digest+tag+ext)
 }
 
-var thumbNameRe = regexp.MustCompile(`^[0-9a-f]{8,}(_[wh][0-9]+)+$`)
-
-// thumbSuffixRe 只校验去扩展名后的尾部尺寸后缀。库封面摘要本身含点
-// （<guid>.<rand8>），按首个点切分会把尺寸后缀连同摘要一起切掉，
-// 导致 isThumbVariant 恒为假（见 TestThumbDigestLibraryCover）。
-var thumbSuffixRe = regexp.MustCompile(`(_[wh][0-9]+)+$`)
-
-// thumbDigest 对齐 _thumb_digest。
-func thumbDigest(name string) (string, bool) {
-	ext := filepath.Ext(name)
-	if ext == "" {
-		return "", false
-	}
-	base := strings.TrimSuffix(name, ext)
-	if !thumbNameRe.MatchString(base) {
-		// 带点摘要（如库封面 <guid>.<rand8>_w600）：只认尾部尺寸后缀，
-		// 摘要取首个尺寸后缀之前。serveSized 只把服务端生成或校验过的
-		// 路径喂进来，尾部校验已足够区分变体与原图。
-		loc := thumbSuffixRe.FindStringIndex(base)
-		if loc == nil || loc[0] == 0 {
-			return "", false
-		}
-		return base[:loc[0]], true
-	}
-	return strings.SplitN(base, "_", 2)[0], true
-}
+// thumbDigest 委托 thumbname.Digest（批 13a 合一）。
+func thumbDigest(name string) (string, bool) { return thumbname.Digest(name) }
 
 // isThumbVariant 对齐 is_thumb_variant。
 func isThumbVariant(path string) bool {
@@ -367,7 +344,7 @@ func (s *Server) generateThumb(path, target string, width, height *int, format s
 	if err != nil {
 		return err
 	}
-	maxPixels := int64(envInt(s.cfg, "EMBY_THUMB_MAX_MEGAPIXELS", 25, 1, 1<<30)) * 1000000
+	maxPixels := int64(envx.Int(s.cfg.Get("EMBY_THUMB_MAX_MEGAPIXELS", ""), 25, 1, 1<<30)) * 1000000
 	if int64(cfg.Width)*int64(cfg.Height) > maxPixels {
 		return fmt.Errorf("image too large")
 	}

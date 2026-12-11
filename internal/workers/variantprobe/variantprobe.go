@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
@@ -39,59 +40,15 @@ type Config struct {
 	WindowHours      int     // VARIANT_AVAILABILITY_WINDOW_HOURS，默认 24，钳 [1,720]
 }
 
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-func envInt(cfg *config.Config, key string, def, lo, hi int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < lo {
-		v = lo
-	}
-	if hi > 0 && v > hi {
-		v = hi
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def, lo, hi float64) float64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			v = f
-		}
-	}
-	if v < lo {
-		v = lo
-	}
-	if hi > 0 && v > hi {
-		v = hi
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	return Config{
-		Enabled:          envFlag(cfg, "VARIANT_AVAILABILITY_PROBE_ENABLED", false),
-		IntervalSec:      envFloat(cfg, "VARIANT_AVAILABILITY_PROBE_INTERVAL_SEC", 300, 10, 86400),
-		FailureThreshold: envInt(cfg, "VARIANT_AVAILABILITY_FAILURE_THRESHOLD", 3, 1, 100),
-		TimeoutSec:       envFloat(cfg, "VARIANT_AVAILABILITY_PROBE_TIMEOUT_SEC", 10, 0.5, 120),
-		MaxTargets:       envInt(cfg, "VARIANT_AVAILABILITY_MAX_TARGETS_PER_CYCLE", 20, 1, 200),
-		WindowHours:      envInt(cfg, "VARIANT_AVAILABILITY_WINDOW_HOURS", 24, 1, 720),
+		Enabled:          envx.Flag(cfg.Get("VARIANT_AVAILABILITY_PROBE_ENABLED", ""), false),
+		IntervalSec:      envx.FloatRangeClampDef(cfg.Get("VARIANT_AVAILABILITY_PROBE_INTERVAL_SEC", ""), 300, 10, 86400),
+		FailureThreshold: envx.IntClampDef(cfg.Get("VARIANT_AVAILABILITY_FAILURE_THRESHOLD", ""), 3, 1, 100),
+		TimeoutSec:       envx.FloatRangeClampDef(cfg.Get("VARIANT_AVAILABILITY_PROBE_TIMEOUT_SEC", ""), 10, 0.5, 120),
+		MaxTargets:       envx.IntClampDef(cfg.Get("VARIANT_AVAILABILITY_MAX_TARGETS_PER_CYCLE", ""), 20, 1, 200),
+		WindowHours:      envx.IntClampDef(cfg.Get("VARIANT_AVAILABILITY_WINDOW_HOURS", ""), 24, 1, 720),
 	}
 }
 

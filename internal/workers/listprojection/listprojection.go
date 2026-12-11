@@ -19,12 +19,12 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -34,34 +34,6 @@ type Config struct {
 	RefreshSec  int    // LIST_PROJECTION_REFRESH_SEC，默认 120，钳 10-3600
 	MaxStaleSec int    // LIST_PROJECTION_MAX_STALE_SEC，默认 900，钳 60-86400
 	ImageDir    string // EMBY_IMAGE_DIR / EMBY_CACHE_DIR 派生（封面 tag 用）
-}
-
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
 }
 
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
@@ -75,9 +47,9 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		imageDir = filepath.Join(base, "images")
 	}
 	return Config{
-		Enabled:     envInt(cfg, "LIST_PROJECTION_ENABLED", 1, 0, 1) == 1,
-		RefreshSec:  envInt(cfg, "LIST_PROJECTION_REFRESH_SEC", 120, 10, 3600),
-		MaxStaleSec: envInt(cfg, "LIST_PROJECTION_MAX_STALE_SEC", 900, 60, 86400),
+		Enabled:     envx.IntClampDef(cfg.Get("LIST_PROJECTION_ENABLED", ""), 1, 0, 1) == 1,
+		RefreshSec:  envx.IntClampDef(cfg.Get("LIST_PROJECTION_REFRESH_SEC", ""), 120, 10, 3600),
+		MaxStaleSec: envx.IntClampDef(cfg.Get("LIST_PROJECTION_MAX_STALE_SEC", ""), 900, 60, 86400),
 		ImageDir:    imageDir,
 	}
 }

@@ -4,10 +4,10 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // randInt63n 是 math/rand/v2 的小包装（limiter.go 的抖动用）。
@@ -65,43 +65,10 @@ func (b *breaker) reset() {
 }
 
 func (b *breaker) refresh() {
-	b.enabled = envFlag(os.Getenv("PROVIDER_BREAKER_ENABLED"), true)
-	b.threshold = envIntRaw(os.Getenv("PROVIDER_BREAKER_THRESHOLD"), 3, 1, 100)
-	b.cooldown = time.Duration(envFloatRaw(os.Getenv("PROVIDER_BREAKER_COOLDOWN_SEC"), 60, 0) * float64(time.Second))
-	b.fastCooldown = time.Duration(envFloatRaw(os.Getenv("PROVIDER_BREAKER_FAST_SEC"), 60, 0) * float64(time.Second))
-}
-
-func envIntRaw(raw string, def, lo, hi int) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		v = lo
-	}
-	if hi > 0 && v > hi {
-		v = hi
-	}
-	return v
-}
-
-func envFloatRaw(raw string, def, lo float64) float64 {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		return lo
-	}
-	return v
+	b.enabled = envx.Flag(os.Getenv("PROVIDER_BREAKER_ENABLED"), true)
+	b.threshold = envx.IntClampDef(os.Getenv("PROVIDER_BREAKER_THRESHOLD"), 3, 1, 100)
+	b.cooldown = time.Duration(envx.FloatMin(os.Getenv("PROVIDER_BREAKER_COOLDOWN_SEC"), 60, 0) * float64(time.Second))
+	b.fastCooldown = time.Duration(envx.FloatMin(os.Getenv("PROVIDER_BREAKER_FAST_SEC"), 60, 0) * float64(time.Second))
 }
 
 func (b *breaker) stateFor(provider string) *providerState {

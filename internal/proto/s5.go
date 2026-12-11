@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -80,53 +82,12 @@ func tokenHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// stripNullsProto 对齐 api._strip_nulls（递归删 None 键、list 保留）。
-func stripNullsProto(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, e := range t {
-			if e == nil {
-				continue
-			}
-			out[k] = stripNullsProto(e)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, e := range t {
-			out[i] = stripNullsProto(e)
-		}
-		return out
-	case []map[string]any:
-		out := make([]any, len(t))
-		for i, e := range t {
-			out[i] = stripNullsProto(e)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
 func hideMediaPath() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("EMBY_HIDE_MEDIA_PATH")))
 	if v == "" {
 		v = "1"
 	}
 	return v != "0" && v != "false" && v != "no" && v != "off"
-}
-
-func envIntS5(name string, def int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	return v
 }
 
 // ---- 按需探测入队（probe_worker.maybe_enqueue） ------------------------------
@@ -163,14 +124,14 @@ func probeItemTypes() map[string]bool {
 }
 
 func probeMaxAttempts() int64 {
-	return int64(envIntS5("PROBE_MAX_ATTEMPTS", 3))
+	return int64(envx.IntPlain(os.Getenv("PROBE_MAX_ATTEMPTS"), 3))
 }
 
 // probeMaybeEnqueue 对齐 probe_worker.maybe_enqueue（吞异常、只写
 // emby_items 的 probe_* 列）。
 func (s *Server) probeMaybeEnqueue(ctx context.Context, it *s5Item) {
 	defer func() { _ = recover() }()
-	if !envOnS5("PROBE_ONDEMAND_ENABLED", true) {
+	if !envx.FlagPresentLookup("PROBE_ONDEMAND_ENABLED", true) {
 		return
 	}
 	var pr probeRow
@@ -511,7 +472,7 @@ func (s *Server) createPlaySession(ctx context.Context, user *readapi.User, it *
 // ---- 源健康（playback_source_health.py） -----------------------------------------
 
 func (s *Server) itemSourceAvailable(ctx context.Context, it *s5Item) bool {
-	if !envOnS5("LIBRARY_SOURCE_HEALTH_ENABLED", false) {
+	if !envx.FlagPresentLookup("LIBRARY_SOURCE_HEALTH_ENABLED", false) {
 		return true
 	}
 	// 试点范围（env 清单为空 = 全部在范围内）。
@@ -1433,7 +1394,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 			built = map[string]any{}
 		}
 		raw, _ := json.Marshal(built)
-		s.cacheSet(ctx, cacheKey, string(raw), envIntS5("PLAYBACKINFO_CACHE_TTL", 600), "")
+		s.cacheSet(ctx, cacheKey, string(raw), envx.IntPlain(os.Getenv("PLAYBACKINFO_CACHE_TTL"), 600), "")
 		var detached map[string]any
 		_ = json.Unmarshal(raw, &detached)
 		source = detached
@@ -1560,7 +1521,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 		payloadOut["ErrorCode"] = "NoCompatibleStream"
 		payloadOut["ErrorMessage"] = quotaError
 	}
-	writeJSON(w, http.StatusOK, stripNullsProto(payloadOut))
+	writeJSON(w, http.StatusOK, httpx.StripNulls(payloadOut))
 }
 
 // playbackInfoAlt 对齐 playback_info 的 alt 段（仅用户 Drive 副本的

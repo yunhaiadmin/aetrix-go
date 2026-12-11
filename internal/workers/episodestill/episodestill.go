@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
@@ -71,43 +72,6 @@ type RoundConfig struct {
 	Concurrency  int  // 默认 1，钳 [1,2]
 }
 
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def float64) float64 {
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			return f
-		}
-	}
-	return def
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	imageDir := strings.TrimSpace(cfg.Get("EMBY_IMAGE_DIR", ""))
@@ -119,11 +83,11 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		imageDir = filepath.Join(base, "images")
 	}
 	return Config{
-		LocalizeEnabled: envFlag(cfg, "EMBY_LOCALIZE_IMAGES", false),
+		LocalizeEnabled: envx.Flag(cfg.Get("EMBY_LOCALIZE_IMAGES", ""), false),
 		ImageDir:        imageDir,
 		FFmpegPath:      strings.TrimSpace(cfg.Get("EMBY_FFMPEG_PATH", "ffmpeg")),
-		PollSeconds:     envInt(cfg, "EPISODE_STILL_POLL_SEC", defaultPollSec, 10, 86400),
-		ForegroundSec:   envFloat(cfg, "FOREGROUND_ACTIVE_SECONDS", 60),
+		PollSeconds:     envx.IntClampDef(cfg.Get("EPISODE_STILL_POLL_SEC", ""), defaultPollSec, 10, 86400),
+		ForegroundSec:   envx.Float(cfg.Get("FOREGROUND_ACTIVE_SECONDS", ""), 60),
 	}
 }
 

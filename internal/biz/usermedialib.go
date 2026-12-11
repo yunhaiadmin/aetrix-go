@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 )
 
@@ -23,36 +23,14 @@ import (
 // 下一集藏起 / 热搜）＋ cover_mirror 的 /cdn/covers 出图口。
 // 鉴权与 portal 不同：本组用 get_current_user（仅门户 JWT）。
 
-// envIntPy 对齐 emby_server/env_util.env_int：空/非法回默认，
-// 给出上下界时钳制。
-func envIntPy(name string, def, lo, hi int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	if lo != 0 || hi != 0 {
-		if n < lo {
-			n = lo
-		}
-		if n > hi {
-			n = hi
-		}
-	}
-	return n
-}
-
 // 模块常量（Python import 期读 env；Go 包 init 同口径）。
 var (
-	homeSectionsEnabled           = envIntPy("HOME_SECTIONS_PROJECTION_ENABLED", 0, 0, 1)
-	itemCursorPaginationEnabled   = envIntPy("ITEM_CURSOR_PAGINATION_ENABLED", 0, 0, 1)
-	coverMirrorEnabled            = envIntPy("COVER_MIRROR_ENABLED", 0, 0, 1)
-	coverMirrorBorrowEnabled      = envIntPy("COVER_MIRROR_BORROW_ENABLED", 0, 0, 1)
-	libraryCoverBorrowEnabled     = envIntPy("LIBRARY_COVER_BORROW_ENABLED", 0, 0, 1)
-	itemSortProjectionMaxStaleSec = envIntPy("ITEM_SORT_PROJECTION_MAX_STALE_SEC", 900, 60, 86400)
+	homeSectionsEnabled           = envx.IntPy(os.Getenv("HOME_SECTIONS_PROJECTION_ENABLED"), 0, 0, 1)
+	itemCursorPaginationEnabled   = envx.IntPy(os.Getenv("ITEM_CURSOR_PAGINATION_ENABLED"), 0, 0, 1)
+	coverMirrorEnabled            = envx.IntPy(os.Getenv("COVER_MIRROR_ENABLED"), 0, 0, 1)
+	coverMirrorBorrowEnabled      = envx.IntPy(os.Getenv("COVER_MIRROR_BORROW_ENABLED"), 0, 0, 1)
+	libraryCoverBorrowEnabled     = envx.IntPy(os.Getenv("LIBRARY_COVER_BORROW_ENABLED"), 0, 0, 1)
+	itemSortProjectionMaxStaleSec = envx.IntPy(os.Getenv("ITEM_SORT_PROJECTION_MAX_STALE_SEC"), 900, 60, 86400)
 )
 
 // requirePortalUser 对齐 get_current_user 依赖（仅 JWT）。

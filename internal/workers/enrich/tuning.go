@@ -290,38 +290,3 @@ func (n NightConfig) InWindow(now time.Time) bool {
 	}
 	return mins >= n.Start || mins < n.End
 }
-
-// EnvFlag 读 env 布尔（Python 模块级 env 开关口径："0" 关、其余开）。
-func EnvFlag(name string, def bool) bool {
-	v := os.Getenv(name)
-	if v == "" {
-		return def
-	}
-	return v != "0"
-}
-
-// EnvInt 读 env 整数（非法回默认）。
-func EnvInt(name string, def int) int {
-	v := strings.TrimSpace(os.Getenv(name))
-	if v == "" {
-		return def
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-// EnvFloat 读 env 浮点（非法回默认）。
-func EnvFloat(name string, def float64) float64 {
-	v := strings.TrimSpace(os.Getenv(name))
-	if v == "" {
-		return def
-	}
-	f, err := strconv.ParseFloat(v, 64)
-	if err != nil {
-		return def
-	}
-	return f
-}

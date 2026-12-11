@@ -32,6 +32,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -137,67 +138,9 @@ type Server struct {
 func (s *Server) phase2On() bool { return s.gateShelf && s.gatePhase2 }
 func (s *Server) phase3On() bool { return s.gateShelf && s.gatePhase3 }
 
-// envFloat 对齐 emby_server/env_util.env_float：去空白后按
-// float 解析，空/非法回默认（nan/inf 按 Python float() 原样接受）。
-func envFloat(cfg *config.Config, name string, def float64) float64 {
-	raw := strings.TrimSpace(cfg.Get(name, ""))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	return v
-}
-
-// envIntLoose 对齐 play_sign 的 TOKEN_TTL_DAYS 读法：int(os.getenv)
-// 解析失败回默认（Python int() 允许数字间下划线，先剥下划线重试）。
-func envIntLoose(cfg *config.Config, name string, def int) int {
-	raw := strings.TrimSpace(cfg.Get(name, ""))
-	if raw == "" {
-		return def
-	}
-	if v, err := strconv.Atoi(raw); err == nil {
-		return v
-	}
-	if v, err := strconv.Atoi(strings.ReplaceAll(raw, "_", "")); err == nil {
-		return v
-	}
-	return def
-}
-
-// envInt 对齐 identity_gate 的 env 钳制读法：解析失败回默认，钳 [lo,hi]。
-func envInt(cfg *config.Config, name string, def, lo, hi int) int {
-	raw := strings.TrimSpace(cfg.Get(name, ""))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
-// envFlagDefault 对齐 MEDIA_SOFT_DELETE 等 env 真值读法（缺省由参数给）。
-func envFlag(cfg *config.Config, name string, def bool) bool {
-	raw := strings.TrimSpace(cfg.Get(name, ""))
-	if raw == "" {
-		return def
-	}
-	return truthy(raw)
-}
-
 // New 构建只读服务。pool 由调用方按 DATABASE_URL 建好（只读使用）。
 func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
-	softDelete := envFlag(cfg, "MEDIA_SOFT_DELETE", true)
+	softDelete := envx.FlagTruthyOnly(cfg.Get("MEDIA_SOFT_DELETE", ""), true)
 
 	// 繁简转换缺省为恒等函数（gocc 装不上时保持该退化口径）。
 	toSimplified := func(s string) string { return s }
@@ -233,7 +176,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	if sid == "" {
 		sid = "aetrix-emby-server"
 	}
-	tokenTTLdays := envIntLoose(cfg, "EMBY_TOKEN_TTL_DAYS", 30)
+	tokenTTLdays := envx.IntLoose(cfg.Get("EMBY_TOKEN_TTL_DAYS", ""), 30)
 	if tokenTTLdays < 1 {
 		tokenTTLdays = 1
 	}
@@ -241,14 +184,14 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		log:             slog.Default(),
 		store:           newStore(pool, softDelete),
 		softDelete:      softDelete,
-		gateShelf:       envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1,
-		gatePhase2:      envInt(cfg, "IDENTITY_SHELF_PHASE2_ENABLED", 1, 0, 1) == 1,
-		gatePhase3:      envInt(cfg, "IDENTITY_SHELF_PHASE3_ENABLED", 1, 0, 1) == 1,
+		gateShelf:       envx.Int(cfg.Get("IDENTITY_SHELF_GATE", ""), 1, 0, 1) == 1,
+		gatePhase2:      envx.Int(cfg.Get("IDENTITY_SHELF_PHASE2_ENABLED", ""), 1, 0, 1) == 1,
+		gatePhase3:      envx.Int(cfg.Get("IDENTITY_SHELF_PHASE3_ENABLED", ""), 1, 0, 1) == 1,
 		projLibs:        parseProjectionLibraries(cfg.Get("READAPI_PROJECTION_LIBRARIES", "")),
-		projMaxStaleSec: envInt(cfg, "ITEM_SORT_PROJECTION_MAX_STALE_SEC", 900, 60, 86400),
+		projMaxStaleSec: envx.Int(cfg.Get("ITEM_SORT_PROJECTION_MAX_STALE_SEC", ""), 900, 60, 86400),
 		toSimplified:    toSimplified,
 		toTraditional:   toTraditional,
-		thumbSem:        make(chan struct{}, envInt(cfg, "EMBY_THUMB_CONCURRENCY", 4, 1, 1<<30)),
+		thumbSem:        make(chan struct{}, envx.Int(cfg.Get("EMBY_THUMB_CONCURRENCY", ""), 4, 1, 1<<30)),
 		jwtSecret:       jwtSecret,
 		cfg:             cfg,
 		secret:          []byte(cfg.Get("SECRET_KEY", "")),
@@ -267,7 +210,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		facetLogos:  newTTLMap[string, map[string]string](libCoverTTL),
 		libEarliest: newTTLMap[int64, *time.Time](libEarliestTTL),
 
-		tokenTouchSeconds: envFloat(cfg, "EMBY_TOKEN_TOUCH_SECONDS", 60),
+		tokenTouchSeconds: envx.Float(cfg.Get("EMBY_TOKEN_TOUCH_SECONDS", ""), 60),
 		tokenTTLdays:      tokenTTLdays,
 		authCache:         newAuthPosCache(),
 		revokedJTI:        newRevokedSet(),

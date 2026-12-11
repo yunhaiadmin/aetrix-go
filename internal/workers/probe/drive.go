@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
 )
 
 // ------------------------------------------------------------ 凭据层接口
@@ -107,12 +109,6 @@ const driveListFields = "nextPageToken,files(id,name,mimeType,size,modifiedTime,
 // drivePinTokenMinRemaining 是单次列举钉住 SA 时 token 的最小剩余
 // 寿命（mount_drive._PIN_TOKEN_MIN_REMAINING）。
 const drivePinTokenMinRemaining = 1800.0
-
-// 分页护栏（drive_changes.DRIVE_PAGE_GUARD_MAX_PAGES / _MAX_ITEMS）。
-const (
-	drivePageGuardMaxPages = 1000
-	drivePageGuardMaxItems = 20000
-)
 
 // errPathDeadEnd 对应 mount_drive._PathDeadEnd（内部回溯信号）。
 var errPathDeadEnd = errors.New("probe: drive path dead end")
@@ -298,21 +294,6 @@ func (p *driveProvider) listPage(ctx context.Context, cred *driveCred, folderID,
 	return body, nil
 }
 
-// pageGuardReason 对应 drive_changes._page_guard_reason（只在还有
-// 下一页时调用）。reqToken 为 nil 表示首页请求（Python 的 None）。
-func pageGuardReason(pages, total int, reqToken *string, nextToken string) string {
-	if reqToken != nil && nextToken == *reqToken {
-		return "nextPageToken 卡住（与本页请求 token 相同）"
-	}
-	if pages >= drivePageGuardMaxPages {
-		return fmt.Sprintf("页数达到上限 %d", drivePageGuardMaxPages)
-	}
-	if total >= drivePageGuardMaxItems {
-		return fmt.Sprintf("条数达到上限 %d", drivePageGuardMaxItems)
-	}
-	return ""
-}
-
 // listAll 对应 DriveMount._list_all：钉住同一凭据分页拉完；失败
 // 一律 MountError，绝不吞成空页。
 func (p *driveProvider) listAll(ctx context.Context, folderID string) ([]map[string]any, error) {
@@ -352,12 +333,8 @@ func (p *driveProvider) listAll(ctx context.Context, folderID string) ([]map[str
 		if next == "" {
 			return items, nil
 		}
-		var reqToken *string
-		if pages > 0 || pageToken != "" {
-			reqToken = &pageToken
-		}
 		pages++
-		if reason := pageGuardReason(pages, len(items), reqToken, next); reason != "" {
+		if reason := drivechanges.PageGuardReason(pages, len(items), pageToken, next); reason != "" {
 			return nil, &MountError{Msg: fmt.Sprintf(
 				"列目录分页护栏停表（folder=%s）: %s", folderID, reason)}
 		}

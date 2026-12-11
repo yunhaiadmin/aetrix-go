@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/browseproj"
 )
@@ -33,10 +35,10 @@ import (
 var (
 	// identityShelfGate 对齐 identity_gate 的总门
 	// IDENTITY_SHELF_GATE（默认 1）。
-	identityShelfGate = envIntPy("IDENTITY_SHELF_GATE", 1, 0, 1) == 1
+	identityShelfGate = envx.IntPy(os.Getenv("IDENTITY_SHELF_GATE"), 1, 0, 1) == 1
 	// identityShelfPhase2 对齐 IDENTITY_SHELF_PHASE2_ENABLED
 	// （默认 1）：phase2 = 总门 AND 本开关。
-	identityShelfPhase2 = envIntPy("IDENTITY_SHELF_PHASE2_ENABLED", 1, 0, 1) == 1
+	identityShelfPhase2 = envx.IntPy(os.Getenv("IDENTITY_SHELF_PHASE2_ENABLED"), 1, 0, 1) == 1
 )
 
 // identityPhase2On 对齐 identity_gate.phase2_enabled()。
@@ -493,7 +495,7 @@ func scopeCondSQL(allowed map[int64]bool, alias string, argStart int) (string, [
 
 // itemArtworkOverrideEnabled 对齐 ITEM_ARTWORK_OVERRIDE_ENABLED
 // （media_library.py 与 api.py 同名 env，默认 0，进程级读一次）。
-var itemArtworkOverrideEnabled = envIntPy("ITEM_ARTWORK_OVERRIDE_ENABLED", 0, 0, 1) == 1
+var itemArtworkOverrideEnabled = envx.IntPy(os.Getenv("ITEM_ARTWORK_OVERRIDE_ENABLED"), 0, 0, 1) == 1
 
 // artworkOverrideURL 对齐 artwork override 的 URL 判定：覆盖行
 // 存在且 enabled、url 非空才返回该条目的图床 URL。
@@ -627,7 +629,7 @@ func (s *Server) embyBackendGate(w http.ResponseWriter, r *http.Request) bool {
 // 失败回退 Emby 令牌腿；全失败回 401「未提供认证凭证」。
 // 新鲜度校验失败按 Python 口径直接抛错（不回退令牌腿）。
 func (s *Server) embyUser(ctx context.Context, r *http.Request) (*webUser, *httpError) {
-	raw := strings.TrimSpace(strings.ReplaceAll(r.Header.Get("Authorization"), "Bearer ", ""))
+	raw := httpx.BearerReplaceAll(r)
 	if raw != "" {
 		if payload := s.jwtDecode(raw, "access"); payload != nil {
 			if uid, ok := pyIntLoose(payload["sub"]); ok {
@@ -792,7 +794,7 @@ const webPortalDeviceIDBiz = "aetrix-web-portal"
 // webTokenTTLDays 对齐 play_sign 的 EMBY_TOKEN_TTL_DAYS 口径
 // （默认 30、<1 钳 1，进程级读一次）。
 var webTokenTTLDays = func() int64 {
-	n := int64(envIntPy("EMBY_TOKEN_TTL_DAYS", 30, 0, 1<<62))
+	n := int64(envx.IntPy(os.Getenv("EMBY_TOKEN_TTL_DAYS"), 30, 0, 1<<62))
 	if n < 1 {
 		return 1
 	}

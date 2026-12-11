@@ -17,13 +17,12 @@ package subtitlescan
 import (
 	"context"
 	"log/slog"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -40,56 +39,15 @@ type Config struct {
 	RatePerSec  float64 // GO_WORKER_SUBTITLE_SCAN_RATE，默认 0=不限速
 }
 
-func envFlag(cfg *config.Config, key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(cfg.Get(key, "")))
-	if raw == "" {
-		return def
-	}
-	switch raw {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
-func envFloat(cfg *config.Config, key string, def, min float64) float64 {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil {
-			v = f
-		}
-	}
-	if v < min {
-		v = min
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	return Config{
-		Enabled:     envFlag(cfg, "SUBTITLE_SCAN_ENABLED", true),
-		IntervalSec: envFloat(cfg, "SUBTITLE_SCAN_INTERVAL_SEC", 43200, 3600),
-		BatchLimit:  envInt(cfg, "SUBTITLE_SCAN_BATCH_LIMIT", 10000, 100, 100000),
-		Concurrency: envInt(cfg, "GO_WORKER_SUBTITLE_SCAN_CONCURRENCY", 4, 1, 0),
-		PollSeconds: envInt(cfg, "GO_WORKER_SUBTITLE_SCAN_POLL_SEC", 43200, 1, 0),
-		RatePerSec:  envFloat(cfg, "GO_WORKER_SUBTITLE_SCAN_RATE", 0, 0),
+		Enabled:     envx.Flag(cfg.Get("SUBTITLE_SCAN_ENABLED", ""), true),
+		IntervalSec: envx.FloatMinClampDef(cfg.Get("SUBTITLE_SCAN_INTERVAL_SEC", ""), 43200, 3600),
+		BatchLimit:  envx.IntClampDef(cfg.Get("SUBTITLE_SCAN_BATCH_LIMIT", ""), 10000, 100, 100000),
+		Concurrency: envx.IntClampDef(cfg.Get("GO_WORKER_SUBTITLE_SCAN_CONCURRENCY", ""), 4, 1, 0),
+		PollSeconds: envx.IntClampDef(cfg.Get("GO_WORKER_SUBTITLE_SCAN_POLL_SEC", ""), 43200, 1, 0),
+		RatePerSec:  envx.FloatMinClampDef(cfg.Get("GO_WORKER_SUBTITLE_SCAN_RATE", ""), 0, 0),
 	}
 }
 

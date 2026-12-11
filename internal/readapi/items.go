@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/text/cases"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
@@ -470,7 +471,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 				}
 				switch {
 				case lib.IsVirtual:
-					if !envFlag(s.cfg, "ENABLE_VIRTUAL_LIBRARIES", true) || !lib.IsEnabled {
+					if !envx.FlagTruthyOnly(s.cfg.Get("ENABLE_VIRTUAL_LIBRARIES", ""), true) || !lib.IsEnabled {
 						return nil, &httpError{status: 404, detail: "Not found"}
 					}
 					platform := strings.TrimSpace(strVal(lib.Platform))
@@ -484,7 +485,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 						conds = append(conds, "i.id = -1")
 					}
 				case lib.Kind == "dynamic":
-					if !envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true) || !lib.IsEnabled {
+					if !envx.FlagTruthyOnly(s.cfg.Get("ENABLE_DYNAMIC_LIBRARIES", ""), true) || !lib.IsEnabled {
 						return nil, &httpError{status: 404, detail: "Not found"}
 					}
 					gen, err := s.currentGeneration(ctx, lib.ID)

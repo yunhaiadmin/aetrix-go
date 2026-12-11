@@ -12,35 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ---------------------------------------------------------------- env 口径
-
-func envInt(key string, def, lo, hi int) int {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
-func envFlag(key string, def bool) bool {
-	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
-	if raw == "" {
-		return def
-	}
-	return raw != "0" && raw != "false" && raw != "no" && raw != "off"
-}
 
 // Config 是 scanner.py 的模块级 env 常量集合（进程启动时读定，与 Python
 // import 时读定同口径；SCAN_FAST_SKIP 等运行时开关单独走函数）。
@@ -85,18 +61,18 @@ func LoadConfig() Config {
 		}
 	}
 	return Config{
-		BatchSize:       envInt("SCAN_BATCH", 400, 1, 100000),
+		BatchSize:       envx.Int(os.Getenv("SCAN_BATCH"), 400, 1, 100000),
 		Workers:         workers,
-		Layered:         envFlag("SCAN_LAYERED", true),
-		ForceRemote:     envFlag("SCAN_FORCE_REMOTE", false),
+		Layered:         envx.Flag(os.Getenv("SCAN_LAYERED"), true),
+		ForceRemote:     envx.Flag(os.Getenv("SCAN_FORCE_REMOTE"), false),
 		ProbeBackground: strings.EqualFold(strings.TrimSpace(os.Getenv("SCAN_PROBE_MODE")), "background"),
-		Incremental:     envFlag("SCAN_INCREMENTAL", true),
-		CleanupBatch:    envInt("SCAN_CLEANUP_BATCH", 5000, 20, 100000),
-		MissingGrace:    envInt("SCAN_MISSING_GRACE_SCANS", 3, 0, 1000),
-		RunKeep:         envInt("EMBY_SCAN_HISTORY", 20, 0, 10000),
-		SoftDelete:      envFlag("MEDIA_SOFT_DELETE_ENABLED", true),
-		SoftDeleteDays:  envInt("MEDIA_SOFT_DELETE_PURGE_DAYS", 30, 0, 3650),
-		PinyinSort:      envFlag("PINYIN_SORT_ENABLED", true),
+		Incremental:     envx.Flag(os.Getenv("SCAN_INCREMENTAL"), true),
+		CleanupBatch:    envx.Int(os.Getenv("SCAN_CLEANUP_BATCH"), 5000, 20, 100000),
+		MissingGrace:    envx.Int(os.Getenv("SCAN_MISSING_GRACE_SCANS"), 3, 0, 1000),
+		RunKeep:         envx.Int(os.Getenv("EMBY_SCAN_HISTORY"), 20, 0, 10000),
+		SoftDelete:      envx.Flag(os.Getenv("MEDIA_SOFT_DELETE_ENABLED"), true),
+		SoftDeleteDays:  envx.Int(os.Getenv("MEDIA_SOFT_DELETE_PURGE_DAYS"), 30, 0, 3650),
+		PinyinSort:      envx.Flag(os.Getenv("PINYIN_SORT_ENABLED"), true),
 	}
 }
 
@@ -106,42 +82,30 @@ func (c Config) DirRecheckAfter() time.Duration { return DirRecheckAfter() }
 // SnapshotsEnabled 方法形态（prepare 的 c.Cfg.SnapshotsEnabled() 调用）。
 func (c Config) SnapshotsEnabled() bool { return SnapshotsEnabled() }
 
-func envFloat(key string, def float64) float64 {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	return v
-}
-
 // 运行时开关（Python 每次调用读 env，Go 同口径）。
 
 // FastSkipEnabled 对应 _fast_skip_enabled（SCAN_FAST_SKIP 默认开）。
-func FastSkipEnabled() bool { return envFlag("SCAN_FAST_SKIP", true) }
+func FastSkipEnabled() bool { return envx.Flag(os.Getenv("SCAN_FAST_SKIP"), true) }
 
 // DirDueEnabled 对应 _dir_due_enabled（SCAN_DIR_DUE 默认开）。
-func DirDueEnabled() bool { return envFlag("SCAN_DIR_DUE", true) }
+func DirDueEnabled() bool { return envx.Flag(os.Getenv("SCAN_DIR_DUE"), true) }
 
 // SnapshotsEnabled 对应 scan_snapshots.snapshots_enabled
 // （SCAN_SOURCE_SNAPSHOT_ENABLED，默认开，运行时读 env）。
-func SnapshotsEnabled() bool { return envFlag("SCAN_SOURCE_SNAPSHOT_ENABLED", true) }
+func SnapshotsEnabled() bool { return envx.Flag(os.Getenv("SCAN_SOURCE_SNAPSHOT_ENABLED"), true) }
 
 // FullWalkLowFreqEnabled 对应 _full_walk_low_freq_enabled（默认开）。
-func FullWalkLowFreqEnabled() bool { return envFlag("SCAN_FULL_WALK_LOW_FREQ", true) }
+func FullWalkLowFreqEnabled() bool { return envx.Flag(os.Getenv("SCAN_FULL_WALK_LOW_FREQ"), true) }
 
 // DirRecheckAfter 对应 _dir_recheck_after（SCAN_DIR_RECHECK_SEC
 // 默认 86400 秒，钳 300～2592000）。
 func DirRecheckAfter() time.Duration {
-	return time.Duration(envInt("SCAN_DIR_RECHECK_SEC", 86400, 300, 2592000)) * time.Second
+	return time.Duration(envx.Int(os.Getenv("SCAN_DIR_RECHECK_SEC"), 86400, 300, 2592000)) * time.Second
 }
 
 // FullWalkReconcileAfter 对应 _full_walk_reconcile_after（默认 7 天，钳 1h～90d）。
 func FullWalkReconcileAfter() time.Duration {
-	return time.Duration(envInt("SCAN_FULL_WALK_RECONCILE_SEC", 7*86400, 3600, 90*86400)) * time.Second
+	return time.Duration(envx.Int(os.Getenv("SCAN_FULL_WALK_RECONCILE_SEC"), 7*86400, 3600, 90*86400)) * time.Second
 }
 
 // ---------------------------------------------------------------- 库与快照

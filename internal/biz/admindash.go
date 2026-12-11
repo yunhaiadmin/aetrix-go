@@ -22,6 +22,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ---------- 端点 ----------
@@ -155,7 +158,7 @@ func (s *Server) dashOverviewPart(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	dayStart := todayStartUTCNaive()
+	dayStart := clockutil.TodayStartUTCNaive()
 	todayNew, err := count(`SELECT count(*) FROM emby_items
 		WHERE date_added >= $1 AND date_added < $2
 		AND deleted_at IS NULL AND merged_into_id IS NULL`,
@@ -185,7 +188,7 @@ func (s *Server) dashOverviewPart(ctx context.Context) (any, error) {
 // ---------- playback part（admin.py get_playback_stats） ----------
 
 func (s *Server) dashPlaybackPart(ctx context.Context) (any, error) {
-	dayStart := todayStartUTCNaive()
+	dayStart := clockutil.TodayStartUTCNaive()
 	weekStart := dayStart.AddDate(0, 0, -6)
 	var todayPlays, todayUsers int64
 	if err := s.pool.QueryRow(ctx,
@@ -468,7 +471,7 @@ func (s *Server) dashEconomyPart(ctx context.Context) (any, error) {
 		`SELECT COALESCE(sum(amount),0) FROM subscription_orders WHERE status='paid'`).Scan(&revenue); err != nil {
 		return nil, err
 	}
-	dayStart := todayStartUTCNaive()
+	dayStart := clockutil.TodayStartUTCNaive()
 	var todayPaid int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM subscription_orders
@@ -1161,7 +1164,7 @@ func (s *Server) probeStatusSnapshot(ctx context.Context, light bool) *PyObj {
 			 AND deleted_at IS NULL`, now).Scan(&retrying); err != nil {
 			s.log.Warn("probe retrying count read failed", "error", err)
 		}
-		ttl := envFloatOr("PROBE_CLAIM_TTL_SEC", 900, 30)
+		ttl := envx.FloatMin(os.Getenv("PROBE_CLAIM_TTL_SEC"), 900, 30)
 		cut := now.Add(-time.Duration(ttl) * time.Second)
 		if err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM emby_items
@@ -1192,7 +1195,7 @@ func (s *Server) probeStatusSnapshot(ctx context.Context, light bool) *PyObj {
 		rate = pyFloatOf(rtObj.Vals["rate_per_min"])
 	}
 	out := newPyObj()
-	out.Set("enabled", envFlagDefault("PROBE_ONDEMAND_ENABLED", "1"))
+	out.Set("enabled", envx.FlagDefaultStr(os.Getenv("PROBE_ONDEMAND_ENABLED"), "1"))
 	out.Set("paused", paused)
 	countsObj := newPyObj()
 	keys := make([]string, 0, len(counts))
@@ -1220,57 +1223,6 @@ func (s *Server) probeStatusSnapshot(ctx context.Context, light bool) *PyObj {
 		out.Set("eta_hours", nil)
 	}
 	return out
-}
-
-func envFlagDefault(name, def string) bool {
-	v := os.Getenv(name)
-	if v == "" {
-		v = def
-	}
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "0", "false", "no", "off":
-		return false
-	}
-	return true
-}
-
-func envFloatOr(name string, def, min float64) float64 {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	if f < min {
-		return min
-	}
-	return f
-}
-
-func envIntOrObs(name string, def int64) int64 {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return def
-	}
-	return v
-}
-
-func envFloatObs(name string, def float64) float64 {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	return f
 }
 
 // enrichWorkerSnapshot 对齐 health_report._enrich_worker_snapshot：
@@ -1421,7 +1373,7 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 		m := newPyObj()
 		m.Set("disk_free_percent", pyNumOfFloat(pct))
 		p.metrics = m
-		warnAt := envFloatObs("OBS_DISK_FREE_WARN", 15.0)
+		warnAt := envx.Float(os.Getenv("OBS_DISK_FREE_WARN"), 15.0)
 		if pct < warnAt {
 			p.status = "warn"
 			p.message = fmt.Sprintf("磁盘余量偏低（%.0f%% 剩余）", pct)
@@ -1475,7 +1427,7 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 			case len(openBreakers) > 0:
 				p.status = "warn"
 				p.message = "熔断中的挂载：" + strings.Join(openBreakers, "、")
-			case pendingReady >= envIntOrObs("OBS_PROBE_QUEUE_WARN", 1000):
+			case pendingReady >= envx.Int64Plain(os.Getenv("OBS_PROBE_QUEUE_WARN"), 1000):
 				p.status = "warn"
 				p.message = fmt.Sprintf("探测队列堆积 %d 条", pendingReady)
 			default:
@@ -1510,7 +1462,7 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 			}
 		}
 		backlog := counts["pending"] + counts["enriching"]
-		if backlog >= envIntOrObs("OBS_ENRICH_BACKLOG_WARN", 500) {
+		if backlog >= envx.Int64Plain(os.Getenv("OBS_ENRICH_BACKLOG_WARN"), 500) {
 			p.status = "warn"
 			p.message = fmt.Sprintf("补全队列积压 %d 条", backlog)
 		} else {

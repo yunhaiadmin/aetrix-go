@@ -17,9 +17,9 @@ import (
 // folder id BFS 的合并命名空间枚举（walk_media_merged）。
 
 const (
-	driveFolderMime = "application/vnd.google-apps.folder"
-	driveListFields = "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed,md5Checksum,headRevisionId,version)"
-	drivePageSize   = "1000"
+	driveFolderMime      = "application/vnd.google-apps.folder"
+	driveListFields      = "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed,md5Checksum,headRevisionId,version)"
+	drivePageSize        = "1000"
 	pinTokenMinRemaining = 1800.0
 )
 
@@ -236,26 +236,11 @@ func (p *driveProvider) listAll(ctx context.Context, folderID string) ([]map[str
 			return items, nil
 		}
 		pages++
-		if reason := pageGuardReason(pages, len(items), pageToken, next); reason != "" {
+		if reason := drivechanges.PageGuardReason(pages, len(items), pageToken, next); reason != "" {
 			return nil, newMountError("列目录分页护栏停表（folder=%s）: %s", folderID, reason)
 		}
 		pageToken = next
 	}
-}
-
-// pageGuardReason 复刻 drive_changes._page_guard_reason（与
-// drivechanges 包内同口径，此处按挂载面再实现一份小函数）。
-func pageGuardReason(pages, total int, requestToken, nextToken string) string {
-	if nextToken == requestToken {
-		return "nextPageToken 卡住（与本页请求 token 相同）"
-	}
-	if pages >= drivechanges.GuardMaxPages {
-		return fmt.Sprintf("页数达到上限 %d", drivechanges.GuardMaxPages)
-	}
-	if total >= drivechanges.GuardMaxItems {
-		return fmt.Sprintf("条数达到上限 %d", drivechanges.GuardMaxItems)
-	}
-	return ""
 }
 
 // entriesOf 对应 _entries_of。
@@ -454,11 +439,11 @@ func (p *driveProvider) ListDir(ctx context.Context, rel string) ([]mountEntry, 
 }
 
 type driveFile struct {
-	rel   string
-	name  string
-	size  int64
-	modTS float64
-	bkey  []string
+	rel    string
+	name   string
+	size   int64
+	modTS  float64
+	bkey   []string
 	fileID string
 }
 

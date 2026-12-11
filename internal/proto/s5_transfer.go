@@ -15,28 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ---- 基础口径 ----------------------------------------------------------
-
-// envOnS5 对齐 transfer_variant._env_on：值不在
-// {0,false,no,off,""} 即开（缺省由 def 给出）。
-func envOnS5(name string, def bool) bool {
-	raw, ok := os.LookupEnv(name)
-	v := raw
-	if !ok {
-		if def {
-			v = "1"
-		} else {
-			v = "0"
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "0", "false", "no", "off", "":
-		return false
-	}
-	return true
-}
 
 // sysConfigBool 对齐 transfer_variant._system_config_bool（store 热读）。
 func (s *Server) sysConfigBool(ctx context.Context, key string, def bool) bool {
@@ -71,7 +54,7 @@ func clampI64(v, lo, hi int64) int64 {
 }
 
 func (s *Server) transferMasterEnabled() bool {
-	return envOnS5("TRANSFER_VARIANT_ENABLED", false)
+	return envx.FlagPresentLookup("TRANSFER_VARIANT_ENABLED", false)
 }
 
 func (s *Server) crossProviderEnabled(ctx context.Context) bool {

@@ -13,19 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
-// Querier 抽象 pgxpool.Pool 与 pgx.Tx。
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
+// Querier 是 dbx.Querier 的别名（批 13a 合一）。
+type Querier = dbx.Querier
 
 // Pusher 是 WebSocket 实时推送面（websocket.manager 的 Go 形态由
 // 组合根注入；nil 时只落库不推送，与 Python 无连接时同结果）。

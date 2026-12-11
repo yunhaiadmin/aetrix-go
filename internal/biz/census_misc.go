@@ -26,6 +26,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 	"github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -113,7 +115,7 @@ func apiKeyAllowedScopes() []string {
 // apiKeyMaxExpireDays 对齐 max_expire_days：env
 // API_KEY_MAX_EXPIRE_DAYS，默认 3650、下限 1。
 func apiKeyMaxExpireDays() int64 {
-	v := envIntBiz("API_KEY_MAX_EXPIRE_DAYS", 3650)
+	v := envx.Int64FloatFallback(os.Getenv("API_KEY_MAX_EXPIRE_DAYS"), 3650)
 	if v < 1 {
 		v = 1
 	}
@@ -1371,7 +1373,7 @@ func (s *Server) homeMediaSeek(ctx context.Context, userID int64) (any, error) {
 	if err := s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM movie_requests
 		 WHERE user_id = $1 AND created_at >= $2`,
-		userID, todayStartUTCNaive()).Scan(&used); err != nil {
+		userID, clockutil.TodayStartUTCNaive()).Scan(&used); err != nil {
 		return nil, err
 	}
 	limit := s.seekHandlers().S.DailyLimit(ctx, s.pool)

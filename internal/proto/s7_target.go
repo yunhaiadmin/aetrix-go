@@ -27,6 +27,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/errutil"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -258,8 +260,7 @@ func pyOSErrorText(err error) string {
 }
 
 func errnoOf(err error) int {
-	type syscallErr interface{ Errno() uintptr }
-	var se syscallErr
+	var se errutil.Errnoer
 	if errors.As(err, &se) {
 		return int(se.Errno())
 	}
@@ -716,7 +717,7 @@ type resolveCacheEntry struct {
 	target  playTarget
 }
 
-var resolveCacheTTL = envIntOrDefault("RESOLVE_TARGET_CACHE_TTL_SEC", 600, 0, 3600)
+var resolveCacheTTL = envx.Int(os.Getenv("RESOLVE_TARGET_CACHE_TTL_SEC"), 600, 0, 3600)
 
 type s7ResolveCache struct {
 	mu      sync.Mutex
@@ -1326,22 +1327,4 @@ func base64StdEncode(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func envIntOrDefault(name string, def, min, max int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	if v < min {
-		return min
-	}
-	if v > max {
-		return max
-	}
-	return v
 }

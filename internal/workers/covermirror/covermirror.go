@@ -30,11 +30,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
@@ -58,22 +58,6 @@ type Config struct {
 	ImageDir    string // EMBY_IMAGE_DIR / EMBY_CACHE_DIR 派生
 }
 
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	imageDir := strings.TrimSpace(cfg.Get("EMBY_IMAGE_DIR", ""))
@@ -85,9 +69,9 @@ func ConfigFromEnv(cfg *config.Config) Config {
 		imageDir = filepath.Join(base, "images")
 	}
 	return Config{
-		Enabled:     envInt(cfg, "COVER_MIRROR_ENABLED", 0, 0, 1) == 1,
-		RetryMax:    envInt(cfg, "COVER_MIRROR_RETRY_MAX", 3, 0, 10),
-		Concurrency: envInt(cfg, "COVER_MIRROR_WORKER_CONCURRENCY", 1, 1, 4),
+		Enabled:     envx.IntClampDef(cfg.Get("COVER_MIRROR_ENABLED", ""), 0, 0, 1) == 1,
+		RetryMax:    envx.IntClampDef(cfg.Get("COVER_MIRROR_RETRY_MAX", ""), 3, 0, 10),
+		Concurrency: envx.IntClampDef(cfg.Get("COVER_MIRROR_WORKER_CONCURRENCY", ""), 1, 1, 4),
 		ImageDir:    imageDir,
 	}
 }

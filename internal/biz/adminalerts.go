@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -35,33 +36,6 @@ func alertIsTruthy(v string) bool {
 		return false
 	}
 	return true
-}
-
-func envIntBiz(key string, def int64) int64 {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return def
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-	if err != nil {
-		if f, ferr := strconv.ParseFloat(strings.TrimSpace(raw), 64); ferr == nil {
-			return int64(f)
-		}
-		return def
-	}
-	return n
-}
-
-func envFloatBiz(key string, def float64) float64 {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return def
-	}
-	f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-	if err != nil {
-		return def
-	}
-	return f
 }
 
 func (s *Server) alertConfigDirect(ctx context.Context, key string) string {
@@ -89,7 +63,7 @@ func (s *Server) alertEnabled(ctx context.Context) bool {
 }
 
 func (s *Server) alertCurrentInterval(ctx context.Context) int64 {
-	interval := envIntBiz("ALERT_CHECK_INTERVAL_SEC", 600)
+	interval := envx.Int64FloatFallback(os.Getenv("ALERT_CHECK_INTERVAL_SEC"), 600)
 	if rowVal := s.alertConfigDirect(ctx, "alert_check_interval_sec"); strings.TrimSpace(rowVal) != "" {
 		if f, err := strconv.ParseFloat(strings.TrimSpace(rowVal), 64); err == nil {
 			interval = int64(f)
@@ -113,12 +87,12 @@ type alertRuleDefault struct {
 
 func alertDefaultRules() map[string]alertRuleDefault {
 	return map[string]alertRuleDefault{
-		"probe_queue_high": {"探测队列堆积", float64(envIntBiz("ALERT_PROBE_QUEUE_HIGH", 5000)), "warning", 21600},
-		"enrich_stalled":   {"补全停滞", float64(envIntBiz("ALERT_ENRICH_IDLE_SEC", 7200)), "warning", 21600},
-		"disk_full":        {"磁盘空间不足", envFloatBiz("ALERT_DISK_FREE_PCT", 10.0), "critical", 86400},
+		"probe_queue_high": {"探测队列堆积", float64(envx.Int64FloatFallback(os.Getenv("ALERT_PROBE_QUEUE_HIGH"), 5000)), "warning", 21600},
+		"enrich_stalled":   {"补全停滞", float64(envx.Int64FloatFallback(os.Getenv("ALERT_ENRICH_IDLE_SEC"), 7200)), "warning", 21600},
+		"disk_full":        {"磁盘空间不足", envx.Float(os.Getenv("ALERT_DISK_FREE_PCT"), 10.0), "critical", 86400},
 		"sa_quota_low":     {"SA 配额告警", 0, "warning", 3600},
 		"scan_failed":      {"扫描失败", 0, "warning", 21600},
-		"api_error_high":   {"API 错误率过高", envFloatBiz("ALERT_API_ERROR_RATIO", 0.05), "warning", 3600},
+		"api_error_high":   {"API 错误率过高", envx.Float(os.Getenv("ALERT_API_ERROR_RATIO"), 0.05), "warning", 3600},
 	}
 }
 

@@ -8,8 +8,10 @@ package enrich
 import (
 	"context"
 	"log/slog"
+	"os"
 	"strings"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -200,7 +202,7 @@ func (e *Env) FetchPre(ctx context.Context, it *Item, sc *ScanContext, sf *ScanF
 		}
 	} else if kind == "episode" && it.Str("upstream_source_id") != "" {
 		// 上游托管单集无本地文件：父级具备继承条件时同纯继承语义。
-		if EnvFlag("ENRICH_UPSTREAM_EPISODE_INHERIT", true) && inherit != nil {
+		if envx.FlagZeroOnly(os.Getenv("ENRICH_UPSTREAM_EPISODE_INHERIT"), true) && inherit != nil {
 			f.PureInherit = true
 			e.noteStage("enrich_pure_inherit", 1)
 			if err := e.fetchEpisodeTMDB(ctx, it, inherit, f); err != nil {

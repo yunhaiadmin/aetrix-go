@@ -58,11 +58,11 @@ func New(cfg Config, store Store, drive DriveClient, enq Enqueuer, log *slog.Log
 	}
 }
 
-func (r *Runner) Name() string                { return "drive_changes" }
+func (r *Runner) Name() string { return "drive_changes" }
 
 // Running 报告守护循环是否在跑（change_watcher 的
 // _drive_changes_active 同进程等价）。
-func (r *Runner) Running() bool { return r.running.Load() }
+func (r *Runner) Running() bool               { return r.running.Load() }
 func (r *Runner) Counters() *workers.Counters { return r.counters }
 
 func (r *Runner) now() time.Time { return r.cfg.Now() }
@@ -468,7 +468,7 @@ func (r *Runner) listChanges(ctx context.Context, pageToken, driveID string) ([]
 			}
 		}
 		if nextPtr != nil {
-			if reason := pageGuardReason(pages, len(all), requestToken, *nextPtr); reason != "" {
+			if reason := PageGuardReason(pages, len(all), requestToken, *nextPtr); reason != "" {
 				r.log.Error("Drive Changes: list_changes 分页护栏停表（page token 不推进，下轮重放）",
 					"drive", driveID, "reason", reason, "pages", pages, "total", len(all))
 				return nil, "", &pageGuardError{msg: fmt.Sprintf(

@@ -41,6 +41,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/scan"
 	seeksvc "github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -3281,15 +3282,6 @@ func thumbWidthsBiz() []int {
 	return out
 }
 
-// envFlagBiz 对齐 image_store._env_flag（缺省由 def 决定）。
-func envFlagBiz(key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	if raw == "" {
-		return def
-	}
-	return raw != "0" && raw != "false" && raw != "no" && raw != "off"
-}
-
 // configIntBiz 读 system_configs 整数（坏值回 0，与 store 口径一致）。
 func (s *Server) configIntBiz(ctx context.Context, key string) int64 {
 	raw := s.cfgFresh(ctx, key, "")
@@ -3321,7 +3313,7 @@ func (s *Server) hThumbsStatus(w http.ResponseWriter, r *http.Request, _ map[str
 	out.Set("pil", true)
 	out.Set("vips", false)
 	out.Set("engine", "go:image+x/image+gen2brain/webp")
-	out.Set("enabled", envFlagBiz("EMBY_LOCALIZE_IMAGES", false))
+	out.Set("enabled", envx.Flag(os.Getenv("EMBY_LOCALIZE_IMAGES"), false))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -3369,7 +3361,7 @@ func (s *Server) hWebpStatus(w http.ResponseWriter, r *http.Request, _ map[strin
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("last_id", PyNum{Raw: itoa64(s.configIntBiz(ctx, "webp_backfill_last_id"))})
-	out.Set("enabled", envFlagBiz("EMBY_IMAGE_WEBP_BACKFILL", false))
+	out.Set("enabled", envx.Flag(os.Getenv("EMBY_IMAGE_WEBP_BACKFILL"), false))
 	out.Set("pil", true)
 	out.Set("quality", PyNum{Raw: itoa(quality)})
 	writeJSON(w, http.StatusOK, out)

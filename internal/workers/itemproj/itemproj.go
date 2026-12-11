@@ -25,11 +25,10 @@ package itemproj
 import (
 	"context"
 	"log/slog"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 )
@@ -46,29 +45,13 @@ type Config struct {
 	ShelfGate bool
 }
 
-func envInt(cfg *config.Config, key string, def, min, max int) int {
-	v := def
-	if raw := strings.TrimSpace(cfg.Get(key, "")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			v = n
-		}
-	}
-	if v < min {
-		v = min
-	}
-	if max > 0 && v > max {
-		v = max
-	}
-	return v
-}
-
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
 func ConfigFromEnv(cfg *config.Config) Config {
 	return Config{
-		Enabled:     envInt(cfg, "ITEM_CURSOR_PAGINATION_ENABLED", 0, 0, 1) == 1,
-		RefreshSec:  envInt(cfg, "ITEM_SORT_PROJECTION_REFRESH_SEC", 300, 10, 3600),
-		MaxStaleSec: envInt(cfg, "ITEM_SORT_PROJECTION_MAX_STALE_SEC", 900, 60, 86400),
-		ShelfGate:   envInt(cfg, "IDENTITY_SHELF_GATE", 1, 0, 1) == 1,
+		Enabled:     envx.IntClampDef(cfg.Get("ITEM_CURSOR_PAGINATION_ENABLED", ""), 0, 0, 1) == 1,
+		RefreshSec:  envx.IntClampDef(cfg.Get("ITEM_SORT_PROJECTION_REFRESH_SEC", ""), 300, 10, 3600),
+		MaxStaleSec: envx.IntClampDef(cfg.Get("ITEM_SORT_PROJECTION_MAX_STALE_SEC", ""), 900, 60, 86400),
+		ShelfGate:   envx.IntClampDef(cfg.Get("IDENTITY_SHELF_GATE", ""), 1, 0, 1) == 1,
 	}
 }
 

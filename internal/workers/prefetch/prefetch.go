@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
@@ -69,29 +70,11 @@ func ConfigFromEnv(cfg *config.Config) Config {
 	if c.ProtoURL == "" {
 		c.ProtoURL = "http://aetrix-go-proto:18083"
 	}
-	c.IntervalSec = envFloat(cfg, "PREFETCH_INTERVAL_SEC", 900, 60, 86400)
-	c.Batch = int(envFloat(cfg, "PREFETCH_BATCH", 40, 1, 500))
-	c.BusyPlays5Min = int(envFloat(cfg, "PREFETCH_BUSY_PLAYS_5MIN", 5, 0, 100000))
-	c.LoadRatio = envFloat(cfg, "PREFETCH_LOAD_RATIO", 0.7, 0.05, 10)
+	c.IntervalSec = envx.FloatRange(cfg.Get("PREFETCH_INTERVAL_SEC", ""), 900, 60, 86400)
+	c.Batch = int(envx.FloatRange(cfg.Get("PREFETCH_BATCH", ""), 40, 1, 500))
+	c.BusyPlays5Min = int(envx.FloatRange(cfg.Get("PREFETCH_BUSY_PLAYS_5MIN", ""), 5, 0, 100000))
+	c.LoadRatio = envx.FloatRange(cfg.Get("PREFETCH_LOAD_RATIO", ""), 0.7, 0.05, 10)
 	return c
-}
-
-func envFloat(cfg *config.Config, key string, def, min, max float64) float64 {
-	raw := strings.TrimSpace(cfg.Get(key, ""))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return def
-	}
-	if v < min {
-		return min
-	}
-	if v > max {
-		return max
-	}
-	return v
 }
 
 // Candidate 是一条待预取候选（段号口径与 relay.SegmentSize 同义）。

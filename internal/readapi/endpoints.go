@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // 本文件对齐 api.py 的 Views、条目详情、Resume、Latest、NextUp、
@@ -44,7 +46,7 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 	// 排序底，计算在 library_settings.go 一处；用户存序在
 	// 其上叠加（见下方生效排序），不再有第二套排序机制。
 	libs = canonicalLibraryOrder(libs)
-	virtualOn := envFlag(s.cfg, "ENABLE_VIRTUAL_LIBRARIES", true)
+	virtualOn := envx.FlagTruthyOnly(s.cfg.Get("ENABLE_VIRTUAL_LIBRARIES", ""), true)
 	allowed := s.effectiveIDsSafe(ctx, user)
 	// created_at 为空的库：库内最早 movie/series 的 date_added。
 	// 该聚合贵且极稳，走进程内缓存（规格 §20.2）：先取缓存命中，
@@ -84,7 +86,7 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 	// 可见库先过滤定序；每库的封面派生与条目计数（贵、互相独立）
 	// 有界并发扇出，结果按原顺序汇合（规格 §20.1/§20.2）。
 	var visible []viewLib
-	dynamicOn := envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true)
+	dynamicOn := envx.FlagTruthyOnly(s.cfg.Get("ENABLE_DYNAMIC_LIBRARIES", ""), true)
 	for _, lib := range libs {
 		if allowed != nil && !allowed[lib.ID] {
 			continue
@@ -449,7 +451,7 @@ func (s *Server) handleLatest(w http.ResponseWriter, r *http.Request, params map
 		return
 	}
 	limit := qlimit(r, 16, 200)
-	dynamicOn := envFlag(s.cfg, "ENABLE_DYNAMIC_LIBRARIES", true)
+	dynamicOn := envx.FlagTruthyOnly(s.cfg.Get("ENABLE_DYNAMIC_LIBRARIES", ""), true)
 	var parent *Library
 	var gen int64
 	if parentID := qget(r, "ParentId"); parentID != "" {

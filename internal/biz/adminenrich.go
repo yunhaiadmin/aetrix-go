@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
 // ---- tuning（_ENRICH_TUNING_SPECS） ----
@@ -211,8 +213,8 @@ func dbPoolConfig() *PyObj {
 	if os.Getenv("AETRIX_ROLE") == "api" {
 		roleDefault = 45
 	}
-	poolSize := envIntOr("DB_POOL_SIZE", roleDefault, 1)
-	maxOverflow := envIntOr("DB_MAX_OVERFLOW", 10, 0)
+	poolSize := envx.Int64Min(os.Getenv("DB_POOL_SIZE"), roleDefault, 1)
+	maxOverflow := envx.Int64Min(os.Getenv("DB_MAX_OVERFLOW"), 10, 0)
 	dbType := os.Getenv("DATABASE_TYPE")
 	if dbType == "" {
 		dbType = "postgresql"
@@ -225,22 +227,6 @@ func dbPoolConfig() *PyObj {
 		withKV("default", roleDefault).
 		withKV("database_type", dbType).
 		withKV("restart_required", true)
-}
-
-// envIntOr 对齐 env_int(name, def, min)：解析失败回默认、下限钳制。
-func envIntOr(name string, def, min int64) int64 {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return def
-	}
-	if v < min {
-		return min
-	}
-	return v
 }
 
 // ---- 夜间窗口 / 单集分项 ----

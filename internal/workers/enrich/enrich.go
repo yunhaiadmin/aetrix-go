@@ -8,8 +8,10 @@ package enrich
 import (
 	"context"
 	"log/slog"
+	"os"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -115,8 +117,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 func (r *Runner) Run(ctx context.Context) error {
 	r.startup(ctx)
 	go func() {
-		interval := time.Duration(EnvInt(
-			"ENRICH_JANITOR_INTERVAL_SEC", 60)) * time.Second
+		interval := time.Duration(envx.IntPlain(os.Getenv("ENRICH_JANITOR_INTERVAL_SEC"), 60)) * time.Second
 		if interval <= 0 {
 			interval = 60 * time.Second
 		}

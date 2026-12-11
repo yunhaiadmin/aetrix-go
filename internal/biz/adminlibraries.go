@@ -41,18 +41,6 @@ func isoFullOrNil(t *time.Time) any {
 	return isoFull(t)
 }
 
-// todayStartUTCNaive 对齐 panel._today_start_utc_naive：上海自然日
-// 00:00 换算成 UTC naive 帧。
-func todayStartUTCNaive() time.Time {
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		loc = time.UTC
-	}
-	now := time.Now().In(loc)
-	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	return start.UTC()
-}
-
 // shanghaiNowNaive 对齐 datetime.now(ZoneInfo("Asia/Shanghai")) 去 tz。
 func shanghaiNowNaive() time.Time {
 	loc, err := time.LoadLocation("Asia/Shanghai")
