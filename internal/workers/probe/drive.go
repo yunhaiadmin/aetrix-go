@@ -101,10 +101,6 @@ func attachDriveAuth(ctx context.Context, cfg Config, t *PlayTarget) *PlayTarget
 // driveFolderMIME 是 Drive 文件夹的 MIME 类型（mount_drive.FOLDER_MIME）。
 const driveFolderMIME = mountx.DriveFolderMIME
 
-// drivePinTokenMinRemaining 是单次列举钉住 SA 时 token 的最小剩余
-// 寿命（mount_drive._PIN_TOKEN_MIN_REMAINING）。
-const drivePinTokenMinRemaining = mountx.PinTokenMinRemaining
-
 // errPathDeadEnd 对应 mount_drive._PathDeadEnd（内部回溯信号）。
 var errPathDeadEnd = errors.New("probe: drive path dead end")
 
@@ -189,94 +185,69 @@ func (p *driveProvider) apiFilesURL() string {
 	return strings.TrimRight(base, "/") + "/drive/v3/files"
 }
 
-// token 对应 DriveMount._token：按盘取凭据，失败翻译 MountAuthError。
+// token 对应 DriveMount._token：按盘取凭据，失败翻译 MountAuthError
+// （批 15d 第二阶段合一到 mountx.DriveToken）。
 func (p *driveProvider) token(ctx context.Context, forceRefresh bool) (string, error) {
-	tok, err := p.auth.TokenForDrive(ctx, p.driveID, forceRefresh)
-	if err != nil {
-		return "", &MountAuthError{Msg: err.Error()}
-	}
-	if tok == "" {
-		return "", &MountAuthError{Msg: "无可用 Drive 凭据：服务账号池为空，或个人盘授权已失效"}
-	}
-	return tok, nil
+	return mountx.DriveToken(func() (string, error) {
+		return p.auth.TokenForDrive(ctx, p.driveID, forceRefresh)
+	}, func(msg string) error { return &MountAuthError{Msg: msg} })
 }
 
 // pinListingCred 对应 DriveMount._pin_listing_cred：个人盘固定
-// OAuth；共享盘轮换一个 SA 并钉住其长寿 token。
+// OAuth；共享盘轮换一个 SA 并钉住其长寿 token（批 15d 第二阶段
+// 合一到 mountx，SAToken 路径留本包）。
 func (p *driveProvider) pinListingCred(ctx context.Context) (*driveCred, error) {
-	if p.personal {
-		tok, err := p.token(ctx, false)
-		if err != nil {
-			return nil, err
-		}
-		return &driveCred{token: tok}, nil
+	tok, sa, pinned, err := mountx.PinListingCred(ctx, mountx.PinHooks[DriveSA]{
+		Personal: p.personal,
+		PersonalToken: func(ctx context.Context) (string, error) {
+			return p.token(ctx, false)
+		},
+		NextSA:  p.auth.NextSharedSA,
+		SAToken: p.auth.SAToken,
+		SAEmail: func(sa DriveSA) string { return sa.Email },
+		Wrap:    func(msg string) error { return &MountAuthError{Msg: msg} },
+	})
+	if err != nil {
+		return nil, err
 	}
-	sa, ok := p.auth.NextSharedSA(ctx)
-	if !ok {
-		return nil, &MountAuthError{Msg: "无可用 Drive 凭据：服务账号池为空，或个人盘授权已失效"}
+	cred := &driveCred{token: tok}
+	if pinned {
+		saCopy := sa
+		cred.sa = &saCopy
 	}
-	tok := p.auth.SAToken(ctx, sa, drivePinTokenMinRemaining)
-	if tok == "" {
-		return nil, &MountAuthError{Msg: "服务账号取 token 失败: " + sa.Email}
-	}
-	saCopy := sa
-	return &driveCred{token: tok, sa: &saCopy}, nil
+	return cred, nil
 }
 
 // listPage 对应 DriveMount._list_page：一页 files.list；401 时按
 // 钉住语义刷新一次续跑（同 SA 刷新 / 未钉住走 force_refresh），
-// 再 401 抛 MountAuthError；其余失败原样上抛由 listAll 翻译。
+// 再 401 抛 MountAuthError；其余失败原样上抛由 listAll 翻译
+// （批 15d 第二阶段合一到 mountx，404 原样上抛口径不变）。
 func (p *driveProvider) listPage(ctx context.Context, cred *driveCred, folderID, pageToken string) (map[string]any, error) {
 	params := mountx.ListPageParams(folderID, pageToken, p.driveID, p.personal)
-	if cred.token == "" {
-		tok, err := p.token(ctx, false)
-		if err != nil {
-			return nil, err
-		}
-		cred.token = tok
-	}
-	body, _, err := p.auth.APIGet(ctx, cred.token, p.apiFilesURL(), params)
-	if err == nil {
-		return body, nil
-	}
-	var permErr *DrivePermissionError
-	if !errors.As(err, &permErr) {
-		return nil, err
-	}
-	// 401：刷新一次续跑。
+	var sa DriveSA
 	if cred.sa != nil {
-		fresh := p.auth.RefreshSAToken(ctx, *cred.sa, drivePinTokenMinRemaining)
-		if fresh == "" {
-			return nil, &MountAuthError{Msg: "Drive 凭据已失效（同 SA 刷新失败），请检查服务账号池"}
-		}
-		body, _, err = p.auth.APIGet(ctx, fresh, p.apiFilesURL(), params)
-		if err != nil {
-			if errors.As(err, &permErr) {
-				return nil, &MountAuthError{Msg: "Drive 凭据已失效（刷新后仍被拒绝），请检查服务账号池"}
-			}
-			return nil, err
-		}
-		cred.token = fresh
-		return body, nil
+		sa = *cred.sa
 	}
-	fresh, terr := p.token(ctx, true)
-	if terr != nil {
-		return nil, terr
-	}
-	body, _, err = p.auth.APIGet(ctx, fresh, p.apiFilesURL(), params)
-	if err != nil {
-		if errors.As(err, &permErr) {
-			return nil, &MountAuthError{Msg: "Drive 凭据已失效（刷新后仍被拒绝），请检查服务账号池或个人盘授权"}
-		}
-		return nil, err
-	}
-	cred.token = fresh
-	return body, nil
+	body, usedToken, err := mountx.ListPage(ctx, cred.token, sa, cred.sa != nil, mountx.ListPageHooks[DriveSA]{
+		APIGet: func(ctx context.Context, token string) (map[string]any, error) {
+			body, _, err := p.auth.APIGet(ctx, token, p.apiFilesURL(), params)
+			return body, err
+		},
+		IsPermission: func(err error) bool {
+			var permErr *DrivePermissionError
+			return errors.As(err, &permErr)
+		},
+		RefreshSA: p.auth.RefreshSAToken,
+		Token:     p.token,
+		Wrap:      func(msg string) error { return &MountAuthError{Msg: msg} },
+	})
+	cred.token = usedToken
+	return body, err
 }
 
 // listAll 对应 DriveMount._list_all：钉住同一凭据分页拉完；失败
 // 一律 MountError，绝不吞成空页。分页循环走 mountx.ListAllPages
-// （批 15d），凭据钉死与失败翻译留本包。
+// （批 15d），失败翻译留本包。
 func (p *driveProvider) listAll(ctx context.Context, folderID string) ([]map[string]any, error) {
 	cred, err := p.pinListingCred(ctx)
 	if err != nil {
