@@ -11,7 +11,7 @@
  * 选版本 + 选线路，开始播放默认进网页播放器 /watch、第三方播放器保留），
  * 海报卡只进详情页、不挂播放入口。
  */
-import { computed, onActivated, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { Clapperboard, Play, Trash2 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
@@ -640,19 +640,6 @@ async function load(opts?: { silent?: boolean }) {
   })()
 }
 
-/** 左下悬浮钮：回到顶部（站内现有口径，同 LibraryBrowseView「回到顶部」幽灵钮） */
-function scrollToTop() {
-  window.scrollTo({ top: 0, behavior: 'smooth' })
-}
-
-/* 左下悬浮钮只在滚出一段后出现（2026-12-11 用户截图：常驻会压住首屏
-   下一集副标题“下一集 ·”前缀；回到顶部在顶部本就无意义）。
-   阈值与日历页回到顶部（ChaseCalendarView showTop）同口径：scrollY > 600。 */
-const showFab = ref(false)
-function onWindowScroll() {
-  showFab.value = window.scrollY > 600
-}
-
 function reloadAll() {
   void load()
 }
@@ -849,14 +836,6 @@ onMounted(() => {
   } else {
     void load()
   }
-
-  /* 悬浮钮显隐跟随滚动（见 onWindowScroll；卸载时摘掉监听） */
-  onWindowScroll()
-  window.addEventListener('scroll', onWindowScroll, { passive: true })
-})
-
-onUnmounted(() => {
-  window.removeEventListener('scroll', onWindowScroll)
 })
 
 /* 保活切回：数据还新鲜（< 5 分钟）就不重拉；过期才静默刷新，不闪占位 */
@@ -1078,25 +1057,6 @@ onActivated(() => {
     </div>
     </AxPullRefresh>
 
-    <!-- 左下悬浮钮（2026-12-08 移动端全量 pass 补遗14）：友站左下角半透明
-         圆形悬浮钮（U 标志）滚动中常驻；本站用品牌字母 A（底坞首页签即 A），
-         功能按站内现有口径定为回到顶部（同 LibraryBrowseView「回到顶部」
-         幽灵钮的 window.scrollTo 平滑回顶）。放 AxPullRefresh 外面：
-         其 .ax-pull__body 有 will-change: transform，会把 fixed 按钮的
-         定位基准吸到容器上；放外面才相对视口固定。仅移动端显示。
-         2026-12-11：顶部常驻会压住首屏下一集副标题，改为滚出 600px 后
-         才出现（同日历页 showTop 口径），顶部不出现。 -->
-    <button
-      type="button"
-      class="sl-fab"
-      :class="{ 'sl-fab--show': showFab }"
-      aria-label="回到顶部"
-      title="回到顶部"
-      @click="scrollToTop"
-    >
-      A
-    </button>
-
     <PlayerSchemeSheet v-model:open="pickerOpen" :title="pickerTitle" :item-id="pickerItemId" />
   </StreamShell>
 </template>
@@ -1276,10 +1236,6 @@ onActivated(() => {
 .sl-rowerror .sl-retry {
   margin-top: 0;
 }
-/* 左下悬浮钮只在移动端出现（桌面端 display:none；移动端媒体查询里再打开） */
-.sl-fab {
-  display: none;
-}
 @media (max-width: 767px) {
   .sl-rowerror {
     margin-left: 16px;
@@ -1314,7 +1270,7 @@ onActivated(() => {
     font-size: 12.5px;
   }
 
-  /* ---------- 移动端全量 pass 2026-12-08：下一集纯文字卡 + 左下悬浮钮 ---------- */
+  /* ---------- 移动端全量 pass 2026-12-08：下一集纯文字卡 ---------- */
   /* 下一集海报（2026-12-10 用户亲令）：补遗 10 按友站纯文字卡量测
      （无海报图）把移动端图藏掉；用户现令下一集要显示海报，与补遗 10
      冲突处按用户最新令做——恢复 16:9 图卡（与继续观看同款，图上垃圾桶/
@@ -1325,44 +1281,6 @@ onActivated(() => {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
-  }
-  /* 左下悬浮钮（补遗14）：56×56 圆钮，与右上搜索钮同尺寸；pill 玻璃底
-     （与 DetailTopPill 同口径：--ax-s-pill-border / --ax-s-pill-bg /
-     --ax-glass-filter）；底坞高约 58、底距 safe+10，钮底 safe+80 避开底坞；
-     z-index 64 在底坞 65 与搜索弹窗 70 之下。
-     2026-12-11：默认隐藏，只在滚出 600px 后出现（showFab，见脚本
-     onWindowScroll；阈值与日历页 showTop 同口径），顶部不压首屏内容；
-     显隐形态同日历页 .cal-top（淡入＋上浮 8px）。 */
-  .sl-fab {
-    position: fixed;
-    left: 16px;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 80px);
-    z-index: 64;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 56px;
-    height: 56px;
-    border-radius: 50%;
-    border: 1px solid var(--ax-s-pill-border);
-    background: var(--ax-s-pill-bg);
-    backdrop-filter: var(--ax-glass-filter);
-    -webkit-backdrop-filter: var(--ax-glass-filter);
-    color: var(--ax-s-text);
-    font-size: 24px;
-    font-weight: var(--ax-fw-extrabold);
-    cursor: pointer;
-    opacity: 0;
-    transform: translateY(8px);
-    pointer-events: none;
-    transition:
-      opacity 0.2s ease,
-      transform 0.2s ease;
-  }
-  .sl-fab--show {
-    opacity: 1;
-    transform: none;
-    pointer-events: auto;
   }
 }
 </style>
