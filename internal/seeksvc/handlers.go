@@ -50,8 +50,13 @@ func (h *Handlers) UserLookup(ctx context.Context, user *UserRef, name string) (
 }
 
 // UserMissing GET /media-seek/missing?tmdb_id=
+// 响应带 seek_enabled：详情页求补钮据此在关闭时禁用＋提示，
+// 不让用户点完才吃 403（2026-12-11 双十二暂时关闭求片）。
 func (h *Handlers) UserMissing(ctx context.Context, user *UserRef, tmdbID string) (*Obj, *Error) {
 	out, err := h.S.MissingInfo(ctx, user, tmdbID)
+	if err == nil && out != nil {
+		out.Set("seek_enabled", h.S.SeekEnabled(ctx, h.S.deps.Pool))
+	}
 	return out, wrapErr(err)
 }
 
@@ -276,8 +281,13 @@ func (h *Handlers) UserVote(ctx context.Context, user *UserRef, requestID int64)
 }
 
 // UserMyList GET /media-seek（我的列表 + 额度）
+// 响应带 seek_enabled：求片页据此在关闭时挂提示＋禁用提交入口，
+// 开关恢复后提示自动消失（纯配置驱动，2026-12-11 双十二暂时关闭）。
 func (h *Handlers) UserMyList(ctx context.Context, user *UserRef, status *string) (*Obj, *Error) {
 	out, err := h.S.MyList(ctx, user, status)
+	if err == nil && out != nil {
+		out.Set("seek_enabled", h.S.SeekEnabled(ctx, h.S.deps.Pool))
+	}
 	return out, wrapErr(err)
 }
 

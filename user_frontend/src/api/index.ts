@@ -992,7 +992,12 @@ export interface MediaLookupItem {
 
 export const mediaSeekApi = {
   getMyRequests: (params?: { status_filter?: string }) =>
-    api.get<never, { requests: MediaSeekRequest[]; quota: MediaSeekQuota }>('/api/user/media-seek', { params }),
+    api.get<never, {
+      requests: MediaSeekRequest[]
+      quota: MediaSeekQuota
+      /** 求片开关（media_seek_enabled）：false 时求片页挂暂时关闭提示＋禁用提交 */
+      seek_enabled?: boolean
+    }>('/api/user/media-seek', { params }),
 
   /** 求片前库存检查：片名是否已在库中（TMDB 未配置时的回退路径） */
   lookup: (name: string) =>
@@ -1108,6 +1113,8 @@ export const mediaSeekApi = {
 
 /** 候选卡缺集信息（后端 GET /api/user/media-seek/missing） */
 export interface MissingInfo {
+  /** 求片开关（media_seek_enabled）：false 时详情页求补钮禁用＋提示 */
+  seek_enabled?: boolean
   in_library: boolean
   series_item_id: number | null
   series_name: string

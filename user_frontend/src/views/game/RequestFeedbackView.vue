@@ -39,6 +39,14 @@
         >{{ t.label }}</button>
       </nav>
 
+      <!-- 求片暂时关闭提示（2026-12-11 用户亲令，双十二活动期间）：
+           开关 media_seek_enabled 关闭时挂在页签下，恢复后自动消失；
+           我的请求照常可看，资源反馈照常可提。 -->
+      <div v-if="seekClosed" class="rf-closed" role="status">
+        <p class="rf-closed__title">求片系统暂时关闭</p>
+        <p class="rf-closed__body">活动期间暂停受理新的求片与追新，活动结束后恢复。已提交的请求不受影响，可在「我的请求」里查看进度。</p>
+      </div>
+
       <!-- 发起请求 -->
       <section v-if="tab === 'create'" class="rf-create">
         <!-- 三档分段（原站形态）：求片／追新／资源反馈。
@@ -78,13 +86,14 @@
               placeholder="输入电影或剧集名称"
               maxlength="30"
               aria-label="片名"
+              :disabled="seekClosed"
               @keyup.enter="runSearchNow"
               @input="onWishInput"
             />
             <button
               type="button"
               class="rf-search__btn"
-              :disabled="searching"
+              :disabled="searching || seekClosed"
               @click="runSearchNow"
             >
               <span v-if="searching" class="rf-search__spinner" aria-hidden="true"></span>
@@ -93,6 +102,7 @@
           </div>
           <div v-if="emptyWarn" class="rf-hint--err">先输入片名，再点搜索</div>
           <WorkSearchResults
+            v-if="!seekClosed"
             :mode="reqType === 'seek' ? 'seek' : 'chase'"
             :candidates="candidates"
             :searching="searching"
@@ -104,7 +114,7 @@
             @existing="goExistingWork"
             @fallback="openFallbackModal"
           />
-          <p v-if="reqType === 'seek' && monthlyRemaining != null" class="rf-quota">本月还可求片 {{ monthlyRemaining }} 次</p>
+          <p v-if="!seekClosed && reqType === 'seek' && monthlyRemaining != null" class="rf-quota">本月还可求片 {{ monthlyRemaining }} 次</p>
           <NoticeCards :kind="reqType === 'seek' ? 'seek' : 'chase'" />
         </div>
 
@@ -327,6 +337,16 @@ import { imageAuthUrl } from '@/api/emby'
 import { useToast } from '@/composables/useToast'
 import { humanizeError } from '@/composables/usePanelApi'
 
+// === seekClosedFromList 开始 ===
+/* 求片开关判定（2026-12-11 双十二暂时关闭）：后端 GET /api/user/media-seek
+   下发 seek_enabled，只有明确 false 才算关闭——字段缺失（旧后端）/响应
+   残缺一律按开启，不把正常用户误报关闭（fail-open，与后端
+   media_seek_enabled 缺省开同口径）。开关恢复后提示自动消失。 */
+function seekClosedFromList(res: { seek_enabled?: boolean } | null | undefined): boolean {
+  return res?.seek_enabled === false
+}
+// === seekClosedFromList 结束 ===
+
 type TabKey = 'create' | 'mine' | 'plaza'
 /* 五类型（2026-11-13 用户亲定，照 参考站）：影片求片=seek 走 mediaSeek；
    电影/剧集追新、修正信息、其他反馈走工单 category（chase_movie/chase_series/correction/问题类型值） */
@@ -432,6 +452,10 @@ const tickets = ref<Ticket[]>([])
 type QuotaExt = MediaSeekQuota & { monthly_remaining?: number; monthly_limit?: number; monthly_used?: number }
 const myQuota = ref<QuotaExt | null>(null)
 const monthlyRemaining = computed(() => myQuota.value?.monthly_remaining ?? null)
+/* 求片开关关闭态：loadMine 回读 seek_enabled 后置位（挂载即拉，
+   发起/广场页签都吃同一状态）；关闭时顶部挂提示、搜索与提交禁用，
+   我的请求与资源反馈不受影响。 */
+const seekClosed = ref(false)
 
 const mineLoading = ref(true)
 const mineError = ref('')
@@ -666,6 +690,7 @@ async function loadMine(silent = false): Promise<void> {
     if (seq !== mineSeq) return
     myRequests.value = seekRes.requests || []
     myQuota.value = (seekRes.quota as QuotaExt) || null
+    seekClosed.value = seekClosedFromList(seekRes)
     tickets.value = (ticketRes as Ticket[]) || []
   } catch (e) {
     if (seq !== mineSeq) return
@@ -759,18 +784,21 @@ async function runSearch(q: string): Promise<void> {
   }
 }
 function runSearchNow(): void {
+  if (seekClosed.value) return
   const q = wishText.value.trim()
   if (!q) { emptyWarn.value = true; return }
   if (searchTimer !== undefined) { clearTimeout(searchTimer); searchTimer = undefined }
   void runSearch(q)
 }
 function openSubmitModal(work: SubmitWork): void {
+  if (seekClosed.value) return
   modalMode.value = reqType.value === 'seek' ? 'seek' : 'chase'
   modalWork.value = work
   modalOpen.value = true
 }
 /* 原名兜底：搜不到/搜不了时按输入的名字开弹层（只求片档有） */
 function openFallbackModal(): void {
+  if (seekClosed.value) return
   const name = wishText.value.trim()
   if (!name) return
   modalMode.value = 'seek'
@@ -893,6 +921,13 @@ onMounted(() => {
   content: ""; position: absolute; left: 50%; bottom: -1px; transform: translateX(-50%);
   width: 68px; height: 2px; background: #fbfcfd; border-radius: 2px;
 }
+/* 求片暂时关闭提示条：与须知卡红警示行同口径（NoticeCards --red） */
+.rf-closed {
+  border-radius: 12px; padding: 12px 14px; margin-bottom: 20px;
+  background: rgba(252, 242, 243, 0.08);
+}
+.rf-closed__title { margin: 0 0 4px; font-size: 13px; font-weight: 700; color: #fca5a5; }
+.rf-closed__body { margin: 0; font-size: 13px; line-height: 1.6; color: #d4d4d8; }
 .rf-create { display: flex; flex-direction: column; gap: 16px; }
 .rf-seg {
   display: flex; width: fit-content; min-width: 211px; height: 38px; padding: 3px;
@@ -1137,6 +1172,9 @@ onMounted(() => {
 html[data-theme='light'] .rf-page { background: #f8f8f8; }
 html[data-theme='light'] .rf-head h1 { color: #111111; }
 html[data-theme='light'] .rf-head p { color: #6b7280; }
+html[data-theme='light'] .rf-closed { background: #fcf2f3; }
+html[data-theme='light'] .rf-closed__title { color: #b91c1c; }
+html[data-theme='light'] .rf-closed__body { color: #55575c; }
 html[data-theme='light'] .rf-tabs { border-bottom-color: #e5e5e5; }
 html[data-theme='light'] .rf-tabs__btn { color: #6b7280; }
 html[data-theme='light'] .rf-tabs__btn--on { color: #06070a; }

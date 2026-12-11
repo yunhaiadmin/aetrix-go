@@ -7,6 +7,7 @@
       <span v-if="fillState === 'mine'" class="miss-done">已求补，补齐后会通知你</span>
       <span v-else-if="fillState === 'voted'" class="miss-done">已附议求补，补齐后会通知你</span>
       <span v-else-if="fillState === 'others'" class="miss-done">已有 {{ (missingInfo.request?.vote_count || 0) + 1 }} 人求补</span>
+      <span v-if="seekClosed && (fillState === 'open' || fillState === 'others')" class="miss-closed">求片系统暂时关闭，活动结束后恢复</span>
     </div>
 
     <div v-if="error" class="v4-err" role="alert">
@@ -39,7 +40,7 @@
             v-if="fillState === 'open' || fillState === 'others'"
             type="button"
             class="fill-btn"
-            :disabled="fillBusy"
+            :disabled="fillBusy || seekClosed"
             @click="doFill"
           >{{ fillBusy ? '求补中…' : '求补本季缺集' }}</button>
           <span v-else-if="fillState === 'mine'" class="fill-done">已求补</span>
@@ -121,7 +122,7 @@
                   v-if="fillState === 'open' || fillState === 'others'"
                   type="button"
                   class="fill-btn"
-                  :disabled="fillBusy"
+                  :disabled="fillBusy || seekClosed"
                   @click="doFill"
                 >{{ fillBusy ? '求补中…' : '求补这集' }}</button>
                 <span v-else-if="fillState === 'mine'" class="fill-done">已求补</span>
@@ -272,6 +273,11 @@ function errDetail(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
   return typeof detail === 'string' ? detail : ''
 }
+
+/* 求片开关关闭态（2026-12-11 双十二暂时关闭）：missing 读口下发
+   seek_enabled，明确 false 才算关闭（缺失按开启，与求片页同口径）；
+   关闭时求补钮禁用＋缺集条提示，不让用户点完才吃 403。 */
+const seekClosed = computed(() => missingInfo.value?.seek_enabled === false)
 
 /** 求补状态机：与许愿池缺集条同一套（无单 / 本人单 / 已附议 / 他人单） */
 const fillState = computed<'none' | 'open' | 'mine' | 'voted' | 'others'>(() => {
@@ -602,7 +608,7 @@ async function loadAll(): Promise<void> {
 /** 逐集 / 整季按钮同口：落整剧一单（或转附议），回读最新状态为准 */
 async function doFill(): Promise<void> {
   const tmdbId = props.tmdbId
-  if (!tmdbId || fillBusy.value) return
+  if (!tmdbId || fillBusy.value || seekClosed.value) return
   fillBusy.value = true
   try {
     const r = await mediaSeekApi.requestMissing(tmdbId)
@@ -659,6 +665,11 @@ watch(
 .miss-done {
   font-size: 12.5px;
   color: var(--ax-s-text, #016a71);
+  font-weight: 600;
+}
+.miss-closed {
+  font-size: 12.5px;
+  color: var(--ax-danger, #dc2626);
   font-weight: 600;
 }
 .season-sec {
