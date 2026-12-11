@@ -109,7 +109,7 @@ func seekGuard(body any, herr *seeksvc.Error) (int, any, error) {
 func (m *seekCenterModule) userRef(ctx context.Context, req *plugins.Request) (*seeksvc.UserRef, error) {
 	uid := userIDOf(req)
 	if uid <= 0 {
-		return nil, &ticketError{status: 401, detail: "未登录"}
+		return nil, &ticketError{Status: 401, Detail: "未登录"}
 	}
 	// 经 handlers 的服务加载用户行（复用同一 Service 实例）
 	h := m.handlers()
@@ -118,7 +118,7 @@ func (m *seekCenterModule) userRef(ctx context.Context, req *plugins.Request) (*
 		return nil, err
 	}
 	if u == nil {
-		return nil, &ticketError{status: 401, detail: "未登录"}
+		return nil, &ticketError{Status: 401, Detail: "未登录"}
 	}
 	return u, nil
 }
@@ -129,7 +129,7 @@ func (m *seekCenterModule) adminRef(ctx context.Context, req *plugins.Request) (
 		return nil, err
 	}
 	if !u.IsStaff {
-		return nil, &ticketError{status: 403, detail: "当前账号没有管理权限"}
+		return nil, &ticketError{Status: 403, Detail: "当前账号没有管理权限"}
 	}
 	return u, nil
 }
@@ -144,7 +144,7 @@ func queryPtr(req *plugins.Request, name string) *string {
 func paramInt(req *plugins.Request, name string) (int64, error) {
 	n, ok := plugins.PyInt(req.Params[name])
 	if !ok {
-		return 0, &ticketError{status: 404, detail: "记录不存在"}
+		return 0, &ticketError{Status: 404, Detail: "记录不存在"}
 	}
 	return n, nil
 }
@@ -226,7 +226,7 @@ func (m *seekCenterModule) hCreate(ctx context.Context, req *plugins.Request) (i
 		body := bodyMap(req)
 		name, kind := bodyStr(body, "movie_name")
 		if kind == kindBad {
-			return 0, nil, &ticketError{status: 400, detail: "片名格式不对"}
+			return 0, nil, &ticketError{Status: 400, Detail: "片名格式不对"}
 		}
 		in := seeksvc.SeekCreateInput{
 			Name:      name,

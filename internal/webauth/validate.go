@@ -18,7 +18,9 @@ import (
 type Querier = dbx.Querier
 
 // Error 是鉴权失败的载体（对齐 FastAPI HTTPException 的
-// status/detail 两元组）。
+// status/detail 两元组）。与 httpx.HTTPError 同形但不合一
+// （批 13c 核查）：httpx 依赖本包（ratelimit 取 ClientIP），
+// 本包反向依赖 httpx 成环；本包在分层上低于 httpx，保留。
 type Error struct {
 	Status int
 	Detail string

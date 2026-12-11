@@ -32,6 +32,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -40,13 +41,9 @@ import (
 type Querier = dbx.Querier
 
 // Error 是业务错误 → (status, {"detail": ...})，对齐 FastAPI
-// HTTPException 的出口形状。
-type Error struct {
-	Status int
-	Detail string
-}
-
-func (e *Error) Error() string { return e.Detail }
+// HTTPException 的出口形状。与 httpx.HTTPError 逐字段等价，
+// 别名合一（批 13c），导出名保留不破消费面。
+type Error = httpx.HTTPError
 
 // Errf 构造业务错误。
 func Errf(status int, format string, args ...any) *Error {
