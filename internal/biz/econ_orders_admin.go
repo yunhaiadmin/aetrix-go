@@ -526,7 +526,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 				refundMoney, "refund", &ref, &note, nil, ref)
 			if cerr != nil {
 				if we, isWE := cerr.(*walletErr); isWE {
-					writeCodedError(w, http.StatusInternalServerError, "wallet_refund_credit_failed",
+					writeCodedError(w, http.StatusInternalServerError, "wallet_refund_credit_rejected_failed",
 						fmt.Sprintf("退款入账钱包失败，请稍后重试（%s）", we.msg))
 					return
 				}

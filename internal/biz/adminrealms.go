@@ -982,7 +982,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM user_subscriptions`+buildWhere(statusWhere),
 		args...).Scan(&total); err != nil {
-		writeCodedError(w, http.StatusInternalServerError, "query_scan_failed", "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_subscriptions_count_failed", "查询失败")
 		return
 	}
 	type subLite struct {
@@ -1008,7 +1008,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 		if err := rows.Scan(&sl.id, &sl.userID, &sl.planID, &sl.realmID,
 			&sl.start, &sl.end, &status); err != nil {
 			rows.Close()
-			writeCodedError(w, http.StatusInternalServerError, "query_scan_failed", "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "realm_subscriptions_scan_failed", "查询失败")
 			return
 		}
 		sl.status = strPtrVal(status)
@@ -1530,7 +1530,7 @@ func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Requ
 	}
 	updated, err := s.lineByID(ctx, nil, line.ID)
 	if err != nil || updated == nil {
-		writeCodedError(w, http.StatusInternalServerError, "realm_line_lookup_failed", "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_reload_failed", "查询失败")
 		return
 	}
 	view, err := s.lineViewForRealm(ctx, realm, updated)
@@ -2085,7 +2085,7 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		return s.serversSetConfig(ctx, tx, key, value, desc, &scopeID)
 	}
 	if err := setCfg(prefix+"_url", targetURL, "Emby 服务地址"); err != nil {
-		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_url_failed", "保存失败")
 		return
 	}
 	enabledText := "false"
@@ -2093,12 +2093,12 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		enabledText = "true"
 	}
 	if err := setCfg(prefix+"_enabled", enabledText, "Emby 服务是否启用"); err != nil {
-		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_enabled_failed", "保存失败")
 		return
 	}
 	if mode == "external" && strings.TrimSpace(apiKey) != "" {
 		if err := setCfg("emby_external_api_key", strings.TrimSpace(apiKey), "外部 Emby API 密钥"); err != nil {
-			writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "server_config_save_api_key_failed", "保存失败")
 			return
 		}
 	}
@@ -2107,12 +2107,12 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		reachText = "true"
 	}
 	if err := setCfg(prefix+"_reachable", reachText, "Emby 服务最近一次连接结果"); err != nil {
-		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_reachable_failed", "保存失败")
 		return
 	}
 	if enabled && probeOK {
 		if err := setCfg("emby_active_mode", mode, "当前 Emby 服务模式"); err != nil {
-			writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "server_config_save_active_mode_failed", "保存失败")
 			return
 		}
 	}

@@ -281,7 +281,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_full_user_by_id_opt_failed")
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -315,7 +315,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 			writeTeamError(w, te.code, te.msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_operation_failed")
 	}
 
 	if isSubAccount(full) {
@@ -343,24 +343,24 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	orderID := "TM" + key
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if err := lockUserRow(ctx, tx, u.ID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_lock_user_row_failed")
 		return
 	}
 	existing, err := s.teamOrderByOrderID(ctx, tx, orderID, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_team_order_lookup_failed")
 		return
 	}
 	if existing != nil {
 		tx.Rollback(ctx)
 		out, err := s.teamPurchaseResult(ctx, existing)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_purchase_team_purchase_result_failed")
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -382,7 +382,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 		return
 	}
 	if merr != pgx.ErrNoRows {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_member_check_failed")
 		return
 	}
 	quote, qerr := s.teamQuoteFull(ctx, tx, u.ID, line, trafficGB, months)
@@ -393,7 +393,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	payableText := fenToYuanText(quote.TotalFen)
 	balanceText, err := s.walletBalance(ctx, tx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_wallet_balance_failed")
 		return
 	}
 	payRat, _ := ratParse(payableText)
@@ -421,14 +421,14 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 						return
 					}
 				}
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "teams_purchase_dead_tx_recovery_failed")
 				return
 			}
 			if _, isIns := derr.(*walletErr); isIns {
 				writeTeamError(w, "insufficient_balance", "钱包余额不足")
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_purchase_deduct_balance_failed")
 			return
 		}
 	}
@@ -441,7 +441,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	}
 	team, err := s.ownedTeam(ctx, tx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_owned_team_failed")
 		return
 	}
 	if team == nil {
@@ -455,7 +455,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 			 VALUES ('', $1, 'pending_activation', $3, $2, $2) RETURNING id`,
 			u.ID, now, streams).Scan(&teamID)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_purchase_insert_teams_failed")
 			return
 		}
 		if _, err := tx.Exec(ctx,
@@ -471,7 +471,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 					"你已是其他团队的成员，无法购买团队套餐")
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_purchase_insert_owner_member_failed")
 			return
 		}
 		team = &teamRow{ID: teamID, OwnerID: u.ID, Status: "pending_activation"}
@@ -510,7 +510,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 		quote.SubAccountLimit, streams, quote.ListPriceFen, started,
 		expires, anchorDay, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_update_teams_name_failed")
 		return
 	}
 	var orderRowID int64
@@ -525,14 +525,14 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 		quote.ListPriceFen, quote.SwitchCreditFen, quote.TotalFen, key,
 		now).Scan(&orderRowID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_insert_team_orders_failed")
 		return
 	}
 	if quote.SwitchType == "switch" && quote.OldSubID != nil {
 		if _, err := tx.Exec(ctx,
 			`UPDATE user_subscriptions SET end_date = $2 WHERE id = $1`,
 			*quote.OldSubID, now); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_purchase_update_user_subscriptions_end_date_failed")
 			return
 		}
 	}
@@ -545,17 +545,17 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 				return
 			}
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_tx_commit_failed")
 		return
 	}
 	saved, err := s.teamOrderByOrderID(ctx, s.pool, orderID, u.ID)
 	if err != nil || saved == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_team_order_reload_failed")
 		return
 	}
 	out, err := s.teamPurchaseResult(ctx, saved)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_purchase_team_purchase_result_reload_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -589,7 +589,7 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_full_user_by_id_opt_failed")
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -638,7 +638,7 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 		team.ID).Scan(&activeCount); err != nil {
 		// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
 		s.log.Error("biz: team member count failed", "err", err, "team_id", team.ID)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_count_team_members_failed")
 		return
 	}
 	if activeCount >= limit {
@@ -648,7 +648,7 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	hash, herr2 := webauth.HashPassword(password)
 	if herr2 != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_hash_password_failed")
 		return
 	}
 	// public_id 对齐 models.new_public_id：10 位去混淆字母表，查库防碰撞。
@@ -660,7 +660,7 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 		if err := s.pool.QueryRow(ctx,
 			`SELECT EXISTS(SELECT 1 FROM web_users WHERE public_id = $1)`,
 			candidate).Scan(&taken); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_create_member_exists_user_failed")
 			return
 		}
 		if !taken {
@@ -668,13 +668,13 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 		}
 	}
 	if publicID == "" {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_generate_public_id_failed")
 		return
 	}
 	now := shanghaiNowNaive()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -688,7 +688,7 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 		 VALUES ($1, $2, $3, true, false, $4, $4, $5) RETURNING id`,
 		uname, hash, full.ID, now, publicID).Scan(&memberID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_insert_user_failed")
 		return
 	}
 	var memberRowID int64
@@ -696,18 +696,18 @@ func (s *Server) hTeamsCreateMember(w http.ResponseWriter, r *http.Request, _ ma
 		`INSERT INTO team_members (team_id, user_id, role, joined_at)
 		 VALUES ($1, $2, 'member', $3) RETURNING id`,
 		team.ID, memberID, now).Scan(&memberRowID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_insert_team_members_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_tx_commit_failed")
 		return
 	}
 	memberRow := &teamMemberRow{ID: memberRowID, TeamID: team.ID,
 		UserID: memberID, Role: "member", JoinedAt: &now}
 	payload, err := s.memberPayload(ctx, team, memberRow, shanghaiNowNaive())
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_create_member_member_payload_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -723,7 +723,7 @@ func (s *Server) hTeamsRemoveMember(w http.ResponseWriter, r *http.Request, para
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_remove_member_full_user_by_id_opt_failed")
 		return
 	}
 	memberID, err := strconv.ParseInt(params["member_user_id"], 10, 64)
@@ -746,7 +746,7 @@ func (s *Server) hTeamsRemoveMember(w http.ResponseWriter, r *http.Request, para
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_remove_member_member_lookup_failed")
 		return
 	}
 	if _, derr := s.disableSubAccount(ctx, full, memberID); derr != nil {
@@ -754,12 +754,12 @@ func (s *Server) hTeamsRemoveMember(w http.ResponseWriter, r *http.Request, para
 			writeTeamError(w, se.code, se.msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_remove_member_disable_sub_account_failed")
 		return
 	}
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM team_members WHERE id = $1`, rowID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_remove_member_delete_team_members_failed")
 		return
 	}
 	out := newPyObj()
@@ -778,7 +778,7 @@ func (s *Server) hTeamsRename(w http.ResponseWriter, r *http.Request, _ map[stri
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_rename_full_user_by_id_opt_failed")
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -807,13 +807,13 @@ func (s *Server) hTeamsRename(w http.ResponseWriter, r *http.Request, _ map[stri
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE teams SET name = $2, updated_at = $3 WHERE id = $1`,
 		team.ID, cleaned, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_rename_update_teams_name_failed")
 		return
 	}
 	team.Name = &cleaned
 	payload, err := s.teamPayload(ctx, team)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_rename_team_payload_failed")
 		return
 	}
 	out := newPyObj()
@@ -857,7 +857,7 @@ func (s *Server) hAdminTeamActivate(w http.ResponseWriter, r *http.Request, para
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE teams SET status = 'active', plan_started_at = $2,
 		 updated_at = $3 WHERE id = $1`, teamID, started, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_activate_update_teams_status_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "team_activate_playback", "team", &teamID,
@@ -865,12 +865,12 @@ func (s *Server) hAdminTeamActivate(w http.ResponseWriter, r *http.Request, para
 			"plan_line": strPtrVal(team.PlanLine)}, clientIP(r))
 	team, err = s.teamByID(ctx, teamID)
 	if err != nil || team == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_activate_team_by_id_failed")
 		return
 	}
 	payload, err := s.teamPayload(ctx, team)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_team_activate_team_payload_failed")
 		return
 	}
 	out := newPyObj()
@@ -958,7 +958,7 @@ func (s *Server) hAdminTeamsConfigPut(w http.ResponseWriter, r *http.Request, _ 
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_teams_config_put_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -969,11 +969,11 @@ func (s *Server) hAdminTeamsConfigPut(w http.ResponseWriter, r *http.Request, _ 
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_teams_config_put_save_config_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_teams_config_put_tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "team_update_config", "system_config", nil,
