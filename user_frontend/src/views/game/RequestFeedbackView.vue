@@ -93,11 +93,15 @@
             <button
               type="button"
               class="rf-search__btn"
+              aria-label="搜索"
               :disabled="searching || seekClosed"
               @click="runSearchNow"
             >
               <span v-if="searching" class="rf-search__spinner" aria-hidden="true"></span>
-              搜索
+              <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="10.5" cy="10.5" r="6.5" />
+                <path d="M15.5 15.5 21 21" />
+              </svg>
             </button>
           </div>
           <div v-if="emptyWarn" class="rf-hint--err">先输入片名，再点搜索</div>
@@ -991,8 +995,9 @@ onMounted(() => {
   display: none;
 }
 
-/* 作品搜索框（照友站 2.1）：50 高圆角 25 输入（内左放大镜）＋「搜索」
-   文字钮（50 高圆角 25、彩虹描边白底，批 C 第 18 项：圆形图标钮改文字钮）；
+/* 作品搜索框（照友站 2.1）：50 高圆角 25 输入（内左放大镜）＋纯图标
+   圆钮（50×50、彩虹描边白底，2026-12-11 用户亲令去掉「搜索」两字、
+   照友站只留放大镜；移动端 mobile.css 同步 46×46 与输入同高）；
    搜索中钮内转 spinner */
 .rf-search { display: flex; gap: 10px; position: relative; }
 .rf-search__icon {
@@ -1008,10 +1013,10 @@ onMounted(() => {
 .rf-search__input::placeholder { color: #9ca3af; }
 .rf-search__input:focus { border-color: #6b7280; }
 .rf-search__btn {
-  flex: none; height: 50px; padding: 0 22px; border-radius: 25px;
+  flex: none; width: 50px; height: 50px; padding: 0; border-radius: 50%;
   color: #111111; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  font-size: 15px; font-weight: 700; font-family: inherit;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: inherit;
   border: 1.5px solid transparent;
   background: linear-gradient(#ffffff, #ffffff) padding-box, var(--ax-rainbow-border) border-box;
 }
