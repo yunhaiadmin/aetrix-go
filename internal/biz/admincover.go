@@ -201,7 +201,7 @@ func (s *Server) hCoverPreview(w http.ResponseWriter, r *http.Request, params ma
 	if err != nil {
 		// 渲染器自身的失败（如字体不可用）要把真实原因带给管理员，
 		// 不许再和「无海报」混成一句误导文案。
-		writeDetail(w, http.StatusInternalServerError, "生成失败："+err.Error())
+		writeCodedError(w, http.StatusInternalServerError, "cover_preview_render_cover_bytes_failed", "生成失败："+err.Error())
 		return
 	}
 	if len(data) == 0 {
@@ -262,7 +262,7 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	ctx := r.Context()
 	data, err := s.renderCoverBytes(ctx, lib, template, title, subtitle)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "生成失败："+err.Error())
+		writeCodedError(w, http.StatusInternalServerError, "cover_render_render_cover_bytes_failed", "生成失败："+err.Error())
 		return
 	}
 	if len(data) == 0 {
@@ -329,7 +329,7 @@ func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params
 	ctx := r.Context()
 	data, err := s.renderCoverBytes(ctx, lib, *lib.coverTemplate, title, subtitle)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "生成失败："+err.Error())
+		writeCodedError(w, http.StatusInternalServerError, "cover_regenerate_render_cover_bytes_failed", "生成失败："+err.Error())
 		return
 	}
 	if len(data) == 0 {

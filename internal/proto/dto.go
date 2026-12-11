@@ -246,7 +246,7 @@ func (s *Server) callerRow(ctx context.Context, r *http.Request) (*userRow, erro
 func (s *Server) handleUsersMe(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	row, err := s.callerRow(r.Context(), r)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "Internal Server Error")
+		writeInternalError(w, "users_me_caller_lookup_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.dtoFor(row))
@@ -262,7 +262,7 @@ func (s *Server) handleUsersList(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	rows, err := s.allActiveUsers(r.Context())
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "Internal Server Error")
+		writeInternalError(w, "users_list_query_failed")
 		return
 	}
 	out := make([]userDTO, 0, len(rows))
@@ -278,7 +278,7 @@ func (s *Server) handleUsersList(w http.ResponseWriter, r *http.Request, _ map[s
 func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	row, err := s.callerRow(r.Context(), r)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "Internal Server Error")
+		writeInternalError(w, "get_user_caller_lookup_failed")
 		return
 	}
 	target := params["user_id"]
@@ -295,7 +295,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request, params ma
 func (s *Server) handleGetUserPolicy(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	row, err := s.callerRow(r.Context(), r)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "Internal Server Error")
+		writeInternalError(w, "get_user_policy_caller_lookup_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, newPolicyDTO(row.IsStaff, row.IsActive))

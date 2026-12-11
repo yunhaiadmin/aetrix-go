@@ -107,7 +107,7 @@ func (s *Server) hUserGovReportCreate(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "user_gov_report_create_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -117,7 +117,7 @@ func (s *Server) hUserGovReportCreate(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "提交失败")
+		writeCodedError(w, http.StatusInternalServerError, "user_gov_report_create_tx_commit_failed", "提交失败")
 		return
 	}
 	stats := bizcore.VoteStats(ctx, s.pool, []int64{rep.ID})[rep.ID]
@@ -215,7 +215,7 @@ func (s *Server) hUserGovReviewVote(w http.ResponseWriter, r *http.Request, para
 	var level *int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT member_level FROM web_users WHERE id = $1`, user.ID).Scan(&level); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "user_gov_review_vote_query_row_web_users_failed", "服务繁忙")
 		return
 	}
 	var lvl int64
@@ -224,7 +224,7 @@ func (s *Server) hUserGovReviewVote(w http.ResponseWriter, r *http.Request, para
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "user_gov_review_vote_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -234,7 +234,7 @@ func (s *Server) hUserGovReviewVote(w http.ResponseWriter, r *http.Request, para
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "提交失败")
+		writeCodedError(w, http.StatusInternalServerError, "user_gov_review_vote_tx_commit_failed", "提交失败")
 		return
 	}
 	s.core.Governance.FireNotify(ctx, pending)
@@ -311,7 +311,7 @@ func (s *Server) hAdminGovReportDecide(w http.ResponseWriter, r *http.Request, p
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_report_decide_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -322,7 +322,7 @@ func (s *Server) hAdminGovReportDecide(w http.ResponseWriter, r *http.Request, p
 	}
 	stats := bizcore.VoteStats(ctx, tx, []int64{reportID})[reportID]
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "提交失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_report_decide_tx_commit_failed", "提交失败")
 		return
 	}
 	s.core.Governance.FireNotify(ctx, pending)
@@ -390,7 +390,7 @@ func (s *Server) hAdminGovSuspensionCreate(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_suspension_create_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -400,7 +400,7 @@ func (s *Server) hAdminGovSuspensionCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "提交失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_suspension_create_tx_commit_failed", "提交失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "governance_suspension_create", "user",
@@ -423,7 +423,7 @@ func (s *Server) hAdminGovSuspensionRevoke(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_suspension_revoke_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -433,7 +433,7 @@ func (s *Server) hAdminGovSuspensionRevoke(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "提交失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_suspension_revoke_tx_commit_failed", "提交失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "governance_suspension_revoke",
@@ -628,7 +628,7 @@ func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[s
 	var exists bool
 	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_query_row_web_users_failed", "服务繁忙")
 		return
 	}
 	if !exists {
@@ -641,7 +641,7 @@ func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -663,11 +663,11 @@ func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[s
 	}
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "governance_freeze",
 		strPtr("user"), &userID, details, ipPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "冻结失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_audit_write_failed", "冻结失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "冻结失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_tx_commit_failed", "冻结失败")
 		return
 	}
 	out := newPyObj()
@@ -701,7 +701,7 @@ func (s *Server) hAdminGovFreezeRelease(w http.ResponseWriter, r *http.Request, 
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务繁忙")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_release_tx_begin_failed", "服务繁忙")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -718,11 +718,11 @@ func (s *Server) hAdminGovFreezeRelease(w http.ResponseWriter, r *http.Request, 
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "governance_freeze_release",
 		strPtr("user"), &userID,
 		map[string]any{"freeze_id": released.ID}, ipPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "解冻失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_release_audit_write_failed", "解冻失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "解冻失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_gov_freeze_release_tx_commit_failed", "解冻失败")
 		return
 	}
 	out := newPyObj()

@@ -384,7 +384,7 @@ func (s *Server) handleGetSubAccounts(w http.ResponseWriter, r *http.Request, _ 
 	}
 	payload, err := s.managementPayload(r.Context(), user)
 	if err != nil {
-		writeDetail(w, 500, "Internal Server Error")
+		writeCodedError(w, http.StatusInternalServerError, "get_sub_accounts_management_payload_failed", "Internal Server Error")
 		return
 	}
 	writeJSON(w, 200, payload)
@@ -437,7 +437,7 @@ func (s *Server) handleCreateSubAccount(w http.ResponseWriter, r *http.Request, 
 			writeJSON(w, status, out)
 			return
 		}
-		writeDetail(w, 500, "Internal Server Error")
+		writeCodedError(w, http.StatusInternalServerError, "create_sub_account_failed", "Internal Server Error")
 		return
 	}
 	item := newPyObj()
@@ -474,7 +474,7 @@ func (s *Server) handleDeleteSubAccount(w http.ResponseWriter, r *http.Request, 
 			writeJSON(w, status, out)
 			return
 		}
-		writeDetail(w, 500, "Internal Server Error")
+		writeCodedError(w, http.StatusInternalServerError, "delete_sub_account_disable_failed", "Internal Server Error")
 		return
 	}
 	out := newPyObj()

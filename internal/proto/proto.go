@@ -481,6 +481,14 @@ func writeDetail(w http.ResponseWriter, status int, detail string) {
 	httpx.WriteDetail(w, status, detail)
 }
 
+// writeInternalError 写带专属稳定码的 500（批 11d 逐失败点换码）：
+// 信封形状与 writeDetail 的 5xx 出口一致（批 11a 起协议面 500 已是
+// detail/code/message/request_id），只把 code 从兜底 internal_error
+// 细化到失败点，detail 文案与状态码不变。
+func writeInternalError(w http.ResponseWriter, code string) {
+	httpx.WriteError(w, http.StatusInternalServerError, code, "Internal Server Error")
+}
+
 // writeText 写 PlainTextResponse 形状（text/plain; charset=utf-8）。
 func writeText(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

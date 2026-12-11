@@ -114,7 +114,7 @@ func (s *Server) hInviteTrialGenerate(w http.ResponseWriter, r *http.Request, _ 
 	for attempt := 0; attempt < 2; attempt++ {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "invite_trial_generate_tx_begin_failed")
 			return
 		}
 		row, gerr := s.generateTrialCode(ctx, tx, u.ID)
@@ -129,7 +129,7 @@ func (s *Server) hInviteTrialGenerate(w http.ResponseWriter, r *http.Request, _ 
 				lastErr = gerr
 				continue
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "invite_trial_generate_generate_trial_code_failed")
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -138,7 +138,7 @@ func (s *Server) hInviteTrialGenerate(w http.ResponseWriter, r *http.Request, _ 
 				lastErr = err
 				continue
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "invite_trial_generate_tx_commit_failed")
 			return
 		}
 		created = row
@@ -154,7 +154,7 @@ func (s *Server) hInviteTrialGenerate(w http.ResponseWriter, r *http.Request, _ 
 	dto.Set("link_path", trialLinkPath+created.Code)
 	welfare, err := s.welfareStatus(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_generate_welfare_status_failed")
 		return
 	}
 	out := newPyObj()
@@ -263,7 +263,7 @@ func (s *Server) hInviteTrialClaim(w http.ResponseWriter, r *http.Request, _ map
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_claim_full_user_lookup_failed")
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -279,7 +279,7 @@ func (s *Server) hInviteTrialClaim(w http.ResponseWriter, r *http.Request, _ map
 	code, _ := fields["code"].(string)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_claim_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -289,11 +289,11 @@ func (s *Server) hInviteTrialClaim(w http.ResponseWriter, r *http.Request, _ map
 			writeDetail(w, http.StatusBadRequest, te.msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_claim_claim_invite_trial_code_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_claim_tx_commit_failed")
 		return
 	}
 	out := newPyObj()
@@ -314,7 +314,7 @@ func (s *Server) hInviteMyCodeRegenerate(w http.ResponseWriter, r *http.Request,
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE invitation_codes SET is_active = false
 		 WHERE user_id = $1 AND is_active = true`, u.ID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_my_code_regenerate_update_invitation_codes_failed")
 		return
 	}
 	s.hInviteMyCode(w, r, params)
@@ -385,7 +385,7 @@ func (s *Server) hAdminPromoterUpdate(w http.ResponseWriter, r *http.Request, pa
 		  updated_at = EXCLUDED.updated_at`,
 		userID, override, isDisabled, notePtr, admin.ID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_promoter_update_insert_invite_promoter_profiles_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "invite_promoter_update", "invite_promoter",
@@ -393,7 +393,7 @@ func (s *Server) hAdminPromoterUpdate(w http.ResponseWriter, r *http.Request, pa
 			"is_disabled": isDisabled, "note": note}, clientIP(r))
 	rows, err := s.promoterSummaryRows(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_promoter_update_promoter_summary_rows_failed")
 		return
 	}
 	var promoter *PyObj
@@ -514,17 +514,17 @@ func (s *Server) hAdminTrialPolicyUpdate(w http.ResponseWriter, r *http.Request,
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_trial_policy_update_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	applied, err := s.writeTrialPolicy(ctx, tx, updates)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_trial_policy_update_write_trial_policy_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_trial_policy_update_tx_commit_failed")
 		return
 	}
 	appliedObj := newPyObj()

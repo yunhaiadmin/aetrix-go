@@ -281,31 +281,31 @@ func (s *Server) librarySettingsState(w http.ResponseWriter, ctx context.Context
 	[]*homeSectionRow, []libsettings.LibraryRef, map[int64]string, *librarySettings, bool) {
 	if err := s.ensureLibrarySettingsTable(ctx); err != nil {
 		s.log.Error("library settings ensure table failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_settings_ensure_table_failed")
 		return nil, nil, nil, nil, false
 	}
 	canonical, err := s.ensureSections(ctx)
 	if err != nil {
 		s.log.Error("library settings ensure sections failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_settings_ensure_sections_failed")
 		return nil, nil, nil, nil, false
 	}
 	libs, err := s.canonicalLibraries(ctx)
 	if err != nil {
 		s.log.Error("library settings load libraries failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_settings_load_libraries_failed")
 		return nil, nil, nil, nil, false
 	}
 	classOf, err := s.libClass.Themes(ctx, s.pool, libs)
 	if err != nil {
 		s.log.Error("library settings classify libraries failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_settings_classify_libraries_failed")
 		return nil, nil, nil, nil, false
 	}
 	st, err := s.loadLibrarySettings(ctx, userID)
 	if err != nil {
 		s.log.Error("library settings load failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_settings_load_failed")
 		return nil, nil, nil, nil, false
 	}
 	return canonical, libs, classOf, st, true
@@ -419,7 +419,7 @@ func (s *Server) hLibrarySettingsPut(w http.ResponseWriter, r *http.Request, _ m
 	st.Found = true
 	if err := s.saveLibrarySettings(ctx, user.ID, st); err != nil {
 		s.log.Error("library settings save failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_settings_save_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, librarySettingsResponse(canonical, libs, classOf, st))

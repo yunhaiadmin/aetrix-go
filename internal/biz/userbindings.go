@@ -217,7 +217,7 @@ func (s *Server) hUserEmbyStorageBindings(w http.ResponseWriter, r *http.Request
 		 WHERE user_id = $1 ORDER BY id ASC`, user.ID)
 	if err != nil {
 		s.log.Error("storage bindings list failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "storage_bindings_list_failed")
 		return
 	}
 	defer rows.Close()
@@ -226,14 +226,14 @@ func (s *Server) hUserEmbyStorageBindings(w http.ResponseWriter, r *http.Request
 		b, err := scanBinding(rows)
 		if err != nil {
 			s.log.Error("storage bindings scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "storage_bindings_scan_failed")
 			return
 		}
 		bindings = append(bindings, serializeBinding(b))
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("storage bindings rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "storage_bindings_rows_failed")
 		return
 	}
 	out := newPyObj()
@@ -262,7 +262,7 @@ func (s *Server) hUserEmbyStorageBindingProviders(w http.ResponseWriter, r *http
 		 WHERE is_enabled IS NOT FALSE`)
 	if err != nil {
 		s.log.Error("binding providers failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "binding_providers_failed")
 		return
 	}
 	found := map[string]bool{}
@@ -271,7 +271,7 @@ func (s *Server) hUserEmbyStorageBindingProviders(w http.ResponseWriter, r *http
 		if err := rows.Scan(&raw); err != nil {
 			rows.Close()
 			s.log.Error("binding providers scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "binding_providers_scan_failed")
 			return
 		}
 		if mapped, ok := mountTypeToBindingProvider[strings.ToLower(strings.TrimSpace(strPtrVal(raw)))]; ok {
@@ -281,7 +281,7 @@ func (s *Server) hUserEmbyStorageBindingProviders(w http.ResponseWriter, r *http
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		s.log.Error("binding providers rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "binding_providers_rows_failed")
 		return
 	}
 	for _, v := range strings.Split(os.Getenv("BYOS_EXTRA_BINDING_PROVIDERS"), ",") {
@@ -329,7 +329,7 @@ func (s *Server) hUserEmbyStorageBindingDelete(w http.ResponseWriter, r *http.Re
 	binding, err := s.bindingByIDForUser(ctx, user.ID, bindingID)
 	if err != nil {
 		s.log.Error("binding delete lookup failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "binding_delete_lookup_failed")
 		return
 	}
 	if binding == nil {
@@ -339,14 +339,14 @@ func (s *Server) hUserEmbyStorageBindingDelete(w http.ResponseWriter, r *http.Re
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		s.log.Error("binding delete tx failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "binding_delete_tx_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM user_storage_bindings WHERE id = $1`, binding.ID); err != nil {
 		s.log.Error("binding delete failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "binding_delete_failed")
 		return
 	}
 	if binding.CredentialID != nil {
@@ -354,13 +354,13 @@ func (s *Server) hUserEmbyStorageBindingDelete(w http.ResponseWriter, r *http.Re
 			`DELETE FROM mount_credentials WHERE id = $1`,
 			*binding.CredentialID); err != nil {
 			s.log.Error("binding credential delete failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "binding_credential_delete_failed")
 			return
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.log.Error("binding delete commit failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "binding_delete_commit_failed")
 		return
 	}
 	out := newPyObj()

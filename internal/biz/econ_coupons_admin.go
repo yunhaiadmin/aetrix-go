@@ -232,7 +232,7 @@ func (s *Server) hAdminCouponCreate(w http.ResponseWriter, r *http.Request, _ ma
 	for int64(len(codes)) < count {
 		code, err := s.genCouponCode(ctx)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "优惠码生成失败，请重试")
+			writeCodedError(w, http.StatusInternalServerError, "admin_coupon_create_gen_coupon_code_failed", "优惠码生成失败，请重试")
 			return
 		}
 		codes = append(codes, code)
@@ -240,7 +240,7 @@ func (s *Server) hAdminCouponCreate(w http.ResponseWriter, r *http.Request, _ ma
 	for _, code := range codes {
 		existing, err := s.couponByCode(ctx, code)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_coupon_create_coupon_by_code_failed")
 			return
 		}
 		if existing != nil {
@@ -269,7 +269,7 @@ func (s *Server) hAdminCouponCreate(w http.ResponseWriter, r *http.Request, _ ma
 	createdIDs := []int64{}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_create_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -288,13 +288,13 @@ func (s *Server) hAdminCouponCreate(w http.ResponseWriter, r *http.Request, _ ma
 			floatText(maxDiscount), realmID, planID, maxUses, perUserLimit,
 			validFrom, validUntil, note, admin.ID, now).Scan(&id)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_coupon_create_insert_coupon_codes_failed")
 			return
 		}
 		createdIDs = append(createdIDs, id)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_create_tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "economy_create_coupons", "coupon", nil,
@@ -307,7 +307,7 @@ func (s *Server) hAdminCouponCreate(w http.ResponseWriter, r *http.Request, _ ma
 	for _, id := range createdIDs {
 		c, err := s.couponByID(ctx, id)
 		if err != nil || c == nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_coupon_create_coupon_by_id_failed")
 			return
 		}
 		items = append(items, s.couponSerialize(ctx, c, stats[id]))
@@ -468,7 +468,7 @@ func (s *Server) hAdminCouponUpdate(w http.ResponseWriter, r *http.Request, para
 			`SELECT count(*) FROM coupon_usages
 			 WHERE coupon_id = $1 AND status IN ('reserved', 'consumed')`,
 			couponID).Scan(&activeUse); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_coupon_update_active_use_count_failed")
 			return
 		}
 		if mu != 0 && mu < activeUse {
@@ -527,7 +527,7 @@ func (s *Server) hAdminCouponUpdate(w http.ResponseWriter, r *http.Request, para
 	if len(sets) > 0 {
 		q := `UPDATE coupon_codes SET ` + strings.Join(sets, ", ") + ` WHERE id = $1`
 		if _, err := s.pool.Exec(ctx, q, args...); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_coupon_update_update_coupon_codes_failed")
 			return
 		}
 	}
@@ -535,7 +535,7 @@ func (s *Server) hAdminCouponUpdate(w http.ResponseWriter, r *http.Request, para
 		changed, clientIP(r))
 	updated, err := s.couponByID(ctx, couponID)
 	if err != nil || updated == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_update_coupon_by_id_failed")
 		return
 	}
 	stats, _ := s.couponUsageStats(ctx, []int64{couponID})
@@ -561,7 +561,7 @@ func (s *Server) hAdminCouponDelete(w http.ResponseWriter, r *http.Request, para
 	var code *string
 	if err := s.pool.QueryRow(ctx,
 		`SELECT code FROM coupon_codes WHERE id = $1`, couponID).Scan(&code); err != nil && err != pgx.ErrNoRows {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_delete_code_lookup_failed")
 		return
 	}
 	if code == nil {
@@ -573,7 +573,7 @@ func (s *Server) hAdminCouponDelete(w http.ResponseWriter, r *http.Request, para
 		 AND NOT EXISTS (SELECT 1 FROM coupon_usages WHERE coupon_id = $1)`,
 		couponID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_delete_delete_coupon_codes_failed")
 		return
 	}
 	if tag.RowsAffected() == 0 {

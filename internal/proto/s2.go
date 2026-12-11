@@ -80,13 +80,14 @@ func intVal(p *int64) int64 {
 	return *p
 }
 
-// fail500 写 S1 既定口径的 500（{"detail":"Internal Server
-// Error"}）；Python 侧未捕获异常在 harness 里是 text/plain
+// fail500 写协议面共享出口的 500（批 11a 起为错误信封、
+// 批 11d 起带专属码 proto_internal_error，detail 文案不变）；
+// Python 侧未捕获异常在 harness 里是 text/plain
 // 500，两者只在 DB 故障等异常路径分叉，对拍用例不覆盖该路径
 // （Suggestions 的畸形 Limit 是可达的 500，单独按 text/plain
 // 复刻，见 s2_shows.go）。
 func fail500(w http.ResponseWriter) {
-	writeDetail(w, http.StatusInternalServerError, "Internal Server Error")
+	writeInternalError(w, "proto_internal_error")
 }
 
 // requireItem 是 S2 各「按条目取数」handler 的共同前段：经

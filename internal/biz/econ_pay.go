@@ -659,7 +659,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 			 WHERE user_id = $1 AND status = 'pending'`, u.ID).Scan(&pending); err != nil {
 			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
 			s.log.Error("biz: pending subscription order count failed", "err", err, "user_id", u.ID)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "biz_pending_subscription_order_count_failed")
 			return
 		}
 		if pending >= maxPending {
@@ -703,7 +703,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	now := shanghaiNowNaive()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "payment_create_order_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -717,7 +717,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 		orderID, u.ID, plan.ID, plan.Name, price.PayableAmount,
 		price.ListPrice, price.DiscountAmount, method, price.Days, now).Scan(&orderPK)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "payment_create_order_insert_subscription_orders_failed")
 		return
 	}
 	if price.Credit != nil {
@@ -725,7 +725,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 			`UPDATE exchange_discount_credits SET status = 'used', used_order_id = $2
 			 WHERE id = $1 AND status = 'unused'`, price.Credit.ID, orderID)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "payment_create_order_update_exchange_discount_credits_failed")
 			return
 		}
 		if tag.RowsAffected() == 0 {
@@ -742,13 +742,13 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 				writeDetail(w, he.status, he.detail)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "payment_create_order_coupon_reserve_failed")
 			return
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE subscription_orders SET coupon_usage_id = $2 WHERE id = $1`,
 			orderPK, usageID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "payment_create_order_update_subscription_orders_coupon_usage_id_failed")
 			return
 		}
 	}
@@ -762,11 +762,11 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	if _, err := tx.Exec(ctx,
 		`UPDATE subscription_orders SET payment_url = $2 WHERE id = $1`,
 		orderPK, payURL); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "payment_create_order_update_subscription_orders_payment_url_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "payment_create_order_tx_commit_failed")
 		return
 	}
 	out := newPyObj()

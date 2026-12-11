@@ -391,7 +391,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	} else {
 		s.log.Error("internal error", args...)
 	}
-	writeDetail(w, 500, "Internal Server Error")
+	httpx.WriteError(w, http.StatusInternalServerError, "readapi_internal_error", "Internal Server Error")
 }
 
 // ---- 参数钳制（query_params.py） ----

@@ -70,17 +70,17 @@ func (s *Server) hAdminWalletBalance(w http.ResponseWriter, r *http.Request, _ m
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_balance_user_lookup_failed")
 		return
 	}
 	balance, err := s.walletBalance(ctx, s.pool, userID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_balance_wallet_balance_failed")
 		return
 	}
 	rows, total, err := s.walletLedgerQuery(ctx, s.pool, userID, "", 1, 20)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_balance_wallet_ledger_query_failed")
 		return
 	}
 	ledger := []any{}
@@ -162,7 +162,7 @@ func (s *Server) hAdminWalletLedger(w http.ResponseWriter, r *http.Request, _ ma
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM wallet_ledger`+where, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_ledger_count_query_failed")
 		return
 	}
 	args = append(args, pageSize, (page-1)*pageSize)
@@ -171,7 +171,7 @@ func (s *Server) hAdminWalletLedger(w http.ResponseWriter, r *http.Request, _ ma
 			` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(args)-1)+
 			` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_ledger_query_wallet_ledger_failed")
 		return
 	}
 	defer rows.Close()
@@ -180,7 +180,7 @@ func (s *Server) hAdminWalletLedger(w http.ResponseWriter, r *http.Request, _ ma
 	for rows.Next() {
 		l, err := scanWalletLedger(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_wallet_ledger_scan_wallet_ledger_failed")
 			return
 		}
 		ledgers = append(ledgers, l)
@@ -190,7 +190,7 @@ func (s *Server) hAdminWalletLedger(w http.ResponseWriter, r *http.Request, _ ma
 		}
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_ledger_rows_err_failed")
 		return
 	}
 	names := s.usernameMap(ctx, idSet(ids))
@@ -317,7 +317,7 @@ func (s *Server) hAdminWalletRebateReversals(w http.ResponseWriter, r *http.Requ
 		        status, reversal_owed, created_at, credited_at, reversed_at
 		 FROM invite_rebate_accruals`+where+` ORDER BY id DESC LIMIT $1`, limit)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_rebate_reversals_query_invite_rebate_accruals_failed")
 		return
 	}
 	defer rows.Close()
@@ -336,14 +336,14 @@ func (s *Server) hAdminWalletRebateReversals(w http.ResponseWriter, r *http.Requ
 		var rc rec
 		if err := rows.Scan(&rc.id, &rc.inviter, &rc.invitee, &rc.sourceRef,
 			&rc.amount, &rc.status, &rc.owed, &rc.created, &rc.credited, &rc.reversed); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_wallet_rebate_reversals_scan_failed")
 			return
 		}
 		recs = append(recs, rc)
 		ids = append(ids, rc.inviter, rc.invitee)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_wallet_rebate_reversals_rows_err_failed")
 		return
 	}
 	names := s.usernameMap(ctx, idSet(ids))
@@ -717,7 +717,7 @@ func (s *Server) hAdminCouponUsages(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	payload, err := s.couponUsagesPayload(r.Context(), limit, couponID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_usages_coupon_usages_payload_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -738,7 +738,7 @@ func (s *Server) hAdminCouponUsagesByID(w http.ResponseWriter, r *http.Request, 
 	}
 	payload, err := s.couponUsagesPayload(r.Context(), limit, &couponID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupon_usages_by_id_coupon_usages_payload_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -789,7 +789,7 @@ func (s *Server) hAdminCouponsList(w http.ResponseWriter, r *http.Request, _ map
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM coupon_codes`+where, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupons_list_count_query_failed")
 		return
 	}
 	args = append(args, limit, offset)
@@ -798,7 +798,7 @@ func (s *Server) hAdminCouponsList(w http.ResponseWriter, r *http.Request, _ map
 			` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(args)-1)+
 			` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupons_list_query_coupon_codes_failed")
 		return
 	}
 	defer rows.Close()
@@ -807,19 +807,19 @@ func (s *Server) hAdminCouponsList(w http.ResponseWriter, r *http.Request, _ map
 	for rows.Next() {
 		c, err := scanCoupon(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_coupons_list_scan_coupon_failed")
 			return
 		}
 		coupons = append(coupons, c)
 		ids = append(ids, c.ID)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupons_list_rows_err_failed")
 		return
 	}
 	stats, err := s.couponUsageStats(ctx, ids)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_coupons_list_coupon_usage_stats_failed")
 		return
 	}
 	items := []any{}
@@ -858,7 +858,7 @@ func (s *Server) hAdminRefunds(w http.ResponseWriter, r *http.Request, _ map[str
 		 WHERE status IN ('refunded', 'closed')
 		 ORDER BY created_at DESC LIMIT $1`, limit)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_refunds_query_subscription_orders_failed")
 		return
 	}
 	defer rows.Close()
@@ -876,14 +876,14 @@ func (s *Server) hAdminRefunds(w http.ResponseWriter, r *http.Request, _ map[str
 		var rc rec
 		if err := rows.Scan(&rc.orderID, &rc.userID, &rc.status,
 			&rc.reason, &rc.refunded, &rc.closed); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_refunds_scan_failed")
 			return
 		}
 		recs = append(recs, rc)
 		ids = append(ids, rc.userID)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_refunds_rows_err_failed")
 		return
 	}
 	names := s.usernameMap(ctx, idSet(ids))

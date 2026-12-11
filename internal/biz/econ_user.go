@@ -149,7 +149,7 @@ func (s *Server) hEconDiscountCredit(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	credit, err := s.bestDiscountCredit(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "econ_discount_credit_best_discount_credit_failed")
 		return
 	}
 	out := newPyObj()
@@ -171,7 +171,7 @@ func (s *Server) hEconPaymentMethods(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	active, err := s.activeRealmID(ctx, s.pool)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "econ_payment_methods_active_realm_id_failed")
 		return
 	}
 	enabled := s.econBoolRealm(ctx, "subscription_purchase_enabled", &active, true)
@@ -253,7 +253,7 @@ func (s *Server) hEconPaymentPlans(w http.ResponseWriter, r *http.Request, _ map
 	}
 	active, err := s.activeRealmID(ctx, s.pool)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "econ_payment_plans_active_realm_id_failed")
 		return
 	}
 	var scopeID *int64
@@ -288,7 +288,7 @@ func (s *Server) hEconPaymentPlans(w http.ResponseWriter, r *http.Request, _ map
 	query += ` ORDER BY sort_order`
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "econ_payment_plans_query_subscription_plans_failed")
 		return
 	}
 	defer rows.Close()
@@ -296,13 +296,13 @@ func (s *Server) hEconPaymentPlans(w http.ResponseWriter, r *http.Request, _ map
 	for rows.Next() {
 		p, err := scanPlan(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "econ_payment_plans_scan_plan_failed")
 			return
 		}
 		plans = append(plans, p)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "econ_payment_plans_rows_err_failed")
 		return
 	}
 	realmNames := map[int64]string{}
@@ -947,7 +947,7 @@ func (s *Server) hEconMyOrders(w http.ResponseWriter, r *http.Request, _ map[str
 				 FROM subscription_orders WHERE user_id = $1
 				 ORDER BY created_at DESC LIMIT $2`, u.ID, limit)
 			if err != nil {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "econ_my_orders_query_subscription_orders_failed")
 				return
 			}
 			defer dbRows.Close()
@@ -960,7 +960,7 @@ func (s *Server) hEconMyOrders(w http.ResponseWriter, r *http.Request, _ map[str
 				if err := dbRows.Scan(&orderID, &itemName, &amount, &status,
 					&listPrice, &discountAmount, &usageID, &createdAt,
 					&paidAt, &refundedAt, &refundReason); err != nil {
-					writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+					writeInternalError(w, "econ_my_orders_scan_failed")
 					return
 				}
 				o := newPyObj()
@@ -999,7 +999,7 @@ func (s *Server) hEconMyOrders(w http.ResponseWriter, r *http.Request, _ map[str
 				rows = append(rows, orderRow{obj: o, createdAt: createdAt, usageID: usageID})
 			}
 			if err := dbRows.Err(); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "econ_my_orders_rows_err_failed")
 				return
 			}
 		}
@@ -1069,12 +1069,12 @@ func (s *Server) hWalletGet(w http.ResponseWriter, r *http.Request, _ map[string
 	ctx := r.Context()
 	balance, err := s.walletBalance(ctx, s.pool, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_get_wallet_balance_failed")
 		return
 	}
 	ledgerRows, total, err := s.walletLedgerQuery(ctx, s.pool, u.ID, "", 1, 10)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_get_wallet_ledger_query_failed")
 		return
 	}
 	ledger := []any{}
@@ -1160,7 +1160,7 @@ func (s *Server) hWalletLedger(w http.ResponseWriter, r *http.Request, _ map[str
 	kind := r.URL.Query().Get("kind")
 	rows, total, err := s.walletLedgerQuery(ctx, s.pool, u.ID, kind, page, pageSize)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_ledger_wallet_ledger_query_failed")
 		return
 	}
 	items := []any{}
@@ -1316,7 +1316,7 @@ func (s *Server) hWalletGiftCodes(w http.ResponseWriter, r *http.Request, _ map[
 		 WHERE created_by = $1 AND source = 'gift'
 		 ORDER BY id DESC LIMIT 200`, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_gift_codes_query_registration_codes_failed")
 		return
 	}
 	defer rows.Close()
@@ -1332,7 +1332,7 @@ func (s *Server) hWalletGiftCodes(w http.ResponseWriter, r *http.Request, _ map[
 		var createdAt, expiresAt *time.Time
 		if err := rows.Scan(&id, &code, &balance, &useCount, &maxUses,
 			&isActivePtr, &createdAt, &expiresAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "wallet_gift_codes_scan_failed")
 			return
 		}
 		st := giftCodeStatus(useCount, maxUses, expiresAt, now)
@@ -1353,7 +1353,7 @@ func (s *Server) hWalletGiftCodes(w http.ResponseWriter, r *http.Request, _ map[
 		items = append(items, o)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_gift_codes_rows_err_failed")
 		return
 	}
 	out := newPyObj()
@@ -1371,7 +1371,7 @@ func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, param
 	}
 	ctx := r.Context()
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_topup_order_ensure_topup_bonus_columns_failed")
 		return
 	}
 	var orderNo, status, method *string
@@ -1390,7 +1390,7 @@ func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_topup_order_lookup_failed")
 		return
 	}
 	fenText := func(fen int64) string {

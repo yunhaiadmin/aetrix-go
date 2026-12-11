@@ -182,7 +182,7 @@ func (s *Server) hRegister(w http.ResponseWriter, r *http.Request, _ map[string]
 	}
 	user := s.fullUserByIDOpt(ctx, userID)
 	if user == nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "register_full_user_lookup_failed", "内部错误")
 		return
 	}
 	if raw, present := vals["invitation_code"]; present && raw != nil {
@@ -398,7 +398,7 @@ func (s *Server) hRefresh(w http.ResponseWriter, r *http.Request, _ map[string]s
 		grace, nullRevokedAt := s.refreshRotationInGrace(ctx, oldJTI)
 		if nullRevokedAt {
 			// Python: (now - None) TypeError 未捕获 → 500。
-			writeDetail(w, 500, "内部错误")
+			writeCodedError(w, http.StatusInternalServerError, "refresh_grace_null_revoked_at_failed", "内部错误")
 			return
 		}
 		inGrace = grace
@@ -419,7 +419,7 @@ func (s *Server) hRefresh(w http.ResponseWriter, r *http.Request, _ map[string]s
 		if !falsyJSONValue(tvRaw) {
 			n, ok := pyIntLoose(tvRaw)
 			if !ok {
-				writeDetail(w, 500, "内部错误")
+				writeCodedError(w, http.StatusInternalServerError, "refresh_tv_parse_failed", "内部错误")
 				return
 			}
 			tv = n
@@ -771,7 +771,7 @@ func (s *Server) hChangePasswordSendCode(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if !s.sendEmailCode(ctx, user, user.Email, code, "change_password") {
-		writeDetail(w, 500, "验证码邮件发送失败，请稍后再试")
+		writeCodedError(w, http.StatusInternalServerError, "change_password_send_code_send_email_code_failed", "验证码邮件发送失败，请稍后再试")
 		return
 	}
 	out := newPyObj()
@@ -980,7 +980,7 @@ func (s *Server) hChangeEmailSendCode(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if !s.sendEmailCode(ctx, user, newEmail, code, "change_email") {
-		writeDetail(w, 500, "验证码邮件发送失败，请稍后再试")
+		writeCodedError(w, http.StatusInternalServerError, "change_email_send_code_send_email_code_failed", "验证码邮件发送失败，请稍后再试")
 		return
 	}
 	out := newPyObj()
@@ -1276,7 +1276,7 @@ func (s *Server) hPasswordResetRequest(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 	if !s.sendResetEmail(ctx, user, rawToken) {
-		writeDetail(w, 500, "重置邮件发送失败，请稍后再试")
+		writeCodedError(w, http.StatusInternalServerError, "password_reset_request_send_reset_email_failed", "重置邮件发送失败，请稍后再试")
 		return
 	}
 	s.recordEvent(ctx, loginEvent{

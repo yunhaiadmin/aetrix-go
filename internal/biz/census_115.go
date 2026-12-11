@@ -685,7 +685,7 @@ func (s *Server) hCreate115Account(w http.ResponseWriter, r *http.Request, _ map
 	}
 	var dup int
 	if err := s.pool.QueryRow(ctx, `SELECT 1 FROM pan115_accounts WHERE name = $1`, name).Scan(&dup); err != nil && err != pgx.ErrNoRows {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "create115_account_dup_check_failed")
 		return
 	}
 	if dup == 1 {
@@ -764,7 +764,7 @@ func (s *Server) hUpdate115Account(w http.ResponseWriter, r *http.Request, param
 		if name != "" && name != account.Name {
 			var dup int
 			if err := s.pool.QueryRow(ctx, `SELECT 1 FROM pan115_accounts WHERE name = $1`, name).Scan(&dup); err != nil && err != pgx.ErrNoRows {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "update115_account_dup_check_failed")
 				return
 			}
 			if dup == 1 {

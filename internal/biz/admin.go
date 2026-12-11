@@ -192,14 +192,14 @@ func (s *Server) adminList(w http.ResponseWriter, r *http.Request, _ map[string]
 	}
 	rows, err := s.registry.ListRows(ctx, s.pool)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_list_list_rows_failed", "内部错误")
 		return
 	}
 	views := make([]any, 0, len(rows))
 	for _, row := range rows {
 		v, err := s.rowView(ctx, row, false)
 		if err != nil {
-			writeDetail(w, 500, "内部错误")
+			writeCodedError(w, http.StatusInternalServerError, "admin_list_row_view_failed", "内部错误")
 			return
 		}
 		views = append(views, v)
@@ -219,7 +219,7 @@ func (s *Server) adminGet(w http.ResponseWriter, r *http.Request, params map[str
 		return
 	}
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_get_detail_view_failed", "内部错误")
 		return
 	}
 	writeJSON(w, 200, view)
@@ -236,7 +236,7 @@ func (s *Server) adminSetEnabled(w http.ResponseWriter, r *http.Request, params 
 	pluginID := params["plugin_id"]
 	row, err := s.registry.GetRow(ctx, s.pool, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_set_enabled_get_row_failed", "内部错误")
 		return
 	}
 	if row == nil {
@@ -249,7 +249,7 @@ func (s *Server) adminSetEnabled(w http.ResponseWriter, r *http.Request, params 
 			writeDetail(w, 400, se.Msg)
 			return
 		}
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_set_enabled_set_enabled_failed", "内部错误")
 		return
 	}
 	s.host.ApplyState(ctx, pluginID)
@@ -257,7 +257,7 @@ func (s *Server) adminSetEnabled(w http.ResponseWriter, r *http.Request, params 
 		map[string]any{"plugin_id": pluginID}, clientIP(r))
 	view, err := s.detailView(ctx, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_set_enabled_detail_view_failed", "内部错误")
 		return
 	}
 	writeJSON(w, 200, view)
@@ -281,7 +281,7 @@ func (s *Server) adminSaveConfig(w http.ResponseWriter, r *http.Request, params 
 	pluginID := params["plugin_id"]
 	row, err := s.registry.GetRow(ctx, s.pool, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_save_config_get_row_failed", "内部错误")
 		return
 	}
 	if row == nil {
@@ -298,7 +298,7 @@ func (s *Server) adminSaveConfig(w http.ResponseWriter, r *http.Request, params 
 			writeDetail(w, 400, se.Msg)
 			return
 		}
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_save_config_save_config_failed", "内部错误")
 		return
 	}
 	sortedKeys := append([]string(nil), keys...)
@@ -311,7 +311,7 @@ func (s *Server) adminSaveConfig(w http.ResponseWriter, r *http.Request, params 
 		map[string]any{"plugin_id": pluginID, "keys": keyVals}, clientIP(r))
 	view, err := s.detailView(ctx, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_save_config_detail_view_failed", "内部错误")
 		return
 	}
 	writeJSON(w, 200, view)
@@ -336,7 +336,7 @@ func (s *Server) adminInstall(w http.ResponseWriter, r *http.Request, _ map[stri
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, 64<<20))
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_install_read_body_failed", "内部错误")
 		return
 	}
 	row, err := s.registry.InstallPackage(ctx, data, plugins.SourceUpload, nil)
@@ -352,7 +352,7 @@ func (s *Server) adminInstall(w http.ResponseWriter, r *http.Request, _ map[stri
 		case errors.As(err, &se):
 			writeDetail(w, 400, se.Msg)
 		default:
-			writeDetail(w, 500, "内部错误")
+			writeCodedError(w, http.StatusInternalServerError, "admin_install_install_package_failed", "内部错误")
 		}
 		return
 	}
@@ -364,7 +364,7 @@ func (s *Server) adminInstall(w http.ResponseWriter, r *http.Request, _ map[stri
 			"signature_status": row.SignatureStatus}, clientIP(r))
 	view, err := s.detailView(ctx, row.ID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_install_detail_view_failed", "内部错误")
 		return
 	}
 	writeJSON(w, 200, view)
@@ -380,7 +380,7 @@ func (s *Server) adminUninstall(w http.ResponseWriter, r *http.Request, params m
 	pluginID := params["plugin_id"]
 	row, err := s.registry.GetRow(ctx, s.pool, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_uninstall_get_row_failed", "内部错误")
 		return
 	}
 	if row == nil {
@@ -394,7 +394,7 @@ func (s *Server) adminUninstall(w http.ResponseWriter, r *http.Request, params m
 				writeDetail(w, 400, se.Msg)
 				return
 			}
-			writeDetail(w, 500, "内部错误")
+			writeCodedError(w, http.StatusInternalServerError, "admin_uninstall_mark_uninstalled_failed", "内部错误")
 			return
 		}
 		s.host.ApplyState(ctx, pluginID)
@@ -406,7 +406,7 @@ func (s *Server) adminUninstall(w http.ResponseWriter, r *http.Request, params m
 	}
 	installPath := row.InstallPath
 	if _, err := s.registry.SetEnabled(ctx, pluginID, false); err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_uninstall_set_enabled_failed", "内部错误")
 		return
 	}
 	s.host.ApplyState(ctx, pluginID)
@@ -415,16 +415,16 @@ func (s *Server) adminUninstall(w http.ResponseWriter, r *http.Request, params m
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_uninstall_tx_begin_failed", "内部错误")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `DELETE FROM plugin_registry WHERE id = $1`, pluginID); err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_uninstall_delete_plugin_registry_failed", "内部错误")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_uninstall_tx_commit_failed", "内部错误")
 		return
 	}
 	s.registry.InvalidateStatusCache()
@@ -446,7 +446,7 @@ func (s *Server) adminReinstall(w http.ResponseWriter, r *http.Request, params m
 	pluginID := params["plugin_id"]
 	row, err := s.registry.GetRow(ctx, s.pool, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_reinstall_get_row_failed", "内部错误")
 		return
 	}
 	if row == nil {
@@ -460,7 +460,7 @@ func (s *Server) adminReinstall(w http.ResponseWriter, r *http.Request, params m
 			writeDetail(w, 400, se.Msg)
 			return
 		}
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_reinstall_reinstall_failed", "内部错误")
 		return
 	}
 	s.host.ApplyState(ctx, pluginID)
@@ -468,7 +468,7 @@ func (s *Server) adminReinstall(w http.ResponseWriter, r *http.Request, params m
 		map[string]any{"plugin_id": pluginID, "version": newRow.Version}, clientIP(r))
 	view, err := s.detailView(ctx, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_reinstall_detail_view_failed", "内部错误")
 		return
 	}
 	writeJSON(w, 200, view)
@@ -483,7 +483,7 @@ func (s *Server) adminPurgePreview(w http.ResponseWriter, r *http.Request, param
 	pluginID := params["plugin_id"]
 	row, err := s.registry.GetRow(ctx, s.pool, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_purge_preview_get_row_failed", "内部错误")
 		return
 	}
 	if row == nil {
@@ -497,7 +497,7 @@ func (s *Server) adminPurgePreview(w http.ResponseWriter, r *http.Request, param
 			writeDetail(w, 400, se.Msg)
 			return
 		}
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_purge_preview_purge_preview_failed", "内部错误")
 		return
 	}
 	var total int64
@@ -527,7 +527,7 @@ func (s *Server) adminPurgeData(w http.ResponseWriter, r *http.Request, params m
 	pluginID := params["plugin_id"]
 	row, err := s.registry.GetRow(ctx, s.pool, pluginID)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_purge_data_get_row_failed", "内部错误")
 		return
 	}
 	if row == nil {
@@ -546,7 +546,7 @@ func (s *Server) adminPurgeData(w http.ResponseWriter, r *http.Request, params m
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_purge_data_tx_begin_failed", "内部错误")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -557,11 +557,11 @@ func (s *Server) adminPurgeData(w http.ResponseWriter, r *http.Request, params m
 			writeDetail(w, 400, se.Msg)
 			return
 		}
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_purge_data_purge_data_failed", "内部错误")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_purge_data_tx_commit_failed", "内部错误")
 		return
 	}
 	tableVals := map[string]any{}
