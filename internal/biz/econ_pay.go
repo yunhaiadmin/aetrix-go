@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -299,19 +300,27 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 	}
 	claimed, err := s.claimSubOrder(ctx, tx, order)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约抢单失败",
+			"order_id", order.OrderID, "user_id", order.UserID, "error", err)
 		return nil, err
 	}
 	if !claimed {
+		s.paymentLog(ctx, slog.LevelInfo, "订阅履约跳过（订单已处理）",
+			"order_id", order.OrderID, "user_id", order.UserID, "status", order.Status)
 		return pending, nil
 	}
 	plan, err := s.planByIDQ(ctx, tx, order.PlanID)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约套餐查询失败",
+			"order_id", order.OrderID, "user_id", order.UserID, "error", err)
 		return nil, err
 	}
 	var userExists bool
 	if err := tx.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`,
 		order.UserID).Scan(&userExists); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约用户查询失败",
+			"order_id", order.OrderID, "user_id", order.UserID, "error", err)
 		return nil, err
 	}
 	if !userExists || plan == nil {
@@ -323,6 +332,9 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 		if userExists {
 			userState = "正常"
 		}
+		s.paymentLog(ctx, slog.LevelError, "订阅履约缺料",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"plan_state", planState, "user_state", userState)
 		return nil, &fulfillmentError{msg: fmt.Sprintf(
 			"订阅履约缺料：订单 %s（套餐 %s、用户 %s）",
 			order.OrderID, planState, userState)}
@@ -340,30 +352,48 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 	}
 	grantRealm, err := s.grantRealmForKey(ctx, tx, plan.RealmID)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "grant_realm", "error", err)
 		return nil, err
 	}
 	if err := subscriptionGrantLock(ctx, tx, order.UserID, grantRealm); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "grant_lock", "error", err)
 		return nil, err
 	}
 	now := shanghaiNowNaive()
 	current, err := s.activeSubInRealm(ctx, tx, order.UserID, plan.RealmID, now)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "active_sub_lookup", "error", err)
 		return nil, err
 	}
 	if current != nil && (current.PlanID == nil || *current.PlanID != plan.ID) {
 		if _, err := tx.Exec(ctx,
 			`UPDATE user_subscriptions SET end_date = $2, updated_at = $2 WHERE id = $1`,
 			current.ID, now); err != nil {
+			s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+				"order_id", order.OrderID, "user_id", order.UserID,
+				"stage", "close_current_sub", "error", err)
 			return nil, err
 		}
 	}
 	sub, err := s.grantSubscription(ctx, tx, order.UserID, plan, grantDays, plan.RealmID)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "grant_subscription", "error", err)
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE subscription_orders SET subscription_id = $2, days_granted = $3 WHERE id = $1`,
 		order.ID, sub.ID, grantDays); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "link_subscription", "error", err)
 		return nil, err
 	}
 	order.SubscriptionID = &sub.ID
@@ -382,12 +412,17 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 	})
 	// 邀请返利：保存点隔离，失败给付款人 partial 通知。
 	if _, err := tx.Exec(ctx, `SAVEPOINT sp_fulfill_rebate`); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "rebate_savepoint", "error", err)
 		return nil, err
 	}
 	accrual, rerr := s.recordPaymentRebate(ctx, tx, order.UserID,
 		rebateSourceSubscription, order.OrderID, order.Amount)
 	if rerr != nil {
 		_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_fulfill_rebate`)
+		s.paymentLog(ctx, slog.LevelError, "订阅履约返利计提失败",
+			"order_id", order.OrderID, "user_id", order.UserID, "error", rerr)
 		pending = append(pending, pendingNotify{
 			EventType: notify.EventFulfillPartial,
 			UserID:    order.UserID,
@@ -409,8 +444,17 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 		}
 	}
 	if err := s.couponConsume(ctx, tx, order.CouponUsageID); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID,
+			"stage", "coupon_consume", "error", err)
 		return nil, err
 	}
+	// 事务尚未提交：记「已备妥」，提交成功由回调入口记终局行，
+	// 避免回滚后日志里留一条假到账。
+	s.paymentLog(ctx, slog.LevelInfo, "订阅履约已备妥",
+		"order_id", order.OrderID, "user_id", order.UserID,
+		"plan_id", plan.ID, "subscription_id", sub.ID,
+		"days_granted", grantDays, "end_date", endText)
 	return pending, nil
 }
 
@@ -786,51 +830,74 @@ func writePlain(w http.ResponseWriter, text string) {
 func (s *Server) hPaymentNotify(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	raw := collectNotifyParams(r)
+	orderID := safeOrderID(raw["out_trade_no"])
+	s.paymentLog(ctx, slog.LevelInfo, "订阅支付回调到达",
+		"order_id", orderID, "trade_status", raw["trade_status"])
 	_, _, key, _ := s.payConfig(ctx)
 	if key == "" {
+		s.paymentLog(ctx, slog.LevelError, "订阅支付回调拒绝：支付未配置",
+			"order_id", orderID)
 		writePlain(w, "fail")
 		return
 	}
 	if !yipayVerify(raw, key) {
+		s.paymentLog(ctx, slog.LevelWarn, "订阅支付回调验签失败",
+			"order_id", orderID)
 		writePlain(w, "fail")
 		return
 	}
 	tradeStatus := raw["trade_status"]
 	if tradeStatus != "TRADE_SUCCESS" && tradeStatus != "TRADE_FINISHED" {
+		s.paymentLog(ctx, slog.LevelInfo, "订阅支付回调非成功状态，忽略",
+			"order_id", orderID, "trade_status", tradeStatus)
 		writePlain(w, "success")
 		return
 	}
 	outTradeNo := raw["out_trade_no"]
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅支付回调开事务失败",
+			"order_id", orderID, "error", err)
 		writePlain(w, "fail")
 		return
 	}
 	defer tx.Rollback(ctx)
 	order, err := s.subOrderByOrderID(ctx, tx, outTradeNo)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅支付回调订单查询失败",
+			"order_id", orderID, "error", err)
 		writePlain(w, "fail")
 		return
 	}
 	if order == nil {
+		s.paymentLog(ctx, slog.LevelWarn, "订阅支付回调订单不存在",
+			"order_id", orderID)
 		writePlain(w, "fail")
 		return
 	}
 	if mismatch := amountMismatch(order, raw); mismatch != "" {
-		s.log.Error("payment notify refused",
-			"order_id", order.OrderID, "reason", mismatch)
+		s.paymentLog(ctx, slog.LevelError, "订阅支付回调金额校验拒绝",
+			"order_id", order.OrderID, "user_id", order.UserID, "reason", mismatch)
 		writePlain(w, "fail")
 		return
 	}
 	pending, ferr := s.fulfillOrder(ctx, tx, order)
 	if ferr != nil {
+		// 履约内各阶段已记 Error，此处记回调终局便于按订单串联。
+		s.paymentLog(ctx, slog.LevelError, "订阅支付回调履约失败",
+			"order_id", order.OrderID, "user_id", order.UserID, "error", ferr)
 		writePlain(w, "fail")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "订阅支付回调提交失败",
+			"order_id", order.OrderID, "user_id", order.UserID, "error", err)
 		writePlain(w, "fail")
 		return
 	}
+	s.paymentLog(ctx, slog.LevelInfo, "订阅支付回调履约完成",
+		"order_id", order.OrderID, "user_id", order.UserID,
+		"notifications", len(pending))
 	s.sendFulfillNotifications(ctx, pending)
 	writePlain(w, "success")
 }

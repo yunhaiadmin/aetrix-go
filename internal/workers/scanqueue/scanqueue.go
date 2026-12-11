@@ -677,7 +677,7 @@ func (r *Runner) finishTask(t *task) {
 		strikes := r.rescanFailures[t.libID]
 		r.mu.Unlock()
 		if strikes >= 5 {
-			r.log.Warn("scanqueue: 补扫连续失败 5 次，死信丢弃", "library_id", t.libID)
+			r.log.Error("scanqueue: 补扫连续失败 5 次，死信丢弃", "library_id", t.libID)
 			r.ack(ctx, rescan.raws, t.libID)
 			r.ack(ctx, t.raws, t.libID)
 			r.mu.Lock()

@@ -1,0 +1,101 @@
+package httpx
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func accessLogLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("access 行不是合法 JSON：%v，行：%s", err, line)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func runAccess(t *testing.T, level slog.Level, status int, target string) []map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))
+	h := RequestID(AccessLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("hello"))
+	})))
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	return accessLogLines(t, &buf)
+}
+
+func TestAccessLogSuccessInfoNoQueryLeak(t *testing.T) {
+	lines := runAccess(t, slog.LevelInfo, 200, "/emby/Items/123456789012345678901234?api_key=should-not-appear")
+	if len(lines) != 1 {
+		t.Fatalf("行数 = %d, want 1", len(lines))
+	}
+	m := lines[0]
+	if m["level"] != "INFO" || m["msg"] != "access" || m["status"] != float64(200) ||
+		m["bytes"] != float64(5) || m["path"] != "/emby/Items/{id}" {
+		t.Fatalf("access 行字段不符：%v", m)
+	}
+	if m["request_id"] == nil || m["request_id"] == "" {
+		t.Fatalf("access 行缺 request_id：%v", m)
+	}
+	raw, _ := json.Marshal(m)
+	if strings.Contains(string(raw), "should-not-appear") || strings.Contains(string(raw), "api_key") {
+		t.Fatalf("access 行泄漏 query：%s", raw)
+	}
+}
+
+func TestAccessLogLevelsByStatus(t *testing.T) {
+	if lines := runAccess(t, slog.LevelDebug, 404, "/emby/Nope"); len(lines) != 1 || lines[0]["level"] != "WARN" {
+		t.Fatalf("4xx 应记 Warn：%v", lines)
+	}
+	if lines := runAccess(t, slog.LevelDebug, 500, "/emby/Studios"); len(lines) != 1 || lines[0]["level"] != "ERROR" {
+		t.Fatalf("5xx 应记 Error：%v", lines)
+	}
+}
+
+func TestAccessLogStreamSuccessIsDebug(t *testing.T) {
+	if lines := runAccess(t, slog.LevelInfo, 206, "/emby/Videos/123/stream.mkv"); len(lines) != 0 {
+		t.Fatalf("流面成功行在 info 级别不应输出：%v", lines)
+	}
+	if lines := runAccess(t, slog.LevelDebug, 206, "/emby/Videos/123/stream.mkv"); len(lines) != 1 || lines[0]["level"] != "DEBUG" {
+		t.Fatalf("流面成功行应记 Debug：%v", lines)
+	}
+	if lines := runAccess(t, slog.LevelInfo, 502, "/relay/mount?u=https://example.invalid/x"); len(lines) != 1 || lines[0]["level"] != "ERROR" {
+		t.Fatalf("relay 失败应记 Error：%v", lines)
+	}
+}
+
+func TestAccessLogSkipsHealth(t *testing.T) {
+	if lines := runAccess(t, slog.LevelDebug, 200, "/api/health"); len(lines) != 0 {
+		t.Fatalf("健康探针不应记 access：%v", lines)
+	}
+}
+
+func TestAccessLogClientCanceledIs499Warn(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h := AccessLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "/emby/Items", nil).WithContext(ctx)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	lines := accessLogLines(t, &buf)
+	if len(lines) != 1 || lines[0]["status"] != float64(499) || lines[0]["level"] != "WARN" {
+		t.Fatalf("客户端断开未写头应记 499 Warn：%v", lines)
+	}
+}

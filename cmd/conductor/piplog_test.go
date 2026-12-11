@@ -100,3 +100,48 @@ func TestPipeLogTruncatedJSONWrapped(t *testing.T) {
 		t.Fatalf("截断 JSON 应原样进信封 msg：%v", m)
 	}
 }
+
+// L-083：nginx [error] 等纯文本行不得再被包成 INFO，ERROR grep
+// 必须能捞到 web 侧错误；panic 行同理。
+func TestPipeLogPlainLineLevelInference(t *testing.T) {
+	cases := []struct{ line, level string }{
+		{"2026/12/10 07:41:39 [error] 137#137: aetrix-api could not be resolved", "ERROR"},
+		{"2026/12/10 07:41:39 [crit] 137#137: connect() failed", "ERROR"},
+		{"2026/12/10 07:41:39 [emerg] bind() failed", "ERROR"},
+		{"2026/12/10 07:41:39 [warn] 137#137: upstream server temporarily disabled", "WARN"},
+		{"2026/12/10 07:41:39 [notice] 137#137: start worker processes", "INFO"},
+		{"2026/12/10 07:41:39 [debug] 137#137: http run request", "DEBUG"},
+		{"panic: runtime error: index out of range", "ERROR"},
+		{"goroutine 42 [running]:", "ERROR"},
+		{"plain startup line", "INFO"},
+		// 正文深处偶然出现的 [error] 字样不误升级别（标记须在行首附近）。
+		{"some long access line with a user agent mentioning [error] far into the text body here", "INFO"},
+	}
+	for _, c := range cases {
+		lines := pipeLogOutput(t, "web", c.line+"\n")
+		if len(lines) != 1 {
+			t.Fatalf("行数 = %d, want 1（%q）", len(lines), c.line)
+		}
+		m := mustJSONLine(t, lines[0])
+		if m["level"] != c.level {
+			t.Errorf("pipeLog(%q) level = %v, want %s", c.line, m["level"], c.level)
+		}
+		if m["msg"] != c.line || m["role"] != "web" {
+			t.Errorf("信封 msg/role 被改写：%v", m)
+		}
+	}
+}
+
+func TestPipeLogJSONLineMissingLevelInferredFromMsg(t *testing.T) {
+	lines := pipeLogOutput(t, "web",
+		`{"msg":"2026/12/10 07:41:39 [error] 137#137: boom"}`+"\n")
+	m := mustJSONLine(t, lines[0])
+	if m["level"] != "ERROR" {
+		t.Fatalf("缺 level 的 JSON 行应按 msg 推断 ERROR：%v", m)
+	}
+	lines = pipeLogOutput(t, "proto", `{"level":"WARN","msg":"degraded"}`+"\n")
+	m = mustJSONLine(t, lines[0])
+	if m["level"] != "WARN" {
+		t.Fatalf("已有 level 不得被覆盖：%v", m)
+	}
+}

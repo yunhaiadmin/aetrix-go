@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -60,6 +61,9 @@ type MountArgs struct {
 	// OnPickcodeDead 在上游回 403/404/410 且带 X-Pickcode 时调用
 	// （115 直链缓存 + 解析缓存连带失效的挂载侧钩子）；可为 nil。
 	OnPickcodeDead func(pickcode string)
+	// suppressOutcomeLog 抑制 ServeMount 的 outcome 行（Drive SA
+	// failover 中间尝试由 ServeDrive 记 retry/final，避免双记）。
+	suppressOutcomeLog bool
 }
 
 // TokenSource 是 Drive 凭据读口（get_token_for_drive / drive_auth 的
@@ -90,6 +94,7 @@ type Relay struct {
 	breaker    *driveBreaker
 	finalCache FinalURLCache
 	tokens     TokenSource
+	log        *slog.Logger
 
 	// RateLimitHook 对齐 _try_drive_api_rate：Drive 腿取流前的全局
 	// 限速 try-acquire（快速失败型、拿不到照常直发、永不挡播放）。
@@ -110,6 +115,7 @@ func NewRelay(cfg Config, hot *HotCache, tokens TokenSource) *Relay {
 		breaker:    newDriveBreaker(cfg),
 		finalCache: newMemoryFinalURLCache(cfg.FinalURLCacheTTL),
 		tokens:     tokens,
+		log:        slog.Default().With("component", "relay"),
 	}
 }
 
@@ -358,6 +364,14 @@ func isQuotaPage(status int, contentType string, first []byte) bool {
 // 响应头已写出后的流中断直接结束流、返回 nil（与 Python 生成器内
 // 吞掉 TransportError 的口径一致）。
 func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.Request, args MountArgs) error {
+	start := time.Now()
+	cw := &relayCountingWriter{ResponseWriter: w}
+	outcome, err := rl.serveMount(ctx, cw, r, args)
+	rl.logServeOutcome(ctx, args, r.Header.Get("Range"), cw, outcome, err, start)
+	return err
+}
+
+func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.Request, args MountArgs) (relayStreamOutcome, error) {
 	forward := args.Headers.Clone()
 	if forward == nil {
 		forward = http.Header{}
@@ -402,7 +416,7 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
 			}
 			rl.maybeStartupFetch(identity, startupStream)
-			return nil
+			return relayStreamOutcome{}, nil
 		}
 		// 起播合并等待：所需分段正在被渐进取数取回途中时有界等待
 		// 落盘，避免并发 Range 各开一条上游流（relay-startup-boost）。
@@ -412,7 +426,7 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
 			}
 			rl.maybeStartupFetch(identity, startupStream)
-			return nil
+			return relayStreamOutcome{}, nil
 		}
 	}
 
@@ -455,11 +469,11 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 				}
 			}
 			if te.poolTimeout {
-				return &RelayError{Status: 503, Detail: "远程挂载代理繁忙，请稍后重试", RetryAfter: "2"}
+				return relayStreamOutcome{}, &RelayError{Status: 503, Detail: "远程挂载代理繁忙，请稍后重试", RetryAfter: "2"}
 			}
-			return &RelayError{Status: 502, Detail: "源站不可达"}
+			return relayStreamOutcome{}, &RelayError{Status: 502, Detail: "源站不可达"}
 		}
-		return ferr
+		return relayStreamOutcome{}, ferr
 	}
 	defer resp.Body.Close()
 
@@ -482,7 +496,7 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 		if status >= 500 {
 			status = 502
 		}
-		return &RelayError{Status: status, Detail: fmt.Sprintf("源站返回 %d", resp.StatusCode)}
+		return relayStreamOutcome{}, &RelayError{Status: status, Detail: fmt.Sprintf("源站返回 %d", resp.StatusCode)}
 	}
 
 	// 额度页嗅探：预读首块；嗅探失败按未嗅探照常转发。
@@ -494,7 +508,7 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 				if usedCachedFinal {
 					rl.finalCache.Delete(cacheKey)
 				}
-				return &QuotaPageError{}
+				return relayStreamOutcome{}, &QuotaPageError{}
 			}
 			prelude = first
 		}
@@ -521,10 +535,10 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 	setPassthroughHeaders(w, resp, args.MediaType, rl.cfg)
 	w.WriteHeader(resp.StatusCode)
 
-	rl.pumpBody(ctx, w, resp, prelude, tee, args.Drive != nil)
+	outcome := rl.pumpBody(ctx, w, resp, prelude, tee, args.Drive != nil)
 	teeClaim.Release()
 
-	return nil
+	return outcome, nil
 }
 
 // awaitInflightSegments 起播合并等待（relay-startup-boost）：带
@@ -606,7 +620,7 @@ func setPassthroughHeaders(w http.ResponseWriter, resp *http.Response, mediaType
 // pumpBody 是出流泵：prelude → tee 记账 →（Drive 腿）流内预读队列 →
 // 客户端；带上游读空闲超时（httpx read 超时口径）与客户端停读看门狗。
 // 写出后的任何错误都只结束流、不上抛。
-func (rl *Relay) pumpBody(ctx context.Context, w http.ResponseWriter, resp *http.Response, prelude []byte, tee *teeFeeder, driveLeg bool) {
+func (rl *Relay) pumpBody(ctx context.Context, w http.ResponseWriter, resp *http.Response, prelude []byte, tee *teeFeeder, driveLeg bool) relayStreamOutcome {
 	var src io.Reader = resp.Body
 	if len(prelude) > 0 {
 		src = io.MultiReader(bytes.NewReader(prelude), resp.Body)
@@ -648,11 +662,13 @@ func (rl *Relay) pumpBody(ctx context.Context, w http.ResponseWriter, resp *http
 
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, ReadChunk)
+	var outcome relayStreamOutcome
 	for {
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			lastRead.Store(time.Now().UnixNano())
 			if _, werr := w.Write(buf[:n]); werr != nil {
+				outcome.writeErr = werr
 				break
 			}
 			if flusher != nil {
@@ -661,12 +677,16 @@ func (rl *Relay) pumpBody(ctx context.Context, w http.ResponseWriter, resp *http
 			lastWrite.Store(time.Now().UnixNano())
 		}
 		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				outcome.readErr = rerr
+			}
 			break
 		}
 	}
 	if ahead != nil {
 		ahead.Close()
 	}
+	return outcome
 }
 
 // ---------------------------------------------------------------------------

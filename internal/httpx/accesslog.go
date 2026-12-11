@@ -1,0 +1,140 @@
+package httpx
+
+import (
+	"bufio"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// AccessLog 是请求完成日志中间件（工程攻坚批 12a）：每请求恰好
+// 一条结构化行——method、归一 path、status、duration_ms、bytes、
+// request_id。只记归一路径，永不记 query（播放签名、令牌可能在
+// query 里）、不记请求头与 body。
+//
+// 定级（与 internal/logging 的级别口径一致）：
+//   - 5xx → Error（proto 等服务的中心错误出口：fail500 等散落写
+//     500 的 handler 不必逐个改，状态码在此统一留痕）；
+//   - 4xx → Warn；
+//   - 成功 → Info，但播放流面（stream 路由与 /relay/ 取流）成功
+//     行降 Debug——range 请求量级大，Info 全记会淹没信号；故障
+//     时 LOG_LEVEL=debug 即可看到成功行。
+//
+// 健康探针（/api/health、/__stats、/__flush）不记：conductor 每
+// 数秒探一次，记了纯噪音。WebSocket 劫持连接不记完成行（长连接
+// 口径与 RequestTiming 一致）。logger 为 nil 时用 slog.Default()。
+func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAccessLogSkippedPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		aw := &accessResponseWriter{ResponseWriter: w, status: http.StatusInternalServerError}
+		next.ServeHTTP(aw, r)
+		if aw.hijacked {
+			return
+		}
+		status := aw.status
+		if !aw.wrote && r.Context().Err() != nil {
+			// 与 RequestTiming 同口径：未写头且客户端已断开记 499，
+			// 不把幻影 500 记成服务端 Error。
+			status = statusClientClosedRequest
+		}
+		path := NormalizeTimingPath(r.URL.Path)
+		args := []any{
+			"method", strings.ToUpper(r.Method),
+			"path", path,
+			"status", status,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"bytes", aw.bytes,
+		}
+		if rid := RequestIDFromContext(r.Context()); rid != "" {
+			args = append(args, "request_id", rid)
+		}
+		switch {
+		case status >= 500:
+			logger.Error("access", args...)
+		case status >= 400:
+			logger.Warn("access", args...)
+		case isStreamTimingRoute(path) || strings.HasPrefix(path, "/relay/"):
+			logger.Debug("access", args...)
+		default:
+			logger.Info("access", args...)
+		}
+	})
+}
+
+func isAccessLogSkippedPath(path string) bool {
+	switch path {
+	case "/api/health", "/__stats", "/__flush":
+		return true
+	}
+	return false
+}
+
+// accessResponseWriter 捕获状态码与写出字节数；Flush/Hijack/Push/
+// Unwrap 透传，流面 handler 的能力面不被中间件吃掉。
+type accessResponseWriter struct {
+	http.ResponseWriter
+	status   int
+	bytes    int64
+	wrote    bool
+	hijacked bool
+}
+
+func (w *accessResponseWriter) WriteHeader(code int) {
+	if !w.wrote {
+		w.status = code
+		w.wrote = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *accessResponseWriter) Write(b []byte) (int, error) {
+	if !w.wrote {
+		w.status = http.StatusOK
+		w.wrote = true
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += int64(n)
+	return n, err
+}
+
+func (w *accessResponseWriter) Flush() {
+	if !w.wrote {
+		w.status = http.StatusOK
+		w.wrote = true
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *accessResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("httpx: underlying ResponseWriter is not a Hijacker")
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.hijacked = true
+	}
+	return conn, rw, err
+}
+
+func (w *accessResponseWriter) Push(target string, opts *http.PushOptions) error {
+	p, ok := w.ResponseWriter.(http.Pusher)
+	if !ok {
+		return http.ErrNotSupported
+	}
+	return p.Push(target, opts)
+}
+
+func (w *accessResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

@@ -3,7 +3,10 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // 本文件是 serve_drive_relay_async 的移植：Drive 条目 SA 中继的凭据
@@ -30,6 +33,38 @@ var failoverStatuses = map[int]bool{401: true, 403: true, 429: true}
 // saExcludeRedraws 对齐 _RELAY_SA_EXCLUDE_REDRAWS。
 const saExcludeRedraws = 3
 
+// logDriveOutcome 记 Drive 腿 failover 的 retry/final 行（批 12a）：
+// 中间尝试 Warn、终局失败 Error、成功 Debug。只记尝试计数与
+// 错误分类，永不记令牌与上游 URL。
+func (rl *Relay) logDriveOutcome(ctx context.Context, args DriveArgs, attempt, total int, err error, final bool) {
+	logArgs := []any{
+		"leg", "drive",
+		"attempt", attempt + 1,
+		"max_attempts", total,
+		"byos", args.AccessToken != "",
+	}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		logArgs = append(logArgs, "request_id", rid)
+	}
+	log := rl.logger()
+	if err == nil {
+		logArgs = append(logArgs, "outcome", "served")
+		log.Debug("relay drive served", logArgs...)
+		return
+	}
+	kind, _ := classifyRelayError(err)
+	logArgs = append(logArgs, "outcome", kind, "error_type", fmt.Sprintf("%T", err))
+	var relayErr *RelayError
+	if errors.As(err, &relayErr) {
+		logArgs = append(logArgs, "upstream_status", relayErr.Status)
+	}
+	if final {
+		log.Error("relay drive failed", logArgs...)
+	} else {
+		log.Warn("relay drive retry", logArgs...)
+	}
+}
+
 // ServeDrive 对齐 serve_drive_relay_async + inner。成功出流后调度
 // Drive 腿跨请求预读（SA 腿 fetcher 现取凭据、BYOS 用本次令牌）。
 func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.Request, args DriveArgs) error {
@@ -55,7 +90,9 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 
 	if rl.tokens == nil {
-		return &RelayError{Status: 503, Detail: "Drive 凭据不可用"}
+		err := &RelayError{Status: 503, Detail: "Drive 凭据不可用"}
+		rl.logDriveOutcome(ctx, args, 0, 1, err, true)
+		return err
 	}
 	total := args.MaxAttempts
 	if total <= 0 {
@@ -66,7 +103,9 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 		last := attempt == total-1
 		token, terr := rl.tokens.Token(args.DriveID, attempt > 0)
 		if terr != nil || token == "" {
-			return &RelayError{Status: 503, Detail: "Drive 凭据不可用"}
+			err := &RelayError{Status: 503, Detail: "Drive 凭据不可用"}
+			rl.logDriveOutcome(ctx, args, attempt, total, err, true)
+			return err
 		}
 		// 抽中已试 SA 时有界重抽（耗尽接受最后抽到的）。
 		for redraw := 0; redraw < saExcludeRedraws; redraw++ {
@@ -88,19 +127,25 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			OnFinalURL:     args.OnFinalURL,
 			SniffQuotaPage: true,
 			Drive:          &DriveLeg{CacheKey: "relay:" + args.DriveID + ":" + args.FileID, HotIdentity: identity},
+			// 中间尝试与终局由 logDriveOutcome 记，避免与
+			// ServeMount outcome 双记。
+			suppressOutcomeLog: true,
 			StartupStream: func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, token, start, end, onMeta, emit)
 			},
 		})
 		if err == nil {
+			rl.logDriveOutcome(ctx, args, attempt, total, nil, true)
 			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, "", r)
 			return nil
 		}
 		var quotaErr *QuotaPageError
 		if errors.As(err, &quotaErr) {
 			if last || !args.RotateOnQuota {
+				rl.logDriveOutcome(ctx, args, attempt, total, err, true)
 				return quotaErr
 			}
+			rl.logDriveOutcome(ctx, args, attempt, total, err, false)
 			// 先记已试再冷却（失效清缓存后反查恒空，A-088）。
 			email := rl.tokens.EmailForToken(token)
 			if email != "" {
@@ -111,6 +156,7 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 		var relayErr *RelayError
 		if errors.As(err, &relayErr) && failoverStatuses[relayErr.Status] && !last {
+			rl.logDriveOutcome(ctx, args, attempt, total, err, false)
 			email := rl.tokens.EmailForToken(token)
 			if email != "" {
 				tried[email] = true
@@ -122,6 +168,7 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			}
 			continue
 		}
+		rl.logDriveOutcome(ctx, args, attempt, total, err, true)
 		return err
 	}
 	// 与 Python 一致：循环耗尽必在上面 return/raise，这行实际不可达，

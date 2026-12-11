@@ -192,7 +192,7 @@ func (s *Server) revokeUserCopySharing(ctx context.Context, userID int64, bindin
 	defer func() { _ = recover() }()
 	rows, err := s.userCopyRows(ctx, userID, rowIDs)
 	if err != nil {
-		s.log.Warn("收回副本分享查行失败", "user", userID, "err", err)
+		s.log.Error("收回副本分享查行失败", "user", userID, "err", err)
 		stats.Errors = 1
 		return stats
 	}
@@ -222,7 +222,7 @@ func (s *Server) revokeUserCopySharing(ctx context.Context, userID int64, bindin
 		}
 	}()
 	if len(clients) == 0 {
-		s.log.Warn("收回副本分享无可用令牌（整批跳过）", "user", userID, "rows", len(rows))
+		s.log.Error("收回副本分享无可用令牌（整批跳过）", "user", userID, "rows", len(rows))
 		stats.Errors = len(rows)
 		return stats
 	}
@@ -293,7 +293,7 @@ func (s *Server) markShareRevokePending(ctx context.Context, userID int64) (coun
 	defer func() { _ = recover() }()
 	rows, err := s.userCopyRows(ctx, userID, nil)
 	if err != nil {
-		s.log.Warn("待收回登记失败", "user", userID, "err", err)
+		s.log.Error("待收回登记失败", "user", userID, "err", err)
 		return 0
 	}
 	now := time.Now()
@@ -302,7 +302,7 @@ func (s *Server) markShareRevokePending(ctx context.Context, userID int64) (coun
 			if _, err := s.pool.Exec(ctx, `UPDATE emby_transfer_variants
 				SET share_revoke_pending_at=$2 WHERE id=$1`,
 				row.ID, now); err != nil {
-				s.log.Warn("待收回登记失败", "user", userID, "err", err)
+				s.log.Error("待收回登记失败", "user", userID, "err", err)
 				return count
 			}
 			count++
@@ -315,7 +315,7 @@ func (s *Server) markShareRevokePending(ctx context.Context, userID int64) (coun
 func (s *Server) pendingShareRevokeRowIDs(ctx context.Context, userID int64) []int64 {
 	rows, err := s.userCopyRows(ctx, userID, nil)
 	if err != nil {
-		s.log.Warn("待收回查行失败", "user", userID, "err", err)
+		s.log.Error("待收回查行失败", "user", userID, "err", err)
 		return []int64{}
 	}
 	out := []int64{}

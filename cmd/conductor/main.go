@@ -51,6 +51,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 )
 
 const (
@@ -187,7 +189,7 @@ type roleStatus struct {
 }
 
 type statusFile struct {
-	UpdatedAt time.Time           `json:"updated_at"`
+	UpdatedAt time.Time             `json:"updated_at"`
 	Roles     map[string]roleStatus `json:"roles"`
 }
 
@@ -249,7 +251,9 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 //   - 原行已是 JSON 对象：注入 role 字段后输出（conductor 是角色
 //     归属的权威，行内已有 role 也被覆盖）；
 //   - 其余行（纯文本、截断 JSON、非对象 JSON）：包进信封
-//     {"time","level":"INFO","msg":<原行>,"role":<role>}。
+//     {"time","level":<按行内容推断>,"msg":<原行>,"role":<role>}；
+//     nginx [error]/[warn] 等级别标记与 panic 行按原级别映射
+//     （L-083：此前一律 INFO，ERROR grep 漏掉全部 nginx 错误）。
 //
 // 这样下游 JSON 解析不再被 "[role] " 前缀打断，六角色仍可按
 // role 字段区分。空行也进信封（与旧口径每行都输出一致）。
@@ -267,9 +271,46 @@ func writeJSONLogLine(role, line string, w io.Writer) bool {
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(line), &obj); err == nil && obj != nil {
 		obj["role"] = role
+		if _, hasLevel := obj["level"]; !hasLevel {
+			// JSON 行缺 level 时按 msg 内容补推断级别（L-083）。
+			if msg, ok := obj["msg"].(string); ok {
+				obj["level"] = plainLineLevel(msg)
+			} else {
+				obj["level"] = "INFO"
+			}
+		}
 		return writeJSONValue(obj, w)
 	}
 	return writeLogEnvelope(role, line, w)
+}
+
+// plainLineLevel 按纯文本行内容推断级别（L-083）：nginx error log
+// 的 [emerg]/[alert]/[crit]/[error] → ERROR、[warn] → WARN、
+// [notice]/[info] → INFO、[debug] → DEBUG；Go panic 与 goroutine
+// 堆栈行 → ERROR；其余 INFO。只认行首附近的级别标记，避免正文
+// 里偶然出现的 [error] 字样误升级别——nginx 格式为
+// "2026/12/10 07:41:39 [error] 137#137: ..."，标记在时间戳后。
+func plainLineLevel(line string) string {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "panic:") || strings.HasPrefix(trimmed, "goroutine ") {
+		return "ERROR"
+	}
+	// nginx 时间戳 "2026/12/10 07:41:39 " 长 20，标记紧随其后；
+	// 只看前 40 字符，正文深处的 [error] 字样不算级别标记。
+	head := trimmed
+	if len(head) > 40 {
+		head = head[:40]
+	}
+	for marker, level := range map[string]string{
+		"[emerg]": "ERROR", "[alert]": "ERROR", "[crit]": "ERROR",
+		"[error]": "ERROR", "[warn]": "WARN",
+		"[notice]": "INFO", "[info]": "INFO", "[debug]": "DEBUG",
+	} {
+		if strings.Contains(head, marker) {
+			return level
+		}
+	}
+	return "INFO"
 }
 
 func writeLogEnvelope(role, line string, w io.Writer) bool {
@@ -278,7 +319,7 @@ func writeLogEnvelope(role, line string, w io.Writer) bool {
 		Level string `json:"level"`
 		Msg   string `json:"msg"`
 		Role  string `json:"role"`
-	}{Time: time.Now().UTC().Format(time.RFC3339Nano), Level: "INFO", Msg: line, Role: role}, w)
+	}{Time: time.Now().UTC().Format(time.RFC3339Nano), Level: plainLineLevel(line), Msg: line, Role: role}, w)
 }
 
 // writeJSONValue 把值编码为一行紧凑 JSON（不转义 HTML 字符，
@@ -624,6 +665,10 @@ func execRole(name string) {
 }
 
 func main() {
+	// conductor 自身日志与六角色同口径：JSON + LOG_LEVEL（批 12a）。
+	// health/status 子命令不打 slog，装配无副作用；execRole 交接
+	// 后子进程按自身 main 重新装配。
+	logging.Setup("conductor")
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "health":
