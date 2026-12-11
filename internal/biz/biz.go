@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/sync/singleflight"
+	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"

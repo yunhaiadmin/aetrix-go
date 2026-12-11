@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 )
 
 // 本文件移植 cedar backend/plugins/events.py：插件事件通道（契约

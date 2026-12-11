@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/time/rate"
+	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 )
 
 // ------------------------------------------------------------- 错误类型
@@ -82,12 +82,12 @@ const unknown403MaxRetries = 2
 // apiQPSDefault 对应 drive_changes 的 ApiRateLimiter 默认 QPS（8）。
 const apiQPSDefault = 8.0
 
-// apiLimiter 是 Drive API 全局限流（官方 x/time/rate 令牌桶：桶容量
+// apiLimiter 是 Drive API 全局限流（自研 tokenbucket 令牌桶（批 14 剥离 x/time/rate）：桶容量
 // = qps、持续速率 qps/s——与 Python ApiRateLimiter 的语义同构；
 // Python acquire 的等待抖动不复刻，见规格 D-S0-3）。
 type apiLimiter struct {
 	mu      sync.Mutex
-	lim     *rate.Limiter
+	lim     *tokenbucket.Limiter
 	qps     float64
 	total   int64
 	timeout int64
@@ -95,7 +95,7 @@ type apiLimiter struct {
 
 func newAPILimiter(qps float64) *apiLimiter {
 	qps = clampQPS(qps)
-	return &apiLimiter{lim: rate.NewLimiter(rate.Limit(qps), int(qps)), qps: qps}
+	return &apiLimiter{lim: tokenbucket.New(qps, int(qps)), qps: qps}
 }
 
 // clampQPS 对应 ApiRateLimiter 的 [1, 20] 钳（非法值回默认 8）。
@@ -119,7 +119,7 @@ func (l *apiLimiter) SetQPS(qps float64) {
 	defer l.mu.Unlock()
 	if qps != l.qps {
 		l.qps = qps
-		l.lim = rate.NewLimiter(rate.Limit(qps), int(qps))
+		l.lim = tokenbucket.New(qps, int(qps))
 	}
 }
 

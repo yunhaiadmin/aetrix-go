@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 )
 
 // ------------------------------------------------------------- 令牌缓存

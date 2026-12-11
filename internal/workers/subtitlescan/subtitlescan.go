@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/time/rate"
+	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
@@ -140,7 +140,7 @@ type Runner struct {
 	detect   DetectFunc
 	log      *slog.Logger
 	counters *workers.Counters
-	limiter  *rate.Limiter
+	limiter  *tokenbucket.Limiter
 }
 
 // New 建工人。detect 为 nil 时用默认本机目录探测。
@@ -159,7 +159,7 @@ func New(cfg Config, store Store, detect DetectFunc, log *slog.Logger) *Runner {
 		counters: workers.NewCounters(),
 	}
 	if cfg.RatePerSec > 0 {
-		r.limiter = rate.NewLimiter(rate.Limit(cfg.RatePerSec), 1)
+		r.limiter = tokenbucket.New(cfg.RatePerSec, 1)
 	}
 	return r
 }

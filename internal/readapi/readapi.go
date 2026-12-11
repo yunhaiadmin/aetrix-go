@@ -28,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liuzl/gocc"
-	"golang.org/x/sync/singleflight"
+	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/dedup"

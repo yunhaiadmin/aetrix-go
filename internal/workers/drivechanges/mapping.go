@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
-	"golang.org/x/sync/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
 )
 
 // parentCache 是单盘单轮的 files.get 元数据缓存（对应模块级

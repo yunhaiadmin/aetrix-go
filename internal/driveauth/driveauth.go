@@ -13,7 +13,7 @@
 //     singleflight 语义一致（同 SA 不并发重复换取、不同 SA 互不阻塞）。
 //   - 随机抖动走可注入的 RandFloat/RandIntN（默认 math/rand/v2），
 //     对拍夹具据此钉死序列；生产口径只验分布不验逐值（规格 §6）。
-//   - Drive API 全局限流用官方 x/time/rate 令牌桶（Python 是自写
+//   - Drive API 全局限流用自研 tokenbucket 令牌桶（批 14 剥离 x/time/rate）（Python 是自写
 //     令牌桶＋等待抖动；硬上限语义一致，等待抖动不复刻，见规格
 //     §10 偏差 D-S0-3）。
 //

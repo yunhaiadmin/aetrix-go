@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/time/rate"
+	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
@@ -145,7 +145,7 @@ type Runner struct {
 	redis    *workers.RedisMini
 	log      *slog.Logger
 	counters *workers.Counters
-	limiter  *rate.Limiter
+	limiter  *tokenbucket.Limiter
 	tmpSeq   atomic.Int64
 }
 
@@ -162,7 +162,7 @@ func New(cfg Config, store Store, redis *workers.RedisMini, log *slog.Logger) *R
 		counters: workers.NewCounters(),
 	}
 	if cfg.RatePerSec > 0 {
-		r.limiter = rate.NewLimiter(rate.Limit(cfg.RatePerSec), 1)
+		r.limiter = tokenbucket.New(cfg.RatePerSec, 1)
 	}
 	return r
 }
