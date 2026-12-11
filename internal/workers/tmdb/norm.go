@@ -3,7 +3,7 @@
 // _norm_text_base / _norm_text / _clean_query / _search_candidates /
 // _query_variants / _hit_score 及 Tier 1.2/1.5/2 口径），外加
 // dedup.normalize_name_loose（Q3 宽松候选）。全仓只许这一套归一化
-// 口径（横切纪律），繁简表由 zh_t2s.py/zh_s2t.py 机械生成。
+// 口径（横切纪律），繁简逐字表在 internal/zhconv（zhconv 码表口径）。
 package tmdb
 
 import (
@@ -14,6 +14,8 @@ import (
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/zhconv"
 )
 
 // punctFold 全角标点折半角（_PUNCT_FOLD）。
@@ -68,31 +70,9 @@ func normTextBase(s string) string {
 	return b.String()
 }
 
-func toSimplified(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if v, ok := zhT2S[r]; ok {
-			b.WriteRune(v)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+func toSimplified(s string) string { return zhconv.CharToSimplified(s) }
 
-func toTraditional(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if v, ok := zhS2T[r]; ok {
-			b.WriteRune(v)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+func toTraditional(s string) string { return zhconv.CharToTraditional(s) }
 
 var romanDigits = map[rune]string{
 	'Ⅰ': "1", 'Ⅱ': "2", 'Ⅲ': "3", 'Ⅳ': "4", 'Ⅴ': "5", 'Ⅵ': "6",

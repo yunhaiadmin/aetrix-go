@@ -27,7 +27,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/liuzl/gocc"
 	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
@@ -37,6 +36,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/zhconv"
 )
 
 // identityClauseSQL 是 identity_gate.identity_clause 的物化列口径。
@@ -82,8 +82,8 @@ type Server struct {
 	//（与 biz/工人同键同口径）。
 	projLibs        map[int64]bool
 	projMaxStaleSec int
-	// 繁简转换（原包级函数变量，由 New 按 gocc 可用性装配；不可用
-	// 时为恒等函数，与 Python 缺 zhconv 时的退化口径一致）。
+	// 繁简转换（OpenCC 口径，internal/zhconv 内嵌映射表；
+	// 原 gocc 装配/失败恒等的退化路径已随依赖剥离删除）。
 	toSimplified  func(string) string
 	toTraditional func(string) string
 	// 缩略图变体生成并发控制（原包级懒初始化全局）。
@@ -142,34 +142,9 @@ func (s *Server) phase3On() bool { return s.gateShelf && s.gatePhase3 }
 func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 	softDelete := envx.FlagTruthyOnly(cfg.Get("MEDIA_SOFT_DELETE", ""), true)
 
-	// 繁简转换缺省为恒等函数（gocc 装不上时保持该退化口径）。
-	toSimplified := func(s string) string { return s }
-	toTraditional := func(s string) string { return s }
-
 	jwtSecret := strings.TrimSpace(cfg.Get("JWT_SECRET_KEY", ""))
 	if jwtSecret == "" {
 		jwtSecret = strings.TrimSpace(cfg.Get("SECRET_KEY", ""))
-	}
-
-	// 繁简转换装配（zhconv 的 Go 等价 gocc/OpenCC）：装不上保持恒等
-	// 退化（与 Python 缺 zhconv 时同口径）。
-	if cc, err := gocc.New("t2s"); err == nil {
-		toSimplified = func(s string) string {
-			out, err := cc.Convert(s)
-			if err != nil {
-				return s
-			}
-			return out
-		}
-	}
-	if cc, err := gocc.New("s2t"); err == nil {
-		toTraditional = func(s string) string {
-			out, err := cc.Convert(s)
-			if err != nil {
-				return s
-			}
-			return out
-		}
 	}
 
 	sid := strings.TrimSpace(cfg.Get("EMBY_SERVER_ID", ""))
@@ -189,8 +164,8 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		gatePhase3:      envx.Int(cfg.Get("IDENTITY_SHELF_PHASE3_ENABLED", ""), 1, 0, 1) == 1,
 		projLibs:        parseProjectionLibraries(cfg.Get("READAPI_PROJECTION_LIBRARIES", "")),
 		projMaxStaleSec: envx.Int(cfg.Get("ITEM_SORT_PROJECTION_MAX_STALE_SEC", ""), 900, 60, 86400),
-		toSimplified:    toSimplified,
-		toTraditional:   toTraditional,
+		toSimplified:    zhconv.ToSimplified,
+		toTraditional:   zhconv.ToTraditional,
 		thumbSem:        make(chan struct{}, envx.Int(cfg.Get("EMBY_THUMB_CONCURRENCY", ""), 4, 1, 1<<30)),
 		jwtSecret:       jwtSecret,
 		cfg:             cfg,

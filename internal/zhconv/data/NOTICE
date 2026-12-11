@@ -1,0 +1,11 @@
+TSCharacters.txt / TSPhrases.txt / STCharacters.txt / STPhrases.txt
+are the OpenCC dictionaries as embedded in github.com/liuzl/gocc
+(v0.0.0-20231231122217-0372e1059ca5), copied verbatim when the gocc
+dependency was replaced by this in-tree implementation
+(engineering batch 15a/16). OpenCC and gocc are licensed under the
+Apache License, Version 2.0.
+
+zh_t2s.txt / zh_s2t.txt are mechanical conversions of the former
+internal/workers/tmdb/zht2s_gen.go and zhs2t_gen.go tables
+(generated from cedar-stack zh_t2s.py / zh_s2t.py), same mappings,
+one "key<TAB>value" pair per line.

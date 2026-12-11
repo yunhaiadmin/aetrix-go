@@ -3,7 +3,7 @@
 // 与 library_scope 的可见范围口径，供 inline_search 使用。
 // readapi 包里有一套与 Server 绑定的同源实现（S2/S3 已落），
 // 本包按切片惯例自带副本，收敛债登记 §16。繁简转换与 readapi
-// 同法：gocc 装配、失败恒等。
+// 同法：internal/zhconv 内嵌映射表（OpenCC 口径）。
 package tgbot
 
 import (
@@ -13,43 +13,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 
-	"github.com/liuzl/gocc"
+	"github.com/yunhaiadmin/aetrix-go/internal/zhconv"
 	"golang.org/x/text/unicode/norm"
 )
 
 // CandidateLimit 对齐 search.CANDIDATE_LIMIT。
 const CandidateLimit = 500
 
-var convertersOnce sync.Once
-var convT2S, convS2T func(string) string
-
 func converters() (func(string) string, func(string) string) {
-	convertersOnce.Do(func() {
-		convT2S = func(s string) string { return s }
-		convS2T = func(s string) string { return s }
-		if cc, err := gocc.New("t2s"); err == nil {
-			convT2S = func(s string) string {
-				out, err := cc.Convert(s)
-				if err != nil {
-					return s
-				}
-				return out
-			}
-		}
-		if cc, err := gocc.New("s2t"); err == nil {
-			convS2T = func(s string) string {
-				out, err := cc.Convert(s)
-				if err != nil {
-					return s
-				}
-				return out
-			}
-		}
-	})
-	return convT2S, convS2T
+	return zhconv.ToSimplified, zhconv.ToTraditional
 }
 
 var noiseWordRe = regexp.MustCompile(`(?i)(2160p|1080p|720p|480p|4k|uhd|hdr|dolby|dv|hevc|h264|h265|x264|x265|avc|aac|ac3|dts|flac|truehd|atmos|web-?dl|webrip|bluray|blu-ray|bdrip|remux|hdtv|repack|proper|internal|complete|multi|chs|cht|eng|gb|big5)`)
