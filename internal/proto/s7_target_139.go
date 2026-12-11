@@ -22,9 +22,8 @@ func yun139Enabled() bool {
 
 func (p *yun139Provider) resolveFinal(ctx context.Context, rel string) (playTarget, error) {
 	if !yun139Enabled() {
-		return playTarget{}, &mountError{
-			"139 挂载未启用（YUN139_ENABLED=1 开启；默认关，关时不许静默当成空库）"}
+		return playTarget{}, &mountError{Msg: "139 挂载未启用（YUN139_ENABLED=1 开启；默认关，关时不许静默当成空库）"}
 	}
 	// 开关开 → Python 经 sidecar 运行时换链；该协议未移植（§18 DV）。
-	return playTarget{}, &mountError{"139 sidecar 换链未移植（见规格 §18 偏差登记）"}
+	return playTarget{}, &mountError{Msg: "139 sidecar 换链未移植（见规格 §18 偏差登记）"}
 }

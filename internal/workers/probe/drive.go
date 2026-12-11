@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 )
 
 // ------------------------------------------------------------ 凭据层接口
@@ -63,10 +63,9 @@ type DrivePageTokenError struct{ Msg string }
 
 func (e *DrivePageTokenError) Error() string { return e.Msg }
 
-// MountAuthError 对应 mounts.MountAuthError（凭据类 MountError）。
-type MountAuthError struct{ Msg string }
-
-func (e *MountAuthError) Error() string { return e.Msg }
+// MountAuthError 对应 mounts.MountAuthError（凭据类 MountError；
+// 批 15d 起为 mountx.AuthError 别名）。
+type MountAuthError = mountx.AuthError
 
 // DriveUsercontentDownloadURL 对应
 // drive_auth.drive_usercontent_download_url：usercontent 下载直链
@@ -100,15 +99,11 @@ func attachDriveAuth(ctx context.Context, cfg Config, t *PlayTarget) *PlayTarget
 // ------------------------------------------------------------ Drive 挂载
 
 // driveFolderMIME 是 Drive 文件夹的 MIME 类型（mount_drive.FOLDER_MIME）。
-const driveFolderMIME = "application/vnd.google-apps.folder"
-
-// driveListFields 是 files.list 的字段白名单（mount_drive
-// ._LIST_FIELDS；不许加 etag——共享盘带 etag 回 400）。
-const driveListFields = "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed,md5Checksum,headRevisionId,version)"
+const driveFolderMIME = mountx.DriveFolderMIME
 
 // drivePinTokenMinRemaining 是单次列举钉住 SA 时 token 的最小剩余
 // 寿命（mount_drive._PIN_TOKEN_MIN_REMAINING）。
-const drivePinTokenMinRemaining = 1800.0
+const drivePinTokenMinRemaining = mountx.PinTokenMinRemaining
 
 // errPathDeadEnd 对应 mount_drive._PathDeadEnd（内部回溯信号）。
 var errPathDeadEnd = errors.New("probe: drive path dead end")
@@ -232,22 +227,7 @@ func (p *driveProvider) pinListingCred(ctx context.Context) (*driveCred, error) 
 // 钉住语义刷新一次续跑（同 SA 刷新 / 未钉住走 force_refresh），
 // 再 401 抛 MountAuthError；其余失败原样上抛由 listAll 翻译。
 func (p *driveProvider) listPage(ctx context.Context, cred *driveCred, folderID, pageToken string) (map[string]any, error) {
-	params := map[string]string{
-		"q":                         "'" + folderID + "' in parents and trashed = false",
-		"pageSize":                  "1000",
-		"fields":                    driveListFields,
-		"supportsAllDrives":         "true",
-		"includeItemsFromAllDrives": "true",
-	}
-	if pageToken != "" {
-		params["pageToken"] = pageToken
-	}
-	if p.personal {
-		params["spaces"] = "drive"
-	} else {
-		params["driveId"] = p.driveID
-		params["corpora"] = "drive"
-	}
+	params := mountx.ListPageParams(folderID, pageToken, p.driveID, p.personal)
 	if cred.token == "" {
 		tok, err := p.token(ctx, false)
 		if err != nil {
@@ -295,51 +275,31 @@ func (p *driveProvider) listPage(ctx context.Context, cred *driveCred, folderID,
 }
 
 // listAll 对应 DriveMount._list_all：钉住同一凭据分页拉完；失败
-// 一律 MountError，绝不吞成空页。
+// 一律 MountError，绝不吞成空页。分页循环走 mountx.ListAllPages
+// （批 15d），凭据钉死与失败翻译留本包。
 func (p *driveProvider) listAll(ctx context.Context, folderID string) ([]map[string]any, error) {
 	cred, err := p.pinListingCred(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var items []map[string]any
-	pageToken := ""
-	pages := 0
-	for {
-		body, err := p.listPage(ctx, cred, folderID, pageToken)
-		if err != nil {
-			var nf *DriveNotFoundError
-			var mErr *MountError
-			var aErr *MountAuthError
-			switch {
-			case errors.As(err, &nf):
-				return nil, &MountError{Msg: fmt.Sprintf(
-					"目录不存在或无权访问（folder=%s）：盘 ID 写错、目录被删、或服务账号不在该盘成员里都会这样", folderID)}
-			case errors.As(err, &aErr):
-				return nil, err
-			case errors.As(err, &mErr):
-				return nil, err
-			default:
-				return nil, &MountError{Msg: fmt.Sprintf("列目录失败（folder=%s）: %v", folderID, err)}
-			}
+	return mountx.ListAllPages(folderID, func(pageToken string) (map[string]any, error) {
+		return p.listPage(ctx, cred, folderID, pageToken)
+	}, func(err error) error {
+		var nf *DriveNotFoundError
+		var mErr *MountError
+		var aErr *MountAuthError
+		switch {
+		case errors.As(err, &nf):
+			return &MountError{Msg: fmt.Sprintf(
+				"目录不存在或无权访问（folder=%s）：盘 ID 写错、目录被删、或服务账号不在该盘成员里都会这样", folderID)}
+		case errors.As(err, &aErr):
+			return err
+		case errors.As(err, &mErr):
+			return err
+		default:
+			return &MountError{Msg: fmt.Sprintf("列目录失败（folder=%s）: %v", folderID, err)}
 		}
-		if files, ok := body["files"].([]any); ok {
-			for _, f := range files {
-				if fm, ok := f.(map[string]any); ok {
-					items = append(items, fm)
-				}
-			}
-		}
-		next, _ := body["nextPageToken"].(string)
-		if next == "" {
-			return items, nil
-		}
-		pages++
-		if reason := drivechanges.PageGuardReason(pages, len(items), pageToken, next); reason != "" {
-			return nil, &MountError{Msg: fmt.Sprintf(
-				"列目录分页护栏停表（folder=%s）: %s", folderID, reason)}
-		}
-		pageToken = next
-	}
+	})
 }
 
 // entriesOf 对应 DriveMount._entries_of：建条目列表；cacheChildren

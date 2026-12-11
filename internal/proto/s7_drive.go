@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
 )
@@ -142,11 +143,11 @@ func (s *Server) driveListFiles(ctx context.Context, token, q string) (*driveLis
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode != 200 {
-		return nil, &mountError{msg: fmt.Sprintf("列举 Drive 目录失败: HTTP %d", resp.StatusCode)}
+		return nil, &mountError{Msg: fmt.Sprintf("列举 Drive 目录失败: HTTP %d", resp.StatusCode)}
 	}
 	var out driveListResult
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, &mountError{msg: fmt.Sprintf("列举 Drive 目录失败: %v", err)}
+		return nil, &mountError{Msg: fmt.Sprintf("列举 Drive 目录失败: %v", err)}
 	}
 	return &out, nil
 }
@@ -156,11 +157,11 @@ func (s *Server) driveListFiles(ctx context.Context, token, q string) (*driveLis
 func (s *Server) driveLocateFileID(ctx context.Context, p *driveProvider, rel string) (string, error) {
 	token, failed := s.getTokenForDrive(ctx, p.driveID)
 	if failed || token == "" {
-		return "", &mountAuthError{msg: "无可用 Drive 凭据：服务账号池为空，或个人盘授权已失效"}
+		return "", &mountAuthError{Msg: "无可用 Drive 凭据：服务账号池为空，或个人盘授权已失效"}
 	}
 	parts := strings.FieldsFunc(strings.Trim(rel, "/"), func(r rune) bool { return r == '/' })
 	if len(parts) == 0 {
-		return "", &mountError{msg: "Google 云盘上找不到文件: " + rel}
+		return "", &mountError{Msg: "Google 云盘上找不到文件: " + rel}
 	}
 	parent := p.rootID
 	for _, seg := range parts[:len(parts)-1] {
@@ -171,7 +172,7 @@ func (s *Server) driveLocateFileID(ctx context.Context, p *driveProvider, rel st
 			return "", err
 		}
 		if len(res.Files) == 0 {
-			return "", &mountError{msg: "Google 云盘上找不到文件: " + rel}
+			return "", &mountError{Msg: "Google 云盘上找不到文件: " + rel}
 		}
 		parent = res.Files[0].ID
 	}
@@ -183,14 +184,14 @@ func (s *Server) driveLocateFileID(ctx context.Context, p *driveProvider, rel st
 		return "", err
 	}
 	for _, f := range res.Files {
-		if f.MimeType != "application/vnd.google-apps.folder" {
+		if f.MimeType != mountx.DriveFolderMIME {
 			if f.ID == "" {
-				return "", &mountError{msg: "该文件没有 Drive id，无法解析: " + rel}
+				return "", &mountError{Msg: "该文件没有 Drive id，无法解析: " + rel}
 			}
 			return f.ID, nil
 		}
 	}
-	return "", &mountError{msg: "Google 云盘上找不到文件: " + rel}
+	return "", &mountError{Msg: "Google 云盘上找不到文件: " + rel}
 }
 
 // ---- 存在性校验（api.py 5486-6260） ------------------------------------------

@@ -306,10 +306,10 @@ func (s *Server) checkMountSubpath(ctx context.Context, q webauth.Querier, mount
 		return err
 	}
 	if m == nil {
-		return &mountError{msg: fmt.Sprintf("挂载 #%d 不存在（可能已被删除）", mountID)}
+		return &mountError{Msg: fmt.Sprintf("挂载 #%d 不存在（可能已被删除）", mountID)}
 	}
 	if !m.IsEnabled {
-		return &mountError{msg: fmt.Sprintf("挂载「%s」已停用", m.Name)}
+		return &mountError{Msg: fmt.Sprintf("挂载「%s」已停用", m.Name)}
 	}
 	provider, err := s.buildProvider(ctx, q, m, nil)
 	if err != nil {
@@ -491,12 +491,12 @@ func assembleLibraryPath(path, backend string, mountID *int64) (string, error) {
 	}
 	label := storageBackendLabel(backend)
 	if path == "" {
-		return "", &mountError{msg: fmt.Sprintf("「%s」来源需要填写目录路径", label)}
+		return "", &mountError{Msg: fmt.Sprintf("「%s」来源需要填写目录路径", label)}
 	}
 	if detectMountType(path) == backend {
 		return path, nil
 	}
-	return "", &mountError{msg: fmt.Sprintf("「%s」来源请先选择对应的存储挂载（挂载在「服务器」页配置），或在高级模式里直接手写 %s: 前缀路径", label, backend)}
+	return "", &mountError{Msg: fmt.Sprintf("「%s」来源请先选择对应的存储挂载（挂载在「服务器」页配置），或在高级模式里直接手写 %s: 前缀路径", label, backend)}
 }
 
 // mountPathOf 对齐 mounts.mount_path。

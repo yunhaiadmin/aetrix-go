@@ -29,6 +29,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/errutil"
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -40,13 +41,11 @@ const remoteUA = mountUA
 
 // ---- MountError / MountAuthError -------------------------------------------
 
-type mountError struct{ msg string }
+// mountError/mountAuthError 为 mountx.Error/AuthError 别名
+// （批 15d 错误类型合一；分型保留，playTargetFor 据此分 503/404）。
+type mountError = mountx.Error
 
-func (e *mountError) Error() string { return e.msg }
-
-type mountAuthError struct{ msg string }
-
-func (e *mountAuthError) Error() string { return e.msg }
+type mountAuthError = mountx.AuthError
 
 // playTarget 对齐 mounts.PlayTarget。
 type playTarget struct {
@@ -125,15 +124,15 @@ func validateRemoteURLMode(raw string, allowPrivate bool) (string, error) {
 	value := strings.TrimSpace(raw)
 	u, err := url.Parse(value)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return "", &mountError{"播放地址必须是 http 或 https URL"}
+		return "", &mountError{Msg: "播放地址必须是 http 或 https URL"}
 	}
 	if u.User != nil {
-		return "", &mountError{"播放地址禁止携带内嵌凭据"}
+		return "", &mountError{Msg: "播放地址禁止携带内嵌凭据"}
 	}
 	if !allowPrivate {
 		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 		if !allowedMediaHost(host) && (isPrivateHost(host) || resolvesToPrivate(host)) {
-			return "", &mountError{"播放地址指向受保护的内部地址"}
+			return "", &mountError{Msg: "播放地址指向受保护的内部地址"}
 		}
 	}
 	return value, nil
@@ -217,7 +216,7 @@ func strmURL(content string) string {
 func (s *Server) strmPlayTarget(ctx context.Context, content, pathHint string) (playTarget, error) {
 	u := strmURL(content)
 	if u == "" {
-		return playTarget{}, &mountError{fmt.Sprintf("STRM 文件里没有可用的直链: %s", pathHint)}
+		return playTarget{}, &mountError{Msg: fmt.Sprintf("STRM 文件里没有可用的直链: %s", pathHint)}
 	}
 	headers := map[string]string{"User-Agent": mountUA}
 	for k, v := range s.driveAuthHeaders(ctx, u, "") {
@@ -234,12 +233,12 @@ func (s *Server) strmPlayTarget(ctx context.Context, content, pathHint string) (
 func (s *Server) localPlayTarget(ctx context.Context, path string) (playTarget, error) {
 	validated, err := validateLocalFilePath(path)
 	if err != nil {
-		return playTarget{}, &mountError{err.Error()}
+		return playTarget{}, &mountError{Msg: err.Error()}
 	}
 	if isStrmName(validated) {
 		data, rerr := os.ReadFile(validated)
 		if rerr != nil {
-			return playTarget{}, &mountError{fmt.Sprintf("读取 STRM 文件失败: %s (%s)", validated, pyOSErrorText(rerr))}
+			return playTarget{}, &mountError{Msg: fmt.Sprintf("读取 STRM 文件失败: %s (%s)", validated, pyOSErrorText(rerr))}
 		}
 		return s.strmPlayTarget(ctx, string(data), validated)
 	}
@@ -323,19 +322,19 @@ func (b *baseProvider) readText(ctx context.Context, rel string) (string, error)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.Value, nil)
 	if err != nil {
-		return "", &mountError{fmt.Sprintf("连接%s失败: %s", b.what(), err)}
+		return "", &mountError{Msg: fmt.Sprintf("连接%s失败: %s", b.what(), err)}
 	}
 	for k, v := range t.Headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := mountHTTPClient().Do(req)
 	if err != nil {
-		return "", &mountError{fmt.Sprintf("连接%s失败: %s", b.what(), err)}
+		return "", &mountError{Msg: fmt.Sprintf("连接%s失败: %s", b.what(), err)}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", &mountError{fmt.Sprintf("连接%s失败: %s", b.what(), err)}
+		return "", &mountError{Msg: fmt.Sprintf("连接%s失败: %s", b.what(), err)}
 	}
 	return string(data), nil
 }
@@ -346,7 +345,7 @@ func (b *baseProvider) selfResolve(ctx context.Context, rel string) (playTarget,
 	if sp, ok := any(b.derived).(mountProvider); ok {
 		return sp.resolveFinal(ctx, rel)
 	}
-	return playTarget{}, &mountError{"提供者未实现换链口"}
+	return playTarget{}, &mountError{Msg: "提供者未实现换链口"}
 }
 
 // ---- local 提供者 ------------------------------------------------------------
@@ -364,7 +363,7 @@ func (p *localProvider) capabilities() map[string]bool {
 
 func (p *localProvider) requireRoot() (string, error) {
 	if strings.TrimSpace(p.root) == "" {
-		return "", &mountError{"本地挂载未配置路径"}
+		return "", &mountError{Msg: "本地挂载未配置路径"}
 	}
 	return p.root, nil
 }
@@ -376,7 +375,7 @@ func (p *localProvider) resolveFinal(ctx context.Context, rel string) (playTarge
 	}
 	path, err := safeLocalPath(root, strings.TrimPrefix(rel, "/"))
 	if err != nil {
-		return playTarget{}, &mountError{err.Error()}
+		return playTarget{}, &mountError{Msg: err.Error()}
 	}
 	return p.s.localPlayTarget(ctx, path)
 }
@@ -388,11 +387,11 @@ func (p *localProvider) readText(ctx context.Context, rel string) (string, error
 	}
 	path, err := safeLocalPath(root, strings.TrimPrefix(rel, "/"))
 	if err != nil {
-		return "", &mountError{err.Error()}
+		return "", &mountError{Msg: err.Error()}
 	}
 	data, rerr := os.ReadFile(path)
 	if rerr != nil {
-		return "", &mountError{fmt.Sprintf("读取文件失败: %s (%s)", rel, pyOSErrorText(rerr))}
+		return "", &mountError{Msg: fmt.Sprintf("读取文件失败: %s (%s)", rel, pyOSErrorText(rerr))}
 	}
 	return string(data), nil
 }
@@ -416,7 +415,7 @@ func (p *rcloneProvider) capabilities() map[string]bool {
 
 func (p *rcloneProvider) requireFS() (string, error) {
 	if strings.TrimSpace(p.fs) == "" {
-		return "", &mountError{"rclone 挂载未配置 remote 路径（应为 rclone:<remote>:<目录>）"}
+		return "", &mountError{Msg: "rclone 挂载未配置 remote 路径（应为 rclone:<remote>:<目录>）"}
 	}
 	return p.fs, nil
 }
@@ -477,7 +476,7 @@ func (p *rcloneProvider) cliLink(ctx context.Context, rel string) (playTarget, e
 	}
 	out, err := runRcloneLink(ctx, target)
 	if err != nil || strings.TrimSpace(out) == "" {
-		return playTarget{}, &mountError{fmt.Sprintf(
+		return playTarget{}, &mountError{Msg: fmt.Sprintf(
 			"rclone 未返回公开直链: %s（该后端不支持 link 时，请改用 rc 模式，或把网盘挂到本机后用 local 挂载）", target)}
 	}
 	return playTarget{Kind: "url", Value: strings.TrimSpace(out),
@@ -538,7 +537,7 @@ func driveIDFor(m *s5Mount, cfg map[string]any) (string, error) {
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return "", &mountError{"Google 云盘挂载缺少盘 ID：路径应为 drive:<共享盘 ID>，个人盘为 drive:myDrive:<rclone remote 名>"}
+		return "", &mountError{Msg: "Google 云盘挂载缺少盘 ID：路径应为 drive:<共享盘 ID>，个人盘为 drive:myDrive:<rclone remote 名>"}
 	}
 	return id, nil
 }
@@ -553,7 +552,7 @@ func (p *driveProvider) resolveFinal(ctx context.Context, rel string) (playTarge
 		return playTarget{}, err
 	}
 	if fileID == "" {
-		return playTarget{}, &mountError{fmt.Sprintf("该文件没有 Drive id，无法解析: %s", rel)}
+		return playTarget{}, &mountError{Msg: fmt.Sprintf("该文件没有 Drive id，无法解析: %s", rel)}
 	}
 	u := driveUsercontentDownloadURL(fileID)
 	headers := p.s.driveAuthHeaders(ctx, u, fileID)
@@ -671,7 +670,7 @@ func (s *Server) buildProvider(m *s5Mount) (mountProvider, error) {
 		p.baseProvider.derived = p
 		return p, nil
 	}
-	return nil, &mountError{fmt.Sprintf("未知挂载类型: %s", m.MountType)}
+	return nil, &mountError{Msg: fmt.Sprintf("未知挂载类型: %s", m.MountType)}
 }
 
 // requireCapability 对齐 mounts.require_capability。
@@ -681,7 +680,7 @@ func requireCapability(p mountProvider, bit string) error {
 		return nil
 	}
 	if !caps[bit] {
-		return &mountError{fmt.Sprintf("提供者未声明 %s 能力，拒绝调用对应接口", bit)}
+		return &mountError{Msg: fmt.Sprintf("提供者未声明 %s 能力，拒绝调用对应接口", bit)}
 	}
 	return nil
 }
@@ -875,7 +874,7 @@ func (s *Server) playTargetFor(ctx context.Context, userID *int64, it *readapi.I
 		ge := &gateError{Status: 404, Detail: "媒体来源不可用：" + err.Error()}
 		if errors.As(err, &ae) {
 			kind = "auth"
-			ge = &gateError{Status: 503, Detail: "媒体来源凭据失效：" + ae.msg}
+			ge = &gateError{Status: 503, Detail: "媒体来源凭据失效：" + ae.Msg}
 		} else if errors.As(err, &pe) {
 			// Pan115Error 不属 MountError 家族：Python 侧穿透 500。
 			kind = "resolve_error"
@@ -899,7 +898,7 @@ func (s *Server) playTargetFor(ctx context.Context, userID *int64, it *readapi.I
 // resolvePlayTarget 对齐 mounts.resolve_play_target。
 func (s *Server) resolvePlayTarget(ctx context.Context, filePath string, anchorMount *s5Mount) (playTarget, error) {
 	if filePath == "" {
-		return playTarget{}, &mountError{"该条目没有可播放的媒体路径（虚拟库聚合条目或源文件已丢失）"}
+		return playTarget{}, &mountError{Msg: "该条目没有可播放的媒体路径（虚拟库聚合条目或源文件已丢失）"}
 	}
 	mountID, rel, isMount := parseMountPath(filePath)
 	if !isMount {
@@ -913,10 +912,10 @@ func (s *Server) resolvePlayTarget(ctx context.Context, filePath string, anchorM
 		m = s.mountByID(ctx, mountID)
 	}
 	if m == nil {
-		return playTarget{}, &mountError{fmt.Sprintf("挂载 #%d 不存在（该条目来自已删除的挂载）", mountID)}
+		return playTarget{}, &mountError{Msg: fmt.Sprintf("挂载 #%d 不存在（该条目来自已删除的挂载）", mountID)}
 	}
 	if !m.Enabled {
-		return playTarget{}, &mountError{fmt.Sprintf("挂载「%s」已停用", mountName(ctx, s, m.ID))}
+		return playTarget{}, &mountError{Msg: fmt.Sprintf("挂载「%s」已停用", mountName(ctx, s, m.ID))}
 	}
 	provider, err := s.buildProvider(m)
 	if err != nil {

@@ -43,27 +43,22 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/errutil"
 	"github.com/yunhaiadmin/aetrix-go/internal/mountcreds"
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 	seeksvc "github.com/yunhaiadmin/aetrix-go/internal/seeksvc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // ---- 挂载错误（mounts.MountError / MountAuthError / MountMethodMissing） ----
 
-type mountError struct {
-	msg           string
-	auth          bool
-	methodMissing bool
-}
+// mountError/mountAuthError 为 mountx.Error/AuthError 别名
+// （批 15d 错误类型合一；原 auth 标志位改为分型，与 proto/probe 同口径）。
+type mountError = mountx.Error
 
-func (e *mountError) Error() string { return e.msg }
+type mountAuthError = mountx.AuthError
 
-func mountErr(format string, args ...any) *mountError {
-	return &mountError{msg: fmt.Sprintf(format, args...)}
-}
+var mountErr = mountx.Errf
 
-func mountAuthErr(format string, args ...any) *mountError {
-	return &mountError{msg: fmt.Sprintf(format, args...), auth: true}
-}
+var mountAuthErr = mountx.AuthErrf
 
 type mountEntry struct {
 	Name    string
@@ -1101,14 +1096,14 @@ var rcNotFoundHints = []string{"not found", "doesn't exist", "no such file", "di
 func classifyRC404(path string, bodyBytes []byte) error {
 	var body map[string]any
 	if err := json.Unmarshal(bodyBytes, &body); err != nil {
-		return &mountError{msg: fmt.Sprintf("rclone RC 没有这个接口: %s（该 rclone 版本不提供）", path), methodMissing: true}
+		return &mountError{Msg: fmt.Sprintf("rclone RC 没有这个接口: %s（该 rclone 版本不提供）", path), MethodMissing: true}
 	}
 	detail := ""
 	if body != nil {
 		detail = strings.TrimSpace(jsStr(body["error"]))
 	}
 	if detail != "" && strings.Contains(strings.ToLower(detail), "couldn't find method") {
-		return &mountError{msg: fmt.Sprintf("rclone RC 没有这个接口: %s（该 rclone 版本不提供）", path), methodMissing: true}
+		return &mountError{Msg: fmt.Sprintf("rclone RC 没有这个接口: %s（该 rclone 版本不提供）", path), MethodMissing: true}
 	}
 	if detail != "" {
 		return mountErr("rclone: %s", detail)
@@ -1269,7 +1264,10 @@ func (p *rcloneProvider) explainColonless(err error) error {
 		return err
 	}
 	if me, ok := err.(*mountError); ok {
-		return mountErr("%s；%s", me.msg, hint)
+		return mountErr("%s；%s", me.Msg, hint)
+	}
+	if ae, ok := err.(*mountAuthError); ok {
+		return mountErr("%s；%s", ae.Msg, hint)
 	}
 	return err
 }
@@ -1426,11 +1424,18 @@ func (s *Server) testMount(ctx context.Context, q webauth.Querier, m *mountRowCe
 			)
 		}
 	}
+	if ae, ok := err.(*mountAuthError); ok {
+		return NewPyObj(
+			KV("ok", false),
+			KV("message", ae.Msg),
+			KV("auth_error", true),
+		)
+	}
 	if me, ok := err.(*mountError); ok {
 		return NewPyObj(
 			KV("ok", false),
-			KV("message", me.msg),
-			KV("auth_error", me.auth),
+			KV("message", me.Msg),
+			KV("auth_error", false),
 		)
 	}
 	return NewPyObj(
@@ -2557,12 +2562,12 @@ func (s *Server) hBrowseMount(w http.ResponseWriter, r *http.Request, params map
 }
 
 func (s *Server) writeMountProviderErr(w http.ResponseWriter, err error) {
+	if ae, ok := err.(*mountAuthError); ok {
+		writeDetail(w, http.StatusUnauthorized, ae.Msg)
+		return
+	}
 	if me, ok := err.(*mountError); ok {
-		if me.auth {
-			writeDetail(w, http.StatusUnauthorized, me.msg)
-			return
-		}
-		writeDetail(w, http.StatusBadRequest, me.msg)
+		writeDetail(w, http.StatusBadRequest, me.Msg)
 		return
 	}
 	s.writeCensusErr(w, err)

@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
-	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
+	"github.com/yunhaiadmin/aetrix-go/internal/mountx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/libsrc"
 )
 
@@ -17,10 +17,8 @@ import (
 // folder id BFS 的合并命名空间枚举（walk_media_merged）。
 
 const (
-	driveFolderMime      = "application/vnd.google-apps.folder"
-	driveListFields      = "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed,md5Checksum,headRevisionId,version)"
-	drivePageSize        = "1000"
-	pinTokenMinRemaining = 1800.0
+	driveFolderMime      = mountx.DriveFolderMIME
+	pinTokenMinRemaining = mountx.PinTokenMinRemaining
 )
 
 // driveClient 是提供者对凭据池的需求（*driveauth.Pool 满足）。
@@ -33,13 +31,10 @@ type driveClient interface {
 	MintSAToken(ctx context.Context, sa *driveauth.SA, minRemaining float64) string
 }
 
-type mountError struct{ msg string }
+// mountError 是 mountx.Error 的别名（批 15d 错误类型合一）。
+type mountError = mountx.Error
 
-func (e *mountError) Error() string { return e.msg }
-
-func newMountError(format string, args ...any) *mountError {
-	return &mountError{msg: fmt.Sprintf(format, args...)}
-}
+var newMountError = mountx.Errf
 
 type notFoundError struct{ folderID string }
 
@@ -135,22 +130,7 @@ func (p *driveProvider) pinListingCred(ctx context.Context) (string, *driveauth.
 
 // listPage 对应 _list_page（401 同 SA 刷新一次续跑）。
 func (p *driveProvider) listPage(ctx context.Context, folderID, pageToken, token string, sa *driveauth.SA) (map[string]any, string, error) {
-	params := map[string]string{
-		"q":                         fmt.Sprintf("'%s' in parents and trashed = false", folderID),
-		"pageSize":                  drivePageSize,
-		"fields":                    driveListFields,
-		"supportsAllDrives":         "true",
-		"includeItemsFromAllDrives": "true",
-	}
-	if pageToken != "" {
-		params["pageToken"] = pageToken
-	}
-	if p.personal {
-		params["spaces"] = "drive"
-	} else {
-		params["driveId"] = p.driveID
-		params["corpora"] = "drive"
-	}
+	params := mountx.ListPageParams(folderID, pageToken, p.driveID, p.personal)
 	if token == "" {
 		var err error
 		token, err = p.token(ctx, false)
@@ -201,46 +181,28 @@ func (p *driveProvider) listPage(ctx context.Context, folderID, pageToken, token
 	return body, fresh, nil
 }
 
-// listAll 对应 _list_all（分页拉完；护栏停表）。
+// listAll 对应 _list_all（分页拉完；护栏停表）。分页循环走
+// mountx.ListAllPages（批 15d），凭据钉死与失败翻译留本包。
 func (p *driveProvider) listAll(ctx context.Context, folderID string) ([]map[string]any, error) {
 	token, sa, err := p.pinListingCred(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var items []map[string]any
-	pageToken := ""
-	pages := 0
-	for {
+	return mountx.ListAllPages(folderID, func(pageToken string) (map[string]any, error) {
 		body, usedToken, err := p.listPage(ctx, folderID, pageToken, token, sa)
 		token = usedToken
-		if err != nil {
-			var nf *notFoundError
-			if errors.As(err, &nf) {
-				return nil, newMountError("目录不存在或无权访问（folder=%s）：盘 ID 写错、目录被删、或服务账号不在该盘成员里都会这样", folderID)
-			}
-			var me *mountError
-			if errors.As(err, &me) {
-				return nil, err
-			}
-			return nil, newMountError("列目录失败（folder=%s）: %v", folderID, err)
+		return body, err
+	}, func(err error) error {
+		var nf *notFoundError
+		if errors.As(err, &nf) {
+			return newMountError("目录不存在或无权访问（folder=%s）：盘 ID 写错、目录被删、或服务账号不在该盘成员里都会这样", folderID)
 		}
-		if files, ok := body["files"].([]any); ok {
-			for _, f := range files {
-				if fm, ok := f.(map[string]any); ok {
-					items = append(items, fm)
-				}
-			}
+		var me *mountError
+		if errors.As(err, &me) {
+			return err
 		}
-		next, _ := body["nextPageToken"].(string)
-		if next == "" {
-			return items, nil
-		}
-		pages++
-		if reason := drivechanges.PageGuardReason(pages, len(items), pageToken, next); reason != "" {
-			return nil, newMountError("列目录分页护栏停表（folder=%s）: %s", folderID, reason)
-		}
-		pageToken = next
-	}
+		return newMountError("列目录失败（folder=%s）: %v", folderID, err)
+	})
 }
 
 // entriesOf 对应 _entries_of。
