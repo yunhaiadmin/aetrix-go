@@ -25,6 +25,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/countsagg"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbtrace"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
@@ -92,6 +93,11 @@ type Server struct {
 	// topupBonusColsOK/Mu：赠金快照列懒建状态（ensureTopupBonusColumns）。
 	topupBonusColsMu sync.Mutex
 	topupBonusColsOK bool
+
+	// 批 12b 可观测性：慢查询 tracer（cmd 装配注入，metrics
+	// 读计数）与告警求值引擎进程内状态。
+	dbTracer   *dbtrace.Tracer
+	alertState alertEngineState
 }
 
 // New 组装全部组件。secret 为门户 JWT 的 SECRET_KEY（与 Python 同值）。
@@ -257,6 +263,9 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	// 角色启动，对齐 reminders.start_reminder_scheduler。
 	if startTasks {
 		s.startLedgerScheduler(ctx)
+		// 批 12b：系统告警求值引擎随任务角色启动（总开关缺省
+		// 关，关着时空转不触发）。
+		s.startAlertEngine(ctx)
 	}
 	if startTasks && s.bot != nil {
 		if s.bot.StartPoller(ctx) {
@@ -749,6 +758,9 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"PUT"}, "/api/admin/install-app/config", s.hAdminInstallAppPut)
 	r.Handle([]string{"GET"}, "/api/admin/setup/status", s.hAdminSetupStatus)
 	r.Handle([]string{"POST"}, "/api/admin/setup", s.hAdminSetupPost)
+
+	// 批 12b：Prometheus 指标出口（管理员鉴权）。
+	r.Handle([]string{"GET"}, "/api/admin/metrics", s.hAdminMetrics)
 
 	// F14 系统告警（admin_alerts；总开关缺省关，R-6 保关）。
 	r.Handle([]string{"GET"}, "/api/admin/alerts/rules", s.hAdminAlertRulesGet)

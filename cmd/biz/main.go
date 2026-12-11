@@ -24,6 +24,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/biz"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbtrace"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 )
@@ -56,6 +57,8 @@ func main() {
 	poolCfg.MaxConnLifetime = 30 * time.Minute
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
 	poolCfg.HealthCheckPeriod = 30 * time.Second
+	dbTracer := dbtrace.FromEnv(log)
+	poolCfg.ConnConfig.Tracer = dbTracer
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		log.Error("pg pool", "error", err)
@@ -64,6 +67,7 @@ func main() {
 	defer pool.Close()
 
 	svc := biz.New(pool, log, secret)
+	svc.SetDBTracer(dbTracer)
 	svc.SetEnvConfig(cfg)
 	svc.Bootstrap(context.Background(), cfg.Get("BIZ_START_TASKS", "") == "1")
 

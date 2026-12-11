@@ -21,6 +21,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbtrace"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
@@ -83,6 +84,7 @@ func runnerPool(ctx context.Context, dbURL string, cfg *config.Config, name stri
 	poolCfg.MinConns = 0
 	poolCfg.MaxConnLifetime = 30 * time.Minute
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.ConnConfig.Tracer = dbtrace.FromEnv(nil)
 	return pgxpool.NewWithConfig(ctx, poolCfg)
 }
 
