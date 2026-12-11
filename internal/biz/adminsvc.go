@@ -1,9 +1,8 @@
 package biz
 
-// S5a 第一批：服务状态（api/admin_services.py）、库设序
-// （api/library_order.py）、4K 探针结果（api/admin_probe_4k.py）。
-// 鉴权口径逐文件对齐 Python：services/probe-4k 走 get_current_admin；
-// library_order 走路由级 require_staff（currentAdmin + emby 闸门）。
+// S5a 第一批：服务状态（api/admin_services.py）、4K 探针结果
+// （api/admin_probe_4k.py）。鉴权口径逐文件对齐 Python：
+// services/probe-4k 走 get_current_admin。
 
 import (
 	"context"
@@ -13,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -199,193 +197,6 @@ func (s *Server) servicesStatusPart(ctx context.Context) *PyObj {
 	out.Set("services", []any{apiStatus, worker})
 	out.Set("timestamp", pyNumOfFloat(now))
 	return out
-}
-
-// ---- 库设序（library_order.py） ----
-
-type libraryRow struct {
-	ID        int64
-	Name      string
-	SortOrder int64
-}
-
-func (s *Server) listLibraries(ctx context.Context) ([]libraryRow, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT id, coalesce(name, ''), coalesce(sort_order, 0)
-		 FROM emby_libraries ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []libraryRow
-	for rows.Next() {
-		var lr libraryRow
-		if err := rows.Scan(&lr.ID, &lr.Name, &lr.SortOrder); err != nil {
-			return nil, err
-		}
-		out = append(out, lr)
-	}
-	return out, rows.Err()
-}
-
-func (s *Server) hLibraryOrderGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-	if _, ok := s.staffGuard(w, r); !ok {
-		return
-	}
-	libs, err := s.listLibraries(r.Context())
-	if err != nil {
-		s.acctSecDetail(w, err)
-		return
-	}
-	// 已设序在前（sort_order 升序），未设序（0）按 id 在后。
-	sortedLibs := make([]libraryRow, len(libs))
-	copy(sortedLibs, libs)
-	sort.SliceStable(sortedLibs, func(i, j int) bool {
-		ka, kb := libOrderKey(sortedLibs[i]), libOrderKey(sortedLibs[j])
-		for x := 0; x < 3; x++ {
-			if ka[x] != kb[x] {
-				return ka[x] < kb[x]
-			}
-		}
-		return false
-	})
-	items := []any{}
-	for _, lib := range sortedLibs {
-		o := newPyObj()
-		o.Set("library_id", PyNum{Raw: itoa64(lib.ID)})
-		o.Set("name", lib.Name)
-		o.Set("sort_order", PyNum{Raw: itoa64(lib.SortOrder)})
-		items = append(items, o)
-	}
-	out := newPyObj()
-	out.Set("items", items)
-	writeJSON(w, 200, out)
-}
-
-func libOrderKey(l libraryRow) [3]int64 {
-	if l.SortOrder != 0 {
-		return [3]int64{0, l.SortOrder, l.ID}
-	}
-	return [3]int64{1, 0, l.ID}
-}
-
-func (s *Server) hLibraryOrderPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-	if _, ok := s.staffGuard(w, r); !ok {
-		return
-	}
-	body, ok := parseModelBody(w, r)
-	if !ok {
-		return
-	}
-	rawOrders, present := body.Get("orders")
-	if !present || rawOrders == nil {
-		writeFieldErrors(w, []fieldError{{
-			typ: "missing", loc: []any{"body", "orders"},
-			msg: "Field required", input: body,
-		}})
-		return
-	}
-	arr, isArr := rawOrders.([]any)
-	if !isArr {
-		writeFieldErrors(w, []fieldError{{
-			typ: "list_type", loc: []any{"body", "orders"},
-			msg: "Input should be a valid list", input: rawOrders,
-		}})
-		return
-	}
-	type orderItem struct{ libID, sortOrder int64 }
-	orders := make([]orderItem, 0, len(arr))
-	for i, entry := range arr {
-		obj, isObj := entry.(*PyObj)
-		if !isObj {
-			writeFieldErrors(w, []fieldError{{
-				typ: "model_type", loc: []any{"body", "orders", PyNum{Raw: itoa(i)}},
-				msg: "Input should be an object", input: entry,
-			}})
-			return
-		}
-		var item orderItem
-		for _, f := range []struct {
-			name string
-			dst  *int64
-		}{{"library_id", &item.libID}, {"sort_order", &item.sortOrder}} {
-			v, present := obj.Get(f.name)
-			if !present || v == nil {
-				writeFieldErrors(w, []fieldError{{
-					typ: "missing", loc: []any{"body", "orders", PyNum{Raw: itoa(i)}, f.name},
-					msg: "Field required", input: obj,
-				}})
-				return
-			}
-			n, okNum := laxInt(v)
-			if !okNum {
-				writeFieldErrors(w, []fieldError{{
-					typ: "int_parsing", loc: []any{"body", "orders", PyNum{Raw: itoa(i)}, f.name},
-					msg: "Input should be a valid integer, unable to parse input as an integer", input: v,
-				}})
-				return
-			}
-			*f.dst = n
-		}
-		orders = append(orders, item)
-	}
-	ctx := r.Context()
-	known := map[int64]bool{}
-	if len(orders) > 0 {
-		ids := make([]int64, len(orders))
-		for i, o := range orders {
-			ids[i] = o.libID
-		}
-		rows, err := s.pool.Query(ctx,
-			`SELECT id FROM emby_libraries WHERE id = ANY($1)`, ids)
-		if err != nil {
-			s.acctSecDetail(w, err)
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err == nil {
-				known[id] = true
-			}
-		}
-	}
-	var unknown []int64
-	for _, o := range orders {
-		if !known[o.libID] {
-			unknown = append(unknown, o.libID)
-		}
-	}
-	if len(unknown) > 0 {
-		parts := make([]string, len(unknown))
-		for i, u := range unknown {
-			parts[i] = itoa64(u)
-		}
-		writeDetail(w, 400, "未知媒体库：["+strings.Join(parts, ", ")+"]")
-		return
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		s.acctSecDetail(w, err)
-		return
-	}
-	for _, o := range orders {
-		if _, err := tx.Exec(ctx,
-			`UPDATE emby_libraries SET sort_order = $2 WHERE id = $1`,
-			o.libID, o.sortOrder); err != nil {
-			tx.Rollback(ctx)
-			s.acctSecDetail(w, err)
-			return
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.acctSecDetail(w, err)
-		return
-	}
-	out := newPyObj()
-	out.Set("ok", true)
-	out.Set("updated", PyNum{Raw: itoa(len(orders))})
-	writeJSON(w, 200, out)
 }
 
 // ---- 4K 探针结果（admin_probe_4k.py） ----

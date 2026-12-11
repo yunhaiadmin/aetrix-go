@@ -439,11 +439,7 @@ func (s *Server) Handler() http.Handler {
 	// ---- 第 6 步 S5a：管理端非经济面（F1/F4/F5/F6 + panel/server） ----
 	// 服务状态（api/admin_services.py，get_current_admin）。
 	r.Handle([]string{"GET"}, "/api/admin/services/status", s.hServicesStatus)
-	// 库设序（api/library_order.py，require_staff；字面段先于一切
-	// {lib_id} 形态）。
 	r.Handle([]string{"GET"}, "/api/admin/emby/libraries", s.hListLibraries)
-	r.Handle([]string{"GET"}, "/api/admin/emby/libraries/order", s.hLibraryOrderGet)
-	r.Handle([]string{"PUT"}, "/api/admin/emby/libraries/order", s.hLibraryOrderPut)
 	// 4K 探针结果（api/admin_probe_4k.py，get_current_admin）。
 	r.Handle([]string{"GET"}, "/api/admin/probe-4k/results", s.hProbe4kList)
 	r.Handle([]string{"GET"}, "/api/admin/probe-4k/results/{result_id}", s.hProbe4kGet)
