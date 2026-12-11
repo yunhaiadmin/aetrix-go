@@ -39,6 +39,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,6 +86,12 @@ func mergeExternalIDsJSONFillOnly(raw, key, value string) string {
 	return string(b)
 }
 
+// extractTvdbID 从 TMDB 详情取 external_ids.tvdb_id。TMDB 该
+// 字段是 JSON 数字（如 367340）不是字符串，取值口径与
+// enrich/scan 的 mStr 一致：string/float64/int/json.Number 都
+// 认（数字转十进制字符串、去空格），缺失/null 返回 ""。
+// 2026-12-11 回填 --commit 曾只认 string，7,826 部全被计为
+// missing、写 0 行。
 func extractTvdbID(data map[string]any) string {
 	if data == nil {
 		return ""
@@ -93,8 +100,15 @@ func extractTvdbID(data map[string]any) string {
 	if !ok {
 		return ""
 	}
-	if s, ok := ext["tvdb_id"].(string); ok {
-		return strings.TrimSpace(s)
+	switch v := ext["tvdb_id"].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(v)
+	case json.Number:
+		return strings.TrimSpace(v.String())
 	}
 	return ""
 }
