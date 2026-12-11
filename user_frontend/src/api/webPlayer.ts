@@ -24,6 +24,7 @@
 import api from '@/api'
 import { embyAuthConfig, ensureEmbyBase, secondsToTicks, type EmbyMediaSource } from '@/api/emby'
 import type { StreamRangeEntry } from '@/utils/videoDiag'
+import type { HttpRequestConfig } from '@/utils/http'
 
 export interface PlaybackInfoResult {
   MediaSources: EmbyMediaSource[]
@@ -42,7 +43,7 @@ async function embyBase(override?: string): Promise<string> {
  * 注意：这里只加标记头，X-Emby-Token 仍由 embyAuthConfig() 拼
  * （鉴权头只许那一套实现，本文件不许自拼，契约脚本钉住）。
  */
-function withWebPlayerMarker(config: object): object {
+function withWebPlayerMarker(config: HttpRequestConfig): HttpRequestConfig {
   const c = config as { headers?: Record<string, string> }
   return { ...c, headers: { ...(c.headers || {}), 'X-Aetrix-Client': 'web-player' } }
 }

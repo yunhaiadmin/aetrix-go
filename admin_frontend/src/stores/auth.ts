@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import axios from 'axios'
+import { http, isHttpError } from '@/utils/http'
 import { ADMIN_KEY, TOKEN_KEY } from '@/utils/request'
 import type { AdminInfo, LoginResponse } from '@/types'
 
@@ -60,13 +60,13 @@ function restoreToken(): string | null {
 /** 用给定 token 探测管理端身份；失败只回状态码，不抛异常 */
 async function probeAdmin(token: string): Promise<ProbeResult> {
   try {
-    const res = await axios.get<AdminInfo>('/api/admin/auth/me', {
+    const res = await http.get<AdminInfo>('/api/admin/auth/me', {
       headers: { Authorization: `Bearer ${token}` },
       timeout: 10000,
     })
     return { info: res.data, status: 200, token }
   } catch (e) {
-    const status = axios.isAxiosError(e) ? e.response?.status ?? 0 : 0
+    const status = isHttpError(e) ? e.response?.status ?? 0 : 0
     return { info: null, status, token }
   }
 }
@@ -81,7 +81,7 @@ async function refreshPortalSession(): Promise<string | null> {
   const refresh = localStorage.getItem(PORTAL_REFRESH_KEY)
   if (!refresh) return null
   try {
-    const res = await axios.post(
+    const res = await http.post(
       '/api/user/auth/refresh',
       { refresh_token: refresh },
       { timeout: 10000 },
@@ -233,7 +233,7 @@ export const useAuthStore = defineStore('auth', () => {
     const code = decodeURIComponent(match[1]).trim()
     if (!code) return false
     try {
-      const res = await axios.post<LoginResponse>(
+      const res = await http.post<LoginResponse>(
         '/api/admin/auth/magic-exchange',
         { code },
         { timeout: 10000 },

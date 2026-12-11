@@ -19,7 +19,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/HugoSmits86/nativewebp"
+	"github.com/gen2brain/webp"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
@@ -283,8 +283,7 @@ func (s *Server) thumbSemaphore() chan struct{} {
 
 // resizedVariant 对齐 resized_variant：不需要/失败回空串。
 func (s *Server) resizedVariant(path string, maxW, maxH *int, format string) string {
-	// 变体一律落 jpg：nativewebp.Encode 只出 VP8L 无损 webp，无质量
-	// 参数可调（Options 只有 CompressionLevel，即编码 effort），
+	// 变体一律落 jpg：无损 webp（VP8L）无质量参数可调，
 	// 600 宽照片变体实测 206,944B，并不比原图小（jpg q82 同档约
 	// 40KB）。webp 请求也下发 jpg 变体（Content-Type 照实写
 	// image/jpeg，Vary: Accept 由 serveThumbnail 声明）。与
@@ -370,7 +369,7 @@ func (s *Server) generateThumb(path, target string, width, height *int, format s
 	scaled := scaleToFit(img, boxW, boxH)
 	var buf bytes.Buffer
 	if format == "webp" {
-		if err := nativewebp.Encode(&buf, scaled, nil); err != nil {
+		if err := webp.Encode(&buf, scaled, webp.Options{Lossless: true}); err != nil {
 			return err
 		}
 	} else {
@@ -433,7 +432,7 @@ func (s *Server) shrinkImageBytes(data []byte, maxWidth *int, format string) ([]
 	scaled := scaleToFit(img, *maxWidth, 10000000)
 	var buf bytes.Buffer
 	if format == "webp" {
-		if err := nativewebp.Encode(&buf, scaled, nil); err != nil {
+		if err := webp.Encode(&buf, scaled, webp.Options{Lossless: true}); err != nil {
 			return nil, false
 		}
 	} else {

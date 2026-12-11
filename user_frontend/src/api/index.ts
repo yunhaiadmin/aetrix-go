@@ -1,9 +1,9 @@
-import axios, { type AxiosRequestConfig } from 'axios'
+import { createHttpClient, http, type HttpRequestConfig } from '@/utils/http'
 import { toUserMessage } from '@/utils/toUserMessage'
 import { getEmbyApiKey, setEmbyApiKey } from '@/api/imageKey'
 
 // 使用空 baseURL，让请求自动适配当前域名（前后端同源部署）
-const api = axios.create({
+const api = createHttpClient({
   baseURL: '',
   timeout: 30000,
   headers: {
@@ -37,7 +37,7 @@ api.interceptors.request.use(
   (config) => {
     const token = tokenStore.access
     if (token) {
-      config.headers.Authorization = `Bearer ${token}`
+      ;(config.headers ??= {}).Authorization = `Bearer ${token}`
     }
     return config
   },
@@ -142,7 +142,7 @@ api.interceptors.response.use(
       originalRequest._retry = true
 
       try {
-        const res = await axios.post('/api/user/auth/refresh', { refresh_token: refreshToken })
+        const res = await http.post('/api/user/auth/refresh', { refresh_token: refreshToken })
         const data = res.data
         if (!data?.access_token) {
           throw new Error('refresh token response missing access_token')
@@ -743,11 +743,11 @@ export const embyApi = {
 
   // 续看列表（首页「继续观看」：单集按剧聚合，带上次播放的客户端 / 设备）
   // config 只作单请求覆盖（如首页分级超时）；不传时走全局默认，不改全局口径
-  getResume: (limit = 12, config?: AxiosRequestConfig) =>
+  getResume: (limit = 12, config?: HttpRequestConfig) =>
     api.get<never, { items: PortalResumeItem[] }>('/api/user/emby/resume', { ...config, params: { limit } }),
 
   // 首页分区（媒体库学习 L6：注册表驱动；开关关时 404，调用方回落旧布局）
-  getHomeSections: (config?: AxiosRequestConfig) =>
+  getHomeSections: (config?: HttpRequestConfig) =>
     api.get<never, { sections: HomeSection[] }>('/api/user/media-library/home/sections', config),
 
   // 媒体库设置（学习规格：默认主题 + 每主题集合显隐/排序，按用户存取；
