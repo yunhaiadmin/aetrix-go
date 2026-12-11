@@ -1,11 +1,12 @@
 // Package mountx 是挂载五套实现（biz/proto/scan/changewatcher/probe）
-// 的共享分页逻辑与错误类型（工程攻坚批 15d 第一阶段）。
+// 的共享分页逻辑、错误类型与凭据钉死（工程攻坚批 15d）。
 //
-// 五套的凭据来源（SA 池 / rclone rc / 直连）与重试语义各不相同、
-// 本包一律不碰；这里只收逐字重复的部分：files.list 分页循环与
-// 护栏、分页请求参数、MountError/MountAuthError 错误类型。各包以
-// 类型别名接入（type mountError = mountx.Error），errors.As 与
-// 类型断言语义不变。
+// 凭据来源差异（SA 池 / rclone rc / 直连）与各面重试语义一律留
+// 各包；这里只收逐字重复的部分：files.list 分页循环与护栏、
+// 分页请求参数、MountError/MountAuthError 错误类型，以及
+// changewatcher/probe 两份凭据钉死与 401 刷新续跑（cred.go，
+// 来源差异经钩子注入）。各包以类型别名接入（type mountError =
+// mountx.Error），errors.As 与类型断言语义不变。
 package mountx
 
 import "fmt"
@@ -69,7 +70,7 @@ func PageGuardReason(pages, total int, requestToken, nextToken string) string {
 }
 
 // ListPageParams 构造一页 files.list 的请求参数（mount_drive
-// ._list_page 的参数面；凭据与 401 刷新续跑仍各包自理）。
+// ._list_page 的参数面；凭据与 401 刷新续跑见 cred.go）。
 func ListPageParams(folderID, pageToken, driveID string, personal bool) map[string]string {
 	params := map[string]string{
 		"q":                         "'" + folderID + "' in parents and trashed = false",
@@ -91,7 +92,7 @@ func ListPageParams(folderID, pageToken, driveID string, personal bool) map[stri
 }
 
 // ListAllPages 是 mount_drive._list_all 的分页循环：fetch 拉一页
-// （含各包自己的凭据钉死与 401 续跑），translate 把 fetch 的失败
+// （含凭据钉死与 401 续跑，见 cred.go），translate 把 fetch 的失败
 // 翻译成各包的终态错误（目录不存在文案 / 透传 / 列目录失败包装）；
 // 护栏停表文案五套一致，在此统一构造。失败绝不吞成空页。
 func ListAllPages(folderID string, fetch func(pageToken string) (map[string]any, error), translate func(error) error) ([]map[string]any, error) {
