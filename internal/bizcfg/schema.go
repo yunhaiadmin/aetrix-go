@@ -666,6 +666,7 @@ var Schemas = map[string]map[string]Spec{
 		"device_limit_auto_evict":             BoolSpec(),
 		"login_log_retention_days":            IntSpec(0, 1000000000),
 		"max_pending_orders_per_user":         IntSpec(0, 1000000000),
+		"topup_order_expire_minutes":          IntSpec(0, 1000000000),
 		"stream_accel_enabled":                BoolSpec(),
 		"stream_accel_domain":                 RawSpec(),
 		"series_merge_interval_sec":           IntSpec(3600, 604800),

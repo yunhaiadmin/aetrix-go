@@ -582,6 +582,20 @@ func (s *Server) maxPendingOrders(ctx context.Context) int64 {
 	return n
 }
 
+// topupOrderExpireMinutes 充值待支付订单有效期（分钟）：
+// 超过即在建单上限判定前置 expired（L-068——此前 pending
+// 永不过期、无取消入口，弃单攒满上限即永久锁死充值）。
+// 缺省 30 分钟（支付网关订单时效量级）；配 0 或负数＝
+// 永不过期（旧行为）；配错回落缺省。
+func (s *Server) topupOrderExpireMinutes(ctx context.Context) int64 {
+	raw := s.ecfg(ctx, "topup_order_expire_minutes", "30")
+	n, err := parsePyIntStrict(raw)
+	if err != nil {
+		return 30
+	}
+	return n
+}
+
 // buildPayURL 拼易支付提交 URL（参数序与 Python dict 插入序一致）。
 func buildPayURL(gateway string, params [][2]string, key string) string {
 	m := make(map[string]string, len(params))
