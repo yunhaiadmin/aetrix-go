@@ -24,6 +24,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/countsagg"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
@@ -228,6 +229,12 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	// （/Persons 分页下推＋管理端人物两路分组；同上尽力口径）。
 	if err := s.ensurePeopleIndexes(ctx); err != nil {
 		s.log.Warn("biz people indexes ensure failed", "error", err)
+	}
+	// 2026-12-11 工程攻坚批 6b：/Items/Counts 物化聚合表＋
+	// 触发器幂等建回（同上尽力口径；读侧物化不可用时回落
+	// 旧现算，功能不丢）。
+	if err := countsagg.Ensure(ctx, s.pool); err != nil {
+		s.log.Warn("biz counts agg ensure failed", "error", err)
 	}
 	// 2026-12-09 列表投影 PR-1：浏览投影四张表＋算法版本键幂等建回
 	// （同上尽力口径；本单影子投影，建表不接读路径）。
