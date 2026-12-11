@@ -22,7 +22,7 @@ func (s *Server) hMySubscriptions(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscriptions_full_user_lookup_failed")
 		return
 	}
 	isSub := isSubAccount(full)
@@ -31,7 +31,7 @@ func (s *Server) hMySubscriptions(w http.ResponseWriter, r *http.Request, _ map[
 		`SELECT `+subCols+` FROM user_subscriptions
 		 WHERE user_id = $1 ORDER BY created_at DESC`, ownerID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscriptions_query_user_subscriptions_failed")
 		return
 	}
 	defer rows.Close()
@@ -40,14 +40,14 @@ func (s *Server) hMySubscriptions(w http.ResponseWriter, r *http.Request, _ map[
 	for rows.Next() {
 		sub, err := scanSub(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "my_subscriptions_scan_sub_failed")
 			return
 		}
 		subs = append(subs, sub)
 		planIDs = append(planIDs, int64PtrVal(sub.PlanID))
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscriptions_rows_err_failed")
 		return
 	}
 	planNames := map[int64]string{}
@@ -125,7 +125,7 @@ func (s *Server) hMySubscriptionRecords(w http.ResponseWriter, r *http.Request, 
 		`SELECT `+subOrderCols+` FROM subscription_orders
 		 WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscription_records_query_subscription_orders_failed")
 		return
 	}
 	orders := []*subOrderRow{}
@@ -134,7 +134,7 @@ func (s *Server) hMySubscriptionRecords(w http.ResponseWriter, r *http.Request, 
 		o, err := scanSubOrder(orows)
 		if err != nil {
 			orows.Close()
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "my_subscription_records_scan_sub_order_failed")
 			return
 		}
 		orders = append(orders, o)
@@ -144,7 +144,7 @@ func (s *Server) hMySubscriptionRecords(w http.ResponseWriter, r *http.Request, 
 	}
 	orows.Close()
 	if err := orows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscription_records_orders_rows_err_failed")
 		return
 	}
 	subEnds := map[int64]*time.Time{}
@@ -201,7 +201,7 @@ func (s *Server) hMySubscriptionRecords(w http.ResponseWriter, r *http.Request, 
 		`SELECT `+subCols+` FROM user_subscriptions
 		 WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscription_records_query_user_subscriptions_failed")
 		return
 	}
 	defer srows2.Close()
@@ -210,14 +210,14 @@ func (s *Server) hMySubscriptionRecords(w http.ResponseWriter, r *http.Request, 
 	for srows2.Next() {
 		sub, err := scanSub(srows2)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "my_subscription_records_scan_sub_failed")
 			return
 		}
 		subs = append(subs, sub)
 		planIDs = append(planIDs, int64PtrVal(sub.PlanID))
 	}
 	if err := srows2.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscription_records_subs_rows_err_failed")
 		return
 	}
 	planNames := map[int64]string{}
@@ -322,7 +322,7 @@ func (s *Server) hMySubscriptionCancel(w http.ResponseWriter, r *http.Request, p
 		`UPDATE user_subscriptions SET status = 'cancelled',
 		 auto_renew = false, updated_at = $3 WHERE id = $1 AND user_id = $2`,
 		subID, u.ID, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscription_cancel_update_user_subscriptions_failed")
 		return
 	}
 	out.Set("message", "订阅已终止")
@@ -368,7 +368,7 @@ func (s *Server) hMySubscriptionAutoRenew(w http.ResponseWriter, r *http.Request
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE user_subscriptions SET auto_renew = $3, updated_at = $4
 		 WHERE id = $1 AND user_id = $2`, subID, u.ID, enabled, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "my_subscription_auto_renew_update_user_subscriptions_failed")
 		return
 	}
 	out := newPyObj()
@@ -406,7 +406,7 @@ func (s *Server) hSubscriptionPlans(w http.ResponseWriter, r *http.Request, _ ma
 	q += ` ORDER BY sort_order, id`
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "subscription_plans_query_subscription_plans_failed")
 		return
 	}
 	defer rows.Close()
@@ -415,7 +415,7 @@ func (s *Server) hSubscriptionPlans(w http.ResponseWriter, r *http.Request, _ ma
 	for rows.Next() {
 		p, err := scanPlan(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "subscription_plans_scan_plan_failed")
 			return
 		}
 		realmName := ""
@@ -435,7 +435,7 @@ func (s *Server) hSubscriptionPlans(w http.ResponseWriter, r *http.Request, _ ma
 		items = append(items, o)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "subscription_plans_rows_err_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, items)
@@ -477,7 +477,7 @@ func (s *Server) hMembershipRedeemPreview(w http.ResponseWriter, r *http.Request
 	allowed, _ := s.limiter.Check(fmt.Sprintf("code_preview:%d", u.ID), 60, 60)
 	result, err := s.previewCode(ctx, s.pool, code, &u.Username)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "membership_redeem_preview_preview_code_failed")
 		return
 	}
 	if ecVal, present := result.Vals["error_code"]; present {
@@ -503,7 +503,7 @@ func (s *Server) hMembershipRedeem(w http.ResponseWriter, r *http.Request, _ map
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "membership_redeem_full_user_lookup_failed")
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
@@ -535,20 +535,20 @@ func (s *Server) hMembershipRedeem(w http.ResponseWriter, r *http.Request, _ map
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "membership_redeem_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	outcome, rerr := s.redeemCode(ctx, tx, full, code)
 	if rerr != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "membership_redeem_redeem_code_failed")
 		return
 	}
 	successVal, _ := outcome.obj.Get("success")
 	if successVal != true {
 		if outcome.honeypot {
 			if err := tx.Commit(ctx); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "membership_redeem_honeypot_tx_commit_failed")
 				return
 			}
 		}
@@ -563,7 +563,7 @@ func (s *Server) hMembershipRedeem(w http.ResponseWriter, r *http.Request, _ map
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "membership_redeem_tx_commit_failed")
 		return
 	}
 	if outcome.whitelist {

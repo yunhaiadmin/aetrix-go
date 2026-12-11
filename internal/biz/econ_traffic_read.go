@@ -241,13 +241,13 @@ func (s *Server) hTrafficGet(w http.ResponseWriter, r *http.Request, _ map[strin
 	ctx := r.Context()
 	full, err := s.fullUserByID(ctx, s.pool, u.ID)
 	if err != nil || full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_get_full_user_by_id_failed")
 		return
 	}
 	now := shanghaiNowNaive()
 	summary, err := s.trafficUsageSummary(ctx, full, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_get_traffic_usage_summary_failed")
 		return
 	}
 	out := newPyObj()
@@ -257,13 +257,13 @@ func (s *Server) hTrafficGet(w http.ResponseWriter, r *http.Request, _ map[strin
 	// exchange_rule_view（原始 user 口径，函数内做有效账号解析）。
 	quota, err := s.quotaBytesFor(ctx, full)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_get_quota_bytes_for_failed")
 		return
 	}
 	effID := s.effectiveUserID(ctx, s.pool, full)
 	start, _, err := s.currentPeriod(ctx, effID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_get_current_period_failed")
 		return
 	}
 	var credited int64
@@ -272,7 +272,7 @@ func (s *Server) hTrafficGet(w http.ResponseWriter, r *http.Request, _ map[strin
 		// 的原始 user_id（不做有效账号解析——Python 现行口径）。
 		credited, err = s.periodCreditBytes(ctx, u.ID, start)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "traffic_get_period_credit_bytes_failed")
 			return
 		}
 	}
@@ -292,7 +292,7 @@ func (s *Server) hTrafficGet(w http.ResponseWriter, r *http.Request, _ map[strin
 	if cfg.Enabled {
 		balance, err = s.walletBalance(ctx, s.pool, u.ID)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "traffic_get_wallet_balance_failed")
 			return
 		}
 	}

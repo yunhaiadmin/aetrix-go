@@ -490,7 +490,7 @@ func (s *Server) hAdminReminderSettings(w http.ResponseWriter, r *http.Request, 
 	if hasDays {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_reminder_settings_tx_begin_failed")
 			return
 		}
 		defer tx.Rollback(ctx)
@@ -502,17 +502,17 @@ func (s *Server) hAdminReminderSettings(w http.ResponseWriter, r *http.Request, 
 				writeDetail(w, http.StatusBadRequest, ve.Msg)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_reminder_settings_save_config_failed")
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_reminder_settings_tx_commit_failed")
 			return
 		}
 	}
 	status, err := s.reminderStatusObj(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_reminder_settings_reminder_status_obj_failed")
 		return
 	}
 	changedAny := map[string]any{}

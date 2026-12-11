@@ -203,7 +203,7 @@ func (s *Server) hAdminChangePassword(w http.ResponseWriter, r *http.Request, _ 
 	}
 	full := s.fullUserByIDOpt(ctx, admin.ID)
 	if full == nil {
-		writeDetail(w, 500, "内部错误")
+		writeCodedError(w, http.StatusInternalServerError, "admin_change_password_full_user_lookup_failed", "内部错误")
 		return
 	}
 	oldPassword, _ := vals["old_password"].(string)

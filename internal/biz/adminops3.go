@@ -504,7 +504,7 @@ func (s *Server) hAdminLibraryScopePut(w http.ResponseWriter, r *http.Request, _
 			writeDetail(w, http.StatusBadRequest, sve.msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_library_scope_put_scope_write_default_failed", "保存失败")
 		return
 	}
 	s.core.Audit.Write(ctx, s.pool, &admin.ID, "update_library_scope_default",
@@ -528,7 +528,7 @@ func (s *Server) hAdminLibraryScopeUserPut(w http.ResponseWriter, r *http.Reques
 		var exists bool
 		if err := s.pool.QueryRow(ctx,
 			`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "admin_library_scope_user_put_query_row_web_users_failed")
 			return
 		}
 		if !exists {
@@ -556,7 +556,7 @@ func (s *Server) hAdminLibraryScopeUserPut(w http.ResponseWriter, r *http.Reques
 			writeDetail(w, http.StatusBadRequest, sve.msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_library_scope_user_put_scope_write_user_override_failed", "保存失败")
 		return
 	}
 	details := newPyObj()
@@ -588,7 +588,7 @@ func (s *Server) hAdminLibraryScopeUserDelete(w http.ResponseWriter, r *http.Req
 	if had {
 		delete(overrides, userID)
 		if err := s.scopeSaveOverrides(ctx, overrides); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_library_scope_user_delete_scope_save_overrides_failed", "保存失败")
 			return
 		}
 	}
@@ -785,7 +785,7 @@ func (s *Server) hAdminInvitationCreate(w http.ResponseWriter, r *http.Request, 
 	var ownerExists bool
 	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, ownerID).Scan(&ownerExists); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_invitation_create_query_row_web_users_failed")
 		return
 	}
 	if !ownerExists {
@@ -857,7 +857,7 @@ func (s *Server) hAdminInvitationCreate(w http.ResponseWriter, r *http.Request, 
 		// IntegrityError → 全批换新码重试一次。
 		made, err = insertBatch()
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "邀请码生成失败，请重试")
+			writeCodedError(w, http.StatusInternalServerError, "admin_invitation_create_insert_batch_failed", "邀请码生成失败，请重试")
 			return
 		}
 	}
@@ -950,7 +950,7 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 	before := invCodeAuditShape(row)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_tx_begin_failed", "操作失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -968,7 +968,7 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 			if _, err := tx.Exec(ctx,
 				`UPDATE invitation_codes SET max_uses = $1 WHERE id = $2`,
 				n, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_update_invitation_codes_max_uses_failed", "操作失败")
 				return
 			}
 		}
@@ -986,7 +986,7 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 			if _, err := tx.Exec(ctx,
 				`UPDATE invitation_codes SET expires_at = $1 WHERE id = $2`,
 				newExp, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_update_invitation_codes_expires_at_failed", "操作失败")
 				return
 			}
 		}
@@ -997,7 +997,7 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 			if _, err := tx.Exec(ctx,
 				`UPDATE invitation_codes SET whitelist = $1 WHERE id = $2`,
 				norm, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_update_invitation_codes_whitelist_failed", "操作失败")
 				return
 			}
 		}
@@ -1007,7 +1007,7 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 			if _, err := tx.Exec(ctx,
 				`UPDATE invitation_codes SET is_active = $1 WHERE id = $2`,
 				b, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_update_invitation_codes_is_active_failed", "操作失败")
 				return
 			}
 		}
@@ -1020,13 +1020,13 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 			if _, err := tx.Exec(ctx,
 				`UPDATE invitation_codes SET reward_points = $1 WHERE id = $2`,
 				n, codeID); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "操作失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_update_invitation_codes_reward_points_failed", "操作失败")
 				return
 			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_invitation_update_tx_commit_failed", "操作失败")
 		return
 	}
 	updated := s.invCodeByID(ctx, codeID)
@@ -1088,7 +1088,7 @@ func (s *Server) hAdminInvitationRevoke(w http.ResponseWriter, r *http.Request, 
 	rows, err := s.pool.Query(ctx,
 		`SELECT id FROM invitation_codes WHERE id = ANY($1)`, ids)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_invitation_revoke_query_invitation_codes_failed", "查询失败")
 		return
 	}
 	foundIDs := []int64{}
@@ -1103,7 +1103,7 @@ func (s *Server) hAdminInvitationRevoke(w http.ResponseWriter, r *http.Request, 
 		if _, err := s.pool.Exec(ctx,
 			`UPDATE invitation_codes SET is_active = false WHERE id = ANY($1)`,
 			foundIDs); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "操作失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_invitation_revoke_update_invitation_codes_failed", "操作失败")
 			return
 		}
 	}
@@ -1187,7 +1187,7 @@ func (s *Server) hAdminInvitationList(w http.ResponseWriter, r *http.Request, _ 
 		FROM invitation_codes%[2]s`, summaryExpr, whereSQL), summaryArgs...).Scan(
 		&sActive, &sUsedUp, &sExpired, &sRevoked, &sTotal, &sUses)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_invitation_list_summary_query_failed", "查询失败")
 		return
 	}
 	summary.Set("active", sActive)
@@ -1203,7 +1203,7 @@ func (s *Server) hAdminInvitationList(w http.ResponseWriter, r *http.Request, _ 
 			` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(pageArgs)-1)+
 			` OFFSET $`+strconv.Itoa(len(pageArgs)), pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_invitation_list_query_invitation_codes_failed", "查询失败")
 		return
 	}
 	codes := []*invCodeRow{}
@@ -1211,7 +1211,7 @@ func (s *Server) hAdminInvitationList(w http.ResponseWriter, r *http.Request, _ 
 		c, serr := scanInvCode(rows)
 		if serr != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_invitation_list_scan_inv_code_failed", "查询失败")
 			return
 		}
 		codes = append(codes, c)
@@ -1846,7 +1846,7 @@ func (s *Server) hAdminStorageBindings(w http.ResponseWriter, r *http.Request, _
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM user_storage_bindings`+whereSQL,
 		args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_storage_bindings_count_query_failed", "查询失败")
 		return
 	}
 	limit, offset := pgParams(r, 50, 200)
@@ -1858,7 +1858,7 @@ func (s *Server) hAdminStorageBindings(w http.ResponseWriter, r *http.Request, _
 			` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(pageArgs)-1)+
 			` OFFSET $`+strconv.Itoa(len(pageArgs)), pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_storage_bindings_query_user_storage_bindings_failed", "查询失败")
 		return
 	}
 	items := []any{}
@@ -1871,7 +1871,7 @@ func (s *Server) hAdminStorageBindings(w http.ResponseWriter, r *http.Request, _
 			&oauthClient, &status, &lastVerified, &errKind, &scopes,
 			&createdAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_storage_bindings_scan_failed", "查询失败")
 			return
 		}
 		item := newPyObj()

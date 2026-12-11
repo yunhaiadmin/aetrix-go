@@ -644,7 +644,7 @@ func (s *Server) hTgBindSendCode(w http.ResponseWriter, r *http.Request, _ map[s
 		return
 	}
 	if !s.sendEmailCode(ctx, user, user.Email, code, "telegram_bind") {
-		writeDetail(w, 500, "验证码邮件发送失败，请稍后再试")
+		writeCodedError(w, http.StatusInternalServerError, "tg_bind_send_code_send_email_code_failed", "验证码邮件发送失败，请稍后再试")
 		return
 	}
 	out := newPyObj()

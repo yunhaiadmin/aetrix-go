@@ -408,7 +408,7 @@ func (s *Server) hSeriesFollowsList(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	out, err := s.followStatus(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "series_follows_list_follow_status_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -443,7 +443,7 @@ func (s *Server) hSeriesFollowsSubscribe(w http.ResponseWriter, r *http.Request,
 	}
 	subscribed, reason, followID, err := s.followSubscribe(ctx, u.ID, seriesID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "series_follows_subscribe_follow_subscribe_failed")
 		return
 	}
 	if !subscribed {
@@ -479,7 +479,7 @@ func (s *Server) hSeriesFollowsUnsubscribe(w http.ResponseWriter, r *http.Reques
 	}
 	subscribed, reason, followID, err := s.followUnsubscribe(ctx, u.ID, seriesID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "series_follows_unsubscribe_follow_unsubscribe_failed")
 		return
 	}
 	out := newPyObj()
@@ -519,7 +519,7 @@ func (s *Server) hAdminSeriesFollowCancel(w http.ResponseWriter, r *http.Request
 	}
 	_, reason, _, err := s.followUnsubscribe(ctx, follow.UserID, follow.SeriesItemID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "admin_series_follow_cancel_follow_unsubscribe_failed")
 		return
 	}
 	var seriesName *string

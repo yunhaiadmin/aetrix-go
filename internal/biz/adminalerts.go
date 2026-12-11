@@ -195,7 +195,7 @@ func (s *Server) hAdminAlertRulesGet(w http.ResponseWriter, r *http.Request, _ m
 		`SELECT `+alertRuleCols+` FROM alert_rules
 		 WHERE event_type IS NOT NULL ORDER BY id`)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_rules_get_query_alert_rules_failed", "查询失败")
 		return
 	}
 	rules := []any{}
@@ -203,7 +203,7 @@ func (s *Server) hAdminAlertRulesGet(w http.ResponseWriter, r *http.Request, _ m
 		rule, serr := scanAlertRule(rows)
 		if serr != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alert_rules_get_scan_alert_rule_failed", "查询失败")
 			return
 		}
 		rules = append(rules, rule.toPyObj())
@@ -293,7 +293,7 @@ func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_rule_update_lookup_failed", "查询失败")
 		return
 	}
 	body, ok := parseModelBody(w, r)
@@ -344,7 +344,7 @@ func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, p
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_rule_update_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -352,7 +352,7 @@ func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, p
 		if _, err := tx.Exec(ctx,
 			`UPDATE alert_rules SET name = $1 WHERE id = $2`,
 			truncateRunesBiz(name, 100), ruleID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alert_rule_update_update_alert_rules_name_failed", "保存失败")
 			return
 		}
 	}
@@ -362,11 +362,11 @@ func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, p
 		  cooldown_sec = $5, is_active = $6 WHERE id = $7`,
 		threshold, sev, dumpPyJSON(chans), dumpPyJSON(recips), cd,
 		isActive, ruleID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_rule_update_update_alert_rules_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_rule_update_tx_commit_failed", "保存失败")
 		return
 	}
 	clean := newPyObj()
@@ -389,7 +389,7 @@ func (s *Server) hAdminAlertRuleUpdate(w http.ResponseWriter, r *http.Request, p
 		&updated.severity, &updated.channelsRaw, &updated.recipients,
 		&updated.cooldown, &updated.isActive, &updated.createdAt)
 	if uerr != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_rule_update_reload_failed", "查询失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, updated.toPyObj())
@@ -483,7 +483,7 @@ func (s *Server) hAdminAlertSettingsPut(w http.ResponseWriter, r *http.Request, 
 	if len(changed.Keys) > 0 {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alert_settings_put_tx_begin_failed", "保存失败")
 			return
 		}
 		defer tx.Rollback(ctx)
@@ -494,11 +494,11 @@ func (s *Server) hAdminAlertSettingsPut(w http.ResponseWriter, r *http.Request, 
 				writeDetail(w, http.StatusBadRequest, ve.Msg)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alert_settings_put_save_config_failed", "保存失败")
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alert_settings_put_tx_commit_failed", "保存失败")
 			return
 		}
 		s.cfg.Invalidate()
@@ -556,7 +556,7 @@ func (s *Server) hAdminAlertsList(w http.ResponseWriter, r *http.Request, _ map[
 			where+` ORDER BY a.created_at DESC LIMIT $`+strconv.Itoa(len(args)),
 		args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alerts_list_query_alerts_failed", "查询失败")
 		return
 	}
 	alerts := []any{}
@@ -570,7 +570,7 @@ func (s *Server) hAdminAlertsList(w http.ResponseWriter, r *http.Request, _ map[
 			&message, &statusVal, &notifiedOK, &createdAt, &ackAt,
 			&resolvedAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alerts_list_scan_failed", "查询失败")
 			return
 		}
 		item := newPyObj()
@@ -616,7 +616,7 @@ func (s *Server) hAdminAlertAck(w http.ResponseWriter, r *http.Request, params m
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_alert_ack_lookup_failed", "查询失败")
 		return
 	}
 	if status == "open" {
@@ -624,7 +624,7 @@ func (s *Server) hAdminAlertAck(w http.ResponseWriter, r *http.Request, params m
 		if _, err := s.pool.Exec(ctx,
 			`UPDATE alerts SET status = 'acknowledged', acknowledged_at = $1 WHERE id = $2`,
 			now, alertID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "操作失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_alert_ack_update_alerts_failed", "操作失败")
 			return
 		}
 		status = "acknowledged"

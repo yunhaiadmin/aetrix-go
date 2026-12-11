@@ -543,7 +543,7 @@ func (s *Server) hMediaLibraryItems(w http.ResponseWriter, r *http.Request, para
 	page, nextCursor, err := s.loadCursorPage(ctx, libraryID, sortName, cur, limit)
 	if err != nil {
 		s.log.Error("library items page failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "library_items_page_failed")
 		return
 	}
 	items := []any{}
@@ -1086,7 +1086,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 	sections, err := s.ensureSections(ctx)
 	if err != nil {
 		s.logReqError(r, "home sections ensure failed", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "home_sections_ensure_failed")
 		return
 	}
 	// 媒体库设置（userlibrarysettings.go）：有保存记录的用户按其
@@ -1106,7 +1106,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 			resume, err := s.resumeItems(ctx, user, 12)
 			if err != nil {
 				s.logReqError(r, "home sections resume failed", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "home_sections_resume_failed")
 				return
 			}
 			items = resume
@@ -1114,7 +1114,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 			recent, err := s.recentlyUpdatedItems(ctx, 20)
 			if err != nil {
 				s.logReqError(r, "home sections recent failed", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "home_sections_recent_failed")
 				return
 			}
 			items = recent
@@ -1152,7 +1152,7 @@ func (s *Server) resumeHideToggle(w http.ResponseWriter, r *http.Request, params
 	item, err := s.mlItemByGUID(ctx, guid)
 	if err != nil {
 		s.log.Error("resume hide lookup failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "resume_hide_lookup_failed")
 		return
 	}
 	if item == nil {
@@ -1162,7 +1162,7 @@ func (s *Server) resumeHideToggle(w http.ResponseWriter, r *http.Request, params
 	umd, err := s.umdByUserItem(ctx, user.ID, item.ID)
 	if err != nil {
 		s.log.Error("resume hide umd lookup failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "resume_hide_umd_lookup_failed")
 		return
 	}
 	if umd == nil {
@@ -1174,7 +1174,7 @@ func (s *Server) resumeHideToggle(w http.ResponseWriter, r *http.Request, params
 		 WHERE user_id = $3 AND item_id = $4`,
 		hidden, nowNaive(), user.ID, item.ID); err != nil {
 		s.log.Error("resume hide update failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "resume_hide_update_failed")
 		return
 	}
 	out := newPyObj()
@@ -1202,7 +1202,7 @@ func (s *Server) hMediaLibraryResumeHidden(w http.ResponseWriter, r *http.Reques
 		 LIMIT 100`, user.ID)
 	if err != nil {
 		s.log.Error("resume hidden query failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "resume_hidden_query_failed")
 		return
 	}
 	defer rows.Close()
@@ -1216,7 +1216,7 @@ func (s *Server) hMediaLibraryResumeHidden(w http.ResponseWriter, r *http.Reques
 		umd, item, err := scanUMDItemRow(rows)
 		if err != nil {
 			s.log.Error("resume hidden scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "resume_hidden_scan_failed")
 			return
 		}
 		pairs = append(pairs, pair{umd, item})
@@ -1226,7 +1226,7 @@ func (s *Server) hMediaLibraryResumeHidden(w http.ResponseWriter, r *http.Reques
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("resume hidden rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "resume_hidden_rows_failed")
 		return
 	}
 	seriesMap := map[int64]*mlItem{}
@@ -1238,7 +1238,7 @@ func (s *Server) hMediaLibraryResumeHidden(w http.ResponseWriter, r *http.Reques
 		found, err := s.mlItemsByIDs(ctx, ids, true)
 		if err != nil {
 			s.log.Error("resume hidden series lookup failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "resume_hidden_series_lookup_failed")
 			return
 		}
 		for _, it := range found {
@@ -1287,7 +1287,7 @@ func (s *Server) resolveNextUpEpisode(w http.ResponseWriter, r *http.Request, gu
 	item, err := s.mlItemByGUID(ctx, guid)
 	if err != nil {
 		s.log.Error("next-up lookup failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "next_up_lookup_failed")
 		return nil
 	}
 	if item == nil {
@@ -1319,7 +1319,7 @@ func (s *Server) hMediaLibraryNextUpHide(w http.ResponseWriter, r *http.Request,
 		               created_at = EXCLUDED.created_at`,
 		user.ID, *item.SeriesID, item.GUID, nowNaive()); err != nil {
 		s.log.Error("next-up dismiss failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "next_up_dismiss_failed")
 		return
 	}
 	s.writeNextUpResult(w, r, item, true)
@@ -1339,7 +1339,7 @@ func (s *Server) hMediaLibraryNextUpUnhide(w http.ResponseWriter, r *http.Reques
 		`DELETE FROM user_nextup_dismissals WHERE user_id = $1 AND series_id = $2`,
 		user.ID, *item.SeriesID); err != nil {
 		s.log.Error("next-up undismiss failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "next_up_undismiss_failed")
 		return
 	}
 	s.writeNextUpResult(w, r, item, false)
@@ -1431,7 +1431,7 @@ func (s *Server) hMediaLibraryNextUpHidden(w http.ResponseWriter, r *http.Reques
 		 ORDER BY created_at DESC NULLS LAST LIMIT 100`, user.ID)
 	if err != nil {
 		s.log.Error("next-up hidden query failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "next_up_hidden_query_failed")
 		return
 	}
 	defer rows.Close()
@@ -1446,7 +1446,7 @@ func (s *Server) hMediaLibraryNextUpHidden(w http.ResponseWriter, r *http.Reques
 		var d dismissal
 		if err := rows.Scan(&d.seriesID, &d.epGUID, &d.createdAt); err != nil {
 			s.log.Error("next-up hidden scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "next_up_hidden_scan_failed")
 			return
 		}
 		list = append(list, d)
@@ -1454,7 +1454,7 @@ func (s *Server) hMediaLibraryNextUpHidden(w http.ResponseWriter, r *http.Reques
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("next-up hidden rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "next_up_hidden_rows_failed")
 		return
 	}
 	out := newPyObj()
@@ -1463,14 +1463,14 @@ func (s *Server) hMediaLibraryNextUpHidden(w http.ResponseWriter, r *http.Reques
 		current, err := s.nextUpFirstUnwatched(ctx, user.ID, seriesIDs)
 		if err != nil {
 			s.log.Error("next-up current lookup failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "next_up_current_lookup_failed")
 			return
 		}
 		seriesMap := map[int64]*mlItem{}
 		found, err := s.mlItemsByIDs(ctx, seriesIDs, true)
 		if err != nil {
 			s.log.Error("next-up series lookup failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "next_up_series_lookup_failed")
 			return
 		}
 		for _, it := range found {
@@ -1521,13 +1521,13 @@ func (s *Server) hMediaLibrarySearchHot(w http.ResponseWriter, r *http.Request, 
 	agg, err := s.aggregateTerms(ctx, 7)
 	if err != nil {
 		s.log.Error("hot search aggregate failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "hot_search_aggregate_failed")
 		return
 	}
 	overrides, err := s.listOverrides(ctx)
 	if err != nil {
 		s.log.Error("hot search overrides failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "hot_search_overrides_failed")
 		return
 	}
 	blocked := map[string]bool{}

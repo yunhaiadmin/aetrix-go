@@ -52,7 +52,7 @@ func (s *Server) acctSecDetail(w http.ResponseWriter, err error) {
 		return
 	}
 	s.log.Error("biz: account security internal error", "err", err)
-	writeDetail(w, 500, "内部错误")
+	writeCodedError(w, http.StatusInternalServerError, "account_security_internal_error", "内部错误")
 }
 
 func (s *Server) hSecurityOverview(w http.ResponseWriter, r *http.Request, _ map[string]string) {

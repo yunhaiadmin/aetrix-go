@@ -457,28 +457,28 @@ func (s *Server) hInviteMyCode(w http.ResponseWriter, r *http.Request, _ map[str
 			}
 		}
 		if !created {
-			writeDetail(w, http.StatusInternalServerError, "邀请码生成失败，请重试")
+			writeCodedError(w, http.StatusInternalServerError, "invite_my_code_code_generate_failed", "邀请码生成失败，请重试")
 			return
 		}
 	} else if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_my_code_lookup_failed")
 		return
 	}
 	var invitedCount int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM invitation_records WHERE inviter_id = $1`,
 		u.ID).Scan(&invitedCount); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_my_code_invited_count_query_failed")
 		return
 	}
 	totals, err := s.totalsForInviter(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_my_code_totals_for_inviter_failed")
 		return
 	}
 	welfare, err := s.welfareStatus(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_my_code_welfare_status_failed")
 		return
 	}
 	uc := int64(0)
@@ -530,7 +530,7 @@ func (s *Server) hInviteRecords(w http.ResponseWriter, r *http.Request, _ map[st
 		 FROM invitation_records WHERE inviter_id = $1
 		 ORDER BY created_at DESC LIMIT $2`, u.ID, limit)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_records_query_invitation_records_failed")
 		return
 	}
 	defer rows.Close()
@@ -538,14 +538,14 @@ func (s *Server) hInviteRecords(w http.ResponseWriter, r *http.Request, _ map[st
 	for rows.Next() {
 		var rec recRow
 		if err := rows.Scan(&rec.id, &rec.inviteeID, &rec.rewardPoints, &rec.createdAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "invite_records_scan_failed")
 			return
 		}
 		recs = append(recs, rec)
 		inviteeIDs = append(inviteeIDs, rec.inviteeID)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_records_rows_err_failed")
 		return
 	}
 	names := s.usernamesByID(ctx, s.pool, inviteeIDs)
@@ -628,7 +628,7 @@ func (s *Server) hInviteRebates(w http.ResponseWriter, r *http.Request, _ map[st
 		`SELECT `+accrualCols+` FROM invite_rebate_accruals
 		 WHERE inviter_id = $1 ORDER BY id DESC LIMIT $2`, u.ID, limit)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_rebates_query_invite_rebate_accruals_failed")
 		return
 	}
 	defer rows.Close()
@@ -637,20 +637,20 @@ func (s *Server) hInviteRebates(w http.ResponseWriter, r *http.Request, _ map[st
 	for rows.Next() {
 		a, err := scanAccrual(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "invite_rebates_scan_accrual_failed")
 			return
 		}
 		accs = append(accs, a)
 		inviteeIDs = append(inviteeIDs, a.InviteeID)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_rebates_rows_err_failed")
 		return
 	}
 	names := s.usernamesByID(ctx, s.pool, inviteeIDs)
 	totals, err := s.totalsForInviter(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_rebates_totals_for_inviter_failed")
 		return
 	}
 	rebates := []any{}
@@ -746,7 +746,7 @@ func (s *Server) hInviteTrialCodes(w http.ResponseWriter, r *http.Request, _ map
 		`SELECT `+trialCodeCols+` FROM invite_trial_codes
 		 WHERE creator_id = $1 ORDER BY id DESC LIMIT $2`, u.ID, limit)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_codes_query_invite_trial_codes_failed")
 		return
 	}
 	defer rows.Close()
@@ -755,7 +755,7 @@ func (s *Server) hInviteTrialCodes(w http.ResponseWriter, r *http.Request, _ map
 	for rows.Next() {
 		t, err := scanTrialCode(rows)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "invite_trial_codes_scan_trial_code_failed")
 			return
 		}
 		codes = append(codes, t)
@@ -764,7 +764,7 @@ func (s *Server) hInviteTrialCodes(w http.ResponseWriter, r *http.Request, _ map
 		}
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_codes_rows_err_failed")
 		return
 	}
 	names := s.usernamesByID(ctx, s.pool, usedByIDs)
@@ -780,7 +780,7 @@ func (s *Server) hInviteTrialCodes(w http.ResponseWriter, r *http.Request, _ map
 	}
 	welfare, err := s.welfareStatus(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "invite_trial_codes_welfare_status_failed")
 		return
 	}
 	out := newPyObj()

@@ -617,7 +617,7 @@ func (s *Server) handleDisplayPrefsByID(w http.ResponseWriter, r *http.Request, 
 func (s *Server) handleSetUserPolicy(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	row, err := s.callerRow(r.Context(), r)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "Internal Server Error")
+		writeInternalError(w, "set_user_policy_caller_lookup_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, newPolicyDTO(row.IsStaff, row.IsActive))

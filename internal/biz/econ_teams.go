@@ -453,7 +453,7 @@ func (s *Server) hTeamsDetail(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	team, role, err := s.econGetUserTeam(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_detail_econ_get_user_team_failed")
 		return
 	}
 	out := newPyObj()
@@ -464,7 +464,7 @@ func (s *Server) hTeamsDetail(w http.ResponseWriter, r *http.Request, _ map[stri
 	} else {
 		payload, err := s.teamPayload(ctx, team)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_detail_team_payload_failed")
 			return
 		}
 		out.Set("team", payload)
@@ -504,7 +504,7 @@ func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	team, _, err := s.econGetUserTeam(ctx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_members_econ_get_user_team_failed")
 		return
 	}
 	if team == nil {
@@ -527,7 +527,7 @@ func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[str
 		`SELECT count(*) FROM team_members tm
 		 JOIN web_users wu ON wu.id = tm.user_id WHERE `+where,
 		args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_members_count_query_failed")
 		return
 	}
 	args = append(args, pageSize, (page-1)*pageSize)
@@ -538,7 +538,7 @@ func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[str
 			strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)),
 		args...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_members_query_team_members_failed")
 		return
 	}
 	defer rows.Close()
@@ -547,7 +547,7 @@ func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[str
 		m := &teamMemberRow{}
 		var role *string
 		if err := rows.Scan(&m.ID, &m.TeamID, &m.UserID, &role, &m.JoinedAt); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_members_scan_failed")
 			return
 		}
 		if role != nil {
@@ -556,7 +556,7 @@ func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[str
 		members = append(members, m)
 	}
 	if err := rows.Err(); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_members_rows_err_failed")
 		return
 	}
 	now := shanghaiNowNaive()
@@ -564,7 +564,7 @@ func (s *Server) hTeamsMembers(w http.ResponseWriter, r *http.Request, _ map[str
 	for _, m := range members {
 		payload, err := s.memberPayload(ctx, team, m, now)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_members_member_payload_failed")
 			return
 		}
 		items = append(items, payload)
@@ -629,7 +629,7 @@ func (s *Server) hTeamsPreview(w http.ResponseWriter, r *http.Request, _ map[str
 	ctx := r.Context()
 	full, err := s.fullUserByID(ctx, s.pool, u.ID)
 	if err != nil || full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_preview_full_user_by_id_failed")
 		return
 	}
 	if isSubAccount(full) {
@@ -652,7 +652,7 @@ func (s *Server) hTeamsPreview(w http.ResponseWriter, r *http.Request, _ map[str
 		// 的团长可续费试算（get_user_team 口径，含成员身份）。
 		ownedTeam, _, err := s.econGetUserTeam(ctx, u.ID)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "teams_preview_econ_get_user_team_failed")
 			return
 		}
 		ownedLine := ""
@@ -693,7 +693,7 @@ func (s *Server) hTeamsPreview(w http.ResponseWriter, r *http.Request, _ map[str
 	sentinel := &planRow{ID: -1}
 	creditText, switchType, err := s.switchCredit(ctx, u.ID, sentinel)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_preview_switch_credit_failed")
 		return
 	}
 	creditFen := int64(0)
@@ -707,7 +707,7 @@ func (s *Server) hTeamsPreview(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	balance, err := s.walletBalance(ctx, s.pool, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "teams_preview_wallet_balance_failed")
 		return
 	}
 	balRat, _ := ratParse(balance)
