@@ -377,6 +377,7 @@ func (c *ScanContext) claimBatchGUIDs(tx pgx.Tx, prepared []*Pending) error {
 		}
 	}
 	var wonIDs []int64
+	var toInsert []*Pending
 	for _, p := range toClaim {
 		if id, ok := movieDup[p]; ok {
 			p.ClaimedID = &id
@@ -388,13 +389,33 @@ func (c *ScanContext) claimBatchGUIDs(tx pgx.Tx, prepared []*Pending) error {
 			wonIDs = append(wonIDs, id)
 			continue
 		}
-		id, won, err := c.Store.ClaimGUID(c.Ctx, tx, p.GUID, c.LibID, p.ItemType, p.Parsed.Name, p.SF.Path)
+		toInsert = append(toInsert, p)
+	}
+	if len(toInsert) > 0 {
+		// 批17 H12：整批一条多行 INSERT 占位（旧逐条 ClaimGUID）；
+		// 赢/输判定与逐条一致，未赢的 processOne 走既有兜底。
+		reqs := make([]ClaimRequest, len(toInsert))
+		for i, p := range toInsert {
+			reqs[i] = ClaimRequest{GUID: p.GUID, ItemType: p.ItemType, Name: p.Parsed.Name, FilePath: p.SF.Path}
+		}
+		won, err := c.Store.ClaimGUIDs(c.Ctx, tx, c.LibID, reqs)
 		if err != nil {
 			return err
 		}
-		if won {
-			p.ClaimedID = &id
-			wonIDs = append(wonIDs, id)
+		assigned := map[string]bool{}
+		for _, p := range toInsert {
+			// 批内同 guid 只给首个 pending（旧逐条口径：首个赢、
+			// 其余走 processOne 冲突兜底）；prepare 已按 SeenGUIDs
+			// 去重，此处是防线。
+			if assigned[p.GUID] {
+				continue
+			}
+			if id, ok := won[p.GUID]; ok {
+				id := id
+				p.ClaimedID = &id
+				wonIDs = append(wonIDs, id)
+				assigned[p.GUID] = true
+			}
 		}
 	}
 	if len(wonIDs) > 0 {

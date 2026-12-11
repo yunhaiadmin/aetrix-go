@@ -45,7 +45,7 @@ func TestBaseItemQuerySkipsAnnounced(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 	r := &Runner{pool: pool}
-	rows, err := r.baseItemQuery(ctx, &Rule{ContentTypes: []string{"episode"}}, []int64{1})
+	rows, err := r.baseItemQuery(ctx, &Rule{ContentTypes: []string{"episode"}}, []int64{1}, nil)
 	if err != nil {
 		t.Fatalf("baseItemQuery: %v", err)
 	}
