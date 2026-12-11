@@ -431,8 +431,13 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = enc.Encode(payload)
 }
 
-// writeDetail 输出 FastAPI 形状的错误。
+// writeDetail 输出 FastAPI 形状的错误；5xx 走批 11a 错误信封
+// （detail 原文案保留 + code/message/request_id），非 5xx 不变。
 func writeDetail(w http.ResponseWriter, status int, detail string) {
+	if code := httpx.DefaultCodeFor(status, detail); code != "" {
+		httpx.WriteError(w, status, code, detail)
+		return
+	}
 	writeJSON(w, status, map[string]any{"detail": detail})
 }
 

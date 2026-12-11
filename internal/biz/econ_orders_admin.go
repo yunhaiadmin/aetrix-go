@@ -193,7 +193,7 @@ func (s *Server) hAdminWalletAdjust(w http.ResponseWriter, r *http.Request, _ ma
 	reason, _ := fields["reason"].(string)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -203,11 +203,11 @@ func (s *Server) hAdminWalletAdjust(w http.ResponseWriter, r *http.Request, _ ma
 			writeDetail(w, http.StatusBadRequest, we.msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_admin_adjust_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	amountFmt := decFormat2HalfEven(amountText)
@@ -248,7 +248,7 @@ func (s *Server) hAdminOrderClose(w http.ResponseWriter, r *http.Request, params
 	orderID := params["order_id"]
 	order, err := s.subOrderByOrderID(ctx, s.pool, orderID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_lookup_failed")
 		return
 	}
 	if order == nil {
@@ -263,7 +263,7 @@ func (s *Server) hAdminOrderClose(w http.ResponseWriter, r *http.Request, params
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -272,7 +272,7 @@ func (s *Server) hAdminOrderClose(w http.ResponseWriter, r *http.Request, params
 		`UPDATE subscription_orders SET status = 'closed', closed_at = $2
 		 WHERE id = $1 AND status = 'pending'`, order.ID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_close_failed")
 		return
 	}
 	if tag.RowsAffected() == 0 {
@@ -281,15 +281,15 @@ func (s *Server) hAdminOrderClose(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	if err := s.couponRelease(ctx, tx, order.CouponUsageID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "coupon_release_failed")
 		return
 	}
 	if _, err := s.restoreDiscountCredit(ctx, tx, orderID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "credit_restore_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "economy_close_order", "order", nil,
@@ -433,7 +433,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 
 	order, err := s.subOrderByOrderID(ctx, s.pool, orderID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_lookup_failed")
 		return
 	}
 	if order == nil {
@@ -471,7 +471,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -480,7 +480,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 		`UPDATE subscription_orders SET status = 'refunded', refunded_at = $2
 		 WHERE id = $1 AND status = 'paid'`, order.ID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_refund_failed")
 		return
 	}
 	if tag.RowsAffected() == 0 {
@@ -494,7 +494,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 	if revoke {
 		sub, days, cancelled, rerr := s.rollbackSubscription(ctx, tx, order, now)
 		if rerr != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "subscription_rollback_failed")
 			return
 		}
 		result.Set("revoked_days", days)
@@ -505,7 +505,7 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 		if reverseRebate {
 			reversed, owed, rerr := s.reverseRebateForOrder(ctx, tx, orderID, allowNeg)
 			if rerr != nil {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "rebate_reverse_failed")
 				return
 			}
 			if reversed != "0" {
@@ -526,11 +526,11 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 				refundMoney, "refund", &ref, &note, nil, ref)
 			if cerr != nil {
 				if we, isWE := cerr.(*walletErr); isWE {
-					writeDetail(w, http.StatusInternalServerError,
+					writeCodedError(w, http.StatusInternalServerError, "wallet_refund_credit_failed",
 						fmt.Sprintf("退款入账钱包失败，请稍后重试（%s）", we.msg))
 					return
 				}
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "wallet_refund_credit_failed")
 				return
 			}
 			result.Set("refund_to_wallet", true)
@@ -549,22 +549,22 @@ func (s *Server) hAdminOrderRefund(w http.ResponseWriter, r *http.Request, param
 	if _, err := tx.Exec(ctx,
 		`UPDATE subscription_orders SET refund_reason = $2 WHERE id = $1`,
 		order.ID, reasonPtr); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_refund_reason_save_failed")
 		return
 	}
 	if err := s.couponRelease(ctx, tx, order.CouponUsageID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "coupon_release_failed")
 		return
 	}
 	result.Set("coupon_released", order.CouponUsageID != nil)
 	restored, err := s.restoreDiscountCredit(ctx, tx, orderID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "credit_restore_failed")
 		return
 	}
 	result.Set("credit_restored", restored)
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	revokedDays, _ := result.Get("revoked_days")
@@ -628,7 +628,7 @@ func (s *Server) hAdminOrderMarkPaid(w http.ResponseWriter, r *http.Request, par
 	orderID := params["order_id"]
 	order, err := s.subOrderByOrderID(ctx, s.pool, orderID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_lookup_failed")
 		return
 	}
 	if order == nil {
@@ -641,7 +641,7 @@ func (s *Server) hAdminOrderMarkPaid(w http.ResponseWriter, r *http.Request, par
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -651,11 +651,11 @@ func (s *Server) hAdminOrderMarkPaid(w http.ResponseWriter, r *http.Request, par
 			writeDetail(w, http.StatusBadRequest, fmt.Sprintf("履约失败：%s", fe.msg))
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "order_fulfill_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "economy_mark_order_paid", "order", nil,
@@ -720,13 +720,13 @@ func (s *Server) hAdminRebateRetry(w http.ResponseWriter, r *http.Request, param
 	allowNeg, _ := fields["allow_negative"].(bool)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	accrual, err := s.claimOwedAccrual(ctx, tx, accrualID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "rebate_claim_failed")
 		return
 	}
 	if accrual == nil {
@@ -750,7 +750,7 @@ func (s *Server) hAdminRebateRetry(w http.ResponseWriter, r *http.Request, param
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "rebate_retry_failed")
 		return
 	}
 	now := shanghaiNowNaive()
@@ -758,11 +758,11 @@ func (s *Server) hAdminRebateRetry(w http.ResponseWriter, r *http.Request, param
 		`UPDATE invite_rebate_accruals SET status = 'reversed',
 		 reversal_owed = false, reversed_at = $2 WHERE id = $1`,
 		accrualID, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "rebate_reverse_save_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "wallet_retry_rebate_reversal",
@@ -793,13 +793,13 @@ func (s *Server) hAdminRebateWaive(w http.ResponseWriter, r *http.Request, param
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	accrual, err := s.claimOwedAccrual(ctx, tx, accrualID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "rebate_claim_failed")
 		return
 	}
 	if accrual == nil {
@@ -809,11 +809,11 @@ func (s *Server) hAdminRebateWaive(w http.ResponseWriter, r *http.Request, param
 	if _, err := tx.Exec(ctx,
 		`UPDATE invite_rebate_accruals SET reversal_owed = false WHERE id = $1`,
 		accrualID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "rebate_waive_save_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "wallet_waive_rebate_reversal",
@@ -837,17 +837,17 @@ func (s *Server) hAdminRebatesSettle(w http.ResponseWriter, r *http.Request, _ m
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	settled, err := s.settlePendingRebates(ctx, tx, 200)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "rebate_settle_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "invite_rebate_settle", "invite_rebate", nil,
@@ -1007,7 +1007,7 @@ func (s *Server) hAdminPlanCreate(w http.ResponseWriter, r *http.Request, _ map[
 		featuresJSON(in.Features), in.IsActive, in.IsPopular, in.SortOrder,
 		realmID, entitlementsJSON(ent), now).Scan(&planID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "plan_create_failed")
 		return
 	}
 	var entAudit any
@@ -1072,7 +1072,7 @@ func (s *Server) hAdminPlanUpdate(w http.ResponseWriter, r *http.Request, params
 		featuresJSON(in.Features), entitlementsJSON(ent), in.IsActive,
 		in.IsPopular, in.SortOrder, realmID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "plan_update_failed")
 		return
 	}
 	var entAudit any
@@ -1108,14 +1108,14 @@ func (s *Server) hAdminPlanDelete(w http.ResponseWriter, r *http.Request, params
 	if err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM subscription_orders WHERE plan_id = $1)`,
 		planID).Scan(&inUse); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "plan_usage_check_failed")
 		return
 	}
 	if inUse {
 		if _, err := s.pool.Exec(ctx,
 			`UPDATE subscription_plans SET is_active = false WHERE id = $1`,
 			planID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "plan_deactivate_failed")
 			return
 		}
 		out := newPyObj()
@@ -1127,7 +1127,7 @@ func (s *Server) hAdminPlanDelete(w http.ResponseWriter, r *http.Request, params
 	}
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM subscription_plans WHERE id = $1`, planID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "plan_delete_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "economy_delete_plan", "plan", &planID, nil,
@@ -1190,17 +1190,17 @@ func (s *Server) hAdminGrantSubscription(w http.ResponseWriter, r *http.Request,
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	sub, gerr := s.grantSubscription(ctx, tx, userID, plan, days, &realmID)
 	if gerr != nil || sub == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "subscription_grant_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "grant_subscription", "subscription", &sub.ID,
@@ -1261,7 +1261,7 @@ func (s *Server) hAdminExtendSubscription(w http.ResponseWriter, r *http.Request
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1274,7 +1274,7 @@ func (s *Server) hAdminExtendSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "subscription_lookup_failed")
 		return
 	}
 	now := shanghaiNowNaive()
@@ -1286,17 +1286,17 @@ func (s *Server) hAdminExtendSubscription(w http.ResponseWriter, r *http.Request
 	if _, err := tx.Exec(ctx,
 		`UPDATE user_subscriptions SET end_date = $2, updated_at = $3
 		 WHERE id = $1`, subID, newEnd, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "subscription_extend_save_failed")
 		return
 	}
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM subscription_reminders WHERE subscription_id = $1`,
 		subID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "subscription_reminders_clear_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "tx_commit_failed")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "extend_subscription", "subscription", &subID,

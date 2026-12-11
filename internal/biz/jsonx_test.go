@@ -88,3 +88,52 @@ func TestWriteJSONStarletteShape(t *testing.T) {
 		t.Fatalf("content-type = %q", ct)
 	}
 }
+
+// 批 11a：writeDetail 的 5xx 走错误信封（detail 原文案保留 +
+// code/message/request_id），非 5xx 形状逐字节不变（前端与
+// Emby 客户端依赖 detail 文案与状态码语义，401/422 信封属 11c）。
+func TestWriteDetail500Envelope(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeDetail(rec, 500, "服务器内部错误")
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body not json: %s", rec.Body.String())
+	}
+	if body["detail"] != "服务器内部错误" || body["message"] != "服务器内部错误" {
+		t.Fatalf("detail/message = %v/%v", body["detail"], body["message"])
+	}
+	if body["code"] != "internal_error" {
+		t.Fatalf("code = %v", body["code"])
+	}
+	if rid, _ := body["request_id"].(string); rid == "" {
+		t.Fatalf("request_id missing: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	writeDetail(rec, 500, "查询失败")
+	body = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != "query_failed" || body["detail"] != "查询失败" {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+func TestWriteDetailNon500Unchanged(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		msg    string
+		want   string
+	}{
+		{404, "Not Found", `{"detail":"Not Found"}`},
+		{400, "参数错误", `{"detail":"参数错误"}`},
+		{403, "当前客户端已被站点屏蔽", `{"detail":"当前客户端已被站点屏蔽"}`},
+	} {
+		rec := httptest.NewRecorder()
+		writeDetail(rec, c.status, c.msg)
+		if rec.Code != c.status || rec.Body.String() != c.want {
+			t.Fatalf("writeDetail(%d, %q) = %d %s, want %s", c.status, c.msg, rec.Code, rec.Body.String(), c.want)
+		}
+	}
+}

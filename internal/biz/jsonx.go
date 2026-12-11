@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // writeJSON 对齐 Starlette JSONResponse 的渲染形状：紧凑分隔符、
@@ -22,9 +24,29 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(body)
 }
 
-// writeDetail 写 FastAPI HTTPException 的标准形状 {"detail": msg}。
+// writeDetail 写 FastAPI HTTPException 的标准形状 {"detail": msg}；
+// 5xx 走批 11a 错误信封（detail 原文案保留 + code/message/
+// request_id），非 5xx 逐字节不变。
 func writeDetail(w http.ResponseWriter, status int, msg string) {
+	if code := httpx.DefaultCodeFor(status, msg); code != "" {
+		httpx.WriteError(w, status, code, msg)
+		return
+	}
 	writeJSON(w, status, map[string]any{"detail": msg})
+}
+
+// writeInternalError 写带专属稳定码的 500（批 11a 逐失败点换码用）：
+// 文案保持「服务器内部错误」不变，只把 code 细化到失败点。
+func writeInternalError(w http.ResponseWriter, code string) {
+	writeCodedError(w, http.StatusInternalServerError, code, "服务器内部错误")
+}
+
+// writeCodedError 写带专属稳定码的错误信封，文案原样保留。
+// code 命名口径：<领域>_<操作>_failed，与同点位日志消息同名蛇形化
+// （如日志 "favorites scan failed" → favorites_scan_failed），
+// 拿 code 能直接 grep 到失败点。
+func writeCodedError(w http.ResponseWriter, status int, code, msg string) {
+	httpx.WriteError(w, status, code, msg)
 }
 
 // ---- 保序 JSON 对象（请求体键序在 save_config 等路径上可观察） ----

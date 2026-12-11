@@ -832,7 +832,7 @@ func (s *Server) hAdminRealmsList(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	out, err := s.realmsListPayload(r.Context())
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_list_failed", "查询失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -846,7 +846,7 @@ func (s *Server) hAdminRealmsOverview(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	rows, err := s.listRealmsFull(ctx, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_list_failed", "查询失败")
 		return
 	}
 	legacy, _ := s.legacyRealmID(ctx, nil)
@@ -855,7 +855,7 @@ func (s *Server) hAdminRealmsOverview(w http.ResponseWriter, r *http.Request, _ 
 	for _, r := range rows {
 		st, err := s.realmStats(ctx, nil, r.ID)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "realm_stats_failed", "查询失败")
 			return
 		}
 		allStats[r.ID] = st
@@ -872,12 +872,12 @@ func (s *Server) hAdminRealmsOverview(w http.ResponseWriter, r *http.Request, _ 
 	}
 	activeID, err := s.activeRealmID(ctx, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "active_realm_lookup_failed", "查询失败")
 		return
 	}
 	summary, err := s.realmsSummary(ctx, rows, allStats)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_summary_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -940,7 +940,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 		rows, err := s.pool.Query(ctx,
 			`SELECT id FROM web_users WHERE username ILIKE $1 OR email ILIKE $1`, like)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "query_failed", "查询失败")
 			return
 		}
 		ids := []int64{}
@@ -982,7 +982,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM user_subscriptions`+buildWhere(statusWhere),
 		args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "query_scan_failed", "查询失败")
 		return
 	}
 	type subLite struct {
@@ -998,7 +998,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 			` OFFSET $`+strconv.Itoa(len(args)+2),
 		append(append([]any{}, args...), int64(limit), int64(offset))...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_subscriptions_query_failed", "查询失败")
 		return
 	}
 	var subs []subLite
@@ -1008,7 +1008,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 		if err := rows.Scan(&sl.id, &sl.userID, &sl.planID, &sl.realmID,
 			&sl.start, &sl.end, &status); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "query_scan_failed", "查询失败")
 			return
 		}
 		sl.status = strPtrVal(status)
@@ -1160,7 +1160,7 @@ func (s *Server) hAdminRealmSubscriptions(w http.ResponseWriter, r *http.Request
 func (s *Server) realmOr404(w http.ResponseWriter, ctx context.Context, realmID int64) *realmFullRow {
 	realm, err := s.realmFullByID(ctx, nil, realmID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_lookup_failed", "查询失败")
 		return nil
 	}
 	if realm == nil {
@@ -1192,7 +1192,7 @@ func (s *Server) hAdminRealmLinesList(w http.ResponseWriter, r *http.Request, pa
 	}
 	lines, err := s.serializeLinesBiz(ctx, realm)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_lines_serialize_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -1269,7 +1269,7 @@ func (s *Server) hAdminRealmLineCreate(w http.ResponseWriter, r *http.Request, p
 	}
 	view, err := s.lineViewForRealm(ctx, realm, line)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_view_failed", "查询失败")
 		return
 	}
 	cat := "国际线路"
@@ -1286,12 +1286,12 @@ func (s *Server) hAdminRealmLineCreate(w http.ResponseWriter, r *http.Request, p
 		strPtr("realm_line"), &line.ID, details, nil)
 	ser, err := s.serializeRealmBiz(ctx, realm, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_serialize_failed", "查询失败")
 		return
 	}
 	summary, err := s.realmsSummary(ctx, nil, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_summary_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -1319,7 +1319,7 @@ func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, p
 	}
 	line, err := s.lineByID(ctx, nil, lineID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_lookup_failed", "查询失败")
 		return
 	}
 	if line == nil || line.RealmID != realm.ID {
@@ -1384,7 +1384,7 @@ func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, p
 		if nv, isInt := v.(int64); isInt && nv != realm.ID {
 			t, err := s.realmFullByID(ctx, nil, nv)
 			if err != nil {
-				writeDetail(w, http.StatusInternalServerError, "查询失败")
+				writeCodedError(w, http.StatusInternalServerError, "realm_lookup_failed", "查询失败")
 				return
 			}
 			if t == nil {
@@ -1402,7 +1402,7 @@ func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, p
 	}
 	view, err := s.lineViewForRealm(ctx, target, updated)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_view_failed", "查询失败")
 		return
 	}
 	cat := "国际线路"
@@ -1423,12 +1423,12 @@ func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, p
 		strPtr("realm_line"), &updated.ID, details, nil)
 	ser, err := s.serializeRealmBiz(ctx, target, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_serialize_failed", "查询失败")
 		return
 	}
 	summary, err := s.realmsSummary(ctx, nil, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_summary_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -1454,7 +1454,7 @@ func (s *Server) hAdminRealmLineDelete(w http.ResponseWriter, r *http.Request, p
 	}
 	line, err := s.lineByID(ctx, nil, lineID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_lookup_failed", "查询失败")
 		return
 	}
 	if line == nil || line.RealmID != realm.ID {
@@ -1467,19 +1467,19 @@ func (s *Server) hAdminRealmLineDelete(w http.ResponseWriter, r *http.Request, p
 	facts.Set("url", line.URL)
 	if _, err := s.pool.Exec(ctx,
 		`DELETE FROM server_realm_lines WHERE id = $1`, line.ID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "删除失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_delete_failed", "删除失败")
 		return
 	}
 	s.core.Audit.Write(ctx, s.pool, &admin.ID, "delete_realm_line",
 		strPtr("realm_line"), &lineID, facts, nil)
 	ser, err := s.serializeRealmBiz(ctx, realm, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_serialize_failed", "查询失败")
 		return
 	}
 	summary, err := s.realmsSummary(ctx, nil, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_summary_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -1504,7 +1504,7 @@ func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Requ
 	}
 	line, err := s.lineByID(ctx, nil, lineID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_lookup_failed", "查询失败")
 		return
 	}
 	if line == nil || line.RealmID != realm.ID {
@@ -1513,29 +1513,29 @@ func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Requ
 	}
 	before, err := s.lineQuotaView(ctx, nil, line)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_quota_failed", "查询失败")
 		return
 	}
 	total, err := s.lineUsageTotal(ctx, nil, line.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_usage_failed", "查询失败")
 		return
 	}
 	now := webauth.NowWall()
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE server_realm_lines SET usage_offset_bytes = $1, period_started_at = $2, updated_at = $2 WHERE id = $3`,
 		total, now, line.ID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "重置失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_traffic_reset_failed", "重置失败")
 		return
 	}
 	updated, err := s.lineByID(ctx, nil, line.ID)
 	if err != nil || updated == nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_lookup_failed", "查询失败")
 		return
 	}
 	view, err := s.lineViewForRealm(ctx, realm, updated)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_line_view_failed", "查询失败")
 		return
 	}
 	usedBefore, _ := before.Get("used_bytes")
@@ -1549,12 +1549,12 @@ func (s *Server) hAdminRealmLineResetTraffic(w http.ResponseWriter, r *http.Requ
 		strPtr("realm_line"), &updated.ID, details, nil)
 	ser, err := s.serializeRealmBiz(ctx, realm, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_serialize_failed", "查询失败")
 		return
 	}
 	summary, err := s.realmsSummary(ctx, nil, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realms_summary_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -1583,7 +1583,7 @@ func (s *Server) hAdminRealmSync(w http.ResponseWriter, r *http.Request, params 
 		 FROM remote_servers WHERE realm_id = $1 AND kind = 'ea' ORDER BY id`,
 		realm.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "query_failed", "查询失败")
 		return
 	}
 	var nodes []*seeksvc.ServerRow
@@ -1595,7 +1595,7 @@ func (s *Server) hAdminRealmSync(w http.ResponseWriter, r *http.Request, params 
 			&active, &remark, &n.RealmID, &nodeKey, &n.LastCheckedAt,
 			&n.LastCheckOK, &msg); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "query_scan_failed", "查询失败")
 			return
 		}
 		n.Name = strPtrVal(name)
@@ -1615,7 +1615,7 @@ func (s *Server) hAdminRealmSync(w http.ResponseWriter, r *http.Request, params 
 	for _, node := range nodes {
 		probe, perr := svc.ProbeAndStore(ctx, s.pool, node)
 		if perr != nil {
-			writeDetail(w, http.StatusInternalServerError, "体检失败")
+			writeCodedError(w, http.StatusInternalServerError, "node_probe_failed", "体检失败")
 			return
 		}
 		okVal, _ := probe.Get("ok")
@@ -1661,7 +1661,7 @@ func (s *Server) hAdminRealmSync(w http.ResponseWriter, r *http.Request, params 
 		"")
 	ser, err := s.serializeRealmBiz(ctx, realm, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "realm_serialize_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -1764,7 +1764,7 @@ func (s *Server) hAdminEmbyServersGet(w http.ResponseWriter, r *http.Request, _ 
 		var err error
 		scopeID, err = s.activeRealmID(ctx, nil)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "active_realm_lookup_failed", "查询失败")
 			return
 		}
 	}
@@ -2042,7 +2042,7 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	scopeID, err := s.activeRealmID(ctx, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "active_realm_lookup_failed", "查询失败")
 		return
 	}
 	targetURL, valid := validateEmbyURL(rawURL)
@@ -2072,7 +2072,7 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 	// save_all 一次事务：配置写 + upsert_legacy。
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "tx_begin_failed", "保存失败")
 		return
 	}
 	committed := false
@@ -2085,7 +2085,7 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		return s.serversSetConfig(ctx, tx, key, value, desc, &scopeID)
 	}
 	if err := setCfg(prefix+"_url", targetURL, "Emby 服务地址"); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
 		return
 	}
 	enabledText := "false"
@@ -2093,12 +2093,12 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		enabledText = "true"
 	}
 	if err := setCfg(prefix+"_enabled", enabledText, "Emby 服务是否启用"); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
 		return
 	}
 	if mode == "external" && strings.TrimSpace(apiKey) != "" {
 		if err := setCfg("emby_external_api_key", strings.TrimSpace(apiKey), "外部 Emby API 密钥"); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
 			return
 		}
 	}
@@ -2107,12 +2107,12 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		reachText = "true"
 	}
 	if err := setCfg(prefix+"_reachable", reachText, "Emby 服务最近一次连接结果"); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
 		return
 	}
 	if enabled && probeOK {
 		if err := setCfg("emby_active_mode", mode, "当前 Emby 服务模式"); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
 			return
 		}
 	}
@@ -2128,7 +2128,7 @@ func (s *Server) hAdminEmbyServersPut(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "tx_commit_failed", "保存失败")
 		return
 	}
 	committed = true
@@ -2200,7 +2200,7 @@ func (s *Server) hAdminEmbyServerNamePut(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	if err := s.serversSetConfig(ctx, nil, "emby_server_name", name,
 		"Emby 服务器显示名", nil); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "server_config_save_failed", "保存失败")
 		return
 	}
 	s.auditSync(ctx, admin.ID, "save_emby_server_name", "system", nil,
@@ -2220,7 +2220,7 @@ func (s *Server) hAdminEmbyMountsRefresh(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	scopeID, err := s.activeRealmID(ctx, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "active_realm_lookup_failed", "查询失败")
 		return
 	}
 	managedURL := s.serversConfigValue(ctx, nil, "emby_managed_url", "", &scopeID)
@@ -2231,7 +2231,7 @@ func (s *Server) hAdminEmbyMountsRefresh(w http.ResponseWriter, r *http.Request,
 	}
 	health, herr2 := s.seekHandlers().S.RefreshMountHealth(ctx, s.pool, managedURL, &scopeID)
 	if herr2 != nil {
-		writeDetail(w, http.StatusInternalServerError, "体检失败")
+		writeCodedError(w, http.StatusInternalServerError, "mount_health_refresh_failed", "体检失败")
 		return
 	}
 	healthPy := seekObjToPy(health)
@@ -2277,7 +2277,7 @@ func (s *Server) hAdminEmbyServersTest(w http.ResponseWriter, r *http.Request, _
 	ctx := r.Context()
 	scopeID, err := s.activeRealmID(ctx, nil)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "active_realm_lookup_failed", "查询失败")
 		return
 	}
 	targetURL, valid := validateEmbyURL(rawURL)

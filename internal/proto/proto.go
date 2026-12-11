@@ -485,9 +485,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(payload); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"detail":"Internal Server Error"}`))
+		httpx.WriteError(w, http.StatusInternalServerError, httpx.CodeInternalError, "Internal Server Error")
 		return
 	}
 	body := bytes.TrimRight(buf.Bytes(), "\n")
@@ -496,8 +494,14 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_, _ = w.Write(body)
 }
 
-// writeDetail 写 FastAPI 的 HTTPException 形状 {"detail": ...}。
+// writeDetail 写 FastAPI 的 HTTPException 形状 {"detail": ...}；
+// 5xx 走批 11a 错误信封（detail 原文案保留 + code/message/
+// request_id），非 5xx 逐字节不变（Emby 客户端依赖）。
 func writeDetail(w http.ResponseWriter, status int, detail string) {
+	if code := httpx.DefaultCodeFor(status, detail); code != "" {
+		httpx.WriteError(w, status, code, detail)
+		return
+	}
 	writeJSON(w, status, struct {
 		Detail string `json:"detail"`
 	}{Detail: detail})
