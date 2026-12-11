@@ -1194,6 +1194,14 @@ func (s *Server) migratePersonFavorites(ctx context.Context, tx pgx.Tx, oldKeys 
 	return handled, nil
 }
 
+// adminPersonGroup 是管理端人物列表的一行（fold 合并后）。
+type adminPersonGroup struct {
+	key, name      string
+	image          *string
+	tmdbID         *string
+	credits, works int64
+}
+
 func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
 		writeDetail(w, herr.status, herr.detail)
@@ -1203,20 +1211,40 @@ func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[
 	limit, offset := pgParams(r, 50, 200)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	type group struct {
-		key, name      string
-		image          *string
-		tmdbID         *string
-		credits, works int64
+	total, page := s.adminPeoplePage(ctx, q, limit, offset)
+	outItems := []any{}
+	for _, g := range page {
+		o := newPyObj()
+		o.Set("key", g.key)
+		o.Set("name", g.name)
+		o.Set("image", strOrNilVal(g.image))
+		o.Set("tmdb_id", strOrNilVal(g.tmdbID))
+		o.Set("credits_count", g.credits)
+		o.Set("works_count", g.works)
+		outItems = append(outItems, o)
 	}
-	groups := map[string]*group{}
-	var order []string
+	out := newPyObj()
+	out.Set("total", total)
+	out.Set("items", outItems)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// adminPeoplePage 管理端人物列表取一页＋总数。
+//
+// 工程攻坚批 5 实测取舍：两路分组聚合是成本大头（184k 行
+// 合成数据本机 PG16：无索引 419ms）；fold 下推 SQL（CTE
+// array_agg＋regexp 归一）实测 318ms，反而慢于 Go fold
+// 227ms（同索引口径），且把 CPU 压回 DB。故管理端保留
+// Go fold、只补索引（ensurePeopleIndexes）：tmdb 路与
+// name 路各走覆盖索引。分组/fold/排序/分页语义与批 5 前
+// 逐字一致，对拍见 admin_people_pagination_test。
+func (s *Server) adminPeoplePage(ctx context.Context, q string, limit, offset int) (int64, []adminPersonGroup) {
+	groups := map[string]*adminPersonGroup{}
 	fold := func(key, name string, image, tmdbID *string, credits, works int64) {
 		g, ok := groups[key]
 		if !ok {
-			groups[key] = &group{key: key, name: name, image: image,
+			groups[key] = &adminPersonGroup{key: key, name: name, image: image,
 				tmdbID: tmdbID, credits: credits, works: works}
-			order = append(order, key)
 			return
 		}
 		g.credits += credits
@@ -1239,7 +1267,9 @@ func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[
 			        min(name), max(image)
 			   FROM emby_people WHERE `+conds+`
 			  GROUP BY person_tmdb_id ORDER BY person_tmdb_id`, args...)
-		if err == nil {
+		if err != nil {
+			s.log.Warn("admin people tmdb query failed", "error", err)
+		} else {
 			defer rows.Close()
 			for rows.Next() {
 				var tid string
@@ -1271,7 +1301,9 @@ func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[
 			   FROM emby_people WHERE `+conds+`
 			  GROUP BY replace(lower(trim(name)), ' ', '')
 			  ORDER BY replace(lower(trim(name)), ' ', '')`, args...)
-		if err == nil {
+		if err != nil {
+			s.log.Warn("admin people name query failed", "error", err)
+		} else {
 			defer rows.Close()
 			for rows.Next() {
 				var credits, works int64
@@ -1283,10 +1315,9 @@ func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[
 			}
 		}
 	}
-	_ = order
-	items := make([]*group, 0, len(groups))
+	items := make([]adminPersonGroup, 0, len(groups))
 	for _, g := range groups {
-		items = append(items, g)
+		items = append(items, *g)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].works != items[j].works {
@@ -1297,30 +1328,42 @@ func (s *Server) hAdminPeopleList(w http.ResponseWriter, r *http.Request, _ map[
 		}
 		return items[i].key < items[j].key
 	})
-	total := len(items)
-	page := []*group{}
-	if offset < total {
+	total := int64(len(items))
+	page := []adminPersonGroup{}
+	if offset < len(items) {
 		end := offset + limit
-		if end > total {
-			end = total
+		if end > len(items) {
+			end = len(items)
 		}
 		page = items[offset:end]
 	}
-	outItems := []any{}
-	for _, g := range page {
-		o := newPyObj()
-		o.Set("key", g.key)
-		o.Set("name", g.name)
-		o.Set("image", strOrNilVal(g.image))
-		o.Set("tmdb_id", strOrNilVal(g.tmdbID))
-		o.Set("credits_count", g.credits)
-		o.Set("works_count", g.works)
-		outItems = append(outItems, o)
+	return total, page
+}
+
+// ensurePeopleIndexes 幂等建 emby_people 人物读路径覆盖索引
+// （工程攻坚批 5，与 ensureCalendarPremiereIndex 同口径：
+// CONCURRENTLY 不锁表、失败只记日志不挡启动）。存档见
+// deploy/migrations/20261211_people_indexes.sql，两处同步。
+//   - idx_emby_people_name：/Persons GROUP BY name 分页下推
+//     走索引有序扫描＋index-only，页查询可早停。
+//   - idx_emby_people_tmdb：管理端 tmdb 路分组覆盖索引。
+//   - idx_emby_people_namekey：管理端 name 路表达式分组
+//     部分覆盖索引（仅 person_tmdb_id 空的行）。
+func (s *Server) ensurePeopleIndexes(ctx context.Context) error {
+	for _, ddl := range []string{
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_name
+		   ON emby_people (name, id, image)`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_tmdb
+		   ON emby_people (person_tmdb_id, id, item_id, name, image)`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_namekey
+		   ON emby_people ((replace(lower(trim(name)), ' ', '')), id, item_id, name, image)
+		  WHERE (person_tmdb_id IS NULL OR person_tmdb_id = '')`,
+	} {
+		if _, err := s.pool.Exec(ctx, ddl); err != nil {
+			return err
+		}
 	}
-	out := newPyObj()
-	out.Set("total", int64(total))
-	out.Set("items", outItems)
-	writeJSON(w, http.StatusOK, out)
+	return nil
 }
 
 func (s *Server) hAdminPeopleRename(w http.ResponseWriter, r *http.Request, _ map[string]string) {

@@ -224,6 +224,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
 		s.log.Warn("biz topup bonus columns ensure failed", "error", err)
 	}
+	// 2026-12-11 工程攻坚批 5：人物读路径覆盖索引幂等建回
+	// （/Persons 分页下推＋管理端人物两路分组；同上尽力口径）。
+	if err := s.ensurePeopleIndexes(ctx); err != nil {
+		s.log.Warn("biz people indexes ensure failed", "error", err)
+	}
 	// 2026-12-09 列表投影 PR-1：浏览投影四张表＋算法版本键幂等建回
 	// （同上尽力口径；本单影子投影，建表不接读路径）。
 	if err := s.ensureBrowseProjectionTables(ctx); err != nil {

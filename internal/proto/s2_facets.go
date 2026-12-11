@@ -473,54 +473,89 @@ type personsResult struct {
 
 // handlePersons 对齐 api.list_persons：emby_people 按姓名分组
 // （MIN(id) 为代表行、MAX(image) 判有图），姓名升序，
-// StartIndex/Limit 切片（Limit 经 qint 默认 5000 钳 [0,5000]、
+// StartIndex/Limit 分页（Limit 经 qint 默认 5000 钳 [0,5000]、
 // StartIndex 默认 0 钳 [0,100000]——注意 Python 这里收的是
 // str 原样参数、不是标准 qlimit）。
+//
+// 工程攻坚批 5：分页下推 SQL（GROUP BY … LIMIT/OFFSET），
+// 总数另查分组计数，不再全量分组拉回内存切片。排序、总数、
+// 分页边界与旧口径逐字段一致（persons_pagination_test 对拍）。
 func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	segStart := time.Now()
 	limit := qint(r, "Limit", 5000, 0, 5000)
 	start := qstart(r)
-	// 分段计时（批 1 观测先行）：全量分组查询段（含行迭代）与
-	// 内存切片＋DTO 拼装段，分别记耗时与行数。
+	// 分段计时（批 1 观测先行）：下推查询段（页＋总数两查）
+	// 与 DTO 拼装段，分别记耗时与行数。Rows 记本页拉回行数
+	// （批 5 前为全量组数，下推后不再全量拉回）。
 	queryT0 := time.Now()
-	rows, err := s.pool.Query(ctx,
-		`SELECT name, MIN(id), MAX(image) FROM emby_people GROUP BY name ORDER BY name`)
+	page, total, err := s.personsPageRows(ctx, limit, start)
 	if err != nil {
-		fail500(w)
-		return
-	}
-	defer rows.Close()
-	type personRow struct {
-		name string
-		pid  int64
-		img  *string
-	}
-	var all []personRow
-	for rows.Next() {
-		var pr personRow
-		if err := rows.Scan(&pr.name, &pr.pid, &pr.img); err != nil {
-			fail500(w)
-			return
-		}
-		all = append(all, pr)
-	}
-	if err := rows.Err(); err != nil {
 		fail500(w)
 		return
 	}
 	queryMs := time.Since(queryT0).Milliseconds()
 	dtoT0 := time.Now()
-	total := int64(len(all))
-	page := all
-	if start >= len(page) {
-		page = []personRow{}
-	} else {
-		page = page[start:]
+	items := personEntries(page)
+	s.logPersonsSegments(ctx, personsSegments{
+		QueryMs: queryMs, Rows: len(page),
+		DTOMs: time.Since(dtoT0).Milliseconds(), PageRows: len(items),
+		Total: total, TotalMs: time.Since(segStart).Milliseconds(),
+	})
+	writeJSON(w, http.StatusOK, personsResult{Items: items, TotalRecordCount: total, StartIndex: start})
+}
+
+// personRow 是 /Persons 分组行（姓名、代表 id、组内最大 image）。
+type personRow struct {
+	name string
+	pid  int64
+	img  *string
+}
+
+// personsPageRows 下推取一页分组行＋分组总数。总数用分组子查询
+// 计数（COUNT(DISTINCT name) 会漏掉 name 为 NULL 的组，与旧
+// 口径 len(全量组) 不一致，故不用）。
+func (s *Server) personsPageRows(ctx context.Context, limit, start int) ([]personRow, int64, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT name, MIN(id), MAX(image) FROM emby_people
+		  GROUP BY name ORDER BY name LIMIT $1 OFFSET $2`, limit, start)
+	if err != nil {
+		return nil, 0, err
 	}
-	if limit < len(page) {
-		page = page[:limit]
+	defer rows.Close()
+	page := []personRow{}
+	for rows.Next() {
+		var pr personRow
+		if err := rows.Scan(&pr.name, &pr.pid, &pr.img); err != nil {
+			return nil, 0, err
+		}
+		page = append(page, pr)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM (SELECT 1 FROM emby_people GROUP BY name) g`,
+	).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	return page, total, nil
+}
+
+// personsPage 取一页人物 DTO＋总数（handlePersons 的取数面，
+// 供对拍测试直调）。
+func (s *Server) personsPage(ctx context.Context, limit, start int) ([]personEntry, int64, error) {
+	page, total, err := s.personsPageRows(ctx, limit, start)
+	if err != nil {
+		return nil, 0, err
+	}
+	return personEntries(page), total, nil
+}
+
+// personEntries 把分组行拼成人物 DTO（有图才挂 Primary tag，
+// tag 值＝代表行 id，与旧口径一致）。
+func personEntries(page []personRow) []personEntry {
 	items := make([]personEntry, 0, len(page))
 	for _, pr := range page {
 		tags := map[string]any{}
@@ -535,12 +570,7 @@ func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request, _ map[str
 			BackdropImageTags: []any{},
 		})
 	}
-	s.logPersonsSegments(ctx, personsSegments{
-		QueryMs: queryMs, Rows: len(all),
-		DTOMs: time.Since(dtoT0).Milliseconds(), PageRows: len(items),
-		Total: total, TotalMs: time.Since(segStart).Milliseconds(),
-	})
-	writeJSON(w, http.StatusOK, personsResult{Items: items, TotalRecordCount: total, StartIndex: start})
+	return items
 }
 
 // anyStrList 把 FiltersPayload（readapi.M）里的 []any 字符串
