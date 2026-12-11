@@ -1352,7 +1352,7 @@ func (s *Server) hUserEmbyServer(w http.ResponseWriter, r *http.Request, _ map[s
 	realmID, err := s.activeRealmID(ctx, nil)
 	if err != nil {
 		s.log.Error("account card active realm failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "account_card_active_realm_failed")
 		return
 	}
 	if raw := r.URL.Query().Get("realm_id"); raw != "" {
@@ -1373,7 +1373,7 @@ func (s *Server) hUserEmbyServer(w http.ResponseWriter, r *http.Request, _ map[s
 	card, err := s.accountCard(ctx, user, realmID, r)
 	if err != nil {
 		s.log.Error("account card failed", "user_id", user.ID, "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "account_card_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, card)
@@ -1410,7 +1410,7 @@ func (s *Server) hUserEmbyUnlockView(w http.ResponseWriter, r *http.Request, _ m
 		id, err := s.activeRealmID(ctx, nil)
 		if err != nil {
 			s.log.Error("unlock-view active realm failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "unlock_view_active_realm_failed")
 			return
 		}
 		realmID = id
@@ -1418,7 +1418,7 @@ func (s *Server) hUserEmbyUnlockView(w http.ResponseWriter, r *http.Request, _ m
 	realm, err := s.realmFullByID(ctx, nil, realmID)
 	if err != nil {
 		s.log.Error("unlock-view realm failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "unlock_view_realm_failed")
 		return
 	}
 	if realm == nil {
@@ -1825,7 +1825,7 @@ func (s *Server) hUserEmbyResume(w http.ResponseWriter, r *http.Request, _ map[s
 	items, err := s.resumeItems(r.Context(), user, limit)
 	if err != nil {
 		s.log.Error("resume failed", "user_id", user.ID, "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "resume_failed")
 		return
 	}
 	out := newPyObj()
@@ -1854,7 +1854,7 @@ func (s *Server) hUserEmbyFavorites(w http.ResponseWriter, r *http.Request, _ ma
 	rows, err := s.pool.Query(ctx, sql, user.ID)
 	if err != nil {
 		s.log.Error("favorites failed", "user_id", user.ID, "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "favorites_failed")
 		return
 	}
 	defer rows.Close()
@@ -1864,13 +1864,13 @@ func (s *Server) hUserEmbyFavorites(w http.ResponseWriter, r *http.Request, _ ma
 		it, err := scanMlItem(rows)
 		if err != nil {
 			s.log.Error("favorites scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "favorites_scan_failed")
 			return
 		}
 		poster, err := s.seasonPosterURL(ctx, posterCache, it)
 		if err != nil {
 			s.log.Error("favorites poster failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "favorites_poster_failed")
 			return
 		}
 		entry := newPyObj()
@@ -1888,7 +1888,7 @@ func (s *Server) hUserEmbyFavorites(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("favorites rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "favorites_rows_failed")
 		return
 	}
 	out := newPyObj()
@@ -1906,7 +1906,7 @@ func (s *Server) hUserEmbyFavoriteToggle(w http.ResponseWriter, r *http.Request,
 	item, err := s.mlItemByGUID(ctx, params["item_id"])
 	if err != nil {
 		s.log.Error("favorite toggle lookup failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "favorite_toggle_lookup_failed")
 		return
 	}
 	if item == nil {
@@ -1923,7 +1923,7 @@ func (s *Server) hUserEmbyFavoriteToggle(w http.ResponseWriter, r *http.Request,
 	umd, err := s.umdByUserItem(ctx, user.ID, item.ID)
 	if err != nil {
 		s.log.Error("favorite toggle umd failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "favorite_toggle_umd_failed")
 		return
 	}
 	now := nowNaive()
@@ -1944,7 +1944,7 @@ func (s *Server) hUserEmbyFavoriteToggle(w http.ResponseWriter, r *http.Request,
 	}
 	if err != nil {
 		s.log.Error("favorite toggle write failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "favorite_toggle_write_failed")
 		return
 	}
 	out := newPyObj()
@@ -2236,7 +2236,7 @@ func (s *Server) hUserEmbyPeopleFavorites(w http.ResponseWriter, r *http.Request
 		 ORDER BY created_at DESC, id DESC`, user.ID)
 	if err != nil {
 		s.log.Error("people favorites failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_favorites_failed")
 		return
 	}
 	defer rows.Close()
@@ -2246,7 +2246,7 @@ func (s *Server) hUserEmbyPeopleFavorites(w http.ResponseWriter, r *http.Request
 		var name, image, tmdbID *string
 		if err := rows.Scan(&key, &name, &image, &tmdbID); err != nil {
 			s.log.Error("people favorites scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "people_favorites_scan_failed")
 			return
 		}
 		entry := newPyObj()
@@ -2258,7 +2258,7 @@ func (s *Server) hUserEmbyPeopleFavorites(w http.ResponseWriter, r *http.Request
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("people favorites rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_favorites_rows_failed")
 		return
 	}
 	out := newPyObj()
@@ -2295,7 +2295,7 @@ func (s *Server) hUserEmbyPeopleFavoriteToggle(w http.ResponseWriter, r *http.Re
 	info, err := s.resolvePerson(ctx, keyText)
 	if err != nil {
 		s.log.Error("people toggle resolve failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_toggle_resolve_failed")
 		return
 	}
 	candidates := map[string]bool{givenKey: true}
@@ -2305,7 +2305,7 @@ func (s *Server) hUserEmbyPeopleFavoriteToggle(w http.ResponseWriter, r *http.Re
 	existing, err := s.personFavoriteRows(ctx, user.ID, candidates)
 	if err != nil {
 		s.log.Error("people toggle favs failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_toggle_favs_failed")
 		return
 	}
 	out := newPyObj()
@@ -2315,7 +2315,7 @@ func (s *Server) hUserEmbyPeopleFavoriteToggle(w http.ResponseWriter, r *http.Re
 			`DELETE FROM emby_user_person_favorites WHERE id = ANY($1)`,
 			existing); err != nil {
 			s.log.Error("people toggle delete failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "people_toggle_delete_failed")
 			return
 		}
 		out.Set("is_favorite", false)
@@ -2337,7 +2337,7 @@ func (s *Server) hUserEmbyPeopleFavoriteToggle(w http.ResponseWriter, r *http.Re
 		 VALUES ($1, $2, $3, $4, $5, $6)`,
 		user.ID, info.key, info.tmdbID, info.name, info.image, nowNaive()); err != nil {
 		s.log.Error("people toggle insert failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_toggle_insert_failed")
 		return
 	}
 	out.Set("is_favorite", true)
@@ -2367,7 +2367,7 @@ func (s *Server) hUserEmbyPeopleDetail(w http.ResponseWriter, r *http.Request, _
 	}
 	if err != nil {
 		s.log.Error("people detail resolve failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_detail_resolve_failed")
 		return
 	}
 	if info == nil {
@@ -2377,13 +2377,13 @@ func (s *Server) hUserEmbyPeopleDetail(w http.ResponseWriter, r *http.Request, _
 	favs, err := s.personFavoriteRows(ctx, user.ID, info.candidates)
 	if err != nil {
 		s.log.Error("people detail favs failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_detail_favs_failed")
 		return
 	}
 	works, err := s.personWorks(ctx, info.rows)
 	if err != nil {
 		s.log.Error("people detail works failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "people_detail_works_failed")
 		return
 	}
 	out := newPyObj()
@@ -2414,7 +2414,7 @@ func (s *Server) hUserEmbyStats(w http.ResponseWriter, r *http.Request, _ map[st
 		Scan(&watchedItems, &totalPlays)
 	if err != nil {
 		s.log.Error("stats totals failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "stats_totals_failed")
 		return
 	}
 	rows, err := s.pool.Query(ctx,
@@ -2427,7 +2427,7 @@ func (s *Server) hUserEmbyStats(w http.ResponseWriter, r *http.Request, _ map[st
 		 LIMIT 20`, user.ID)
 	if err != nil {
 		s.log.Error("stats sessions failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "stats_sessions_failed")
 		return
 	}
 	defer rows.Close()
@@ -2440,14 +2440,14 @@ func (s *Server) hUserEmbyStats(w http.ResponseWriter, r *http.Request, _ map[st
 		sess, it, err := scanSessionItemRow(rows)
 		if err != nil {
 			s.log.Error("stats scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "stats_scan_failed")
 			return
 		}
 		pairs = append(pairs, sessItem{sess, it})
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("stats rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "stats_rows_failed")
 		return
 	}
 	var totalSeconds int64
@@ -2505,7 +2505,7 @@ func (s *Server) hUserEmbySessions(w http.ResponseWriter, r *http.Request, _ map
 		 ORDER BY PS.last_update_at DESC`, user.ID)
 	if err != nil {
 		s.log.Error("sessions failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "sessions_failed")
 		return
 	}
 	defer rows.Close()
@@ -2514,7 +2514,7 @@ func (s *Server) hUserEmbySessions(w http.ResponseWriter, r *http.Request, _ map
 		sess, it, err := scanSessionItemRow(rows)
 		if err != nil {
 			s.log.Error("sessions scan failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "sessions_scan_failed")
 			return
 		}
 		pos := int64Val(sess.PositionTicks)
@@ -2542,7 +2542,7 @@ func (s *Server) hUserEmbySessions(w http.ResponseWriter, r *http.Request, _ map
 	}
 	if err := rows.Err(); err != nil {
 		s.log.Error("sessions rows failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "sessions_rows_failed")
 		return
 	}
 	out := newPyObj()
@@ -2574,7 +2574,7 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 			found = true
 		} else if err != pgx.ErrNoRows {
 			s.log.Error("session stop lookup failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "session_stop_lookup_failed")
 			return
 		}
 		if !found {
@@ -2588,7 +2588,7 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 				found = true
 			} else if err != pgx.ErrNoRows {
 				s.log.Error("session stop lookup failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "session_stop_lookup_failed")
 				return
 			}
 		}
@@ -2601,7 +2601,7 @@ func (s *Server) hUserEmbySessionStop(w http.ResponseWriter, r *http.Request, pa
 		`UPDATE emby_playback_sessions SET ended_at = $1 WHERE id = $2`,
 		nowNaive(), sessID); err != nil {
 		s.log.Error("session stop update failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "session_stop_update_failed")
 		return
 	}
 	out := newPyObj()
@@ -2663,7 +2663,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 		baseArgs...).Scan(&total)
 	if err != nil {
 		s.log.Error("history total failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "history_total_failed")
 		return
 	}
 	var uniqueTotal int64
@@ -2678,7 +2678,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 		 WHERE MI.deleted_at IS NULL`, baseArgs...).Scan(&uniqueTotal)
 	if err != nil {
 		s.log.Error("history unique total failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "history_unique_total_failed")
 		return
 	}
 
@@ -2709,7 +2709,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 			append(append([]any{}, baseArgs...), chunkIdx*chunkSize)...)
 		if err != nil {
 			s.log.Error("history chunk failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "history_chunk_failed")
 			return
 		}
 		type candRow struct {
@@ -2722,7 +2722,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 			if err != nil {
 				rows.Close()
 				s.log.Error("history scan failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "history_scan_failed")
 				return
 			}
 			cand = append(cand, candRow{sess, it})
@@ -2730,7 +2730,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			s.log.Error("history rows failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "history_rows_failed")
 			return
 		}
 		if len(cand) == 0 {
@@ -2760,7 +2760,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 				 WHERE id = ANY($1) AND deleted_at IS NULL`, needSeries)
 			if err != nil {
 				s.log.Error("history series failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "history_series_failed")
 				return
 			}
 			for srows.Next() {
@@ -2768,7 +2768,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 				if err != nil {
 					srows.Close()
 					s.log.Error("history series scan failed", "error", err)
-					writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+					writeInternalError(w, "history_series_scan_failed")
 					return
 				}
 				seriesCache[it.ID] = it
@@ -2776,7 +2776,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 			srows.Close()
 			if err := srows.Err(); err != nil {
 				s.log.Error("history series rows failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "history_series_rows_failed")
 				return
 			}
 		}
@@ -2821,7 +2821,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 			 WHERE user_id = $1 AND item_id = ANY($2)`, user.ID, ids)
 		if err != nil {
 			s.log.Error("history umd failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "history_umd_failed")
 			return
 		}
 		for urows.Next() {
@@ -2829,7 +2829,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 			if err != nil {
 				urows.Close()
 				s.log.Error("history umd scan failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "history_umd_scan_failed")
 				return
 			}
 			umdMap[u.ItemID] = u
@@ -2837,7 +2837,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 		urows.Close()
 		if err := urows.Err(); err != nil {
 			s.log.Error("history umd rows failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "history_umd_rows_failed")
 			return
 		}
 	}
@@ -2860,7 +2860,7 @@ func (s *Server) hUserEmbyHistory(w http.ResponseWriter, r *http.Request, _ map[
 		poster, err := s.seasonPosterURL(ctx, posterCache, p.show)
 		if err != nil {
 			s.log.Error("history poster failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "history_poster_failed")
 			return
 		}
 		entry := newPyObj()
@@ -3089,7 +3089,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 	libraryID, libraryMissing, err := s.resolveCalendarLibrary(ctx, q.Get("library_id"))
 	if err != nil {
 		s.log.Error("calendar library resolve failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "calendar_library_resolve_failed")
 		return
 	}
 	type calRow struct {
@@ -3121,7 +3121,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		rows, err := s.pool.Query(ctx, sql, args...)
 		if err != nil {
 			s.log.Error("calendar query failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "calendar_query_failed")
 			return
 		}
 		for rows.Next() {
@@ -3130,7 +3130,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 			if err := rows.Scan(&cr.id, &cr.premiereDate, &itemType, &cr.libraryID); err != nil {
 				rows.Close()
 				s.log.Error("calendar scan failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "calendar_scan_failed")
 				return
 			}
 			cr.itemType = strPtrVal(itemType)
@@ -3139,7 +3139,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			s.log.Error("calendar rows failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "calendar_rows_failed")
 			return
 		}
 	}
@@ -3179,7 +3179,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		items, err := s.mlItemsByIDs(ctx, wanted, true)
 		if err != nil {
 			s.log.Error("calendar items failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "calendar_items_failed")
 			return
 		}
 		byID = items
@@ -3191,7 +3191,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 	}
 	if err := dc.prefetch(pageItems); err != nil {
 		s.log.Error("calendar prefetch failed", "error", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "calendar_prefetch_failed")
 		return
 	}
 	libNames := map[int64]*string{}
@@ -3199,7 +3199,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		rows, err := s.pool.Query(ctx, `SELECT id, name FROM emby_libraries`)
 		if err != nil {
 			s.log.Error("calendar libraries failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "calendar_libraries_failed")
 			return
 		}
 		for rows.Next() {
@@ -3208,7 +3208,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 			if err := rows.Scan(&id, &name); err != nil {
 				rows.Close()
 				s.log.Error("calendar libraries scan failed", "error", err)
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "calendar_libraries_scan_failed")
 				return
 			}
 			libNames[id] = name
@@ -3216,7 +3216,7 @@ func (s *Server) hUserEmbyCalendar(w http.ResponseWriter, r *http.Request, _ map
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			s.log.Error("calendar libraries rows failed", "error", err)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "calendar_libraries_rows_failed")
 			return
 		}
 	}
