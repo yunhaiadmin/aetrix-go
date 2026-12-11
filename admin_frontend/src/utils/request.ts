@@ -10,8 +10,7 @@
  *   只读查询不打扰（查询失败页面自己有错误态），**写操作**（post/put/patch/del/upload）
  *   才弹——某次调用不想要默认提示，传 `{ silent: true }` 自行兜底。
  */
-import axios from 'axios'
-import type { AxiosError, AxiosRequestConfig, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
+import { createHttpClient, type HttpError, type HttpRequestConfig, type HttpResponse } from './http'
 import { ElMessage } from 'element-plus'
 import { toAdminError } from './errorMessage'
 
@@ -19,21 +18,21 @@ export const TOKEN_KEY = 'admin_access_token'
 export const ADMIN_KEY = 'admin_info'
 
 /** 扩展配置：silent = 跳过全局成功/失败 toast（调用方自己兜底时用） */
-export interface AdminRequestConfig extends AxiosRequestConfig {
+export interface AdminRequestConfig extends HttpRequestConfig {
   silent?: boolean
 }
 
-const request = axios.create({
+const request = createHttpClient({
   baseURL: '/api/admin',
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' },
 })
 
 /** 请求拦截：挂后台凭证。抽成具名函数是为了让第二个实例（publicRequest）复用。 */
-function attachAuth(config: InternalAxiosRequestConfig): InternalAxiosRequestConfig {
+function attachAuth(config: HttpRequestConfig): HttpRequestConfig {
   const token = localStorage.getItem(TOKEN_KEY)
   if (token) {
-    config.headers.Authorization = `Bearer ${token}`
+    ;(config.headers ??= {}).Authorization = `Bearer ${token}`
   }
   return config
 }
@@ -45,8 +44,8 @@ request.interceptors.request.use(attachAuth)
  * 全局提示照旧只用 message，但需要按状态码分支的调用方（如「标记已入库」的 409 走确认流程）
  * 可以读 err.response.status，不用为此再绕一套裸 axios。
  */
-function withResponse(err: Error, source: AxiosError): Error {
-  ;(err as Error & { response?: AxiosError['response']; code?: string }).response = source.response
+function withResponse(err: Error, source: HttpError): Error {
+  ;(err as Error & { response?: HttpError['response']; code?: string }).response = source.response
   ;(err as Error & { code?: string }).code = source.code
   return err
 }
@@ -61,7 +60,7 @@ request.interceptors.response.use(
  *
  * 抽成具名函数是为了让 publicRequest 复用**同一套**行为，而不是再抄一遍。
  */
-function onResponse(response: AxiosResponse): any {
+function onResponse(response: HttpResponse): any {
   // 这里刻意什么都不做：查询保持安静（列表页不该每刷新弹一次「已加载」），写操作的
   // 「报喜」也交给各视图里已有的 ElMessage.success——拦截器没有业务语义，弹不出
   // 「已创建 / 已保存」的差别，只会多出一层通用文案噪音。（原先这里是个空 if 块，
@@ -76,7 +75,7 @@ function onResponse(response: AxiosResponse): any {
  * 各有明确人话文案（与 user 端 toUserMessage 同口径），英文技术信息不再上屏。
  * 401 自愈逻辑、silent 标记、withResponse 挂载行为保持不变。
  */
-function onError(error: AxiosError<{ detail?: string }>): Promise<never> {
+function onError(error: HttpError): Promise<never> {
   const status = error.response?.status
   const cfg = error.config as AdminRequestConfig | undefined
   const silent = cfg?.silent === true
@@ -217,7 +216,7 @@ export function del<T = any>(url: string, params?: Record<string, unknown>): Pro
  * 一个**不设 baseURL** 的实例，url 原样发出。拦截器复用上面那三个具名函数，
  * 所以鉴权头、401 自愈与错误提示与其它后台请求完全一致。
  */
-const publicRequest = axios.create({
+const publicRequest = createHttpClient({
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' },
 })

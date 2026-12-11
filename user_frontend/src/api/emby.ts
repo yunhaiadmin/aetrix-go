@@ -17,6 +17,7 @@
 import { shallowRef } from 'vue'
 import api from '@/api'
 import { embyApiKeyRef, getEmbyApiKey, setEmbyApiKey, withImageKey, withImageWidth } from '@/api/imageKey'
+import type { HttpRequestConfig } from '@/utils/http'
 
 /**
  * 分离部署时，门户 EM 与 Emby EA 是两个地址：
@@ -149,22 +150,22 @@ export async function ensureEmbyBase(): Promise<string> {
  * 手里没 key 时原样发（行为与旧版一致，交给服务端 401 兜底）。
  * 走请求头不走 URL：不扩大 token 进日志/历史的暴露面（H2 口径）。
  */
-export function embyAuthConfig(config?: object): object {
+export function embyAuthConfig(config?: HttpRequestConfig): HttpRequestConfig {
   const key = getEmbyApiKey()
   if (!key) return config ?? {}
   const c = (config ?? {}) as { headers?: Record<string, string> }
   return { ...c, headers: { ...(c.headers || {}), 'X-Emby-Token': key } }
 }
 
-async function embyGet<T>(path: string, config?: object): Promise<T> {
+async function embyGet<T>(path: string, config?: HttpRequestConfig): Promise<T> {
   return api.get<never, T>(`${await embyBaseUrl()}${path}`, embyAuthConfig(config))
 }
 
-async function embyPost<T>(path: string, data?: unknown, config?: object): Promise<T> {
+async function embyPost<T>(path: string, data?: unknown, config?: HttpRequestConfig): Promise<T> {
   return api.post<never, T>(`${await embyBaseUrl()}${path}`, data, embyAuthConfig(config))
 }
 
-async function embyDelete<T>(path: string, config?: object): Promise<T> {
+async function embyDelete<T>(path: string, config?: HttpRequestConfig): Promise<T> {
   return api.delete<never, T>(`${await embyBaseUrl()}${path}`, embyAuthConfig(config))
 }
 

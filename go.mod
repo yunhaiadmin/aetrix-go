@@ -3,8 +3,6 @@ module github.com/yunhaiadmin/aetrix-go
 go 1.27
 
 require (
-	github.com/HugoSmits86/nativewebp v1.3.0
-	github.com/coder/websocket v1.8.12
 	github.com/gen2brain/webp v0.6.4
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/liuzl/gocc v0.0.0-20231231122217-0372e1059ca5

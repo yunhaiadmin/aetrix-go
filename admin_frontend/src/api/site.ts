@@ -5,7 +5,7 @@
  * `/api/admin`，所以这里用裸 axios 走同源绝对路径：它是**公开**端点（站名要给未登录
  * 访客看），不需要带管理员 token，也没必要塞进带鉴权的实例。
  */
-import axios from 'axios'
+import { http } from '@/utils/http'
 
 export interface Branding {
   site_name: string
@@ -17,5 +17,5 @@ export interface Branding {
 }
 
 export const siteApi = {
-  branding: async () => (await axios.get<Branding>('/api/site/branding')).data,
+  branding: async () => (await http.get<Branding>('/api/site/branding')).data,
 }

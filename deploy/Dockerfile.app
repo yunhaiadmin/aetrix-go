@@ -14,16 +14,17 @@
 # ---- Go 构建阶段（口径与原单服务 Dockerfile 逐项一致）----
 # 五个二进制同一阶段编出：biz/readapi/proto/relay 用
 # CGO_ENABLED=0 go build -trimpath（静态、无 cgo、可移植）；
-# worker 额外 -tags nodynamic（WebP 编码器钉死纯 Go 后端，规格
-# §8，避免部署机恰好装有不同版本系统 libwebp 时行为漂移）。
+# worker/readapi/proto 额外 -tags nodynamic（WebP 编码器钉死纯 Go
+# 后端，规格 §8，避免部署机恰好装有不同版本系统 libwebp 时行为漂移；
+# readapi/proto 自批 16 nativewebp 并入 gen2brain 后同样链入编码器）。
 FROM golang:1.27-alpine AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/aetrix-biz ./cmd/biz \
- && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-readapi ./cmd/readapi \
- && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-proto ./cmd/proto \
+ && CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-readapi ./cmd/readapi \
+ && CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-proto ./cmd/proto \
  && CGO_ENABLED=0 go build -trimpath -tags nodynamic -o /out/aetrix-worker ./cmd/worker \
  && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-relay ./cmd/relay \
  && CGO_ENABLED=0 go build -trimpath -o /out/aetrix-conductor ./cmd/conductor

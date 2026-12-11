@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/yunhaiadmin/aetrix-go/internal/wsproto"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -17,10 +17,10 @@ import (
 // ConnectionManager（订阅 + 投递前新鲜度复验）、通知三端点。
 // 一起看 hub 在 watchtogether.go。
 
-const wsUnauthorizedCode = websocket.StatusPolicyViolation // 1008
+const wsUnauthorizedCode = wsproto.StatusPolicyViolation // 1008
 
 type wsConn struct {
-	c   *websocket.Conn
+	c   *wsproto.Conn
 	wmu sync.Mutex
 }
 
@@ -33,10 +33,10 @@ func (wc *wsConn) sendJSON(v any) error {
 	defer wc.wmu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return wc.c.Write(ctx, websocket.MessageText, b)
+	return wc.c.Write(ctx, wsproto.MessageText, b)
 }
 
-func (wc *wsConn) close(code websocket.StatusCode) {
+func (wc *wsConn) close(code wsproto.StatusCode) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = wc.c.Close(code, "")
@@ -365,7 +365,7 @@ func (s *Server) hWS(w http.ResponseWriter, r *http.Request, params map[string]s
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	c, err := wsproto.Accept(w, r)
 	if err != nil {
 		return
 	}
@@ -391,7 +391,7 @@ func (s *Server) hWS(w http.ResponseWriter, r *http.Request, params map[string]s
 		if err != nil {
 			return
 		}
-		if typ != websocket.MessageText {
+		if typ != wsproto.MessageText {
 			return
 		}
 		v, jerr := ParsePyJSON(data)
