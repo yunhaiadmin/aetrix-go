@@ -45,9 +45,6 @@ func IntSpec(lo, hi int64) Spec {
 func FloatSpec(lo, hi float64) Spec {
 	return Spec{Kind: "float", Lo: lo, Hi: hi, Places: -1}
 }
-func FloatPlacesSpec(lo, hi float64, places int) Spec {
-	return Spec{Kind: "float", Lo: lo, Hi: hi, Places: places}
-}
 func BoolSpec() Spec      { return Spec{Kind: "bool", Places: -1} }
 func BoolDigitSpec() Spec { return Spec{Kind: "bool", Style: "digit", Places: -1} }
 func StrSpec() Spec       { return Spec{Kind: "str", Places: -1} }

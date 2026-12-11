@@ -50,7 +50,7 @@ var (
 )
 
 func (s *Server) geoipValue(ctx context.Context, key, def string) string {
-	return webauth.PyStrip(s.cfg.GetString(ctx, key, def))
+	return strings.TrimSpace(s.cfg.GetString(ctx, key, def))
 }
 
 // geoipProvider 对齐 geoip.provider。
@@ -78,7 +78,7 @@ func (s *Server) geoipCacheTTL(ctx context.Context) time.Duration {
 
 // geoipLookup 对齐 geoip.lookup（带缓存）。
 func (s *Server) geoipLookup(ctx context.Context, ip string) geoipResult {
-	ip = webauth.PyStrip(ip)
+	ip = strings.TrimSpace(ip)
 	if ip == "" {
 		return geoipResult{Message: "没有 IP"}
 	}
@@ -173,7 +173,7 @@ func (s *Server) geoipFromTencent(ctx context.Context, ip string) geoipResult {
 		}
 	}
 	adInfo, _ := result["ad_info"].(map[string]any)
-	country := webauth.PyStrip(pyAnyStr(adInfo["nation"]))
+	country := strings.TrimSpace(pyAnyStr(adInfo["nation"]))
 	var parts []string
 	for _, k := range []string{"nation", "province", "city", "district"} {
 		p := adInfo[k]

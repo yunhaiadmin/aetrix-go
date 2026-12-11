@@ -149,10 +149,6 @@ func PyIntFromString(s string) (int64, bool) {
 	return n, true
 }
 
-// PyStrip 对齐 Python str.strip()（空白集近似：Go TrimSpace 的
-// Unicode 空白集与 Python 的 str.strip 集合基本一致）。
-func PyStrip(s string) string { return strings.TrimSpace(s) }
-
 // ---- JWT 解码（security.decode_token / python-jose HS256） ----
 
 // Decode 对齐 security.decode_token：三段式、header.alg 须为

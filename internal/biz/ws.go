@@ -356,7 +356,7 @@ func (s *Server) hWS(w http.ResponseWriter, r *http.Request, params map[string]s
 	}
 	raw := r.URL.Query().Get("token")
 	if raw == "" {
-		raw = webauth.PyStrip(strings.ReplaceAll(r.Header.Get("Authorization"), "Bearer", ""))
+		raw = strings.TrimSpace(strings.ReplaceAll(r.Header.Get("Authorization"), "Bearer", ""))
 	}
 	uid, snap, ok := s.authenticateWS(ctx, raw)
 	if !ok || uid != pathID {

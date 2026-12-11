@@ -52,7 +52,7 @@ func (s *Server) boolConfigWithEnv(ctx context.Context, q webauth.Querier, key s
 	if def {
 		defStr = "true"
 	}
-	return strings.ToLower(webauth.PyStrip(s.configWithEnv(ctx, q, key, defStr))) == "true"
+	return strings.ToLower(strings.TrimSpace(s.configWithEnv(ctx, q, key, defStr))) == "true"
 }
 
 // inviteEnabled 对齐 get_invite_config()["enabled"]（S2 只消费
@@ -735,7 +735,7 @@ func (s *Server) setSessionLock(ctx context.Context, user *fullUser, sessionID s
 // renameSession 对齐 rename_session：名称校验在拆 id 之前；
 // danmaku 支 int(raw) 解析失败抛 Python int() ValueError 原文案。
 func (s *Server) renameSession(ctx context.Context, user *fullUser, sessionID, displayName string) (*PyObj, error) {
-	name := truncRunes(webauth.PyStrip(displayName), 100)
+	name := truncRunes(strings.TrimSpace(displayName), 100)
 	if name == "" {
 		return nil, &pyValueError{msg: "名称不能为空"}
 	}
@@ -909,7 +909,7 @@ func (s *Server) applyPasswordChangeTx(ctx context.Context, q webauth.Querier, u
 
 // maskEmail 对齐 emby_portal.mask_email（码点切片）。
 func maskEmail(email string) string {
-	raw := webauth.PyStrip(email)
+	raw := strings.TrimSpace(email)
 	at := strings.Index(raw, "@")
 	if at < 0 {
 		return ""
@@ -964,7 +964,7 @@ func (s *Server) issueEmailCodeTx(ctx context.Context, q webauth.Querier, user *
 // verifyEmailCodeTx 对齐 _verify_email_code（不提交）：命中即
 // 在事务内标记 used_at（行对象赋值，调用方提交后生效）。
 func (s *Server) verifyEmailCodeTx(ctx context.Context, q webauth.Querier, user *fullUser, purpose, code string, targetEmail *string) (bool, error) {
-	code = webauth.PyStrip(code)
+	code = strings.TrimSpace(code)
 	if code == "" {
 		return false, nil
 	}

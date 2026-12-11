@@ -675,15 +675,6 @@ func (s *Store) MaxEmbeddedStreamIndex(ctx context.Context, q pgxQuerier, itemID
 	return *v, nil
 }
 
-func (s *Store) MaxStreamIndex(ctx context.Context, q pgxQuerier, itemID int64) (int, error) {
-	var v *int
-	err := q.QueryRow(ctx, `SELECT MAX(stream_index) FROM emby_media_streams WHERE item_id=$1`, itemID).Scan(&v)
-	if err != nil || v == nil {
-		return 0, err
-	}
-	return *v, nil
-}
-
 // LoadExternalSubtitles 对应 _load_external_subtitles：item_id → 外挂字幕路径集。
 func (s *Store) LoadExternalSubtitles(ctx context.Context, q pgxQuerier, itemIDs []int64) (map[int64]map[string]bool, error) {
 	out := map[int64]map[string]bool{}
@@ -1228,15 +1219,6 @@ func (s *Store) GuidHeldByOther(ctx context.Context, q pgxQuerier, guid string, 
 		return nil, err
 	}
 	return &id, nil
-}
-
-func (s *Store) ItemVisible(ctx context.Context, q pgxQuerier, id int64) (bool, error) {
-	var x int
-	err := q.QueryRow(ctx, `SELECT 1 FROM emby_items WHERE id=$1 AND deleted_at IS NULL`, id).Scan(&x)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 // ResolveMergedRoot 对应 _resolve_merged_series_root：沿 merged_into_id

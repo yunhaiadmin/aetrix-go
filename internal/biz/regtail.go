@@ -25,7 +25,7 @@ import (
 func normalizeRegistrationMode(raw *string) string {
 	v := ""
 	if raw != nil {
-		v = strings.ToLower(webauth.PyStrip(*raw))
+		v = strings.ToLower(strings.TrimSpace(*raw))
 	}
 	if v == "" {
 		return "open"
@@ -79,7 +79,7 @@ func (s *Server) registerRatelimit(ctx context.Context) (bool, int64, int64) {
 		values["register_ratelimit_enabled"] = v
 	}
 	if v, present := values["register_ratelimit_enabled"]; present {
-		enabled = strings.ToLower(webauth.PyStrip(v)) == "true"
+		enabled = strings.ToLower(strings.TrimSpace(v)) == "true"
 	}
 	if v, present := values["register_ratelimit_max"]; present {
 		if n, ok := webauth.PyIntFromString(v); ok {
@@ -133,7 +133,7 @@ func (s *Server) registerSuccessRatelimit(ctx context.Context) (int64, int64) {
 // ---- 注册渠道归因（register_channel） ----
 
 func registerChannelNormalize(value string) string {
-	v := strings.ToLower(webauth.PyStrip(value))
+	v := strings.ToLower(strings.TrimSpace(value))
 	switch v {
 	case "admin", "code", "invitation", "open":
 		return v
@@ -160,7 +160,7 @@ func registerChannelResolve(entry string, invitationApplied bool) string {
 // maskInviteCode 对齐 invitation._mask_invite_code（日志掩码，
 // 按码点计长）。
 func maskInviteCode(codeStr string) string {
-	s := webauth.PyStrip(codeStr)
+	s := strings.TrimSpace(codeStr)
 	if s == "" {
 		return ""
 	}
@@ -180,7 +180,7 @@ func (s *Server) applyInvitation(ctx context.Context, user *fullUser, inviteCode
 	if !s.inviteEnabled(ctx, nil) || inviteCode == "" {
 		return false
 	}
-	codeStr := strings.ToUpper(webauth.PyStrip(inviteCode))
+	codeStr := strings.ToUpper(strings.TrimSpace(inviteCode))
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false
@@ -215,14 +215,14 @@ func (s *Server) applyInvitation(ctx context.Context, user *fullUser, inviteCode
 	if expiresAt != nil && expiresAt.Before(now) {
 		return false
 	}
-	if whitelist != nil && webauth.PyStrip(*whitelist) != "" {
+	if whitelist != nil && strings.TrimSpace(*whitelist) != "" {
 		allowed := map[string]bool{}
 		for _, w := range strings.Split(*whitelist, ",") {
-			if t := webauth.PyStrip(w); t != "" {
+			if t := strings.TrimSpace(w); t != "" {
 				allowed[strings.ToLower(t)] = true
 			}
 		}
-		if !allowed[strings.ToLower(webauth.PyStrip(user.Username))] {
+		if !allowed[strings.ToLower(strings.TrimSpace(user.Username))] {
 			return false
 		}
 	}
@@ -295,7 +295,7 @@ var granter MembershipGranter = failingGranter{}
 // 语义 → Go 独立事务）：成功返回 true；任一业务拒绝/发放失败
 // 返回 false（注册端点静默记日志）。
 func (s *Server) claimTrialCode(ctx context.Context, codeStr string, claimer *fullUser) bool {
-	code := strings.ToUpper(webauth.PyStrip(codeStr))
+	code := strings.ToUpper(strings.TrimSpace(codeStr))
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false

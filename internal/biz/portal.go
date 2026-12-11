@@ -100,7 +100,7 @@ func (s *Server) hRegister(w http.ResponseWriter, r *http.Request, _ map[string]
 			return
 		}
 	}
-	username := webauth.PyStrip(vals["username"].(string))
+	username := strings.TrimSpace(vals["username"].(string))
 	if !usernameRe.MatchString(username) {
 		writeDetail(w, 400, "用户名只能包含字母、数字、下划线，长度 3-32 位")
 		return
@@ -135,7 +135,7 @@ func (s *Server) hRegister(w http.ResponseWriter, r *http.Request, _ map[string]
 	if raw, present := vals["email"]; present && raw != nil {
 		rawStr, _ := raw.(string)
 		if rawStr != "" {
-			stripped := webauth.PyStrip(rawStr)
+			stripped := strings.TrimSpace(rawStr)
 			if !strings.Contains(stripped, "@") {
 				writeDetail(w, 400, "邮箱格式不正确")
 				return
@@ -236,14 +236,14 @@ func (s *Server) hLogin(w http.ResponseWriter, r *http.Request, _ map[string]str
 	cfg := s.lockoutConfig(ctx)
 	if blocked, retry := s.lockout.Check("portal", reqUsername, ip, cfg); blocked {
 		s.recordEvent(ctx, loginEvent{
-			Username: webauth.PyStrip(reqUsername), IP: logIP, Agent: ua,
+			Username: strings.TrimSpace(reqUsername), IP: logIP, Agent: ua,
 			Success: false, Reason: "portal_login_failed",
 			Detail: fmt.Sprintf("登录失败次数过多，已临时锁定（%ds）", retry),
 		})
 		writeDetail(w, 429, "登录失败次数过多，请稍后再试")
 		return
 	}
-	user := s.fullUserByUsernameOpt(ctx, webauth.PyStrip(reqUsername))
+	user := s.fullUserByUsernameOpt(ctx, strings.TrimSpace(reqUsername))
 	passwordOK := false
 	if user == nil {
 		webauth.VerifyPassword(reqPassword, webauth.DummyPasswordHash)
@@ -257,7 +257,7 @@ func (s *Server) hLogin(w http.ResponseWriter, r *http.Request, _ map[string]str
 			uid = &user.ID
 		}
 		s.recordEvent(ctx, loginEvent{
-			UserID: uid, Username: webauth.PyStrip(reqUsername), IP: logIP, Agent: ua,
+			UserID: uid, Username: strings.TrimSpace(reqUsername), IP: logIP, Agent: ua,
 			Success: false, Reason: "portal_login_failed", Detail: "用户名或密码错误",
 		})
 		writeDetail(w, 401, "用户名或密码错误")
@@ -281,7 +281,7 @@ func (s *Server) hLogin(w http.ResponseWriter, r *http.Request, _ map[string]str
 		if raw, present := vals["totp_code"]; present && raw != nil {
 			code, _ = raw.(string)
 		}
-		code = webauth.PyStrip(code)
+		code = strings.TrimSpace(code)
 		if code == "" {
 			s.lockout.RecordFailure("portal", reqUsername, ip, cfg)
 			s.recordEvent(ctx, loginEvent{
@@ -530,7 +530,7 @@ func (s *Server) hLogout(w http.ResponseWriter, r *http.Request, _ map[string]st
 	auth := r.Header.Get("Authorization")
 	token := ""
 	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		token = webauth.PyStrip(auth[7:])
+		token = strings.TrimSpace(auth[7:])
 	}
 	if payload := s.jwtDecode(token, "access"); payload != nil {
 		if jti, _ := payload["jti"].(string); jti != "" {
@@ -613,7 +613,7 @@ func (s *Server) hLoginFactors(w http.ResponseWriter, r *http.Request, _ map[str
 		return
 	}
 	out := newPyObj()
-	user := s.fullUserByUsernameOpt(ctx, webauth.PyStrip(username))
+	user := s.fullUserByUsernameOpt(ctx, strings.TrimSpace(username))
 	if user == nil {
 		out.Set("totp_required", false)
 		out.Set("passkey_available", false)
@@ -653,7 +653,7 @@ func (s *Server) hPasskeyLoginOptions(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	username, _ := vals["username"].(string)
-	user := s.fullUserByUsernameOpt(ctx, webauth.PyStrip(username))
+	user := s.fullUserByUsernameOpt(ctx, strings.TrimSpace(username))
 	if user == nil || !user.IsActive {
 		writeDetail(w, 400, "该账号尚未绑定 Passkey")
 		return
@@ -691,14 +691,14 @@ func (s *Server) hPasskeyLoginVerify(w http.ResponseWriter, r *http.Request, _ m
 	username, _ := vals["username"].(string)
 	logIP := s.authlogClientIP(r)
 	ua := requestUserAgent(r)
-	user := s.fullUserByUsernameOpt(ctx, webauth.PyStrip(username))
+	user := s.fullUserByUsernameOpt(ctx, strings.TrimSpace(username))
 	if user == nil || !user.IsActive {
 		var uid *int64
 		if user != nil {
 			uid = &user.ID
 		}
 		s.recordEvent(ctx, loginEvent{
-			UserID: uid, Username: webauth.PyStrip(username), IP: logIP, Agent: ua,
+			UserID: uid, Username: strings.TrimSpace(username), IP: logIP, Agent: ua,
 			Success: false, Reason: "portal_login_failed",
 			Detail: "Passkey 登录：用户不存在或已禁用",
 		})
@@ -909,7 +909,7 @@ func (s *Server) guardChangeEmailPassword(w http.ResponseWriter, r *http.Request
 // 返回 strip 后的新邮箱；失败已写响应回 ""。
 func (s *Server) validateNewRecoveryEmail(w http.ResponseWriter, r *http.Request, user *fullUser, rawEmail string) string {
 	ctx := r.Context()
-	newEmail := webauth.PyStrip(rawEmail)
+	newEmail := strings.TrimSpace(rawEmail)
 	if !strings.Contains(newEmail, "@") {
 		writeDetail(w, 400, "邮箱格式不正确")
 		return ""
@@ -1205,7 +1205,7 @@ func (s *Server) hPasswordResetRequest(w http.ResponseWriter, r *http.Request, _
 		writeDetail(w, 429, "尝试过于频繁，请稍后再试")
 		return
 	}
-	identifier := webauth.PyStrip(vals["identifier"].(string))
+	identifier := strings.TrimSpace(vals["identifier"].(string))
 	user := s.fullUserByUsernameOpt(ctx, identifier)
 	if user == nil {
 		if ids, err := s.findUserIDsByUsernameCI(ctx, s.pool, identifier, false, nil); err == nil && len(ids) > 0 {
@@ -1320,7 +1320,7 @@ func (s *Server) hPasswordResetConfirm(w http.ResponseWriter, r *http.Request, _
 	if !ok {
 		return
 	}
-	token := webauth.PyStrip(vals["token"].(string))
+	token := strings.TrimSpace(vals["token"].(string))
 	newPassword, _ := vals["new_password"].(string)
 	// 新密码 8–64 字节（集中校验 checkPasswordBytes，与改密处
 	// 同一口径；原内联 len() 校验已收敛进 helper）。

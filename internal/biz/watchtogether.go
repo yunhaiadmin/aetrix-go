@@ -6,8 +6,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件是 watch_together.py 的移植（G1）：一起看房间 hub。
@@ -549,7 +547,7 @@ func (h *watchTogetherHub) createRoom(ctx context.Context, wc *wsConn, userID in
 }
 
 func (h *watchTogetherHub) joinRoom(ctx context.Context, wc *wsConn, userID int64, rawCode string) (*PyObj, error) {
-	code := strings.ToUpper(webauth.PyStrip(rawCode))
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	room := h.store.get(code)
 	if room == nil {
 		return nil, &watchError{"room_not_found", wtMsgRoomNotFound}
@@ -731,7 +729,7 @@ func pyMsgFloat(obj *PyObj, key string) (float64, bool) {
 		}
 		return 0, true
 	case string:
-		f, err := strconv.ParseFloat(webauth.PyStrip(t), 64)
+		f, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
 		if err != nil {
 			return 0, false
 		}
@@ -969,7 +967,7 @@ func viewCreatedAt(v *PyObj) float64 {
 }
 
 func (h *watchTogetherHub) getRoomAdmin(rawCode string) *PyObj {
-	code := strings.ToUpper(webauth.PyStrip(rawCode))
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	room := h.store.get(code)
 	if room == nil {
 		return nil
@@ -980,7 +978,7 @@ func (h *watchTogetherHub) getRoomAdmin(rawCode string) *PyObj {
 }
 
 func (h *watchTogetherHub) forceCloseRoom(rawCode string) *PyObj {
-	code := strings.ToUpper(webauth.PyStrip(rawCode))
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	room := h.store.get(code)
 	if room == nil {
 		return nil
