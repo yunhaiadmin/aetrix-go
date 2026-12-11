@@ -623,7 +623,7 @@ func (s *Server) finishAudioTranscodeJob(job *audioTranscodeJob, err error, stag
 	delete(audioTranscodeJobs, job.fingerprint)
 	audioTranscodeJobsMu.Unlock()
 	if err != nil {
-		s.log.Info("audio_transcode failed", "fingerprint", job.fingerprint, "stage", stage, "ms", job.finishedMs, "error", err.Error())
+		s.log.Error("audio_transcode failed", "fingerprint", job.fingerprint, "stage", stage, "ms", job.finishedMs, "error", err.Error())
 	}
 }
 

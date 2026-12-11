@@ -118,7 +118,7 @@ type Server struct {
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
 func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
-	log := slog.Default().With("service", "proto")
+	log := slog.Default() // service 字段由 logging.Setup 注入默认 logger（批 12a，不重复加）
 	redisMini, err := workers.RedisFromURL(cfg.Get("REDIS_URL", ""))
 	if err != nil {
 		log.Warn("redis url invalid, scan bridge disabled", "error", err)
@@ -402,7 +402,7 @@ func (s *Server) Handler() http.Handler {
 				return httpx.IsAuthenticatedRequest([]byte(jwtSecretRaw(s.cfg)), r)
 			},
 		}, httpx.ForegroundActivity(foregroundWriter(s.cfg),
-			httpx.RequestTiming(httpx.BodyLimit(bodyLimitRawMB(s.cfg),
+			httpx.RequestTiming(httpx.AccessLog(s.log, httpx.BodyLimit(bodyLimitRawMB(s.cfg),
 				httpx.SecurityHeaders(s.wrapS7Mangled(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					// 去尾斜杠口径与 readapi 一致（见包注释）。
 					if len(r.URL.Path) > 1 {
@@ -412,7 +412,7 @@ func (s *Server) Handler() http.Handler {
 						}
 					}
 					mux.ServeHTTP(w, r)
-				})))))))))
+				}))))))))))
 }
 
 // corsRawOrigins 取 CORS_ORIGINS 配置原值（config 已合并 .env 文件

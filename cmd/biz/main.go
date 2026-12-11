@@ -14,7 +14,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,6 +26,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/biz"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 )
 
 func envInt(raw string, def int) int {
@@ -37,8 +37,7 @@ func envInt(raw string, def int) int {
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	log := slog.Default().With("service", "biz")
+	log := logging.Setup("biz")
 
 	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
 	if err != nil {

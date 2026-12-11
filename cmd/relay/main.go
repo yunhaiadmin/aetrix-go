@@ -26,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,6 +37,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 	"github.com/yunhaiadmin/aetrix-go/internal/relay"
 )
 
@@ -104,8 +104,7 @@ func forwardHeaders(r *http.Request) http.Header {
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	log := slog.Default().With("service", "relay")
+	log := logging.Setup("relay")
 
 	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
 	if err != nil {
@@ -187,10 +186,10 @@ func main() {
 	})
 
 	addr := cfg.Get("RELAY_GO_ADDR", ":18081")
-	// request_id 入口中间件（批 1 观测先行）：流面请求也生成/沿用
-	// X-Request-Id 并写回响应头；relay 本身无 slog 请求日志，id
-	// 先随响应头出站，供下游（conductor/客户端）关联。
-	srv := &http.Server{Addr: addr, Handler: httpx.RequestID(mux), ReadHeaderTimeout: 10 * time.Second}
+	// request_id 入口中间件（批 1）+ access log / 慢请求打点
+	// （批 12a）：取流成功行 Debug、失败 Warn/Error，慢取流另有
+	// RequestTiming 的慢请求 Warn；query 永不进日志。
+	srv := &http.Server{Addr: addr, Handler: httpx.RequestID(httpx.AccessLog(log, httpx.RequestTiming(mux))), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {

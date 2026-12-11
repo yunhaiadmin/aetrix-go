@@ -10,7 +10,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
@@ -23,6 +22,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
+	"github.com/yunhaiadmin/aetrix-go/internal/logging"
 	"github.com/yunhaiadmin/aetrix-go/internal/metasources"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
@@ -87,8 +87,7 @@ func runnerPool(ctx context.Context, dbURL string, cfg *config.Config, name stri
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	log := slog.Default().With("service", "worker")
+	log := logging.Setup("worker")
 
 	cfg, err := config.Load(os.Getenv("AETRIX_GO_ENV_FILE"))
 	if err != nil {

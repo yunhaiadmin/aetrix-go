@@ -120,7 +120,7 @@ func (s *Server) PrefetchInternalHandler() http.HandlerFunc {
 		anchorMount, _ := s.resolveAnchorMount(ctx, it, anchor)
 		target, rerr := s.resolvePlayTarget(ctx, filePath, anchorMount)
 		if rerr != nil {
-			s.log.Info("prefetch resolve failed", "item_id", req.ItemID, "error", rerr)
+			s.log.Warn("prefetch resolve failed", "item_id", req.ItemID, "error", rerr)
 			writeJSON(http.StatusOK, prefetchInternalResponse{Reason: "resolve_failed"})
 			return
 		}

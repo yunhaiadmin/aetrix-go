@@ -101,7 +101,7 @@ func quotaIntPtr(v any) *int64 {
 // 空转），轻量壳下行为与完整 Server 一致。绑定行不存在回
 // error，调用方逐行降级。
 func BindingAboutQuota(ctx context.Context, pool *pgxpool.Pool, secretKey string, bindingID int64) (*DriveQuota, error) {
-	log := slog.Default().With("service", "proto")
+	log := slog.Default()
 	srv := &Server{pool: pool, log: log}
 	srv.s7 = &s7Fields{creds: mountcreds.FromEnv(secretKey, os.Getenv, log)}
 	var b byosBinding

@@ -590,7 +590,7 @@ func (e *Env) MarkFailed(ctx context.Context, itemID int64, attempts int, token,
 		e.Log.Warn("补全记失败异常", slog.Int64("id", itemID), slog.Any("err", err))
 		return "skip"
 	}
-	e.Log.Info("补全失败待重试", slog.Int64("id", itemID), slog.Int("attempts", attempts), slog.Int("backoff_sec", backoff))
+	e.Log.Warn("补全失败待重试", slog.Int64("id", itemID), slog.Int("attempts", attempts), slog.Int("backoff_sec", backoff))
 	return "retry"
 }
 

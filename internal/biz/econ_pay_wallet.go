@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
@@ -580,16 +581,27 @@ func (s *Server) hTopupNotifyCrypto(w http.ResponseWriter, r *http.Request, _ ma
 func (s *Server) topupNotifyHandle(w http.ResponseWriter, r *http.Request, key string, viaCrypto bool) {
 	ctx := r.Context()
 	raw := collectNotifyParams(r)
+	orderID := safeOrderID(raw["out_trade_no"])
+	s.paymentLog(ctx, slog.LevelInfo, "充值回调到达",
+		"order_id", orderID, "trade_status", raw["trade_status"],
+		"via_crypto", viaCrypto)
 	if key == "" {
+		s.paymentLog(ctx, slog.LevelError, "充值回调拒绝：支付未配置",
+			"order_id", orderID, "via_crypto", viaCrypto)
 		writePlain(w, "fail")
 		return
 	}
 	if !yipayVerify(raw, key) {
+		s.paymentLog(ctx, slog.LevelWarn, "充值回调验签失败",
+			"order_id", orderID, "via_crypto", viaCrypto)
 		writePlain(w, "fail")
 		return
 	}
 	tradeStatus := raw["trade_status"]
 	if tradeStatus != "TRADE_SUCCESS" && tradeStatus != "TRADE_FINISHED" {
+		s.paymentLog(ctx, slog.LevelInfo, "充值回调非成功状态，忽略",
+			"order_id", orderID, "trade_status", tradeStatus,
+			"via_crypto", viaCrypto)
 		writePlain(w, "success")
 		return
 	}
@@ -613,14 +625,28 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 	outTradeNo := raw["out_trade_no"]
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调开事务失败",
+			"order_id", safeOrderID(outTradeNo), "via_crypto", viaCrypto,
+			"error", err)
 		return "fail", nil
 	}
 	defer tx.Rollback(ctx)
 	order, err := s.topupOrderByNo(ctx, tx, outTradeNo)
-	if err != nil || order == nil {
+	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调订单查询失败",
+			"order_id", safeOrderID(outTradeNo), "via_crypto", viaCrypto,
+			"error", err)
+		return "fail", nil
+	}
+	if order == nil {
+		s.paymentLog(ctx, slog.LevelWarn, "充值回调订单不存在",
+			"order_id", safeOrderID(outTradeNo), "via_crypto", viaCrypto)
 		return "fail", nil
 	}
 	if isCryptoPayMethod(order.PaymentMethod) != viaCrypto {
+		s.paymentLog(ctx, slog.LevelWarn, "充值回调通道不符拒绝入账",
+			"order_id", order.OrderNo, "user_id", order.UserID,
+			"payment_method", order.PaymentMethod, "via_crypto", viaCrypto)
 		return "fail", nil
 	}
 	expected := fenToYuanText(order.AmountCnyFen)
@@ -628,17 +654,20 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 	// 不得跳过金额校验照常发货。
 	reported := notifyAmount(raw["money"])
 	if reported == nil {
-		s.log.Error("充值回调缺金额拒绝入账",
+		s.paymentLog(ctx, slog.LevelError, "充值回调缺金额拒绝入账",
 			"order_no", order.OrderNo, "user_id", order.UserID)
 		return "fail", nil
 	}
 	if *reported != expected {
-		s.log.Warn("充值回调金额不符拒绝入账",
+		s.paymentLog(ctx, slog.LevelWarn, "充值回调金额不符拒绝入账",
 			"order_no", order.OrderNo, "user_id", order.UserID,
 			"expected", expected, "reported", *reported)
 		return "fail", nil
 	}
 	if order.Status == "paid" || order.Status == "refunded" || order.Status == "closed" {
+		s.paymentLog(ctx, slog.LevelInfo, "充值回调重复到达（订单已处理）",
+			"order_id", order.OrderNo, "user_id", order.UserID,
+			"status", order.Status)
 		return "success", nil
 	}
 	now := shanghaiNowNaive()
@@ -647,9 +676,13 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		 WHERE id = $1 AND status NOT IN ('paid', 'refunded', 'closed')`,
 		order.ID, now)
 	if err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调抢单失败",
+			"order_id", order.OrderNo, "user_id", order.UserID, "error", err)
 		return "fail", nil
 	}
 	if tag.RowsAffected() == 0 {
+		s.paymentLog(ctx, slog.LevelInfo, "充值回调并发重复（他路已入账）",
+			"order_id", order.OrderNo, "user_id", order.UserID)
 		return "success", nil
 	}
 	tradeNo := raw["trade_no"]
@@ -660,12 +693,21 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 	if _, err := tx.Exec(ctx,
 		`UPDATE wallet_topup_orders SET trade_no = $2 WHERE id = $1`,
 		order.ID, tradePtr); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调写交易号失败",
+			"order_id", order.OrderNo, "user_id", order.UserID, "error", err)
 		return "fail", nil
 	}
 	var userExists bool
 	if err := tx.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`,
-		order.UserID).Scan(&userExists); err != nil || !userExists {
+		order.UserID).Scan(&userExists); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调用户查询失败",
+			"order_id", order.OrderNo, "user_id", order.UserID, "error", err)
+		return "fail", nil
+	}
+	if !userExists {
+		s.paymentLog(ctx, slog.LevelError, "充值回调用户不存在拒绝入账",
+			"order_id", order.OrderNo, "user_id", order.UserID)
 		return "fail", nil
 	}
 	creditText := fenToYuanText(order.CreditUsdFen)
@@ -673,6 +715,9 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 	note := "在线充值"
 	if _, _, err := s.walletCreditFull(ctx, tx, order.UserID, creditText,
 		"recharge", &refID, &note, nil, order.OrderNo); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调本金入账失败",
+			"order_id", order.OrderNo, "user_id", order.UserID,
+			"credit_usd_fen", order.CreditUsdFen, "error", err)
 		return "fail", nil
 	}
 	// 赠金按订单快照发（与本金同事务：同成同败；独立流水
@@ -685,6 +730,9 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		if _, _, err := s.walletCreditFull(ctx, tx, order.UserID, bonusText,
 			"topup_bonus", &refID, &bonusNote, nil,
 			topupBonusIdemKey(order.OrderNo)); err != nil {
+			s.paymentLog(ctx, slog.LevelError, "充值回调赠金入账失败",
+				"order_id", order.OrderNo, "user_id", order.UserID,
+				"bonus_usd_fen", order.BonusUsdFen, "error", err)
 			return "fail", nil
 		}
 	}
@@ -707,6 +755,8 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		Content:   arriveText,
 	}}
 	if _, err := tx.Exec(ctx, `SAVEPOINT sp_topup_rebate`); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调返利保存点失败",
+			"order_id", order.OrderNo, "user_id", order.UserID, "error", err)
 		return "fail", nil
 	}
 	paidText := fenToYuanText(order.AmountUsdFen)
@@ -746,8 +796,15 @@ func (s *Server) topupNotifyCore(ctx context.Context, raw map[string]string, via
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
+		s.paymentLog(ctx, slog.LevelError, "充值回调提交失败",
+			"order_id", order.OrderNo, "user_id", order.UserID, "error", err)
 		return "fail", nil
 	}
+	s.paymentLog(ctx, slog.LevelInfo, "充值回调入账完成",
+		"order_id", order.OrderNo, "user_id", order.UserID,
+		"payment_method", order.PaymentMethod,
+		"credit_usd_fen", order.CreditUsdFen,
+		"bonus_usd_fen", order.BonusUsdFen)
 	return "success", pending
 }
 
