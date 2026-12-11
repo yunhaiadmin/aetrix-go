@@ -26,6 +26,9 @@ package proto
 //     ffmpeg 边转边写分片、播放列表随之生长；同一音频只转一次，
 //     转完落磁盘缓存（指纹命中直接复用），缓存超 5GiB 时淘汰最旧
 //     的已完成项。转码会话记日志（触发原因、音频编解码 in/out、耗时）。
+//     同时运行的 ffmpeg 任务数有界（web_audio_transcode_max_concurrent
+//     配置、缺省按核数夹 2–4），超限排队、播放列表回既有 503
+//     「转码准备中」重试。
 
 import (
 	"bytes"
@@ -38,6 +41,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -494,6 +498,123 @@ func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, 
 	return job, dir, nil
 }
 
+// ---- 并发闸 -----------------------------------------------------------------
+//
+// audioTranscodeGate 是 ffmpeg 并发闸（工程攻坚批 7）：同时运行的
+// 转码任务数有界，超限任务排队等待。排队期间播放列表请求走既有
+// 口径——等首分片 20 秒、超时 503「转码准备中，请稍后重试」前端
+// 重试，不新增用户可见错误。limit 可热调：每个任务启动时现读
+// 配置（web_audio_transcode_max_concurrent），调大立即放行排队者，
+// 调小不打断在跑任务、只收紧后续放行。队列本身也有界，满了新
+// 任务直接失败（与 ffmpeg 失败同形 502，前端走既有回落），不无
+// 限堆积等待 goroutine。
+type audioTranscodeGate struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	running int
+	waiting int
+	limit   int
+}
+
+func newAudioTranscodeGate(limit int) *audioTranscodeGate {
+	g := &audioTranscodeGate{limit: limit}
+	g.cond = sync.NewCond(&g.mu)
+	return g
+}
+
+// acquire 取得一个运行名额：未满立即返回 true；已满排队等待，
+// 等待者数达到 maxWaiting 时立即返回 false（队列满）。
+func (g *audioTranscodeGate) acquire(maxWaiting int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running < g.limit {
+		g.running++
+		return true
+	}
+	if g.waiting >= maxWaiting {
+		return false
+	}
+	g.waiting++
+	for g.running >= g.limit {
+		g.cond.Wait()
+	}
+	g.waiting--
+	g.running++
+	return true
+}
+
+func (g *audioTranscodeGate) release() {
+	g.mu.Lock()
+	g.running--
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *audioTranscodeGate) setLimit(limit int) {
+	g.mu.Lock()
+	g.limit = limit
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *audioTranscodeGate) waitingCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.waiting
+}
+
+// audioTranscodeMaxWaiting 是排队等待的任务数上限（distinct 条目
+// 才各占一席，同条目在 ensureAudioTranscodeJob 已去重）。
+const audioTranscodeMaxWaiting = 64
+
+// audioTranscodeMaxConcurrentCap 是配置并发数的硬上限，防误填
+// 大数把闸架空。
+const audioTranscodeMaxConcurrentCap = 32
+
+// audioTranscodeDefaultMaxConcurrent 是未配置时的缺省并发：核数
+// 一半、夹在 2–4（计划口径）。ffmpeg 只转音频＋视频复制，CPU
+// 不重，主要成本是上游读带宽，4 路足够覆盖正常并发点播。
+func audioTranscodeDefaultMaxConcurrent() int {
+	n := runtime.NumCPU() / 2
+	if n < 2 {
+		n = 2
+	}
+	if n > 4 {
+		n = 4
+	}
+	return n
+}
+
+// parseAudioTranscodeMaxConcurrent 解析配置值：缺失/空/非法/非正
+// 回缺省，合法值夹到硬上限。
+func parseAudioTranscodeMaxConcurrent(raw string, found bool) int {
+	if !found {
+		return audioTranscodeDefaultMaxConcurrent()
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return audioTranscodeDefaultMaxConcurrent()
+	}
+	if n > audioTranscodeMaxConcurrentCap {
+		n = audioTranscodeMaxConcurrentCap
+	}
+	return n
+}
+
+// audioTranscodeGateInst 是全进程唯一的转码并发闸（proto 单进程
+// 服务全部转码请求）。
+var audioTranscodeGateInst = newAudioTranscodeGate(audioTranscodeDefaultMaxConcurrent())
+
+// audioTranscodeMaxConcurrent 现读配置的并发上限（热读，与
+// web_audio_transcode_enabled 同族；无库连接时回缺省）。
+func (s *Server) audioTranscodeMaxConcurrent(ctx context.Context) int {
+	if s == nil || s.pool == nil {
+		return audioTranscodeDefaultMaxConcurrent()
+	}
+	raw, found := s.gateConfigValue(ctx, "web_audio_transcode_max_concurrent")
+	return parseAudioTranscodeMaxConcurrent(raw, found)
+}
+
 func (s *Server) finishAudioTranscodeJob(job *audioTranscodeJob, err error, stage string) {
 	audioTranscodeJobsMu.Lock()
 	job.done = true
@@ -522,6 +643,17 @@ func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, aud
 		s.finishAudioTranscodeJob(job, err, "ffmpeg-missing")
 		return
 	}
+	// 并发闸：超限排队（播放列表侧走既有 503「转码准备中」重试），
+	// 队列满才失败。名额在解析输入前取得，上游解析与 ffmpeg 一并
+	// 有界；排队时长不吃 30 分钟任务时限（runCtx 在取得名额后建）。
+	audioTranscodeGateInst.setLimit(s.audioTranscodeMaxConcurrent(ctx))
+	queueStart := time.Now()
+	if !audioTranscodeGateInst.acquire(audioTranscodeMaxWaiting) {
+		s.finishAudioTranscodeJob(job, fmt.Errorf("转码排队已满，请稍后重试"), "queue-full")
+		return
+	}
+	defer audioTranscodeGateInst.release()
+	queueMs := time.Since(queueStart).Milliseconds()
 	// 输入解析与直放同源（playTargetFor：锚挂载 + 解析缓存 + 打点）。
 	var userID *int64
 	target, ge := s.playTargetFor(ctx, userID, it, "")
@@ -589,7 +721,7 @@ func (s *Server) runAudioTranscodeJob(ctx context.Context, it *readapi.Item, aud
 	delete(audioTranscodeJobs, job.fingerprint)
 	audioTranscodeJobsMu.Unlock()
 	s.log.Info("audio_transcode done", "guid", it.GUID, "audio_stream_index", audioStreamIndex,
-		"audio_in", job.audioIn, "audio_out", "aac", "ms", ms)
+		"audio_in", job.audioIn, "audio_out", "aac", "ms", ms, "queue_ms", queueMs)
 }
 
 // audioTranscodeVideoCodec 取第一条视频轨的实际编码（分片容器决策
