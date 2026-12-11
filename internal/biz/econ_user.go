@@ -1124,6 +1124,10 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 	out.Set("enabled", cfg.Enabled && ((gateway != "" && pid != "" && key != "") || cryptoOK))
 	out.Set("usd2cny", rate)
 	out.Set("fee_rate", cfg.TopupFeePct)
+	// 充值赠金：只下发当前生效百分比（期外/关闭为 0，前端据此
+	// 显隐活动标识）与展示文案（{pct} 由前端替换为生效值）。
+	out.Set("bonus_pct", topupBonusActivePct(cfg, shanghaiNowNaive()))
+	out.Set("bonus_label", cfg.TopupBonusLabel)
 	out.Set("min_usd_fen", cfg.MinTopupAmount)
 	out.Set("max_usd_fen", cfg.TopupMaxAmount)
 	out.Set("min_usd", fenToUSDText(cfg.MinTopupAmount))
@@ -1366,15 +1370,21 @@ func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 	ctx := r.Context()
+	if err := s.ensureTopupBonusColumns(ctx); err != nil {
+		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
 	var orderNo, status, method *string
-	var usdFen, cnyFen, creditFen int64
+	var usdFen, cnyFen, creditFen, bonusPct, bonusFen int64
 	var paidAt, createdAt *time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT order_no, status, amount_usd_fen, amount_cny_fen,
-		        credit_usd_fen, payment_method, paid_at, created_at
+		        credit_usd_fen, COALESCE(bonus_pct_snapshot, 0),
+		        COALESCE(bonus_usd_fen, 0), payment_method, paid_at, created_at
 		 FROM wallet_topup_orders WHERE order_no = $1 AND user_id = $2`,
 		params["order_no"], u.ID).
-		Scan(&orderNo, &status, &usdFen, &cnyFen, &creditFen, &method, &paidAt, &createdAt)
+		Scan(&orderNo, &status, &usdFen, &cnyFen, &creditFen,
+			&bonusPct, &bonusFen, &method, &paidAt, &createdAt)
 	if err == pgx.ErrNoRows {
 		writeDetail(w, http.StatusNotFound, "订单不存在")
 		return
@@ -1397,6 +1407,9 @@ func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, param
 	out.Set("amount_cny_fen", cnyFen)
 	out.Set("credit_usd", fenText(creditFen))
 	out.Set("credit_usd_fen", creditFen)
+	out.Set("bonus_pct", bonusPct)
+	out.Set("bonus_usd", fenText(bonusFen))
+	out.Set("bonus_usd_fen", bonusFen)
 	out.Set("payment_method", strPtrOrNil(method))
 	out.Set("paid_at", pyISOPtr(paidAt))
 	out.Set("created_at", pyISOPtr(createdAt))

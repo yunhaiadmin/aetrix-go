@@ -187,6 +187,10 @@ const GROUPS: Group[] = [
       // 无库行时按代码默认生效（开/$10/0/5%/不限/分档·门槛$50·二档1%/$0.30/开/关，见钱包管理页）
       { key: 'wallet_min_topup_amount', label: '最低充值额（美分）', type: 'int', suffix: '美分', hint: '默认 100 ＝ $1，在线充值（批 3）用' },
       { key: 'wallet_topup_fee_pct', label: '充值手续费比例（%）', type: 'int', suffix: '%', hint: '默认 0' },
+      { key: 'wallet_topup_bonus_pct', label: '充值赠金比例（%）', type: 'int', suffix: '%', hint: '默认 0 ＝ 关闭；活动期下单按此比例多送余额（下单快照）' },
+      { key: 'wallet_topup_bonus_start', label: '赠金活动开始', type: 'str', hint: '上海时间，如 2026-12-11 00:00:00；留空不限开始' },
+      { key: 'wallet_topup_bonus_end', label: '赠金活动结束', type: 'str', hint: '上海时间，如 2026-12-13 00:00:00（到点即停）；留空不限结束' },
+      { key: 'wallet_topup_bonus_label', label: '赠金展示文案', type: 'str', hint: '如 双十二 · 充值送 {pct}% 赠金（{pct} 自动替换比例）；留空用默认文案' },
       { key: 'wallet_topup_cny_rate', label: '充值汇率（人民币/美元）', type: 'str', hint: '手填价：自动抓市场价失败时的兜底；开启下方强制覆盖后以此为准。默认 7.2' },
       { key: 'wallet_topup_rate_buffer_pct', label: '汇率缓冲（%）', type: 'int', suffix: '%', hint: '生效汇率 ＝ 市场价 ×（1＋缓冲%），默认 2' },
       { key: 'wallet_topup_max_amount', label: '单笔充值上限（美分）', type: 'int', suffix: '美分', hint: '默认 7000 ＝ $70，0 为不限；法币单笔上限，下单接口同样拦截' },

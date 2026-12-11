@@ -44,7 +44,8 @@ func walletInsufficientErr() *walletErr {
 var errWalletTxDead = errors.New("wallet apply: tx rolled back on idempotency conflict")
 
 var ledgerKinds = map[string]bool{
-	"recharge": true, "admin_adjust": true, "gift_code": true,
+	"recharge": true, "topup_bonus": true, "admin_adjust": true,
+	"gift_code":        true,
 	"gift_code_refund": true, "rebate": true, "subscription_purchase": true,
 	"traffic_purchase": true, "refund": true, "rebate_reversal": true,
 	"pool_reward": true, "team_purchase": true,
