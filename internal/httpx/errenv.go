@@ -17,8 +17,9 @@ import (
 // 以后前端迁到读 code/message 后，detail 才可退役。request_id
 // 与 X-Request-Id 响应头、服务端日志同值，用户报障时拿它定位。
 //
-// 非 5xx 本批不动：401 统一信封与 422 validation_failed 属批 11c，
-// Emby 协议面 4xx 形状有第三方客户端依赖。
+// 非 5xx：401 unauthorized 与 422 validation_failed 由 biz 面
+// writeDetail 套信封（批 11c）；httpx.WriteDetail 本身仍只套
+// 5xx——proto/readapi 协议面 4xx 形状有第三方客户端依赖，不动。
 //
 // 码表口径：小写蛇形、只增不改名（改名等于删码）；钱包面既有
 // bad_rate / bad_idempotency_key 等 4xx 码不在本表内、原样保留，
@@ -26,14 +27,16 @@ import (
 // 调用方用 WriteError 传具体码；DefaultCodeFor 只是存量含糊文案
 // 的兜底分类，不是终点。
 const (
-	CodeInternalError   = "internal_error"   // 未分类的服务端失败（兜底）
-	CodeQueryFailed     = "query_failed"     // 读查询失败
-	CodeSaveFailed      = "save_failed"      // 写库/保存失败
-	CodeOperationFailed = "operation_failed" // 操作执行失败（未细分）
-	CodeServiceBusy     = "service_busy"     // 过载/繁忙，可重试
-	CodeDBUnavailable   = "db_unavailable"   // 数据库不可用
-	CodeTxCommitFailed  = "tx_commit_failed" // 事务提交失败
-	CodeUpstreamFailed  = "upstream_failed"  // 上游服务（TMDB/网盘/支付网关等）失败
+	CodeInternalError    = "internal_error"    // 未分类的服务端失败（兜底）
+	CodeQueryFailed      = "query_failed"      // 读查询失败
+	CodeSaveFailed       = "save_failed"       // 写库/保存失败
+	CodeOperationFailed  = "operation_failed"  // 操作执行失败（未细分）
+	CodeServiceBusy      = "service_busy"      // 过载/繁忙，可重试
+	CodeDBUnavailable    = "db_unavailable"    // 数据库不可用
+	CodeTxCommitFailed   = "tx_commit_failed"  // 事务提交失败
+	CodeUpstreamFailed   = "upstream_failed"   // 上游服务（TMDB/网盘/支付网关等）失败
+	CodeUnauthorized     = "unauthorized"      // 401 未登录/凭证无效（biz 面）
+	CodeValidationFailed = "validation_failed" // 422 参数校验失败（biz 面）
 )
 
 // DefaultCodeFor 给存量含糊 500 文案一个兜底分类码；非 5xx 返回

@@ -120,7 +120,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_user_lookup_failed")
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
@@ -153,7 +153,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	replay := func(log *trafficLogRow) {
 		summary, err := s.trafficUsageSummary(ctx, full, now)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "traffic_exchange_replay_summary_failed")
 			return
 		}
 		out := newPyObj()
@@ -165,7 +165,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	existing, err := s.trafficLogByKey(ctx, s.pool, key)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_traffic_log_by_key_failed")
 		return
 	}
 	if existing != nil {
@@ -179,7 +179,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	quota, err := s.quotaBytesFor(ctx, full)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_quota_bytes_for_failed")
 		return
 	}
 	if quota == nil {
@@ -208,18 +208,18 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	credited := *quota * pct / 100
 	periodStart, periodEnd, err := s.currentPeriod(ctx, u.ID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_current_period_failed")
 		return
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	sub, err := s.activeSubscription(ctx, tx, u.ID, 0)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_active_subscription_failed")
 		return
 	}
 	if sub == nil {
@@ -252,7 +252,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 	if _, err := tx.Exec(ctx,
 		`UPDATE user_subscriptions SET end_date = $2, updated_at = $3
 		 WHERE id = $1`, sub.ID, after, now); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_update_user_subscriptions_end_date_failed")
 		return
 	}
 	var logID int64
@@ -267,7 +267,7 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 		periodStart.Format("2006-01-02"), periodEnd.Format("2006-01-02"),
 		key, now).Scan(&logID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_insert_user_traffic_exchange_logs_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -276,17 +276,17 @@ func (s *Server) hTrafficExchange(w http.ResponseWriter, r *http.Request, _ map[
 			replay(again)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_commit_replay_failed")
 		return
 	}
 	saved, err := s.trafficLogByKey(ctx, s.pool, key)
 	if err != nil || saved == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_saved_log_lookup_failed")
 		return
 	}
 	summary, err := s.trafficUsageSummary(ctx, full, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_exchange_traffic_usage_summary_failed")
 		return
 	}
 	out := newPyObj()
@@ -307,7 +307,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_user_lookup_failed")
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
@@ -353,7 +353,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 	respond := func(log *trafficLogRow, replayed bool, paidAmount, balanceAfter string, gbOut int64) {
 		summary, err := s.trafficUsageSummary(ctx, full, now)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "traffic_buy_balance_traffic_usage_summary_failed")
 			return
 		}
 		out := newPyObj()
@@ -368,7 +368,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	existing, err := s.trafficLogByKey(ctx, s.pool, key)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_traffic_log_by_key_failed")
 		return
 	}
 	if existing != nil {
@@ -384,7 +384,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 		if err := s.pool.QueryRow(ctx,
 			`SELECT amount::text, balance_after::text FROM wallet_ledger
 			 WHERE idempotency_key = $1`, key).Scan(&amt, &bal); err != nil && err != pgx.ErrNoRows {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "traffic_buy_balance_replay_ledger_lookup_failed")
 			return
 		}
 		if amt != nil {
@@ -406,7 +406,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	quota, err := s.quotaBytesFor(ctx, full)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_quota_bytes_for_failed")
 		return
 	}
 	if quota == nil {
@@ -426,12 +426,12 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 		new(big.Rat).SetInt64(10000)), 2), 2)
 	periodStart, periodEnd, err := s.currentPeriod(ctx, u.ID, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_current_period_failed")
 		return
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -451,20 +451,20 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 				respond(again, true, priceText, decMoney2(entry.BalanceAfter), gbOut)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "traffic_buy_balance_dead_tx_replay_failed")
 			return
 		}
 		if we, isWE := derr.(*walletErr); isWE {
 			writeTrafficError(w, &trafficErr{msg: we.msg, code: we.code})
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_wallet_debit_failed")
 		return
 	}
 	// 扣款回放且留痕已在：直接回放（paid/balance 取本次 entry）。
 	again, err := s.trafficLogByKey(ctx, tx, key)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_replay_log_lookup_failed")
 		return
 	}
 	if again != nil {
@@ -493,7 +493,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 		u.ID, bytesCredited, periodStart.Format("2006-01-02"),
 		periodEnd.Format("2006-01-02"), key, now).Scan(&logID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_insert_user_traffic_exchange_logs_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -502,12 +502,12 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 			respond(again2, true, priceText, decMoney2(entry.BalanceAfter), gb)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_commit_replay_failed")
 		return
 	}
 	saved, err := s.trafficLogByKey(ctx, s.pool, key)
 	if err != nil || saved == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "traffic_buy_balance_saved_log_lookup_failed")
 		return
 	}
 	respond(saved, false, priceText, decMoney2(entry.BalanceAfter), gb)

@@ -12,8 +12,22 @@ import (
 )
 
 // writeJSON/writeDetail 委托 httpx 唯一实现（批 13a 合一）。
-func writeJSON(w http.ResponseWriter, status int, v any)        { httpx.WriteJSON(w, status, v) }
-func writeDetail(w http.ResponseWriter, status int, msg string) { httpx.WriteDetail(w, status, msg) }
+func writeJSON(w http.ResponseWriter, status int, v any) { httpx.WriteJSON(w, status, v) }
+
+// writeDetail biz 面出口：401/422 套错误信封（批 11c，detail
+// 原文案保留 + code/message/request_id）；其余状态走 httpx
+// （5xx 信封、其它 4xx 逐字节不变）。proto/readapi 协议面不经
+// 此函数，形状不受影响。
+func writeDetail(w http.ResponseWriter, status int, msg string) {
+	switch status {
+	case http.StatusUnauthorized:
+		writeCodedError(w, status, httpx.CodeUnauthorized, msg)
+	case http.StatusUnprocessableEntity:
+		writeCodedError(w, status, httpx.CodeValidationFailed, msg)
+	default:
+		httpx.WriteDetail(w, status, msg)
+	}
+}
 
 // writeInternalError 写带专属稳定码的 500（批 11a 逐失败点换码用）：
 // 文案保持「服务器内部错误」不变，只把 code 细化到失败点。

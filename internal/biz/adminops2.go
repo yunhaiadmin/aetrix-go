@@ -80,7 +80,7 @@ func (s *Server) hAdminDevicesStats(w http.ResponseWriter, r *http.Request, _ ma
 		  COUNT(DISTINCT user_id)
 		FROM user_devices`, cutoff).Scan(&total, &active30, &blocked, &users)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_devices_stats_count_user_devices_failed", "查询失败")
 		return
 	}
 	out := newPyObj()
@@ -130,7 +130,7 @@ func (s *Server) hAdminDevicesList(w http.ResponseWriter, r *http.Request, _ map
 		`SELECT COUNT(*) FROM user_devices d
 		 LEFT JOIN web_users u ON u.id = d.user_id`+whereSQL,
 		args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_devices_list_count_user_devices_failed", "查询失败")
 		return
 	}
 	limit, offset := devicesLimitOffset(r)
@@ -142,7 +142,7 @@ func (s *Server) hAdminDevicesList(w http.ResponseWriter, r *http.Request, _ map
 			strconv.Itoa(len(pageArgs)-1)+` OFFSET $`+strconv.Itoa(len(pageArgs)),
 		pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_devices_list_query_user_devices_failed", "查询失败")
 		return
 	}
 	defer rows.Close()
@@ -157,7 +157,7 @@ func (s *Server) hAdminDevicesList(w http.ResponseWriter, r *http.Request, _ map
 		if err := rows.Scan(&rowID, &userID, &d.DeviceID, &d.Name, &d.Client,
 			&d.AppVersion, &d.IP, &isBlocked, &locked, &d.FirstSeenAt,
 			&d.LastSeenAt, &username, &userActive); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_devices_list_scan_user_devices_failed", "查询失败")
 			return
 		}
 		// is_blocked/locked 可空口径：NULL 落 false（L-056 同型，
@@ -249,7 +249,7 @@ func (s *Server) hAdminDeviceUpdate(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_device_update_tx_begin_failed", "操作失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -262,13 +262,13 @@ func (s *Server) hAdminDeviceUpdate(w http.ResponseWriter, r *http.Request, para
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_device_update_query_user_devices_failed", "查询失败")
 		return
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE user_devices SET is_blocked = $1 WHERE id = $2`,
 		isBlocked, rowID); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_device_update_update_user_devices_is_blocked_failed", "操作失败")
 		return
 	}
 	if isBlocked {
@@ -276,12 +276,12 @@ func (s *Server) hAdminDeviceUpdate(w http.ResponseWriter, r *http.Request, para
 			`UPDATE emby_api_tokens SET is_revoked = true
 			 WHERE user_id = $1 AND device_id = $2`,
 			userID, deviceID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "操作失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_device_update_update_emby_api_tokens_is_revoked_failed", "操作失败")
 			return
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_device_update_tx_commit_failed", "操作失败")
 		return
 	}
 	details := newPyObj()
@@ -314,7 +314,7 @@ func (s *Server) hAdminDeviceDelete(w http.ResponseWriter, r *http.Request, para
 	ctx := r.Context()
 	removed, err := s.removeDevice(ctx, nil, userID, deviceID, true)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "操作失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_device_delete_remove_device_failed", "操作失败")
 		return
 	}
 	if !removed {
@@ -351,7 +351,7 @@ func (s *Server) hAdminEmbyTokenRevoke(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_emby_token_revoke_query_emby_api_tokens_failed", "查询失败")
 		return
 	}
 	tag, err := s.pool.Exec(ctx,
@@ -415,7 +415,7 @@ func (s *Server) hAdminLoginLogs(w http.ResponseWriter, r *http.Request, _ map[s
 	var total int64
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM login_logs`+whereSQL, args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_login_logs_count_login_logs_failed", "查询失败")
 		return
 	}
 	limit, offset := devicesLimitOffset(r)
@@ -426,7 +426,7 @@ func (s *Server) hAdminLoginLogs(w http.ResponseWriter, r *http.Request, _ map[s
 			` ORDER BY created_at DESC LIMIT $`+strconv.Itoa(len(pageArgs)-1)+
 			` OFFSET $`+strconv.Itoa(len(pageArgs)), pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_login_logs_query_login_logs_failed", "查询失败")
 		return
 	}
 	items := []any{}
@@ -440,7 +440,7 @@ func (s *Server) hAdminLoginLogs(w http.ResponseWriter, r *http.Request, _ map[s
 		if err := rows.Scan(&id, &userID, &username, &ip, &region,
 			&userAgent, &success, &reason, &detail, &createdAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_login_logs_scan_login_logs_failed", "查询失败")
 			return
 		}
 		item := newPyObj()
@@ -524,7 +524,7 @@ func (s *Server) hAdminLoginLogsPurge(w http.ResponseWriter, r *http.Request, _ 
 	if days != nil && *days == 0 {
 		tag, err := s.pool.Exec(ctx, `DELETE FROM login_logs`)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "清理失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_login_logs_purge_delete_all_login_logs_failed", "清理失败")
 			return
 		}
 		deleted = tag.RowsAffected()
@@ -543,7 +543,7 @@ func (s *Server) hAdminLoginLogsPurge(w http.ResponseWriter, r *http.Request, _ 
 			tag, err := s.pool.Exec(ctx,
 				`DELETE FROM login_logs WHERE created_at < $1`, cutoff)
 			if err != nil {
-				writeDetail(w, http.StatusInternalServerError, "清理失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_login_logs_purge_delete_expired_login_logs_failed", "清理失败")
 				return
 			}
 			deleted = tag.RowsAffected()
@@ -700,7 +700,7 @@ func (s *Server) hAdminShareGuardGet(w http.ResponseWriter, r *http.Request, _ m
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM share_guard_events`+whereSQL,
 		args...).Scan(&total); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_share_guard_get_count_share_guard_events_failed", "查询失败")
 		return
 	}
 	limit, offset := devicesLimitOffset(r)
@@ -712,7 +712,7 @@ func (s *Server) hAdminShareGuardGet(w http.ResponseWriter, r *http.Request, _ m
 			` ORDER BY created_at DESC LIMIT $`+strconv.Itoa(len(pageArgs)-1)+
 			` OFFSET $`+strconv.Itoa(len(pageArgs)), pageArgs...)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "查询失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_share_guard_get_query_share_guard_events_failed", "查询失败")
 		return
 	}
 	type evRow struct {
@@ -735,7 +735,7 @@ func (s *Server) hAdminShareGuardGet(w http.ResponseWriter, r *http.Request, _ m
 			&e.isBaseline, &e.ip, &e.region, &e.prevRegion, &e.sessions,
 			&e.detail, &e.createdAt); err != nil {
 			rows.Close()
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_share_guard_get_scan_share_guard_events_failed", "查询失败")
 			return
 		}
 		evs = append(evs, e)
@@ -825,7 +825,7 @@ func (s *Server) hAdminShareGuardPolicyPut(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	applied, err := s.shareGuardWritePolicy(ctx, policyObj)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_share_guard_policy_put_share_guard_write_policy_failed", "保存失败")
 		return
 	}
 	s.core.Audit.Write(ctx, s.pool, &admin.ID, "share_guard_policy_update",
@@ -867,7 +867,7 @@ func (s *Server) hAdminShareGuardPurge(w http.ResponseWriter, r *http.Request, _
 	if days != nil && *days == 0 {
 		tag, err := s.pool.Exec(ctx, `DELETE FROM share_guard_events`)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "清理失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_share_guard_purge_delete_all_share_guard_events_failed", "清理失败")
 			return
 		}
 		deleted = tag.RowsAffected()
@@ -881,7 +881,7 @@ func (s *Server) hAdminShareGuardPurge(w http.ResponseWriter, r *http.Request, _
 			tag, err := s.pool.Exec(ctx,
 				`DELETE FROM share_guard_events WHERE created_at < $1`, cutoff)
 			if err != nil {
-				writeDetail(w, http.StatusInternalServerError, "清理失败")
+				writeCodedError(w, http.StatusInternalServerError, "admin_share_guard_purge_delete_expired_share_guard_events_failed", "清理失败")
 				return
 			}
 			deleted = tag.RowsAffected()
@@ -1193,7 +1193,7 @@ func (s *Server) hAdminAccessGuardPolicyPut(w http.ResponseWriter, r *http.Reque
 	ctx := r.Context()
 	applied, err := s.accessGuardWritePolicy(ctx, policyObj)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_access_guard_policy_put_access_guard_write_policy_failed", "保存失败")
 		return
 	}
 	s.core.Audit.Write(ctx, s.pool, &admin.ID, "access_guard_policy_update",

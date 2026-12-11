@@ -473,16 +473,16 @@ func (s *Server) hAdminCapabilitySave(w http.ResponseWriter, r *http.Request, pa
 	if len(pending) > 0 {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_capability_save_tx_begin_failed", "保存失败")
 			return
 		}
 		defer tx.Rollback(ctx)
 		if _, err := s.cfg.WriteValuesDesc(ctx, tx, pending, descriptions); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_capability_save_config_write_failed", "保存失败")
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "保存失败")
+			writeCodedError(w, http.StatusInternalServerError, "admin_capability_save_tx_commit_failed", "保存失败")
 			return
 		}
 	}
@@ -1360,7 +1360,7 @@ func (s *Server) hAdminLandingPut(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1372,7 +1372,7 @@ func (s *Server) hAdminLandingPut(w http.ResponseWriter, r *http.Request, _ map[
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_put_save_config_failed", "保存失败")
 		return
 	}
 	subs := pyListLen(dump, "hero", "subs")
@@ -1386,11 +1386,11 @@ func (s *Server) hAdminLandingPut(w http.ResponseWriter, r *http.Request, _ map[
 	ip := clientIP(r)
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "landing_content_update",
 		&tt, nil, details, &ip); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_put_audit_write_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_put_tx_commit_failed", "保存失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.landingResponse(ctx))
@@ -1424,7 +1424,7 @@ func (s *Server) hAdminLandingDelete(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_delete_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1436,18 +1436,18 @@ func (s *Server) hAdminLandingDelete(w http.ResponseWriter, r *http.Request, _ m
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_delete_save_config_failed", "保存失败")
 		return
 	}
 	tt := "system_config"
 	ip := clientIP(r)
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "landing_content_reset",
 		&tt, nil, newPyObj(), &ip); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_delete_audit_write_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_landing_delete_tx_commit_failed", "保存失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.landingResponse(ctx))
@@ -1710,7 +1710,7 @@ func (s *Server) hAdminDrawerPut(w http.ResponseWriter, r *http.Request, _ map[s
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_drawer_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1722,7 +1722,7 @@ func (s *Server) hAdminDrawerPut(w http.ResponseWriter, r *http.Request, _ map[s
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_drawer_put_save_config_failed", "保存失败")
 		return
 	}
 	details := newPyObj()
@@ -1741,11 +1741,11 @@ func (s *Server) hAdminDrawerPut(w http.ResponseWriter, r *http.Request, _ map[s
 	ip := clientIP(r)
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "site_drawer_config_update",
 		&tt, nil, details, &ip); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_drawer_put_audit_write_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_drawer_put_tx_commit_failed", "保存失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.drawerResponse(ctx))
@@ -1884,7 +1884,7 @@ func (s *Server) hAdminPrivacyPut(w http.ResponseWriter, r *http.Request, _ map[
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_privacy_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1896,7 +1896,7 @@ func (s *Server) hAdminPrivacyPut(w http.ResponseWriter, r *http.Request, _ map[
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_privacy_put_save_config_failed", "保存失败")
 		return
 	}
 	details := newPyObj()
@@ -1906,11 +1906,11 @@ func (s *Server) hAdminPrivacyPut(w http.ResponseWriter, r *http.Request, _ map[
 	ip := clientIP(r)
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "privacy_policy_update",
 		&tt, nil, details, &ip); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_privacy_put_audit_write_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_privacy_put_tx_commit_failed", "保存失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.privacyResponse(ctx))
@@ -2006,7 +2006,7 @@ func (s *Server) hHomepageOrderPut(w http.ResponseWriter, r *http.Request, _ map
 		rows, err := s.pool.Query(ctx,
 			`SELECT id FROM emby_libraries WHERE id = ANY($1)`, ids)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "查询失败")
+			writeCodedError(w, http.StatusInternalServerError, "homepage_order_put_query_emby_libraries_failed", "查询失败")
 			return
 		}
 		exists := map[int64]bool{}
@@ -2043,18 +2043,18 @@ func (s *Server) hHomepageOrderPut(w http.ResponseWriter, r *http.Request, _ map
 	text := "[" + strings.Join(textParts, ", ") + "]"
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "homepage_order_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if _, err := s.cfg.WriteValuesDesc(ctx, tx,
 		map[string]string{"homepage_section_order": text},
 		map[string]string{"homepage_section_order": "首页媒体库板块排序（library id 数组）"}); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "homepage_order_put_config_write_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "homepage_order_put_tx_commit_failed", "保存失败")
 		return
 	}
 	out := newPyObj()
@@ -2099,7 +2099,7 @@ func (s *Server) hAdminSoftdecodePut(w http.ResponseWriter, r *http.Request, _ m
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_softdecode_put_tx_begin_failed", "保存失败")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -2112,7 +2112,7 @@ func (s *Server) hAdminSoftdecodePut(w http.ResponseWriter, r *http.Request, _ m
 			writeDetail(w, http.StatusBadRequest, ve.Msg)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_softdecode_put_save_config_failed", "保存失败")
 		return
 	}
 	// 审计 details 的 enabled 是回读值（提交后同事务读）。
@@ -2130,11 +2130,11 @@ func (s *Server) hAdminSoftdecodePut(w http.ResponseWriter, r *http.Request, _ m
 	ip := clientIP(r)
 	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "softdecode_update_config",
 		&tt, nil, details, &ip); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_softdecode_put_audit_write_failed", "保存失败")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "保存失败")
+		writeCodedError(w, http.StatusInternalServerError, "admin_softdecode_put_tx_commit_failed", "保存失败")
 		return
 	}
 	out := newPyObj()

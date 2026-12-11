@@ -30,12 +30,15 @@ func writeDetailCode(w http.ResponseWriter, status int, detail, code string) {
 	writeJSON(w, status, out)
 }
 
-// writeDetailErrCode 输出 {detail, error_code} 形（核销端点口径）。
+// writeDetailErrCode 输出 {detail, error_code, code} 形（核销
+// 端点口径；批 11c 并表：error_code 保留给既有消费方，code
+// 同值与全站信封词表对齐）。
 func writeDetailErrCode(w http.ResponseWriter, status int, detail, errorCode string) {
 	out := newPyObj()
 	out.Set("detail", detail)
 	if errorCode != "" {
 		out.Set("error_code", errorCode)
+		out.Set("code", errorCode)
 	}
 	writeJSON(w, status, out)
 }
@@ -168,7 +171,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	ctx := r.Context()
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
 		s.log.Error("biz: topup bonus columns ensure failed", "err", err)
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "topup_create_topup_bonus_columns_ensure_failed")
 		return
 	}
 	u, herr := s.currentUser(ctx, r)
@@ -224,7 +227,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		idemOrderNo = "WT" + idemKey
 		existing, err := s.topupOrderByNo(ctx, s.pool, idemOrderNo)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "topup_create_topup_order_by_no_failed")
 			return
 		}
 		if existing != nil {
@@ -293,7 +296,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 			 WHERE user_id = $1 AND status = 'pending'`, u.ID).Scan(&pending); err != nil {
 			// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
 			s.log.Error("biz: pending topup order count failed", "err", err, "user_id", u.ID)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "topup_create_pending_topup_order_count_failed")
 			return
 		}
 		if pending >= maxPending {
@@ -335,7 +338,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		var err error
 		rate, err = s.topupEffectiveRate(ctx, s.pool)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "topup_create_topup_effective_rate_failed")
 			return
 		}
 		var cerr error
@@ -345,7 +348,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 				writeDetailCode(w, http.StatusBadRequest, we.msg, we.code)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "topup_create_compute_topup_failed")
 			return
 		}
 		payURL = buildPayURL(gateway, [][2]string{
@@ -376,7 +379,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 				return
 			}
 			s.log.Error("biz: topup order create failed", "err", ferr, "user_id", u.ID)
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "topup_create_topup_order_create_failed")
 			return
 		}
 		writeJSON(w, http.StatusOK, v.(*PyObj))
@@ -393,7 +396,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		orderNo, u.ID, amountUsdFen, cnyFen, creditFen, rate,
 		feeSnapshot, bonusPct, bonusFen, method, payURL, now)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "topup_create_insert_wallet_topup_orders_failed")
 		return
 	}
 	out := newPyObj()
@@ -1029,7 +1032,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_user_lookup_failed")
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
@@ -1075,7 +1078,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1092,7 +1095,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	orderID := "WB" + key
 	existing, err := s.subOrderByOrderID(ctx, tx, orderID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_sub_order_by_order_id_failed")
 		return
 	}
 	if existing != nil {
@@ -1102,7 +1105,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		}
 		out, err := s.paySubReplayResponse(ctx, tx, existing)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "pay_subscription_pay_sub_replay_response_failed")
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -1120,7 +1123,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	balanceText, err := s.walletBalance(ctx, tx, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_wallet_balance_failed")
 		return
 	}
 	paidRat, _ := ratParse(price.PayableAmount)
@@ -1151,14 +1154,14 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 						return
 					}
 				}
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "pay_subscription_dead_tx_replay_failed")
 				return
 			}
 			if we, isWE := derr.(*walletErr); isWE {
 				writeDetailCode(w, http.StatusBadRequest, we.msg, we.code)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "pay_subscription_wallet_debit_failed")
 			return
 		}
 		debitEntry = entry
@@ -1187,7 +1190,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		order.OrderID, order.UserID, plan.ID, itemName, order.Amount,
 		price.ListPrice, price.DiscountAmount, price.Days, now).Scan(&order.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_insert_subscription_orders_failed")
 		return
 	}
 	if price.Credit != nil {
@@ -1197,7 +1200,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 			 WHERE id = $1 AND status = 'unused'`,
 			price.Credit.ID, order.OrderID)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "pay_subscription_update_exchange_discount_credits_status_failed")
 			return
 		}
 		if tag.RowsAffected() == 0 {
@@ -1214,20 +1217,20 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 				writeDetail(w, he.status, he.detail)
 				return
 			}
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "pay_subscription_coupon_reserve_failed")
 			return
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE subscription_orders SET coupon_usage_id = $2 WHERE id = $1`,
 			order.ID, usageID); err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "pay_subscription_update_subscription_orders_coupon_usage_id_failed")
 			return
 		}
 		order.CouponUsageID = &usageID
 	}
 	pending, ferr := s.fulfillOrder(ctx, tx, order)
 	if ferr != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_fulfill_order_failed")
 		return
 	}
 	// 返利补结算（Python 吞异常只记日志；内部逐笔保存点隔离）。
@@ -1246,7 +1249,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 				return
 			}
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "pay_subscription_commit_replay_failed")
 		return
 	}
 	s.sendFulfillNotifications(ctx, pending)
@@ -1286,7 +1289,7 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_redeem_user_lookup_failed")
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
@@ -1322,7 +1325,7 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	found, err := s.findRegCode(ctx, s.pool, strings.TrimSpace(code))
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_redeem_find_reg_code_failed")
 		return
 	}
 	if found != nil && !isHoneypotCode(found.code) &&
@@ -1333,13 +1336,13 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_redeem_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
 	outcome, rerr := s.redeemCode(ctx, tx, full, code)
 	if rerr != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_redeem_redeem_code_failed")
 		return
 	}
 	successVal, _ := outcome.obj.Get("success")
@@ -1347,7 +1350,7 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 		if outcome.honeypot {
 			// 蜜罐封禁已在 redeemCode 内写好，随本事务提交。
 			if err := tx.Commit(ctx); err != nil {
-				writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+				writeInternalError(w, "wallet_redeem_honeypot_tx_commit_failed")
 				return
 			}
 		}
@@ -1359,7 +1362,7 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "wallet_redeem_tx_commit_failed")
 		return
 	}
 	if outcome.whitelist {
@@ -1388,7 +1391,7 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	full := s.fullUserByIDOpt(ctx, u.ID)
 	if full == nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "gift_codes_create_user_lookup_failed")
 		return
 	}
 	if herr := forbidSubAccount(full); herr != nil {
@@ -1440,7 +1443,7 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	balanceText, err := s.walletBalance(ctx, s.pool, u.ID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "gift_codes_create_wallet_balance_failed")
 		return
 	}
 	balRat, _ := ratParse(balanceText)
@@ -1454,7 +1457,7 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 		candidate := renderCode(codeTypeRenew, 0, "base32-20", false, 1)
 		existing, err := s.findRegCode(ctx, s.pool, candidate)
 		if err != nil {
-			writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+			writeInternalError(w, "gift_codes_create_find_reg_code_failed")
 			return
 		}
 		if existing == nil {
@@ -1463,12 +1466,12 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 		}
 	}
 	if raw == "" {
-		writeDetail(w, http.StatusInternalServerError, "卡码生成冲突，请重试")
+		writeCodedError(w, http.StatusInternalServerError, "gift_codes_create_code_collision_failed", "卡码生成冲突，请重试")
 		return
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "gift_codes_create_tx_begin_failed")
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -1487,7 +1490,7 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 		  'balance', $6::numeric, $7, 0) RETURNING id`,
 		raw, note, expires, u.ID, now, amountText, batchID).Scan(&codeID)
 	if err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "gift_codes_create_insert_registration_codes_failed")
 		return
 	}
 	_ = daysZero
@@ -1500,11 +1503,11 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 			writeDetailCode(w, http.StatusBadRequest, we.msg, we.code)
 			return
 		}
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "gift_codes_create_wallet_debit_full_failed")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeDetail(w, http.StatusInternalServerError, "服务器内部错误")
+		writeInternalError(w, "gift_codes_create_tx_commit_failed")
 		return
 	}
 	out := newPyObj()

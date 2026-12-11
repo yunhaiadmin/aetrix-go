@@ -465,6 +465,7 @@ func (s *Server) previewCode(ctx context.Context, q bizcfg.Querier, raw string, 
 		}
 		if ec != "" {
 			out.Set("error_code", ec)
+			out.Set("code", ec) // 批 11c 并表双键
 		}
 		return out, nil
 	}
@@ -506,6 +507,7 @@ func (s *Server) previewCode(ctx context.Context, q bizcfg.Querier, raw string, 
 	out.Set("kind", "unknown")
 	out.Set("message", "卡码不存在")
 	out.Set("error_code", codeErrNotFound)
+	out.Set("code", codeErrNotFound) // 批 11c 并表双键
 	return out, nil
 }
 
@@ -523,6 +525,7 @@ func redeemFail(message string, errorCode string) *PyObj {
 	out.Set("message", message)
 	if errorCode != "" {
 		out.Set("error_code", errorCode)
+		out.Set("code", errorCode) // 批 11c 并表双键
 	}
 	return out
 }
@@ -551,6 +554,7 @@ func (s *Server) redeemCode(ctx context.Context, tx pgx.Tx, user *fullUser, raw 
 		out := redeemFail(msg, "")
 		if ec, present := preview.Vals["error_code"]; present {
 			out.Set("error_code", ec)
+			out.Set("code", ec) // 批 11c 并表双键
 		}
 		return &redeemOutcome{obj: out}, nil
 	}
