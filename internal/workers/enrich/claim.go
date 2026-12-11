@@ -74,7 +74,7 @@ type claimPredicates struct {
 	args  []any
 }
 
-func (e *Env) buildClaimPredicates(ctx context.Context, queue string, now time.Time) claimPredicates {
+func (e *Env) buildClaimPredicates(ctx context.Context, queue string, now time.Time, skipEp, ban bool) claimPredicates {
 	conds := []string{"enrich_status='pending'"}
 	args := []any{}
 	add := func(cond string, a ...any) {
@@ -92,11 +92,11 @@ func (e *Env) buildClaimPredicates(ctx context.Context, queue string, now time.T
 	if queue != QueueFill {
 		conds = append(conds, "manual_unbound IS NOT TRUE")
 	}
-	if e.skipEpisodeNow(ctx, now) {
+	if skipEp {
 		conds = append(conds, "item_type<>'episode'")
 	}
 	conds = append(conds, "merged_into_id IS NULL")
-	if e.Douban != nil && e.Douban.BanRemaining() > 0 {
+	if ban {
 		add(fmt.Sprintf("enrich_priority<>$%d", len(args)+1), -20) // ENRICH_PRIORITY_DOUBAN_BACKFILL
 	}
 	switch queue {
@@ -175,12 +175,13 @@ type claimSnapshotEntry struct {
 }
 
 type claimState struct {
-	mu          sync.Mutex
-	gen         int
-	cache       map[claimSnapshotKey]*claimSnapshotEntry
-	pendSince   *time.Time
-	pendExtra   bool
-	libraryTurn *int64
+	mu               sync.Mutex
+	groupsTableReady bool
+	gen              int
+	cache            map[claimSnapshotKey]*claimSnapshotEntry
+	pendSince        *time.Time
+	pendExtra        bool
+	libraryTurn      *int64
 }
 
 func (e *Env) claimsState() *claimState {
@@ -289,10 +290,25 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 		return nil, nil
 	}
 	now := time.Now()
-	pred := e.buildClaimPredicates(ctx, queue, now)
+	skipEp := e.skipEpisodeNow(ctx, now)
+	ban := e.Douban != nil && e.Douban.BanRemaining() > 0
+	pred := e.buildClaimPredicates(ctx, queue, now, skipEp, ban)
 	token := newClaimToken()
 
 	fetchGroups := func() []claimGroup {
+		// 批 4：增量组表优先；kill-switch 关、parentReady 关或
+		// 建表失败时回落下方旧现算 GROUP BY（口径一致）。
+		if EnvFlag("ENRICH_CLAIM_GROUPS_TABLE", true) &&
+			EnvFlag("ENRICH_CLAIM_EPISODE_PARENT_READY", true) &&
+			e.ensureClaimGroupTable(ctx) {
+			fetchLimit := 400
+			if limit > fetchLimit {
+				fetchLimit = limit
+			}
+			if groups, ok := e.fetchClaimGroupsFromTable(ctx, pred, queue, skipEp, ban, now, fetchLimit); ok {
+				return groups
+			}
+		}
 		order := []string{"MAX(enrich_priority) DESC"}
 		args := append([]any{}, pred.args...)
 		if hours := EnvInt("ENRICH_FRESH_FIRST_HOURS", 48); hours > 0 {
@@ -367,7 +383,7 @@ func (e *Env) ClaimBatch(ctx context.Context, limit int, queue string) ([]*Item,
 	var consumed map[int64]bool
 	useSnapshot := EnvInt("ENRICH_CLAIM_GROUPS_TTL_SEC", 300) > 0
 	if useSnapshot {
-		key := claimSnapshotKey{queue: queue, skipEpisode: e.skipEpisodeNow(ctx, now), banHold: e.Douban != nil && e.Douban.BanRemaining() > 0}
+		key := claimSnapshotKey{queue: queue, skipEpisode: skipEp, banHold: ban}
 		entry := e.claimGroupsSnapshot(key, fetchGroups)
 		entry.mu.Lock()
 		defer entry.mu.Unlock()

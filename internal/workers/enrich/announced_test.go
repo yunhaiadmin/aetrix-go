@@ -559,7 +559,7 @@ func TestAnnouncedExcludedFromClaim(t *testing.T) {
 	pool := announcedTestPool(t)
 	ctx := context.Background()
 	env := announcedTestEnv(t, pool, newAnnouncedStubTMDB(t))
-	pred := env.buildClaimPredicates(ctx, "", time.Now())
+	pred := env.buildClaimPredicates(ctx, "", time.Now(), false, false)
 	if !strings.Contains(pred.where, "is_announced IS NOT TRUE") {
 		t.Fatalf("认领谓词缺 is_announced 守卫: %s", pred.where)
 	}
