@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
 )
 
@@ -34,13 +35,10 @@ func validTicketCategory(category string) bool {
 	return ticketCategories[category]
 }
 
-// ticketError 业务错误 → (status, {"detail": ...})。
-type ticketError struct {
-	status int
-	detail string
-}
-
-func (e *ticketError) Error() string { return e.detail }
+// ticketError 业务错误 → (status, {"detail": ...})。与
+// httpx.HTTPError 同形，别名合一（批 13c），构造/读点字段
+// 改导出名 Status/Detail。
+type ticketError = httpx.HTTPError
 
 type ticketsModule struct {
 	deps *Deps
@@ -69,7 +67,7 @@ func guard(fn func() (int, any, error)) (int, any, error) {
 	status, payload, err := fn()
 	if err != nil {
 		if te, ok := err.(*ticketError); ok {
-			return te.status, map[string]any{"detail": te.detail}, nil
+			return te.Status, map[string]any{"detail": te.Detail}, nil
 		}
 		return 0, nil, err
 	}
@@ -103,7 +101,7 @@ func ticketIDOf(req *plugins.Request) (int64, error) {
 	raw := req.Params["ticket_id"]
 	n, ok := plugins.PyInt(raw)
 	if !ok {
-		return 0, &ticketError{status: 404, detail: "工单不存在"}
+		return 0, &ticketError{Status: 404, Detail: "工单不存在"}
 	}
 	return n, nil
 }
@@ -184,7 +182,7 @@ func (m *ticketsModule) loadTicket(ctx context.Context, q plugins.Querier, ticke
 	}
 	defer rows.Close()
 	if !rows.Next() {
-		return nil, &ticketError{status: 404, detail: "工单不存在"}
+		return nil, &ticketError{Status: 404, Detail: "工单不存在"}
 	}
 	return scanTicket(rows)
 }
@@ -412,10 +410,10 @@ func (m *ticketsModule) hUserReply(ctx context.Context, req *plugins.Request) (i
 			}
 			title = t.Title
 			if content == "" {
-				return &ticketError{status: 400, detail: "回复内容不能为空"}
+				return &ticketError{Status: 400, Detail: "回复内容不能为空"}
 			}
 			if len([]rune(content)) > 2000 {
-				return &ticketError{status: 400, detail: "回复内容过长（最多 2000 字）"}
+				return &ticketError{Status: 400, Detail: "回复内容过长（最多 2000 字）"}
 			}
 			now := plugins.NowWall()
 			// F-P1-27：条件 UPDATE 原子 reopen 先行（Python 同序：
@@ -429,7 +427,7 @@ func (m *ticketsModule) hUserReply(ctx context.Context, req *plugins.Request) (i
 				return err
 			}
 			if tag.RowsAffected() == 0 {
-				return &ticketError{status: 400, detail: "工单已关闭，无法回复"}
+				return &ticketError{Status: 400, Detail: "工单已关闭，无法回复"}
 			}
 			_, err = tx.Exec(ctx,
 				`INSERT INTO ticket_messages (ticket_id, user_id, message, is_admin, created_at)
@@ -502,7 +500,7 @@ func intQuery(req *plugins.Request, key string, def int64) (int64, error) {
 	}
 	n, ok := plugins.PyInt(raw)
 	if !ok {
-		return 0, &ticketError{status: 422, detail: fmt.Sprintf("%s 须为整数", key)}
+		return 0, &ticketError{Status: 422, Detail: fmt.Sprintf("%s 须为整数", key)}
 	}
 	return n, nil
 }

@@ -34,7 +34,7 @@ func queryLimitGov(w http.ResponseWriter, r *http.Request, defaultV int64) (int6
 }
 
 func govErrWrite(w http.ResponseWriter, e *bizcore.GovError) {
-	writeDetail(w, e.StatusCode, e.Detail)
+	writeDetail(w, e.Status, e.Detail)
 }
 
 // ---- 举报 dict 拼装 ----

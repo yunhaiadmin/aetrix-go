@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
 // 本文件是 governance.py + governance_report.py 的核心单点实现
@@ -18,13 +19,10 @@ import (
 // datetime.now() 落无时区列一致。
 
 // GovError 对齐 governance_report.GovernanceError 与服务层
-// ValueError 的端点映射（status + detail 文案逐字）。
-type GovError struct {
-	StatusCode int
-	Detail     string
-}
-
-func (e *GovError) Error() string { return e.Detail }
+// ValueError 的端点映射（status + detail 文案逐字）。与
+// httpx.HTTPError 同形（原字段名 StatusCode），别名合一
+// （批 13c）；位置字面量构造不变，读点改 .Status。
+type GovError = httpx.HTTPError
 
 // GovNotifyFunc 是终审/复核结果通知的注入点（对齐
 // governance_report._notify_report_result 经
@@ -217,13 +215,13 @@ func (c *GovernanceCap) FreezeGovernance(ctx context.Context, q Querier, userID 
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		return nil, &GovError{400, "停权理由必填"}
+		return nil, &GovError{Status: 400, Detail: "停权理由必填"}
 	}
 	if days != nil && *days <= 0 {
-		return nil, &GovError{400, "停权天数须为正数"}
+		return nil, &GovError{Status: 400, Detail: "停权天数须为正数"}
 	}
 	if ActiveFreeze(ctx, q, userID) != nil {
-		return nil, &GovError{400, "该用户治理特权已被冻结"}
+		return nil, &GovError{Status: 400, Detail: "该用户治理特权已被冻结"}
 	}
 	now := nowWall()
 	var expires *time.Time
@@ -238,7 +236,7 @@ func (c *GovernanceCap) FreezeGovernance(ctx context.Context, q Querier, userID 
 		 VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 		userID, reason, expires, adminID, now).Scan(&id)
 	if err != nil {
-		return nil, &GovError{500, "冻结失败"}
+		return nil, &GovError{Status: 500, Detail: "冻结失败"}
 	}
 	detail := bizcfg.NewObj()
 	detail.Set("reason", reason)
@@ -255,7 +253,7 @@ func (c *GovernanceCap) FreezeGovernance(ctx context.Context, q Querier, userID 
 	adminPtr := adminID
 	if err := RecordGovernanceAudit(ctx, q, "freeze", &adminPtr,
 		&userID, nil, detail.Dump()); err != nil {
-		return nil, &GovError{500, "冻结失败"}
+		return nil, &GovError{Status: 500, Detail: "冻结失败"}
 	}
 	return &GovFreeze{ID: id, UserID: userID, Reason: reason,
 		ExpiresAt: expires, CreatedBy: adminID, CreatedAt: &now}, nil
@@ -268,13 +266,13 @@ func (c *GovernanceCap) ReleaseGovernanceFreeze(ctx context.Context, q Querier, 
 	}
 	active := ActiveFreeze(ctx, q, userID)
 	if active == nil {
-		return nil, &GovError{400, "该用户没有生效中的治理停权"}
+		return nil, &GovError{Status: 400, Detail: "该用户没有生效中的治理停权"}
 	}
 	now := nowWall()
 	if _, err := q.Exec(ctx,
 		`UPDATE governance_freezes SET released_at = $2, released_by = $3
 		  WHERE id = $1`, active.ID, now, adminID); err != nil {
-		return nil, &GovError{500, "解冻失败"}
+		return nil, &GovError{Status: 500, Detail: "解冻失败"}
 	}
 	detail := bizcfg.NewObj()
 	detail.Set("freeze_id", active.ID)
@@ -282,7 +280,7 @@ func (c *GovernanceCap) ReleaseGovernanceFreeze(ctx context.Context, q Querier, 
 	adminPtr := adminID
 	if err := RecordGovernanceAudit(ctx, q, "release", &adminPtr,
 		&userID, nil, detail.Dump()); err != nil {
-		return nil, &GovError{500, "解冻失败"}
+		return nil, &GovError{Status: 500, Detail: "解冻失败"}
 	}
 	active.ReleasedAt = &now
 	active.ReleasedBy = &adminID
@@ -448,23 +446,23 @@ func (c *GovernanceCap) CreateReport(ctx context.Context, q Querier, reporterID,
 		q = c.pool()
 	}
 	if !GovGetBool(ctx, q, "governance_report_enabled", true) {
-		return nil, &GovError{403, "举报功能已关闭"}
+		return nil, &GovError{Status: 403, Detail: "举报功能已关闭"}
 	}
 	var targetExists bool
 	err := q.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM movie_requests WHERE id = $1)`,
 		targetID).Scan(&targetExists)
 	if err != nil || !targetExists {
-		return nil, &GovError{404, "求片不存在"}
+		return nil, &GovError{Status: 404, Detail: "求片不存在"}
 	}
 	if ActiveSuspension(ctx, q, reporterID) != nil {
-		return nil, &GovError{403, "治理权限已被暂停"}
+		return nil, &GovError{Status: 403, Detail: "治理权限已被暂停"}
 	}
 	if IsGovernanceFrozen(ctx, q, reporterID) {
-		return nil, &GovError{403, "治理特权已被冻结"}
+		return nil, &GovError{Status: 403, Detail: "治理特权已被冻结"}
 	}
 	if !reportReasonOK(reason) {
-		return nil, &GovError{400, "举报原因无效"}
+		return nil, &GovError{Status: 400, Detail: "举报原因无效"}
 	}
 	var dup bool
 	_ = q.QueryRow(ctx,
@@ -474,7 +472,7 @@ func (c *GovernanceCap) CreateReport(ctx context.Context, q Querier, reporterID,
 		      AND target_id = $2)`,
 		reporterID, targetID).Scan(&dup)
 	if dup {
-		return nil, &GovError{409, "已举报过该求片"}
+		return nil, &GovError{Status: 409, Detail: "已举报过该求片"}
 	}
 	var detailVal *string
 	if detail != nil {
@@ -492,7 +490,7 @@ func (c *GovernanceCap) CreateReport(ctx context.Context, q Querier, reporterID,
 		reporterID, targetID, reason, detailVal, now)
 	r, err := scanReport(row)
 	if err != nil {
-		return nil, &GovError{500, "举报提交失败"}
+		return nil, &GovError{Status: 500, Detail: "举报提交失败"}
 	}
 	return r, nil
 }
@@ -582,33 +580,33 @@ func (c *GovernanceCap) CastReviewVote(ctx context.Context, q Querier, reportID,
 		q = c.pool()
 	}
 	if !GovGetBool(ctx, q, "governance_report_enabled", true) {
-		return nil, GovVoteStats{}, nil, &GovError{403, "举报功能已关闭"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 403, Detail: "举报功能已关闭"}
 	}
 	r, err := scanReport(q.QueryRow(ctx,
 		`SELECT `+reportCols+` FROM governance_reports WHERE id = $1 FOR UPDATE`,
 		reportID))
 	if err != nil {
-		return nil, GovVoteStats{}, nil, &GovError{404, "举报不存在"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 404, Detail: "举报不存在"}
 	}
 	if r.Status != "pending" {
-		return nil, GovVoteStats{}, nil, &GovError{409, "该举报已不在复核中"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 409, Detail: "该举报已不在复核中"}
 	}
 	if ActiveSuspension(ctx, q, reviewerID) != nil {
-		return nil, GovVoteStats{}, nil, &GovError{403, "治理权限已被暂停"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 403, Detail: "治理权限已被暂停"}
 	}
 	if IsGovernanceFrozen(ctx, q, reviewerID) {
-		return nil, GovVoteStats{}, nil, &GovError{403, "治理特权已被冻结"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 403, Detail: "治理特权已被冻结"}
 	}
 	if decision != "agree" && decision != "disagree" {
-		return nil, GovVoteStats{}, nil, &GovError{400, "复核决定无效"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 400, Detail: "复核决定无效"}
 	}
 	lvl := memberLevel
 	weight := ReviewWeight(lvl)
 	if weight <= 0 {
-		return nil, GovVoteStats{}, nil, &GovError{403, "复核需要 Lv.3 及以上"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 403, Detail: "复核需要 Lv.3 及以上"}
 	}
 	if r.ReporterID == reviewerID {
-		return nil, GovVoteStats{}, nil, &GovError{403, "不能复核自己举报的"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 403, Detail: "不能复核自己举报的"}
 	}
 	var voted bool
 	_ = q.QueryRow(ctx,
@@ -616,7 +614,7 @@ func (c *GovernanceCap) CastReviewVote(ctx context.Context, q Querier, reportID,
 		  WHERE report_id = $1 AND reviewer_id = $2)`,
 		reportID, reviewerID).Scan(&voted)
 	if voted {
-		return nil, GovVoteStats{}, nil, &GovError{409, "已复核过该举报"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 409, Detail: "已复核过该举报"}
 	}
 	now := nowWall()
 	if _, err := q.Exec(ctx,
@@ -624,7 +622,7 @@ func (c *GovernanceCap) CastReviewVote(ctx context.Context, q Querier, reportID,
 		   (report_id, reviewer_id, decision, weight, created_at)
 		 VALUES ($1, $2, $3, $4, $5)`,
 		reportID, reviewerID, decision, weight, now); err != nil {
-		return nil, GovVoteStats{}, nil, &GovError{500, "复核失败"}
+		return nil, GovVoteStats{}, nil, &GovError{Status: 500, Detail: "复核失败"}
 	}
 	stats := VoteStats(ctx, q, []int64{reportID})[reportID]
 	quorum := govGetInt(ctx, q, "governance_review_quorum", 3)
@@ -752,13 +750,13 @@ func (c *GovernanceCap) AdminDecide(ctx context.Context, q Querier, reportID, ad
 		`SELECT `+reportCols+` FROM governance_reports WHERE id = $1 FOR UPDATE`,
 		reportID))
 	if err != nil {
-		return nil, nil, nil, &GovError{404, "举报不存在"}
+		return nil, nil, nil, &GovError{Status: 404, Detail: "举报不存在"}
 	}
 	if r.Status != "escalated" {
-		return nil, nil, nil, &GovError{409, "该举报不在终审队列"}
+		return nil, nil, nil, &GovError{Status: 409, Detail: "该举报不在终审队列"}
 	}
 	if decision != "accepted" && decision != "rejected" {
-		return nil, nil, nil, &GovError{400, "终审决定无效"}
+		return nil, nil, nil, &GovError{Status: 400, Detail: "终审决定无效"}
 	}
 	now := nowWall()
 	var noteVal *string
@@ -769,7 +767,7 @@ func (c *GovernanceCap) AdminDecide(ctx context.Context, q Querier, reportID, ad
 		`UPDATE governance_reports
 		    SET status = $2, admin_id = $3, admin_note = $4, decided_at = $5, updated_at = $5
 		  WHERE id = $1`, reportID, decision, adminID, noteVal, now); err != nil {
-		return nil, nil, nil, &GovError{500, "终审失败"}
+		return nil, nil, nil, &GovError{Status: 500, Detail: "终审失败"}
 	}
 	r.Status = decision
 	r.AdminID = &adminID
@@ -807,7 +805,7 @@ func (c *GovernanceCap) maybeAutoSuspend(ctx context.Context, q Querier, reporte
 		reporterID, since).Scan(&count); err != nil {
 		// L-066：计数门禁 fail-closed，计数失败不得按 0 放行。
 		c.f.log.Error("bizcore: governance abuse reject count failed", "err", err, "reporter_id", reporterID)
-		return nil, &GovError{500, "终审失败"}
+		return nil, &GovError{Status: 500, Detail: "终审失败"}
 	}
 	if count < needed {
 		return nil, nil
@@ -867,13 +865,13 @@ func (c *GovernanceCap) AdminSuspend(ctx context.Context, q Querier, userID, adm
 	var exists bool
 	_ = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists)
 	if !exists {
-		return nil, &GovError{404, "用户不存在"}
+		return nil, &GovError{Status: 404, Detail: "用户不存在"}
 	}
 	if days < 1 {
-		return nil, &GovError{400, "停权天数无效"}
+		return nil, &GovError{Status: 400, Detail: "停权天数无效"}
 	}
 	if ActiveSuspension(ctx, q, userID) != nil {
-		return nil, &GovError{409, "该用户已有生效中的停权"}
+		return nil, &GovError{Status: 409, Detail: "该用户已有生效中的停权"}
 	}
 	now := nowWall()
 	ends := now.AddDate(0, 0, int(days))
@@ -888,7 +886,7 @@ func (c *GovernanceCap) AdminSuspend(ctx context.Context, q Querier, userID, adm
 		 VALUES ($1, 'manual', $2, $3, $4, $5, $4) RETURNING id`,
 		userID, noteVal, adminID, now, ends).Scan(&id)
 	if err != nil {
-		return nil, &GovError{500, "停权失败"}
+		return nil, &GovError{Status: 500, Detail: "停权失败"}
 	}
 	return &GovSuspension{ID: id, UserID: userID, Reason: "manual",
 		Note: noteVal, CreatedByID: &adminID, StartsAt: &now,
@@ -907,16 +905,16 @@ func (c *GovernanceCap) AdminUnsuspend(ctx context.Context, q Querier, suspensio
 	if err := row.Scan(&s.ID, &s.UserID, &s.Reason, &s.Note,
 		&s.CreatedByID, &s.StartsAt, &s.EndsAt, &s.RevokedAt,
 		&s.RevokedByID, &s.CreatedAt); err != nil {
-		return nil, &GovError{404, "停权不存在"}
+		return nil, &GovError{Status: 404, Detail: "停权不存在"}
 	}
 	now := nowWall()
 	if s.RevokedAt != nil || (s.EndsAt != nil && !s.EndsAt.After(now)) {
-		return nil, &GovError{409, "停权已不在生效中"}
+		return nil, &GovError{Status: 409, Detail: "停权已不在生效中"}
 	}
 	if _, err := q.Exec(ctx,
 		`UPDATE governance_suspensions SET revoked_at = $2, revoked_by_id = $3
 		  WHERE id = $1`, suspensionID, now, adminID); err != nil {
-		return nil, &GovError{500, "撤销失败"}
+		return nil, &GovError{Status: 500, Detail: "撤销失败"}
 	}
 	s.RevokedAt = &now
 	s.RevokedByID = &adminID

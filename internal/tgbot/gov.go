@@ -10,15 +10,13 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
-// GovError 对齐 governance_report.GovernanceError。
-type GovError struct {
-	StatusCode int
-	Detail     string
-}
-
-func (e *GovError) Error() string { return e.Detail }
+// GovError 对齐 governance_report.GovernanceError。与
+// bizcore.GovError / httpx.HTTPError 同形，别名合一（批 13c），
+// CreateReport 直接透传 bizcore 的错误不再转抄。
+type GovError = httpx.HTTPError
 
 func (b *Bot) govCore() *bizcore.GovernanceCap {
 	return bizcore.New(b.Pool, b.Log, "").Governance
@@ -84,7 +82,7 @@ func ReviewWeight(level int) int {
 func (b *Bot) CreateReport(ctx context.Context, user *BotUser, targetID int64, reason string, detail *string) (int64, *GovError) {
 	r, gerr := b.govCore().CreateReport(ctx, b.Pool, user.ID, targetID, reason, detail)
 	if gerr != nil {
-		return 0, &GovError{gerr.StatusCode, gerr.Detail}
+		return 0, gerr
 	}
 	return r.ID, nil
 }
