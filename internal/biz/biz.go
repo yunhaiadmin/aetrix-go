@@ -87,6 +87,10 @@ type Server struct {
 	// 同一用户同一 idempotency_key 的两次并发请求只执行一次创建，
 	// 后到的共享首个结果。零值可用。
 	topupOrderFlight singleflight.Group
+
+	// topupBonusColsOK/Mu：赠金快照列懒建状态（ensureTopupBonusColumns）。
+	topupBonusColsMu sync.Mutex
+	topupBonusColsOK bool
 }
 
 // New 组装全部组件。secret 为门户 JWT 的 SECRET_KEY（与 Python 同值）。
@@ -215,6 +219,10 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	// （AnyProviderIdEquals=Tvdb.<id> 走索引等值匹配；同上尽力口径）。
 	if err := s.ensureTvdbIDColumn(ctx); err != nil {
 		s.log.Warn("biz tvdb_id column ensure failed", "error", err)
+	}
+	// 2026-12-11 充值赠金：订单赠金快照列幂等建回（同上尽力口径）。
+	if err := s.ensureTopupBonusColumns(ctx); err != nil {
+		s.log.Warn("biz topup bonus columns ensure failed", "error", err)
 	}
 	// 2026-12-09 列表投影 PR-1：浏览投影四张表＋算法版本键幂等建回
 	// （同上尽力口径；本单影子投影，建表不接读路径）。

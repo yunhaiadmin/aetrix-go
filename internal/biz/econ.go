@@ -275,7 +275,9 @@ func clampPage(page, pageSize int64) (int64, int64) {
 // GET settings 的出参序与校验集）。
 var walletConfigKeys = []string{
 	"wallet_enabled", "wallet_min_topup_amount", "wallet_topup_max_amount",
-	"wallet_topup_fee_pct", "wallet_topup_cny_rate",
+	"wallet_topup_fee_pct", "wallet_topup_bonus_pct",
+	"wallet_topup_bonus_start", "wallet_topup_bonus_end",
+	"wallet_topup_bonus_label", "wallet_topup_cny_rate",
 	"wallet_topup_rate_buffer_pct", "wallet_topup_rate_manual_override",
 	"wallet_topup_rate_max_stale_hours",
 	"wallet_invite_rebate_percent", "wallet_invite_rebate_cap",
@@ -289,6 +291,10 @@ type walletCfg struct {
 	MinTopupAmount    int64
 	TopupMaxAmount    int64
 	TopupFeePct       int64
+	TopupBonusPct     int64
+	TopupBonusStart   string
+	TopupBonusEnd     string
+	TopupBonusLabel   string
 	TopupCnyRate      float64
 	RateBufferPct     int64
 	RateManual        bool
@@ -304,7 +310,7 @@ type walletCfg struct {
 	raw               map[string]string
 }
 
-// walletConfig 对齐 wallet.wallet_config：16 键全走 ttl=0 直查，
+// walletConfig 对齐 wallet.wallet_config：20 键全走 ttl=0 直查，
 // 默认值串化口径（bool→"true"/"false"；手动价缺省为空，非法不再回落 7.2）。
 func (s *Server) walletConfig(ctx context.Context, q bizcfg.Querier) walletCfg {
 	get := func(key, def string) string {
@@ -333,6 +339,21 @@ func (s *Server) walletConfig(ctx context.Context, q bizcfg.Querier) walletCfg {
 	c.MinTopupAmount = parseInt("wallet_min_topup_amount", 100)
 	c.TopupMaxAmount = parseInt("wallet_topup_max_amount", 7000)
 	c.TopupFeePct = parseInt("wallet_topup_fee_pct", 0)
+	// 充值赠金（2026-12-11 双十二）：百分比＋活动窗口（上海
+	// 墙钟文本）＋展示文案，缺省 0%＝关闭、行为与现在一致。
+	c.TopupBonusPct = parseInt("wallet_topup_bonus_pct", 0)
+	for _, kv := range []struct {
+		key string
+		dst *string
+	}{
+		{"wallet_topup_bonus_start", &c.TopupBonusStart},
+		{"wallet_topup_bonus_end", &c.TopupBonusEnd},
+		{"wallet_topup_bonus_label", &c.TopupBonusLabel},
+	} {
+		v := get(kv.key, "")
+		raw[kv.key] = v
+		*kv.dst = v
+	}
 	{
 		v := get("wallet_topup_cny_rate", "")
 		raw["wallet_topup_cny_rate"] = v
@@ -373,6 +394,10 @@ func (s *Server) walletSettingsPayload(ctx context.Context, q bizcfg.Querier) *P
 		"wallet_enabled": c.Enabled, "wallet_min_topup_amount": c.MinTopupAmount,
 		"wallet_topup_max_amount":             c.TopupMaxAmount,
 		"wallet_topup_fee_pct":                c.TopupFeePct,
+		"wallet_topup_bonus_pct":              c.TopupBonusPct,
+		"wallet_topup_bonus_start":            c.TopupBonusStart,
+		"wallet_topup_bonus_end":              c.TopupBonusEnd,
+		"wallet_topup_bonus_label":            c.TopupBonusLabel,
 		"wallet_topup_cny_rate":               c.TopupCnyRate,
 		"wallet_topup_rate_buffer_pct":        c.RateBufferPct,
 		"wallet_topup_rate_manual_override":   c.RateManual,

@@ -37,6 +37,10 @@ export interface WalletTopupInfo {
   enabled: boolean
   usd2cny: string | null
   fee_rate: number
+  /** 充值赠金生效百分比（活动期外/关闭为 0，前端据此显隐标识） */
+  bonus_pct?: number
+  /** 赠金展示文案（{pct} 占位替换为生效百分比；空＝默认文案） */
+  bonus_label?: string
   min_usd_fen: number
   max_usd_fen: number
   min_usd: string
@@ -62,6 +66,9 @@ export interface WalletTopupCreateResult {
   amount_cny: string
   amount_cny_fen: number
   credit_usd: string
+  bonus_pct?: number
+  bonus_usd?: string
+  bonus_usd_fen?: number
   rate: string
   fee_pct: number
   pay_url: string
@@ -78,6 +85,9 @@ export interface WalletTopupOrder {
   amount_cny_fen: number
   credit_usd: string
   credit_usd_fen: number
+  bonus_pct?: number
+  bonus_usd?: string
+  bonus_usd_fen?: number
   payment_method: string
   paid_at: string | null
   created_at: string | null
@@ -111,6 +121,7 @@ export interface WalletPaySubscriptionResult {
 export function walletKindText(kind: string): string {
   const map: Record<string, string> = {
     recharge: '在线充值',
+    topup_bonus: '充值赠金',
     admin_adjust: '管理员调整',
     gift_code: '兑换码入账',
     gift_code_refund: '礼品卡过期退款',

@@ -17,6 +17,9 @@
         </button>
       </div>
       <p class="tp-sub">充值前请确认金额，充值后不支持退款。</p>
+      <!-- 赠金活动标识：服务端下发生效百分比（期外/关闭为 0 不显示），
+           文案走配置（{pct} 替换为生效值），前端不写死活动 -->
+      <p v-if="info?.enabled && bonusPct > 0" class="tp-bonus">{{ bonusLabel }}</p>
 
       <!-- 未开通态：诚实提示，不假接支付 -->
       <template v-if="!info?.enabled">
@@ -59,6 +62,7 @@
           <template v-if="isCryptoSel && selectedCrypto?.asset === 'usdt'">支付 {{ payableUsdText }} USDT · 另需矿工费</template>
           <template v-else-if="isCryptoSel">按下单时实时价折算 · 另需矿工费</template>
           <template v-else>≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ rateText }}</template>
+          <template v-if="bonusPct > 0"> · 到账 ${{ arrivalText }}（含赠金 ${{ bonusText }}）</template>
         </p>
         <p v-else class="tp-hint">最低充值 ${{ info.min_usd }}</p>
 
@@ -344,9 +348,11 @@ async function pollOnce() {
   }
   if (order.status === 'paid') {
     stopPolling()
-    creditUsd.value = order.credit_usd
+    // 到账展示含赠金（本金 credit_usd ＋ 赠金快照 bonus_usd_fen）
+    const totalFen = order.credit_usd_fen + (order.bonus_usd_fen ?? 0)
+    creditUsd.value = (totalFen / 100).toFixed(2)
     phase.value = 'paid'
-    emit('paid', order.credit_usd)
+    emit('paid', creditUsd.value)
   } else if (order.status === 'failed' || order.status === 'expired') {
     stopPolling()
     failKind.value = order.status
@@ -430,6 +436,23 @@ const rateText = computed<string>(() => {
   const r = Number(props.info?.usd2cny)
   return r > 0 ? r.toFixed(2) : ''
 })
+
+/** 充值赠金：生效百分比与文案全读 info 下发（期外/关闭为 0，
+ * 标识与到账提示都不显示）；赠金预览与后端同一口径（本金美分
+ * × 百分比、四舍五入到美分），入账以后端订单快照为准 */
+const bonusPct = computed<number>(() => props.info?.bonus_pct ?? 0)
+const bonusLabel = computed<string>(() => {
+  const raw = (props.info?.bonus_label ?? '').trim()
+  if (raw) return raw.replace(/\{pct\}/g, String(bonusPct.value))
+  return `充值送 ${bonusPct.value}% 赠金`
+})
+const bonusFen = computed<number>(() =>
+  usdFen.value === null || bonusPct.value <= 0
+    ? 0
+    : Math.round((usdFen.value * bonusPct.value) / 100))
+const bonusText = computed<string>(() => (bonusFen.value / 100).toFixed(2))
+const arrivalText = computed<string>(() =>
+  usdFen.value === null ? '' : ((usdFen.value + bonusFen.value) / 100).toFixed(2))
 
 /** 通道页签与数字货币选项：全部由服务端下发的 crypto_options
  * 驱动（管理员在后台启用哪个「资产.网络」就显示哪个，前端不
@@ -711,6 +734,20 @@ html[data-theme='light'] .tp-sheet {
   cursor: pointer;
 }
 .tp-sub { margin: 8px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--tq-dim); }
+
+/* 赠金活动标识：居中胶囊（实色底＋细边，与档位选中态同令牌） */
+.tp-bonus {
+  margin: 10px auto 0;
+  width: fit-content;
+  max-width: 100%;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--tq-border);
+  background: var(--tq-seg-on);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
 
 .tp-balance { margin: 14px 0 0; font-size: 12px; text-align: center; color: var(--tq-dim); }
 
