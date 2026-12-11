@@ -6,8 +6,6 @@
  * 直传 / SVG 占位）。顺序即尝试顺序；管理端保存进 system_configs，
  * 文件配置 LIBRARY_COVER_STRATEGY_ORDER 已设置时优先于此处保存；
  * 借代表一步仅在借代表开关开启时生效（文件配置，只读）。
- * 库展示顺序已收进媒体库页各库卡片封面处的小控件（改动即保存，走
- * 同一后端设序接口），本页不再单列顺序分组。
  * 下：条目图人工覆盖——管理员给条目手工指定海报 / 背景图。
  * 优先级：覆盖 > 旁挂 > 刮削。覆盖只接受 http(s) URL；读侧是否生效
  * 由 ITEM_ARTWORK_OVERRIDE_ENABLED 开关决定（写侧不受开关影响，
@@ -488,7 +486,7 @@ async function toggleSegmentSuppressed(row: MediaSegmentRow) {
 
 <template>
   <div class="admin-page">
-    <PageHeader title="图片与顺序" description="库封面策略、条目图人工覆盖与多版本合并 / 拆分（媒体库学习 L1 / L4）；库展示顺序在媒体库页各库卡片封面处改" />
+    <PageHeader title="图片与顺序" description="库封面策略、条目图人工覆盖与多版本合并 / 拆分（媒体库学习 L1 / L4）" />
 
     <SectionCard title="库封面策略" :icon="ImageIcon">
       <template #actions>

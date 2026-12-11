@@ -2657,17 +2657,6 @@ export const setArtworkOverride = (data: { item_id: number; kind: string; image_
 export const deleteArtworkOverride = (itemId: number, kind: string) =>
   del<{ ok: boolean }>(`/media-library/artwork-overrides/${itemId}/${kind}`)
 
-export interface LibraryOrderRow {
-  library_id: number
-  name: string
-  sort_order: number
-}
-
-export const fetchLibraryOrder = () =>
-  get<{ items: LibraryOrderRow[] }>('/emby/libraries/order')
-export const setLibraryOrder = (orders: { library_id: number; sort_order: number }[]) =>
-  put<{ ok: boolean }>('/emby/libraries/order', { orders })
-
 /** 库封面策略（媒体库学习 L1）：顺序即尝试顺序，管理端保存进 system_configs */
 export interface CoverStrategyState {
   stored_order: string[] | null
