@@ -621,7 +621,13 @@ const stageStyle = computed<Record<string, string>>(() => {
     const vs = currentSource.value?.MediaStreams?.find((m) => m.Type === 'Video')
     if (vs?.Width && vs?.Height) ar = vs.Width / vs.Height
   }
-  return ar && Number.isFinite(ar) && ar > 0 ? { '--wp-ar': String(ar) } : {}
+  // 宽高比直接拼进内联尺寸，不走 CSS 变量：--wp-ar 这类运行时
+  // 注入令牌在样式表里无定义，设计令牌契约检查会判红（#325 CI）。
+  if (!ar || !Number.isFinite(ar) || ar <= 0) return {}
+  return {
+    width: `min(100%, calc(100dvh * ${ar}))`,
+    height: `min(100dvh, calc(100vw / ${ar}))`,
+  }
 })
 const episodes = ref<EmbyItem[]>([])
 const prepStepIndex = ref(0)
@@ -3374,11 +3380,10 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   margin: auto;
-  /* 无宽高比（元数据未到）时撑满视口，与旧行为一致 */
+  /* 无宽高比（元数据未到）时撑满视口，与旧行为一致；
+     有宽高比时内联 style 按 contain 收缩（见 stageStyle） */
   width: 100%;
   height: 100%;
-  width: min(100%, calc(100dvh * var(--wp-ar, 100)));
-  height: min(100dvh, calc(100vw / var(--wp-ar, 0.01)));
 }
 .wp-video {
   position: absolute;
