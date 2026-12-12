@@ -269,10 +269,14 @@ async function onLogout() {
 
 <style scoped>
 .dtp-wrap {
-  position: absolute;
+  /* fixed 而非 absolute：2026-12-12 真机实证——absolute 时页面一滚
+     胶囊就滚出屏幕，片库长列表里右上角等于没有胶囊（#336 fixture
+     假内容短、不滚动，漏检）。浮动胶囊须常驻右上角，滚动不走。
+     z 30：压过各页粘性头（≤20），低于页内菜单/遮罩（40+）与底坞（65）。 */
+  position: fixed;
   top: calc(env(safe-area-inset-top, 0px) + 20px);
   right: 16px;
-  z-index: 4;
+  z-index: 30;
   display: none;
 }
 .dtp {
