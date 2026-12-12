@@ -43,7 +43,7 @@ function restart() {
   if (props.items.length > 1) {
     timer = window.setInterval(() => {
       index.value = (index.value + 1) % props.items.length
-    }, 4000)
+    }, 6000)
   }
 }
 watch(() => props.items.length, restart)
@@ -150,7 +150,7 @@ function onBgError() {
           class="sh-dot"
           :class="{ 'sh-dot--on': i === index }"
         >
-          <!-- 激活段带进度填充（用户真机截图实证），4s 与轮播间隔同步，切张重播 -->
+          <!-- 激活段带进度填充（用户真机截图实证），6s 与轮播间隔同步（批 A：间隔 4s→6s，友站推定 6–8s 取 6），切张重播 -->
           <span v-if="i === index" :key="index" class="sh-dot__fill"></span>
         </span>
       </div>
@@ -332,7 +332,7 @@ function onBgError() {
   opacity: 0.35;
   transition: width 0.35s var(--ax-ease-standard);
 }
-/* 激活段：实测约 45px 黑长横；底色作轨道，填充自左向右 4s
+/* 激活段：实测约 45px 黑长横；底色作轨道，填充自左向右 6s
    （与自动轮播间隔一致） */
 .sh-dot--on {
   width: 45px;
@@ -344,7 +344,7 @@ function onBgError() {
   border-radius: 2px;
   background: var(--ax-s-text);
   transform-origin: left center;
-  animation: sh-fill 4s linear forwards;
+  animation: sh-fill 6s linear forwards;
 }
 @keyframes sh-fill {
   from { transform: scaleX(0); }

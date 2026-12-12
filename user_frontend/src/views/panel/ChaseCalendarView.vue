@@ -10,7 +10,7 @@
  * - 行高 px：友站 CSS 不定义行高变量，留浏览器 normal；只有卡片标题行高 1.375 是实测值。
  * - 深色渲染：只记了深色变量值，未渲染；深色下 --cal-* 中未实测的角色沿用本站深色 token。
  * 另有两处按友站同款式推断（见行内“推断”标注）：一周影历区距 48px（与相邻两区同款）、
- * “新”角标规则（当日首播的剧/电影与 S01E01）。
+ * “新”角标规则（2026-12-12 批 A 改：当日有新集即标，不再只标首播）。
  * 桌面 7 列宽按等分推断：友站网格实测 min-w-[1260px] grid-cols-7；本站 ≥1024px
  * 内容宽 944px 起，原样搬 1260px 最小宽会在 1024–1340px 视口横向溢出，故改 7 等分；
  * 列头/行/展开口径与实测一致，列宽本身按等分推断。
@@ -22,7 +22,7 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowUp, Check, ChevronLeft, ChevronRight, Clapperboard, Play, Star } from 'lucide-vue-next'
+import { ArrowUp, Check, ChevronLeft, ChevronRight, Clapperboard, LayoutGrid, Play, Star } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import {
   backdropUrl,
@@ -147,14 +147,15 @@ function isFollowing(item: ChaseCalendarItem): boolean {
   }
   return false
 }
-/** 播出状态文案（日历页通用）：占位行→预计播出；未来→待上线；已播出→已上线 */
-function airStatus(item: ChaseCalendarItem, calDay: string): 'online' | 'coming' | 'announced' {
-  if (item.IsAnnounced) return 'announced'
+/** 播出状态文案（日历页通用，2026-12-12 批 A 收敛两态）：
+    已播出→已上线；未播出（未来日或占位行）→预计播出。
+    原「待上线」第三态取消，映射：coming/announced 统一预计播出。 */
+function airStatus(item: ChaseCalendarItem, calDay: string): 'online' | 'coming' {
+  if (item.IsAnnounced) return 'coming'
   return calDay > todayStr ? 'coming' : 'online'
 }
 function airStatusText(item: ChaseCalendarItem, calDay: string): string {
-  const s = airStatus(item, calDay)
-  return s === 'announced' ? '预计播出' : s === 'coming' ? '待上线' : '已上线'
+  return airStatus(item, calDay) === 'coming' ? '预计播出' : '已上线'
 }
 function epTag(item: ChaseCalendarItem): string {
   return item.Type === 'Episode' && item.IndexNumber != null ? `E${item.IndexNumber}` : ''
@@ -306,7 +307,7 @@ const followingCards = computed<FollowCard[]>(() => {
       badgeKind = 'today'
     } else if (latest.calDay > todayStr) {
       badgeKind = 'future'
-      badge = latest.calDay === tomorrowStr ? '预计明天播出' : tag ? `${tag} 待上线` : '待上线'
+      badge = latest.calDay === tomorrowStr ? '预计明天播出' : tag ? `${tag} 预计播出` : '预计播出'
     } else {
       badge = tag ? `${tag} · 已上线` : '已上线'
       badgeKind = 'past'
@@ -366,22 +367,19 @@ interface WeekRow {
   following: boolean
   /** 同日同剧多集合并后的集号标（E21–E22）；单集为 E21 */
   epLabel: string
-  /** 推断：当日首播的剧/电影与 S01E01 标“新”（友站“新”规则未实测） */
+  /** 当日有新集/新片即标新（2026-12-12 批 A：不再只标首播；未来日不标） */
   isNew: boolean
   label: string
-  labelKind: 'online' | 'coming' | 'announced'
+  labelKind: 'online' | 'coming'
 }
 function weekRows(date: string): WeekRow[] {
   const day = weekDays.value[date]
   if (!day) return []
   const rows: WeekRow[] = mergeDayItems(day.items || []).map(({ item, epLabel }) => {
     const following = isFollowing(item)
-    const isNew = item.Type !== 'Episode' || (item.ParentIndexNumber === 1 && item.IndexNumber === 1)
-    let label: string
+    const isNew = date <= todayStr
     const kind = airStatus(item, date)
-    if (kind === 'announced') label = '预计播出'
-    else if (kind === 'coming') label = '待上线'
-    else label = '已上线'
+    const label = kind === 'coming' ? '预计播出' : '已上线'
     return { item, calDay: date, following, epLabel, isNew, label, labelKind: kind }
   })
   rows.sort((a, b) => {
@@ -610,8 +608,13 @@ onUnmounted(() => {
   <StreamShell>
     <div class="cal-wrap">
       <header class="cal-head">
-        <h1 class="cal-h1">追剧日历</h1>
-        <p class="cal-sub">{{ mdWeekday(todayStr) }}</p>
+        <div>
+          <h1 class="cal-h1">追剧日历</h1>
+          <p class="cal-sub">{{ mdWeekday(todayStr) }}</p>
+        </div>
+        <RouterLink class="cal-all" to="/library/series?sort=updated">
+          <LayoutGrid :size="16" aria-hidden="true" />全部追新
+        </RouterLink>
       </header>
 
       <template v-if="weekLoaded && !weekError">
@@ -903,7 +906,7 @@ onUnmounted(() => {
                   <span class="cal-weekrow__label">
                     <span v-if="row.isNew" class="cal-weekrow__new">新</span>
                     <span
-                      v-if="row.epLabel && row.labelKind !== 'announced'"
+                      v-if="row.epLabel"
                       class="cal-weekrow__ep"
                     >
                       {{ row.epLabel }}
@@ -995,7 +998,7 @@ onUnmounted(() => {
                       <span class="cal-weekrow__label">
                         <span v-if="row.isNew" class="cal-weekrow__new">新</span>
                         <span
-                          v-if="row.epLabel && row.labelKind !== 'announced'"
+                          v-if="row.epLabel"
                           class="cal-weekrow__ep"
                         >
                           {{ row.epLabel }}
@@ -1077,6 +1080,25 @@ onUnmounted(() => {
 
 .cal-head {
   margin: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+.cal-all {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--cal-wash22);
+  background: var(--cal-wash8);
+  color: var(--cal-strong);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
 }
 .cal-h1 {
   margin: 0;

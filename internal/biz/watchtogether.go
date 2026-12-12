@@ -16,15 +16,18 @@ import (
 const (
 	wtRoomTTLSeconds = 21600
 	wtMaxMembers     = 8
-	wtCodeAlphabet   = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-	wtCodeLength     = 6
+	// 邀请码 8 位纯数字（2026-12-12 口径对齐批 A）。存量 6 位
+	// 混合码房间不受影响：joinRoom 按码查房、不校验格式，旧码在
+	// 房间 TTL（6 小时）内仍可加入；新房一律发 8 位数字码。
+	wtCodeAlphabet   = "0123456789"
+	wtCodeLength     = 8
 )
 
 const (
 	wtMsgAlreadyInRoom = "你已经在一个一起看房间里了，先退出再试。"
 	wtMsgItemNotFound  = "这部片不存在，或不在可播范围内。"
 	wtMsgGateDenied    = "还没过播放门禁：开通订阅后即可一起看。"
-	wtMsgRoomNotFound  = "房间不存在或已结束，核对邀请链接再试。"
+	wtMsgRoomNotFound  = "房间不存在或已结束，核对邀请码再试。"
 	wtMsgRoomFull      = "这个房间人满了，下次早点来。"
 	wtMsgNotInRoom     = "你还不在这个房间里。"
 	wtMsgNotHostEnd    = "只有房主能结束一起看。"

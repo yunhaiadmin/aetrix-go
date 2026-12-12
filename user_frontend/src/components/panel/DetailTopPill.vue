@@ -81,9 +81,53 @@
           <span class="dtp-menu__label">线路测速</span>
           <ChevronRight :size="16" class="dtp-menu__chev" aria-hidden="true" />
         </button>
+        <button type="button" class="dtp-menu__row" role="menuitem" @click="openJoin">
+          <Users :size="17" aria-hidden="true" />
+          <span class="dtp-menu__label">加入同看</span>
+          <ChevronRight :size="16" class="dtp-menu__chev" aria-hidden="true" />
+        </button>
         <button type="button" class="dtp-menu__row dtp-menu__row--danger" role="menuitem" @click="onLogout">
           <LogOut :size="17" aria-hidden="true" />
           <span class="dtp-menu__label">退出登录</span>
+        </button>
+      </div>
+    </template>
+
+    <!-- 加入同看弹层（2026-12-12 批 A）：输 8 位数字邀请码加入房间；
+         加入成功跳播放页并带 ?wt= 码，播放页自动入房对齐（现行链路）。
+         弹窗实色，不用玻璃。 -->
+    <template v-if="joinOpen">
+      <div class="dtp-join-veil" @click="closeJoin"></div>
+      <div class="dtp-join" role="dialog" aria-modal="true" aria-label="加入同看">
+        <div class="dtp-join__head">
+          <span class="dtp-join__title">加入同看</span>
+          <button type="button" class="dtp-join__x" aria-label="关闭" @click="closeJoin">
+            <X :size="16" aria-hidden="true" />
+          </button>
+        </div>
+        <p class="dtp-join__desc">
+          用朋友分享的邀请码加入房间，跟随房主一起播放。也可以在播放页点「一起看」创建房间。
+        </p>
+        <input
+          v-model="joinCode"
+          class="dtp-join__input"
+          type="text"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="8"
+          placeholder="8 位数字"
+          aria-label="邀请码"
+          @input="joinCode = joinCode.replace(/[^0-9]/g, '')"
+          @keydown.enter="submitJoin"
+        />
+        <p v-if="joinError" class="dtp-join__err">{{ joinError }}</p>
+        <button
+          type="button"
+          class="dtp-join__btn"
+          :disabled="joinBusy || joinCode.length !== 8"
+          @click="submitJoin"
+        >
+          {{ joinBusy ? '加入中…' : '加入房间' }}
         </button>
       </div>
     </template>
@@ -93,7 +137,8 @@
 <script setup lang="ts">
 import { computed, inject, ref, type ComputedRef, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Settings, Share, Sun, X } from 'lucide-vue-next'
+import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Settings, Share, Sun, Users, X } from 'lucide-vue-next'
+import { useWatchTogether } from '@/composables/useWatchTogether'
 import { subscriptionApi } from '@/api'
 import { useUserStore } from '@/stores/user'
 
@@ -177,6 +222,42 @@ function onCloseBtn() {
 function go(path: string) {
   menuOpen.value = false
   void router.push(path)
+}
+
+/* ---------- 加入同看（批 A）：先经 WS 校验房间并拿到条目，再跳播放页 ---------- */
+const joinOpen = ref(false)
+const joinCode = ref('')
+const joinBusy = ref(false)
+const joinError = ref('')
+const wtJoin = useWatchTogether({
+  onJoined: (snap) => {
+    joinBusy.value = false
+    joinOpen.value = false
+    // 播放页带 ?wt= 打开会自动入房；本连接随页面跳转断开，服务端按断开清理，
+    // 播放页新连接重新加入同一房间（成员名单以播放页连接为准）。
+    wtJoin.dispose()
+    void router.push(`/play/${snap.item_id}?wt=${snap.code}`)
+  },
+  onError: (message) => {
+    joinBusy.value = false
+    joinError.value = message
+  },
+})
+function openJoin() {
+  menuOpen.value = false
+  joinCode.value = ''
+  joinError.value = ''
+  joinOpen.value = true
+}
+function closeJoin() {
+  if (joinBusy.value) return
+  joinOpen.value = false
+}
+function submitJoin() {
+  if (joinBusy.value || joinCode.value.length !== 8) return
+  joinError.value = ''
+  joinBusy.value = true
+  void wtJoin.joinRoom(joinCode.value)
 }
 
 async function onLogout() {
@@ -340,6 +421,89 @@ async function onLogout() {
 }
 .dtp-menu__row--danger {
   color: #e5484d;
+}
+.dtp-join-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.45);
+}
+.dtp-join {
+  position: fixed;
+  z-index: 61;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(340px, calc(100vw - 48px));
+  padding: 20px;
+  border-radius: 20px;
+  border: 1px solid var(--ax-s-border);
+  background: var(--ax-s-panel-bg);
+  box-shadow: var(--ax-shadow-modal);
+  color: var(--ax-s-text);
+}
+.dtp-join__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.dtp-join__title {
+  font-size: 17px;
+  font-weight: var(--ax-fw-bold);
+}
+.dtp-join__x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 50%;
+  background: var(--ax-s-highlight);
+  color: var(--ax-s-text-2);
+  cursor: pointer;
+}
+.dtp-join__desc {
+  margin: 10px 0 16px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ax-s-text-2);
+}
+.dtp-join__input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ax-s-border);
+  background: var(--ax-s-bg);
+  color: var(--ax-s-text);
+  font-size: 18px;
+  letter-spacing: 4px;
+  text-align: center;
+  outline: none;
+}
+.dtp-join__err {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #e5484d;
+}
+.dtp-join__btn {
+  width: 100%;
+  height: 48px;
+  margin-top: 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--ax-s-text);
+  color: var(--ax-s-bg);
+  font-size: 15px;
+  font-weight: var(--ax-fw-bold);
+  font-family: inherit;
+  cursor: pointer;
+}
+.dtp-join__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 @media (max-width: 767px) {
   .dtp-wrap {
