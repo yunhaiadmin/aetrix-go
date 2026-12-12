@@ -217,7 +217,10 @@ func (s *Server) probeNeedsStreamBackfill(ctx context.Context, it *s5Item, pr *p
 	}
 	// _STREAMS_PERSISTED_SINCE = Python 进程启动时刻；Go 侧用本进程
 	// 启动时刻等价（两侧同为「本次进程起来之前探的才算老」）。
-	if pr.LastProbedAt == nil || !pr.LastProbedAt.Before(s.s5.startedAt) {
+	// 从未探过（last_probed_at 为空）同样算补流候选：与 ClaimRows
+	// 第二分支同口径，否则被 Triage 误标 done 的从未探过行播放时
+	// 也不排队补流（2026-12-12 step90 续单）。
+	if pr.LastProbedAt != nil && !pr.LastProbedAt.Before(s.s5.startedAt) {
 		return false
 	}
 	var has bool
