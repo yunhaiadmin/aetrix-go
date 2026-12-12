@@ -162,6 +162,12 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
+		// 2026-12-12 杜比参数全链：流表杜比/色彩列幂等建回
+		// （probe/scan 写这些列，须在探测流量前存在；失败只记
+		// 日志不挡启动，与 readapi/biz 侧 ensure 同口径）。
+		if err := probe.EnsureStreamMetaColumns(ctx, pool); err != nil {
+			log.Warn("worker stream dolby columns ensure failed", "error", err)
+		}
 		pcfg := probe.ConfigFromEnv(cfg)
 		pcfg.DriveAuth = driveAuth
 		sup.Register(probe.New(

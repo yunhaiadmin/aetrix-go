@@ -128,7 +128,11 @@ func (dc *dtoCtx) streamsOf(it *Item) []*Stream {
 			&st.IsForced, &st.IsExternal, &st.ExternalPath, &st.Channels,
 			&st.BitRate, &st.FrameRate, &st.VideoRange, &st.Profile, &st.Level,
 			&st.PixelFormat, &st.AspectRatio, &st.BitDepth,
-			&st.SampleRate, &st.ChannelLayout, &st.SampleFormat); err != nil {
+			&st.SampleRate, &st.ChannelLayout, &st.SampleFormat,
+			&st.CodecTag, &st.ColorPrimaries, &st.ColorSpace, &st.ColorTransfer,
+			&st.DvVersionMajor, &st.DvVersionMinor, &st.DvProfile, &st.DvLevel,
+			&st.DvRpuPresent, &st.DvElPresent, &st.DvBlPresent, &st.DvBlCompatID,
+			&st.Hdr10Plus); err != nil {
 			return nil
 		}
 		cp := st
@@ -185,6 +189,9 @@ func (dc *dtoCtx) streamDTO(st *Stream, base string, it *Item, apiKey, authQs st
 	}
 	if v := strVal(st.VideoRange); v != "" {
 		dto["VideoRange"] = v
+	}
+	if isVideo {
+		applyDolbyDTO(dto, st)
 	}
 	if v := strVal(st.Profile); v != "" {
 		dto["Profile"] = v

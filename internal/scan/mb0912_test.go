@@ -85,7 +85,9 @@ func TestMB09InsertStreamsTruncatesToColumnWidths(t *testing.T) {
 	// display_title, title, is_default, is_forced, is_external,
 	// external_path, channels, bit_rate, frame_rate, video_range,
 	// profile, level, pixel_format, aspect_ratio, bit_depth,
-	// sample_rate, channel_layout, sample_format, created_at
+	// sample_rate, channel_layout, sample_format, codec_tag,
+	// color_primaries, color_space, color_transfer, dv_* 八列,
+	// hdr10plus, created_at（2026-12-12 杜比参数全链加列）
 	wantRunes := map[int]int{
 		2: 10, 3: 30, 4: 20, 5: 500, 6: 500, 10: 1024,
 		13: 20, 14: 20, 15: 30, 16: 30, 17: 30, 18: 20,
@@ -105,8 +107,8 @@ func TestMB09InsertStreamsTruncatesToColumnWidths(t *testing.T) {
 			t.Fatalf("args[%d] 截断后 %d runes, want %d（列宽）", idx, n, want)
 		}
 	}
-	if _, ok := e.args[23].(time.Time); !ok {
-		t.Fatalf("args[23]（created_at）应为 time.Time，实得 %T", e.args[23])
+	if _, ok := e.args[36].(time.Time); !ok {
+		t.Fatalf("args[36]（created_at）应为 time.Time，实得 %T", e.args[36])
 	}
 }
 

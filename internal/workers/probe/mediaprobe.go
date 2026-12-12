@@ -47,6 +47,23 @@ type StreamInfo struct {
 	SampleRate    *int
 	ChannelLayout *string
 	SampleFormat  *string
+	// 杜比/色彩元数据（2026-12-12 杜比参数全链）：ffprobe
+	// codec_tag_string、color_* 三件套、side_data_list 的 DOVI
+	// 配置记录与 HDR10+ 动态元数据标记。指针=nil 表示未探到，
+	// 落库为 NULL，DTO 侧有值才发。
+	CodecTag       *string
+	ColorPrimaries *string
+	ColorSpace     *string
+	ColorTransfer  *string
+	DvVersionMajor *int
+	DvVersionMinor *int
+	DvProfile      *int
+	DvLevel        *int
+	DvRpuPresent   *int
+	DvElPresent    *int
+	DvBlPresent    *int
+	DvBlCompatID   *int
+	Hdr10Plus      *bool
 }
 
 // ProbeInfo 是 probe_metadata 的返回（info dict 的 Go 形态）。
@@ -988,11 +1005,106 @@ loop:
 
 // ---------------------------------------------------------------- 视频范围/位深
 
-// detectVideoRange 对应 _detect_video_range：DOVI 只看 tags
-// （DOVI/dovi 含 dv 或 dolby vision）；HDR10 看 color_transfer /
-// color_primaries / color_space 任一含 smpte2084；HLG 只看
-// color_transfer 含 arib-std-b67；其余 SDR。
+// doviConfig 是 ffprobe side_data_list 里 DOVI configuration
+// record 的解析结果（字段名与 ffprobe JSON 输出一致：
+// dv_version_major/dv_version_minor/dv_profile/dv_level/
+// rpu_present_flag/el_present_flag/bl_present_flag/
+// dv_bl_signal_compatibility_id）。
+type doviConfig struct {
+	VersionMajor int
+	VersionMinor int
+	Profile      int
+	Level        int
+	RpuPresent   int
+	ElPresent    int
+	BlPresent    int
+	BlCompatID   int
+}
+
+// parseDoviConfig 从一条 ffprobe stream 的 side_data_list 里找
+// DOVI 配置记录；无记录或 profile 缺失返回 nil。MKV 杜比（尤其
+// P8.1 remux）常无 DOVI tag，配置记录是唯一可靠来源。
+func parseDoviConfig(s map[string]any) *doviConfig {
+	list, _ := s["side_data_list"].([]any)
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		if m == nil || !strings.Contains(strings.ToLower(strVal(m["side_data_type"])), "dovi configuration") {
+			continue
+		}
+		if _, ok := m["dv_profile"]; !ok {
+			return nil
+		}
+		return &doviConfig{
+			VersionMajor: toInt(m["dv_version_major"]),
+			VersionMinor: toInt(m["dv_version_minor"]),
+			Profile:      toInt(m["dv_profile"]),
+			Level:        toInt(m["dv_level"]),
+			RpuPresent:   toInt(m["rpu_present_flag"]),
+			ElPresent:    toInt(m["el_present_flag"]),
+			BlPresent:    toInt(m["bl_present_flag"]),
+			BlCompatID:   toInt(m["dv_bl_signal_compatibility_id"]),
+		}
+	}
+	return nil
+}
+
+// hasHdr10PlusSideData 认 ffprobe 的 HDR10+ 动态元数据 side data
+// （side_data_type 含 SMPTE2094-40）。
+func hasHdr10PlusSideData(s map[string]any) bool {
+	list, _ := s["side_data_list"].([]any)
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		if m != nil && strings.Contains(strings.ToLower(strVal(m["side_data_type"])), "smpte2094-40") {
+			return true
+		}
+	}
+	return false
+}
+
+// fillVideoMeta 把一条 ffprobe video stream 的杜比/色彩元数据
+// 填进 StreamInfo（2026-12-12 杜比参数全链）。
+func fillVideoMeta(entry *StreamInfo, s map[string]any) {
+	// 杜比/色彩元数据（2026-12-12）：codec_tag_string 的
+	// "[0][0][0][0]" 是 ffprobe 无 tag 占位，不落库；
+	// color_* 的 "unknown" 同理不落。
+	if ct := strVal(s["codec_tag_string"]); ct != "" && ct != "[0][0][0][0]" {
+		entry.CodecTag = &ct
+	}
+	if v := strVal(s["color_primaries"]); v != "" && v != "unknown" {
+		entry.ColorPrimaries = &v
+	}
+	if v := strVal(s["color_space"]); v != "" && v != "unknown" {
+		entry.ColorSpace = &v
+	}
+	if v := strVal(s["color_transfer"]); v != "" && v != "unknown" {
+		entry.ColorTransfer = &v
+	}
+	if dv := parseDoviConfig(s); dv != nil {
+		entry.DvVersionMajor = &dv.VersionMajor
+		entry.DvVersionMinor = &dv.VersionMinor
+		entry.DvProfile = &dv.Profile
+		entry.DvLevel = &dv.Level
+		entry.DvRpuPresent = &dv.RpuPresent
+		entry.DvElPresent = &dv.ElPresent
+		entry.DvBlPresent = &dv.BlPresent
+		entry.DvBlCompatID = &dv.BlCompatID
+	}
+	if hasHdr10PlusSideData(s) {
+		yes := true
+		entry.Hdr10Plus = &yes
+	}
+}
+
+// detectVideoRange：杜比以 DOVI 配置记录为准、tags 字样兜底
+// （2026-12-12 杜比参数全链，此前只看 tags，MKV P8.1 常误判
+// HDR10）；HDR10 看 color_transfer / color_primaries /
+// color_space 任一含 smpte2084；HLG 只看 color_transfer 含
+// arib-std-b67；其余 SDR。HDR10+ 不改本值（仍 HDR10），靠
+// Hdr10Plus 标记在 DTO 侧区分 ExtendedVideoType。
 func detectVideoRange(s, tags map[string]any) string {
+	if parseDoviConfig(s) != nil {
+		return "DolbyVision"
+	}
 	dovi := strings.ToLower(strVal(tags["DOVI"]))
 	if dovi == "" {
 		dovi = strings.ToLower(strVal(tags["dovi"]))
@@ -1274,6 +1386,7 @@ func (c Config) ProbeMetadata(ctx context.Context, b *Budget, target string, hea
 			if depth := bitDepth(s, tags); depth != 0 {
 				entry.BitDepth = &depth
 			}
+			fillVideoMeta(&entry, s)
 		case "audio":
 			entry.StreamType = "Audio"
 			info.AudioCodec = strings.ToUpper(strVal(s["codec_name"]))

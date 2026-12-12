@@ -738,6 +738,20 @@ type StreamRow struct {
 	SampleRate    *int
 	ChannelLayout *string
 	SampleFormat  *string
+	// 杜比/色彩元数据列（2026-12-12，见 probe.StreamInfo）。
+	CodecTag       *string
+	ColorPrimaries *string
+	ColorSpace     *string
+	ColorTransfer  *string
+	DvVersionMajor *int
+	DvVersionMinor *int
+	DvProfile      *int
+	DvLevel        *int
+	DvRpuPresent   *int
+	DvElPresent    *int
+	DvBlPresent    *int
+	DvBlCompatID   *int
+	Hdr10Plus      *bool
 }
 
 func (s *Store) DeleteInternalStreams(ctx context.Context, q pgxQuerier, itemID int64) error {
@@ -762,7 +776,7 @@ func (s *Store) InsertStreams(ctx context.Context, q pgxQuerier, itemID int64, r
 			end = len(rows)
 		}
 		chunk := rows[start:end]
-		args := make([]any, 0, len(chunk)*24)
+		args := make([]any, 0, len(chunk)*37)
 		for _, r := range chunk {
 			args = append(args, itemID, r.StreamIndex,
 				probe.SanitizeStreamText("stream_type", strings.ReplaceAll(r.StreamType, "\x00", "")),
@@ -782,14 +796,25 @@ func (s *Store) InsertStreams(ctx context.Context, q pgxQuerier, itemID int64, r
 				r.BitDepth, r.SampleRate,
 				probe.SanitizeStreamPtr("channel_layout", sanitizeStreamStr(r.ChannelLayout)),
 				probe.SanitizeStreamPtr("sample_format", sanitizeStreamStr(r.SampleFormat)),
+				probe.SanitizeStreamPtr("codec_tag", sanitizeStreamStr(r.CodecTag)),
+				probe.SanitizeStreamPtr("color_primaries", sanitizeStreamStr(r.ColorPrimaries)),
+				probe.SanitizeStreamPtr("color_space", sanitizeStreamStr(r.ColorSpace)),
+				probe.SanitizeStreamPtr("color_transfer", sanitizeStreamStr(r.ColorTransfer)),
+				r.DvVersionMajor, r.DvVersionMinor, r.DvProfile, r.DvLevel,
+				r.DvRpuPresent, r.DvElPresent, r.DvBlPresent, r.DvBlCompatID,
+				r.Hdr10Plus,
 				now)
 		}
 		if _, err := q.Exec(ctx, `INSERT INTO emby_media_streams
 			(item_id, stream_index, stream_type, codec, language, display_title, title,
 			 is_default, is_forced, is_external, external_path, channels, bit_rate,
 			 frame_rate, video_range, profile, level, pixel_format, aspect_ratio,
-			 bit_depth, sample_rate, channel_layout, sample_format, created_at)
-			VALUES `+valuesPlaceholders(len(chunk), 24), args...); err != nil {
+			 bit_depth, sample_rate, channel_layout, sample_format,
+			 codec_tag, color_primaries, color_space, color_transfer,
+			 dv_version_major, dv_version_minor, dv_profile, dv_level,
+			 dv_rpu_present, dv_el_present, dv_bl_present, dv_bl_compat_id,
+			 hdr10plus, created_at)
+			VALUES `+valuesPlaceholders(len(chunk), 37), args...); err != nil {
 			return err
 		}
 	}

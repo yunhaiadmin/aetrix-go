@@ -95,6 +95,27 @@ func main() {
 		log.Warn("readapi tvdb_id column ensure failed", "error", err)
 	}
 
+	// 2026-12-12 杜比参数全链：流表杜比/色彩列幂等建回
+	// （streamDTO 读这些列，须在服务流量前存在；失败只记日志
+	// 不挡启动，与 tvdb_id 列同口径；DDL 与 probe 包
+	// StreamMetaColumnsDDL 逐字一致，两处须同步）。
+	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_media_streams
+	ADD COLUMN IF NOT EXISTS codec_tag text,
+	ADD COLUMN IF NOT EXISTS color_primaries text,
+	ADD COLUMN IF NOT EXISTS color_space text,
+	ADD COLUMN IF NOT EXISTS color_transfer text,
+	ADD COLUMN IF NOT EXISTS dv_version_major integer,
+	ADD COLUMN IF NOT EXISTS dv_version_minor integer,
+	ADD COLUMN IF NOT EXISTS dv_profile integer,
+	ADD COLUMN IF NOT EXISTS dv_level integer,
+	ADD COLUMN IF NOT EXISTS dv_rpu_present integer,
+	ADD COLUMN IF NOT EXISTS dv_el_present integer,
+	ADD COLUMN IF NOT EXISTS dv_bl_present integer,
+	ADD COLUMN IF NOT EXISTS dv_bl_compat_id integer,
+	ADD COLUMN IF NOT EXISTS hdr10plus boolean`); err != nil {
+		log.Warn("readapi stream dolby columns ensure failed", "error", err)
+	}
+
 	svc := readapi.New(pool, cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
