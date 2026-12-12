@@ -33,6 +33,10 @@ func (r *Runner) needsProbeItem(item *ItemRow) bool {
 }
 
 // streamBackfillCandidate 对应 _stream_backfill_candidate。
+// 与 ClaimRows 第二分支同口径：从未探过（last_probed_at 为空）且
+// 无内部流同样是补流候选，否则认领后 needsProbeItem 与本判定双假、
+// 被 FinishSkipFilled 直接标 done，认领了也不探（2026-12-12
+// step90 续单）。已探过的仍受 startedAt 新鲜度门约束。
 func (r *Runner) streamBackfillCandidate(ctx context.Context, item *ItemRow) bool {
 	if !r.cfg.ItemTypes[item.ItemType] {
 		return false
@@ -40,7 +44,7 @@ func (r *Runner) streamBackfillCandidate(ctx context.Context, item *ItemRow) boo
 	if strings.TrimSpace(item.FilePath) == "" || item.VideoCodec == "" {
 		return false
 	}
-	if item.LastProbedAt == nil || !item.LastProbedAt.Before(r.startedAt) {
+	if item.LastProbedAt != nil && !item.LastProbedAt.Before(r.startedAt) {
 		return false
 	}
 	has, err := r.store.HasInternalStreams(ctx, item.ID)

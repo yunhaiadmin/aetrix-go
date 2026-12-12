@@ -132,6 +132,11 @@ const shapeClause = `(item_type = ANY($TYPES) AND file_path IS NOT NULL AND file
 const missingClause = `((video_codec IS NULL OR video_codec = '')
 	OR ((duration_ticks IS NULL OR duration_ticks <= 0) AND last_probed_at IS NULL))`
 
+// hasInternalStreamsClause 内部流判定，ClaimRows/Triage 共用同一口径
+// （外部字幕等 is_external 流不算内部流）。
+const hasInternalStreamsClause = `EXISTS (SELECT 1 FROM emby_media_streams ms
+	WHERE ms.item_id = emby_items.id AND ms.is_external IS NOT TRUE)`
+
 // ClaimRows 对应 _claim_rows（PG 路径：SKIP LOCKED 选行＋同事务标
 // probing；排序 priority DESC, id DESC）。
 // 第二分支（有 codec、无内部流、重探补流）允许 last_probed_at
@@ -156,9 +161,7 @@ func (s *PgStore) ClaimRows(ctx context.Context, limit int, excludePrefixes []st
 			  AND (` + missingClause + `
 			    OR (video_codec IS NOT NULL AND video_codec <> ''
 			        AND (last_probed_at IS NULL OR last_probed_at < $3)
-			        AND NOT EXISTS (SELECT 1 FROM emby_media_streams ms
-			                        WHERE ms.item_id = emby_items.id
-			                          AND ms.is_external IS NOT TRUE)))
+			        AND NOT ` + hasInternalStreamsClause + `))
 			  `)
 	for _, p := range excludePrefixes {
 		args = append(args, likeEscape(p))
@@ -277,13 +280,20 @@ func (s *PgStore) Triage(ctx context.Context, chunk int, pause time.Duration) (T
 			  AND NOT `+shape, types, lo, hi)
 		if err == nil {
 			stats.Skipped += tag.RowsAffected()
+			// 第二步标 done 须已有内部流或探过：从未探过且无内部流的
+			// 行（codec+duration 由 NFO/扫描带入）是 ClaimRows 第二
+			// 分支的补流目标，标 done 会抢在认领前架空补流，enrich
+			// 按「从未探过」排回 pending 后每轮 Triage 再标 done
+			// 乒乓（2026-12-12 step90 生产 2943 条被标 done、
+			// last_probed_at 全 NULL）。
 			tag, err = tx.Exec(ctx, `
 				UPDATE emby_items
 				SET probe_status = 'done', probe_claimed_at = NULL, probe_next_retry_at = NULL
 				WHERE id >= $2 AND id < $3
 				  AND (probe_status IS NULL OR probe_status = 'pending')
 				  AND `+shape+`
-				  AND NOT `+missingClause, types, lo, hi)
+				  AND NOT `+missingClause+`
+				  AND (last_probed_at IS NOT NULL OR `+hasInternalStreamsClause+`)`, types, lo, hi)
 		}
 		if err == nil {
 			stats.Done += tag.RowsAffected()
@@ -291,15 +301,21 @@ func (s *PgStore) Triage(ctx context.Context, chunk int, pause time.Duration) (T
 			// 的行。否则占位行先建无路径（triage 扫为 skipped）、后链接文件
 			// 后永困 skipped——第一步只碰 NULL/pending，第二步同理，
 			// ClaimRows 又只取 pending。同事务内第一步刚标 skipped 的行
-			// 必 NOT shape、第二步刚标 done 的行必 NOT missing，与本步
-			// 无交集；已探完的 skipped 行（NOT missing）仍不动。
+			// 必 NOT shape、第二步刚标 done 的行必 NOT missing 且（探过
+			// 或有内部流），与本步无交集；已探完的 skipped 行
+			// （NOT missing）仍不动。
+			// 同理收编 NULL/skipped 且从未探过、无内部流的行：第二步
+			// 不再标 done 后，这类行若不入队会永困 NULL/skipped，
+			// ClaimRows 只取 pending（missing 的已由前一分支覆盖，
+			// 本分支实际新增 codec+duration 齐全的补流目标）。
 			tag, err = tx.Exec(ctx, `
 				UPDATE emby_items
 				SET probe_status = 'pending', probe_priority = $4, probe_next_retry_at = NULL
 				WHERE id >= $2 AND id < $3
 				  AND (probe_status IS NULL OR probe_status = 'skipped')
 				  AND `+shape+`
-				  AND `+missingClause, types, lo, hi, PreprobePriority)
+				  AND (`+missingClause+`
+				    OR (last_probed_at IS NULL AND NOT `+hasInternalStreamsClause+`))`, types, lo, hi, PreprobePriority)
 		}
 		if err == nil {
 			stats.Queued += tag.RowsAffected()
