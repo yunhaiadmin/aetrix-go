@@ -74,7 +74,7 @@ const isAccountArea = computed(
 const isSubscribePage = computed(() => route.name === 'game-account-subscribe')
 
 /**
- * ax 换皮批 3：片库面（/library*、/search、/media/*、/favorites）自带
+ * ax 换皮批 3：片库面（/library*、/search、/media/*、/person/*、/favorites）自带
  * 双胶囊顶栏与手机液态玻璃底部导航（StreamShell），全局顶栏与
  * PanelTabbar 在这些路由下都不再渲染，避免双导航并存。
  * 变基 2026-11-13：/play 也计入片库面（播放页隐藏全局顶栏/底坞，
@@ -86,6 +86,7 @@ const isStreamArea = computed(
     route.path.startsWith('/library/') ||
     route.path === '/search' ||
     route.path.startsWith('/media/') ||
+    route.path.startsWith('/person/') ||
     route.path === '/favorites' ||
     route.path === '/play' ||
     route.path.startsWith('/play/'),
