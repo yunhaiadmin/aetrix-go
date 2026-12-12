@@ -261,8 +261,8 @@
         <div v-for="d in previewDevices" :key="d.device_id" class="ov-drow">
           <component :is="deviceIcon(d)" :size="24" class="ov-drow__icon" aria-hidden="true" />
           <span class="ov-drow__name">{{ deviceLabel(d) }}</span>
-          <span class="ov-drow__status" :class="{ 'ov-drow__status--on': d.is_online_recent }">
-            {{ d.is_online_recent ? '在线' : relTime(d.last_seen_at) }}
+          <span class="ov-drow__status" :class="{ 'ov-drow__status--on': d.is_online }">
+            {{ d.is_online ? '在线' : relTime(d.last_seen_at) }}
           </span>
         </div>
       </section>
@@ -660,14 +660,19 @@ function deviceLabel(d: MyDevice): string {
   )
   return parts.length ? parts.join(' / ') : '未知设备'
 }
-/** 最后活跃相对时间（原站「37 分钟前」口径） */
+/** 最后活跃相对时间：刚刚/N 分钟前/N 小时前/N 天前，30 天以上显示日期 */
 function relTime(iso: string | null): string {
   if (!iso) return ''
-  const diff = Date.now() - new Date(iso).getTime()
+  const t = new Date(iso)
+  const diff = Date.now() - t.getTime()
   if (Number.isNaN(diff) || diff < 60_000) return '刚刚'
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  return `${Math.floor(diff / 86_400_000)} 天前`
+  if (diff < 30 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
+  const y = t.getFullYear()
+  const m = `${t.getMonth() + 1}`.padStart(2, '0')
+  const d = `${t.getDate()}`.padStart(2, '0')
+  return y === new Date().getFullYear() ? `${m}-${d}` : `${y}-${m}-${d}`
 }
 async function loadDevices() {
   try {

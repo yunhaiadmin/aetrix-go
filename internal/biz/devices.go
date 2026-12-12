@@ -104,6 +104,18 @@ func isUnicodeLetter(r rune) bool {
 		(r >= 0x3040 && r <= 0x30FF) || (r >= 0x0400 && r <= 0x04FF)
 }
 
+// deviceOnlineWindow 在线判定窗口：last_seen_at 由鉴权路径节流
+// 300 秒刷新（touchDevice），窗口取其两倍，活跃设备不会闪断；
+// 超出窗口前端显示最后活跃相对时间。
+const deviceOnlineWindow = 10 * time.Minute
+
+func deviceOnline(lastSeen *time.Time, blocked bool, now time.Time) bool {
+	if blocked || lastSeen == nil {
+		return false
+	}
+	return now.Sub(*lastSeen) < deviceOnlineWindow
+}
+
 // ---- 端点 ----
 
 func (s *Server) hEmbyDevices(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -126,8 +138,11 @@ func (s *Server) hEmbyDevices(w http.ResponseWriter, r *http.Request, _ map[stri
 	activeCount := 0
 	for _, d := range devices {
 		dto := deviceDTO(d)
+		// is_online_recent 是「30 天内活跃」的有效设备口径（计数用），
+		// 不是在线状态；在线单独下发 is_online（见 deviceOnline）。
 		online := !d.IsBlocked && (d.LastSeenAt == nil || !d.LastSeenAt.Before(cutoff))
 		dto.Set("is_online_recent", online)
+		dto.Set("is_online", deviceOnline(d.LastSeenAt, d.IsBlocked, now))
 		if online {
 			activeCount++
 		}

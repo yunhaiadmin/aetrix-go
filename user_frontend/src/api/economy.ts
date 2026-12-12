@@ -223,7 +223,10 @@ export interface MyDevice {
   is_blocked: boolean
   first_seen_at: string | null
   last_seen_at: string | null
+  /** 30 天内活跃（有效设备计数口径），不是在线状态 */
   is_online_recent: boolean
+  /** 近 10 分钟内活跃＝在线；否则显示 last_seen_at 相对时间 */
+  is_online: boolean
 }
 
 export interface MyDevicesResponse {
