@@ -257,10 +257,31 @@ func (dc *dtoCtx) streamDTO(st *Stream, base string, it *Item, apiKey, authQs st
 	return stripNulls(dto).(M)
 }
 
-// defaultSubtitleIndex 对齐 _default_subtitle_index。
+// defaultSubtitleIndex 默认字幕轨优先序（2026-12-12）：
+// IsExternal&&IsDefault → IsExternal → IsDefault → 第一条文本轨。
+// 外挂轨 index 通常大于内嵌，旧逻辑取第一条文本轨会选到内嵌轨，
+// 挂了外挂字幕也白挂；图形字幕（PGS 等）不参与。
 func defaultSubtitleIndex(streams []*Stream) *int64 {
+	var external, marked, first *Stream
 	for _, st := range streams {
-		if strings.EqualFold(st.StreamType, "subtitle") && isTextTrack(st.Codec) {
+		if !strings.EqualFold(st.StreamType, "subtitle") || !isTextTrack(st.Codec) {
+			continue
+		}
+		if first == nil {
+			first = st
+		}
+		if st.IsExternal && st.IsDefault {
+			return &st.StreamIndex
+		}
+		if st.IsExternal && external == nil {
+			external = st
+		}
+		if st.IsDefault && marked == nil {
+			marked = st
+		}
+	}
+	for _, st := range []*Stream{external, marked, first} {
+		if st != nil {
 			return &st.StreamIndex
 		}
 	}
