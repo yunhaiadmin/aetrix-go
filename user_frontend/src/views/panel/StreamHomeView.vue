@@ -185,8 +185,8 @@ const pickerItemId = ref<string | number | null>(null)
 function metaOf(item: EmbyItem): string {
   const parts: string[] = []
   if (item.ProductionYear) parts.push(String(item.ProductionYear))
-  if (item.Genres?.length) parts.push(item.Genres.slice(0, 2).join(' / '))
-  return parts.join(' · ')
+  if (item.Genres?.length) parts.push(item.Genres[0])
+  return parts.join('·')
 }
 
 /** 总时长紧凑格式（友站口径）：2小时23分 / 46分钟 */
