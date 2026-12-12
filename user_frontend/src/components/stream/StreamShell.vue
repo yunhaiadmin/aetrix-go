@@ -104,8 +104,11 @@ const showUnifiedTopbar = computed(
   z-index: 0;
 }
 /* 左上白色大圆（批 A Check 2026-12-08：参考站手机深色片库左上巨型白圆装饰，
-   直径约 420；仅手机深色态出现。mix-blend-mode: difference 使与之重叠的
-   文字反色（白底黑字），与参考站行为一致；海报角落被盖住处亦反色，属同机制） */
+   直径约 420；仅手机深色态出现。2026-12-12 修反色：原实心白圆 +
+   mix-blend-mode: difference + z-index 2 压在内容之上，首页 Hero 海报
+   被盖住的大半区域整片反成负片（用户真机截图）。改柔光圆沉到内容之下
+   （z-index 0、普通混合、径向渐隐）：装饰光晕保留，海报与文字颜色
+   一律正常，透明底区域的白字压在淡光上仍可读） */
 .stream-deco {
   display: none;
 }
@@ -123,10 +126,9 @@ const showUnifiedTopbar = computed(
     width: 420px;
     height: 420px;
     border-radius: 50%;
-    background: #ffffff;
-    mix-blend-mode: difference;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 55%, transparent 70%);
     pointer-events: none;
-    z-index: 2;
+    z-index: 0;
   }
   /* 去珊瑚红页头辉光（批 A Check）：手机深色态 halo 的珊瑚色径向辉光在
      截图里呈斜切红块；参考站手机深色片库为纯黑底，故本断面隐藏 halo、
