@@ -400,11 +400,13 @@
       :rate="rate"
       :info-visible="infoVisible"
       :auto-play-next="autoPlayNext"
+      :micro-rate-match="microRateMatch"
       :pip-supported="pipSupported"
       @update:open="settingsOpen = $event"
       @update:rate="onRate"
       @update:info-visible="onInfoVisible"
       @update:auto-play-next="onAutoPlayNext"
+      @update:micro-rate-match="onMicroRateMatch"
       @select-source="onSelectSource"
       @select-episode="onSelectEpisode"
       @screenshot="onScreenshot"
@@ -503,6 +505,14 @@ import {
   shouldRetrySoftOnNativeStall,
 } from '@/utils/playRoute'
 import { playerErrorText } from '@/utils/playerErrorText'
+import {
+  FrameSyncTracker,
+  judgeDivisibility,
+  measureDisplayRefreshRate,
+  microRateFactor,
+  supportsRVFC,
+  type VideoFrameMetadata,
+} from '@/utils/frameSync'
 import {
   formatRangeEntry,
   formatTimeRanges,
@@ -758,6 +768,7 @@ function refreshDiag(): void {
     `时间：${clockSeconds.toFixed(2)}s${clockSeeking ? '（seeking）' : ''}`,
     `首声：${firstAudioAt.value ? new Date(firstAudioAt.value).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`,
     `音频：${audioDiagLine()}`,
+    frameSyncDiagLine(),
     `看门狗：${seekGuardState.value}`,
   ]
   if (softPlayerClassLoadState() === 'failed') {
@@ -845,6 +856,21 @@ const rate = ref(
 /** 自动连播（差距 #20）：缺省开（保持旧行为），关后播完停在本集；
     随播放器偏好一同持久化（见 currentPlayerPrefs） */
 const autoPlayNext = ref(bootPrefs.autoPlayNext !== false)
+/** 帧率微调匹配（同步自适应刷新率 P1）：默认关；开时内容帧率接近
+    整除刷新率才微调速率对齐（见 applyEffectiveRate），随偏好持久化 */
+const microRateMatch = ref(bootPrefs.microRateMatch === true)
+/** 显示刷新率实测（挂载时 rAF 采样一次，非常驻）；iOS Safari rAF
+    钳 60，测值是下限不是面板真值，诊断层标注 */
+const displayHz = ref<number | null>(null)
+const displayHzLowerBound = ref(false)
+/** rVFC 实测内容帧率（流信息无 FrameRate 时兜底） */
+const measuredFps = ref<number | null>(null)
+const frameTracker = new FrameSyncTracker()
+let rvfcHandle: number | null = null
+let rvfcFrameCount = 0
+let lastRvfcUiAt = 0
+/** 当前生效的微调因子（1＝未微调），诊断层可见 */
+const appliedMicroFactor = ref(1)
 /** 播放信息叠显（差距 #17）：设置里的开/关，开时键值信息叠在画面一角 */
 const infoVisible = ref(false)
 const controlsVisible = ref(true)
@@ -1372,6 +1398,10 @@ const infoLines = computed<InfoLine[]>(() => {
       value: `${formatClock(currentTime.value)} / ${formatClock(duration.value)}`,
     },
     { label: '倍速', value: `${rate.value}x` },
+    {
+      label: '帧同步',
+      value: frameSyncDiagLine().replace(/^帧同步：/, ''),
+    },
   ]
   return lines
 })
@@ -1712,7 +1742,7 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   // 向服务端拉最近 3 笔流请求 Range；换源即清旧记录
   streamSign.value = streamSignFromUrl(url)
   streamRanges.value = []
-  v.playbackRate = rate.value
+  applyEffectiveRate()
   if (atSeconds > 0) {
     const onMeta = () => {
       try {
@@ -2335,6 +2365,101 @@ function onCanPlay(): void {
   }
   wtConsumeAlign()
 }
+/** 内容帧率：优先媒体流 FrameRate（探测已采），没有用 rVFC 实测兜底 */
+function contentFps(): number | null {
+  const fr = videoStreamOf(currentSource.value)?.FrameRate
+  if (typeof fr === 'number' && fr > 0) return fr
+  return measuredFps.value
+}
+
+/** 当前应生效的微调因子：开关开＋原生管线＋不在一起看房间（同步
+    引擎代管倍速时不插手）＋接近整除，才不是 1 */
+function currentMicroFactor(): number {
+  if (!microRateMatch.value || softHandle.value || wtInRoom.value) return 1
+  const hz = displayHz.value
+  const fps = contentFps()
+  if (!hz || !fps) return 1
+  return microRateFactor(hz, fps) ?? 1
+}
+
+/** 原生管线实际速率＝用户倍速 × 微调因子；软解管线不微调（P2） */
+function applyEffectiveRate(): void {
+  const factor = currentMicroFactor()
+  appliedMicroFactor.value = factor
+  const v = videoEl.value
+  if (v && !softHandle.value) v.playbackRate = rate.value * factor
+}
+
+/**
+ * rVFC 帧同步循环（原生/MSE 路径）：回调跟视频帧走、不钉面板高刷，
+ * 进度条/时间随帧更新（控制层隐藏时降到 5Hz 省电）；原生字幕走
+ * 平台 ::cue 本就帧同步，不经这里。无 rVFC 的浏览器不启动，
+ * timeupdate 兜底（onTimeUpdate 内判 rvfcHandle）。
+ */
+function startFrameSync(): void {
+  const v = videoEl.value
+  if (!v || rvfcHandle !== null || !supportsRVFC(v)) return
+  const rvfc = v as HTMLVideoElement & {
+    requestVideoFrameCallback: (
+      cb: (now: number, meta: VideoFrameMetadata) => void,
+    ) => number
+  }
+  const tick = (_now: number, meta: VideoFrameMetadata) => {
+    rvfcHandle = null
+    if (softHandle.value || v.paused || v.ended) return
+    frameTracker.feed(meta)
+    rvfcFrameCount++
+    if (rvfcFrameCount % 30 === 0) {
+      const fps = frameTracker.measuredContentFps()
+      if (fps) measuredFps.value = fps
+      // 实测帧率/刷新率就绪后微调因子可能才算得出，周期性重估
+      if (appliedMicroFactor.value === 1 && microRateMatch.value) applyEffectiveRate()
+    }
+    if (!seeking.value) {
+      const t = performance.now()
+      if (controlsVisible.value || t - lastRvfcUiAt >= 200) {
+        lastRvfcUiAt = t
+        currentTime.value = meta.mediaTime
+      }
+      saveResumeProgress()
+    }
+    rvfcHandle = rvfc.requestVideoFrameCallback(tick)
+  }
+  rvfcHandle = rvfc.requestVideoFrameCallback(tick)
+}
+function stopFrameSync(): void {
+  const v = videoEl.value as
+    | (HTMLVideoElement & { cancelVideoFrameCallback?: (h: number) => void })
+    | null
+  if (v && rvfcHandle !== null) v.cancelVideoFrameCallback?.(rvfcHandle)
+  rvfcHandle = null
+}
+
+/** 帧同步诊断行：显示刷新率/内容帧率/整除判定/呈现与丢帧/微调状态 */
+function frameSyncDiagLine(): string {
+  const hz = displayHz.value
+  const fps = contentFps()
+  const hzPart = hz ? `${hz}Hz${displayHzLowerBound.value ? '（下限）' : ''}` : '—'
+  const fpsPart = fps ? `${fps}fps` : '—'
+  let judgePart = '未知'
+  if (hz && fps) {
+    const j = judgeDivisibility(hz, fps)
+    judgePart = `${j.multiple}:1 ${j.verdict}`
+  }
+  const v = videoEl.value
+  const q = v?.getVideoPlaybackQuality?.()
+  const framePart = q
+    ? `呈现 ${q.totalVideoFrames} 丢 ${q.droppedVideoFrames}`
+    : `呈现 ${frameTracker.presentedFrames}`
+  const microPart =
+    appliedMicroFactor.value !== 1
+      ? `微调 ×${appliedMicroFactor.value.toFixed(4)}`
+      : microRateMatch.value
+        ? '微调开（未对齐）'
+        : '微调关'
+  return `帧同步：显示 ${hzPart} · 内容 ${fpsPart} · ${judgePart} · ${framePart} · ${microPart}`
+}
+
 function onTimeUpdate(): void {
   const v = videoEl.value
   if (!v) return
@@ -2342,6 +2467,8 @@ function onTimeUpdate(): void {
   // 的上一笔 seek 若还没落定，采样不能断
   nativeDriver?.notifyTimeUpdate()
   if (seeking.value) return
+  // rVFC 在跑时进度由帧回调驱动，timeupdate 只喂看门狗不重复写
+  if (rvfcHandle !== null) return
   currentTime.value = v.currentTime || 0
   saveResumeProgress()
 }
@@ -2350,6 +2477,8 @@ function onPlayEvent(): void {
   nativeDriver?.notifyPlay()
   nativePausedAt = null
   isPaused.value = false
+  startFrameSync()
+  applyEffectiveRate()
   reportStartIfNeeded()
   wtBroadcast('play')
 }
@@ -2358,11 +2487,13 @@ function onPauseEvent(): void {
   nativeDriver?.notifyPause()
   nativePausedAt = Date.now()
   isPaused.value = true
+  stopFrameSync()
   sendProgress(true)
   wtBroadcast('pause')
 }
 function onEnded(): void {
   buffering.value = false
+  stopFrameSync()
   sendStopped()
   // 播完了：断点记录作废，下次进同集从头开始。
   clearPlayResume()
@@ -2761,6 +2892,7 @@ function currentPlayerPrefs(): PlayerPrefs {
     rate: rate.value,
     subtitle: { fontSize: subtitleFontSize.value, delayMs: subtitleDelayMs.value },
     autoPlayNext: autoPlayNext.value,
+    microRateMatch: microRateMatch.value,
   }
 }
 /** 任一设置变更后调：本地整存 + 防抖回推服务端（失败静默、本地为准）。 */
@@ -2787,7 +2919,7 @@ async function applyRemotePlayerPrefs(): Promise<void> {
     rate.value = merged.rate
     const soft = softHandle.value
     if (soft) soft.setRate(merged.rate)
-    else if (videoEl.value) videoEl.value.playbackRate = merged.rate
+    else applyEffectiveRate()
   }
   if (local.subtitle === undefined && merged.subtitle) {
     subtitleFontSize.value = merged.subtitle.fontSize
@@ -2798,6 +2930,10 @@ async function applyRemotePlayerPrefs(): Promise<void> {
   }
   if (local.autoPlayNext === undefined && merged.autoPlayNext !== undefined) {
     autoPlayNext.value = merged.autoPlayNext !== false
+  }
+  if (local.microRateMatch === undefined && merged.microRateMatch !== undefined) {
+    microRateMatch.value = merged.microRateMatch === true
+    applyEffectiveRate()
   }
 }
 function onTogether(): void {
@@ -2942,8 +3078,13 @@ function onRate(r: number): void {
     soft.setRate(r)
     return
   }
-  const v = videoEl.value
-  if (v) v.playbackRate = r
+  applyEffectiveRate()
+}
+/** 帧率微调匹配开关：随偏好持久化，开/关即时重估生效速率 */
+function onMicroRateMatch(v: boolean): void {
+  microRateMatch.value = v
+  persistPlayerPrefs()
+  applyEffectiveRate()
 }
 
 async function onSelectSource(sourceId: string): Promise<void> {
@@ -3125,6 +3266,14 @@ onMounted(() => {
   // 走网络，挂载时先加载好，start() 手势里的音频预热才能同步建
   // 上下文；失败静默（起播时 createSoftPlayer 再正常加载一次）。
   void preloadSoftPlayerClass()
+  // 显示刷新率一次性采样（非常驻 rAF）：iOS Safari 钳 60，测值标下限
+  void measureDisplayRefreshRate().then((hz) => {
+    if (!hz) return
+    displayHz.value = hz
+    displayHzLowerBound.value =
+      hz <= 60 && /iPhone|iPad|iPod/.test(navigator.userAgent)
+    applyEffectiveRate()
+  })
   // 播放器设置后端同步（⚠️11）：异步拉服务端设置补本地缺的键，不阻塞起播
   void applyRemotePlayerPrefs()
   // 字幕预选：弹层带了 sub 就按它，没带跟服务端 DefaultSubtitleStreamIndex（在 applyRouteSub 内兜底）
@@ -3155,6 +3304,7 @@ onUnmounted(() => {
   window.clearInterval(prepByteTimer)
   stopDiagTimer()
   stopNoAudioWatch()
+  stopFrameSync()
   window.clearInterval(progressTimer)
   window.clearInterval(wtStateTimer)
   window.clearInterval(wtAlignTimer)
