@@ -8,6 +8,11 @@
     @touchstart.passive="pokeControls"
     @pointerdown="onPlayerPointerDown"
   >
+    <!-- 画面舞台：尺寸=实际画面框（按视频宽高比 contain 居中），
+         不是整个视口。原生 ::cue 与软解 ASS 字幕层都以舞台为框，
+         竖屏 letterbox 时字幕贴画面底部，不再沉到黑边最下方
+         （2026-12-12 真机截图：字幕贴视口底边被控制栏遮半截）。 -->
+    <div class="wp-stage" :style="stageStyle">
     <video
       ref="videoEl"
       v-show="!softActive"
@@ -53,6 +58,7 @@
           opacity: danmaku.opacity / 100,
         }"
       >{{ f.text }}</span>
+    </div>
     </div>
 
     <!-- 顶部栏：返回钮 + 标题 + 一起看（2026-12-11 一律学友站）：
@@ -193,6 +199,7 @@
     <!-- 播放中控制层 -->
     <template v-if="phase === 'playing'">
       <button
+        v-show="controlsVisible || locked"
         type="button"
         class="wp-lock"
         :aria-label="locked ? '解锁' : '锁定'"
@@ -605,6 +612,17 @@ const phase = ref<Phase>('loading')
 const item = ref<EmbyItem | null>(null)
 const playbackInfo = ref<PlaybackInfoResult | null>(null)
 const currentSource = ref<EmbyMediaSource | null>(null)
+/** 实际画面宽高比（loadedmetadata 实测优先，流信息 Width/Height
+    兜底软解路）；舞台框按它 contain 居中，字幕贴画面底部。 */
+const videoAspect = ref<number | null>(null)
+const stageStyle = computed<Record<string, string>>(() => {
+  let ar = videoAspect.value
+  if (!ar) {
+    const vs = currentSource.value?.MediaStreams?.find((m) => m.Type === 'Video')
+    if (vs?.Width && vs?.Height) ar = vs.Width / vs.Height
+  }
+  return ar && Number.isFinite(ar) && ar > 0 ? { '--wp-ar': String(ar) } : {}
+})
 const episodes = ref<EmbyItem[]>([])
 const prepStepIndex = ref(0)
 const prepSlow = ref(false)
@@ -2335,6 +2353,9 @@ async function retry(): Promise<void> {
 function onLoadedMetadata(): void {
   const v = videoEl.value
   if (!v) return
+  if (v.videoWidth > 0 && v.videoHeight > 0) {
+    videoAspect.value = v.videoWidth / v.videoHeight
+  }
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
@@ -2952,7 +2973,10 @@ const subBlobUrls = new Map<string, string>()
 async function processedSubUrl(track: SpecStreamLike): Promise<string> {
   const url = track.DeliveryUrl || ''
   if (!url || subtitleDelayMs.value === 0) return url
-  const cacheKey = `${track.Index}:${subtitleDelayMs.value}`
+  // 缓存键必须含字幕 URL（内含条目 GUID＋轨 Index）：只按
+  // Index:delay 会在切集/切剧后命中上一部的字幕 blob
+  // （2026-12-12 真机「字幕不是这部剧的」）。
+  const cacheKey = `${url}:${subtitleDelayMs.value}`
   const hit = subBlobUrls.get(cacheKey)
   if (hit) return hit
   const res = await fetch(url)
@@ -3249,6 +3273,7 @@ watch(
       // 切集：字幕选择是每集自己的，复位后按新集的 query/默认轨重新定
       primarySub.value = null
       secondarySub.value = null
+      videoAspect.value = null
       void loadItem(String(id)).then(() => applyRouteSub())
     }
   },
@@ -3344,6 +3369,16 @@ onUnmounted(() => {
 }
 .wp-idle-cursor {
   cursor: none;
+}
+.wp-stage {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  /* 无宽高比（元数据未到）时撑满视口，与旧行为一致 */
+  width: 100%;
+  height: 100%;
+  width: min(100%, calc(100dvh * var(--wp-ar, 100)));
+  height: min(100dvh, calc(100vw / var(--wp-ar, 0.01)));
 }
 .wp-video {
   position: absolute;
