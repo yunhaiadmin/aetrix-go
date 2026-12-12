@@ -1,7 +1,7 @@
 <!-- 播放前弹层（批 3 录屏形态）：底部升起的大圆角弹层——
      顶部剧照头图 + 选集播放小字 + 标题（仅手机；桌面存档弹窗无标题头）；
      影片版本单选卡（标题行在最上、第二行单选圆点 + 规格 chip、第三行
-     码率·大小·时长，右侧复制/展开圆钮垂直居中）；外挂字幕卡（语言·
+     码率·大小·时长，右侧展开圆钮垂直居中）；外挂字幕卡（语言·
      格式 + 文件名，点播前可选，选中带进网页播放器）；播放线路行
      （账号卡 realms，选哪条本次播放的 EA 请求就走哪条
      入口）；玻璃粉彩填充「开始播放 · 版本大标题」（网页播放器主
@@ -9,8 +9,7 @@
      播放」粗体 + 版本名细体灰）。
      2026-11-14 用户亲点友站弹层形态追加对齐：弹层固定一屏不滚动——
      只有版本区内部滚动，字幕/线路/开始播放三行固定在底部；
-     字幕压成一行胶囊 + 向上弹选单（#134 能力不删）；版本卡复制钮改
-     复制该版本播放链接；展开态改两列信息网格 + 音轨行（音轨只展示：
+     字幕压成一行胶囊 + 向上弹选单（#134 能力不删）；展开态改两列信息网格 + 音轨行（音轨只展示：
      网页播放器无选音轨能力，不做假选择），展开时版本区自动滚动把
      展开内容带进视口；头图右下加双态钮（未看＝眼睛标记已看、已看＝
      垃圾桶移除观看记录，PlayedItems 真接口，垃圾桶语义族 G-140）；
@@ -143,17 +142,6 @@
                          金黄描边小胶囊，挂在工具圆钮左侧（卡片中右区域）；
                          只拦 Dolby Vision，判定见 playable 字段口径 -->
                     <span v-if="!v.playable" class="psp-ver__dv-badge">不支持网页播放</span>
-                    <AxCopyButton
-                      class="psp-tool"
-                      icon-only
-                      :icon-size="13"
-                      :text="() => versionLink(v)"
-                      :guard="() => guardVersionLink(v)"
-                      label="播放链接"
-                      aria-label="复制该版本的播放链接"
-                      title="复制播放链接"
-                      @click.stop
-                    />
                     <button
                       v-if="v.details.length || v.audios.length || v.subs.length"
                       type="button"
@@ -233,51 +221,6 @@
               <p v-else class="psp-note">这个条目的版本信息没拉到，开始播放会用默认版本。</p>
             </template>
 
-            <!-- 链接与下载（批 C 参考站形态）：可折叠区，落在版本区下方、
-                 滚动区内（不撑动固定一屏）。复制链接走现行 versionLink
-                 （站内 /play 链接，不带凭据）；下载走后端
-                 GET /emby/Items/{id}/Download，token 只走 X-Emby-Token
-                 请求头（H2 口径，绝不拼进 URL），响应经 blob 落盘；
-                 无下载权限（CanDownload 为假）下载行不渲染 -->
-            <div v-if="selectedVersion" class="psp-links">
-              <button
-                type="button"
-                class="psp-links__head"
-                :aria-expanded="linksOpen"
-                @click="linksOpen = !linksOpen"
-              >
-                <span class="psp-links__name">链接与下载</span>
-                <ChevronDown :size="15" :style="{ transform: linksOpen ? 'rotate(180deg)' : '' }" />
-              </button>
-              <div v-if="linksOpen" class="psp-links__body">
-                <div class="psp-links__row">
-                  <span class="psp-links__label">播放链接</span>
-                  <AxCopyButton
-                    class="psp-links__copy"
-                    :text="selectedVersionLink"
-                    :guard="guardSelectedVersionLink"
-                    label="播放链接"
-                    aria-label="复制播放链接"
-                    title="复制播放链接"
-                  >
-                    复制链接
-                  </AxCopyButton>
-                </div>
-                <div v-if="canDownload" class="psp-links__row">
-                  <span class="psp-links__label">下载原文件</span>
-                  <span class="psp-links__meta">{{ downloadName }}</span>
-                  <button
-                    type="button"
-                    class="psp-links__dl"
-                    :disabled="downloadBusy"
-                    @click="downloadSelected"
-                  >
-                    {{ downloadBusy ? '下载中…' : '下载' }}
-                  </button>
-                </div>
-                <p v-else class="psp-links__note">该版本未开放下载</p>
-              </div>
-            </div>
           </div>
 
           <!-- 固定区（不随版本区滚动）：字幕行 / 线路行 / 开始播放 -->
@@ -421,7 +364,6 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChevronDown, Eye, Play, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
-import AxCopyButton from '@/components/ax/AxCopyButton.vue'
 import { useToast } from '@/composables/useToast'
 import PlayStatusBar from '@/components/panel/PlayStatusBar.vue'
 import '../../styles/modal-glass.css'
@@ -429,12 +371,10 @@ import { audioLangLabel, embeddedSubLabel, subLangLabel } from '@/utils/subtitle
 import {
   embyApi as embyProtocol,
   backdropUrl,
-  ensureEmbyBase,
   formatDuration,
   ticksToSeconds,
   type EmbyItem,
 } from '@/api/emby'
-import { getEmbyApiKey } from '@/api/imageKey'
 import {
   loadPlayLines,
   normalizeLineUrl,
@@ -505,8 +445,7 @@ interface VersionCard {
   subs: VersionSub[]
   /** 内嵌字幕行摘要：默认轨的标签 */
   subLang: string
-  /** 复制链接形态：source = MediaSource（/play/目标?ms=源id）；
-      version = 独立条目行（/play/版本id） */
+  /** 版本来源形态：source = 条目 MediaSource；version = 独立条目行 */
   kind: 'source' | 'version'
   /** 网页可播（G-148/G-152）：false 当且仅当该源视频流动态范围为
       Dolby Vision（rangeLabel 判）；绝不按分辨率/码率/大小拦——
@@ -1025,7 +964,6 @@ watch(open, (now) => {
   audioOpenId.value = ''
   subPickerOpen.value = false
   linePickerOpen.value = false
-  linksOpen.value = false
   void refresh()
   void nextTick(() => panelEl.value?.focus())
 })
@@ -1144,92 +1082,6 @@ function onPlayStatusReady() {
   }
   if (noPlayableVersion.value) return
   armAutoOpen()
-}
-
-/** 版本卡复制钮（友站形态 = 复制链接）：复制该版本的网页播放链接
-    （站内 /play 路由 + 版本参数）。链接不带任何凭据，打开仍走登录与
-    订阅门禁，不外泄流地址/令牌。 */
-function versionLink(v: VersionCard): string {
-  const target = playedTargetId.value
-  const path =
-    v.kind === 'version'
-      ? `/play/${v.id}`
-      : target
-        ? `/play/${target}?ms=${encodeURIComponent(v.id)}`
-        : ''
-  return path ? `${window.location.origin}${path}` : ''
-}
-
-function guardVersionLink(v: VersionCard): boolean {
-  if (versionLink(v)) return true
-  toast.info('这个版本暂时没有可复制的播放链接')
-  return false
-}
-
-/* ---------- 链接与下载（批 C 参考站形态） ---------- */
-/** 折叠区开合（弹层每次打开时复位，见 watch(open)） */
-const linksOpen = ref(false)
-/** 所选版本的播放链接（复制行用；无选中版本时为空串） */
-const selectedVersionLink = computed(() => (selectedVersion.value ? versionLink(selectedVersion.value) : ''))
-function guardSelectedVersionLink(): boolean {
-  if (!selectedVersion.value) return false
-  return guardVersionLink(selectedVersion.value)
-}
-/** 下载许可：条目 DTO 的 CanDownload（后端 _item_dto 下发）；剧集时
-    以起播集的详情为准（versionSource 即该集） */
-const canDownload = computed(() => {
-  const src = versionSource.value || itemDetail.value
-  return !!src?.CanDownload
-})
-/** 下载文件名：条目名＋容器后缀；服务端 Content-Disposition 有真名时优先用它 */
-const downloadName = computed(() => {
-  const v = selectedVersion.value
-  const src = versionSource.value || itemDetail.value
-  if (!v || !src) return ''
-  const container = (v.details.find((d) => d.label === '容器')?.value || '').toLowerCase()
-  return container ? `${src.Name}.${container}` : src.Name
-})
-const downloadBusy = ref(false)
-/** 下载原文件：后端 GET /emby/Items/{id}/Download（过播放门禁＋下载许可）；
-    token 只走 X-Emby-Token 请求头，不拼进 URL（H2 口径）；响应经 blob
-    落盘（站内 WebPlayerView 截图下载同款落盘口径）。目标：多版本形态
-    下版本条目本身，单源形态下条目原文件。 */
-async function downloadSelected(): Promise<void> {
-  const v = selectedVersion.value
-  const src = versionSource.value || itemDetail.value
-  if (!v || !src || downloadBusy.value) return
-  const targetId = v.kind === 'version' ? v.id : src.Id
-  downloadBusy.value = true
-  try {
-    const base = await ensureEmbyBase()
-    if (!base) throw new Error('no-emby-base')
-    const key = getEmbyApiKey()
-    const res = await fetch(`${base}/emby/Items/${encodeURIComponent(targetId)}/Download`, {
-      headers: key ? { 'X-Emby-Token': key } : {},
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const blob = await res.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = downloadFileName(res, downloadName.value)
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000)
-    toast.success('已开始下载')
-  } catch {
-    toast.error('下载失败，请稍后再试')
-  } finally {
-    downloadBusy.value = false
-  }
-}
-/** 文件名：优先服务端 Content-Disposition，其次条目名＋容器 */
-function downloadFileName(res: Response, fallback: string): string {
-  const cd = res.headers.get('Content-Disposition') || ''
-  const m = /filename\*=UTF-8''([^;]+)|filename="([^"]+)"/i.exec(cd)
-  const raw = m ? decodeURIComponent(m[1] || m[2] || '') : ''
-  return raw || fallback || 'download'
 }
 
 /**
@@ -1865,92 +1717,6 @@ body.ax-stream-dark .psp-failed__retry {
   color: var(--ax-l-text, #111111);
   font-weight: 700;
 }
-/* 链接与下载（批 C 参考站形态）：可折叠区，落在版本区下方、滚动区内 */
-.psp-links {
-  margin-top: 14px;
-  border: 1.5px solid var(--ax-l-border, #e5e5e5);
-  border-radius: 14px;
-  background: var(--ax-l-input-bg, #f5f5f5);
-}
-.psp-links__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 12px 14px;
-  border: none;
-  background: none;
-  color: var(--ax-l-text, #111111);
-  font-family: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-.psp-links__name {
-  font-size: 14px;
-  font-weight: 700;
-}
-.psp-links__body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 2px 14px 12px;
-}
-.psp-links__row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.psp-links__label {
-  flex: none;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ax-l-text-2, #6b7280);
-}
-.psp-links__meta {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 13px;
-  color: var(--ax-l-text, #111111);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.psp-links__copy {
-  flex: none;
-  height: 36px;
-  padding: 0 16px;
-  border-radius: 18px;
-  border: 1.5px solid var(--ax-l-border, #e5e5e5);
-  background: var(--ax-l-surface, #ffffff);
-  color: var(--ax-l-text, #111111);
-  font-size: 13.5px;
-  font-weight: 700;
-  font-family: inherit;
-  cursor: pointer;
-}
-.psp-links__dl {
-  flex: none;
-  height: 36px;
-  padding: 0 18px;
-  border-radius: 18px;
-  border: 1.5px solid var(--ax-l-border, #e5e5e5);
-  background: var(--ax-l-surface, #ffffff);
-  color: var(--ax-l-text, #111111);
-  font-size: 13.5px;
-  font-weight: 700;
-  font-family: inherit;
-  cursor: pointer;
-}
-.psp-links__dl:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-.psp-links__note {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--ax-l-text-2, #6b7280);
-}
 .psp-tip {
   margin: 14px 0 0;
   font-size: 12px;
@@ -2498,24 +2264,6 @@ body.ax-stream-dark .psp-pop--line .psp-line-opt--on {
 }
 body.ax-stream-dark .psp-line-opt__host {
   color: #9ca3af;
-}
-body.ax-stream-dark .psp-links {
-  background: #222222;
-  border-color: rgba(255, 255, 255, 0.14);
-}
-body.ax-stream-dark .psp-links__head,
-body.ax-stream-dark .psp-links__meta {
-  color: #ffffff;
-}
-body.ax-stream-dark .psp-links__label,
-body.ax-stream-dark .psp-links__note {
-  color: #9ca3af;
-}
-body.ax-stream-dark .psp-links__copy,
-body.ax-stream-dark .psp-links__dl {
-  background: #262626;
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
 }
 body.ax-stream-dark .psp-line-opt__rec {
   background: rgba(255, 255, 255, 0.12);
