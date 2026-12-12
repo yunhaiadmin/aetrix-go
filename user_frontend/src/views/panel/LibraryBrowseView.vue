@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * 片库分类页（/library/movies、/library/series —— 参考站 分类页对应面）
+ * 片库分类页（/library/movies、/library/series —— 底栏「片库」落点，
+ * 2026-12-12 四页签口径：电影/剧集为本页内一级切换，旧深链路由保留）
  * 骨架（存档第 10 节＋用户真机截图）：无 Hero；H1 56–60px 超粗
  * （手机 32px——2026-11-15 录屏 f052/f054 逐帧量测修订，此前 40 偏大）；
  * 分类行：片库分类胶囊（激活 = 白胶囊高 40/圆角 20 + 阴影，内含「名称＋计数」；
@@ -43,7 +44,7 @@ const userStore = useUserStore()
 const kind = computed<'movie' | 'series'>(() =>
   route.path.endsWith('/series') ? 'series' : 'movie',
 )
-const heading = computed(() => (kind.value === 'series' ? '剧集' : '电影'))
+const heading = computed(() => '片库')
 const includeTypes = computed(() => (kind.value === 'series' ? ['Series'] : ['Movie']))
 const collectionType = computed(() => (kind.value === 'series' ? 'tvshows' : 'movies'))
 
@@ -558,7 +559,23 @@ function retryCategories() {
       <p class="lb-eyebrow">媒体库</p>
       <div class="lb-head">
         <h1 class="lb-h1">{{ heading }}</h1>
-        <RouterLink class="lb-cal-link" to="/library/calendar">追新日历</RouterLink>
+        <!-- 电影/剧集一级切换（四页签口径）：旧深链 /library/movies、
+             /library/series 即两档落点，分类胶囊与计数在下方行 -->
+        <nav class="lb-kindrow" aria-label="片库类型">
+          <RouterLink
+            class="lb-kind"
+            :class="{ 'lb-kind--on': kind === 'movie' }"
+            to="/library/movies"
+            :aria-current="kind === 'movie' ? 'page' : undefined"
+          >电影</RouterLink>
+          <RouterLink
+            class="lb-kind"
+            :class="{ 'lb-kind--on': kind === 'series' }"
+            to="/library/series"
+            :aria-current="kind === 'series' ? 'page' : undefined"
+          >剧集</RouterLink>
+        </nav>
+        <RouterLink class="lb-cal-link" to="/library/calendar">追新</RouterLink>
       </div>
 
       <!-- 分类行：左分类胶囊（激活含计数），右排序单胶囊 -->
@@ -748,6 +765,31 @@ function retryCategories() {
   line-height: 1.05;
   letter-spacing: -0.01em;
   color: var(--ax-s-text);
+}
+/* 电影/剧集一级切换：复用分类胶囊数值（高 40/圆角 20/15px） */
+.lb-kindrow {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.lb-kind {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 20px;
+  border: 1px solid transparent;
+  color: var(--ax-s-text-2);
+  font-size: 15px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.lb-kind--on {
+  background: var(--ax-s-pill-active-bg);
+  color: var(--ax-s-pill-active-text);
+  font-weight: var(--ax-fw-semibold);
+  box-shadow: var(--ax-shadow-seg);
+  border-color: var(--ax-s-pill-border);
 }
 /* 分类行：分类胶囊左、排序单胶囊右（存档第 10 节） */
 .lb-catrow {
