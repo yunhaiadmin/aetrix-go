@@ -43,8 +43,16 @@ func NeedsProbe(it *Item) bool {
 }
 
 // MaybeQueueProbe 对应 _maybe_queue_probe：需要探测且未在队列中时排队。
+// 无 file_path 不排队：series/season 与占位行不在探测形态内
+// （ClaimRows shape 要求有路径），排进去只会被 Triage 扫成
+// skipped、下一轮 enrich 再排回 pending 乒乓（2026-12-12 生产
+// 2 条 series pending 残留）。文件后链接时 NeedsProbe 仍真、
+// 状态非 pending，下一次 enrich 照常排队。
 func (e *Env) MaybeQueueProbe(it *Item) {
 	defer func() { _ = recover() }()
+	if it.Str("file_path") == "" {
+		return
+	}
 	if !NeedsProbe(it) {
 		return
 	}
