@@ -94,7 +94,6 @@ const expandedDays = reactive(new Set<string>())
 const weekDays = ref<Record<string, ChaseCalendarDay>>({})
 const weekLoaded = ref(false)
 const weekError = ref('')
-const todayCount = ref(0)
 const newSeason = ref<DatedItem[]>([])
 const newSeasonLoaded = ref(false)
 const favSeriesIds = reactive(new Set<string>())
@@ -161,6 +160,49 @@ function epTag(item: ChaseCalendarItem): string {
   return item.Type === 'Episode' && item.IndexNumber != null ? `E${item.IndexNumber}` : ''
 }
 
+/**
+ * 同日同剧多集合并为一张卡（2026-12-12 用户真机截图：同剧 E21/E22 两张
+ * 一模一样海报卡并排）。友站日历研究笔记未记录此口径，按合并口径推定：
+ * 代表条目取最大集，集号标范围「E21–E22」；非连续集标「E21、E23」。
+ * 只合并同剧同季的 Episode；电影/剧本体/无 SeriesId 的不合并。
+ */
+interface MergedDayItem {
+  item: ChaseCalendarItem
+  epLabel: string
+}
+function mergeDayItems(items: ChaseCalendarItem[]): MergedDayItem[] {
+  const groups = new Map<string, ChaseCalendarItem[]>()
+  const order: string[] = []
+  for (const it of items) {
+    const key =
+      it.Type === 'Episode' && it.SeriesId
+        ? `ep:${it.SeriesId}:${it.ParentIndexNumber ?? ''}`
+        : `one:${it.Id}`
+    if (!groups.has(key)) {
+      groups.set(key, [])
+      order.push(key)
+    }
+    groups.get(key)!.push(it)
+  }
+  return order.map((key) => {
+    const eps = [...groups.get(key)!].sort(
+      (a, b) => (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0),
+    )
+    const rep = eps[eps.length - 1]
+    const nums = eps
+      .map((e) => e.IndexNumber)
+      .filter((n): n is number => n != null)
+    let epLabel = epTag(rep)
+    if (nums.length > 1) {
+      const contiguous = nums.every((n, i) => i === 0 || n === nums[i - 1] + 1)
+      epLabel = contiguous
+        ? `E${nums[0]}–E${nums[nums.length - 1]}`
+        : nums.map((n) => `E${n}`).join('、')
+    }
+    return { item: rep, epLabel }
+  })
+}
+
 async function loadWeek() {
   try {
     const res = await chaseCalendarApi.get({
@@ -170,7 +212,6 @@ async function loadWeek() {
     const map: Record<string, ChaseCalendarDay> = {}
     for (const d of res.days || []) map[d.date] = d
     weekDays.value = map
-    todayCount.value = map[todayStr]?.count ?? 0
   } catch (e) {
     weekError.value = e instanceof Error ? e.message : '加载失败'
   } finally {
@@ -304,16 +345,27 @@ const followingCards = computed<FollowCard[]>(() => {
   return cards
 })
 
-const todayItems = computed<DatedItem[]>(() => {
+interface TodayCard {
+  item: ChaseCalendarItem
+  calDay: string
+  epLabel: string
+}
+const todayItems = computed<TodayCard[]>(() => {
   const day = weekDays.value[todayStr]
   if (!day) return []
-  return (day.items || []).map((item) => ({ item, calDay: todayStr }))
+  return mergeDayItems(day.items || []).map((m) => ({
+    item: m.item,
+    calDay: todayStr,
+    epLabel: m.epLabel,
+  }))
 })
 
 interface WeekRow {
   item: ChaseCalendarItem
   calDay: string
   following: boolean
+  /** 同日同剧多集合并后的集号标（E21–E22）；单集为 E21 */
+  epLabel: string
   /** 推断：当日首播的剧/电影与 S01E01 标“新”（友站“新”规则未实测） */
   isNew: boolean
   label: string
@@ -322,7 +374,7 @@ interface WeekRow {
 function weekRows(date: string): WeekRow[] {
   const day = weekDays.value[date]
   if (!day) return []
-  const rows: WeekRow[] = (day.items || []).map((item) => {
+  const rows: WeekRow[] = mergeDayItems(day.items || []).map(({ item, epLabel }) => {
     const following = isFollowing(item)
     const isNew = item.Type !== 'Episode' || (item.ParentIndexNumber === 1 && item.IndexNumber === 1)
     let label: string
@@ -330,7 +382,7 @@ function weekRows(date: string): WeekRow[] {
     if (kind === 'announced') label = '预计播出'
     else if (kind === 'coming') label = '待上线'
     else label = '已上线'
-    return { item, calDay: date, following, isNew, label, labelKind: kind }
+    return { item, calDay: date, following, epLabel, isNew, label, labelKind: kind }
   })
   rows.sort((a, b) => {
     if (a.following !== b.following) return a.following ? -1 : 1
@@ -501,6 +553,7 @@ function loadFixture() {
   ])
   days[d(0)] = mk(d(0), [
     ep('fx-e10', s1, '追光者', 1, 10, '第 10 集', false, 0, false),
+    ep('fx-e10b', s1, '追光者', 1, 11, '第 11 集', false, 0, false),
     ep('fx-e5', s2, '长安长安', 1, 5, '第 5 集', false, 50, false),
     fixtureItem({ Id: 'fx-s3', Name: '新剧甲', Type: 'Series', ProductionYear: 2026, Genres: ['剧情'], CommunityRating: 9.0 }),
     fixtureItem({ Id: 'fx-m2', Name: '夹具电影乙', Type: 'Movie', ProductionYear: 2026, Genres: ['动画'], CommunityRating: 8.8, RunTimeTicks: 96 * 60 * 10000000, UserData: { IsFavorite: true, Played: false, PlaybackPositionTicks: 0, PlayCount: 0 } }),
@@ -518,7 +571,6 @@ function loadFixture() {
   ])
   days[d(5)] = mk(d(5), [ep('fx-e12', s1, '追光者', 1, 12, '第 12 集', false, 0, false)])
   weekDays.value = days
-  todayCount.value = days[d(0)].count
   weekLoaded.value = true
   newSeason.value = [
     { item: fixtureItem({ Id: 'fx-s3', Name: '新剧甲', Type: 'Series', ProductionYear: 2026, Genres: ['剧情'], CommunityRating: 9.0 }), calDay: d(0) },
@@ -637,7 +689,7 @@ onUnmounted(() => {
         <section class="cal-sec" aria-label="今天更新">
           <div class="cal-sec-head">
             <h2 class="cal-h2">今天更新</h2>
-            <span class="cal-count">{{ todayCount }} 部</span>
+            <span class="cal-count">{{ todayItems.length }} 部</span>
           </div>
           <p v-if="!todayItems.length" class="cal-empty">今天没有播出日程。</p>
           <div v-else class="cal-trackwrap">
@@ -684,7 +736,7 @@ onUnmounted(() => {
                   </span>
                   <span class="cal-mcard__label">
                     <span v-if="isFollowing(d.item)" class="cal-chip">在追</span>
-                    <span v-if="epTag(d.item)" class="cal-mcard__ep">{{ epTag(d.item) }}</span>
+                    <span v-if="d.epLabel" class="cal-mcard__ep">{{ d.epLabel }}</span>
                     <span :class="airStatus(d.item, d.calDay) === 'online' ? 'cal-mcard__status--online' : 'cal-mcard__status--muted'">
                       {{ airStatusText(d.item, d.calDay) }}
                     </span>
@@ -851,10 +903,10 @@ onUnmounted(() => {
                   <span class="cal-weekrow__label">
                     <span v-if="row.isNew" class="cal-weekrow__new">新</span>
                     <span
-                      v-if="row.item.Type === 'Episode' && row.item.IndexNumber != null && row.labelKind !== 'announced'"
+                      v-if="row.epLabel && row.labelKind !== 'announced'"
                       class="cal-weekrow__ep"
                     >
-                      E{{ row.item.IndexNumber }}
+                      {{ row.epLabel }}
                     </span>
                     <span
                       v-if="row.labelKind === 'online'"
@@ -943,10 +995,10 @@ onUnmounted(() => {
                       <span class="cal-weekrow__label">
                         <span v-if="row.isNew" class="cal-weekrow__new">新</span>
                         <span
-                          v-if="row.item.Type === 'Episode' && row.item.IndexNumber != null && row.labelKind !== 'announced'"
+                          v-if="row.epLabel && row.labelKind !== 'announced'"
                           class="cal-weekrow__ep"
                         >
-                          E{{ row.item.IndexNumber }}
+                          {{ row.epLabel }}
                         </span>
                         <span
                           v-if="row.labelKind === 'online'"
