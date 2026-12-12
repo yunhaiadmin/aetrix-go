@@ -27,13 +27,16 @@ const props = withDefaults(
     /** 今日上线角标（补遗12）：当天新入库才打；仅移动端行卡显示 */
     isNew?: boolean
     image?: string
+    /** 响应式档位：手机窄卡别拉桌面大图（2026-12-12 海报久不出图根因） */
+    imageSrcset?: string
+    imageSizes?: string
     /** BlurHash 占位：真图加载完成前渲染模糊图，不留空白块 */
     blurHash?: string | null
     to: string
     /** 横滑行大卡 260 宽 / 网格卡 228 宽，两档共用同一模具 */
     size?: 'row' | 'grid'
   }>(),
-  { meta: '', rating: null, duration: '', isNew: false, image: '', blurHash: null, size: 'row' },
+  { meta: '', rating: null, duration: '', isNew: false, image: '', imageSrcset: '', imageSizes: '', blurHash: null, size: 'row' },
 )
 
 /** 占位图 data URL（解码结果在 utils 层按哈希缓存） */
@@ -56,7 +59,7 @@ watch(
   <RouterLink class="sp-card" :class="`sp-card--${size}`" :to="to">
     <span class="sp-poster">
       <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" />
-      <img v-if="image && !broken" :src="image" alt="" loading="lazy" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="loaded = true" @error="broken = true" />
+      <img v-if="image && !broken" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="lazy" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="loaded = true" @error="broken = true" />
       <Clapperboard v-else :size="30" :stroke-width="1.5" class="sp-fallback" aria-hidden="true" />
       <!-- 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
            字底距海报底边 8.7；仅移动端行卡显示（.sp-badge 桌面端 display:none） -->
@@ -65,7 +68,7 @@ watch(
     <span class="sp-title" :title="title">{{ title }}</span>
     <span class="sp-meta">
       <span v-if="meta" class="sp-meta__text">{{ meta }}</span>
-      <b v-if="rating" class="sp-rating">{{ meta ? ' · ' : '' }}{{ rating.toFixed(1) }}</b>
+      <b v-if="rating" class="sp-rating">{{ meta ? (size === 'grid' ? '·' : ' · ') : '' }}{{ rating.toFixed(1) }}</b>
       <!-- 时长尾段（补遗13）：行尾唯一可截断段；类型词不许从中间截断
            （补遗11：友站类型词始终完整、截断只发生在行尾时长处） -->
       <span v-if="duration" class="sp-meta__dur">{{ meta || rating ? ' · ' : '' }}{{ duration }}</span>
@@ -201,12 +204,14 @@ watch(
     font-size: 14px;
     /* 行距收紧（批 A Check：手机行间距 72→约 47，见 LibraryBrowseView） */
     margin-top: 6px;
-    padding: 0 10px;
+    padding: 0 8px;
   }
   .sp-meta {
-    font-size: 12px;
+    /* 网格卡约 114px 宽：11px＋8px 内边距才装得下「年份 · 四字类型 · 评分」，
+       否则类型词被省略号截成「2026 · … · 9.0」（2026-12-12 用户真机截图） */
+    font-size: 11px;
     margin-top: 2px;
-    padding: 0 10px 12px;
+    padding: 0 8px 10px;
   }
 
   /* ---------- 移动端全量 pass 2026-12-08 P4：行卡裸图（网格卡不动） ---------- */

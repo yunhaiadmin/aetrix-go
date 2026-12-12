@@ -167,8 +167,8 @@ function metaOf(item: EmbyItem): string {
   const parts: string[] = []
   parts.push(item.Type === 'Series' ? '剧集' : '电影')
   if (item.ProductionYear) parts.push(String(item.ProductionYear))
-  if (item.Genres?.length) parts.push(item.Genres.slice(0, 2).join(' / '))
-  return parts.join(' · ')
+  if (item.Genres?.length) parts.push(item.Genres[0])
+  return parts.join('·')
 }
 
 watch([term, filter], () => void load(), { immediate: true })
@@ -221,7 +221,9 @@ watch([term, filter], () => void load(), { immediate: true })
               :title="item.Name"
               :meta="metaOf(item)"
               :rating="item.CommunityRating ?? null"
-              :image="posterUrl(item, 456)"
+              :image="posterUrl(item, 240)"
+            :image-srcset="posterUrl(item, 240) ? `${posterUrl(item, 240)} 240w, ${posterUrl(item, 456)} 456w` : ''"
+            image-sizes="(max-width: 767px) 33vw, 228px"
               :blur-hash="posterBlurHashOf(item)"
               :to="`/media/${item.Id}`"
             />

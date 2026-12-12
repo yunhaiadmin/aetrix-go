@@ -496,12 +496,12 @@ function scrollTop() {
 function metaOf(item: EmbyItem): string {
   const parts: string[] = []
   if (item.ProductionYear) parts.push(String(item.ProductionYear))
-  if (item.Genres?.length) parts.push(item.Genres.slice(0, 2).join(' / '))
+  if (item.Genres?.length) parts.push(item.Genres[0])
   if (item.RunTimeTicks) {
     const mins = Math.round(item.RunTimeTicks / 600_000_000)
     if (mins > 0) parts.push(mins >= 60 ? `${Math.floor(mins / 60)}小时${mins % 60}分` : `${mins}分钟`)
   }
-  return parts.join(' · ')
+  return parts.join('·')
 }
 
 watch(kind, () => {
@@ -687,7 +687,9 @@ function retryCategories() {
             :title="item.Name"
             :meta="metaOf(item)"
             :rating="item.CommunityRating ?? null"
-            :image="posterUrl(item, 456)"
+            :image="posterUrl(item, 240)"
+            :image-srcset="posterUrl(item, 240) ? `${posterUrl(item, 240)} 240w, ${posterUrl(item, 456)} 456w` : ''"
+            image-sizes="(max-width: 767px) 33vw, 228px"
             :blur-hash="posterBlurHashOf(item)"
             :to="`/media/${item.Id}`"
           />
