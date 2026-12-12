@@ -254,12 +254,5 @@ func writeBrandingLogoPNG(w http.ResponseWriter) {
 	_, _ = w.Write(logoFallbackPNG)
 }
 
-// emptyDanmuXML 对齐 compat._EMPTY_DANMU_XML。
+// emptyDanmuXML 是合法空弹幕文档（实现见 danmu.go）。
 const emptyDanmuXML = `<?xml version="1.0" encoding="utf-8"?><i></i>`
-
-// handleDanmu 对齐 compat.danmu_empty：合法空弹幕文档。
-func (s *Server) handleDanmu(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(emptyDanmuXML))
-}

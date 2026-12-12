@@ -221,7 +221,7 @@ export interface DanmuApiLine {
 
 export interface DanmuApiLinesConfig {
   lines: DanmuApiLine[]
-  /** 外部弹幕源开关（后端 danmu_api_external_enabled，默认关） */
+  /** 外部弹幕源开关（后端 danmu_api_external_enabled，未配置时默认开+缺省源） */
   external_enabled: boolean
   /** 外部弹幕源 base 地址：已配置时 GET 回掩码 "******"（真值不下发），PUT 回传 "******" 表示不修改 */
   external_url: string
