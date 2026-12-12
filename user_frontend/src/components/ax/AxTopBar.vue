@@ -22,7 +22,10 @@ import { branding } from '@/composables/useBranding'
 import AxWatchPill from './AxWatchPill.vue'
 import BrandMark from '@/components/BrandMark.vue'
 
-const props = withDefaults(defineProps<{ title?: string; backTo?: string }>(), { title: '', backTo: '' })
+const props = withDefaults(
+  defineProps<{ title?: string; backTo?: string; hideWatchPill?: boolean }>(),
+  { title: '', backTo: '', hideWatchPill: false },
+)
 
 const barTitle = computed(() => props.title || branding.site_name)
 /* 子页模式下站标行（桌面）仍是站名：页标题只进手机端返回头，不顶替站标 */
@@ -82,7 +85,9 @@ const themeLabel = computed(() => {
       >
         <component :is="themeIcon" :size="17" aria-hidden="true" />
       </button>
-      <AxWatchPill />
+      <!-- 片库内页（StreamShell 挂载）已在流媒体里，观影胶囊是空转钮，隐藏；
+           账户区/宣传页不传此 prop，胶囊照常。外观钮保留。 -->
+      <AxWatchPill v-if="!props.hideWatchPill" />
     </div>
   </header>
 </template>

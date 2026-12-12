@@ -67,7 +67,7 @@ const showUnifiedTopbar = computed(
   <div class="stream-scope" :data-stream-theme="resolved">
     <div class="stream-halo" aria-hidden="true"></div>
     <div class="stream-deco" aria-hidden="true"></div>
-    <AxTopBar v-if="showUnifiedTopbar" class="stream-utb" />
+    <AxTopBar v-if="showUnifiedTopbar" class="stream-utb" hide-watch-pill />
     <!-- 片库首页右上胶囊：与详情页同一颗 DetailTopPill，浮在 Hero 海报上。
          2026-11-15 录屏核查修订：友站此页点 X 弹用户小菜单（f057），
          故首页传 menu 模式（用户中心/线路测速/退出登录在菜单内），
