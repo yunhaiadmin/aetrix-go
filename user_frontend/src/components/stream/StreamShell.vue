@@ -12,7 +12,6 @@ import { computed, onBeforeUnmount, onMounted, provide, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import StreamTopbar from './StreamTopbar.vue'
 import StreamBottomNav from './StreamBottomNav.vue'
-import AxTopBar from '@/components/ax/AxTopBar.vue'
 import DetailTopPill from '@/components/panel/DetailTopPill.vue'
 import { useTheme } from '@/composables/useTheme'
 
@@ -42,24 +41,22 @@ onBeforeUnmount(() => {
 
 provide('stream-theme', { pref, resolved, cycleTheme })
 
-/* 统一顶栏（2026-11-14）：片库面手机端原先整组无顶栏（D2-01 按原站
-   形态隐藏双胶囊），与账户区「前往流媒体」常驻钮不统一、用户亲点整改。
-   手机端改挂全站同一套 AxTopBar（sticky 玻璃条 + 观影胶囊，样式由
-   .stream-scope 作用域令牌重映射，见 ax-topbar.css）；桌面 ≥768px
-   仍走批 3 双胶囊 StreamTopbar，本条由下方 CSS 隐藏。
-   详情页（media-detail）有自己的头部（详情页对齐单），不在此挂。
-   片库首页（library）例外（2026-11-14 红圈对照改定，用户放大亲验）：
-   友站此页没有整条顶栏，右上只有一颗约 93×38 的深色玻璃胶囊，内含
-   月亮（外观切换）＋圆片底 X（退出媒体库）两钮，与友站详情页右上胶囊
-   是同一个控件；且本页已在片库里、「前往流媒体」钮在此是空转。故首页
-   手机端不挂整条栏，直接复用详情页的 DetailTopPill（外观钮走本壳
-   provide 的主题上下文、点击循环切换；X 在首页为 menu 模式——
-   2026-11-15 录屏 f057 实证友站点 X 弹用户小菜单，此前「点 X 直接
-   退出回概览」与友站形态不符，已改）；桌面仍走双胶囊浮动顶栏。 */
+/* 右上胶囊统一（2026-12-12 用户亲令「网页媒体库全体这样的」）：
+   片库所有页面手机端右上角统一为一颗浮动玻璃胶囊（齿轮设置｜外观
+   切换｜X，X 为 menu 模式弹用户菜单），不再挂 AxTopBar 整条顶栏，
+   也无「前往流媒体」空转钮。首页原即此形态，现推广到日历/搜索/
+   收藏/人物/片库分类/媒体库设置等全部内页；详情页自带同款胶囊
+   （外观｜分享｜X 关闭，语义不同）保持不变，本壳不在详情页重复挂。
+   桌面 ≥768px 仍走双胶囊 StreamTopbar（胶囊组件内断点隐藏），
+   齿轮设置入口桌面同步全页开放，不留仅首页有齿轮的旧口径。 */
 const route = useRoute()
-const isLibraryHome = computed(() => route.name === 'library')
-const showUnifiedTopbar = computed(
-  () => route.name !== 'media-detail' && !isLibraryHome.value,
+const isDetail = computed(() => route.name === 'media-detail')
+const showTopPill = computed(() => !isDetail.value)
+/* 内页内容顶部让位：胶囊浮动不占流，手机端给 main 垫胶囊高
+   （safe-area + 20 上距 + 约 38 胶囊 + 6 间隙）；首页 Hero 通顶
+   浮胶囊、详情页自有头部，均不垫。 */
+const padTopForPill = computed(
+  () => showTopPill.value && route.name !== 'library',
 )
 </script>
 
@@ -67,14 +64,11 @@ const showUnifiedTopbar = computed(
   <div class="stream-scope" :data-stream-theme="resolved">
     <div class="stream-halo" aria-hidden="true"></div>
     <div class="stream-deco" aria-hidden="true"></div>
-    <AxTopBar v-if="showUnifiedTopbar" class="stream-utb" hide-watch-pill />
-    <!-- 片库首页右上胶囊：与详情页同一颗 DetailTopPill，浮在 Hero 海报上。
-         2026-11-15 录屏核查修订：友站此页点 X 弹用户小菜单（f057），
-         故首页传 menu 模式（用户中心/线路测速/退出登录在菜单内），
-         不再点 X 直接退出媒体库。仅手机端渲染（组件内断点） -->
-    <DetailTopPill v-if="isLibraryHome" menu close-label="打开用户菜单" settings-entry />
-    <StreamTopbar :pref="pref" :resolved="resolved" :settings-entry="isLibraryHome" @cycle-theme="cycleTheme" />
-    <main class="stream-main">
+    <!-- 全片库统一右上胶囊（齿轮｜外观｜X 菜单），详情页自带不重复挂。
+         仅手机端渲染（组件内断点），桌面走下方双胶囊顶栏 -->
+    <DetailTopPill v-if="showTopPill" menu close-label="打开用户菜单" settings-entry />
+    <StreamTopbar :pref="pref" :resolved="resolved" settings-entry @cycle-theme="cycleTheme" />
+    <main class="stream-main" :class="{ 'stream-main--pill-pad': padTopForPill }">
       <slot />
     </main>
     <StreamBottomNav />
@@ -140,6 +134,10 @@ const showUnifiedTopbar = computed(
   .stream-main {
     padding-bottom: calc(env(safe-area-inset-bottom) + 104px);
   }
+  /* 内页顶部让位浮动胶囊（safe + 20 上距 + 38 胶囊 + 6 间隙） */
+  .stream-main--pill-pad {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
+  }
   /* 中和全局 mobile.css 的老触控规则（≤768px 时 button/a 一律
      min-height:44px）：片库面按原站源码数值走（数字圆 36、胶囊 34/40、
      页签高度由内容决定），不许被全局规则撑高。仅限片库面作用域。 */
@@ -151,13 +149,6 @@ const showUnifiedTopbar = computed(
      <768px 只留底部玻璃导航，顶栏双胶囊整组隐藏。
      （带 .stream-scope 前缀提权重：顶栏自身 display:flex 同权重靠后加载会胜出） */
   .stream-scope .stream-topbar {
-    display: none;
-  }
-}
-/* 统一顶栏只在手机端出现（桌面走双胶囊）；z-index 压过片库内容，
-   sticky 定位在组件内，本处只管断点显隐 */
-@media (min-width: 768px) {
-  .stream-scope .stream-utb {
     display: none;
   }
 }
