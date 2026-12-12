@@ -514,6 +514,11 @@ import {
 } from '@/utils/playRoute'
 import { playerErrorText } from '@/utils/playerErrorText'
 import {
+  nextSeekRecovery,
+  shouldIssueResumeSeek,
+  type SeekRecoveryStage,
+} from '@/utils/seekRecovery'
+import {
   FrameSyncTracker,
   judgeDivisibility,
   measureDisplayRefreshRate,
@@ -786,7 +791,7 @@ function refreshDiag(): void {
   const clockSeconds = softOn ? currentTime.value : v.currentTime
   const clockSeeking = softOn ? softSeeking.value : v.seeking
   const lines: string[] = [
-    `管线：${softOn ? (softPipeline.value === 'mse' ? 'MSE软解' : 'wasm软解') : '原生'}`,
+    `管线：${softOn ? (softPipeline.value === 'mse' ? 'MSE软解' : 'wasm软解') : lastPipelineLabel.value}`,
     `错误：${videoErrorLabel(v.error)}`,
     `网络：${networkStateLabel(v.networkState)} / 就绪：${readyStateLabel(v.readyState)}`,
     `已缓冲：${formatTimeRanges(v.buffered)}`,
@@ -862,6 +867,11 @@ const pipelineKind = computed(() => (softActive.value ? 'soft' : 'native'))
 const softFailedFor = ref('')
 /** 当前软解管线（诊断区用）：'mse' | 'wasm'，无软解实例时 '' */
 const softPipeline = ref<'mse' | 'wasm' | ''>('')
+/** 最近一次实际管线标签（诊断区用）：实例销毁后 softHandle 为空，
+ * 旧口径把软解判死误标「原生」（2026-12-12 真机诊断行误导） */
+const lastPipelineLabel = ref('原生')
+/** seek 判死保底链阶段（utils/seekRecovery）：用户新起播时重置 */
+const seekRecoveryStage = ref<SeekRecoveryStage>('none')
 const noticeTitle = computed(() => {
   if (phase.value === 'unsupported') {
     return decodeVerdict.value ? '这个版本浏览器解不了' : '这个格式网页里播不了'
@@ -1648,6 +1658,7 @@ async function start(restart: boolean): Promise<void> {
   // playback 路由到媒体声道（iOS 17+；不支持的浏览器是空操作）。
   // 放 prewarm 之前：prewarm 建的上下文要吃到这个会话类型。
   ensurePlaybackAudioSession()
+  seekRecoveryStage.value = 'none'
   // “重启”是从头看：断点记录作废（否则下次挂载又续回旧点）。
   if (restart) {
     clearPlayResume()
@@ -1764,6 +1775,7 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
     }
   }, 500)
   v.src = url
+  lastPipelineLabel.value = '原生'
   // 取证轮：记下本次播放签发（sign/exp/版本 guid），诊断区据此
   // 向服务端拉最近 3 笔流请求 Range；换源即清旧记录
   streamSign.value = streamSignFromUrl(url)
@@ -1915,8 +1927,21 @@ function ensureNativeDriver(): NativeSeekDriver | null {
             if (await startSoftDecode(src0, verdict0, targetSeconds, { force: true })) return
           }
         }
-        if (phase.value !== 'playing') return
+        // 保底链（utils/seekRecovery）：软解回落没接住时先重开
+        // （延迟 seek 阶段重开到断点、再失败从头播），保底用尽
+        // 才上错误页；preparing 阶段判死同样走保底，不静默停住。
         const src1 = currentSource.value
+        if (src1) {
+          const decision = nextSeekRecovery(seekRecoveryStage.value, targetSeconds)
+          seekRecoveryStage.value = decision.stage
+          if (decision.stage !== 'error') {
+            if (decision.notice) showToast(decision.notice)
+            softFailedFor.value = ''
+            await playSource(src1, decision.atSeconds)
+            return
+          }
+        }
+        if (phase.value !== 'playing') return
         if (src1 && RISKY_CONTAINERS.has((src1.Container || '').toLowerCase())) {
           showDecodeUnsupported(src1, verdictCache.value.get(src1.Id) ?? probeDecodeSync(src1))
           return
@@ -1998,10 +2023,27 @@ async function startSoftPlayerInstance(
     ''
   let started = false
   let seekDone = false
+  // 保底链 delayed-seek 阶段：断点 seek 不在首帧立刻下发，等时钟
+  // 真走起来再下发（utils/seekRecovery，冷启动竞态推定）
+  let pendingResumeAt = 0
+  let pendingResumeSince = 0
+  let pendingResumeTimer = 0
+  const issuePendingResume = () => {
+    if (!pendingResumeAt) return
+    const target = pendingResumeAt
+    pendingResumeAt = 0
+    window.clearTimeout(pendingResumeTimer)
+    void softHandle.value?.seek(target).catch(() => {})
+  }
   // 先亮出软解容器再构造播放器（见 softStarting 注释：隐藏容器下
   // AVPlayer 渲染器按 0×0 初始化，只会黑屏）
   softStarting.value = true
   softPipeline.value = opts.mse ? 'mse' : 'wasm'
+  lastPipelineLabel.value = opts.mse ? 'MSE软解' : 'wasm软解'
+  // 诊断区流请求记录软解路同样记签发（旧口径只在原生 openSource
+  // 记，软解判死时诊断行恒「流请求：—」，2026-12-12 真机误导）
+  streamSign.value = streamSignFromUrl(url)
+  streamRanges.value = []
   try {
     softHandle.value = await createSoftPlayer(
       container,
@@ -2022,7 +2064,13 @@ async function startSoftPlayerInstance(
             if (Number.isFinite(d) && d > 0) duration.value = d
             if (atSeconds > 0 && !seekDone) {
               seekDone = true
-              void h.seek(atSeconds).catch(() => {})
+              if (seekRecoveryStage.value === 'delayed-seek') {
+                pendingResumeAt = atSeconds
+                pendingResumeSince = Date.now()
+                pendingResumeTimer = window.setTimeout(issuePendingResume, 8000)
+              } else {
+                void h.seek(atSeconds).catch(() => {})
+              }
             }
           }
           if (phase.value === 'preparing') {
@@ -2049,6 +2097,12 @@ async function startSoftPlayerInstance(
         },
         onTime: (s: number) => {
           currentTime.value = s
+          if (
+            pendingResumeAt &&
+            shouldIssueResumeSeek(s, Date.now() - pendingResumeSince)
+          ) {
+            issuePendingResume()
+          }
           saveResumeProgress()
           if (audioBlocked.value && softAudioContextState() === 'running') {
             audioBlocked.value = false
@@ -2087,21 +2141,30 @@ async function startSoftPlayerInstance(
           audioBlocked.value = true
           showToast('声音被浏览器拦住了，点一下画面恢复声音')
         },
-        onSeekFailed: () => {
-          // seek 看门狗判失败（自动重试后仍无结果）：不是解码失败，
-          // 不回落「浏览器解不了」的提示卡——先同步上带「再试一
-          // 次」的错误页（retry 会重建播放器重新打开），再后台销
-          // 毁卡住的实例。顺序不能反：卡死的解码器可能让
-          // destroy() 一直不返回，先等销毁的话错误页永远出不来
-          // （第五轮隐患收口）。
+        onSeekFailed: (_message: string, targetSeconds: number) => {
+          // seek 看门狗判失败（自动重试后仍无结果）：先走保底链
+          // （utils/seekRecovery：延迟 seek 重建 → 从头播放），
+          // 保底用尽才上带「再试一次」的错误页。顺序不能反：卡死
+          // 的解码器可能让 destroy() 一直不返回，先等销毁的话
+          // 保底/错误页永远出不来（第五轮隐患收口）。
           if (!started) return
           if (phase.value !== 'playing' && phase.value !== 'preparing') return
           if (currentSource.value?.Id !== source.Id) return
           softSeeking.value = false
-          noticeText.value =
-            '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或返回详情换个版本。'
-          phase.value = 'error'
-          void destroySoft()
+          const decision = nextSeekRecovery(seekRecoveryStage.value, targetSeconds)
+          seekRecoveryStage.value = decision.stage
+          if (decision.stage === 'error') {
+            noticeText.value =
+              '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或返回详情换个版本。'
+            phase.value = 'error'
+            void destroySoft()
+            return
+          }
+          if (decision.notice) showToast(decision.notice)
+          void destroySoft().then(async () => {
+            softFailedFor.value = ''
+            await playSource(source, decision.atSeconds)
+          })
         },
       },
       {
