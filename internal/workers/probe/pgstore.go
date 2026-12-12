@@ -134,6 +134,12 @@ const missingClause = `((video_codec IS NULL OR video_codec = '')
 
 // ClaimRows 对应 _claim_rows（PG 路径：SKIP LOCKED 选行＋同事务标
 // probing；排序 priority DESC, id DESC）。
+// 第二分支（有 codec、无内部流、重探补流）允许 last_probed_at
+// IS NULL：codec+duration 可由 NFO/扫描带入而从未探过，这类行
+// missingClause 不命中、旧门又要求探过，永不认领（2026-12-12
+// 生产 2943 条假死，enrich 按「从未探过」排队、Triage 标 done
+// 乒乓）。已探过的仍受 since（进程启动时刻）新鲜度门约束，
+// 探完 last_probed_at 落当前时刻，不在本进程内反复认领。
 func (s *PgStore) ClaimRows(ctx context.Context, limit int, excludePrefixes []string, since time.Time) ([]ClaimedRow, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -149,7 +155,7 @@ func (s *PgStore) ClaimRows(ctx context.Context, limit int, excludePrefixes []st
 			  AND ` + strings.Replace(shapeClause, "$TYPES", "$2", 1) + `
 			  AND (` + missingClause + `
 			    OR (video_codec IS NOT NULL AND video_codec <> ''
-			        AND last_probed_at IS NOT NULL AND last_probed_at < $3
+			        AND (last_probed_at IS NULL OR last_probed_at < $3)
 			        AND NOT EXISTS (SELECT 1 FROM emby_media_streams ms
 			                        WHERE ms.item_id = emby_items.id
 			                          AND ms.is_external IS NOT TRUE)))
