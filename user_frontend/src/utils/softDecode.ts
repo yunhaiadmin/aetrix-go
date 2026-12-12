@@ -1205,7 +1205,7 @@ export interface SoftPlayerHooks {
    * 这不是解码失败，调用方给「跳转没能继续」的可见报错与重开
    * 出路，不许回落「浏览器解不了」的解码提示卡混淆原因。
    */
-  onSeekFailed?: (message: string) => void
+  onSeekFailed?: (message: string, targetSeconds: number) => void
   /**
    * 起播后音频仍被浏览器拦住（AudioContext suspended/interrupted，
    * iOS 无手势起播的常态）：调用方给用户可见提示（如「点一下画面
@@ -1809,7 +1809,7 @@ export async function createSoftPlayer(
       // 判失败必须留痕：原始原因进控制台，调用方翻成人话上错误页
       console.error('[softDecode] seek 看门狗判失败:', message)
       reportGuardState('failed')
-      if (hooks.onSeekFailed) hooks.onSeekFailed(message)
+      if (hooks.onSeekFailed) hooks.onSeekFailed(message, seekTargetSeconds)
       else failOnce(message)
     },
   })
