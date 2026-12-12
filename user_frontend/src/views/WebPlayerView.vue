@@ -33,11 +33,12 @@
          原生 video 隐藏。点一下切换控制层显隐，口径同原生 video 点按。 -->
     <div v-show="softActive" ref="softEl" class="wp-soft" @click="onSoftTap" />
 
-    <!-- 站内弹幕层：站点开关开 + 用户弹幕开关开 + 原生播放路径时才渲染。
+    <!-- 弹幕层（站内 + 外部源合并）：站点开关开 + 用户弹幕开关开时渲染，
+         原生与软解路径都渲染（软解画布在下层，弹幕层叠其上）。
          弹幕按时间窗分片拉取、到点从右向左飘过，样式（区域/透明度/
          字号/密度/速度/偏移）服从弹幕设置弹层。 -->
     <div
-      v-if="danmakuSiteOn && danmaku.enabled && !softActive"
+      v-if="danmakuSiteOn && danmaku.enabled"
       class="wp-dm-layer"
       :class="{ half: danmaku.area === 'half' }"
       aria-hidden="true"
@@ -587,7 +588,8 @@ const DANMAKU_DEFAULTS: DanmakuSettings = {
   enabled: true,
   // 默认显示区域“上半屏”（研究 §3/§5：友站默认上半屏；旧 'full' 为本站自定）
   area: 'half',
-  opacity: 100,
+  // 默认透明度 70%（友站口径，2026-12-12 研究台账）
+  opacity: 70,
   fontSize: 'medium',
   density: 'standard',
   speed: 'standard',
@@ -2829,7 +2831,6 @@ function danmakuTick(t: number): void {
   if (
     !danmakuSiteOn.value ||
     !danmaku.value.enabled ||
-    softActive.value ||
     phase.value !== 'playing'
   ) {
     danmakuLastTick = t
@@ -2878,7 +2879,7 @@ async function sendDanmaku(): Promise<void> {
     danmakuText.value = ''
     danmakuLocalPosted.add(res.item.id)
     mergeDanmakuItems([res.item])
-    if (danmaku.value.enabled && !softActive.value) spawnDanmaku(res.item)
+    if (danmaku.value.enabled) spawnDanmaku(res.item)
   } catch (e) {
     showToast(errorText(e, '弹幕发送失败'))
   } finally {

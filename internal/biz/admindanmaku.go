@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"net/http"
 	neturl "net/url"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/danmusrc"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -710,12 +712,46 @@ func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params
 		writeCodedError(w, http.StatusInternalServerError, "user_danmaku_list_list_danmaku_failed", "查询失败")
 		return
 	}
+	// 外部弹幕源合并下发：同窗外部条目与站内条目按时间轴合并；
+	// 源匹配不到/故障时 fetchExternalDanmaku 静默为空，只剩站内。
+	if info := s.danmuItemByGUIDOrID(ctx, params["item_guid"]); info != nil {
+		for _, c := range danmusrc.Window(s.fetchExternalDanmaku(ctx, info), start, end) {
+			out := newPyObj()
+			out.Set("id", externalDanmakuID(c))
+			out.Set("position_seconds", pyNumOfFloat(c.Position))
+			out.Set("text", c.Text)
+			out.Set("username", "外部弹幕")
+			out.Set("mine", false)
+			out.Set("created_at", nil)
+			items = append(items, out)
+		}
+		sort.SliceStable(items, func(i, j int) bool {
+			pi, _ := items[i].(*PyObj).Get("position_seconds")
+			pj, _ := items[j].(*PyObj).Get("position_seconds")
+			fi, _ := pyFloatOfAny(pi)
+			fj, _ := pyFloatOfAny(pj)
+			return fi < fj
+		})
+		if len(items) > limit {
+			items = items[:limit]
+		}
+	}
 	out := newPyObj()
 	out.Set("enabled", true)
 	out.Set("max_text_length", st.maxTextLength)
 	out.Set("min_interval_seconds", st.minInterval)
 	out.Set("items", items)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// externalDanmakuID 给外部弹幕一个稳定的负 id（前端按 id 去重，
+// 跨时间窗同一条必须同 id；站内 id 恒正，不冲突）。
+func externalDanmakuID(c danmusrc.Comment) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strconv.FormatFloat(c.Position, 'f', 3, 64)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(c.Text))
+	return -int64(h.Sum64()>>1) - 1
 }
 
 func (s *Server) hUserDanmakuPost(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -928,7 +964,9 @@ func (s *Server) danmuGetLines(ctx context.Context) []*danmuLine {
 }
 
 func (s *Server) danmuExternalEnabled(ctx context.Context) bool {
-	return s.cfg.GetString(ctx, "danmu_api_external_enabled", "false") == "true"
+	// 缺省开：服主已亲给外部源，未配置时直接生效；管理端显式
+	// 关（存 false）或清空地址即停用。
+	return s.cfg.GetString(ctx, "danmu_api_external_enabled", "true") == "true"
 }
 
 func validateExternalURL(raw string) (string, error) {
@@ -974,7 +1012,8 @@ func (s *Server) effectiveUserIDByID(ctx context.Context, userID int64) int64 {
 }
 
 func (s *Server) danmuExternalURL(ctx context.Context) string {
-	raw := strings.TrimSpace(s.cfg.GetString(ctx, "danmu_api_external_url", ""))
+	// 未配置时用缺省源（服主亲给）；显式存空串 = 停用外部源。
+	raw := strings.TrimSpace(s.cfg.GetString(ctx, "danmu_api_external_url", danmusrc.DefaultBaseURL))
 	if raw == "" {
 		return ""
 	}
@@ -1278,76 +1317,8 @@ func (s *Server) danmuCheckAccess(ctx context.Context, ownerID int64) (bool, str
 
 // ---- 外部弹幕源（LogVar 弹幕 API 聚合） ----
 
-type externalComment struct {
-	position float64
-	text     string
-	mode     int64
-	color    int64
-}
-
-type externalCacheEntry struct {
-	at       time.Time
-	ttl      time.Duration
-	comments []externalComment
-}
-
-var (
-	danmuExternalCacheMu sync.Mutex
-	danmuExternalCache   = map[int64]externalCacheEntry{}
-)
-
-func (s *Server) danmuUpstreamJSON(ctx context.Context, method, target string, body *PyObj) *PyObj {
-	timeout := s.danmuExternalTimeout(ctx)
-	connect := timeout
-	if connect > 3.0 {
-		connect = 3.0
-	}
-	_ = connect
-	client := &http.Client{Timeout: time.Duration(timeout * float64(time.Second))}
-	var reader *strings.Reader
-	if body != nil {
-		reader = strings.NewReader(dumpPyJSON(body))
-	} else {
-		reader = strings.NewReader("")
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, reader)
-	if err != nil {
-		return nil
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		s.log.Warn("danmu upstream request failed", "error", fmt.Sprintf("%T", err))
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil
-	}
-	raw := make([]byte, 0, 4096)
-	buf := make([]byte, 8192)
-	for {
-		n, rerr := resp.Body.Read(buf)
-		raw = append(raw, buf[:n]...)
-		if rerr != nil {
-			break
-		}
-		if len(raw) > 32<<20 {
-			break
-		}
-	}
-	v, perr := ParsePyJSON(raw)
-	if perr != nil {
-		return nil
-	}
-	obj, isObj := v.(*PyObj)
-	if !isObj {
-		return nil
-	}
-	return obj
-}
+// 外部弹幕源实现收敛在 internal/danmusrc（与 proto 第三方兼容口
+// 共用一套）；这里只做配置读取与条目信息适配。
 
 type danmuItemInfo struct {
 	id            int64
@@ -1385,41 +1356,28 @@ func (s *Server) danmuItemByGUIDOrID(ctx context.Context, ref string) *danmuItem
 	return nil
 }
 
-func (s *Server) danmuCandidateFilenames(ctx context.Context, item *danmuItemInfo) []string {
-	out := []string{}
-	seen := map[string]bool{}
-	add := func(name string) {
-		if name != "" && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
+func (s *Server) fetchExternalDanmaku(ctx context.Context, item *danmuItemInfo) []danmusrc.Comment {
+	if !s.danmuExternalEnabled(ctx) {
+		return nil
 	}
-	if item.filePath != nil && *item.filePath != "" {
-		p := strings.ReplaceAll(*item.filePath, "\\", "/")
-		parts := strings.Split(p, "/")
-		add(parts[len(parts)-1])
+	base := s.danmuExternalURL(ctx)
+	if base == "" {
+		return nil
 	}
-	switch item.itemType {
-	case "episode":
-		title := item.name
-		if item.seriesID != nil {
-			if sn := s.usernameOfItem(ctx, *item.seriesID); sn != "" {
-				title = sn
-			}
-		}
-		if item.season != nil && item.episode != nil {
-			add(fmt.Sprintf("%s S%02dE%02d.mp4", title, *item.season, *item.episode))
-		} else if title != "" {
-			add(title + ".mp4")
-		}
-	case "movie":
-		if item.name != "" && item.year != nil {
-			add(fmt.Sprintf("%s %d.mp4", item.name, *item.year))
-		} else if item.name != "" {
-			add(item.name + ".mp4")
-		}
+	src := &danmusrc.Source{
+		BaseURL: base,
+		Timeout: time.Duration(s.danmuExternalTimeout(ctx) * float64(time.Second)),
 	}
-	return out
+	seriesName := ""
+	if item.seriesID != nil {
+		seriesName = s.usernameOfItem(ctx, *item.seriesID)
+	}
+	return src.Fetch(ctx, danmusrc.Item{
+		ID: item.id, Type: item.itemType, Name: item.name,
+		Year: item.year, FilePath: item.filePath, Size: item.size,
+		DurationTicks: item.durationTicks, SeriesName: seriesName,
+		Season: item.season, Episode: item.episode,
+	})
 }
 
 func (s *Server) usernameOfItem(ctx context.Context, itemID int64) string {
@@ -1431,202 +1389,10 @@ func (s *Server) usernameOfItem(ctx context.Context, itemID int64) string {
 	return strPtrVal(name)
 }
 
-func (s *Server) danmuMatchEpisode(ctx context.Context, base string, item *danmuItemInfo, fileName string) (*int64, float64, bool) {
-	body := newPyObj()
-	body.Set("fileName", fileName)
-	body.Set("fileHash", "")
-	body.Set("fileSize", int64PtrVal(item.size))
-	durationSec := int64(0)
-	if item.durationTicks != nil {
-		durationSec = *item.durationTicks / 10_000_000
-	}
-	body.Set("videoDuration", durationSec)
-	body.Set("matchMode", "fileNameOnly")
-	data := s.danmuUpstreamJSON(ctx, http.MethodPost, base+"/api/v2/match", body)
-	if data == nil {
-		return nil, 0, true
-	}
-	success, _ := data.Get("success")
-	isMatched, _ := data.Get("isMatched")
-	succBool, _ := success.(bool)
-	matchBool, _ := isMatched.(bool)
-	matchesVal, _ := data.Get("matches")
-	matches, isArr := matchesVal.([]any)
-	if !succBool || !matchBool || !isArr || len(matches) == 0 {
-		return nil, 0, false
-	}
-	first, isObj := matches[0].(*PyObj)
-	if !isObj {
-		return nil, 0, false
-	}
-	epVal, has := first.Get("episodeId")
-	if !has {
-		return nil, 0, false
-	}
-	epID, okConv := pyIntOfOK(epVal)
-	if !okConv {
-		return nil, 0, false
-	}
-	shift := 0.0
-	if sv, has := first.Get("shift"); has && sv != nil {
-		if f, ferr := pyFloatOfAny(sv); ferr == nil {
-			shift = f
-		}
-	}
-	return &epID, shift, false
-}
-
-func (s *Server) danmuFetchComments(ctx context.Context, base string, episodeID int64, shift float64) []externalComment {
-	data := s.danmuUpstreamJSON(ctx, http.MethodGet,
-		fmt.Sprintf("%s/api/v2/comment/%d", base, episodeID), nil)
-	if data == nil {
-		return nil
-	}
-	commentsVal, _ := data.Get("comments")
-	arr, isArr := commentsVal.([]any)
-	if !isArr {
-		return nil
-	}
-	out := []externalComment{}
-	for _, entry := range arr {
-		obj, isObj := entry.(*PyObj)
-		if !isObj {
-			continue
-		}
-		text := ""
-		if mv, has := obj.Get("m"); has {
-			text = strings.TrimSpace(pyStrOfAny(mv))
-		}
-		if text == "" {
-			continue
-		}
-		var position float64
-		posOK := false
-		if pv, has := obj.Get("p"); has {
-			if ps, isStr := pv.(string); isStr {
-				first := strings.Split(ps, ",")[0]
-				if f, ferr := strconv.ParseFloat(strings.TrimSpace(first), 64); ferr == nil {
-					position, posOK = f, true
-				}
-			}
-		}
-		if !posOK {
-			if tv, has := obj.Get("t"); has {
-				if f, ferr := pyFloatOfAny(tv); ferr == nil {
-					position, posOK = f, true
-				}
-			}
-		}
-		if !posOK {
-			continue
-		}
-		mode := int64(1)
-		color := int64(16777215)
-		if pv, has := obj.Get("p"); has {
-			if ps, isStr := pv.(string); isStr {
-				parts := strings.Split(ps, ",")
-				if len(parts) >= 3 {
-					if n, perr := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64); perr == nil {
-						mode = n
-					}
-					if n, perr := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64); perr == nil {
-						color = n
-					}
-				}
-			}
-		}
-		if color < 0 || color > 16777215 {
-			color = 16777215
-		}
-		pos := position + shift
-		if pos < 0 {
-			pos = 0
-		}
-		out = append(out, externalComment{position: pos, text: text, mode: mode, color: color})
-		if len(out) >= 30000 {
-			break
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].position < out[j].position })
-	return out
-}
-
-func (s *Server) fetchExternalDanmaku(ctx context.Context, item *danmuItemInfo) []externalComment {
-	if !s.danmuExternalEnabled(ctx) {
-		return nil
-	}
-	base := s.danmuExternalURL(ctx)
-	if base == "" {
-		return nil
-	}
-	if item.itemType != "movie" && item.itemType != "episode" {
-		return nil
-	}
-	danmuExternalCacheMu.Lock()
-	if entry, hit := danmuExternalCache[item.id]; hit &&
-		time.Since(entry.at) < entry.ttl {
-		comments := entry.comments
-		danmuExternalCacheMu.Unlock()
-		return comments
-	}
-	danmuExternalCacheMu.Unlock()
-	putCache := func(comments []externalComment, ttl time.Duration) {
-		danmuExternalCacheMu.Lock()
-		if len(danmuExternalCache) >= 512 {
-			danmuExternalCache = map[int64]externalCacheEntry{}
-		}
-		danmuExternalCache[item.id] = externalCacheEntry{
-			at: time.Now(), ttl: ttl, comments: comments}
-		danmuExternalCacheMu.Unlock()
-	}
-	for _, fileName := range s.danmuCandidateFilenames(ctx, item) {
-		epID, shift, failed := s.danmuMatchEpisode(ctx, base, item, fileName)
-		if epID == nil {
-			if failed {
-				putCache(nil, 60*time.Second)
-			} else {
-				putCache(nil, 300*time.Second)
-			}
-			return nil
-		}
-		comments := s.danmuFetchComments(ctx, base, *epID, shift)
-		if comments == nil {
-			putCache(nil, 60*time.Second)
-			return nil
-		}
-		putCache(comments, 600*time.Second)
-		return comments
-	}
-	putCache(nil, 300*time.Second)
-	return nil
-}
-
-const danmuEmptyXML = `<?xml version="1.0" encoding="utf-8"?><i></i>`
-
-func formatDanmuPosition(pos float64) string {
-	text := strconv.FormatFloat(pos, 'f', 3, 64)
-	text = strings.TrimRight(text, "0")
-	text = strings.TrimRight(text, ".")
-	if text == "" || text == "-0" {
-		return "0"
-	}
-	return text
-}
-
-func xmlEscapeText(text string) string {
-	r := strings.NewReplacer(
-		"&", "&amp;", "<", "&lt;", ">", "&gt;")
-	return r.Replace(text)
-}
+const danmuEmptyXML = danmusrc.EmptyXML
 
 func (s *Server) renderItemDanmakuXML(ctx context.Context, item *danmuItemInfo, ownerID int64) string {
-	type entry struct {
-		position float64
-		text     string
-		mode     int64
-		color    int64
-	}
-	entries := []entry{}
+	local := []danmusrc.Comment{}
 	rows, err := s.pool.Query(ctx, `
 		SELECT position_seconds, text FROM danmaku_comments
 		WHERE item_id = $1 AND position_seconds >= 0
@@ -1637,27 +1403,12 @@ func (s *Server) renderItemDanmakuXML(ctx context.Context, item *danmuItemInfo, 
 			var pos float64
 			var text string
 			if err := rows.Scan(&pos, &text); err == nil {
-				entries = append(entries, entry{position: pos, text: text, mode: 1, color: 16777215})
+				local = append(local, danmusrc.Comment{Position: pos, Text: text, Mode: 1, Color: 16777215})
 			}
 		}
 		rows.Close()
 	}
-	for _, c := range s.fetchExternalDanmaku(ctx, item) {
-		entries = append(entries, entry{position: c.position, text: c.text, mode: c.mode, color: c.color})
-	}
-	if len(entries) == 0 {
-		return danmuEmptyXML
-	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].position < entries[j].position })
-	var sb strings.Builder
-	sb.WriteString(`<?xml version="1.0" encoding="utf-8"?><i>`)
-	for i, e := range entries {
-		fmt.Fprintf(&sb, `<d p="%s,%d,25,%d,0,0,danmu,%d">%s</d>`,
-			formatDanmuPosition(e.position), e.mode, e.color, i,
-			xmlEscapeText(e.text))
-	}
-	sb.WriteString("</i>")
-	return sb.String()
+	return danmusrc.RenderXML(local, s.fetchExternalDanmaku(ctx, item))
 }
 
 // ---- danmu 用户侧端点 ----
