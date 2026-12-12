@@ -57,7 +57,7 @@ services:
       # /opt/aetrix-go-src，故本文件放 portal 目录时用 ../aetrix-go-src）。
       context: ../aetrix-go-src
       dockerfile: deploy/Dockerfile.app
-    image: aetrix-app:step90
+    image: aetrix-app:step91
     container_name: aetrix-app
     restart: unless-stopped
     stop_grace_period: 30s
