@@ -2,7 +2,7 @@
 /**
  * StreamTopbar —— 片库面双胶囊顶栏（批 3，说明书 2.1 片库面变体）
  * 实测数值（参考站逆向存档 第 1/9 节）：
- * 左胶囊高 46/圆角 23 毛玻璃，内含标志 + 首页/电影/剧集/收藏，
+ * 左胶囊高 46/圆角 23 毛玻璃，内含标志 + 首页/追新/片库/收藏（2026-12-12 四页签口径，电影/剧集为片库页内分类），
  * 激活项为内嵌胶囊高 34/圆角 17；右胶囊高 46，含搜索/外观/头像 28。
  * 媒体库设置入口（学习规格）：settingsEntry 为真时（仅片库首页由
  * StreamShell 传入）右胶囊在外观钮前多一颗同尺寸齿轮钮，进设置页。
@@ -39,16 +39,17 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 
+/* 四页签口径与手机底栏一致：片库落分类页，电影/剧集页内切换；
+   片库项在电影/剧集两个分类页都高亮（match 列全量判定路径）。 */
 const NAV = [
-  { label: '首页', to: '/library' },
-  { label: '电影', to: '/library/movies' },
-  { label: '剧集', to: '/library/series' },
-  { label: '收藏', to: '/favorites' },
+  { label: '首页', to: '/library', match: ['/library'] },
+  { label: '追新', to: '/library/calendar', match: ['/library/calendar'] },
+  { label: '片库', to: '/library/movies', match: ['/library/movies', '/library/series'] },
+  { label: '收藏', to: '/favorites', match: ['/favorites'] },
 ] as const
 
-function isActive(to: string): boolean {
-  if (to === '/library') return route.path === '/library'
-  return route.path === to || route.path.startsWith(`${to}/`)
+function isActive(item: (typeof NAV)[number]): boolean {
+  return item.match.some((m) => route.path === m)
 }
 
 const themeIcon = computed(() =>
@@ -170,8 +171,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         :key="item.to"
         :to="item.to"
         class="st-nav-item"
-        :class="{ 'st-nav-item--on': isActive(item.to) }"
-        :aria-current="isActive(item.to) ? 'page' : undefined"
+        :class="{ 'st-nav-item--on': isActive(item) }"
+        :aria-current="isActive(item) ? 'page' : undefined"
       >{{ item.label }}</RouterLink>
     </nav>
 

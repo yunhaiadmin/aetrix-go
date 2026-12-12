@@ -3,7 +3,7 @@
  * StreamBottomNav —— 手机版底部导航（批 3，存档末节源码实证）
  * 只在 <768px 出现；悬浮：左右留 12px、底部 = 安全区 + 10px。
  * 两个胶囊（批 A Check 2026-12-08：参考站为白色胶囊，玻璃深色底改白）：
- * ①主胶囊 5 页签（首页/电影/剧集/日历/收藏），图标 22px 在上、文字在下，
+ * ①主胶囊 4 页签（首页/追新/片库/收藏，2026-12-12 用户点选改四页签；电影/剧集降为片库页内分类），图标 22px 在上、文字在下，
  *   激活 = 文字转强色 + 图标 strokeWidth 2.2（未激活 1.8）+ 背后浅灰滑块跟随；
  * ②独立搜索块 56×56，点开白色搜索弹窗（遮罩 + 顶部白卡，批 C 参考站
  *   形态，仅手机版）；搜索框 55 高 +「取消」文字钮，空输入时卡内嵌
@@ -14,7 +14,7 @@
  */
 import { computed, defineComponent, h, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Calendar, Film, Heart, Search, Tv } from 'lucide-vue-next'
+import { Calendar, Clapperboard, Heart, Search } from 'lucide-vue-next'
 import StreamGuessRow from './StreamGuessRow.vue'
 import { useGuessRecommendations } from '@/composables/useGuessRecommendations'
 
@@ -51,21 +51,22 @@ const AetrixMark = defineComponent({
   },
 })
 
+/* 四页签（2026-12-12 用户点选）：首页/追新/片库/收藏。
+   片库页签落 /library/movies（片库分类页，页内电影/剧集切换）；
+   旧深链 /library/movies、/library/series 路由原样保留可达。 */
 const TABS = [
   { label: '首页', to: '/library', icon: AetrixMark },
-  { label: '电影', to: '/library/movies', icon: Film },
-  { label: '剧集', to: '/library/series', icon: Tv },
-  /* 批 A Check：补第 5 项「日历」（追新日历，参考站底部导航 5 项） */
-  { label: '日历', to: '/library/calendar', icon: Calendar },
+  { label: '追新', to: '/library/calendar', icon: Calendar },
+  { label: '片库', to: '/library/movies', icon: Clapperboard },
   { label: '收藏', to: '/favorites', icon: Heart },
 ] as const
 
 const activeIndex = computed(() => {
   const p = route.path
-  if (p === '/library/movies') return 1
-  if (p === '/library/series') return 2
-  if (p === '/library/calendar') return 3
-  if (p === '/favorites') return 4
+  if (p === '/library/calendar') return 1
+  /* 片库内分类页（电影/剧集）都高亮片库 */
+  if (p === '/library/movies' || p === '/library/series') return 2
+  if (p === '/favorites') return 3
   return 0
 })
 
@@ -177,14 +178,14 @@ function submitSearch() {
   display: flex;
   padding: 4px; /* 内 p-1 */
 }
-/* 激活滑块：宽 20%（5 页签）、滑动跟随；白胶囊上的选中片为浅灰玻璃
+/* 激活滑块：宽 25%（4 页签）、滑动跟随；白胶囊上的选中片为浅灰玻璃
    （原浅色 rgba(17,17,17,0.08) 平灰口径），配 --ax-s-slider-shadow 内高光 */
 .sbn-slider {
   position: absolute;
   top: 4px;
   bottom: 4px;
   left: 4px;
-  width: calc((100% - 8px) / 5);
+  width: calc((100% - 8px) / 4);
   border-radius: 24px;
   background: rgba(17, 17, 17, 0.08);
   box-shadow: var(--ax-s-slider-shadow);
