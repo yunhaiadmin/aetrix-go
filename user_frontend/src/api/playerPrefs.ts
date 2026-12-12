@@ -32,6 +32,8 @@ export interface PlayerPrefs {
   subtitle?: PlayerSubtitlePrefs
   /** 自动连播：播完自动接下一集。undefined＝从未设置，按开处理 */
   autoPlayNext?: boolean
+  /** 帧率微调匹配：内容帧率接近整除刷新率时微调速率对齐。undefined＝关 */
+  microRateMatch?: boolean
 }
 
 export const PLAYER_PREFS_LOCAL_KEY = 'aetrix-player-prefs'
@@ -92,6 +94,7 @@ export function mergePlayerPrefs(local: PlayerPrefs, remote: PlayerPrefs): Playe
   if (local.rate !== undefined) merged.rate = local.rate
   if (local.subtitle !== undefined) merged.subtitle = local.subtitle
   if (local.autoPlayNext !== undefined) merged.autoPlayNext = local.autoPlayNext
+  if (local.microRateMatch !== undefined) merged.microRateMatch = local.microRateMatch
   return merged
 }
 

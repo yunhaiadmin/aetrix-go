@@ -111,6 +111,7 @@ export interface SpecStreamLike {
   Height?: number | null
   Channels?: number | null
   BitRate?: number | null
+  FrameRate?: number | null
 }
 
 /** 规格计算用的源子集（条目源与版本行合成源都满足）。 */

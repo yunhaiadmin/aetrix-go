@@ -110,6 +110,18 @@
           @input="emit('update:rate', Number(($event.target as HTMLInputElement).value))"
         />
       </template>
+      <div class="wp-row wp-row-toggle">
+        <span class="wp-row-main"><Gauge :size="17" class="wp-dim" /><span>帧率微调匹配</span></span>
+        <button
+          type="button"
+          class="wp-switch"
+          :class="{ 'is-on': microRateMatch }"
+          role="switch"
+          :aria-checked="microRateMatch"
+          aria-label="帧率微调匹配"
+          @click="emit('update:micro-rate-match', !microRateMatch)"
+        ></button>
+      </div>
     </div>
 
     <!-- 工具段：常驻（友站 f_30s：版本子页展开时下方仍见截图/播放信息；
@@ -170,6 +182,8 @@ const props = defineProps<{
   infoVisible: boolean
   /** 自动连播开关（选集子页顶部）：关后播完不自动接下一集 */
   autoPlayNext: boolean
+  /** 帧率微调匹配开关（播放段）：默认关，接近整除时微调速率对齐刷新率 */
+  microRateMatch: boolean
   /** 浏览器支持标准 PiP（requestPictureInPicture）时才渲染小窗行，不支持不许留假钮 */
   pipSupported: boolean
 }>()
@@ -178,6 +192,7 @@ const emit = defineEmits<{
   'update:rate': [number]
   'update:info-visible': [boolean]
   'update:auto-play-next': [boolean]
+  'update:micro-rate-match': [boolean]
   'select-source': [string]
   'select-episode': [string]
   'screenshot': []
