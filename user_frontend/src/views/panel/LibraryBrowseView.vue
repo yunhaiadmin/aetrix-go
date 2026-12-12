@@ -511,6 +511,12 @@ watch(kind, () => {
   void reloadAll()
 })
 onMounted(() => {
+  // 日历「全部追新」落点：?sort=updated 直达资源更新倒序（全量追新列表）
+  const qSort = route.query.sort
+  if (typeof qSort === 'string' && SORTS.some((d) => d.key === qSort)) {
+    sort.value = qSort
+    sortOrder.value = sortDef().order
+  }
   void loadFilters()
   if (import.meta.env.VITE_FIXTURE === '1') {
     categories.value = [
@@ -523,7 +529,7 @@ onMounted(() => {
     loading.value = false
     return
   }
-  const cached = readBrowseCache()
+  const cached = typeof qSort === 'string' && SORTS.some((d) => d.key === qSort) ? null : readBrowseCache()
   if (cached) {
     applyBrowseCache(cached)
     // 静默刷新：分类与正文后台并行补，不闪骨架、不清已有内容
