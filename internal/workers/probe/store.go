@@ -72,6 +72,20 @@ type StreamRow struct {
 	SampleRate    *int
 	ChannelLayout *string
 	SampleFormat  *string
+	// 杜比/色彩元数据列（2026-12-12，见 StreamInfo 同名字段）。
+	CodecTag       *string
+	ColorPrimaries *string
+	ColorSpace     *string
+	ColorTransfer  *string
+	DvVersionMajor *int
+	DvVersionMinor *int
+	DvProfile      *int
+	DvLevel        *int
+	DvRpuPresent   *int
+	DvElPresent    *int
+	DvBlPresent    *int
+	DvBlCompatID   *int
+	Hdr10Plus      *bool
 }
 
 // Store 是 probe 工人对 PG 的全部需求（pgstore.go 实现）。

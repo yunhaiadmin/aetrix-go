@@ -231,6 +231,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
 		s.log.Warn("biz topup bonus columns ensure failed", "error", err)
 	}
+	// 2026-12-12 杜比参数全链：流表杜比/色彩列幂等建回
+	// （biz 侧 scan 写这些列；同上尽力口径）。
+	if err := s.ensureStreamDolbyColumns(ctx); err != nil {
+		s.log.Warn("biz stream dolby columns ensure failed", "error", err)
+	}
 	// 2026-12-11 工程攻坚批 5：人物读路径覆盖索引幂等建回
 	// （/Persons 分页下推＋管理端人物两路分组；同上尽力口径）。
 	if err := s.ensurePeopleIndexes(ctx); err != nil {

@@ -32,6 +32,33 @@ func NewPgStore(pool *pgxpool.Pool, cfg Config, log *slog.Logger) *PgStore {
 	return &PgStore{pool: pool, cfg: cfg, log: log}
 }
 
+// StreamMetaColumnsDDL 是 emby_media_streams 杜比/色彩元数据列的
+// 幂等建列语句（2026-12-12 杜比参数全链）。存档见
+// deploy/migrations/20261212_stream_dolby_columns.sql，两处须同步。
+const StreamMetaColumnsDDL = `ALTER TABLE emby_media_streams
+	ADD COLUMN IF NOT EXISTS codec_tag text,
+	ADD COLUMN IF NOT EXISTS color_primaries text,
+	ADD COLUMN IF NOT EXISTS color_space text,
+	ADD COLUMN IF NOT EXISTS color_transfer text,
+	ADD COLUMN IF NOT EXISTS dv_version_major integer,
+	ADD COLUMN IF NOT EXISTS dv_version_minor integer,
+	ADD COLUMN IF NOT EXISTS dv_profile integer,
+	ADD COLUMN IF NOT EXISTS dv_level integer,
+	ADD COLUMN IF NOT EXISTS dv_rpu_present integer,
+	ADD COLUMN IF NOT EXISTS dv_el_present integer,
+	ADD COLUMN IF NOT EXISTS dv_bl_present integer,
+	ADD COLUMN IF NOT EXISTS dv_bl_compat_id integer,
+	ADD COLUMN IF NOT EXISTS hdr10plus boolean`
+
+// EnsureStreamMetaColumns 幂等建杜比/色彩元数据列。本列被
+// worker（probe/scan 写）、readapi（DTO 读）、biz（scan 写）三处
+// SQL 引用，各二进制启动时各自建回；失败由调用方记日志不挡启动
+// （与 ensureTvdbIDColumn 同口径）。
+func EnsureStreamMetaColumns(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, StreamMetaColumnsDDL)
+	return err
+}
+
 // marshalJSONNoEscape 对应 Python json.dumps(ensure_ascii=False)：
 // 不转义 <、>、&（章节名落库 chapters_json 与 persist 文件的字节口径）。
 func marshalJSONNoEscape(v any) (string, error) {
@@ -410,7 +437,9 @@ func (s *PgStore) ListInternalStreams(ctx context.Context, itemID int64) ([]Stre
 		SELECT stream_index, stream_type, codec, language, display_title, title,
 			COALESCE(is_external, false), channels, bit_rate, frame_rate, video_range,
 			profile, level, pixel_format, aspect_ratio, bit_depth, sample_rate,
-			channel_layout, sample_format
+			channel_layout, sample_format, codec_tag, color_primaries, color_space,
+			color_transfer, dv_version_major, dv_version_minor, dv_profile, dv_level,
+			dv_rpu_present, dv_el_present, dv_bl_present, dv_bl_compat_id, hdr10plus
 		FROM emby_media_streams
 		WHERE item_id = $1 AND is_external IS NOT TRUE
 		ORDER BY stream_index`, itemID)
@@ -425,7 +454,10 @@ func (s *PgStore) ListInternalStreams(ctx context.Context, itemID int64) ([]Stre
 			&r.DisplayTitle, &r.Title, &r.IsExternal, &r.Channels, &r.BitRate,
 			&r.FrameRate, &r.VideoRange, &r.Profile, &r.Level, &r.PixelFormat,
 			&r.AspectRatio, &r.BitDepth, &r.SampleRate, &r.ChannelLayout,
-			&r.SampleFormat); err != nil {
+			&r.SampleFormat, &r.CodecTag, &r.ColorPrimaries, &r.ColorSpace,
+			&r.ColorTransfer, &r.DvVersionMajor, &r.DvVersionMinor, &r.DvProfile,
+			&r.DvLevel, &r.DvRpuPresent, &r.DvElPresent, &r.DvBlPresent,
+			&r.DvBlCompatID, &r.Hdr10Plus); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -559,7 +591,8 @@ var streamColWidths = map[string]int{
 	"display_title": 500, "title": 500, "frame_rate": 20,
 	"video_range": 20, "profile": 30, "level": 30,
 	"pixel_format": 30, "aspect_ratio": 20, "channel_layout": 30,
-	"sample_format": 20,
+	"sample_format": 20, "codec_tag": 30, "color_primaries": 30,
+	"color_space": 30, "color_transfer": 30,
 	// external_path=1024（models._MEDIA_STREAM_STR_LIMITS 同源，
 	// MB-09 补漏）：外挂字幕路径由用户文件名决定、长度不可控。
 	"external_path": 1024,
@@ -659,8 +692,12 @@ func replaceStreamsTx(ctx context.Context, tx pgx.Tx, itemID int64, streams []St
 				display_title, title, channels, bit_rate, frame_rate,
 				video_range, profile, level, pixel_format, aspect_ratio,
 				bit_depth, sample_rate, channel_layout, sample_format,
+				codec_tag, color_primaries, color_space, color_transfer,
+				dv_version_major, dv_version_minor, dv_profile, dv_level,
+				dv_rpu_present, dv_el_present, dv_bl_present, dv_bl_compat_id,
+				hdr10plus,
 				is_default, is_forced, is_external, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,false,false,false,$20)`,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,false,false,false,$33)`,
 			itemID, st.StreamIndex,
 			sanitizeStreamText("stream_type", st.StreamType),
 			sanitizePtr("codec", st.Codec),
@@ -677,6 +714,13 @@ func replaceStreamsTx(ctx context.Context, tx pgx.Tx, itemID int64, streams []St
 			st.BitDepth, st.SampleRate,
 			sanitizePtr("channel_layout", st.ChannelLayout),
 			sanitizePtr("sample_format", st.SampleFormat),
+			sanitizePtr("codec_tag", st.CodecTag),
+			sanitizePtr("color_primaries", st.ColorPrimaries),
+			sanitizePtr("color_space", st.ColorSpace),
+			sanitizePtr("color_transfer", st.ColorTransfer),
+			st.DvVersionMajor, st.DvVersionMinor, st.DvProfile, st.DvLevel,
+			st.DvRpuPresent, st.DvElPresent, st.DvBlPresent, st.DvBlCompatID,
+			st.Hdr10Plus,
 			time.Now())
 		if err != nil {
 			return err

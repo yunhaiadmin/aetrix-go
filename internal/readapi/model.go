@@ -173,12 +173,29 @@ type Stream struct {
 	SampleRate    *int64  `db:"sample_rate"`
 	ChannelLayout *string `db:"channel_layout"`
 	SampleFormat  *string `db:"sample_format"`
+	// 杜比/色彩元数据列（2026-12-12 杜比参数全链）。
+	CodecTag       *string `db:"codec_tag"`
+	ColorPrimaries *string `db:"color_primaries"`
+	ColorSpace     *string `db:"color_space"`
+	ColorTransfer  *string `db:"color_transfer"`
+	DvVersionMajor *int64  `db:"dv_version_major"`
+	DvVersionMinor *int64  `db:"dv_version_minor"`
+	DvProfile      *int64  `db:"dv_profile"`
+	DvLevel        *int64  `db:"dv_level"`
+	DvRpuPresent   *int64  `db:"dv_rpu_present"`
+	DvElPresent    *int64  `db:"dv_el_present"`
+	DvBlPresent    *int64  `db:"dv_bl_present"`
+	DvBlCompatID   *int64  `db:"dv_bl_compat_id"`
+	Hdr10Plus      *bool   `db:"hdr10plus"`
 }
 
 const streamCols = `id, item_id, stream_index, stream_type, codec, language,
 display_title, title, is_default, is_forced, is_external, external_path,
 channels, bit_rate, frame_rate, video_range, profile, level, pixel_format,
-aspect_ratio, bit_depth, sample_rate, channel_layout, sample_format`
+aspect_ratio, bit_depth, sample_rate, channel_layout, sample_format,
+codec_tag, color_primaries, color_space, color_transfer,
+dv_version_major, dv_version_minor, dv_profile, dv_level,
+dv_rpu_present, dv_el_present, dv_bl_present, dv_bl_compat_id, hdr10plus`
 
 // UMD 对应 emby_user_media_data。
 type UMD struct {

@@ -64,6 +64,20 @@ type persistStream struct {
 	SampleRate    *int    `json:"sample_rate"`
 	ChannelLayout *string `json:"channel_layout"`
 	SampleFormat  *string `json:"sample_format"`
+	// 杜比/色彩元数据（2026-12-12；旧文件无这些键，恢复时为 nil）。
+	CodecTag       *string `json:"codec_tag,omitempty"`
+	ColorPrimaries *string `json:"color_primaries,omitempty"`
+	ColorSpace     *string `json:"color_space,omitempty"`
+	ColorTransfer  *string `json:"color_transfer,omitempty"`
+	DvVersionMajor *int    `json:"dv_version_major,omitempty"`
+	DvVersionMinor *int    `json:"dv_version_minor,omitempty"`
+	DvProfile      *int    `json:"dv_profile,omitempty"`
+	DvLevel        *int    `json:"dv_level,omitempty"`
+	DvRpuPresent   *int    `json:"dv_rpu_present,omitempty"`
+	DvElPresent    *int    `json:"dv_el_present,omitempty"`
+	DvBlPresent    *int    `json:"dv_bl_present,omitempty"`
+	DvBlCompatID   *int    `json:"dv_bl_compat_id,omitempty"`
+	Hdr10Plus      *bool   `json:"hdr10plus,omitempty"`
 }
 
 func safeGUID(guid string) string {
@@ -134,6 +148,13 @@ func (p *PersistLib) Serialize(ctx context.Context, item *ItemRow) error {
 			Level: r.Level, PixelFormat: r.PixelFormat, AspectRatio: r.AspectRatio,
 			BitDepth: r.BitDepth, SampleRate: r.SampleRate,
 			ChannelLayout: r.ChannelLayout, SampleFormat: r.SampleFormat,
+			CodecTag: r.CodecTag, ColorPrimaries: r.ColorPrimaries,
+			ColorSpace: r.ColorSpace, ColorTransfer: r.ColorTransfer,
+			DvVersionMajor: r.DvVersionMajor, DvVersionMinor: r.DvVersionMinor,
+			DvProfile: r.DvProfile, DvLevel: r.DvLevel,
+			DvRpuPresent: r.DvRpuPresent, DvElPresent: r.DvElPresent,
+			DvBlPresent: r.DvBlPresent, DvBlCompatID: r.DvBlCompatID,
+			Hdr10Plus: r.Hdr10Plus,
 		})
 	}
 	if item.ChaptersJSON != "" {
@@ -211,6 +232,13 @@ func (p *PersistLib) TryDeserialize(ctx context.Context, item *ItemRow) (bool, e
 			Level: s.Level, PixelFormat: s.PixelFormat, AspectRatio: s.AspectRatio,
 			BitDepth: s.BitDepth, SampleRate: s.SampleRate,
 			ChannelLayout: s.ChannelLayout, SampleFormat: s.SampleFormat,
+			CodecTag: s.CodecTag, ColorPrimaries: s.ColorPrimaries,
+			ColorSpace: s.ColorSpace, ColorTransfer: s.ColorTransfer,
+			DvVersionMajor: s.DvVersionMajor, DvVersionMinor: s.DvVersionMinor,
+			DvProfile: s.DvProfile, DvLevel: s.DvLevel,
+			DvRpuPresent: s.DvRpuPresent, DvElPresent: s.DvElPresent,
+			DvBlPresent: s.DvBlPresent, DvBlCompatID: s.DvBlCompatID,
+			Hdr10Plus: s.Hdr10Plus,
 		})
 	}
 	if err := p.store.ApplyRestore(ctx, item.ID, media, streams, payload.Chapters); err != nil {

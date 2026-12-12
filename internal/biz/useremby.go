@@ -3024,6 +3024,30 @@ func (s *Server) ensureTvdbIDColumn(ctx context.Context) error {
 	return err
 }
 
+// ensureStreamDolbyColumns 幂等建流表杜比/色彩元数据列
+// （2026-12-12 杜比参数全链；biz 侧 scan 写这些列，worker 与
+// readapi 另有同列 ensure，各二进制启动时各自建回；失败只记
+// 日志不挡启动）。存档见 deploy/migrations/
+// 20261212_stream_dolby_columns.sql，DDL 与 probe 包
+// StreamMetaColumnsDDL 逐字一致，三处须同步。
+func (s *Server) ensureStreamDolbyColumns(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `ALTER TABLE emby_media_streams
+	ADD COLUMN IF NOT EXISTS codec_tag text,
+	ADD COLUMN IF NOT EXISTS color_primaries text,
+	ADD COLUMN IF NOT EXISTS color_space text,
+	ADD COLUMN IF NOT EXISTS color_transfer text,
+	ADD COLUMN IF NOT EXISTS dv_version_major integer,
+	ADD COLUMN IF NOT EXISTS dv_version_minor integer,
+	ADD COLUMN IF NOT EXISTS dv_profile integer,
+	ADD COLUMN IF NOT EXISTS dv_level integer,
+	ADD COLUMN IF NOT EXISTS dv_rpu_present integer,
+	ADD COLUMN IF NOT EXISTS dv_el_present integer,
+	ADD COLUMN IF NOT EXISTS dv_bl_present integer,
+	ADD COLUMN IF NOT EXISTS dv_bl_compat_id integer,
+	ADD COLUMN IF NOT EXISTS hdr10plus boolean`)
+	return err
+}
+
 // ensureBrowseProjectionTables 幂等建浏览投影四张表＋补种算法版
 // 本键（2026-12-09 列表投影 PR-1，影子投影只写不对读）。
 // 与 ensureCalendarPremiereIndex / ensureAnnouncedColumn 同口径：
