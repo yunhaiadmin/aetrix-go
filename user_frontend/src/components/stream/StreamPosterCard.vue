@@ -166,11 +166,11 @@ watch(
   white-space: nowrap;
   overflow: hidden;
 }
-/* 左段（年份·类型·时长）可截断，评分段永不截断——窄卡上评分必须在场（友站手机卡口径） */
+/* 左段（年份·类型）与评分永不截断；唯一可截断段是行尾时长。
+   左段曾可 ellipsis，时长拼进来时窄卡截成「1975·剧情·…·8.4」
+   （2026-12-13 真机截图）——时长已改走 duration 尾段 */
 .sp-meta__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
 }
 .sp-rating {
   flex: none;
@@ -179,9 +179,11 @@ watch(
   color: var(--ax-s-text);
   font-weight: var(--ax-fw-bold);
 }
-/* 时长尾段与今日上线角标：桌面端不显示（移动端行卡才开，见下方媒体查询） */
+/* 时长尾段：桌面端显示（宽卡装得下）、行尾截断；今日上线角标桌面不显示 */
 .sp-meta__dur {
-  display: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sp-badge {
   display: none;
@@ -231,16 +233,21 @@ watch(
     padding: 0;
   }
   /* 元信息截断方式（补遗11）：类型词（左段）与评分永不截断，只截行尾时长 */
-  .sp-card--row .sp-meta__text {
-    flex: none;
-    overflow: visible;
-    text-overflow: clip;
-  }
   .sp-card--row .sp-meta__dur {
     display: inline;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* 手机网格卡约 114px：时长尾段不显示，只留「年份·类型·评分」完整一行；
+     内边距 8→6 给四字类型（如动作冒险）留位，否则评分右缘溢出卡片被裁 */
+  .sp-card--grid .sp-meta__dur {
+    display: none;
+  }
+  .sp-card--grid .sp-title,
+  .sp-card--grid .sp-meta {
+    padding-left: 6px;
+    padding-right: 6px;
   }
   /* 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
      字底距海报底边 8.7（约 11px 字） */

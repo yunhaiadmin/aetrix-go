@@ -495,14 +495,19 @@ function scrollTop() {
 }
 
 function metaOf(item: EmbyItem): string {
+  // 左段只放年份·首个类型；时长拼进来会在手机窄卡被截成
+  // 「1975·剧情·…·8.4」（2026-12-13 真机截图），时长走 duration 尾段
   const parts: string[] = []
   if (item.ProductionYear) parts.push(String(item.ProductionYear))
   if (item.Genres?.length) parts.push(item.Genres[0])
-  if (item.RunTimeTicks) {
-    const mins = Math.round(item.RunTimeTicks / 600_000_000)
-    if (mins > 0) parts.push(mins >= 60 ? `${Math.floor(mins / 60)}小时${mins % 60}分` : `${mins}分钟`)
-  }
   return parts.join('·')
+}
+
+function durationOf(item: EmbyItem): string {
+  if (!item.RunTimeTicks) return ''
+  const mins = Math.round(item.RunTimeTicks / 600_000_000)
+  if (mins <= 0) return ''
+  return mins >= 60 ? `${Math.floor(mins / 60)}小时${mins % 60}分` : `${mins}分钟`
 }
 
 watch(kind, () => {
@@ -710,6 +715,7 @@ function retryCategories() {
             :title="item.Name"
             :meta="metaOf(item)"
             :rating="item.CommunityRating ?? null"
+            :duration="durationOf(item)"
             :image="posterUrl(item, 240)"
             :image-srcset="posterUrl(item, 240) ? `${posterUrl(item, 240)} 240w, ${posterUrl(item, 456)} 456w` : ''"
             image-sizes="(max-width: 767px) 33vw, 228px"

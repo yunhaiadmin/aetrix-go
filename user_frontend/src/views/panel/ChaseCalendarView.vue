@@ -27,9 +27,7 @@ import StreamShell from '@/components/stream/StreamShell.vue'
 import {
   backdropUrl,
   embyApi,
-  formatDuration,
   posterUrl,
-  ticksToSeconds,
   type EmbyItem,
 } from '@/api/emby'
 import {
@@ -424,10 +422,8 @@ function movieMeta(item: ChaseCalendarItem): { text: string; rating: number | nu
   if (item.ProductionYear) parts.push(String(item.ProductionYear))
   const genre = item.Genres?.[0]
   if (genre) parts.push(genre)
-  if (item.Type === 'Movie' && item.RunTimeTicks) {
-    parts.push(formatDuration(ticksToSeconds(item.RunTimeTicks)))
-  }
-  return { text: parts.join(' · '), rating: item.CommunityRating ?? null }
+  // 时长不拼进左段：窄卡会被截成「年份·类型·…·评分」（同片库 2026-12-13 事故）
+  return { text: parts.join('·'), rating: item.CommunityRating ?? null }
 }
 function itemImage(item: EmbyItem, width: number): string {
   return posterUrl(item, width) || backdropUrl(item, width)
@@ -734,7 +730,7 @@ onUnmounted(() => {
                   <span class="cal-mcard__meta">
                     <span class="cal-mcard__metatext">{{ movieMeta(d.item).text }}</span>
                     <b v-if="movieMeta(d.item).rating" class="cal-mcard__rating">
-                      {{ movieMeta(d.item).text ? ' · ' : '' }}{{ movieMeta(d.item).rating!.toFixed(1) }}
+                      {{ movieMeta(d.item).text ? '·' : '' }}{{ movieMeta(d.item).rating!.toFixed(1) }}
                     </b>
                   </span>
                   <span class="cal-mcard__label">
@@ -813,7 +809,7 @@ onUnmounted(() => {
                   <span class="cal-mcard__meta">
                     <span class="cal-mcard__metatext">{{ movieMeta(d.item).text }}</span>
                     <b v-if="movieMeta(d.item).rating" class="cal-mcard__rating">
-                      {{ movieMeta(d.item).text ? ' · ' : '' }}{{ movieMeta(d.item).rating!.toFixed(1) }}
+                      {{ movieMeta(d.item).text ? '·' : '' }}{{ movieMeta(d.item).rating!.toFixed(1) }}
                     </b>
                   </span>
                   <span class="cal-mcard__label">
@@ -1434,9 +1430,8 @@ onUnmounted(() => {
   overflow: hidden;
 }
 .cal-mcard__metatext {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* 年份·类型永不截断（2026-12-13 片库同款事故） */
+  flex: none;
 }
 .cal-mcard__rating {
   flex: none;
