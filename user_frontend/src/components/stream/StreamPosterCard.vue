@@ -97,6 +97,19 @@ watch(
 }
 .sp-card--grid {
   width: 100%;
+  /* 网格卡裸图（2026-12-13 用户真机：白框盒窄而笨重）：去白底/描边/
+     圆角裁切，海报满卡宽，片名元信息在海报下方框外，与友站网格卡
+     同形态（录屏帧实测：无盒、文字贴海报左缘）。行卡桌面形态不动 */
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.sp-card--grid .sp-title {
+  padding: 0;
+}
+.sp-card--grid .sp-meta {
+  padding: 0;
 }
 .sp-poster {
   position: relative;
@@ -137,6 +150,10 @@ watch(
 @media (hover: hover) {
   .sp-card:hover {
     box-shadow: var(--ax-s-shadow-pill);
+  }
+  /* 裸图网格卡无盒可挂影，悬停只保留海报轻缩放 */
+  .sp-card--grid:hover {
+    box-shadow: none;
   }
   .sp-card:hover .sp-img {
     transform: scale(1.04);
@@ -228,6 +245,21 @@ watch(
   .sp-card--row .sp-meta {
     /* 标题底→元信息顶约 9；卡底不留白（行间距改走行间 margin，见 StreamRow） */
     margin-top: 3px;
+    padding: 0;
+  }
+  /* 网格卡裸图手机口径（2026-12-13）：与行卡裸图同数值——海报圆角 13、
+     标题 15px 海报下 6px、元信息贴左缘无内缩（文字宽＝海报宽约 114，
+     不再被白框内边距挤窄）；元信息字号维持 11 不截断口径 */
+  .sp-card--grid .sp-poster {
+    border-radius: 13px;
+  }
+  .sp-card--grid .sp-title {
+    font-size: 15px;
+    margin-top: 6px;
+    padding: 0;
+  }
+  .sp-card--grid .sp-meta {
+    margin-top: 2px;
     padding: 0;
   }
   /* 元信息截断方式（补遗11）：类型词（左段）与评分永不截断，只截行尾时长 */
