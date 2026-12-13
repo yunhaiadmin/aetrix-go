@@ -762,49 +762,50 @@ function fmtCount(n: number | null | undefined): string {
           {{ hasFilter ? '没有匹配的用户' : '用户注册后会出现在这里' }}
         </div>
 
-        <div
-          v-for="row in users"
-          :key="row.id"
-          class="bx-trow"
-          :class="{ 'is-selected': selectedUser?.id === row.id }"
-          @click="selectUser(row)"
-        >
-          <button
-            type="button"
-            class="bx-chk"
-            :class="{ on: selectedKeys.includes(row.id) }"
-            :disabled="!isRowSelectable(row)"
-            :aria-label="`选择 ${row.username}`"
-            @click.stop="toggleRowSelection(row)"
+        <div class="bx-rows">
+          <div
+            v-for="row in users"
+            :key="row.id"
+            class="bx-trow"
+            :class="{ 'is-selected': selectedUser?.id === row.id }"
+            @click="selectUser(row)"
           >
-            <Check v-if="selectedKeys.includes(row.id)" />
-          </button>
-          <div style="min-width: 0">
-            <div class="bx-u-name">
-              {{ row.username }}
-              <span class="bx-pill" :class="row.is_active ? 'is-mint' : 'is-coral'">
-                {{ row.is_active ? '正常' : '已禁用' }}
-              </span>
-              <span v-if="row.is_staff" class="bx-pill is-butter">管理员</span>
-              <span v-if="row.parent_username" class="bx-pill is-indigo">子账号</span>
+            <button
+              type="button"
+              class="bx-chk"
+              :class="{ on: selectedKeys.includes(row.id) }"
+              :disabled="!isRowSelectable(row)"
+              :aria-label="`选择 ${row.username}`"
+              @click.stop="toggleRowSelection(row)"
+            >
+              <Check v-if="selectedKeys.includes(row.id)" />
+            </button>
+            <div style="min-width: 0">
+              <div class="bx-u-name">
+                {{ row.username }}
+                <span class="bx-pill" :class="row.is_active ? 'is-mint' : 'is-coral'">
+                  {{ row.is_active ? '正常' : '已禁用' }}
+                </span>
+                <span v-if="row.is_staff" class="bx-pill is-butter">管理员</span>
+                <span v-if="row.parent_username" class="bx-pill is-indigo">子账号</span>
+              </div>
+              <div class="bx-u-mail">{{ row.email || '未绑定邮箱' }}</div>
             </div>
-            <div class="bx-u-mail">{{ row.email || '未绑定邮箱' }}</div>
+            <div class="bx-cell-tg">
+              <span class="bx-pill" :class="row.tg_bound ? 'is-indigo' : 'is-mute'">
+                {{ row.tg_bound ? '已绑' : '未绑' }}
+              </span>
+            </div>
+            <div>
+              <span v-if="row.has_subscription" class="bx-pill is-mint">VIP</span>
+              <span v-else class="bx-pill is-mute">{{ row.user_type === 'paid' ? '付费' : '无会员' }}</span>
+              <div v-if="row.subscription_end" class="bx-u-mail">至 {{ fmtDay(row.subscription_end) }}</div>
+            </div>
+            <div class="bx-cell-source">{{ row.register_channel_label || '未记录' }}</div>
+            <div class="bx-cell-login bx-num">{{ relAgo(row.last_login_at) }}</div>
+            <div class="bx-cell-act bx-cell-right" @click.stop="openDetail(row, 'overview')">详情 →</div>
           </div>
-          <div class="bx-cell-tg">
-            <span class="bx-pill" :class="row.tg_bound ? 'is-indigo' : 'is-mute'">
-              {{ row.tg_bound ? '已绑' : '未绑' }}
-            </span>
-          </div>
-          <div>
-            <span v-if="row.has_subscription" class="bx-pill is-mint">VIP</span>
-            <span v-else class="bx-pill is-mute">{{ row.user_type === 'paid' ? '付费' : '无会员' }}</span>
-            <div v-if="row.subscription_end" class="bx-u-mail">至 {{ fmtDay(row.subscription_end) }}</div>
-          </div>
-          <div class="bx-cell-source">{{ row.register_channel_label || '未记录' }}</div>
-          <div class="bx-cell-login bx-num">{{ relAgo(row.last_login_at) }}</div>
-          <div class="bx-cell-act bx-cell-right" @click.stop="openDetail(row, 'overview')">详情 →</div>
         </div>
-
         <div class="bx-tablefoot">
           <span>共 {{ total }} 位 · 每页 {{ PAGE_SIZE }} 位</span>
           <div class="bx-pager">

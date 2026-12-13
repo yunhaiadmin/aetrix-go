@@ -316,28 +316,29 @@ function tagTone(action: string): string {
         {{ keyword || actionFilter ? '没有匹配的日志' : '暂无操作日志' }}
       </div>
 
-      <div v-for="row in visibleLogs" :key="row.id" class="bx-log-row">
-        <div>
-          <span v-if="actionLabel(row.action)" class="bx-tag" :class="tagTone(row.action)">
-            {{ actionLabel(row.action) }}
-          </span>
-          <!-- 未收录的动作码：不裁字、不编中文，等宽小字原样亮出来 -->
-          <span v-else style="font-family: var(--font-mono); color: var(--bx-text-3); word-break: break-all">{{ row.action }}</span>
-        </div>
-        <div class="bx-log-dim bx-dim">{{ row.admin_name || '—' }}</div>
-        <div>{{ targetText(row) || '—' }}</div>
-        <div style="min-width: 0">
-          <span v-if="detailText(row)" style="font-family: var(--font-mono); font-size: 11px; word-break: break-all">{{ detailText(row) }}</span>
-          <span v-else class="bx-dim">—</span>
-          <div v-if="row.error_hint" style="margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--bx-indigo)">
-            <div style="color: #a5b4fc; font-weight: 600">{{ row.error_hint.title }}</div>
-            <div style="color: var(--bx-text-2)">{{ row.error_hint.what }}</div>
+      <div class="bx-rows">
+        <div v-for="row in visibleLogs" :key="row.id" class="bx-log-row">
+          <div>
+            <span v-if="actionLabel(row.action)" class="bx-tag" :class="tagTone(row.action)">
+              {{ actionLabel(row.action) }}
+            </span>
+            <!-- 未收录的动作码：不裁字、不编中文，等宽小字原样亮出来 -->
+            <span v-else style="font-family: var(--font-mono); color: var(--bx-text-3); word-break: break-all">{{ row.action }}</span>
           </div>
+          <div class="bx-log-dim bx-dim">{{ row.admin_name || '—' }}</div>
+          <div>{{ targetText(row) || '—' }}</div>
+          <div style="min-width: 0">
+            <span v-if="detailText(row)" style="font-family: var(--font-mono); font-size: 11px; word-break: break-all">{{ detailText(row) }}</span>
+            <span v-else class="bx-dim">—</span>
+            <div v-if="row.error_hint" style="margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--bx-indigo)">
+              <div style="color: #a5b4fc; font-weight: 600">{{ row.error_hint.title }}</div>
+              <div style="color: var(--bx-text-2)">{{ row.error_hint.what }}</div>
+            </div>
+          </div>
+          <div class="bx-log-ip bx-dim" style="font-family: var(--font-mono)">{{ row.ip_address || '—' }}</div>
+          <time>{{ fmtDate(row.created_at) }}</time>
         </div>
-        <div class="bx-log-ip bx-dim" style="font-family: var(--font-mono)">{{ row.ip_address || '—' }}</div>
-        <time>{{ fmtDate(row.created_at) }}</time>
       </div>
-
       <div class="bx-tablefoot">
         <span>{{ metaText }}</span>
         <div class="bx-pager">

@@ -6,6 +6,10 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
  * 实际生效只有 dark / light 两档，切换只改 html[data-theme] ——
  * 浅色令牌定义在 aurora.css 的 html[data-theme='light'] 规则里（tokens.css 只是别名层），
  * Element Plus 变量在 element-plus-theme.css 的浅色块里同步分叉。
+ *
+ * 默认档（2026-12-13 用户评审决策）：浅色为主，深色可选——没存过偏好时
+ * 落 alabaster 浅色；显式选过深色 / 跟随系统的照旧。口径与 index.html 的
+ * 预套用脚本一致，改这里必须同步改那段。
  */
 
 type ThemePreference = 'system' | 'light' | 'dark'
@@ -17,16 +21,21 @@ const metaTheme: HTMLMetaElement | null =
   typeof document !== 'undefined'
     ? document.querySelector('meta[name="theme-color"]')
     : null
+// 原生控件（滚动条 / 下拉 / 日期盘）的 color-scheme 与主题同步
+const metaScheme: HTMLMetaElement | null =
+  typeof document !== 'undefined'
+    ? document.querySelector('meta[name="color-scheme"]')
+    : null
 
-const preference = ref<ThemePreference>('dark')
+const preference = ref<ThemePreference>('light')
 const systemLight = ref(false)
 
 function readStored(): ThemePreference {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
-    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'dark'
+    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'light'
   } catch {
-    return 'dark'
+    return 'light'
   }
 }
 
@@ -46,10 +55,13 @@ const resolved = computed(() => {
 
 function applyTheme() {
   const html = document.documentElement
-  if (resolved.value === 'light') html.setAttribute('data-theme', 'light')
-  else html.removeAttribute('data-theme')
-  // 浏览器工具栏跟画布色（ax-admin.css 的 --au-bg：obsidian #0a0b0e / alabaster #f8f7f4）
-  metaTheme?.setAttribute('content', resolved.value === 'light' ? '#f8f7f4' : '#0a0b0e')
+  const light = resolved.value === 'light'
+  // 深浅两档都写显式属性：:root 是深色令牌，html[data-theme='light'] 是浅色令牌，
+  // 写 'dark' 只是让属性与加载屏 / 预套用脚本口径一致（CSS 结果不变）。
+  html.setAttribute('data-theme', light ? 'light' : 'dark')
+  // 浏览器工具栏跟画布色（ax-admin.css 的 --au-bg：obsidian #06070b / alabaster #f8f7f4）
+  metaTheme?.setAttribute('content', light ? '#f8f7f4' : '#06070b')
+  metaScheme?.setAttribute('content', light ? 'light' : 'dark')
 }
 
 function setPreference(value: ThemePreference) {
