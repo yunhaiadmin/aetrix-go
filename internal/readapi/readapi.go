@@ -78,6 +78,10 @@ type Server struct {
 	//（与 biz/工人同键同口径）。
 	projLibs        map[int64]bool
 	projMaxStaleSec int
+	// msShadowSem 是 C1 影子对拍的有界并发信号量
+	// （items_projection_shadow.go）：满即丢弃采样，
+	// 对拍绝不给主链路添堵。
+	msShadowSem chan struct{}
 	// 繁简转换（OpenCC 口径，internal/zhconv 内嵌映射表；
 	// 原 gocc 装配/失败恒等的退化路径已随依赖剥离删除）。
 	toSimplified  func(string) string
@@ -160,6 +164,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		gatePhase3:      envx.Int(cfg.Get("IDENTITY_SHELF_PHASE3_ENABLED", ""), 1, 0, 1) == 1,
 		projLibs:        parseProjectionLibraries(cfg.Get("READAPI_PROJECTION_LIBRARIES", "")),
 		projMaxStaleSec: envx.Int(cfg.Get("ITEM_SORT_PROJECTION_MAX_STALE_SEC", ""), 900, 60, 86400),
+		msShadowSem:     make(chan struct{}, 2),
 		toSimplified:    zhconv.ToSimplified,
 		toTraditional:   zhconv.ToTraditional,
 		thumbSem:        make(chan struct{}, envx.Int(cfg.Get("EMBY_THUMB_CONCURRENCY", ""), 4, 1, 1<<30)),

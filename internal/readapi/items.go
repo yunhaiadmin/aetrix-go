@@ -394,6 +394,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// Trakt 仍无列（TMDB 不给 Trakt 号、无 Trakt 数据源），维持
 	// fail-closed。
 	var provConds []string
+	var provList []providerCond // C1 影子对拍复算用（结构化同口径）
 	provRequested := false
 	for _, raw := range strings.Split(qget(r, "AnyProviderIdEquals"), ",") {
 		raw = strings.TrimSpace(raw)
@@ -417,6 +418,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 		if col != "" && pid != "" {
 			provConds = append(provConds, "i."+col+" = "+b.ph(pid))
+			provList = append(provList, providerCond{col: col, val: pid})
 		}
 	}
 	hasProv := len(provConds) > 0
@@ -1085,6 +1087,35 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		PageMs: time.Since(pageT0).Milliseconds(), PageRows: len(page),
 		TotalMs: time.Since(segStart).Milliseconds(),
 		Shape:   shape,
+	})
+	// C1 影子对拍（只观测、不切读路径）：C 家族形态异步按
+	// 投影表复算代表序列与 live 逐字比对、只记日志；形态外
+	// 直接返回，响应恒为上方 live 结果。货架门有效模式与
+	// identity 子句挂载条件逐字一致（provider 等值过滤关门）。
+	hasAnyProv := strings.ToLower(qget(r, "HasAnyProviderId")) == "true"
+	s.maybeShadowMovieSeries(ctx, msShadowShape{
+		hasParent:     hasParent,
+		explicitTypes: explicitTypes,
+		mappedTypes:   mapTypes(includeTypes),
+		recursive:     recursive,
+		sortBy:        sortBy,
+		desc:          desc,
+		search:        search,
+		hasIDs:        len(ids) > 0,
+		facet: len(genreNames) > 0 || len(studioNames) > 0 || len(yearValues) > 0 ||
+			len(ratingValues) > 0 || len(tagNames) > 0,
+		exclude:    len(excludeTypes) > 0 && excludeTypes[0] != "",
+		scoped:     allowed != nil,
+		dynamic:    dynamicJoin != "" || dynamicRankOrder,
+		provider:   hasProv || hasAnyProv,
+		userFilter: len(filters) > 0,
+	}, msShadowParams{
+		userID:         user.ID,
+		filters:        filters,
+		prov:           provList,
+		hasAnyProvider: hasAnyProv,
+		shelfEffective: s.gateShelf && !hasProv,
+		liveIDs:        primaryIDs,
 	})
 	return res, nil
 }
