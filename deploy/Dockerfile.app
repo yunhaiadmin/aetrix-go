@@ -79,10 +79,10 @@ COPY --from=go-build /src/assets/fonts /usr/local/share/aetrix/fonts
 COPY --from=go-build /src/assets/fonts /usr/local/bin/assets/fonts
 COPY --from=user-build /src/user_frontend/dist /usr/share/nginx/html/
 COPY --from=admin-build /src/admin_frontend/dist /usr/share/nginx/html/admin/
-# nginx.conf 是模板：${BACKEND_HOST} 由启动钩子渲染（见 docker/web-entrypoint.sh）。
+# nginx.conf 模板由启动钩子拷成最终配置（见 docker/web-entrypoint.sh）。
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf.template
-COPY docker/web-entrypoint.sh /docker-entrypoint.d/15-backend-host.sh
-RUN chmod +x /docker-entrypoint.d/15-backend-host.sh
+COPY docker/web-entrypoint.sh /docker-entrypoint.d/15-nginx-conf.sh
+RUN chmod +x /docker-entrypoint.d/15-nginx-conf.sh
 COPY deploy/entrypoint.sh /usr/local/bin/aetrix-entrypoint
 RUN chmod +x /usr/local/bin/aetrix-entrypoint
 # relay 热缓存目录（原 Dockerfile.relay 同款）：生产以 aetrix_data
