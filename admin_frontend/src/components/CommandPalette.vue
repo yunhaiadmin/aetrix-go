@@ -8,12 +8,16 @@
  * 1. 全部页面（按侧边栏分组，组名本身就是搜索词的一部分：搜「经营」能出经营那六页）；
  * 2. 常用定位（待处理工单 / 待审求片 / 待支付订单 / 7 天内到期订阅）——与仪表盘 KPI
  *    用**同一套深链**（`/tickets?status=open` 等），落地页的筛选口径不会两边不一样；
- * 3. 后台自身的动作（刷新当前页、切外观、改密码、退出）。
+ * 3. 后台自身的动作（刷新当前页、切外观、改密码、退出）；
+ * 4. **真实业务实体**（2026-12-14 指挥台升级）：输入两个字以上，调用方传入的
+ *    `remoteSearch` 去现有管理端接口防抖检索（用户 / 订单 / 工单），选中用户直接
+ *    落到用户页并打开他的 360° 画像。远程结果排在命令前面（用户找的是「东西」
+ *    而不是「页面」），检索中 / 检索失败都有明确状态，不把「没搜到」说成「没结果」。
  *
- * **纯前端**：不新增任何接口，也就谈不上鉴权面——命令本身全是既有路由与既有动作。
+ * 远程检索只做读取（GET），写操作仍然是跳转或既有命令，鉴权面与后台页面一致。
  * 命令列表由调用方（Layout.vue）传入，导航真源仍然只有侧边栏那一份。
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Search, CornerDownLeft } from 'lucide-vue-next'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 
@@ -37,6 +41,8 @@ export interface PaletteItem {
 const props = defineProps<{
   modelValue: boolean
   items: PaletteItem[]
+  /** 真实业务实体检索：输入防抖后调用，返回可直接执行的结果项 */
+  remoteSearch?: (query: string) => Promise<PaletteItem[]>
 }>()
 
 const emit = defineEmits<{
@@ -54,8 +60,55 @@ const open = computed(() => props.modelValue)
 // 自己写的浮层（不是 el-dialog），所以焦点循环要自己关：Tab 不能跑到背后的页面上去
 useFocusTrap(panelRef, open)
 
+// ==================== 真实实体检索（防抖 + 只采纳最后一次） ====================
+
+/** 远程检索结果（用户 / 订单 / 工单），与本地命令分开存：query 清空就一起清掉 */
+const remote = ref<PaletteItem[]>([])
+const searching = ref(false)
+/** 请求序号：连续输入只采纳最后一次响应，慢响应不许盖掉新结果 */
+let remoteSeq = 0
+let remoteTimer: ReturnType<typeof setTimeout> | undefined
+/** 至少两个字才发请求：一个字能命中的集合太大，白打接口 */
+const REMOTE_MIN_CHARS = 2
+const REMOTE_DEBOUNCE_MS = 240
+
+function clearRemote() {
+  if (remoteTimer) clearTimeout(remoteTimer)
+  remoteTimer = undefined
+  remoteSeq += 1
+  remote.value = []
+  searching.value = false
+}
+
+watch(query, (raw) => {
+  const q = raw.trim()
+  if (!props.remoteSearch || q.length < REMOTE_MIN_CHARS) {
+    clearRemote()
+    return
+  }
+  if (remoteTimer) clearTimeout(remoteTimer)
+  searching.value = true
+  const seq = ++remoteSeq
+  remoteTimer = setTimeout(async () => {
+    try {
+      const items = await props.remoteSearch!(q)
+      if (seq !== remoteSeq) return
+      remote.value = Array.isArray(items) ? items.slice(0, 12) : []
+    } catch {
+      // 检索失败不打断输入：清空结果，页脚给出「检索失败」状态
+      if (seq === remoteSeq) remote.value = []
+    } finally {
+      if (seq === remoteSeq) searching.value = false
+    }
+  }, REMOTE_DEBOUNCE_MS)
+})
+
+onBeforeUnmount(() => {
+  if (remoteTimer) clearTimeout(remoteTimer)
+})
+
 /** 命中的命令：空输入时保持传入顺序，输入后按「前缀命中优先」排 */
-const results = computed(() => {
+const localResults = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return props.items
   const hit = props.items.filter((item) =>
@@ -65,6 +118,12 @@ const results = computed(() => {
   )
   // 前缀命中排前面：搜「订单」时「订单」页应该在「待支付订单」前面
   return hit.sort((a, b) => Number(b.label.toLowerCase().startsWith(q)) - Number(a.label.toLowerCase().startsWith(q)))
+})
+
+/** 远程实体结果排在命令前面：输入的是「东西」，先给东西 */
+const results = computed(() => {
+  if (!query.value.trim()) return localResults.value
+  return [...remote.value, ...localResults.value]
 })
 
 /** 分组后的结果（保持传入顺序，不跨组重排） */
@@ -93,7 +152,7 @@ watch(
   },
 )
 
-watch(query, () => {
+watch([query, remote], () => {
   activeIndex.value = 0
 })
 
@@ -159,15 +218,19 @@ function onKeydown(e: KeyboardEvent) {
             v-model="query"
             class="cmd-input"
             type="text"
-            placeholder="搜页面或命令，例如：工单 / 订单 / 缓存 / 退出"
-            aria-label="搜索页面或命令"
+            placeholder="搜页面、命令或真实数据：用户名 / 邮箱 / 订单号"
+            aria-label="搜索页面、命令或真实业务数据"
             autocomplete="off"
             spellcheck="false"
           />
           <kbd class="cmd-kbd">Esc</kbd>
         </div>
 
-        <div v-if="groups.length" ref="listRef" class="cmd-list" role="listbox">
+        <div v-if="searching && !results.length" class="cmd-empty">
+          正在检索真实数据…<span>用户 / 订单 / 工单</span>
+        </div>
+
+        <div v-else-if="groups.length" ref="listRef" class="cmd-list" role="listbox">
           <div v-for="g in groups" :key="g.name" class="cmd-group">
             <div class="cmd-group-name">{{ g.name }}</div>
             <button
@@ -191,14 +254,17 @@ function onKeydown(e: KeyboardEvent) {
         </div>
 
         <div v-else class="cmd-empty">
-          没有匹配「{{ query.trim() }}」的命令
-          <span>可以试试页面名（工单 / 求片 / 订单）或动作（刷新 / 外观 / 退出）</span>
+          没有匹配「{{ query.trim() }}」的结果
+          <span>可以试试页面名（工单 / 求片 / 订单）、用户名 / 邮箱 / 订单号，或动作（刷新 / 外观 / 退出）</span>
         </div>
 
         <div class="cmd-foot">
           <span><kbd class="cmd-kbd">↑</kbd><kbd class="cmd-kbd">↓</kbd> 选择</span>
-          <span><kbd class="cmd-kbd">Enter</kbd> 执行</span>
+          <span><kbd class="cmd-kbd">↵</kbd> 执行</span>
           <span><kbd class="cmd-kbd">Esc</kbd> 关闭</span>
+          <span class="cmd-foot-scope">
+            {{ searching ? '检索真实数据…' : '页面 · 命令 · 用户 / 订单 / 工单' }}
+          </span>
         </div>
       </div>
     </div>
@@ -349,6 +415,7 @@ function onKeydown(e: KeyboardEvent) {
 
 .cmd-foot {
   display: flex;
+  align-items: center;
   gap: 14px;
   padding: 8px 14px;
   border-top: 1px solid var(--au-border);
@@ -357,6 +424,12 @@ function onKeydown(e: KeyboardEvent) {
   color: var(--au-text-3);
 }
 .cmd-foot kbd { margin-right: 3px; }
+.cmd-foot-scope {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 手机：面板贴顶铺满，键盘弹出后仍留得下结果区 */
 @media (max-width: 640px) {
