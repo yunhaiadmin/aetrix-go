@@ -362,7 +362,7 @@ const imdbUrl = computed(() =>
 function recMeta(rec: EmbyItem): string {
   return [rec.ProductionYear ? String(rec.ProductionYear) : '', (rec.Genres || [])[0] || '']
     .filter(Boolean)
-    .join(' · ')
+    .join('·')
 }
 
 interface VersionCard {
