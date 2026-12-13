@@ -78,7 +78,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'missing-episodes', name: 'MissingEpisodes', component: () => import('@/views/MissingEpisodes.vue'), meta: { title: '缺集清单' } },
       // 字幕管理（二期全缺第 7 项）：已入库字幕轨的只读盘点面
       { path: 'subtitles', name: 'Subtitles', component: () => import('@/views/Subtitles.vue'), meta: { title: '字幕管理' } },
-      { path: 'transfer-variants', name: 'TransferVariants', component: () => import('@/views/TransferVariants.vue'), meta: { title: '转存变体' } },
       // 双盘审计台账已并入「操作日志」页的双盘审计标签（Logs.vue ?tab=audit）：旧地址跳到对应标签，收藏不会 404
       { path: 'audit', redirect: { path: '/logs', query: { tab: 'audit' } } },
       { path: 'settings', name: 'Settings', component: () => import('@/views/Settings.vue'), meta: { title: '系统设置' } },
@@ -87,8 +86,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'client-policy', name: 'ClientPolicy', component: () => import('@/views/ClientPolicy.vue'), meta: { title: '客户端策略' } },
       { path: 'logs', name: 'Logs', component: () => import('@/views/Logs.vue'), meta: { title: '操作日志' } },
       { path: 'health', name: 'SystemHealth', component: () => import('@/views/SystemHealth.vue'), meta: { title: '系统健康' } },
-      // 4K 探针结果（二期缺口）：探针页真机回传记录的只读查看面
-      { path: 'probe-4k', name: 'Probe4kResults', component: () => import('@/views/Probe4kResults.vue'), meta: { title: '4K 探针结果' } },
       { path: 'landing-content', name: 'LandingContent', component: () => import('@/views/LandingContent.vue'), meta: { title: '官网内容' } },
       // v2.56.0：任务总览——所有后台任务一页看完（状态/进度/开关）
       { path: 'tasks', name: 'TaskOverview', component: () => import('@/views/TaskOverview.vue'), meta: { title: '任务总览' } },
