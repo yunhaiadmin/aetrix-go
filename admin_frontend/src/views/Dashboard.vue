@@ -3,9 +3,10 @@
  * 运营总览（Signal Desk 改版批 1，2026-12-07）
  *
  * 版式按设计稿：问候标题区（英文日期眉题 + 时段问候 + 更新时间/刷新）、
- * 「今日经营」4 张统计卡、「需要你处理」待办面板、「系统状态」面板、
+ * 「今日经营」4 张统计卡、「需要你处理」待办面板、「系统与服务」面板
+ * （健康条 + 扫描/刮削/存储量表 + 每个服务角色的真实心跳）、
  * 「经营趋势」双线面板、「最近动态」表。样式走 ax-admin.css 的 sd- 组件，
- * 本页 scoped 只管版式骨架（网格/标题区/趋势图）。
+ * 本页 scoped 只管版式骨架（网格/标题区/趋势图/服务行）。
  *
  * 数据只许真数，全部复用既有接口（口径与旧仪表盘一致）：
  * - 聚合优先 fetchDashboardAggregate（overview / playback / economy /
@@ -32,8 +33,8 @@ import {
 import {
   fetchOverview, fetchPlaybackStats,
   fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
-  fetchTickets, fetchMediaSeeks,
-  type DashboardAggregate, type DashboardOps } from '@/api/admin'
+  fetchTickets, fetchMediaSeeks, fetchBackendServices,
+  type BackendServiceStatus, type DashboardAggregate, type DashboardOps } from '@/api/admin'
 import { fetchEconomyStats, fetchEconomyOrders, type EconomyStats } from '@/api/economy'
 import type { OverviewStats, PlaybackStats, TrendStats, AdminLogRow } from '@/types'
 import { useAuthStore } from '@/stores/auth'
@@ -47,6 +48,8 @@ const economy = ref<EconomyStats | null>(null)
 const trend = ref<TrendStats | null>(null)
 /** 聚合 ops part：健康 / 磁盘 / 探测与刮削积压 */
 const ops = ref<DashboardOps | null>(null)
+/** 后台服务角色（/services/status）：拿不到为 null，面板走占位，不编造角色 */
+const services = ref<BackendServiceStatus[] | null>(null)
 /** 识别审查待确认数（审查队列接口 total）；拿不到为 null，待办行计数显「—」 */
 const identifyCount = ref<number | null>(null)
 /** 最近动态：操作日志最近 4 条 */
@@ -101,6 +104,9 @@ async function loadAggregate(): Promise<boolean> {
   if (days.value === d) trend.value = parts.trend
   // ops 拿不到不点名进 failedParts，各区块自己走占位
   ops.value = parts.ops ?? null
+  // 服务角色：聚合里有就收下；没有就单独补一次（补失败也只是占位，不点名）
+  services.value = parts.backend_services?.services ?? null
+  if (!parts.backend_services) void loadServices()
   failedParts.value = failed
   loading.value = false
   return true
@@ -112,6 +118,16 @@ async function loadLogs() {
     recentLogs.value = Array.isArray(res) ? res.slice(0, 4) : res.items.slice(0, 4)
   } catch {
     recentLogs.value = null
+  }
+}
+
+/** 服务角色状态：聚合 part 缺失时的备用拉取（失败保留 null，面板显占位） */
+async function loadServices() {
+  try {
+    const res = await fetchBackendServices()
+    services.value = res.services
+  } catch {
+    services.value = null
   }
 }
 
@@ -233,6 +249,7 @@ async function loadAll() {
     void loadOldest()
     return
   }
+  void loadServices()
   const failed: string[] = []
   const soft = <T,>(label: string, p: Promise<T>) => p.catch(() => { failed.push(label); return null })
   try {
@@ -417,6 +434,58 @@ const diskText = computed(() => {
   if (diskUsedPct.value != null) return `${diskUsedPct.value}% 已用`
   if (d.free_bytes != null) return `${(d.free_bytes / 2 ** 30).toFixed(1)} GB 可用`
   return '余量未知'
+})
+
+// ==================== 服务角色（单容器多进程的真实心跳） ====================
+
+/** 后端 role 码 → 大白话角色名；未知回退 role 原文，再回退服务名 */
+const ROLE_LABELS: Record<string, string> = {
+  api: '核心接口',
+  worker: '后台任务',
+  conductor: '容器编排',
+  biz: '核心业务',
+  readapi: '只读与封面',
+  proto: '播放门禁',
+  relay: '流媒体中继',
+}
+
+function roleLabelOf(s: BackendServiceStatus): string {
+  return ROLE_LABELS[s.role] || s.role || s.name
+}
+
+/** 心跳滞后：只有后端真的给了 lag_seconds 才写，没给不编 */
+function serviceLag(s: BackendServiceStatus): string {
+  if (s.lag_seconds == null) return ''
+  const lag = Math.max(0, s.lag_seconds)
+  if (lag < 60) return `心跳 ${Math.round(lag)} 秒前`
+  if (lag < 3600) return `心跳 ${Math.round(lag / 60)} 分钟前`
+  return `心跳 ${Math.round(lag / 3600)} 小时前`
+}
+
+/** 状态码 → 中文 + 语气（healthy / stale / no_heartbeat / unknown / error） */
+const SERVICE_STATES: Record<string, { text: string; tone: string }> = {
+  healthy: { text: '正常', tone: 'ok' },
+  stale: { text: '心跳滞后', tone: 'warn' },
+  no_heartbeat: { text: '无心跳', tone: 'warn' },
+  unknown: { text: '未知', tone: 'mute' },
+  error: { text: '异常', tone: 'bad' },
+}
+
+function serviceState(s: BackendServiceStatus): { text: string; tone: string } {
+  return SERVICE_STATES[s.status] || { text: s.status || '未知', tone: 'mute' }
+}
+
+const healthyServices = computed(
+  () => (services.value ?? []).filter((s) => s.status === 'healthy').length,
+)
+const servicesNote = computed(() =>
+  services.value == null
+    ? '心跳状态暂未拿到'
+    : `${healthyServices.value} / ${services.value.length} 正常`,
+)
+const servicesTone = computed(() => {
+  if (services.value == null) return 'warn'
+  return healthyServices.value === services.value.length ? 'ok' : 'warn'
 })
 
 // ==================== 经营趋势 ====================
@@ -794,7 +863,7 @@ function logAction(log: AdminLogRow): string {
 
     <div class="ov-mid">
       <!-- 需要你处理 -->
-      <section class="sd-panel" aria-label="需要你处理">
+      <section class="sd-panel ov-todo" aria-label="需要你处理">
         <div class="sd-panel-head">
           <div>
             <div class="sd-panel-title">需要你处理</div>
@@ -802,7 +871,7 @@ function logAction(log: AdminLogRow): string {
           </div>
           <span v-if="todoTotal != null" class="sd-pill">{{ todoTotal }} 项待办</span>
         </div>
-        <div>
+        <div class="ov-todo-body">
           <RouterLink v-for="row in todoRows" :key="row.key" :to="row.to" class="sd-row">
             <span class="sd-row-icon" :class="row.iconTone === 'amber' ? '' : row.iconTone">
               <template v-if="row.glyph">{{ row.glyph }}</template>
@@ -817,12 +886,16 @@ function logAction(log: AdminLogRow): string {
             <span class="sd-arrow">›</span>
           </RouterLink>
         </div>
+        <div class="ov-todo-foot">
+          <span class="sd-meta">按排队时间先到先处理</span>
+          <RouterLink to="/queue" class="ov-more">全部队列 <ArrowUpRight :size="13" /></RouterLink>
+        </div>
       </section>
 
-      <!-- 系统状态 -->
-      <section class="sd-panel" aria-label="系统状态">
+      <!-- 系统与服务：健康、队列与存储 + 每个角色的真实心跳 -->
+      <section class="sd-panel" aria-label="系统与服务">
         <div class="sd-panel-head">
-          <div class="sd-panel-title">系统状态</div>
+          <div class="sd-panel-title">系统与服务</div>
           <span class="sd-meta">最近检查 {{ updatedText || '—' }}</span>
         </div>
         <div class="sd-health" :class="healthTone === 'ok' ? '' : healthTone">
@@ -840,6 +913,28 @@ function logAction(log: AdminLogRow): string {
           <div v-if="diskUsedPct != null" class="sd-track">
             <div class="sd-fill amber" :style="{ width: `${diskUsedPct}%` }" />
           </div>
+        </div>
+
+        <!-- 服务角色（单容器多进程的真实心跳；后端没报就显占位，不画假角色） -->
+        <div class="ov-svc-head">
+          <span class="ov-svc-cap">服务角色 · {{ servicesNote }}</span>
+          <span class="ov-svc-pill" :class="servicesTone">
+            {{ services == null ? '待检查' : servicesTone === 'ok' ? '运行正常' : '需要关注' }}
+          </span>
+        </div>
+        <div v-if="services && services.length" class="ov-svc-list">
+          <div v-for="s in services" :key="s.name" class="ov-svc">
+            <span class="ov-svc-main">
+              <span class="ov-svc-name">{{ roleLabelOf(s) }}</span>
+              <span class="ov-svc-sub">{{ s.name }}<template v-if="serviceLag(s)"> · {{ serviceLag(s) }}</template></span>
+            </span>
+            <span class="ov-svc-state" :class="serviceState(s).tone">
+              <i aria-hidden="true" />{{ serviceState(s).text }}
+            </span>
+          </div>
+        </div>
+        <div v-else class="sd-empty">
+          {{ services == null ? '服务状态暂未拿到，稍后刷新重试' : '后端还没有上报服务角色' }}
         </div>
       </section>
     </div>
@@ -1147,6 +1242,125 @@ html[data-theme='light'] .ov-h1 {
 .ov-bottom {
   grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.85fr);
 }
+
+/* 最近动态：右列，与趋势同高 */
+
+/* 待办面板：固定四行，底部贴一条「全部队列」的尾行（把面板高度撑满右列） */
+.ov-todo { display: flex; flex-direction: column; }
+.ov-todo-body { flex: 1; }
+.ov-todo-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--au-border);
+}
+
+.ov-todo-foot .ov-more { margin-top: 0; }
+
+/* 服务角色：状态卡底部追加的一小节，眉行带状态胶囊 */
+.ov-svc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--au-border);
+}
+
+.ov-svc-cap {
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--au-text-3);
+}
+
+/* 服务角色：一行一个角色，名字在上、服务名与心跳在下，右侧状态灯 */
+.ov-svc-pill {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: var(--au-r-full);
+  border: 1px solid var(--au-success-border);
+  background: var(--au-success-soft);
+  color: var(--au-success);
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 0 18px -10px var(--au-success);
+}
+
+.ov-svc-pill.warn {
+  border-color: var(--au-warning-border);
+  background: var(--au-warning-soft);
+  color: var(--au-warning);
+  box-shadow: 0 0 18px -10px var(--au-amber-glow);
+}
+
+.ov-svc-list { display: flex; flex-direction: column; }
+
+.ov-svc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: var(--au-r-sm);
+  transition: background var(--au-fast) var(--au-ease);
+}
+
+.ov-svc + .ov-svc { box-shadow: inset 0 1px 0 var(--au-border); }
+
+@media (hover: hover) and (pointer: fine) {
+  .ov-svc:hover { background: var(--au-violet-soft); }
+}
+
+.ov-svc-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ov-svc-name {
+  font-size: var(--ax-fs-aux);
+  font-weight: 600;
+  color: var(--au-text);
+}
+
+.ov-svc-sub {
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 状态灯：小圆点自带光晖，颜色就是结论 */
+.ov-svc-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  color: var(--au-success);
+}
+
+.ov-svc-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.ov-svc-state.warn { color: var(--au-warning); }
+.ov-svc-state.bad { color: var(--au-danger); }
+.ov-svc-state.mute { color: var(--au-text-4); }
 
 /* 区间切换：分段控件（选中项浮起来一点，未选中是静的） */
 .ov-ranges {

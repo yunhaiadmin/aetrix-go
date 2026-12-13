@@ -342,9 +342,9 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 /* ============================================================
    七、外壳（sd-shell）
    ------------------------------------------------------------
-   左侧栏：品牌区 + 五个分区（默认展开，+/− 折叠并记 localStorage）
-   + 管理员卡贴底；≤940px 收窄、≤650px 变抽屉。顶栏 60px：面包屑 +
-   命令搜索 + 外观切换。内容区最大 1240px。
+   左侧栏：品牌区 + 五个工作中心（子页面收在各中心的页内标签条里）
+   + 命令搜索提示 + 管理员卡贴底；≤940px 收窄、≤650px 变抽屉。
+   顶栏 60px：中心/页面面包屑 + 命令搜索 + 外观切换。内容区最大 1240px。
    ============================================================ */
 .sd-shell {
   position: relative;
@@ -418,7 +418,7 @@ html[data-theme='light'] .sd-shell::after {
   flex-direction: column;
 }
 
-/* 导航滚动区：46 个入口都在这里面滚，滚到底也不会把管理员卡顶掉 */
+/* 导航区：五个中心（不再是 46 项长列表），底部挂一条命令搜索提示 */
 .sd-aside > nav {
   flex: 1;
   min-height: 0;
@@ -497,6 +497,50 @@ html[data-theme='light'] .sd-shell::after {
 }
 
 .sd-nav { display: grid; gap: 2px; }
+
+/* 中心入口：只有 5 项，行高比普通链接再松一点，像一张目录卡 */
+.sd-navlink--hub {
+  min-height: 40px;
+  padding: 9px 11px;
+  border-radius: var(--au-r-md);
+}
+
+/* 命令搜索提示：侧栏只有 5 个中心，找具体页面靠 ⌘K；做成一颗安静的虚线玻璃条 */
+.sd-nav-hint {
+  margin-top: 14px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--au-border-strong);
+  border-radius: var(--au-r-sm);
+  background: transparent;
+  color: var(--au-text-4);
+  font-family: inherit;
+  font-size: var(--ax-fs-aux-sm);
+  cursor: pointer;
+  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease),
+    background var(--au-fast) var(--au-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sd-nav-hint:hover {
+    border-color: var(--au-primary-border);
+    color: var(--au-text-2);
+    background: var(--au-primary-soft);
+  }
+}
+
+.sd-nav-hint:focus-visible {
+  outline: 2px solid var(--au-border-focus);
+  outline-offset: -2px;
+}
+
+.sd-nav-hint-ico { display: grid; place-items: center; }
+.sd-nav-hint-ico svg { width: 13px; height: 13px; }
+.sd-nav-hint-text { flex: 1; text-align: left; }
+.sd-nav-hint .sd-kbd-keys { flex: none; }
 
 .sd-navlink {
   position: relative;
@@ -584,72 +628,7 @@ html[data-theme='light'] .sd-shell::after {
 }
 .sd-super-lock svg { width: 12px; height: 12px; }
 
-.sd-group { margin: 12px 0 4px; }
-
-/* 分区标题：11px 小字 + 字距，右侧 +/− 与条目数 */
-.sd-group-head {
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--au-r-sm);
-  background: none;
-  color: var(--au-text-4);
-  font-family: inherit;
-  font-size: var(--ax-fs-micro);
-  font-weight: 650;
-  letter-spacing: 0.12em;
-  cursor: pointer;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  text-align: left;
-  transition: color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .sd-group-head:hover {
-    color: var(--au-text-2);
-    background: var(--au-violet-soft);
-  }
-}
-
-.sd-group-name { flex: 1; min-width: 0; }
-
-.sd-group-count {
-  flex: none;
-  min-width: 18px;
-  padding: 0 6px;
-  border-radius: var(--au-r-full);
-  background: var(--au-violet-soft);
-  font-size: var(--ax-fs-micro);
-  font-weight: 500;
-  letter-spacing: 0;
-  line-height: 1.7;
-  text-align: center;
-  color: var(--au-text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.sd-group-sign {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  display: grid;
-  place-items: center;
-  color: var(--au-text-4);
-  transition: transform var(--au-med) var(--au-ease), color var(--au-fast) var(--au-ease);
-}
-
-.sd-group-sign.is-closed { transform: rotate(-90deg); }
-
-.sd-group-head:hover .sd-group-sign { color: var(--au-text-2); }
-
-@media (prefers-reduced-motion: reduce) {
-  .sd-group-sign { transition: none; }
-}
-
-/* 管理员卡贴底：品牌区与导航滚区之外单独占一行，永远看得见 */
+/* 管理员卡贴底：品牌区与导航区之外单独占一行，永远看得见 */
 .sd-admin-dropdown { margin-top: 0; padding-top: 10px; flex: none; }
 
 .sd-admin-card {
