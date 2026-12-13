@@ -245,7 +245,7 @@ onMounted(() => {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="系统"
+      eyebrow="总览与监控"
       title="任务总览"
       description="所有后台任务一页看完：状态、进度、开关。出问题先看这里，再点「详情」去各任务自己的页面细看。"
     >
@@ -321,7 +321,7 @@ onMounted(() => {
               v-model="card.switch.enabled"
               :loading="toggling[card.key]"
               :active-text="card.switch.label"
-              @change="(v: boolean) => onToggle(card, v)"
+              @change="(v: string | number | boolean) => onToggle(card, Boolean(v))"
             />
             <!-- 重新布局批 5：刮削开关（自动扫描/追新/夜间刮削）唯一写入口在媒体库页，本页只读展示 -->
             <span v-else-if="card.switch" class="muted">
@@ -496,7 +496,7 @@ onMounted(() => {
   margin: 0;
   display: flex;
   flex-direction: column;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
   padding-top: 4px;
 }
 
@@ -505,7 +505,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 0;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
   font-size: var(--ax-fs-aux);
 }
 
@@ -528,7 +528,7 @@ onMounted(() => {
   flex-direction: column;
   max-height: 220px;
   overflow-y: auto;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 
 .lib-row {
@@ -536,7 +536,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   padding: 7px 0;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
   font-size: var(--ax-fs-aux-sm);
 }
 

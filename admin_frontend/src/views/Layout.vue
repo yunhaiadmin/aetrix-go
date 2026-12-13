@@ -1,22 +1,23 @@
 <script setup lang="ts">
 /**
- * 管理后台外壳（Signal Desk 改版批 1，2026-12-07）
+ * 管理后台外壳（视觉重构，2026-12-13）
  *
- * 结构按设计稿：左侧栏 238px（品牌区 + 两直达 + 可折叠分组 + 管理员卡贴底，
- * ≤940px 收窄 205px、≤650px 变抽屉 + 遮罩）+ 顶栏 58px（面包屑 /
- * ⌘K 搜索）+ 内容区 max-width 1220px。壳的全部样式在
- * styles/ax-admin.css 的 sd- 一节（设计稿令牌与组件形态），本文件不写
- * 字号字面量（契约脚本规则 6）。
+ * 结构：左侧栏 248px（品牌区 + 两直达 + 五个可折叠分区 + 管理员卡贴底，
+ * ≤940px 收窄 212px、≤650px 变抽屉 + 遮罩）+ 顶栏 60px（面包屑 +
+ * ⌘K 命令搜索 + 外观切换）+ 内容区 max-width 1240px。壳的全部样式在
+ * styles/ax-admin.css 的 sd- 一节，本文件不写字号字面量（契约脚本规则 6）。
  *
- * 分组按新信息架构：用户与经营 / 内容与交付 / 平台管理（守卫 / 治理类
- * 页面并入平台管理组尾部），现有页面全部可达、路径不变。无独立路由的页面挂宿主页标签：
+ * 导航按五个域分组（总览与监控 / 用户与风控 / 商业与运营 / 媒体与内容 /
+ * 系统与节点），46 个入口一个不少、路径不变：分组只是「找得到」的组织方式，
+ * 页面本身的搜索与深链照旧。无独立路由的页面挂宿主页标签：
  * 云盘账号 = 服务器页 ?tab=storage、双盘审计 = 操作日志页 ?tab=audit、
  * 会员码已并入码管理页（Codes 本页即会员卡码）。
  *
  * 功能与旧壳一一对应、一个不少：⌘K 命令面板（页面命令由导航生成）、
  * 修改密码、免登录链接、管理员菜单、工单插件入口显隐、服信息预载、
  * 抽屉焦点陷阱 / 滚动锁 / Esc 关闭、超管限定项锁标记。
- * 外观切换随深色单主题下线（设计稿定版），命令面板里同步摘除。
+ * 外观切换恢复（默认深色不变）：顶栏太阳 / 月亮按钮，口径与用户端一致，
+ * 三档偏好存 localStorage('aetrix-theme')（composables/useTheme.ts）。
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
@@ -32,7 +33,7 @@ import {
   Database, Megaphone, Receipt, TicketPercent, UserPlus, KeySquare,
   UserCog, Activity,
   MonitorSmartphone, ListChecks, Flag, Gauge, Heart, Clapperboard, Flame, Captions,
-  MonitorPlay, Copy, Puzzle, HardDrive } from 'lucide-vue-next'
+  MonitorPlay, Copy, Puzzle, HardDrive, Search, Sun, Moon, ChevronDown } from 'lucide-vue-next'
 import {
   changePassword,
   disableMagicLink,
@@ -47,6 +48,7 @@ import { fetchEconomyStats } from '@/api/economy'
 import { useAuthStore } from '@/stores/auth'
 import { useRealmStore } from '@/stores/realm'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { useAdminTheme } from '@/composables/useTheme'
 import CommandPalette, { type PaletteItem } from '@/components/CommandPalette.vue'
 // 站名 / Logo 来自「站点与品牌」能力（改完刷新即生效，不用重新构建）
 import { branding, siteName } from '@/composables/branding'
@@ -64,6 +66,18 @@ const SUPER_ONLY_HINT = '需要超级管理员角色：可以查看，保存会�
 const roleLabel = computed(() => auth.admin?.role_label || '超级管理员')
 
 const drawerOpen = ref(false)
+
+// ==================== 外观切换（深色 obsidian / 浅色 alabaster） ====================
+// 口径与用户端同一套：三档偏好（system / light / dark）存 localStorage，
+// 实际生效只有深浅两档，切换只改 html[data-theme]（令牌层自己跟着换）。
+const { resolved: themeResolved, setPreference: setThemePreference } = useAdminTheme()
+const isDarkTheme = computed(() => themeResolved.value !== 'light')
+const themeToggleHint = computed(() =>
+  isDarkTheme.value ? '切换到浅色外观' : '切换到深色外观',
+)
+function toggleTheme() {
+  setThemePreference(isDarkTheme.value ? 'light' : 'dark')
+}
 
 /** 抽屉断点与设计稿一致（≤650px）：CSS 管形态，这里管焦点陷阱与滚动锁的启停 */
 const isDrawerWidth = ref(false)
@@ -98,26 +112,57 @@ interface NavGroup {
   items: NavItem[]
 }
 
-/** 顶部两直达（设计稿）：运营总览 + 待处理队列 */
+/** 顶部两直达：运营总览 + 待处理队列（属于「总览与监控」域，常看所以提到分区之上） */
 const directItems: NavItem[] = [
   { path: '/', label: '运营总览', icon: LayoutDashboard },
   { path: '/queue', label: '待处理队列', icon: Clock, badge: true },
 ]
 
 /**
- * 导航分组（Signal Desk 信息架构）：用户与经营 / 内容与交付 / 平台管理。
- * 路径与权限标记与旧壳一致，一个不少；归属按新架构重排。守卫 / 治理类
- * 页面按设计稿的三组结构并入平台管理组尾部，不单列一组。
+ * 导航分区（五个域，2026-12-13 重组）：
+ *   总览与监控 · 用户与风控 · 商业与运营 · 媒体与内容 · 系统与节点
+ *
+ * 原则：按「你在管什么」分组，不按实现分层——同一个人要连着看的页面在
+ * 同一组里。路径与权限标记与旧壳一致，46 个入口一个不少，只换归属。
+ * 每组的条目数在组头右侧标出来，收起时也知道里面有多少东西。
  */
 const navGroups: NavGroup[] = [
   {
-    title: '用户与经营',
+    title: '总览与监控',
+    items: [
+      // 系统健康：服务健康＋健康总览合并为一页，导航只留一个入口
+      { path: '/health', label: '系统健康', icon: Activity },
+      // 任务总览：所有后台任务一页看完（状态/进度/开关）
+      { path: '/tasks', label: '后台任务', icon: ListChecks },
+      // 4K 探针结果：真机探针回传记录只读查看
+      { path: '/probe-4k', label: '4K 探针结果', icon: Gauge },
+    ],
+  },
+  {
+    title: '用户与风控',
     items: [
       { path: '/users', label: '用户', icon: Users },
       // 用户收藏查看（二期缺口项 6）：按用户只读查看收藏
       { path: '/user-favorites', label: '用户收藏', icon: Heart },
       { path: '/devices', label: '设备与安全', icon: Smartphone },
       { path: '/login-logs', label: '登录日志', icon: ScrollText },
+      { path: '/tickets', label: '工单', icon: Ticket },
+      { path: '/media-seek', label: '求片管理', icon: MessageSquareDashed },
+      // 等级治理：举报终审队列 + 治理停权（冻结/举报/停权/可见性四个子页在本页标签里）
+      { path: '/governance', label: '举报与停权', icon: Flag },
+      // 防共享：跨城市轨迹 + 同播检测；「处置」档会停用账号 → 仅超管可改
+      { path: '/share-guard', label: '防共享', icon: ShieldAlert, superOnly: true },
+      // 访问拦截：UA 关键词 + IP 归属地；一旦打开直接影响所有人能否访问 → 仅超管可改
+      { path: '/access-guard', label: '访问拦截', icon: Ban, superOnly: true },
+      // 播放器登录黑名单：命中的播放器在客户端登录环节被拒。后端未收超管名单，运营可改
+      { path: '/player-blacklist', label: '播放器黑名单', icon: MonitorOff },
+      // 弹幕治理：弹幕列表/删除＋用户禁言
+      { path: '/danmaku-admin', label: '弹幕治理', icon: Ban },
+    ],
+  },
+  {
+    title: '商业与运营',
+    items: [
       { path: '/subscriptions', label: '订阅权益', icon: Crown },
       { path: '/goods', label: '订阅套餐', icon: Package },
       // 团队管理（2026-11-18 重建批 3）：购买制团队列表＋开通＋配置
@@ -131,7 +176,7 @@ const navGroups: NavGroup[] = [
     ],
   },
   {
-    title: '内容与交付',
+    title: '媒体与内容',
     items: [
       { path: '/emby', label: '媒体库', icon: Library },
       // 图片与顺序：媒体库页的支线（海报墙顺序与图片），新架构里回到导航
@@ -142,40 +187,36 @@ const navGroups: NavGroup[] = [
       { path: '/people', label: '人物管理', icon: Users },
       // 条目级的元数据（重刮 / 绑定 TMDB / 补全进度）
       { path: '/metadata-sources', label: '元数据来源', icon: Database },
-      // 字幕管理：已入库字幕轨（内嵌＋外挂）的只读盘点
-      { path: '/subtitles', label: '字幕管理', icon: Captions },
-      // 线路管理（2026-11-19）：播放线路的配额/用量按大类一页管完
-      { path: '/lines', label: '线路管理', icon: Gauge },
-      { path: '/servers', label: '服务器', icon: Server },
-      // 云盘账号（115 / GDrive）是服务器页的「存储账号」标签，不另占路由
-      { path: '/servers', label: '云盘账号', icon: HardDrive, to: '/servers?tab=storage', tab: 'storage' },
-      // 转存变体：转存副本登记/任务观测＋条目级手动转存与解绑
-      { path: '/transfer-variants', label: '转存变体', icon: Copy },
-      // 双盘审计台账在操作日志页的双盘审计标签（旧 /admin/audit 也跳到该标签）
-      { path: '/logs', label: '双盘审计', icon: ScrollText, to: '/logs?tab=audit', tab: 'audit' },
-      // 识别审查：自动刮削认不准（有候选没过置信线）的条目带证据排队，人工在这里处置
+      // 识别审查：自动刮削认不准（有候选没过置信线）的条目带证据排队
       { path: '/identify-review', label: '识别审查', icon: ListChecks },
       // 缺集清单：哪部剧缺哪几集、缺了多久、几个人在求补
       { path: '/missing-episodes', label: '缺集清单', icon: ListChecks },
-      { path: '/tickets', label: '工单', icon: Ticket },
-      { path: '/media-seek', label: '求片管理', icon: MessageSquareDashed },
+      // 字幕管理：已入库字幕轨（内嵌＋外挂）的只读盘点
+      { path: '/subtitles', label: '字幕管理', icon: Captions },
+      // 转存变体：转存副本登记/任务观测＋条目级手动转存与解绑
+      { path: '/transfer-variants', label: '转存变体', icon: Copy },
       // 追剧订阅管理：全站追剧订阅列表＋管理员代取消
       { path: '/series-follows', label: '追剧订阅', icon: Clapperboard },
+      // 一起看管理：活房间观测 + 强制关房（写审计）
+      { path: '/watch-together', label: '一起看管理', icon: MonitorPlay },
+      // 热搜管理：热搜榜置顶/下榜/删词
+      { path: '/search-hot', label: '热搜管理', icon: Flame },
+      // 双盘审计台账在操作日志页的双盘审计标签（旧 /admin/audit 也跳到该标签）
+      { path: '/logs', label: '双盘审计', icon: ScrollText, to: '/logs?tab=audit', tab: 'audit' },
     ],
   },
   {
-    title: '平台管理',
+    title: '系统与节点',
     items: [
-      // 系统健康：服务健康＋健康总览合并为一页，导航只留一个入口
-      { path: '/health', label: '系统健康', icon: Activity },
-      // 4K 探针结果：真机探针回传记录只读查看
-      { path: '/probe-4k', label: '4K 探针结果', icon: Gauge },
-      // 任务总览：所有后台任务一页看完（状态/进度/开关）
-      { path: '/tasks', label: '后台任务', icon: ListChecks },
+      { path: '/servers', label: '服务器', icon: Server },
+      // 云盘账号（115 / GDrive）是服务器页的「存储账号」标签，不另占路由
+      { path: '/servers', label: '云盘账号', icon: HardDrive, to: '/servers?tab=storage', tab: 'storage' },
+      // 线路管理（2026-11-19）：播放线路的配额/用量按大类一页管完
+      { path: '/lines', label: '线路管理', icon: Gauge },
+      // 操作日志：页内含「双盘审计」标签（双盘审计入口在媒体与内容组）
+      { path: '/logs', label: '操作日志', icon: ScrollText },
       { path: '/settings', label: '系统设置', icon: Settings, superOnly: true },
       { path: '/admins', label: '管理员与权限', icon: UserCog, superOnly: true },
-      // 操作日志：页内含「双盘审计」标签（双盘审计入口在内容与交付组）
-      { path: '/logs', label: '操作日志', icon: ScrollText },
       { path: '/api-keys', label: 'API Key', icon: KeyRound, superOnly: true },
       { path: '/plugins', label: '插件管理', icon: Puzzle },
       { path: '/announcements', label: '公告管理', icon: Megaphone },
@@ -183,22 +224,6 @@ const navGroups: NavGroup[] = [
       { path: '/landing-content', label: '官网内容', icon: MonitorSmartphone },
       // 客户端能做什么（转码 / 清晰度 / 准入 / 下载与设备）
       { path: '/client-policy', label: '客户端策略', icon: MonitorCog, superOnly: true },
-      // —— 守卫 / 治理类页面（防共享、拦截、黑名单、举报停权与内容治理）：
-      // 按设计稿三组结构并入本组尾部，不单列一组 ——
-      // 防共享：跨城市轨迹 + 同播检测。默认关闭，但「处置」档会停用账号 → 仅超管可改
-      { path: '/share-guard', label: '防共享', icon: ShieldAlert, superOnly: true },
-      // 访问拦截：UA 关键词 + IP 归属地。默认全关，但一旦打开就直接影响所有人能否访问 → 仅超管可改
-      { path: '/access-guard', label: '访问拦截', icon: Ban, superOnly: true },
-      // 播放器登录黑名单：命中的播放器在客户端登录环节被拒。后端未收超管名单，运营可改，故不标 superOnly
-      { path: '/player-blacklist', label: '播放器黑名单', icon: MonitorOff },
-      // 等级治理：举报终审队列 + 治理停权（冻结/举报/停权/可见性四个子页在本页标签里）
-      { path: '/governance', label: '举报与停权', icon: Flag },
-      // 一起看管理：活房间观测 + 强制关房（写审计）
-      { path: '/watch-together', label: '一起看管理', icon: MonitorPlay },
-      // 热搜管理：热搜榜置顶/下榜/删词
-      { path: '/search-hot', label: '热搜管理', icon: Flame },
-      // 弹幕治理：弹幕列表/删除＋用户禁言
-      { path: '/danmaku-admin', label: '弹幕治理', icon: Ban },
     ],
   },
 ]
@@ -269,6 +294,12 @@ async function loadQueueCount() {
 // ==================== 当前页与面包屑 ====================
 
 const pageTitle = computed(() => (route.meta.title as string) || '管理后台')
+
+/** 当前页所属分区（面包屑的上一级）：与侧栏、命令面板同源，不维护第二份 */
+const activeGroupTitle = computed(() => {
+  if (navItems(directItems).some(isItemActive)) return navGroups[0]?.title || ''
+  return navGroups.find((g) => navItems(g.items).some(isItemActive))?.title || ''
+})
 
 /**
  * 当前路由的「规范路径」：别名按命中的路由记录取声明的 path，
@@ -361,6 +392,7 @@ const pageCommands = computed<PaletteItem[]>(() => {
 
 const actionCommands = computed<PaletteItem[]>(() => [
   { id: 'act-refresh', label: '刷新当前页', group: '操作', icon: RefreshCw, hint: '重新加载整页' },
+  { id: 'act-theme', label: '切换外观', group: '操作', icon: Sun, hint: isDarkTheme.value ? '深色 → 浅色' : '浅色 → 深色' },
   { id: 'act-password', label: '修改密码', group: '操作', icon: KeyRound, hint: '当前管理员账号' },
   { id: 'act-magic', label: '免登录链接', group: '操作', icon: Link2, hint: '当前管理员账号' },
   { id: 'act-logout', label: '退出登录', group: '操作', icon: LogOut, hint: '清掉本地会话', danger: true },
@@ -370,6 +402,7 @@ const actionCommands = computed<PaletteItem[]>(() => [
 /** 动作命令统一走一张表 → 实际执行；`act-danger` 走深链（给 useQueryFilter 接住） */
 function actionRun(id: string): () => void {
   if (id === 'act-refresh') return refreshPage
+  if (id === 'act-theme') return toggleTheme
   if (id === 'act-password') return openPwdDialog
   if (id === 'act-magic') return openMagicDialog
   if (id === 'act-danger') return () => router.push({ name: 'Settings', query: { tab: 'danger' } })
@@ -633,16 +666,20 @@ onUnmounted(() => {
           </RouterLink>
         </div>
 
-        <!-- 可折叠分组（默认展开，+/− 切换） -->
+        <!-- 可折叠分区（默认展开，+/− 切换，组头标出条目数） -->
         <section v-for="group in navGroups" :key="group.title" class="sd-group">
           <button
             type="button"
             class="sd-group-head"
             :aria-expanded="isGroupOpen(group)"
+            :aria-label="`${group.title}（${navItems(group.items).length} 个页面）`"
             @click="toggleGroup(group)"
           >
-            <span>{{ group.title }}</span>
-            <span class="sd-group-sign">{{ isGroupOpen(group) ? '−' : '+' }}</span>
+            <span class="sd-group-name">{{ group.title }}</span>
+            <span class="sd-group-count">{{ navItems(group.items).length }}</span>
+            <span class="sd-group-sign" :class="{ 'is-closed': !isGroupOpen(group) }" aria-hidden="true">
+              <ChevronDown :size="13" />
+            </span>
           </button>
           <div v-show="isGroupOpen(group)" class="sd-nav">
             <RouterLink
@@ -707,7 +744,11 @@ onUnmounted(() => {
           <button class="sd-iconbtn sd-mobile-toggle" aria-label="打开导航菜单" @click="drawerOpen = true">
             <Menu />
           </button>
-          <span>工作台　/　<strong>{{ pageTitle }}</strong></span>
+          <template v-if="activeGroupTitle">
+            <span class="sd-crumb-group">{{ activeGroupTitle }}</span>
+            <span class="sd-crumb-sep" aria-hidden="true">/</span>
+          </template>
+          <strong>{{ pageTitle }}</strong>
         </div>
         <div class="sd-top-actions">
           <!-- 命令搜索：点开既有命令面板（⌘K / Ctrl+K 同效） -->
@@ -717,8 +758,19 @@ onUnmounted(() => {
             aria-label="命令搜索"
             @click="paletteOpen = true; closeDrawer()"
           >
-            <span>⌘ K</span>
-            <span>搜索页面或操作</span>
+            <span class="sd-kbd-icon"><Search /></span>
+            <span class="sd-kbd-label">搜索页面或操作</span>
+            <kbd class="sd-kbd-keys">⌘K</kbd>
+          </button>
+          <!-- 外观切换：深色 obsidian ↔ 浅色 alabaster（默认深色不变） -->
+          <button
+            class="sd-iconbtn"
+            :title="themeToggleHint"
+            :aria-label="themeToggleHint"
+            @click="toggleTheme"
+          >
+            <Sun v-if="isDarkTheme" />
+            <Moon v-else />
           </button>
         </div>
       </header>

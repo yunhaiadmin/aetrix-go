@@ -168,7 +168,7 @@ async function restoreDefault() {
 <template>
   <div class="admin-page player-blacklist">
     <PageHeader
-      eyebrow="安全与准入"
+      eyebrow="用户与风控"
       title="播放器黑名单"
       description="命中的播放器在客户端登录时被拒（403）。只拦登录，不影响已登录的会话与网页端。"
     >
@@ -365,7 +365,7 @@ async function restoreDefault() {
 .pb-rule {
   padding-bottom: 16px;
   margin-bottom: 16px;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
 }
 .pb-rule-head {
   display: flex;

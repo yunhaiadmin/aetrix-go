@@ -215,7 +215,7 @@ async function submitDecision() {
 <template>
   <div>
     <PageHeader
-      eyebrow="内容"
+      eyebrow="用户与风控"
       title="举报终审"
       description="复核员投票达标后举报进入终审队列，由管理员受理或驳回；受理不会自动处理求片本身，驳回会计入举报人的恶意举报计数。"
     >
@@ -448,7 +448,7 @@ async function submitDecision() {
 }
 .vote-time { margin-left: auto; }
 
-.decide-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid #252831; }
+.decide-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--au-border); }
 .decide-box :deep(.el-radio-group) { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin: 8px 0; line-height: 1.6; }
 .decide-actions { display: flex; justify-content: flex-end; margin-top: 10px; }

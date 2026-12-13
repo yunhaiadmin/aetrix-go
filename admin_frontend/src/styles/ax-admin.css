@@ -1,255 +1,294 @@
 /* ============================================================
-   ax 换皮管理后台皮肤（批 2 办事面）——《Aetrix × 参考站 设计说明书 v1》第 2.9 节 / 对照表行 16–17
-   真源：~/workspace/reports/aetrix-参考站-design-spec-20261113.md
+   Aetrix Console —— 管理端视觉层（令牌 + 外壳 + 共享组件）
 
-   做法：只重映射 aurora.css 的 --au-* 令牌（深 / 浅两档）＋在 .admin-layout 作用域内
-   写壳与表格模具，不改任何页面标记、不改路由与业务逻辑。
-   - 暗房琥珀皮作废：主色琥珀 #e8a84a/#b9802f → ax 链接蓝 #2563eb；衬线展示字
-     --au-font-serif → 无衬线栈（全站标题不再用宋体）；暖黑/奶油纸底 → ax 深色
-     #050505/#0d0d0d 与浅色 #f8f8f8/#ffffff。
-   - Element Plus 主题（element-plus-theme.css）只消费 --au-*，令牌一换即跟随；
-     其硬编码的 --el-color-primary-rgb（琥珀）在此处一并覆盖为蓝。
-   - 引入顺序：main.ts 里在 ax-tokens.css 之后引入本文件；令牌检查脚本
-     scripts/check_frontend_tokens.py 的 MAIN_CSS_ALLOWLIST 已登记本文件。
-   - 特异性：壳与组件模具一律用三类选择器（如 .admin-layout .nav .nav-item），
-     稳压 Layout/DataTable/FilterBar 的 scoped 样式（两类 + 属性）。
-   - 批 0 地基（2026-11-18，后台重设计）：管全局底色 / 正文色 / 主色的重映射
-     不再写字面量，一律引 --ax-* 统一令牌（ax-tokens.css，用户端真源的逐字
-     副本）：深档引 --ax-d-*、浅档引 --ax-l-*、主色两档同引 --ax-l-link。
-     没有同值令牌的派生色（primary-strong/deep/soft 等 alpha 档、语义色、
-     阴影）暂留字面量，逐档对齐是后续批次的事。品牌自定义色仍由
-     composables/branding.ts 运行时注入覆盖 --au-primary 一族（能力保留），
-     没自定义时以本文件的令牌口径为准。
-   - 改版批 0（2026-11-29，管理端改版第 0 批）：卡片圆角 --au-r-lg 改指
-     --ax-radius-card（24px，见 :root 末尾）、弹窗标题 24px、按钮胶囊＋
-     三档高与关键 CTA 彩虹环见 element-plus-theme.css；骨架条只在
-     DataTable 去除（他页骨架各自批次处理）。
+   这一层管「长什么样」，页面只管「放什么」：
+   - 令牌：把 aurora.css 的 --au-* 一族重映射成管理端自己的两档配色
+     （默认 obsidian 深色 · html[data-theme='light'] 为 alabaster 浅色），
+     Element Plus（element-plus-theme.css）与全部页面都只消费 --au-*，
+     所以换令牌 = 全站换肤，页面零改动。
+   - 外壳：sd-shell / sd- 前缀的侧栏、顶栏、抽屉与基础组件（运营总览、
+     待处理队列、系统设置共用）。
+   - 历史说明见文件末尾「沿革」一节。
+
+   约束（CI 契约 scripts/check_frontend_tokens.py）：
+   - 遮罩双档 --modal-scrim-dark / --modal-scrim-light 与 --au-scrim 的改指、
+     弹层圆角只引 --ax-radius-modal、body 前缀的弹层兜底规则，原样保留；
+   - 本文件（壳层）font-size 不许出现分数值，字号一律走 --ax-fs-* 梯队
+     或整数值；
+   - ax-tokens.css（--ax-* 地基）是用户端真源的逐字副本，本文件只读不写。
    ============================================================ */
 
-/* ---------- 深色档（默认：html 无 data-theme 属性） ---------- */
+/* ==================== 一、令牌：obsidian（默认深色） ====================
+   底色是带一点冷调的丝绒黑（#0A0B0E），表面分三层：画布 → 卡片 → 抬升；
+   发丝线 1px，靠「表面差 + 发丝线」分层，阴影只给浮层用。
+   强调色一支：crisp cobalt（#8CA6FF 浅蓝，深底上做链接与主按钮，配深墨字）；
+   语义色只在「有状况」时出现：翡翠绿 / 琥珀 / 玫红 / 天蓝。 */
 :root {
-  --au-bg: var(--ax-d-bg);
-  --au-bg-soft: var(--ax-d-surface);
-  --au-surface: var(--ax-d-surface);
-  --au-surface-2: var(--ax-d-surface-2);
-  --au-surface-3: #1a1a1a;
-  --au-input-bg: var(--ax-d-surface-2);
-  --au-input-bg-focus: var(--ax-d-surface);
-  --au-input-border: var(--ax-d-border);
-  --au-overlay: rgba(5, 5, 5, 0.86);
+  color-scheme: dark;
+
+  /* ---- 表面 ---- */
+  --au-bg: #0a0b0e;
+  --au-bg-soft: #0e1015;
+  --au-surface: #14161c;
+  --au-surface-2: #1a1d25;
+  --au-surface-3: #232833;
+  --au-input-bg: #101218;
+  --au-input-bg-focus: #161a22;
+  --au-input-border: var(--au-border);
+  --au-overlay: rgba(10, 11, 14, 0.86);
   --au-overlay-soft: rgba(255, 255, 255, 0.08);
   --au-overlay-mid: rgba(255, 255, 255, 0.16);
   --au-overlay-strong: rgba(255, 255, 255, 0.3);
-  --au-overlay-menu: rgba(13, 13, 13, 0.98);
-  --au-chrome: rgba(5, 5, 5, 0.96);
-  /* 遮罩双档令牌（批 3 · 弹层面）：与用户端 modal-glass.css 的
-     --modal-scrim-dark/--modal-scrim-light 同名同值（逐字对齐，契约
-     脚本规则 7 兜底）。两档都是固定值、不随主题变；哪档生效由
-     --au-scrim 在深/浅两档块里分别改指决定。 */
+  --au-overlay-menu: rgba(20, 22, 28, 0.98);
+  --au-chrome: rgba(10, 11, 14, 0.82);
+  --au-grid-line: rgba(255, 255, 255, 0.05);
+  --au-track: #2a2f3b;
+
+  /* 遮罩双档令牌（批 3 · 弹层面）：与用户端 modal-glass.css 同名同值
+     （逐字对齐，契约脚本规则 7 兜底）。两档都是固定值、不随主题变；
+     哪档生效由 --au-scrim 在深/浅两档块里分别改指决定。 */
   --modal-scrim-dark: rgba(0, 0, 0, 0.45);
   --modal-scrim-light: rgba(247, 248, 250, 0.72);
   --au-scrim: var(--modal-scrim-dark);
-  --au-grid-line: rgba(255, 255, 255, 0.05);
-  --au-track: rgba(255, 255, 255, 0.1);
 
-  --au-text: var(--ax-d-text);
-  --au-text-2: var(--ax-d-text-2);
-  --au-text-3: var(--ax-d-text-3);
-  --au-text-4: #71717a;
+  /* ---- 文字 ---- */
+  --au-text: #f4f6fa;
+  --au-text-2: #c7ccd6;
+  --au-text-3: #939aa8;
+  --au-text-4: #7b8391;
 
-  --au-border: var(--ax-d-border);
-  --au-border-strong: var(--ax-d-chip-border);
-  --au-border-focus: rgba(37, 99, 235, 0.55);
+  /* ---- 发丝线 ---- */
+  --au-border: #232733;
+  --au-border-strong: #333948;
+  --au-border-focus: rgba(140, 166, 255, 0.55);
 
-  --au-primary: var(--ax-l-link);
-  --au-primary-strong: #1d4ed8;
-  --au-primary-deep: #1e40af;
-  --au-primary-soft: rgba(37, 99, 235, 0.12);
-  --au-primary-mid: rgba(37, 99, 235, 0.2);
-  --au-primary-border: rgba(37, 99, 235, 0.28);
+  /* ---- 主色：crisp cobalt ---- */
+  --au-primary: #8ca6ff;
+  --au-primary-strong: #a6baff;
+  --au-primary-deep: #6f8bf2;
+  --au-primary-soft: rgba(140, 166, 255, 0.12);
+  --au-primary-mid: rgba(140, 166, 255, 0.2);
+  --au-primary-border: rgba(140, 166, 255, 0.3);
   --au-primary-glow: transparent;
-  --au-on-primary: #ffffff;
+  --au-on-primary: #0a0b0e;
   --au-gradient: linear-gradient(var(--au-primary), var(--au-primary));
   --au-gradient-warm: linear-gradient(var(--au-primary), var(--au-primary));
 
-  --au-violet: #9ca3af;
-  --au-violet-soft: rgba(255, 255, 255, 0.06);
-  --au-pink: #2563eb;
+  /* 中性悬停底（名字是历史遗留，值是「一层薄薄的白」） */
+  --au-violet: #939aa8;
+  --au-violet-soft: rgba(255, 255, 255, 0.055);
+  --au-pink: var(--au-primary);
 
-  --au-success: #22c55e;
-  --au-success-soft: rgba(34, 197, 94, 0.12);
-  --au-success-border: rgba(34, 197, 94, 0.28);
-  --au-warning: #f59e0b;
-  --au-warning-soft: rgba(245, 158, 11, 0.12);
-  --au-warning-border: rgba(245, 158, 11, 0.28);
-  --au-on-warning: #111111;
-  --au-gold-a: #3b82f6;
-  --au-gold-b: #2563eb;
-  --au-gold-edge: #1d4ed8;
-  --au-danger: #ef4444;
-  --au-danger-soft: rgba(239, 68, 68, 0.12);
-  --au-danger-border: rgba(239, 68, 68, 0.28);
-  --au-info: #60a5fa;
-  --au-info-soft: rgba(96, 165, 250, 0.12);
-  --au-info-border: rgba(96, 165, 250, 0.28);
+  /* ---- 语义色（每种都带 soft 底 / border 描边） ---- */
+  --au-success: #62d6a0;
+  --au-success-soft: rgba(98, 214, 160, 0.12);
+  --au-success-border: rgba(98, 214, 160, 0.28);
+  --au-warning: #f2c078;
+  --au-warning-soft: rgba(242, 192, 120, 0.12);
+  --au-warning-border: rgba(242, 192, 120, 0.28);
+  --au-on-warning: #0a0b0e;
+  --au-gold-a: var(--au-primary);
+  --au-gold-b: var(--au-primary);
+  --au-gold-edge: var(--au-primary-deep);
+  --au-danger: #f5918f;
+  --au-danger-soft: rgba(245, 145, 143, 0.12);
+  --au-danger-border: rgba(245, 145, 143, 0.28);
+  --au-info: #7fc8f0;
+  --au-info-soft: rgba(127, 200, 240, 0.12);
+  --au-info-border: rgba(127, 200, 240, 0.28);
 
-  --au-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --au-shadow-2: 0 12px 32px rgba(0, 0, 0, 0.5);
-  --au-shadow-color: rgba(0, 0, 0, 0.45);
+  /* ---- 阴影 / 高光 ---- */
+  --au-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --au-shadow-2: 0 24px 48px -16px rgba(0, 0, 0, 0.7);
+  --au-shadow-color: rgba(0, 0, 0, 0.5);
   --au-shadow-text: 0 2px 12px rgba(0, 0, 0, 0.6);
-  --au-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --au-focus-ring: 0 0 0 3px rgba(37, 99, 235, 0.25);
-  --au-lift-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --au-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --au-focus-ring: 0 0 0 3px rgba(140, 166, 255, 0.28);
+  --au-lift-shadow: 0 12px 28px -14px rgba(0, 0, 0, 0.6);
+  /* 卡片静态的箱子影：深色档几乎不可见（靠发丝线分层），浅色档才真正托起卡片 */
+  --au-panel-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 
-  /* 衬线展示字作废：全站标题走无衬线栈（与 ax 一致） */
+  /* ---- 品牌标（侧栏首字块）：深底 + 冷蓝字，两档同值 ---- */
+  --au-brandmark-bg: #1b2c6b;
+  --au-brandmark-fg: #c9d8ff;
+
+  /* ---- 圆角阶梯 ---- */
+  --au-r-sm: 8px;
+  --au-r-md: 10px;
+  --au-r-lg: 14px;
+  --au-r-xl: 18px;
+  --au-r-full: 999px;
+
+  /* 衬线展示字作废：标题与正文同栈（与 ax 一致），中文不再出现宋体 */
   --au-font-serif: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
     'PingFang SC', 'Microsoft YaHei', sans-serif;
 
-  /* 左栏宽（说明书 2.9）：走统一令牌 --ax-sidebar-w（250px，与用户端同值）；
-     tokens.css 的旧值 240px 已同步钉死到同一令牌（批 0 收口 P8 双值） */
-  --sidebar-w: var(--ax-sidebar-w);
+  /* ---- 壳尺寸 ---- */
+  --sidebar-w: 248px;
+  --header-h: 60px;
 
-  /* 批 0（2026-11-29）：卡片圆角 16→24px。--au-r-lg 是全站卡片圆角令牌
-     （aurora.css 原值 16px），这里改指 --ax-radius-card（24px，用户端卡片
-     同值），一次改全站生效；弹窗/抽屉圆角仍走 --ax-radius-modal（见弹层
-     兜底一节），不受影响。 */
-  --au-r-lg: var(--ax-radius-card);
+  /* ---- Signal Desk 短名别名（Dashboard / Queue / DataTable 等在用） ---- */
+  --bg: var(--au-bg);
+  --side: var(--au-bg-soft);
+  --panel: var(--au-surface);
+  --line: var(--au-border);
+  --text: var(--au-text);
+  --muted: var(--au-text-3);
+  --dim: var(--au-text-4);
+  --blue: var(--au-primary);
+  --green: var(--au-success);
+  --amber: var(--au-warning);
+  --red: var(--au-danger);
 }
 
-/* Element Plus 硬编码的琥珀 RGB 一并覆盖（element-plus-theme.css 用 html:root，须同特异性后来居上） */
+/* Element Plus 硬编码的琥珀 RGB 一并覆盖（用主色 #8CA6FF = 140,166,255） */
 html:root {
-  --el-color-primary-rgb: 37, 99, 235;
+  --el-color-primary-rgb: 140, 166, 255;
 }
 
-/* ---------- 浅色档（管理后台主皮肤：html[data-theme='light']） ---------- */
+/* ==================== 二、令牌：alabaster（html[data-theme='light']） ====================
+   暖白纸底（#F8F7F4）+ 纯白卡片：靠「白卡片浮在暖白画布上」分层，
+   发丝线是暖灰（#E7E3DB），阴影极轻。主色换成更深的 cobalt（#2B4FD4），
+   白字压得住（对比度 6.6:1）；深色档那支浅蓝在白底上会糊成一片，不许复用。 */
 html[data-theme='light'] {
   color-scheme: light;
 
-  --au-bg: var(--ax-l-bg);
-  --au-bg-soft: var(--ax-l-input-bg);
-  --au-surface: var(--ax-l-surface);
-  --au-surface-2: var(--ax-l-input-bg);
-  --au-surface-3: var(--ax-l-seg-bg);
-  --au-input-bg: var(--ax-l-surface);
-  --au-input-bg-focus: var(--ax-l-surface);
-  --au-input-border: var(--ax-l-border);
-  --au-overlay: rgba(248, 248, 248, 0.9);
-  --au-overlay-soft: rgba(17, 17, 17, 0.08);
-  --au-overlay-mid: rgba(17, 17, 17, 0.16);
-  --au-overlay-strong: rgba(17, 17, 17, 0.3);
-  --au-overlay-menu: rgba(255, 255, 255, 0.98);
-  --au-chrome: rgba(248, 248, 248, 0.96);
+  --au-bg: #f8f7f4;
+  --au-bg-soft: #f1efea;
+  --au-surface: #ffffff;
+  --au-surface-2: #f6f4f0;
+  --au-surface-3: #edeae3;
+  --au-input-bg: #ffffff;
+  --au-input-bg-focus: #ffffff;
+  --au-input-border: var(--au-border);
+  --au-overlay: rgba(248, 247, 244, 0.9);
+  --au-overlay-soft: rgba(22, 24, 29, 0.08);
+  --au-overlay-mid: rgba(22, 24, 29, 0.16);
+  --au-overlay-strong: rgba(22, 24, 29, 0.3);
+  --au-overlay-menu: rgba(255, 255, 255, 0.99);
+  --au-chrome: rgba(248, 247, 244, 0.82);
+  --au-grid-line: rgba(22, 24, 29, 0.05);
+  --au-track: rgba(22, 24, 29, 0.1);
+
   --au-scrim: var(--modal-scrim-light);
-  --au-grid-line: rgba(17, 17, 17, 0.05);
-  --au-track: rgba(17, 17, 17, 0.1);
 
-  --au-text: var(--ax-l-text);
-  --au-text-2: var(--ax-l-text-2);
-  --au-text-3: var(--ax-l-text-3);
-  --au-text-4: var(--ax-l-text-3);
+  --au-text: #16181d;
+  --au-text-2: #3f444f;
+  --au-text-3: #606877;
+  --au-text-4: #868c99;
 
-  --au-border: var(--ax-l-border);
-  --au-border-strong: #d4d4d4;
-  --au-border-focus: rgba(37, 99, 235, 0.35);
+  --au-border: #e7e3db;
+  --au-border-strong: #d5d0c5;
+  --au-border-focus: rgba(43, 79, 212, 0.4);
 
-  --au-primary: var(--ax-l-link);
-  --au-primary-strong: #1d4ed8;
-  --au-primary-deep: #1e40af;
-  --au-primary-soft: rgba(37, 99, 235, 0.08);
-  --au-primary-mid: rgba(37, 99, 235, 0.16);
-  --au-primary-border: rgba(37, 99, 235, 0.28);
+  --au-primary: #2b4fd4;
+  --au-primary-strong: #1f3fba;
+  --au-primary-deep: #17339b;
+  --au-primary-soft: rgba(43, 79, 212, 0.07);
+  --au-primary-mid: rgba(43, 79, 212, 0.13);
+  --au-primary-border: rgba(43, 79, 212, 0.22);
   --au-on-primary: #ffffff;
 
-  --au-violet: #6b7280;
-  --au-violet-soft: rgba(17, 17, 17, 0.05);
+  --au-violet: #606877;
+  --au-violet-soft: rgba(22, 24, 29, 0.045);
 
-  --au-success: #16a34a;
-  --au-success-soft: rgba(22, 163, 74, 0.08);
-  --au-success-border: rgba(22, 163, 74, 0.28);
-  --au-warning: #d97706;
-  --au-warning-soft: rgba(217, 119, 6, 0.08);
-  --au-warning-border: rgba(217, 119, 6, 0.28);
+  --au-success: #157a4c;
+  --au-success-soft: rgba(21, 122, 76, 0.09);
+  --au-success-border: rgba(21, 122, 76, 0.22);
+  --au-warning: #9b5a04;
+  --au-warning-soft: rgba(155, 90, 4, 0.09);
+  --au-warning-border: rgba(155, 90, 4, 0.22);
   --au-on-warning: #ffffff;
-  --au-gold-a: #3b82f6;
-  --au-gold-b: #2563eb;
-  --au-gold-edge: #1d4ed8;
-  --au-danger: #dc2626;
-  --au-danger-soft: rgba(220, 38, 38, 0.08);
-  --au-danger-border: rgba(220, 38, 38, 0.28);
-  --au-info: #2563eb;
-  --au-info-soft: rgba(37, 99, 235, 0.08);
-  --au-info-border: rgba(37, 99, 235, 0.28);
+  --au-danger: #c0362c;
+  --au-danger-soft: rgba(192, 54, 44, 0.08);
+  --au-danger-border: rgba(192, 54, 44, 0.22);
+  --au-info: #2a66c4;
+  --au-info-soft: rgba(42, 102, 196, 0.08);
+  --au-info-border: rgba(42, 102, 196, 0.22);
 
-  --au-shadow-1: 0 1px 2px rgba(17, 17, 17, 0.06);
-  --au-shadow-2: 0 12px 32px rgba(17, 17, 17, 0.12);
-  --au-shadow-color: rgba(17, 17, 17, 0.14);
-  --au-shadow-text: 0 2px 12px rgba(17, 17, 17, 0.35);
-  --au-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.55);
-  --au-focus-ring: 0 0 0 3px rgba(37, 99, 235, 0.18);
-  --au-lift-shadow: 0 8px 24px rgba(17, 17, 17, 0.1);
+  --au-shadow-1: 0 1px 2px rgba(24, 22, 18, 0.06);
+  --au-shadow-2: 0 24px 48px -20px rgba(24, 22, 18, 0.28);
+  --au-shadow-color: rgba(24, 22, 18, 0.16);
+  --au-shadow-text: 0 2px 12px rgba(24, 22, 18, 0.28);
+  --au-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --au-focus-ring: 0 0 0 3px rgba(43, 79, 212, 0.16);
+  --au-lift-shadow: 0 12px 28px -16px rgba(24, 22, 18, 0.2);
+  --au-panel-shadow: 0 1px 2px rgba(24, 22, 18, 0.04), 0 12px 24px -22px rgba(24, 22, 18, 0.22);
+
+  /* 浅色档的侧栏比画布深半档，白卡片才有地方「浮」起来 */
+  --side: var(--au-bg-soft);
 }
 
-/* ==================== 管理后台外壳模具 ==================== */
-/* 旧壳模具（.sidebar / .nav-item / .topbar-title / .main .content 等）已随
-   新壳（sd-shell）退场：标记层零命中，本批删除，不留死样式。壳的样式一律
-   走文件后段的 sd- 段。 */
+/* 主色 rgb 三元组：浅色档是深 cobalt #2B4FD4 = 43,79,212 */
+html[data-theme='light'] {
+  --el-color-primary-rgb: 43, 79, 212;
+}
 
-/* ==================== 表格模具（设计稿口径：10px 表格、行分隔 #252831） ==================== */
+/* ==================== 三、表格模具 ====================
+   表格只做「减噪」：去掉表头底色与斑马纹，靠 1px 横线分行，
+   表头是 11px 小字（字距略开），数字列走等宽数字。 */
 .admin-layout .el-table {
-  font-size: 10px;
+  font-size: var(--ax-fs-aux-sm);
   --el-table-header-bg-color: transparent;
-  --el-table-header-text-color: var(--au-text-2);
-  --el-table-text-color: var(--au-text);
-  --el-table-border-color: #252831;
-  --el-table-row-hover-bg-color: var(--au-bg-soft);
+  --el-table-header-text-color: var(--au-text-3);
+  --el-table-text-color: var(--au-text-2);
+  --el-table-border-color: var(--au-border);
+  --el-table-row-hover-bg-color: var(--au-violet-soft);
+  --el-table-current-row-bg-color: var(--au-primary-soft);
 }
-.admin-layout .el-table th.el-table__cell {
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--dim);
-}
-.admin-layout .el-table td.el-table__cell {
-  /* 10px 正文＋9px 5px 内边距（设计稿 td 口径） */
-  padding: 9px 5px;
-}
-/* DataTable 手机卡片：圆角 13px、标题 11px/600（设计稿平面口径） */
-.admin-layout .dt-wrap .dt-card { border-radius: 13px; }
-.admin-layout .dt-wrap .dt-title { font-size: 11px; font-weight: 600; }
 
-/* ==================== 筛选栏模具（FilterBar：控件 40px 高、输入框 8px 圆角、查询钮胶囊、chip 20px） ==================== */
+.admin-layout .el-table th.el-table__cell {
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--au-text-3);
+  padding: 6px 8px;
+}
+
+.admin-layout .el-table td.el-table__cell {
+  padding: 10px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-layout .el-table .cell {
+  line-height: 1.5;
+}
+
+/* DataTable 手机卡片：圆角与标题跟卡片一致 */
+.admin-layout .dt-wrap .dt-card { border-radius: var(--au-r-lg); }
+.admin-layout .dt-wrap .dt-title { font-size: var(--ax-fs-aux); font-weight: 600; }
+
+/* ==================== 四、筛选栏模具（FilterBar） ====================
+   控件 38px 高、10px 圆角、查询钮胶囊 —— 与 Element Plus 主题层同口径，
+   只在筛选条里收紧一点高度。 */
 .admin-layout .au-filterbar .el-input__wrapper,
 .admin-layout .au-filterbar .el-select .el-input__wrapper {
-  min-height: 40px;
-  border-radius: 8px;
+  min-height: 38px;
+  border-radius: var(--au-r-md);
 }
 .admin-layout .au-filterbar .fb-query {
-  height: 40px;
+  height: 38px;
   border-radius: var(--ax-radius-pill);
 }
-.admin-layout .au-filterbar .fb-chip { border-radius: 20px; }
+.admin-layout .au-filterbar .fb-chip { border-radius: var(--ax-radius-pill); }
 
-/* ==================== 弹窗模具（说明书 2.7：圆角引 --ax-radius-modal＝24px；
-   批 0：标题 24px/700、内边距 32px 与 element-plus-theme.css 的弹窗规则同口径） ==================== */
+/* ==================== 五、弹窗模具 ==================== */
 .admin-layout .el-dialog { border-radius: var(--ax-radius-modal); }
 .admin-layout .el-dialog__title {
   font-size: var(--ax-fs-h3);
   font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
-/* ==================== 弹层口径兜底（批 3 · 弹层面） ====================
+/* ==================== 六、弹层口径兜底（批 3 · 弹层面，契约不许删） ====================
    为什么要这一节：EP 组件 CSS 有两条后入级联的通道——懒加载路由 chunk
    （el-dialog/el-drawer 的样式随页面 chunk 后加载）与 main.ts 手动引的
    函数式样式（ElMessageBox）。同特异性下后入者胜，element-plus-theme.css
-   里 .el-overlay / .el-message-box 的主题规则会被 EP 原厂规则压过：改前
-   实测遮罩实为 --el-overlay-color-lighter（--au-overlay-soft，8% 白纱）、
-   确认框圆角实为 EP 默认 4px（量测见 reports/admin-batch3-shots）。
+   里 .el-overlay / .el-message-box 的主题规则会被 EP 原厂规则压过。
    本节用 body 前缀把特异性抬到 (0,1,1)，保证弹层口径在任何引入顺序下
-   都由主题层说了算。遮罩消费 --au-scrim（已改指双档令牌，见文件头两档
-   令牌块）；圆角统一 --ax-radius-modal（24px，与用户端弹窗同值）：
-   dialog 与确认框全角、抽屉只圆自由角（btt/ttb），rtl/ltr 贴边两角
-   保持方角（贴边圆角会露出遮罩缺口，与用户端抽屉形态不同，不强行对齐）。
-   ElMessage（toast）无遮罩，面板底 --au-overlay-menu、圆角 --au-r-md
-   本就是令牌（element-plus-theme.css 第 9 节），不在本节重复声明。 */
+   都由主题层说了算。遮罩消费 --au-scrim（已改指双档令牌）；圆角统一
+   --ax-radius-modal（24px，与用户端弹窗同值）：dialog 与确认框全角、
+   抽屉只圆自由角（btt/ttb），贴边两角保持方角（贴边圆角会露出遮罩缺口）。 */
 body .el-overlay { background-color: var(--au-scrim); }
 body .el-dialog {
   --el-dialog-border-radius: var(--ax-radius-modal);
@@ -263,198 +302,19 @@ body .el-drawer.btt { border-radius: var(--ax-radius-modal) var(--ax-radius-moda
 body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-modal); }
 
 /* ============================================================
-   Signal Desk 改版批 1（2026-12-07）：设计稿令牌 + 新壳 + 基础组件
+   七、外壳（sd-shell）
    ------------------------------------------------------------
-   - 设计稿是深色单主题：本节把稿子的 CSS 变量（--bg / --side /
-     --panel / --line / --text / --muted / --dim / --blue / --green /
-     --amber / --red）落为全站令牌，并把 --au-* 一族在深 / 浅两档
-     同值改指到这套调色——html 上残留 data-theme='light' 时观感
-     与深色档完全一致，管理端不再分深浅。
-   - --au-scrim 与遮罩双令牌不在本节动（批 3 契约原样保留）。
-   - 品牌自定义色仍由 composables/branding.ts 运行时注入覆盖
-     --au-primary 一族（能力保留）。
-   - 壳与基础组件一律 sd- 前缀，与旧壳模具（.sidebar / .nav-item
-     等类名）互不命中；旧模具随后续批次逐页收编时再退场。
+   左侧栏：品牌区 + 五个分区（默认展开，+/− 折叠并记 localStorage）
+   + 管理员卡贴底；≤940px 收窄、≤650px 变抽屉。顶栏 60px：面包屑 +
+   命令搜索 + 外观切换。内容区最大 1240px。
    ============================================================ */
-
-/* ---------- 设计稿令牌（深色档） ---------- */
-:root {
-  color-scheme: dark;
-
-  --bg: #101114;
-  --side: #121317;
-  --panel: #17191e;
-  --line: #292c35;
-  --text: #f0f1f4;
-  --muted: #989daa;
-  --dim: #777d89;
-  --blue: #8eb4ff;
-  --green: #73d4a0;
-  --amber: #f0bc68;
-  --red: #f18888;
-
-  --au-bg: #101114;
-  --au-bg-soft: #121317;
-  --au-surface: #17191e;
-  --au-surface-2: #1b1d23;
-  --au-surface-3: #20232b;
-  --au-input-bg: #1b1d23;
-  --au-input-bg-focus: #17191e;
-  --au-input-border: #292c35;
-  --au-overlay: rgba(16, 17, 20, 0.86);
-  --au-overlay-soft: rgba(255, 255, 255, 0.08);
-  --au-overlay-mid: rgba(255, 255, 255, 0.16);
-  --au-overlay-strong: rgba(255, 255, 255, 0.3);
-  --au-overlay-menu: rgba(23, 25, 30, 0.98);
-  --au-chrome: rgba(16, 17, 20, 0.96);
-  --au-grid-line: rgba(255, 255, 255, 0.05);
-  --au-track: #2c3038;
-
-  --au-text: #f0f1f4;
-  --au-text-2: #c6c9d1;
-  --au-text-3: #989daa;
-  --au-text-4: #777d89;
-
-  --au-border: #292c35;
-  --au-border-strong: #3a3e49;
-  --au-border-focus: rgba(142, 180, 255, 0.55);
-
-  --au-primary: #8eb4ff;
-  --au-primary-strong: #7ba7f7;
-  --au-primary-deep: #6490e0;
-  --au-primary-soft: rgba(142, 180, 255, 0.12);
-  --au-primary-mid: rgba(142, 180, 255, 0.2);
-  --au-primary-border: rgba(142, 180, 255, 0.28);
-  --au-primary-glow: transparent;
-  --au-on-primary: #101114;
-  --au-gradient: linear-gradient(var(--au-primary), var(--au-primary));
-  --au-gradient-warm: linear-gradient(var(--au-primary), var(--au-primary));
-
-  --au-violet: #989daa;
-  --au-violet-soft: rgba(255, 255, 255, 0.06);
-  --au-pink: #8eb4ff;
-
-  --au-success: #73d4a0;
-  --au-success-soft: rgba(115, 212, 160, 0.12);
-  --au-success-border: rgba(115, 212, 160, 0.28);
-  --au-warning: #f0bc68;
-  --au-warning-soft: rgba(240, 188, 104, 0.12);
-  --au-warning-border: rgba(240, 188, 104, 0.28);
-  --au-on-warning: #101114;
-  --au-gold-a: #8eb4ff;
-  --au-gold-b: #8eb4ff;
-  --au-gold-edge: #6490e0;
-  --au-danger: #f18888;
-  --au-danger-soft: rgba(241, 136, 136, 0.12);
-  --au-danger-border: rgba(241, 136, 136, 0.28);
-  --au-info: #8eb4ff;
-  --au-info-soft: rgba(142, 180, 255, 0.12);
-  --au-info-border: rgba(142, 180, 255, 0.28);
-
-  --au-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --au-shadow-2: 0 12px 32px rgba(0, 0, 0, 0.5);
-  --au-shadow-color: rgba(0, 0, 0, 0.45);
-  --au-shadow-text: 0 2px 12px rgba(0, 0, 0, 0.6);
-  --au-card-highlight: none;
-  --au-focus-ring: 0 0 0 3px rgba(142, 180, 255, 0.25);
-  --au-lift-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-
-  /* 面板圆角：设计稿 13px（弹窗/抽屉仍走 --ax-radius-modal，不受影响） */
-  --au-r-lg: 13px;
-
-  /* 壳尺寸：侧栏 238px、顶栏 58px（设计稿定版） */
-  --sidebar-w: 238px;
-  --header-h: 58px;
-}
-
-/* ---------- 设计稿令牌（浅色档同值：单主题，不再分深浅） ---------- */
-html[data-theme='light'] {
-  color-scheme: dark;
-
-  --au-bg: #101114;
-  --au-bg-soft: #121317;
-  --au-surface: #17191e;
-  --au-surface-2: #1b1d23;
-  --au-surface-3: #20232b;
-  --au-input-bg: #1b1d23;
-  --au-input-bg-focus: #17191e;
-  --au-input-border: #292c35;
-  --au-overlay: rgba(16, 17, 20, 0.86);
-  --au-overlay-soft: rgba(255, 255, 255, 0.08);
-  --au-overlay-mid: rgba(255, 255, 255, 0.16);
-  --au-overlay-strong: rgba(255, 255, 255, 0.3);
-  --au-overlay-menu: rgba(23, 25, 30, 0.98);
-  --au-chrome: rgba(16, 17, 20, 0.96);
-  --au-grid-line: rgba(255, 255, 255, 0.05);
-  --au-track: #2c3038;
-
-  --au-text: #f0f1f4;
-  --au-text-2: #c6c9d1;
-  --au-text-3: #989daa;
-  --au-text-4: #777d89;
-
-  --au-border: #292c35;
-  --au-border-strong: #3a3e49;
-  --au-border-focus: rgba(142, 180, 255, 0.55);
-
-  --au-primary: #8eb4ff;
-  --au-primary-strong: #7ba7f7;
-  --au-primary-deep: #6490e0;
-  --au-primary-soft: rgba(142, 180, 255, 0.12);
-  --au-primary-mid: rgba(142, 180, 255, 0.2);
-  --au-primary-border: rgba(142, 180, 255, 0.28);
-  --au-primary-glow: transparent;
-  --au-on-primary: #101114;
-  --au-gradient: linear-gradient(var(--au-primary), var(--au-primary));
-  --au-gradient-warm: linear-gradient(var(--au-primary), var(--au-primary));
-
-  --au-violet: #989daa;
-  --au-violet-soft: rgba(255, 255, 255, 0.06);
-  --au-pink: #8eb4ff;
-
-  --au-success: #73d4a0;
-  --au-success-soft: rgba(115, 212, 160, 0.12);
-  --au-success-border: rgba(115, 212, 160, 0.28);
-  --au-warning: #f0bc68;
-  --au-warning-soft: rgba(240, 188, 104, 0.12);
-  --au-warning-border: rgba(240, 188, 104, 0.28);
-  --au-on-warning: #101114;
-  --au-gold-a: #8eb4ff;
-  --au-gold-b: #8eb4ff;
-  --au-gold-edge: #6490e0;
-  --au-danger: #f18888;
-  --au-danger-soft: rgba(241, 136, 136, 0.12);
-  --au-danger-border: rgba(241, 136, 136, 0.28);
-  --au-info: #8eb4ff;
-  --au-info-soft: rgba(142, 180, 255, 0.12);
-  --au-info-border: rgba(142, 180, 255, 0.28);
-
-  --au-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --au-shadow-2: 0 12px 32px rgba(0, 0, 0, 0.5);
-  --au-shadow-color: rgba(0, 0, 0, 0.45);
-  --au-shadow-text: 0 2px 12px rgba(0, 0, 0, 0.6);
-  --au-card-highlight: none;
-  --au-focus-ring: 0 0 0 3px rgba(142, 180, 255, 0.25);
-  --au-lift-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-
-  --au-r-lg: 13px;
-  --sidebar-w: 238px;
-  --header-h: 58px;
-}
-
-/* Element Plus 硬编码 RGB 同步新主色（与上方 html:root 同特异性、后入胜出） */
-html:root {
-  --el-color-primary-rgb: 142, 180, 255;
-}
-
-/* ==================== 新壳（sd-shell） ==================== */
 .sd-shell {
   min-height: 100vh;
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: 238px minmax(0, 1fr);
-  background: var(--bg);
-  color: var(--text);
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  background: var(--au-bg);
+  color: var(--au-text);
 }
 
 .sd-aside {
@@ -462,33 +322,48 @@ html:root {
   height: 100dvh;
   position: sticky;
   top: 0;
-  overflow: auto;
+  /* 侧栏自己不动：品牌区钉在顶部、管理员卡钉在底部，中间那段导航单独滚 */
+  overflow: hidden;
   background: var(--side);
-  border-right: 1px solid var(--line);
-  padding: 22px 14px 16px;
+  border-right: 1px solid var(--au-border);
+  padding: 18px 12px 14px;
   display: flex;
   flex-direction: column;
+}
+
+/* 导航滚动区：46 个入口都在这里面滚，滚到底也不会把管理员卡顶掉 */
+.sd-aside > nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  scrollbar-width: thin;
 }
 
 .sd-brand {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 3px 8px 26px;
+  padding: 2px 6px 20px;
+  flex: none;
 }
 
+/* 品牌字块：深钴蓝底 + 冷蓝字；有 Logo 时铺满整块 */
 .sd-brandmark {
   width: 34px;
   height: 34px;
   flex: none;
-  border-radius: 11px;
-  background: #1a2a46;
-  color: var(--blue);
+  border-radius: var(--au-r-md);
+  background: var(--au-brandmark-bg);
+  color: var(--au-brandmark-fg);
   display: grid;
   place-items: center;
-  font-size: 15px;
+  font-size: var(--ax-fs-caption);
   font-weight: 800;
+  letter-spacing: 0.01em;
   overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .sd-brandmark img {
@@ -500,30 +375,31 @@ html:root {
 .sd-brand-text { min-width: 0; }
 
 .sd-brandname {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--text);
+  font-size: var(--ax-fs-lead);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--au-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .sd-brandmeta {
-  font-size: 10px;
-  color: var(--dim);
-  letter-spacing: 0.07em;
-  margin-top: 1px;
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  color: var(--au-text-4);
+  letter-spacing: 0.14em;
+  margin-top: 2px;
   white-space: nowrap;
 }
 
 .sd-close-nav {
   display: none;
   margin-left: auto;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--muted);
-  border-radius: 8px;
+  border: 1px solid var(--au-border);
+  background: var(--au-surface);
+  color: var(--au-text-3);
+  border-radius: var(--au-r-sm);
   width: 32px;
   height: 32px;
   cursor: pointer;
@@ -534,23 +410,38 @@ html:root {
 .sd-nav { display: grid; gap: 2px; }
 
 .sd-navlink {
-  min-height: 36px;
-  border-radius: 8px;
-  padding: 8px 10px;
+  position: relative;
+  min-height: 34px;
+  border-radius: var(--au-r-sm);
+  padding: 7px 10px;
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #a6aab5;
+  color: var(--au-text-2);
   text-decoration: none;
-  font-size: 12px;
+  font-size: var(--ax-fs-aux);
+  line-height: 1.35;
+  transition: background var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
 }
 
-.sd-navlink:hover { background: #1b1d23; color: var(--text); }
+@media (hover: hover) and (pointer: fine) {
+  .sd-navlink:hover {
+    background: var(--au-violet-soft);
+    color: var(--au-text);
+  }
+}
 
+/* 当前页：主色淡底下沉 + 左侧 2px 主色标；字重再抬一档 */
 .sd-navlink.active {
-  background: #20232b;
-  color: #f5f6f8;
-  box-shadow: inset 2px 0 var(--blue);
+  background: var(--au-primary-soft);
+  color: var(--au-text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--au-primary);
+}
+
+.sd-navlink:focus-visible {
+  outline: 2px solid var(--au-border-focus);
+  outline-offset: -2px;
 }
 
 .sd-ico {
@@ -558,12 +449,13 @@ html:root {
   flex: none;
   display: grid;
   place-items: center;
-  color: #858b99;
+  color: var(--au-text-4);
+  transition: color var(--au-fast) var(--au-ease);
 }
 
-.sd-ico svg { width: 14px; height: 14px; }
+.sd-ico svg { width: 15px; height: 15px; }
 
-.sd-navlink.active .sd-ico { color: var(--blue); }
+.sd-navlink.active .sd-ico { color: var(--au-primary); }
 
 .sd-navlabel {
   flex: 1;
@@ -573,101 +465,218 @@ html:root {
   white-space: nowrap;
 }
 
+/* 待办角标：胶囊小数字，走主色（深色档浅蓝、浅色档深钴蓝都压得住底） */
 .sd-badge-num {
   margin-left: auto;
-  color: var(--amber);
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
+  flex: none;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--au-r-full);
+  background: var(--au-primary-soft);
+  border: 1px solid var(--au-primary-border);
+  color: var(--au-primary);
+  font-size: var(--ax-fs-micro);
+  font-weight: 650;
+  line-height: 1.5;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
-.sd-super-lock { color: #666c77; flex: none; display: grid; place-items: center; }
+.sd-super-lock {
+  color: var(--au-text-4);
+  flex: none;
+  display: grid;
+  place-items: center;
+}
 .sd-super-lock svg { width: 12px; height: 12px; }
 
-.sd-group { margin: 13px 0 5px; }
+.sd-group { margin: 12px 0 4px; }
 
+/* 分区标题：11px 小字 + 字距，右侧 +/− 与条目数 */
 .sd-group-head {
   width: 100%;
-  padding: 7px 9px;
-  color: var(--dim);
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--au-r-sm);
+  background: none;
+  color: var(--au-text-4);
   font-family: inherit;
-  font-size: 10px;
-  font-weight: 700;
+  font-size: var(--ax-fs-micro);
+  font-weight: 650;
   letter-spacing: 0.12em;
-  text-transform: uppercase;
   cursor: pointer;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: none;
-  border: 0;
+  gap: 6px;
   text-align: left;
+  transition: color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
 }
 
-.sd-group-sign { font-size: 13px; color: #666c77; }
+@media (hover: hover) and (pointer: fine) {
+  .sd-group-head:hover {
+    color: var(--au-text-2);
+    background: var(--au-violet-soft);
+  }
+}
 
-/* 管理员卡贴底：aside 是 flex 列，flex 子元素是下拉包裹层，
-   margin-top:auto 必须挂在包裹层上，挂在卡片本身不生效 */
-.sd-admin-dropdown { margin-top: auto; }
+.sd-group-name { flex: 1; min-width: 0; }
+
+.sd-group-count {
+  flex: none;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--au-r-full);
+  background: var(--au-violet-soft);
+  font-size: var(--ax-fs-micro);
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.7;
+  text-align: center;
+  color: var(--au-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sd-group-sign {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--au-text-4);
+  transition: transform var(--au-med) var(--au-ease), color var(--au-fast) var(--au-ease);
+}
+
+.sd-group-sign.is-closed { transform: rotate(-90deg); }
+
+.sd-group-head:hover .sd-group-sign { color: var(--au-text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-group-sign { transition: none; }
+}
+
+/* 管理员卡贴底：品牌区与导航滚区之外单独占一行，永远看得见 */
+.sd-admin-dropdown { margin-top: 0; padding-top: 10px; flex: none; }
 
 .sd-admin-card {
-  border-top: 1px solid var(--line);
-  padding: 14px 6px 0;
+  border-top: 1px solid var(--au-border);
+  padding: 12px 6px 2px;
   display: flex;
   align-items: center;
   gap: 9px;
+  border-radius: 0;
+  transition: background var(--au-fast) var(--au-ease);
 }
 
 .sd-avatar {
-  width: 31px;
-  height: 31px;
+  width: 30px;
+  height: 30px;
   flex: none;
   border-radius: 50%;
-  background: #272a31;
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
   display: grid;
   place-items: center;
-  color: #ccd0d8;
-  font-size: 11px;
+  color: var(--au-text-2);
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 600;
 }
 
-.sd-admin-name { font-size: 11px; font-weight: 600; color: var(--text); }
-.sd-admin-role { font-size: 10px; color: var(--dim); }
+.sd-admin-name { font-size: var(--ax-fs-aux-sm); font-weight: 600; color: var(--au-text); }
+.sd-admin-role { font-size: var(--ax-fs-micro); color: var(--au-text-4); margin-top: 1px; }
 
 .sd-main { min-width: 0; display: flex; flex-direction: column; }
 
+/* 顶栏：半透画布 + 背景模糊，滚动时内容从底下透过去（sticky） */
 .sd-topbar {
-  height: 58px;
+  height: var(--header-h);
   flex: none;
-  border-bottom: 1px solid var(--line);
-  padding: 0 30px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid var(--au-border);
+  background: var(--au-chrome);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  backdrop-filter: saturate(180%) blur(14px);
+  padding: 0 26px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  color: var(--muted);
-  font-size: 12px;
-  gap: 10px;
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux);
+  gap: 12px;
 }
 
-.sd-topbar strong { color: #e4e6eb; font-weight: 550; }
+.sd-crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--au-text-3);
+}
 
-.sd-crumb { display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
+.sd-crumb-group { color: var(--au-text-4); }
+.sd-crumb-sep { color: var(--au-text-4); opacity: 0.7; }
+.sd-crumb strong { color: var(--au-text); font-weight: 600; }
 
-.sd-top-actions { display: flex; align-items: center; gap: 10px; }
+.sd-top-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
 .sd-kbd,
 .sd-iconbtn {
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: #aeb3be;
-  border-radius: 8px;
-  padding: 6px 9px;
+  border: 1px solid var(--au-border);
+  background: var(--au-surface);
+  color: var(--au-text-3);
+  border-radius: var(--au-r-sm);
   font-family: inherit;
-  font-size: 11px;
+  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease),
+    background var(--au-fast) var(--au-ease);
 }
 
-.sd-iconbtn { cursor: pointer; display: inline-grid; place-items: center; }
-.sd-iconbtn svg { width: 14px; height: 14px; }
+.sd-iconbtn {
+  cursor: pointer;
+  width: 34px;
+  height: 34px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+}
+.sd-iconbtn svg { width: 15px; height: 15px; }
 
-.sd-kbd { cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+/* 命令搜索：看起来像输入框，点开就是 ⌘K 面板 */
+.sd-kbd {
+  cursor: pointer;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 7px 0 10px;
+  font-size: var(--ax-fs-aux-sm);
+  min-width: 220px;
+}
+
+.sd-kbd-icon { color: var(--au-text-4); display: grid; place-items: center; }
+.sd-kbd-icon svg { width: 14px; height: 14px; }
+.sd-kbd-label { flex: 1; text-align: left; color: var(--au-text-3); }
+
+.sd-kbd-keys {
+  font-family: var(--font-mono);
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-3);
+  background: var(--au-surface-2);
+  border: 1px solid var(--au-border);
+  border-radius: 6px;
+  padding: 1px 6px;
+  line-height: 1.6;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sd-kbd:hover,
+  .sd-iconbtn:hover {
+    border-color: var(--au-border-strong);
+    color: var(--au-text);
+  }
+}
 
 .sd-avatar-btn {
   border: 0;
@@ -682,123 +691,166 @@ html:root {
 .sd-content { flex: 1; min-width: 0; }
 
 .sd-wrap {
-  max-width: 1220px;
-  margin: auto;
-  padding: 30px 34px 50px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 30px 34px 56px;
 }
 
 .sd-shade { display: none; }
 .sd-mobile-toggle { display: none; }
 
 .admin-layout :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--au-border-focus);
   outline-offset: 2px;
 }
 
-/* ==================== 基础组件（sd-） ==================== */
+/* ============================================================
+   八、基础组件（sd-）：运营总览 / 待处理队列 / 系统设置共用
+   ============================================================ */
 .sd-panel {
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 16px 17px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+  padding: 18px 18px 16px;
+  box-shadow: var(--au-panel-shadow);
 }
 
 .sd-panel-head {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  margin-bottom: 11px;
+  margin-bottom: 14px;
 }
 
-.sd-panel-title { font-size: 12px; font-weight: 650; color: var(--text); }
+.sd-panel-title {
+  font-size: var(--ax-fs-body);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--au-text);
+}
 
-.sd-meta { font-size: 10px; color: var(--dim); }
+.sd-meta { font-size: var(--ax-fs-aux-sm); color: var(--au-text-4); }
 
 .sd-pill {
-  font-size: 10px;
-  color: var(--amber);
-  border: 1px solid #554328;
-  background: #282219;
-  border-radius: 20px;
-  padding: 3px 7px;
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  color: var(--au-warning);
+  border: 1px solid var(--au-warning-border);
+  background: var(--au-warning-soft);
+  border-radius: var(--au-r-full);
+  padding: 3px 9px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .sd-eyebrow {
-  font-size: 10px;
-  color: var(--blue);
+  font-size: var(--ax-fs-micro);
+  color: var(--au-primary);
   font-weight: 700;
-  letter-spacing: 0.13em;
+  letter-spacing: 0.14em;
 }
 
 .sd-section-title {
-  font-size: 12px;
-  font-weight: 650;
-  color: #dfe1e6;
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--au-text-4);
   margin: 0 0 10px;
 }
 
+/* 统计瓦片 */
 .sd-stat {
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 14px 16px;
-  min-height: 99px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+  padding: 16px 17px;
+  min-height: 106px;
+  box-shadow: var(--au-panel-shadow);
+  transition: border-color var(--au-fast) var(--au-ease);
 }
 
-.sd-stat-label { font-size: 11px; color: var(--muted); }
+@media (hover: hover) and (pointer: fine) {
+  .sd-stat:hover { border-color: var(--au-border-strong); }
+}
+
+.sd-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 500;
+  color: var(--au-text-3);
+}
 
 .sd-stat-value {
-  font-size: 25px;
+  font-size: 30px;
   font-weight: 650;
-  letter-spacing: -0.04em;
-  margin-top: 7px;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  margin-top: 9px;
   font-variant-numeric: tabular-nums;
-  color: var(--text);
+  color: var(--au-text);
 }
 
-.sd-stat-hint { font-size: 10px; color: var(--dim); margin-top: 5px; }
+.sd-stat-hint {
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
+  margin-top: 7px;
+  line-height: 1.45;
+}
 
-.sd-up { color: var(--green); }
-.sd-down { color: var(--red); }
-.sd-amber { color: var(--amber); }
+.sd-up { color: var(--au-success); }
+.sd-down { color: var(--au-danger); }
+.sd-amber { color: var(--au-warning); }
 
+/* 待办 / 动态行 */
 .sd-row {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) auto 12px;
-  gap: 9px;
+  grid-template-columns: 30px minmax(0, 1fr) auto 14px;
+  gap: 11px;
   align-items: center;
-  padding: 9px 0;
-  border-top: 1px solid #252831;
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: var(--au-r-sm);
   text-decoration: none;
   color: inherit;
+  transition: background var(--au-fast) var(--au-ease);
 }
 
-.sd-row:first-child { border-top: 0; }
+/* 行间发丝线：用 inset 阴影画在圆角行内部，悬停底色不会把线切断 */
+.sd-row + .sd-row { box-shadow: inset 0 1px 0 var(--au-border); }
+
+@media (hover: hover) and (pointer: fine) {
+  .sd-row:hover { background: var(--au-violet-soft); }
+}
 
 .sd-row-icon {
-  width: 25px;
-  height: 25px;
-  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--au-r-sm);
   display: grid;
   place-items: center;
-  background: #29241c;
-  color: var(--amber);
-  font-size: 11px;
+  background: var(--au-warning-soft);
+  color: var(--au-warning);
+  font-size: var(--ax-fs-aux-sm);
   font-weight: 700;
 }
 
-.sd-row-icon.red { background: #302122; color: var(--red); }
-.sd-row-icon.blue { background: #20293a; color: var(--blue); }
-.sd-row-icon.green { background: #18211d; color: var(--green); }
-.sd-row-icon svg { width: 13px; height: 13px; }
+.sd-row-icon.red { background: var(--au-danger-soft); color: var(--au-danger); }
+.sd-row-icon.blue { background: var(--au-info-soft); color: var(--au-info); }
+.sd-row-icon.green { background: var(--au-success-soft); color: var(--au-success); }
+.sd-row-icon svg { width: 14px; height: 14px; }
 
-.sd-row-title { font-size: 11px; font-weight: 550; color: var(--text); }
+.sd-row-title {
+  font-size: var(--ax-fs-aux);
+  font-weight: 600;
+  color: var(--au-text);
+}
 
 .sd-row-desc {
-  font-size: 10px;
-  color: var(--dim);
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-4);
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -806,92 +858,154 @@ html:root {
 }
 
 .sd-count {
-  font-family: ui-monospace, monospace;
-  font-size: 12px;
-  color: var(--text);
+  font-size: var(--ax-fs-caption);
+  font-weight: 600;
+  color: var(--au-text);
+  font-variant-numeric: tabular-nums;
 }
 
-.sd-arrow { color: #6e7480; display: grid; place-items: center; }
-.sd-arrow svg { width: 12px; height: 12px; }
+.sd-arrow {
+  color: var(--au-text-4);
+  display: grid;
+  place-items: center;
+  transition: transform var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
+}
+.sd-arrow svg { width: 13px; height: 13px; }
 
+@media (hover: hover) and (pointer: fine) {
+  .sd-row:hover .sd-arrow { transform: translateX(2px); color: var(--au-primary); }
+}
+
+/* 系统状态条 */
 .sd-health {
-  padding: 10px;
-  border: 1px solid #28372f;
-  border-radius: 9px;
-  background: #18211d;
-  margin-bottom: 9px;
-  font-size: 11px;
-  color: var(--text);
+  padding: 11px 13px;
+  border: 1px solid var(--au-success-border);
+  border-radius: var(--au-r-md);
+  background: var(--au-success-soft);
+  margin-bottom: 10px;
+  font-size: var(--ax-fs-aux);
+  color: var(--au-text);
 }
 
-.sd-health b { color: var(--green); margin-right: 7px; font-weight: 650; }
-.sd-health.warn { border-color: #554328; background: #282219; }
-.sd-health.warn b { color: var(--amber); }
-.sd-health.bad { border-color: #5a2e30; background: #302122; }
-.sd-health.bad b { color: var(--red); }
+.sd-health b {
+  color: var(--au-success);
+  margin-right: 7px;
+  font-weight: 650;
+  font-size: var(--ax-fs-aux-sm);
+}
+
+.sd-health.warn {
+  border-color: var(--au-warning-border);
+  background: var(--au-warning-soft);
+}
+.sd-health.warn b { color: var(--au-warning); }
+.sd-health.bad {
+  border-color: var(--au-danger-border);
+  background: var(--au-danger-soft);
+}
+.sd-health.bad b { color: var(--au-danger); }
 
 .sd-health small {
   display: block;
-  color: #9da99f;
-  font-size: 10px;
-  margin: 2px 0 0 16px;
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux-sm);
+  line-height: 1.5;
+  margin: 4px 0 0 16px;
 }
 
+/* 量表（存储 / 队列） */
 .sd-meter {
-  padding: 8px 0;
-  border-top: 1px solid #252831;
-  font-size: 10px;
-  color: #b8bbc4;
+  padding: 9px 0;
+  border-top: 1px solid var(--au-border);
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-2);
 }
 
 .sd-meter-val {
   float: right;
-  color: #e1e2e6;
-  font-family: ui-monospace, monospace;
+  color: var(--au-text);
+  font-size: var(--ax-fs-aux-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .sd-track {
-  height: 4px;
-  background: #2c3038;
-  border-radius: 4px;
-  margin-top: 6px;
+  height: 5px;
+  background: var(--au-track);
+  border-radius: var(--au-r-full);
+  margin-top: 7px;
   overflow: hidden;
   clear: both;
 }
 
-.sd-fill { height: 100%; background: #7f9ecf; }
-.sd-fill.amber { background: var(--amber); }
+.sd-fill {
+  height: 100%;
+  border-radius: var(--au-r-full);
+  background: var(--au-primary);
+}
+.sd-fill.amber { background: var(--au-warning); }
 
+/* 小表（最近动态） */
 .sd-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 10px;
+  font-size: var(--ax-fs-aux-sm);
 }
 
 .sd-table th {
   text-align: left;
-  color: var(--dim);
-  font-weight: 500;
-  padding: 4px 5px 8px;
+  color: var(--au-text-4);
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 4px 6px 9px;
 }
 
 .sd-table td {
-  border-top: 1px solid #252831;
-  padding: 9px 5px;
-  color: #c6c9d1;
+  border-top: 1px solid var(--au-border);
+  padding: 10px 6px;
+  color: var(--au-text-2);
 }
 
-.sd-table td:first-child { color: #e8e9ed; }
+.sd-table td:first-child {
+  color: var(--au-text);
+  font-weight: 500;
+}
 
-.sd-legend { font-size: 10px; color: var(--muted); }
+.sd-table td:last-child,
+.sd-table th:last-child { text-align: right; white-space: nowrap; }
 
-.sd-empty { font-size: 11px; color: var(--dim); padding: 8px 0; }
+.sd-legend { font-size: var(--ax-fs-micro); color: var(--au-text-3); }
 
-/* ==================== 壳响应式（设计稿断点） ==================== */
+.sd-empty {
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-4);
+  padding: 10px 0;
+}
+
+/* 壳的宁静底纹：右上角一团极淡的主色光，只在深色档开，浅色档关掉避免发灰 */
+.sd-content::before {
+  content: '';
+  position: fixed;
+  top: -220px;
+  right: -160px;
+  width: 620px;
+  height: 620px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--au-primary-soft) 0%, transparent 62%);
+  opacity: 0.55;
+  z-index: 0;
+}
+
+html[data-theme='light'] .sd-content::before { display: none; }
+
+/* ==================== 九、壳响应式 ==================== */
 @media (max-width: 940px) {
-  .sd-shell { grid-template-columns: 205px minmax(0, 1fr); }
-  .sd-aside { padding-left: 10px; padding-right: 10px; }
-  .sd-wrap { padding: 25px 20px; }
+  .sd-shell { grid-template-columns: 212px minmax(0, 1fr); }
+  .sd-aside { padding-left: 9px; padding-right: 9px; }
+  .sd-wrap { padding: 24px 20px 40px; }
+  .sd-kbd { min-width: 0; }
+  .sd-kbd-label { display: none; }
 }
 
 @media (max-width: 650px) {
@@ -902,11 +1016,11 @@ html:root {
     position: fixed;
     z-index: 31;
     inset: 0 auto 0 0;
-    width: min(290px, 84vw);
+    width: min(296px, 84vw);
     display: flex;
-    transform: translateX(-105%);
-    transition: transform 0.18s ease;
-    box-shadow: 16px 0 40px #0009;
+    transform: translateX(-102%);
+    transition: transform 0.2s var(--au-ease);
+    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.36);
   }
   .sd-shell.menu-open .sd-aside { transform: translateX(0); }
   .sd-shell.menu-open .sd-shade {
@@ -914,16 +1028,36 @@ html:root {
     position: fixed;
     z-index: 30;
     inset: 0;
-    background: #0009;
+    background: rgba(10, 11, 14, 0.42);
     border: 0;
     padding: 0;
     cursor: pointer;
   }
   .sd-mobile-toggle { display: inline-grid; }
-  .sd-topbar { height: 54px; padding: 0 13px; }
-  .sd-top-actions .sd-kbd { display: none; }
-  .sd-wrap { padding: 20px 14px 30px; }
-  .sd-stat { padding: 12px; min-height: 92px; }
-  .sd-stat-value { font-size: 23px; }
-  .sd-panel { padding: 14px; }
+  .sd-topbar { height: 54px; padding: 0 12px; }
+  /* 窄屏不藏命令搜索：只留图标（标签与 ⌘K 键帽收起），点开还是同一个面板 */
+  .sd-top-actions .sd-kbd {
+    min-width: 0;
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+  .sd-top-actions .sd-kbd-label,
+  .sd-top-actions .sd-kbd-keys { display: none; }
+  .sd-wrap { padding: 18px 14px 32px; }
+  .sd-stat { padding: 13px; min-height: 96px; }
+  .sd-stat-value { font-size: 26px; }
+  .sd-panel { padding: 15px 14px 13px; }
 }
+
+/* ============================================================
+   沿革（备查）
+   - 批 0（2026-11-18）：管全局底色 / 正文色 / 主色的重映射不再写字面量，
+     一律引 --ax-* 地基令牌（ax-tokens.css 是用户端真源的逐字副本）。
+   - 批 2（2026-11-19）：弹窗 / 抽屉 / 确认框圆角只许 --ax-radius-modal；
+     FilterBar / DataTable 收编为唯一筛选与表格载体（见契约脚本）。
+   - Signal Desk 批 1（2026-12-07）：深色单主题外壳（.sd-* 前缀）接管。
+   - 视觉重构（2026-12-13）：令牌层合并为 obsidian / alabaster 两档，
+     外壳与共享组件重排（字号梯队、发丝线、微交互），并恢复外观切换：
+     默认深色（2026-10-11 用户决策不变），html[data-theme='light'] 走暖白纸。
+   ============================================================ */

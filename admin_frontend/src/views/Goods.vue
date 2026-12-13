@@ -235,7 +235,7 @@ onMounted(load)
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="经营"
+      eyebrow="商业与运营"
       title="订阅套餐"
       description="订阅套餐一个服一份（在哪个服买就开哪个服的会员）。"
     >

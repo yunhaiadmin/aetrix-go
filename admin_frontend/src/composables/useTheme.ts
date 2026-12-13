@@ -48,8 +48,8 @@ function applyTheme() {
   const html = document.documentElement
   if (resolved.value === 'light') html.setAttribute('data-theme', 'light')
   else html.removeAttribute('data-theme')
-  // 浏览器工具栏跟画布色（aurora.css 的 --au-bg：深色暖黑 #0c0a09 / 白日奶油纸 #f5f1ea）
-  metaTheme?.setAttribute('content', resolved.value === 'light' ? '#f5f1ea' : '#0c0a09')
+  // 浏览器工具栏跟画布色（ax-admin.css 的 --au-bg：obsidian #0a0b0e / alabaster #f8f7f4）
+  metaTheme?.setAttribute('content', resolved.value === 'light' ? '#f8f7f4' : '#0a0b0e')
 }
 
 function setPreference(value: ThemePreference) {

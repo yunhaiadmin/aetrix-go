@@ -827,7 +827,7 @@ onMounted(reloadAll)
 <template>
   <div class="admin-page invite-page">
     <PageHeader
-      eyebrow="经营"
+      eyebrow="商业与运营"
       title="邀请管理"
       description="邀请码的生成与台账、邀请记录、返利与福利邀请都在这。"
     >

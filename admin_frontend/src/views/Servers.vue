@@ -833,7 +833,7 @@ function opsStateText(state: string): string {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="系统与节点"
       title="服务器"
       description="接了几台后端服、几台已有 Emby、库归谁、这台机器碰不碰得到存储 —— 都在这一页"
     >
@@ -1804,14 +1804,14 @@ function opsStateText(state: string): string {
 .ops-card :deep(.au-section__body) { display: flex; flex-direction: column; gap: 10px; }
 .ops-sub {
   font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); font-weight: var(--font-weight-medium);
-  margin-top: 4px; padding-top: 8px; border-top: 1px solid #252831;
+  margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--au-border);
 }
 .ops-table { width: 100%; border-collapse: collapse; font-size: var(--ax-fs-aux-sm); }
 .ops-table th {
   text-align: left; font-weight: var(--font-weight-medium); color: var(--au-text-3); letter-spacing: 0.04em;
-  padding: 6px 8px; border-bottom: 1px solid #252831; white-space: nowrap;
+  padding: 6px 8px; border-bottom: 1px solid var(--au-border); white-space: nowrap;
 }
-.ops-table td { padding: 7px 8px; border-bottom: 1px solid #252831; vertical-align: top; }
+.ops-table td { padding: 7px 8px; border-bottom: 1px solid var(--au-border); vertical-align: top; }
 .ops-table tr:last-child td { border-bottom: none; }
 .ops-err { color: var(--au-danger); margin-top: 3px; }
 .ops-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

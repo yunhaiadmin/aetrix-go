@@ -68,11 +68,12 @@ const tag = computed(() => (props.to ? RouterLink : 'div'))
   align-items: flex-start;
   gap: 12px;
   min-width: 0;
-  min-height: 99px;
-  padding: 14px 16px;
+  min-height: 104px;
+  padding: 16px 17px;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 13px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+  box-shadow: var(--au-panel-shadow);
   color: var(--au-text);
   text-decoration: none;
   transition: border-color var(--au-fast) var(--au-ease);
@@ -106,18 +107,18 @@ const tag = computed(() => (props.to ? RouterLink : 'div'))
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  color: var(--muted);
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
 }
 
 .au-stat__icon { color: var(--au-text-4); flex-shrink: 0; }
 
 .au-stat__value {
-  margin-top: 7px;
-  font-size: 25px;
+  margin-top: 9px;
+  font-size: 30px;
   font-weight: 650;
   line-height: 1.1;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
   color: var(--au-text);
   overflow-wrap: anywhere;
@@ -132,10 +133,10 @@ const tag = computed(() => (props.to ? RouterLink : 'div'))
 }
 
 .au-stat__hint {
-  margin-top: 5px;
-  font-size: 10px;
+  margin-top: 7px;
+  font-size: var(--ax-fs-micro);
   line-height: 1.45;
-  color: var(--dim);
+  color: var(--au-text-4);
   overflow-wrap: anywhere;
 }
 
@@ -161,7 +162,7 @@ const tag = computed(() => (props.to ? RouterLink : 'div'))
 .tone-danger .au-stat__badge { background: var(--au-danger-soft); border-color: var(--au-danger-border); }
 
 @media (max-width: 640px) {
-  .au-stat { padding: 12px; min-height: 92px; gap: 10px; }
-  .au-stat__value { font-size: 23px; }
+  .au-stat { padding: 13px; min-height: 96px; gap: 10px; }
+  .au-stat__value { font-size: 26px; }
 }
 </style>

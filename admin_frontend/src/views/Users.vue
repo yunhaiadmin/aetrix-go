@@ -621,7 +621,7 @@ function fmtCount(n: number | null | undefined): string {
 <template>
   <div class="admin-page users-page">
     <PageHeader
-      eyebrow="用户"
+      eyebrow="用户与风控"
       title="用户"
       description="点用户名或「详情」打开 360° 画像：会员、订单、邀请、设备与授权资源都在抽屉里处理。"
     >
@@ -1225,7 +1225,7 @@ function fmtCount(n: number | null | undefined): string {
   /* 设计稿口径 · 实色平面：抽屉内卡片，实色面 + 1px 线 + 13px 圆角 */
   background: var(--au-surface-2);
   border: 1px solid var(--au-border);
-  border-radius: 13px;
+  border-radius: var(--au-r-lg);
   padding: 8px 10px;
 }
 .gs-item.is-warn { border-color: var(--au-warning-border); }
@@ -1249,7 +1249,7 @@ function fmtCount(n: number | null | undefined): string {
   /* 设计稿口径 · 实色平面：抽屉内卡片，实色面 + 1px 线 + 13px 圆角 */
   background: var(--au-surface-2);
   border: 1px solid var(--au-border);
-  border-radius: 13px;
+  border-radius: var(--au-r-lg);
 }
 
 /* 状态色只落在标题行的点上，卡片本体不染色 */

@@ -2,11 +2,12 @@
 /**
  * 管理员登录页：JWT 登录 → 恢复 ?redirect 或进入概览
  *
- * 设计稿口径（Signal Desk 改版批 5）：深色单主题实色面——页面底 --bg、
- * 卡片 --panel + 1px --line 边框 + 13px 圆角（无柔影）、品牌标走壳同款
- * 34px / 11px 圆角的 #1a2a46 蓝字标、标题 26px、输入框 40px 高 + 8px 圆角、
- * 主按钮实色蓝底（--blue + 深色字）+ 8px 圆角。副标题写明这是管理后台，
- * 不再另放一枚眉题。
+ * 与 Setup.vue 同一张「认证卡」（视觉重构 2026-12-13）：页面底 --au-bg +
+ * 一层极淡的主色光，卡片 --au-surface + 1px 发丝线 + --au-r-xl 圆角 +
+ * --au-shadow-2；品牌标走壳同款色块（--au-brandmark-bg / -fg）、标题 28px、
+ * 输入框 44px 高 + --au-r-md 圆角（聚焦时主色描边 + --au-focus-ring）、
+ * 主按钮实色主色底。深 / 浅两档都成立（只消费令牌，不写死色值）。
+ * 副标题写明这是管理后台，不再另放一枚眉题。
  */
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -52,7 +53,7 @@ async function submit() {
 
 <template>
   <div class="auth-page">
-    <!-- ax 口径：背景是四角淡彩光晕（见下方 .auth-page，与用户端 LoginView 同配方） -->
+    <!-- 背景：画布 + 一团极淡的主色光（令牌驱动，深/浅两档自动切换） -->
     <div class="auth-card">
       <div class="auth-brand">
         <div class="brand-mark">
@@ -102,43 +103,60 @@ async function submit() {
 
 <style scoped>
 .auth-page {
+  position: relative;
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  /* 设计稿口径：页面底实色 --bg，不再铺四角光晕 */
-  background: var(--bg);
+  background: var(--au-bg);
+  overflow: hidden;
+}
+
+/* 背景光：主色淡彩，从画布上方斜落；不拦截事件，也不与卡片抢注意力 */
+.auth-page::before {
+  content: '';
+  position: absolute;
+  top: -40%;
+  left: 50%;
+  width: min(880px, 130vw);
+  height: min(880px, 130vw);
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--au-primary-soft) 0%, transparent 62%);
+  pointer-events: none;
 }
 
 .auth-card {
+  position: relative;
   width: 100%;
-  max-width: 400px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  /* 设计稿面板口径：13px 圆角、细边框、无柔影 */
-  border-radius: 13px;
-  padding: 32px 28px 24px;
+  max-width: 412px;
+  background: var(--au-surface);
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-xl);
+  box-shadow: var(--au-shadow-2);
+  padding: 36px 32px 26px;
   animation: au-fade-up var(--au-fade-in) var(--au-ease) both;
 }
 
 .auth-brand {
   text-align: center;
-  margin-bottom: 24px;
+  margin-bottom: 26px;
 }
 
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  margin: 0 auto 12px;
-  /* 与壳品牌标同值：11px 圆角、#1a2a46 底、蓝字 */
-  border-radius: 11px;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 14px;
+  /* 与壳品牌标同值：--au-r-md 圆角、--au-brandmark-bg 底、--au-brandmark-fg 字 */
+  border-radius: var(--au-r-md);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--blue);
-  background: #1a2a46;
+  color: var(--au-brandmark-fg);
+  background: var(--au-brandmark-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
   overflow: hidden;
 }
 
@@ -149,84 +167,86 @@ async function submit() {
 }
 
 .brand-mark__fallback {
-  width: 20px;
-  height: 19px;
+  width: 23px;
+  height: 22px;
   flex: none;
-  color: var(--blue);
+  color: var(--au-brandmark-fg);
 }
 
-/* 站名：设计稿标题口径 26px / 650 / 字距 -0.03em */
+/* 站名：28px / 650 / 字距 -0.03em（与页头、初始化向导同阶） */
 .brand-title {
-  font-size: 26px;
+  font-size: 28px;
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.03em;
-  color: var(--text);
-  margin: 0 0 5px;
+  color: var(--au-text);
+  margin: 0 0 6px;
 }
 
 .brand-subtitle {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--ax-fs-aux);
+  color: var(--au-text-3);
   margin: 0;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .auth-hint {
-  font-size: 11px;
+  font-size: var(--ax-fs-aux-sm);
   color: var(--au-text-2);
   background: var(--au-primary-soft);
   border: 1px solid var(--au-primary-border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: var(--au-r-md);
+  padding: 9px 11px;
   margin: 0 0 16px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .auth-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 15px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .field-label {
-  font-size: 11px;
+  font-size: var(--ax-fs-aux-sm);
   font-weight: 500;
-  color: var(--muted);
+  color: var(--au-text-3);
 }
 
 .field-box {
   display: flex;
   align-items: center;
-  height: 40px;
+  height: 44px;
   background: var(--au-input-bg);
   border: 1px solid var(--au-input-border);
-  /* 设计稿控件口径：8px 圆角（与 kbd / iconbtn 同值） */
-  border-radius: 8px;
-  padding: 0 10px;
+  border-radius: var(--au-r-md);
+  padding: 0 11px;
   transition: border-color var(--au-fast) var(--au-ease), box-shadow var(--au-fast) var(--au-ease),
     background var(--au-fast) var(--au-ease);
 }
 
+.field-box:hover { border-color: var(--au-border-strong); }
+
 .field-box:focus-within {
   background: var(--au-input-bg-focus);
   border-color: var(--au-border-focus);
-  box-shadow: 0 0 0 3px var(--au-primary-soft);
+  box-shadow: var(--au-focus-ring);
 }
 
 .field-icon {
-  color: var(--dim);
-  margin-right: 8px;
+  color: var(--au-text-4);
+  margin-right: 9px;
   flex-shrink: 0;
+  transition: color var(--au-fast) var(--au-ease);
 }
 
-.field-box:focus-within .field-icon { color: var(--blue); }
+.field-box:focus-within .field-icon { color: var(--au-primary); }
 
 .field-box input {
   flex: 1;
@@ -235,37 +255,38 @@ async function submit() {
   background: transparent;
   border: none;
   outline: none;
-  color: var(--text);
-  font-size: 12px;
+  color: var(--au-text);
+  font-size: var(--ax-fs-caption);
 }
 
-.field-box input::placeholder { color: var(--dim); }
+.field-box input::placeholder { color: var(--au-text-4); }
 
 .form-error {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 9px 11px;
+  border-radius: var(--au-r-md);
   background: var(--au-danger-soft);
   border: 1px solid var(--au-danger-border);
   color: var(--au-danger);
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--ax-fs-aux-sm);
+  line-height: 1.45;
 }
 
-/* 主按钮 —— 设计稿口径：实色蓝底 + 深色字、8px 圆角、高 40（与筛选栏控件同高） */
+/* 主按钮：实色主色底 + 主色上的字、44px 高、--au-r-md 圆角 */
 .submit-btn {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 40px;
-  margin-top: 4px;
+  height: 44px;
+  margin-top: 5px;
   border: 1px solid var(--au-primary);
-  border-radius: 8px;
+  border-radius: var(--au-r-md);
   background: var(--au-primary);
   color: var(--au-on-primary);
-  font-size: 12px;
+  font-size: var(--ax-fs-caption);
   font-weight: 600;
+  letter-spacing: 0.01em;
   cursor: pointer;
   transition: background var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease);
 }
@@ -281,25 +302,28 @@ async function submit() {
   cursor: not-allowed;
 }
 
-.submit-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.submit-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
 
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinning { animation: none; }
+}
 
 .auth-foot {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 10px;
-  color: var(--dim);
-  margin: 20px 0 0;
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
+  margin: 22px 0 0;
 }
 
 /* 手机：卡片少一点内边距，键盘弹起时不被顶出屏幕 */
 @media (max-width: 480px) {
   .auth-page { padding: 14px; align-items: flex-start; padding-top: max(28px, env(safe-area-inset-top)); }
-  .auth-card { padding: 26px 20px 20px; }
-  .brand-title { font-size: 23px; }
+  .auth-card { padding: 28px 20px 22px; border-radius: var(--au-r-lg); }
+  .brand-title { font-size: 24px; }
 }
 </style>

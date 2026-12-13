@@ -172,7 +172,7 @@ function fmtDate(s: string): string {
 
 <template>
   <div class="admin-page">
-    <PageHeader eyebrow="内容" title="公告管理" description="公告在首页以横幅展示，发布或修改时同步发一条到 TG 正式群；置顶、停用与删除在「管理」里。">
+    <PageHeader eyebrow="系统与节点" title="公告管理" description="公告在首页以横幅展示，发布或修改时同步发一条到 TG 正式群；置顶、停用与删除在「管理」里。">
       <template #actions>
         <el-button :loading="loading" :icon="RefreshCw" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">发布公告</el-button>

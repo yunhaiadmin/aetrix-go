@@ -185,7 +185,7 @@ onMounted(() => {
 <template>
   <div class="search-hot-page">
     <PageHeader
-      eyebrow="内容"
+      eyebrow="媒体与内容"
       title="热搜管理"
       description="用户在搜索页搜过的词按天聚合成本榜（不关联到具体用户），用户端展示近 7 天的榜。这里可以把词置顶到榜首、下榜屏蔽、或删掉某个词的统计，保存即对用户端生效，操作会记入操作日志。搜索结果本身的排序是相关度算法、没有开关，不在这里调。"
     />

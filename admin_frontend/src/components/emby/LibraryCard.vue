@@ -189,7 +189,7 @@ const dynStateText = computed(() => {
   display: flex; align-items: center; justify-content: space-between;
   gap: 10px; flex-wrap: wrap;
   margin-top: 4px; padding-top: 12px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 /* P2-7：旧 .lib-live 规则全文 */
 .lib-live {

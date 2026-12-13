@@ -205,7 +205,7 @@ onMounted(() => void load())
 <template>
   <div class="audit-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="媒体与内容"
       title="双盘审计"
       description="个人盘与公共贡献池的全程留痕：谁的盘、何时、做了什么、成没成、为什么被拒。Drive 报错只有账号哈希、没有用户/绑定/条目维度，按这三者筛选时报错行不会出现。"
     />

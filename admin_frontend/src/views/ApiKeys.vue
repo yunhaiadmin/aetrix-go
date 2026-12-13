@@ -206,7 +206,7 @@ onMounted(load)
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="系统"
+      eyebrow="系统与节点"
       title="API Key"
       description="第三方系统的长期访问凭证（Service Token），用 X-API-Key 请求头鉴权"
     >

@@ -69,7 +69,7 @@ const emit = defineEmits<{
       <div class="queue-col">
         <div class="queue-col-title queue-col-title--split">
           <span>最近完成</span>
-          <el-switch :model-value="showScanHistory" size="small" @update:model-value="emit('update:showScanHistory', $event)" />
+          <el-switch :model-value="showScanHistory" size="small" @update:model-value="emit('update:showScanHistory', Boolean($event))" />
         </div>
         <template v-if="showScanHistory">
           <div v-for="t in queueHistory" :key="'done-' + t.library_id + t.requested_at" class="queue-row">

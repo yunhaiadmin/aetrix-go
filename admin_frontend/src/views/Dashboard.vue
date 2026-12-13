@@ -26,7 +26,9 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { AlertTriangle, ListChecks, Search } from 'lucide-vue-next'
+import {
+  AlertTriangle, ArrowUpRight, ListChecks, Receipt, RefreshCw, Search, UserPlus, Wallet, Play,
+} from 'lucide-vue-next'
 import {
   fetchOverview, fetchPlaybackStats,
   fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
@@ -434,6 +436,14 @@ function toPoints(values: number[]): string {
 const revenuePoints = computed(() => toPoints(series.value.map((p) => Number(p.revenue) || 0)))
 const usersPoints = computed(() => toPoints(series.value.map((p) => Number(p.new_users) || 0)))
 
+/** 面积填充：同一条折线落到基线 y=92 上再闭合（图表底部那层淡淡的色） */
+function toArea(points: string): string {
+  if (!points) return ''
+  return `0,92 ${points} 640,92`
+}
+const revenueArea = computed(() => toArea(revenuePoints.value))
+const usersArea = computed(() => toArea(usersPoints.value))
+
 /** x 轴日期：首 / 中 / 末（M/D 形态） */
 const axisDates = computed(() => {
   const list = series.value
@@ -701,14 +711,16 @@ function logAction(log: AdminLogRow): string {
   <div>
     <!-- 标题区 -->
     <section class="ov-heading">
-      <div>
+      <div class="ov-heading-text">
         <div class="sd-eyebrow">{{ eyebrowDate }}</div>
         <h1 class="ov-h1">{{ greeting }}</h1>
         <div class="ov-sub">这是今天的运营概况。先处理待办，再看看全站运行状态。</div>
       </div>
       <div class="ov-updated">
-        <span v-if="updatedText">数据更新于 {{ updatedText }}　·　</span>
-        <button type="button" class="ov-refresh" @click="loadAll">刷新 ↻</button>
+        <span v-if="updatedText" class="ov-updated-time">数据更新于 {{ updatedText }}</span>
+        <button type="button" class="ov-refresh" @click="loadAll">
+          <RefreshCw :size="14" /> 刷新
+        </button>
       </div>
     </section>
 
@@ -729,7 +741,7 @@ function logAction(log: AdminLogRow): string {
     <div class="sd-section-title">今日经营</div>
     <section class="ov-stats" aria-label="今日经营">
       <div class="sd-stat">
-        <div class="sd-stat-label">今日营收</div>
+        <div class="sd-stat-label"><Wallet :size="14" class="ov-stat-ico" />今日营收</div>
         <div class="sd-stat-value">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
         <div class="sd-stat-hint">
           <template v-if="revenueDelta">
@@ -739,14 +751,14 @@ function logAction(log: AdminLogRow): string {
         </div>
       </div>
       <div class="sd-stat">
-        <div class="sd-stat-label">已支付订单</div>
+        <div class="sd-stat-label"><Receipt :size="14" class="ov-stat-ico" />已支付订单</div>
         <div class="sd-stat-value">{{ economy?.orders.today_paid_count ?? '—' }}</div>
         <div class="sd-stat-hint">
           其中 <span class="sd-amber">{{ economy?.orders.pending ?? '—' }} 笔</span>待支付
         </div>
       </div>
       <div class="sd-stat">
-        <div class="sd-stat-label">新增用户</div>
+        <div class="sd-stat-label"><UserPlus :size="14" class="ov-stat-ico" />新增用户</div>
         <div class="sd-stat-value">{{ todayNewUsers ?? '—' }}</div>
         <div class="sd-stat-hint">
           <template v-if="usersDelta">
@@ -756,7 +768,7 @@ function logAction(log: AdminLogRow): string {
         </div>
       </div>
       <div class="sd-stat">
-        <div class="sd-stat-label">当前播放</div>
+        <div class="sd-stat-label"><Play :size="14" class="ov-stat-ico" />当前播放</div>
         <div class="sd-stat-value">{{ nowPlayingCount ?? '—' }}</div>
         <div class="sd-stat-hint">活跃会话　{{ overview?.emby.active_sessions ?? '—' }}</div>
       </div>
@@ -836,9 +848,21 @@ function logAction(log: AdminLogRow): string {
           </span>
         </div>
         <svg class="ov-spark" viewBox="0 0 640 100" preserveAspectRatio="none" role="img" aria-label="经营趋势">
+          <defs>
+            <linearGradient id="ovRevFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" class="ov-stop-rev" />
+              <stop offset="100%" class="ov-stop-fade" />
+            </linearGradient>
+            <linearGradient id="ovUsrFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" class="ov-stop-usr" />
+              <stop offset="100%" class="ov-stop-fade" />
+            </linearGradient>
+          </defs>
           <line x1="0" y1="20" x2="640" y2="20" />
           <line x1="0" y1="50" x2="640" y2="50" />
           <line x1="0" y1="80" x2="640" y2="80" />
+          <polygon v-if="revenueArea" class="ov-area" :points="revenueArea" fill="url(#ovRevFill)" />
+          <polygon v-if="usersArea" class="ov-area" :points="usersArea" fill="url(#ovUsrFill)" />
           <polyline v-if="revenuePoints" :points="revenuePoints" style="stroke: var(--blue)" />
           <polyline v-if="usersPoints" :points="usersPoints" style="stroke: var(--green)" />
         </svg>
@@ -854,7 +878,7 @@ function logAction(log: AdminLogRow): string {
       <section class="sd-panel" aria-label="最近动态">
         <div class="sd-panel-head">
           <div class="sd-panel-title">最近动态</div>
-          <RouterLink to="/logs" class="sd-meta" style="text-decoration: none">全部记录 →</RouterLink>
+          <RouterLink to="/logs" class="ov-more">全部记录 <ArrowUpRight :size="13" /></RouterLink>
         </div>
         <table v-if="recentLogs && recentLogs.length" class="sd-table">
           <thead>
@@ -875,90 +899,156 @@ function logAction(log: AdminLogRow): string {
 </template>
 
 <style scoped>
-/* 版式骨架（设计稿数值）；组件形态走 ax-admin.css 的 sd- 一节 */
+/* 版式骨架；组件形态（卡片 / 行 / 表）走 ax-admin.css 的 sd- 一节 */
 .ov-heading {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   gap: 18px;
-  margin-bottom: 23px;
+  margin-bottom: 24px;
 }
+
+.ov-heading-text { min-width: 0; }
 
 .ov-h1 {
-  font-size: 26px;
-  line-height: 1.2;
-  letter-spacing: -0.03em;
-  margin: 8px 0 5px;
+  font-size: 30px;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+  margin: 9px 0 7px;
   font-weight: 650;
-  color: var(--text);
+  color: var(--au-text);
 }
 
-.ov-sub { color: var(--muted); font-size: 12px; }
+.ov-sub { color: var(--au-text-3); font-size: var(--ax-fs-aux); }
 
 .ov-updated {
-  color: var(--dim);
-  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--au-text-4);
+  font-size: var(--ax-fs-aux-sm);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
+.ov-updated-time { color: var(--au-text-4); }
+
+/* 刷新：一颗小幽灵按钮（图标 + 文字），悬停提边、聚焦有环 */
 .ov-refresh {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: var(--blue);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-full);
+  background: var(--au-surface);
+  color: var(--au-text-2);
   font: inherit;
+  font-size: var(--ax-fs-aux-sm);
   cursor: pointer;
+  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
 }
+
+.ov-refresh:hover { border-color: var(--au-border-strong); color: var(--au-text); }
+.ov-refresh:active { transform: translateY(1px); }
+.ov-refresh:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
 
 .ov-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 11px;
-  margin-bottom: 18px;
+  gap: 12px;
+  margin-bottom: 16px;
 }
+
+/* 统计卡标签前的小图标：静音色，只在 hover 时随卡片一起提亮 */
+.ov-stat-ico { color: var(--au-text-4); flex: none; }
 
 .ov-mid,
 .ov-bottom {
   display: grid;
-  gap: 12px;
+  gap: 14px;
 }
 
 .ov-mid {
-  grid-template-columns: minmax(0, 1.3fr) minmax(260px, 0.8fr);
-  margin-bottom: 12px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.85fr);
+  margin-bottom: 14px;
 }
 
 .ov-bottom {
-  grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr);
+  grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.85fr);
 }
 
-.ov-ranges { display: inline-flex; gap: 10px; }
+/* 区间切换：分段控件（选中项浮起来一点，未选中是静的） */
+.ov-ranges {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-full);
+  background: var(--au-surface-2);
+}
 
 .ov-range {
   border: 0;
   background: none;
-  padding: 0;
-  font-size: 10px;
+  padding: 3px 10px;
+  border-radius: var(--au-r-full);
+  font-size: var(--ax-fs-micro);
   font-family: inherit;
-  color: var(--dim);
+  color: var(--au-text-3);
   cursor: pointer;
+  transition: background var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
 }
 
-.ov-range.active { color: var(--text); font-weight: 650; }
+.ov-range:hover { color: var(--au-text-2); }
+
+.ov-range.active {
+  background: var(--au-surface);
+  color: var(--au-text);
+  font-weight: 600;
+  box-shadow: var(--au-shadow-1);
+}
 
 .ov-spark {
   width: 100%;
-  height: 90px;
+  height: 104px;
   display: block;
-  margin: 9px 0;
+  margin: 12px 0 10px;
+  overflow: visible;
 }
 
-.ov-spark line { stroke: #2a2d35; }
+.ov-spark line { stroke: var(--au-border); stroke-width: 1; }
 
 .ov-spark polyline {
   fill: none;
   stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
+
+/* 面积色标：SVG 的 stop-color 不能吃 presentation attribute 里的 var()，
+   走 CSS 属性就跟着主题走 */
+.ov-stop-rev { stop-color: var(--blue); stop-opacity: 0.22; }
+.ov-stop-usr { stop-color: var(--green); stop-opacity: 0.16; }
+.ov-stop-fade { stop-opacity: 0; }
+
+.ov-area { stroke: none; }
+
+/* 「全部记录 →」：右上角的小链接，悬停主色 */
+.ov-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 3px;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+  text-decoration: none;
+  transition: color var(--au-fast) var(--au-ease);
+}
+
+.ov-more:hover { color: var(--au-primary); }
+.ov-more:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
 
 @media (max-width: 940px) {
   .ov-mid,
@@ -968,10 +1058,11 @@ function logAction(log: AdminLogRow): string {
 
 @media (max-width: 650px) {
   .ov-heading { display: block; margin-bottom: 18px; }
-  .ov-h1 { font-size: 23px; }
-  .ov-updated { margin-top: 10px; }
-  .ov-stats { gap: 8px; }
+  .ov-h1 { font-size: 26px; }
+  .ov-updated { margin-top: 12px; }
+  .ov-stats { gap: 9px; }
   .ov-mid,
-  .ov-bottom { gap: 9px; }
+  .ov-bottom { gap: 10px; }
+  .ov-spark { height: 88px; }
 }
 </style>

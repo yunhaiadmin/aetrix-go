@@ -197,7 +197,7 @@ onMounted(() => {
 <template>
   <div class="missing-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="媒体与内容"
       title="缺集清单"
       description="系统定期拿 TMDB 的集表跟盘里实际有的集对，缺哪几集都在这里。补上之后系统会自动划掉，并通知求补的人；没有 TMDB 号的剧对不了表，不在这张清单里。"
     />

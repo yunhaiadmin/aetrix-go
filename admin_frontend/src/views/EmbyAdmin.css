@@ -140,7 +140,7 @@
 
 .settings-section-title {
   padding-bottom: 8px;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
   color: var(--au-text);
   font-family: var(--au-font-serif);
   font-size: var(--ax-fs-aux);
@@ -330,7 +330,7 @@
 .cover-autogen {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 
 /* 媒体路径：默认只展示列表，“高级前缀路径”收在折叠块里（绝大多数人用不到） */

@@ -661,7 +661,7 @@ onMounted(() => {
 <template>
   <div class="admin-page coupons-page">
     <PageHeader
-      eyebrow="经营"
+      eyebrow="商业与运营"
       title="优惠券"
       description="付费时抵扣：钱照旧走支付网关，只是单价变了。额度下单即占用，付款转已用，关单 / 退款释放。"
     >
@@ -1063,7 +1063,7 @@ onMounted(() => {
   flex-wrap: wrap;
   padding: 10px 0;
 }
-.setting + .setting { border-top: 1px solid #252831; }
+.setting + .setting { border-top: 1px solid var(--au-border); }
 .setting:first-child { padding-top: 0; }
 .setting:last-child { padding-bottom: 0; }
 .setting-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; }

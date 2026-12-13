@@ -757,7 +757,7 @@ function usedByNames(row: RegistrationCode): string {
 <template>
   <div class="admin-page codes-page">
     <PageHeader
-      eyebrow="经营"
+      eyebrow="商业与运营"
       title="会员卡码管理"
       description="续期码 / 白名单码 / 诱饵码 / 指名码——生成与审计。会员卡码开的是它所属服的会员。"
     >
@@ -1262,7 +1262,7 @@ function usedByNames(row: RegistrationCode): string {
   padding: 10px 20px;
   font-size: var(--ax-fs-aux-sm);
 }
-.type-row + .type-row { border-top: 1px solid #252831; }
+.type-row + .type-row { border-top: 1px solid var(--au-border); }
 .type-num { flex: 1 1 auto; color: var(--au-text-2); font-variant-numeric: tabular-nums; }
 .type-num strong { color: var(--au-text); font-weight: 700; }
 .type-used { color: var(--au-text-4); font-variant-numeric: tabular-nums; }

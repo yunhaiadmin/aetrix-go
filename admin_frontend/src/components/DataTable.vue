@@ -484,7 +484,8 @@ function onPageChange(page: number) {
   min-width: 0;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 13px;
+  border-radius: var(--au-r-lg);
+  box-shadow: var(--au-panel-shadow);
   padding: 12px 14px;
   transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
 }
@@ -577,8 +578,9 @@ function onPageChange(page: number) {
   box-sizing: border-box;
   padding: 8px 12px;
   background: var(--panel);
-  border: 1px solid var(--line);
+  border: 1px solid var(--au-border-strong);
   border-radius: var(--au-r-md);
+  box-shadow: var(--au-lift-shadow);
   color: var(--au-text-2);
   pointer-events: none;
 }

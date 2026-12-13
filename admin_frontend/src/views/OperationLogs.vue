@@ -299,7 +299,7 @@ function detailText(log: AdminLogRow): string {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="系统"
+      eyebrow="系统与节点"
       title="操作日志"
       description="每一次管理操作都会留下审计记录；后端按操作类型筛选并分页，关键字只在当前页已加载的记录里查。"
     >

@@ -251,7 +251,7 @@ const emptyText = computed(() => {
 <template>
   <div class="admin-page share-guard">
     <PageHeader
-      eyebrow="安全与准入"
+      eyebrow="用户与风控"
       title="防共享"
       description="跨城市行为轨迹与同播检测。默认全部关闭；「处置」档会停用账号、拦下多余会话。"
     >

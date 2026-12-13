@@ -204,7 +204,7 @@ const testSummary = computed(() => {
 <template>
   <div class="admin-page access-guard">
     <PageHeader
-      eyebrow="安全与准入"
+      eyebrow="用户与风控"
       title="访问拦截"
       description="按 UA 关键词与 IP 归属地拦截访问。全部规则默认关闭，关闭时对正常请求零开销。"
     >
@@ -473,7 +473,7 @@ const testSummary = computed(() => {
 .ag-block {
   padding-bottom: 18px;
   margin-bottom: 18px;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
 }
 .ag-block:last-of-type { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
 .ag-block-head {

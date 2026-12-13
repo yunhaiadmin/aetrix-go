@@ -1858,7 +1858,7 @@ function typeLabel(t: string): string {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="媒体与内容"
       title="媒体库"
       description="点「新建媒体库」或卡片上的「设置」打开同一张配置表单：分组改完路径、归属、刮削与自动发现新增文件"
     >
@@ -3163,7 +3163,7 @@ function typeLabel(t: string): string {
   display: flex; align-items: center; justify-content: space-between;
   gap: 10px; flex-wrap: wrap;
   margin-top: 4px; padding-top: 12px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 
 /* 老库的只读挂载回显：说清“还在生效” + “不再能改”，否则看着像残留的破 UI */
@@ -3206,7 +3206,7 @@ function typeLabel(t: string): string {
   gap: 6px;
   margin: 10px 0 0;
   padding-top: 10px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
   font-size: var(--ax-fs-aux-sm);
 }
 .chase-facts > div { display: flex; gap: 10px; min-width: 0; }
@@ -3244,7 +3244,7 @@ function typeLabel(t: string): string {
 }
 .scrape-block h3 { margin: 0 0 6px; font-size: var(--ax-fs-aux); font-weight: 700; color: var(--au-text); }
 .scrape-block .drawer-hint { margin-bottom: 10px; }
-.scrape-subblock { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #252831; }
+.scrape-subblock { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--au-border); }
 .scrape-subblock h4 { margin: 0 0 6px; font-size: var(--ax-fs-aux); font-weight: 600; color: var(--au-text); }
 .scrape-subblock .drawer-hint { margin-bottom: 10px; }
 .scrape-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
