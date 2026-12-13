@@ -216,20 +216,35 @@ function onKeydown(e: KeyboardEvent) {
   /* 顶部留白：面板落在顶栏下方，不遮住标题与面包屑 */
   padding: 12vh 16px 16px;
   background: var(--au-scrim);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
 }
 
 /* 面板：弹窗面板一律实色（用户定版）——实色底 var(--au-surface)、普通边与柔影，
-   不用半透玻璃、不加背景模糊；遮罩只留半透暗色 --au-scrim。 */
+   不用半透玻璃、不加背景模糊；遮罩只留半透暗色 --au-scrim。
+   银幕流光的处理只做「实体金属牌」那一路：顶缘一道镜面反光 + 头部一层主色
+   辉光 + 外圈大柔影，不改底色。 */
 .cmd-panel {
+  position: relative;
   width: min(620px, 100%);
   max-height: 70vh;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--au-border);
+  border: 1px solid var(--au-glass-border);
   border-radius: 20px;
   background: var(--au-surface);
-  box-shadow: var(--au-shadow-2);
+  box-shadow: var(--au-rim), 0 40px 90px -30px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 255, 255, 0.02);
   overflow: hidden;
+}
+
+.cmd-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3) 20%, rgba(255, 255, 255, 0.06) 64%, transparent);
 }
 
 .cmd-head {
@@ -238,6 +253,7 @@ function onKeydown(e: KeyboardEvent) {
   gap: 10px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--au-border);
+  background: linear-gradient(180deg, var(--au-primary-soft) 0%, transparent 92%);
 }
 
 .cmd-head-icon { color: var(--au-text-3); flex-shrink: 0; }
@@ -291,15 +307,20 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 .cmd-item.active {
-  background: var(--au-primary-soft);
+  background: linear-gradient(100deg, var(--au-primary-soft) 0%, rgba(140, 166, 255, 0.03) 78%, transparent 100%);
   color: var(--au-text);
+  box-shadow: inset 2px 0 0 var(--au-primary), inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 22px -12px var(--au-primary-glow);
 }
 
 .cmd-item.danger .cmd-item-label { color: var(--au-danger); }
 .cmd-item.danger.active { background: var(--au-danger-soft); }
 
 .cmd-item-icon { color: var(--au-text-3); flex-shrink: 0; }
-.cmd-item.active .cmd-item-icon { color: var(--au-primary); }
+.cmd-item.active .cmd-item-icon {
+  color: var(--au-primary);
+  filter: drop-shadow(0 0 6px var(--au-primary-glow));
+}
 .cmd-item-label { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-item-hint {
   flex: 1;

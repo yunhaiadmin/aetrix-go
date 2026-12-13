@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * 区块卡片（设计稿口径 · 实色平面）：实色面板底 + 1px 细边 + 13px 圆角，
- * 无阴影、无模糊、无悬停抬升，可选标题行。
+ * 区块卡片（银幕流光口径 · 烟色玻璃）：半透玻璃底 + 1px 镜面顶缘 + 体量影，
+ * 顶缘另叠一道从左渐隐的扫光，读起来像被灯打亮的实体玻璃；不位移、不悬停抬升
+ * （列表里一排卡片逐张抬会很吵，抬升只留给统计瓦片）。可选标题行。
  *
  * - 标题行：icon（lucide 组件）+ 标题 + 灰色 meta（「近 7 天」之类）+ 右侧 actions 插槽
  * - tone="accent"：主色描边，给「需要注意」的块用
@@ -55,11 +56,35 @@ withDefaults(
 
 <style scoped>
 .au-section {
+  position: relative;
   min-width: 0;
-  background: var(--panel);
-  border: 1px solid var(--au-border);
+  background:
+    linear-gradient(168deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.006) 38%, transparent 66%),
+    var(--au-glass);
+  border: 1px solid var(--au-glass-border);
   border-radius: var(--au-r-lg);
-  box-shadow: var(--au-panel-shadow);
+  box-shadow: var(--au-rim), var(--au-glass-lift);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  backdrop-filter: blur(24px) saturate(1.35);
+  transition: border-color var(--au-med) var(--au-ease), box-shadow var(--au-med) var(--au-ease);
+}
+
+/* 顶缘扫光：只在卡片上半沿的 1px 边里，不遮内容 */
+.au-section::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24) 16%, rgba(255, 255, 255, 0.05) 58%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .au-section:hover {
+    border-color: var(--au-glass-border-hover);
+    box-shadow: var(--au-rim), 0 18px 40px -16px rgba(0, 0, 0, 0.66);
+  }
 }
 
 .au-section.is-accent { border-color: var(--au-primary-border); }

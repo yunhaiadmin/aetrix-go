@@ -19,21 +19,42 @@
    ============================================================ */
 
 /* ==================== 一、令牌：obsidian（默认深色） ====================
-   底色是带一点冷调的丝绒黑（#0A0B0E），表面分三层：画布 → 卡片 → 抬升；
-   发丝线 1px，靠「表面差 + 发丝线」分层，阴影只给浮层用。
-   强调色一支：crisp cobalt（#8CA6FF 浅蓝，深底上做链接与主按钮，配深墨字）；
-   语义色只在「有状况」时出现：翡翠绿 / 琥珀 / 玫红 / 天蓝。 */
+   银幕流光（2026-12-13）：底色是带冷调的丝绒黑（#06070B），表面分三层：
+   画布 → 烟色玻璃 → 抬升；烟色玻璃半透（--au-glass）+ 背景模糊 +
+   1px 镜面顶缘（--au-rim）分层，实色面（弹窗 / 下拉 / 输入）走 --au-surface。
+   强调色一支：crisp cobalt（#8CA6FF 浅蓝，深底上做链接与主按钮，配深墨字），
+   琥珀只作氛围光与「有状况」的语义色（放映机那一路）。
+   舞台大气光（--au-atmo-*）铺在画布最底层，不参与任何文字对比度。 */
 :root {
   color-scheme: dark;
 
-  /* ---- 表面 ---- */
-  --au-bg: #0a0b0e;
-  --au-bg-soft: #0e1015;
-  --au-surface: #14161c;
-  --au-surface-2: #1a1d25;
-  --au-surface-3: #232833;
-  --au-input-bg: #101218;
-  --au-input-bg-focus: #161a22;
+  /* ---- 表面（银幕流光：丝绒黑画布 + 烟色玻璃层级） ---- */
+  --au-bg: #06070b;
+  --au-bg-soft: #0a0c13;
+  --au-surface: #12151e;
+  --au-surface-2: #181c27;
+  --au-surface-3: #222736;
+  --au-input-bg: rgba(8, 10, 15, 0.72);
+  --au-input-bg-focus: rgba(9, 11, 17, 0.92);
+
+  /* 烟色玻璃：卡片 / 面板 / 侧栏 / 顶栏的半透底色与描边。
+     底色比 --au-surface 更透（0.72），靠 backdrop blur + 顶缘反光做出
+     「被光打过的实体玻璃」；实色面（弹窗、下拉、输入）仍走 --au-surface。 */
+  --au-glass: rgba(18, 21, 30, 0.72);
+  --au-glass-soft: rgba(18, 21, 30, 0.5);
+  --au-glass-strong: rgba(22, 26, 37, 0.88);
+  --au-glass-border: rgba(255, 255, 255, 0.09);
+  --au-glass-border-hover: rgba(255, 255, 255, 0.18);
+  /* 1px 镜面顶缘 + 体量影（玻璃被舞台灯打亮的那道边） */
+  --au-rim: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --au-rim-soft: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --au-glass-lift: 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+
+  /* 舞台大气光（画布的放映机琥珀 + 蓝宝石散射）：只做极低透明度铺底 */
+  --au-atmo-amber: rgba(255, 168, 92, 0.26);
+  --au-atmo-sapphire: rgba(86, 118, 255, 0.34);
+  --au-atmo-low: rgba(24, 74, 190, 0.26);
+  --au-atmo-haze: rgba(255, 255, 255, 0.05);
   --au-input-border: var(--au-border);
   --au-overlay: rgba(10, 11, 14, 0.86);
   --au-overlay-soft: rgba(255, 255, 255, 0.08);
@@ -69,7 +90,8 @@
   --au-primary-soft: rgba(140, 166, 255, 0.12);
   --au-primary-mid: rgba(140, 166, 255, 0.2);
   --au-primary-border: rgba(140, 166, 255, 0.3);
-  --au-primary-glow: transparent;
+  --au-primary-glow: rgba(140, 166, 255, 0.45);
+  --au-amber-glow: rgba(255, 176, 102, 0.4);
   --au-on-primary: #0a0b0e;
   --au-gradient: linear-gradient(var(--au-primary), var(--au-primary));
   --au-gradient-warm: linear-gradient(var(--au-primary), var(--au-primary));
@@ -99,10 +121,10 @@
 
   /* ---- 阴影 / 高光 ---- */
   --au-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --au-shadow-2: 0 24px 48px -16px rgba(0, 0, 0, 0.7);
+  --au-shadow-2: 0 32px 64px -20px rgba(0, 0, 0, 0.8);
   --au-shadow-color: rgba(0, 0, 0, 0.5);
   --au-shadow-text: 0 2px 12px rgba(0, 0, 0, 0.6);
-  --au-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --au-card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --au-focus-ring: 0 0 0 3px rgba(140, 166, 255, 0.28);
   --au-lift-shadow: 0 12px 28px -14px rgba(0, 0, 0, 0.6);
   /* 卡片静态的箱子影：深色档几乎不可见（靠发丝线分层），浅色档才真正托起卡片 */
@@ -166,9 +188,25 @@ html[data-theme='light'] {
   --au-overlay-mid: rgba(22, 24, 29, 0.16);
   --au-overlay-strong: rgba(22, 24, 29, 0.3);
   --au-overlay-menu: rgba(255, 255, 255, 0.99);
-  --au-chrome: rgba(248, 247, 244, 0.82);
+  --au-chrome: rgba(248, 247, 244, 0.72);
   --au-grid-line: rgba(22, 24, 29, 0.05);
   --au-track: rgba(22, 24, 29, 0.1);
+
+  /* 浅色档的玻璃：白烟玻璃（白底上靠透光与极轻影分层，不发灰） */
+  --au-glass: rgba(255, 255, 255, 0.72);
+  --au-glass-soft: rgba(255, 255, 255, 0.55);
+  --au-glass-strong: rgba(255, 255, 255, 0.9);
+  --au-glass-border: rgba(22, 24, 29, 0.08);
+  --au-glass-border-hover: rgba(22, 24, 29, 0.16);
+  --au-rim: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --au-rim-soft: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --au-glass-lift: 0 14px 34px -18px rgba(24, 22, 18, 0.26);
+  --au-atmo-amber: rgba(255, 176, 102, 0.3);
+  --au-atmo-sapphire: rgba(72, 108, 240, 0.12);
+  --au-atmo-low: rgba(140, 166, 255, 0.14);
+  --au-atmo-haze: rgba(255, 255, 255, 0.6);
+  --au-primary-glow: rgba(43, 79, 212, 0.3);
+  --au-amber-glow: rgba(185, 128, 47, 0.25);
 
   --au-scrim: var(--modal-scrim-light);
 
@@ -309,6 +347,8 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
    命令搜索 + 外观切换。内容区最大 1240px。
    ============================================================ */
 .sd-shell {
+  position: relative;
+  isolation: isolate;
   min-height: 100vh;
   min-height: 100dvh;
   display: grid;
@@ -317,15 +357,62 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   color: var(--au-text);
 }
 
+/* 舞台大气光（银幕流光）：左上一束放映机琥珀、右侧一片蓝宝石散射、
+   下缘一层深海余晖，极低透明度铺在画布上——只为让画面「有空气、有纵深」，
+   不参与任何文字对比度。固定定位、不拦截事件；壳的两列压在它之上。 */
+.sd-shell::before {
+  content: '';
+  position: fixed;
+  inset: -12%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(46% 42% at 15% -4%, var(--au-atmo-amber) 0%, transparent 68%),
+    radial-gradient(52% 48% at 92% 2%, var(--au-atmo-sapphire) 0%, transparent 70%),
+    radial-gradient(64% 56% at 62% 104%, var(--au-atmo-low) 0%, transparent 72%),
+    linear-gradient(112deg, transparent 6%, rgba(86, 118, 255, 0.08) 34%, rgba(255, 176, 102, 0.02) 52%, transparent 68%),
+    radial-gradient(34% 30% at 44% 38%, var(--au-atmo-haze) 0%, transparent 70%);
+  animation: ax-stage-breathe 24s var(--au-ease) infinite alternate;
+}
+
+/* 暗角：四周压暗一档，把视线收到画面中央（像影厅里银幕之外的那圈黑） */
+.sd-shell::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(132% 112% at 46% 2%, transparent 58%, rgba(0, 0, 0, 0.4) 100%);
+  opacity: 0.9;
+}
+
+@keyframes ax-stage-breathe {
+  from { transform: scale(1) translate3d(0, 0, 0); opacity: 0.9; }
+  to { transform: scale(1.06) translate3d(-1.2%, 0.8%, 0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-shell::before { animation: none; }
+}
+
+html[data-theme='light'] .sd-shell::after {
+  background: radial-gradient(128% 104% at 46% 6%, transparent 58%, rgba(60, 50, 38, 0.1) 100%);
+  opacity: 1;
+}
+
 .sd-aside {
   height: 100vh;
   height: 100dvh;
   position: sticky;
   top: 0;
+  z-index: 1;
   /* 侧栏自己不动：品牌区钉在顶部、管理员卡钉在底部，中间那段导航单独滚 */
   overflow: hidden;
-  background: var(--side);
-  border-right: 1px solid var(--au-border);
+  background: linear-gradient(180deg, var(--au-glass-strong) 0%, var(--au-glass) 44%, var(--au-glass-soft) 100%);
+  -webkit-backdrop-filter: blur(26px) saturate(1.35);
+  backdrop-filter: blur(26px) saturate(1.35);
+  border-right: 1px solid var(--au-glass-border);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.035);
   padding: 18px 12px 14px;
   display: flex;
   flex-direction: column;
@@ -349,13 +436,15 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   flex: none;
 }
 
-/* 品牌字块：深钴蓝底 + 冷蓝字；有 Logo 时铺满整块 */
+/* 品牌字块：深钴蓝底 + 冷蓝字；有 Logo 时铺满整块。
+   银幕流光：一层斜向镜面高光，让色块像被打亮的实体铭牌。 */
 .sd-brandmark {
   width: 34px;
   height: 34px;
   flex: none;
   border-radius: var(--au-r-md);
-  background: var(--au-brandmark-bg);
+  background-color: var(--au-brandmark-bg);
+  background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0) 46%, rgba(0, 0, 0, 0.28));
   color: var(--au-brandmark-fg);
   display: grid;
   place-items: center;
@@ -363,7 +452,7 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   font-weight: 800;
   letter-spacing: 0.01em;
   overflow: hidden;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 22px -10px rgba(86, 118, 255, 0.8);
 }
 
 .sd-brandmark img {
@@ -431,12 +520,13 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   }
 }
 
-/* 当前页：主色淡底下沉 + 左侧 2px 主色标；字重再抬一档 */
+/* 当前页：主色淡底横向渐隐 + 左侧 2px 主色标 + 一圈极淡的外辉光；字重再抬一档 */
 .sd-navlink.active {
-  background: var(--au-primary-soft);
+  background: linear-gradient(100deg, var(--au-primary-soft) 0%, rgba(140, 166, 255, 0.03) 72%, transparent 100%);
   color: var(--au-text);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--au-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 2px 0 0 var(--au-primary),
+    0 0 24px -10px var(--au-primary-glow);
 }
 
 .sd-navlink:focus-visible {
@@ -455,7 +545,10 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 
 .sd-ico svg { width: 15px; height: 15px; }
 
-.sd-navlink.active .sd-ico { color: var(--au-primary); }
+.sd-navlink.active .sd-ico {
+  color: var(--au-primary);
+  filter: drop-shadow(0 0 6px var(--au-primary-glow));
+}
 
 .sd-navlabel {
   flex: 1;
@@ -480,6 +573,7 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   line-height: 1.5;
   text-align: center;
   font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 16px -6px var(--au-primary-glow);
 }
 
 .sd-super-lock {
@@ -573,31 +667,34 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   height: 30px;
   flex: none;
   border-radius: 50%;
-  background: var(--au-surface-2);
-  border: 1px solid var(--au-border);
+  background: linear-gradient(160deg, var(--au-surface-3), var(--au-surface-2));
+  border: 1px solid var(--au-glass-border);
   display: grid;
   place-items: center;
   color: var(--au-text-2);
   font-size: var(--ax-fs-aux-sm);
   font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .sd-admin-name { font-size: var(--ax-fs-aux-sm); font-weight: 600; color: var(--au-text); }
 .sd-admin-role { font-size: var(--ax-fs-micro); color: var(--au-text-4); margin-top: 1px; }
 
-.sd-main { min-width: 0; display: flex; flex-direction: column; }
+.sd-main { min-width: 0; display: flex; flex-direction: column; position: relative; z-index: 1; }
 
-/* 顶栏：半透画布 + 背景模糊，滚动时内容从底下透过去（sticky） */
+/* 顶栏：烟色玻璃 + 背景模糊，滚动时内容从底下透过去（sticky）；
+   下缘一道渐隐的镜面线，像银幕上方那根被灯扫亮的边。 */
 .sd-topbar {
   height: var(--header-h);
   flex: none;
   position: sticky;
   top: 0;
   z-index: 20;
-  border-bottom: 1px solid var(--au-border);
+  border-bottom: 1px solid var(--au-glass-border);
   background: var(--au-chrome);
-  -webkit-backdrop-filter: saturate(180%) blur(14px);
-  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(1.5) blur(24px);
+  backdrop-filter: saturate(1.5) blur(24px);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04), 0 24px 48px -36px rgba(0, 0, 0, 0.9);
   padding: 0 26px;
   display: flex;
   justify-content: space-between;
@@ -624,13 +721,16 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 
 .sd-kbd,
 .sd-iconbtn {
-  border: 1px solid var(--au-border);
-  background: var(--au-surface);
+  border: 1px solid var(--au-glass-border);
+  background: var(--au-glass-soft);
   color: var(--au-text-3);
   border-radius: var(--au-r-sm);
   font-family: inherit;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--au-rim-soft);
   transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease),
-    background var(--au-fast) var(--au-ease);
+    background var(--au-fast) var(--au-ease), box-shadow var(--au-fast) var(--au-ease);
 }
 
 .sd-iconbtn {
@@ -707,12 +807,37 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 /* ============================================================
    八、基础组件（sd-）：运营总览 / 待处理队列 / 系统设置共用
    ============================================================ */
+/* 面板 = 烟色玻璃：半透底 + 背景模糊 + 1px 镜面顶缘 + 体量影。
+   顶缘另叠一道从左到右渐隐的高光，像灯光扫过玻璃的刃口。 */
 .sd-panel {
-  background: var(--panel);
-  border: 1px solid var(--au-border);
+  position: relative;
+  background:
+    linear-gradient(168deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.008) 36%, transparent 64%),
+    var(--au-glass);
+  border: 1px solid var(--au-glass-border);
   border-radius: var(--au-r-lg);
   padding: 18px 18px 16px;
-  box-shadow: var(--au-panel-shadow);
+  box-shadow: var(--au-rim), var(--au-glass-lift);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  backdrop-filter: blur(24px) saturate(1.35);
+  transition: border-color var(--au-med) var(--au-ease), box-shadow var(--au-med) var(--au-ease);
+}
+
+.sd-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28) 16%, rgba(255, 255, 255, 0.06) 58%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sd-panel:hover {
+    border-color: var(--au-glass-border-hover);
+    box-shadow: var(--au-rim), 0 20px 44px -16px rgba(0, 0, 0, 0.72);
+  }
 }
 
 .sd-panel-head {
@@ -742,6 +867,7 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   padding: 3px 9px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 18px -8px var(--au-amber-glow);
 }
 
 .sd-eyebrow {
@@ -752,6 +878,9 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 }
 
 .sd-section-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   font-size: var(--ax-fs-aux-sm);
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -759,19 +888,47 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   margin: 0 0 10px;
 }
 
-/* 统计瓦片 */
+/* 首字前一道 14px 主色微光：章节标题的「场记板」标记 */
+.sd-section-title::before {
+  content: '';
+  width: 14px;
+  height: 1px;
+  flex: none;
+  background: linear-gradient(90deg, var(--au-primary), transparent);
+  box-shadow: 0 0 8px var(--au-primary-glow);
+}
+
+/* 统计瓦片：烟色玻璃 + 左上角一层主色/琥珀散射光，悬停抬 1.5px、刃口提亮 */
 .sd-stat {
-  background: var(--panel);
-  border: 1px solid var(--au-border);
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(140, 166, 255, 0.1) 0%, transparent 62%),
+    linear-gradient(172deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.01) 40%, transparent 66%),
+    var(--au-glass);
+  border: 1px solid var(--au-glass-border);
   border-radius: var(--au-r-lg);
   padding: 16px 17px;
   min-height: 106px;
-  box-shadow: var(--au-panel-shadow);
-  transition: border-color var(--au-fast) var(--au-ease);
+  box-shadow: var(--au-rim), var(--au-glass-lift);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  backdrop-filter: blur(24px) saturate(1.35);
+  transition: border-color var(--au-med) var(--au-ease), box-shadow var(--au-med) var(--au-ease),
+    transform var(--au-med) var(--au-ease);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sd-stat:hover { border-color: var(--au-border-strong); }
+  .sd-stat:hover {
+    border-color: var(--au-glass-border-hover);
+    transform: translateY(-1.5px);
+    box-shadow: var(--au-rim), 0 20px 40px -14px rgba(0, 0, 0, 0.72),
+      0 0 32px -18px var(--au-primary-glow);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-stat { transition: border-color var(--au-fast) var(--au-ease), box-shadow var(--au-fast) var(--au-ease); }
+  .sd-stat:hover { transform: none; }
 }
 
 .sd-stat-label {
@@ -784,13 +941,15 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 }
 
 .sd-stat-value {
-  font-size: 30px;
+  font-size: 32px;
   font-weight: 650;
   line-height: 1.1;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.04em;
   margin-top: 9px;
   font-variant-numeric: tabular-nums;
   color: var(--au-text);
+  /* 极淡的光暉：白字在黑玻璃上有一点「发亮」的错觉，不拖糊字形 */
+  text-shadow: 0 0 28px rgba(198, 214, 255, 0.22);
 }
 
 .sd-stat-hint {
@@ -835,6 +994,7 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   color: var(--au-warning);
   font-size: var(--ax-fs-aux-sm);
   font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 18px -8px currentColor;
 }
 
 .sd-row-icon.red { background: var(--au-danger-soft); color: var(--au-danger); }
@@ -876,15 +1036,17 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   .sd-row:hover .sd-arrow { transform: translateX(2px); color: var(--au-primary); }
 }
 
-/* 系统状态条 */
+/* 系统状态条：同样走玻璃，底色带健康的语义色；左侧的圆点会呼吸 */
 .sd-health {
+  position: relative;
   padding: 11px 13px;
   border: 1px solid var(--au-success-border);
   border-radius: var(--au-r-md);
-  background: var(--au-success-soft);
+  background: linear-gradient(120deg, var(--au-success-soft), rgba(98, 214, 160, 0.02) 72%), var(--au-glass-soft);
   margin-bottom: 10px;
   font-size: var(--ax-fs-aux);
   color: var(--au-text);
+  box-shadow: var(--au-rim-soft), 0 0 28px -18px var(--au-success);
 }
 
 .sd-health b {
@@ -892,6 +1054,17 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   margin-right: 7px;
   font-weight: 650;
   font-size: var(--ax-fs-aux-sm);
+  text-shadow: 0 0 12px var(--au-success);
+  animation: ax-live-pulse 2.6s var(--au-ease) infinite;
+}
+
+@keyframes ax-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-health b { animation: none; }
 }
 
 .sd-health.warn {
@@ -940,9 +1113,13 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
 .sd-fill {
   height: 100%;
   border-radius: var(--au-r-full);
-  background: var(--au-primary);
+  background: linear-gradient(90deg, var(--au-primary-deep), var(--au-primary) 62%, var(--au-primary-strong));
+  box-shadow: 0 0 14px -2px var(--au-primary-glow);
 }
-.sd-fill.amber { background: var(--au-warning); }
+.sd-fill.amber {
+  background: linear-gradient(90deg, #a8662a, var(--au-warning) 62%, #ffd79a);
+  box-shadow: 0 0 14px -2px var(--au-amber-glow);
+}
 
 /* 小表（最近动态） */
 .sd-table {
@@ -982,22 +1159,9 @@ body .el-drawer.ttb { border-radius: 0 0 var(--ax-radius-modal) var(--ax-radius-
   padding: 10px 0;
 }
 
-/* 壳的宁静底纹：右上角一团极淡的主色光，只在深色档开，浅色档关掉避免发灰 */
-.sd-content::before {
-  content: '';
-  position: fixed;
-  top: -220px;
-  right: -160px;
-  width: 620px;
-  height: 620px;
-  border-radius: 50%;
-  pointer-events: none;
-  background: radial-gradient(circle, var(--au-primary-soft) 0%, transparent 62%);
-  opacity: 0.55;
-  z-index: 0;
-}
-
-html[data-theme='light'] .sd-content::before { display: none; }
+/* 壳的宁静底纹已并入 .sd-shell::before 的多点舞台光（银幕流光）：
+   原来这里是右上角一团单点主色光，现在由放映机琥珀 + 蓝宝石散射 + 暗角
+   三层共同负责，浅色档同样成立，不再需要关掉。 */
 
 /* ==================== 九、壳响应式 ==================== */
 @media (max-width: 940px) {

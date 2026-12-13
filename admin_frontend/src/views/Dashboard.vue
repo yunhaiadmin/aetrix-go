@@ -444,6 +444,16 @@ function toArea(points: string): string {
 const revenueArea = computed(() => toArea(revenuePoints.value))
 const usersArea = computed(() => toArea(usersPoints.value))
 
+/** 末端点坐标（x 恒为 640，y 与 polyline 同一归一）：末点带光圈，像播放器进度头 */
+function toEnd(values: number[]): { x: number; y: number } | null {
+  const n = values.length
+  if (n < 2) return null
+  const max = Math.max(...values, 1)
+  return { x: 640, y: 92 - ((values[n - 1] || 0) / max) * 84 }
+}
+const revenueEnd = computed(() => toEnd(series.value.map((p) => Number(p.revenue) || 0)))
+const usersEnd = computed(() => toEnd(series.value.map((p) => Number(p.new_users) || 0)))
+
 /** x 轴日期：首 / 中 / 末（M/D 形态） */
 const axisDates = computed(() => {
   const list = series.value
@@ -712,12 +722,12 @@ function logAction(log: AdminLogRow): string {
     <!-- 标题区 -->
     <section class="ov-heading">
       <div class="ov-heading-text">
-        <div class="sd-eyebrow">{{ eyebrowDate }}</div>
+        <div class="sd-eyebrow ov-eyebrow">{{ eyebrowDate }}</div>
         <h1 class="ov-h1">{{ greeting }}</h1>
         <div class="ov-sub">这是今天的运营概况。先处理待办，再看看全站运行状态。</div>
       </div>
       <div class="ov-updated">
-        <span v-if="updatedText" class="ov-updated-time">数据更新于 {{ updatedText }}</span>
+        <span v-if="updatedText" class="ov-updated-time"><i class="ov-live-dot" aria-hidden="true" />数据更新于 {{ updatedText }}</span>
         <button type="button" class="ov-refresh" @click="loadAll">
           <RefreshCw :size="14" /> 刷新
         </button>
@@ -740,35 +750,43 @@ function logAction(log: AdminLogRow): string {
     <!-- 今日经营 -->
     <div class="sd-section-title">今日经营</div>
     <section class="ov-stats" aria-label="今日经营">
-      <div class="sd-stat">
-        <div class="sd-stat-label"><Wallet :size="14" class="ov-stat-ico" />今日营收</div>
+      <div class="sd-stat ov-stat ov-stat--hero">
+        <div class="sd-stat-label">
+          <span class="ov-stat-badge"><Wallet :size="14" /></span>今日营收
+        </div>
         <div class="sd-stat-value">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
         <div class="sd-stat-hint">
           <template v-if="revenueDelta">
-            <span :class="revenueDelta.cls">{{ revenueDelta.text }}</span>　较昨日
+            <span class="ov-delta" :class="revenueDelta.cls">{{ revenueDelta.text }}</span>较昨日
           </template>
           <template v-else>累计营收 {{ fmtMoney(economy?.orders.revenue ?? 0) }}</template>
         </div>
       </div>
-      <div class="sd-stat">
-        <div class="sd-stat-label"><Receipt :size="14" class="ov-stat-ico" />已支付订单</div>
+      <div class="sd-stat ov-stat">
+        <div class="sd-stat-label">
+          <span class="ov-stat-badge ov-stat-badge--ice"><Receipt :size="14" /></span>已支付订单
+        </div>
         <div class="sd-stat-value">{{ economy?.orders.today_paid_count ?? '—' }}</div>
         <div class="sd-stat-hint">
           其中 <span class="sd-amber">{{ economy?.orders.pending ?? '—' }} 笔</span>待支付
         </div>
       </div>
-      <div class="sd-stat">
-        <div class="sd-stat-label"><UserPlus :size="14" class="ov-stat-ico" />新增用户</div>
+      <div class="sd-stat ov-stat">
+        <div class="sd-stat-label">
+          <span class="ov-stat-badge ov-stat-badge--green"><UserPlus :size="14" /></span>新增用户
+        </div>
         <div class="sd-stat-value">{{ todayNewUsers ?? '—' }}</div>
         <div class="sd-stat-hint">
           <template v-if="usersDelta">
-            <span :class="usersDelta.cls">{{ usersDelta.text }}</span>　较昨日
+            <span class="ov-delta" :class="usersDelta.cls">{{ usersDelta.text }}</span>较昨日
           </template>
           <template v-else>近 {{ days }} 天共新增 {{ trend?.totals.new_users ?? 0 }}</template>
         </div>
       </div>
-      <div class="sd-stat">
-        <div class="sd-stat-label"><Play :size="14" class="ov-stat-ico" />当前播放</div>
+      <div class="sd-stat ov-stat">
+        <div class="sd-stat-label">
+          <span class="ov-stat-badge ov-stat-badge--amber"><Play :size="14" /></span>当前播放
+        </div>
         <div class="sd-stat-value">{{ nowPlayingCount ?? '—' }}</div>
         <div class="sd-stat-hint">活跃会话　{{ overview?.emby.active_sessions ?? '—' }}</div>
       </div>
@@ -851,10 +869,12 @@ function logAction(log: AdminLogRow): string {
           <defs>
             <linearGradient id="ovRevFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" class="ov-stop-rev" />
+              <stop offset="58%" class="ov-stop-rev-2" />
               <stop offset="100%" class="ov-stop-fade" />
             </linearGradient>
             <linearGradient id="ovUsrFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" class="ov-stop-usr" />
+              <stop offset="58%" class="ov-stop-usr-2" />
               <stop offset="100%" class="ov-stop-fade" />
             </linearGradient>
           </defs>
@@ -863,8 +883,10 @@ function logAction(log: AdminLogRow): string {
           <line x1="0" y1="80" x2="640" y2="80" />
           <polygon v-if="revenueArea" class="ov-area" :points="revenueArea" fill="url(#ovRevFill)" />
           <polygon v-if="usersArea" class="ov-area" :points="usersArea" fill="url(#ovUsrFill)" />
-          <polyline v-if="revenuePoints" :points="revenuePoints" style="stroke: var(--blue)" />
-          <polyline v-if="usersPoints" :points="usersPoints" style="stroke: var(--green)" />
+          <polyline v-if="revenuePoints" class="ov-line ov-line-rev" :points="revenuePoints" />
+          <polyline v-if="usersPoints" class="ov-line ov-line-usr" :points="usersPoints" />
+          <circle v-if="revenueEnd" class="ov-dot ov-dot-rev" :cx="revenueEnd.x" :cy="revenueEnd.y" r="3" />
+          <circle v-if="usersEnd" class="ov-dot ov-dot-usr" :cx="usersEnd.x" :cy="usersEnd.y" r="3" />
         </svg>
         <div class="sd-legend">
           <span style="color: var(--blue)">●</span> 营收　
@@ -901,22 +923,80 @@ function logAction(log: AdminLogRow): string {
 <style scoped>
 /* 版式骨架；组件形态（卡片 / 行 / 表）走 ax-admin.css 的 sd- 一节 */
 .ov-heading {
+  position: relative;
+  isolation: isolate;
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   gap: 18px;
-  margin-bottom: 24px;
+  margin-bottom: 26px;
+  padding-bottom: 20px;
+}
+
+/* 标题区背后的一层舞台光：左琥珀、右蓝宝石，向下渐隐——影厅开场的那束顶光。
+   只活在标题区高度内，不压到下面的数据。 */
+.ov-heading::before {
+  content: '';
+  position: absolute;
+  left: -34px;
+  right: -34px;
+  top: -26px;
+  bottom: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(44% 120% at 10% 0%, rgba(255, 176, 102, 0.14) 0%, transparent 68%),
+    radial-gradient(52% 128% at 80% 0%, rgba(86, 118, 255, 0.16) 0%, transparent 70%);
+  -webkit-mask-image: linear-gradient(180deg, #000 34%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 34%, transparent 100%);
+}
+
+/* 标题区下缘的一道渐隐光线：把「影厅开场」与下面的数据分开 */
+.ov-heading::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.05) 42%, transparent 88%);
 }
 
 .ov-heading-text { min-width: 0; }
 
+/* 眉题：日期前一颗琥珀色小灯（放映机指示灯），字距再开一点 */
+.ov-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ov-eyebrow::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--au-warning);
+  box-shadow: 0 0 10px 1px var(--au-amber-glow);
+}
+
 .ov-h1 {
-  font-size: 30px;
-  line-height: 1.15;
-  letter-spacing: -0.035em;
-  margin: 9px 0 7px;
+  font-size: 42px;
+  line-height: 1.08;
+  letter-spacing: -0.045em;
+  margin: 12px 0 10px;
   font-weight: 650;
-  color: var(--au-text);
+  /* 顶端亮、底端沉的金属字：黑底上有一点银幕反光，不是纯白平涂 */
+  background: linear-gradient(180deg, #ffffff 0%, #e3e9f7 56%, #b9c4dc 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+html[data-theme='light'] .ov-h1 {
+  background: linear-gradient(180deg, #16181d 0%, #2a2f3a 60%, #4b5262 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 
 .ov-sub { color: var(--au-text-3); font-size: var(--ax-fs-aux); }
@@ -931,38 +1011,127 @@ function logAction(log: AdminLogRow): string {
   font-variant-numeric: tabular-nums;
 }
 
-.ov-updated-time { color: var(--au-text-4); }
+.ov-updated-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--au-text-4);
+}
 
-/* 刷新：一颗小幽灵按钮（图标 + 文字），悬停提边、聚焦有环 */
+/* 「数据更新于」前的呼吸灯：表示这是活数据 */
+.ov-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--au-success);
+  box-shadow: 0 0 0 3px rgba(98, 214, 160, 0.12), 0 0 10px 1px rgba(98, 214, 160, 0.55);
+  animation: ax-live-pulse 2.6s var(--au-ease) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-live-dot { animation: none; }
+}
+
+/* 刷新：一颗小幽灵按钮（图标 + 文字），悬停提边、聚焦有环；玻璃质感与顶栏同档 */
 .ov-refresh {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 30px;
   padding: 0 11px;
-  border: 1px solid var(--au-border);
+  border: 1px solid var(--au-glass-border);
   border-radius: var(--au-r-full);
-  background: var(--au-surface);
+  background: var(--au-glass-soft);
   color: var(--au-text-2);
   font: inherit;
   font-size: var(--ax-fs-aux-sm);
   cursor: pointer;
-  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--au-rim-soft);
+  transition: border-color var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease),
+    box-shadow var(--au-fast) var(--au-ease);
 }
 
-.ov-refresh:hover { border-color: var(--au-border-strong); color: var(--au-text); }
+.ov-refresh:hover {
+  border-color: var(--au-glass-border-hover);
+  color: var(--au-text);
+  box-shadow: var(--au-rim-soft), 0 0 24px -10px var(--au-primary-glow);
+}
 .ov-refresh:active { transform: translateY(1px); }
 .ov-refresh:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
 
 .ov-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.22fr) repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
 
-/* 统计卡标签前的小图标：静音色，只在 hover 时随卡片一起提亮 */
-.ov-stat-ico { color: var(--au-text-4); flex: none; }
+/* 统计卡标签前的小图标：装在玻璃小方片里，主色发光（四张卡各有自己的语义词） */
+.ov-stat-badge {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  margin-right: 2px;
+  border-radius: 8px;
+  color: var(--au-primary);
+  background: linear-gradient(150deg, rgba(140, 166, 255, 0.24), rgba(140, 166, 255, 0.04));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 18px -10px var(--au-primary-glow);
+}
+
+.ov-stat-badge--amber {
+  color: var(--au-warning);
+  background: linear-gradient(150deg, rgba(242, 192, 120, 0.26), rgba(242, 192, 120, 0.04));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 18px -10px var(--au-amber-glow);
+}
+
+.ov-stat-badge--green {
+  color: var(--au-success);
+  background: linear-gradient(150deg, rgba(98, 214, 160, 0.24), rgba(98, 214, 160, 0.04));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 18px -10px rgba(98, 214, 160, 0.45);
+}
+
+.ov-stat-badge--ice {
+  color: #a9c4ff;
+  background: linear-gradient(150deg, rgba(169, 196, 255, 0.26), rgba(169, 196, 255, 0.04));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 18px -10px var(--au-primary-glow);
+}
+
+/* 首卡（今日营收）做主位：琥珀散射光 + 更大的数字，四张卡有真正的层级 */
+.ov-stat--hero {
+  background:
+    radial-gradient(120% 92% at 0% 0%, rgba(255, 176, 102, 0.17) 0%, rgba(255, 176, 102, 0.03) 46%, transparent 64%),
+    radial-gradient(110% 90% at 100% 100%, rgba(140, 166, 255, 0.07), transparent 70%),
+    var(--au-glass);
+}
+.ov-stat--hero .sd-stat-value { font-size: 40px; letter-spacing: -0.048em; }
+
+/* 涨跌小牌：绿涨红跌，底色与描边同色系 */
+.ov-delta {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 7px;
+  padding: 1px 7px;
+  border-radius: var(--au-r-full);
+  font-size: var(--ax-fs-micro);
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--au-glass-border);
+}
+.ov-delta.sd-up {
+  color: var(--au-success);
+  background: var(--au-success-soft);
+  border-color: var(--au-success-border);
+  box-shadow: 0 0 16px -8px var(--au-success);
+}
+.ov-delta.sd-down {
+  color: var(--au-danger);
+  background: var(--au-danger-soft);
+  border-color: var(--au-danger-border);
+}
 
 .ov-mid,
 .ov-bottom {
@@ -1012,26 +1181,50 @@ function logAction(log: AdminLogRow): string {
 
 .ov-spark {
   width: 100%;
-  height: 104px;
+  height: 112px;
   display: block;
   margin: 12px 0 10px;
   overflow: visible;
+  /* 图表整体的一层冷光：像投影打在幕布上的反射，不参与数据可读性 */
+  filter: drop-shadow(0 12px 24px rgba(86, 118, 255, 0.1));
 }
 
-.ov-spark line { stroke: var(--au-border); stroke-width: 1; }
+.ov-spark line {
+  stroke: var(--au-border);
+  stroke-width: 1;
+  stroke-dasharray: 2 7;
+  opacity: 0.75;
+}
 
-.ov-spark polyline {
+.ov-line {
   fill: none;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
+/* 两条线各自发光：营收走冰蓝、新增用户走翡翠绿 */
+.ov-line-rev { stroke: var(--blue); filter: drop-shadow(0 0 7px rgba(140, 166, 255, 0.75)); }
+.ov-line-usr { stroke: var(--green); filter: drop-shadow(0 0 7px rgba(98, 214, 160, 0.6)); }
+
+/* 末点：实心亮点 + 晕开的光圈（进度头那种“正在发生”的感觉） */
+.ov-dot { stroke: none; }
+.ov-dot-rev { fill: #e6edff; filter: drop-shadow(0 0 8px rgba(140, 166, 255, 0.95)); }
+.ov-dot-usr { fill: #dcffec; filter: drop-shadow(0 0 8px rgba(98, 214, 160, 0.9)); }
+
 /* 面积色标：SVG 的 stop-color 不能吃 presentation attribute 里的 var()，
    走 CSS 属性就跟着主题走 */
-.ov-stop-rev { stop-color: var(--blue); stop-opacity: 0.22; }
-.ov-stop-usr { stop-color: var(--green); stop-opacity: 0.16; }
+.ov-stop-rev { stop-color: var(--blue); stop-opacity: 0.3; }
+.ov-stop-rev-2 { stop-color: var(--blue); stop-opacity: 0.11; }
+.ov-stop-usr { stop-color: var(--green); stop-opacity: 0.2; }
+.ov-stop-usr-2 { stop-color: var(--green); stop-opacity: 0.07; }
 .ov-stop-fade { stop-opacity: 0; }
+
+/* 浅色档：纸底上的面积填充要退一档，不然像一块蓝绿实色板 */
+html[data-theme='light'] .ov-stop-rev { stop-opacity: 0.16; }
+html[data-theme='light'] .ov-stop-rev-2 { stop-opacity: 0.05; }
+html[data-theme='light'] .ov-stop-usr { stop-opacity: 0.12; }
+html[data-theme='light'] .ov-stop-usr-2 { stop-opacity: 0.04; }
 
 .ov-area { stroke: none; }
 
@@ -1057,12 +1250,13 @@ function logAction(log: AdminLogRow): string {
 }
 
 @media (max-width: 650px) {
-  .ov-heading { display: block; margin-bottom: 18px; }
-  .ov-h1 { font-size: 26px; }
+  .ov-heading { display: block; margin-bottom: 18px; padding-bottom: 16px; }
+  .ov-h1 { font-size: 30px; }
   .ov-updated { margin-top: 12px; }
   .ov-stats { gap: 9px; }
+  .ov-stat--hero .sd-stat-value { font-size: 32px; }
   .ov-mid,
   .ov-bottom { gap: 10px; }
-  .ov-spark { height: 88px; }
+  .ov-spark { height: 92px; }
 }
 </style>
