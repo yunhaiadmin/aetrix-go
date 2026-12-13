@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/errlex"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -807,7 +808,7 @@ func (s *Server) collectHealth(ctx context.Context) *healthAgg {
 	// ---- 错误码大白话：每条 issue 挂 hint（无命中为 null） ----
 	for _, iss := range issues {
 		msg, _ := iss.Vals["message"].(string)
-		iss.Set("hint", lexiconTranslate(msg))
+		iss.Set("hint", errlex.Translate(msg))
 	}
 
 	status := map[string]string{
@@ -854,7 +855,7 @@ func (s *Server) libraryScanSummary(ctx context.Context) *PyObj {
 						ent.Set("id", pyNumInt(id))
 						ent.Set("name", name)
 						ent.Set("error", e)
-						ent.Set("hint", lexiconTranslate(e))
+						ent.Set("hint", errlex.Translate(e))
 						at := ""
 						if lastScan != nil {
 							at = pyDateTimeStr(lastScan)

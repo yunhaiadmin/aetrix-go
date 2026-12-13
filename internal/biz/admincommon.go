@@ -193,12 +193,6 @@ func truncateRunesBiz(s string, n int) string {
 	return string(r[:n])
 }
 
-// withKV 是 Set 的链式版（返回自身），供一行组装嵌套对象时用。
-func (o *PyObj) withKV(k string, v any) *PyObj {
-	o.Set(k, v)
-	return o
-}
-
 // pyIntOf 把 JSON 值读成 int64（PyNum 取整、其余 0）。
 func pyIntOf(v any) int64 {
 	switch t := v.(type) {

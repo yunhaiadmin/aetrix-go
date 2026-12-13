@@ -6,6 +6,21 @@
 // 路由收到 HEAD 时回 405，而不是 Go ServeMux 默认的 200——方法
 // 语义按 Python/FastAPI 实测对齐。proto 侧同口径对齐另开小 PR，
 // 不在本片范围。
+//
+// 领域子包（拆分方向）：与 Server 无关的基础能力/领域逐个搬到
+// internal/biz/ 下的子包，biz 只留装配、端点与 Server 方法集；历史
+// 调用点经同义类型别名与薄封装过渡（别名是同一个类型，不存在两套
+// 实现），新代码直接 import 子包。
+//
+//	internal/biz/pyjson    Python 形状的 JSON：保序对象、数字字面保真、
+//	                       CPython 兼容解析（叶子包）
+//	internal/biz/errlex    错误文本 → 人话解释（error_lexicon 全表）
+//	internal/biz/webauthn  WebAuthn 凭据校验（py_webauthn 3.0.1 移植）
+//	internal/biz/geoip     IP 归属地（geoip.py 移植，Config 接口注入）
+//
+// 待办：census_*/econ*/accessguard 等端点簇仍是 Server 方法集，拆出
+// 需要先把 Server 收敛成一个显式接口（config/DB/日志/响应写入），属
+// 后续独立改造，不在本次范围。
 package biz
 
 import (

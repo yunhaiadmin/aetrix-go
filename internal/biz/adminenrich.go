@@ -132,20 +132,20 @@ func (s *Server) tuningConfig(ctx context.Context) *PyObj {
 			} else {
 				raw = spec.def
 			}
-			fromEnv.withKV(spec.key, taken)
+			fromEnv.WithKV(spec.key, taken)
 		case taken:
 			if spec.kind == "flag1" {
 				raw = envRaw
 			} else {
 				raw = strings.TrimSpace(envRaw)
 			}
-			fromEnv.withKV(spec.key, true)
+			fromEnv.WithKV(spec.key, true)
 		default:
 			raw = s.cfgFresh(ctx, spec.key, spec.def)
-			fromEnv.withKV(spec.key, false)
+			fromEnv.WithKV(spec.key, false)
 		}
-		raws.withKV(spec.key, raw)
-		values.withKV(spec.key, parseTuningValue(&spec, raw))
+		raws.WithKV(spec.key, raw)
+		values.WithKV(spec.key, parseTuningValue(&spec, raw))
 	}
 	envOnly := []any{}
 	order := []any{}
@@ -157,24 +157,24 @@ func (s *Server) tuningConfig(ctx context.Context) *PyObj {
 			envOnly = append(envOnly, spec.key)
 		}
 		order = append(order, spec.key)
-		defaults.withKV(spec.key, spec.def)
-		descs.withKV(spec.key, spec.desc)
+		defaults.WithKV(spec.key, spec.def)
+		descs.WithKV(spec.key, spec.desc)
 		if spec.envName == "" {
-			envNames.withKV(spec.key, nil)
+			envNames.WithKV(spec.key, nil)
 		} else {
-			envNames.withKV(spec.key, spec.envName)
+			envNames.WithKV(spec.key, spec.envName)
 		}
 	}
 	return newPyObj().
-		withKV("values", values).
-		withKV("raw", raws).
-		withKV("from_env", fromEnv).
-		withKV("env_only", envOnly).
-		withKV("restart_required", []any{"enrich_workers"}).
-		withKV("order", order).
-		withKV("defaults", defaults).
-		withKV("descriptions", descs).
-		withKV("env_names", envNames)
+		WithKV("values", values).
+		WithKV("raw", raws).
+		WithKV("from_env", fromEnv).
+		WithKV("env_only", envOnly).
+		WithKV("restart_required", []any{"enrich_workers"}).
+		WithKV("order", order).
+		WithKV("defaults", defaults).
+		WithKV("descriptions", descs).
+		WithKV("env_names", envNames)
 }
 
 func (s *Server) tuningValue(ctx context.Context, key string) any {
@@ -220,13 +220,13 @@ func dbPoolConfig() *PyObj {
 		dbType = "postgresql"
 	}
 	return newPyObj().
-		withKV("pool_size", poolSize).
-		withKV("max_overflow", maxOverflow).
-		withKV("from_env", os.Getenv("DB_POOL_SIZE") != "").
-		withKV("env_name", "DB_POOL_SIZE").
-		withKV("default", roleDefault).
-		withKV("database_type", dbType).
-		withKV("restart_required", true)
+		WithKV("pool_size", poolSize).
+		WithKV("max_overflow", maxOverflow).
+		WithKV("from_env", os.Getenv("DB_POOL_SIZE") != "").
+		WithKV("env_name", "DB_POOL_SIZE").
+		WithKV("default", roleDefault).
+		WithKV("database_type", dbType).
+		WithKV("restart_required", true)
 }
 
 // ---- 夜间窗口 / 单集分项 ----
@@ -365,19 +365,19 @@ func (s *Server) hEnrichEpisodeNightGet(w http.ResponseWriter, r *http.Request, 
 		tzOpts = append(tzOpts, t)
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enabled", cfg.Enabled).
-		withKV("night_start", cfg.Start).
-		withKV("night_end", cfg.End).
-		withKV("night_tz", cfg.TZ).
-		withKV("from_env", cfg.FromEnv).
-		withKV("in_window", cfg.InWindow).
-		withKV("defaults", newPyObj().
-			withKV("enabled", true).
-			withKV("night_start", "02:00").
-			withKV("night_end", "06:00").
-			withKV("night_tz", "Asia/Shanghai")).
-		withKV("tz_options", tzOpts))
+		WithKV("success", true).
+		WithKV("enabled", cfg.Enabled).
+		WithKV("night_start", cfg.Start).
+		WithKV("night_end", cfg.End).
+		WithKV("night_tz", cfg.TZ).
+		WithKV("from_env", cfg.FromEnv).
+		WithKV("in_window", cfg.InWindow).
+		WithKV("defaults", newPyObj().
+			WithKV("enabled", true).
+			WithKV("night_start", "02:00").
+			WithKV("night_end", "06:00").
+			WithKV("night_tz", "Asia/Shanghai")).
+		WithKV("tz_options", tzOpts))
 }
 
 func (s *Server) hEnrichEpisodeNightSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -440,13 +440,13 @@ func (s *Server) hEnrichEpisodeNightSave(w http.ResponseWriter, r *http.Request,
 	// 不带 GET 的 defaults/tz_options 节。
 	cfg := s.episodeNightConfig(ctx)
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enabled", cfg.Enabled).
-		withKV("night_start", cfg.Start).
-		withKV("night_end", cfg.End).
-		withKV("night_tz", cfg.TZ).
-		withKV("from_env", cfg.FromEnv).
-		withKV("in_window", cfg.InWindow))
+		WithKV("success", true).
+		WithKV("enabled", cfg.Enabled).
+		WithKV("night_start", cfg.Start).
+		WithKV("night_end", cfg.End).
+		WithKV("night_tz", cfg.TZ).
+		WithKV("from_env", cfg.FromEnv).
+		WithKV("in_window", cfg.InWindow))
 }
 
 func strPtr(s string) *string { return &s }
@@ -480,15 +480,15 @@ func (s *Server) hEnrichEpisodeFieldsGet(w http.ResponseWriter, r *http.Request,
 	}
 	title, overview, still, fromEnv := s.episodeFieldsConfig(r.Context())
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("title", title).
-		withKV("overview", overview).
-		withKV("still", still).
-		withKV("from_env", fromEnv).
-		withKV("defaults", newPyObj().
-			withKV("title", true).
-			withKV("overview", true).
-			withKV("still", true)))
+		WithKV("success", true).
+		WithKV("title", title).
+		WithKV("overview", overview).
+		WithKV("still", still).
+		WithKV("from_env", fromEnv).
+		WithKV("defaults", newPyObj().
+			WithKV("title", true).
+			WithKV("overview", true).
+			WithKV("still", true)))
 }
 
 func (s *Server) hEnrichEpisodeFieldsSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -534,11 +534,11 @@ func (s *Server) hEnrichEpisodeFieldsSave(w http.ResponseWriter, r *http.Request
 	// 不带 GET 的 defaults 节。
 	title, overview, still, fromEnv := s.episodeFieldsConfig(ctx)
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("title", title).
-		withKV("overview", overview).
-		withKV("still", still).
-		withKV("from_env", fromEnv))
+		WithKV("success", true).
+		WithKV("title", title).
+		WithKV("overview", overview).
+		WithKV("still", still).
+		WithKV("from_env", fromEnv))
 }
 
 // ---- enrich tuning GET/PUT ----
@@ -549,14 +549,14 @@ func (s *Server) hEnrichTuningGet(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	ctx := r.Context()
 	out := newPyObj()
-	out.withKV("success", true)
+	out.WithKV("success", true)
 	cfg := s.tuningConfig(ctx)
 	for _, k := range cfg.Keys {
 		v, _ := cfg.Get(k)
-		out.withKV(k, v)
+		out.WithKV(k, v)
 	}
-	out.withKV("db_pool", dbPoolConfig())
-	out.withKV("episode_quota", s.episodeQuotaStatus(ctx))
+	out.WithKV("db_pool", dbPoolConfig())
+	out.WithKV("episode_quota", s.episodeQuotaStatus(ctx))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -579,15 +579,15 @@ WHERE item_type = 'episode' AND enrich_claimed_at >= $1`, midnight).Scan(&used);
 	effective := quota
 	allowed := !usedUnknown && (!mode || !night.Enabled || night.InWindow || used < effective)
 	return newPyObj().
-		withKV("mode", mode).
-		withKV("day_quota", quota).
-		withKV("used_today", used).
-		withKV("used_unknown", usedUnknown).
-		withKV("banned", false).
-		withKV("effective_quota", effective).
-		withKV("night_enabled", night.Enabled).
-		withKV("in_window", night.InWindow).
-		withKV("episode_allowed_now", allowed)
+		WithKV("mode", mode).
+		WithKV("day_quota", quota).
+		WithKV("used_today", used).
+		WithKV("used_unknown", usedUnknown).
+		WithKV("banned", false).
+		WithKV("effective_quota", effective).
+		WithKV("night_enabled", night.Enabled).
+		WithKV("in_window", night.InWindow).
+		WithKV("episode_allowed_now", allowed)
 }
 
 func (s *Server) hEnrichTuningSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -652,13 +652,13 @@ func (s *Server) hEnrichTuningSave(w http.ResponseWriter, r *http.Request, _ map
 		}
 	}
 	out := newPyObj()
-	out.withKV("success", true)
+	out.WithKV("success", true)
 	cfg := s.tuningConfig(ctx)
 	for _, k := range cfg.Keys {
 		v, _ := cfg.Get(k)
-		out.withKV(k, v)
+		out.WithKV(k, v)
 	}
-	out.withKV("db_pool", dbPoolConfig())
+	out.WithKV("db_pool", dbPoolConfig())
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -679,7 +679,7 @@ FROM emby_items WHERE `+visibleItems+` GROUP BY 1`)
 		var status string
 		var n int64
 		if rows.Scan(&status, &n) == nil {
-			out.withKV(status, n)
+			out.WithKV(status, n)
 		}
 	}
 	return out, rows.Err()
@@ -707,7 +707,7 @@ GROUP BY 1`)
 		var t string
 		var n int64
 		if rows.Scan(&t, &n) == nil {
-			byType.withKV(t, n)
+			byType.WithKV(t, n)
 			total += n
 		}
 	}
@@ -762,17 +762,17 @@ AND deleted_at IS NULL`).Scan(&leak)
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("by_type", byType).
-		withKV("total", total).
-		withKV("reschedulable_now", reschedulable).
-		withKV("leak_null_source_noposter", leak).
-		withKV("cycle_days", days).
-		withKV("max_rounds", maxRounds).
-		withKV("longtail_days", longtailDays).
-		withKV("auto_reschedule_enabled",
+		WithKV("success", true).
+		WithKV("by_type", byType).
+		WithKV("total", total).
+		WithKV("reschedulable_now", reschedulable).
+		WithKV("leak_null_source_noposter", leak).
+		WithKV("cycle_days", days).
+		WithKV("max_rounds", maxRounds).
+		WithKV("longtail_days", longtailDays).
+		WithKV("auto_reschedule_enabled",
 			s.tuningValue(ctx, "enrich_none_auto_reschedule").(bool)).
-		withKV("batch_limit", int64(2000)))
+		WithKV("batch_limit", int64(2000)))
 }
 
 func (s *Server) hEnrichFieldStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -813,19 +813,19 @@ AND (primary_image_url IS NULL OR trim(primary_image_url) = '')`},
 				return
 			}
 		}
-		missing.withKV(d.key, n)
+		missing.WithKV(d.key, n)
 		var rate float64
 		if total > 0 {
 			rate = roundBanker(float64(n)/float64(total), 4)
 		}
-		rates.withKV(d.key, pyNumOfFloat(rate))
+		rates.WithKV(d.key, pyNumOfFloat(rate))
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("total", total).
-		withKV("missing", missing).
-		withKV("rates", rates).
-		withKV("field_completeness_enabled",
+		WithKV("success", true).
+		WithKV("total", total).
+		WithKV("missing", missing).
+		WithKV("rates", rates).
+		WithKV("field_completeness_enabled",
 			s.tuningValue(ctx, "enrich_field_completeness").(bool)))
 }
 
@@ -866,7 +866,7 @@ GROUP BY 1`, probeTypes)
 			var status string
 			var n int64
 			if rows.Scan(&status, &n) == nil {
-				probeCounts.withKV(status, n)
+				probeCounts.WithKV(status, n)
 			}
 		}
 	}
@@ -883,9 +883,9 @@ AND enrich_next_retry_at IS NOT NULL`).Scan(&retrying); err != nil {
 		if v == nil {
 			v = int64(0)
 		}
-		enrichOut.withKV(k, v)
+		enrichOut.WithKV(k, v)
 	}
-	enrichOut.withKV("retrying", retrying)
+	enrichOut.WithKV("retrying", retrying)
 	night := s.episodeNightConfig(ctx)
 	workersVal := parseTuningValue(tuningSpecByKey("enrich_workers"),
 		strings.TrimSpace(os.Getenv("ENRICH_WORKERS")))
@@ -895,37 +895,37 @@ AND enrich_next_retry_at IS NOT NULL`).Scan(&retrying); err != nil {
 	}
 	enabled := !isFalsyFlag(enabledRaw)
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enrich", enrichOut).
-		withKV("probe", probeCounts).
-		withKV("workers", workersVal).
-		withKV("enabled", enabled).
-		withKV("episode_night", newPyObj().
-			withKV("enabled", night.Enabled).
-			withKV("night_start", night.Start).
-			withKV("night_end", night.End).
-			withKV("night_tz", night.TZ).
-			withKV("from_env", night.FromEnv).
-			withKV("in_window", night.InWindow)).
-		withKV("stages", newPyObj()).
-		withKV("throughput", newPyObj().
-			withKV("done_per_min", pyNumOfFloat(0)).
-			withKV("retry_per_min", pyNumOfFloat(0)).
-			withKV("failed_per_min", pyNumOfFloat(0)).
-			withKV("window_sec", int64(300)).
-			withKV("samples", int64(0)).
-			withKV("done_total", int64(0)).
-			withKV("retry_total", int64(0)).
-			withKV("failed_total", int64(0)).
-			withKV("last_done_at", nil).
-			withKV("idle_sec", nil)).
-		withKV("mount_io", newPyObj().
-			withKV("lists", int64(0)).
-			withKV("reused", int64(0)).
-			withKV("inflight", int64(0)).
-			withKV("peak_inflight", int64(0)).
-			withKV("last_at", nil)).
-		withKV("claim_lease_sec",
+		WithKV("success", true).
+		WithKV("enrich", enrichOut).
+		WithKV("probe", probeCounts).
+		WithKV("workers", workersVal).
+		WithKV("enabled", enabled).
+		WithKV("episode_night", newPyObj().
+			WithKV("enabled", night.Enabled).
+			WithKV("night_start", night.Start).
+			WithKV("night_end", night.End).
+			WithKV("night_tz", night.TZ).
+			WithKV("from_env", night.FromEnv).
+			WithKV("in_window", night.InWindow)).
+		WithKV("stages", newPyObj()).
+		WithKV("throughput", newPyObj().
+			WithKV("done_per_min", pyNumOfFloat(0)).
+			WithKV("retry_per_min", pyNumOfFloat(0)).
+			WithKV("failed_per_min", pyNumOfFloat(0)).
+			WithKV("window_sec", int64(300)).
+			WithKV("samples", int64(0)).
+			WithKV("done_total", int64(0)).
+			WithKV("retry_total", int64(0)).
+			WithKV("failed_total", int64(0)).
+			WithKV("last_done_at", nil).
+			WithKV("idle_sec", nil)).
+		WithKV("mount_io", newPyObj().
+			WithKV("lists", int64(0)).
+			WithKV("reused", int64(0)).
+			WithKV("inflight", int64(0)).
+			WithKV("peak_inflight", int64(0)).
+			WithKV("last_at", nil)).
+		WithKV("claim_lease_sec",
 			s.tuningValue(ctx, "enrich_claim_lease_sec")))
 }
 
@@ -988,9 +988,9 @@ func (s *Server) hProbeReset(w http.ResponseWriter, r *http.Request, _ map[strin
 	}
 	ctx := r.Context()
 	reset := newPyObj().
-		withKV("stuck", int64(0)).
-		withKV("failed", int64(0)).
-		withKV("retrying", int64(0))
+		WithKV("stuck", int64(0)).
+		WithKV("failed", int64(0)).
+		WithKV("retrying", int64(0))
 	types := probeItemTypes()
 	doStuck := scope == "stuck" || scope == "all"
 	doFailed := scope == "failed" || scope == "all"
@@ -1004,7 +1004,7 @@ WHERE probe_status = 'probing'`)
 			s.acctSecDetail(w, err)
 			return
 		}
-		reset.withKV("stuck", tag.RowsAffected())
+		reset.WithKV("stuck", tag.RowsAffected())
 	}
 	if doFailed {
 		tag, err := s.pool.Exec(ctx, `
@@ -1017,7 +1017,7 @@ AND `+probeMissingWhere, types)
 			s.acctSecDetail(w, err)
 			return
 		}
-		reset.withKV("failed", tag.RowsAffected())
+		reset.WithKV("failed", tag.RowsAffected())
 	}
 	if doRetrying {
 		tag, err := s.pool.Exec(ctx, `
@@ -1027,7 +1027,7 @@ WHERE probe_status = 'pending' AND probe_next_retry_at IS NOT NULL`)
 			s.acctSecDetail(w, err)
 			return
 		}
-		reset.withKV("retrying", tag.RowsAffected())
+		reset.WithKV("retrying", tag.RowsAffected())
 	}
 	total := int64(0)
 	for _, k := range reset.Keys {
@@ -1035,13 +1035,13 @@ WHERE probe_status = 'pending' AND probe_next_retry_at IS NOT NULL`)
 		total += v.(int64)
 	}
 	setAuditExtra(r, newPyObj().
-		withKV("scope", scope).
-		withKV("reset", reset).
-		withKV("reset_total", total))
+		WithKV("scope", scope).
+		WithKV("reset", reset).
+		WithKV("reset_total", total))
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("scope", scope).
-		withKV("reset", reset))
+		WithKV("success", true).
+		WithKV("scope", scope).
+		WithKV("reset", reset))
 }
 
 func (s *Server) probeSetPaused(w http.ResponseWriter, r *http.Request, paused bool) {
@@ -1068,8 +1068,8 @@ func (s *Server) probeSetPaused(w http.ResponseWriter, r *http.Request, paused b
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("paused", paused))
+		WithKV("success", true).
+		WithKV("paused", paused))
 }
 
 func (s *Server) hProbePause(w http.ResponseWriter, r *http.Request, _ map[string]string) {

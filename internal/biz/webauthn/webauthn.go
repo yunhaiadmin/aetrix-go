@@ -1,4 +1,4 @@
-package biz
+package webauthn
 
 import (
 	"bytes"
@@ -19,9 +19,11 @@ import (
 	"math"
 	"math/big"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/pyjson"
 )
 
-// 本文件是 py_webauthn 3.0.1 校验语义的手写移植（不引第三方
+// Package webauthn 是 py_webauthn 3.0.1 校验语义的手写移植（不引第三方
 // WebAuthn 库）：CBOR 解码/规范化重编码、COSE 公钥解码、签名
 // 校验与注册/认证两条校验链。覆盖 attestation 格式 none /
 // packed / fido-u2f / apple；android-key / android-safetynet /
@@ -29,6 +31,11 @@ import (
 // 通过」同为拒绝，差异在 Python 对合法凭据会放行）。
 // 一切校验失败统一以 error 返回，端点层转固定文案（与 Python
 // 把库异常统一包装成 ValueError 同形）。
+//
+// 本包与 biz 解耦：入参是 pyjson.Obj（浏览器交回的凭据 JSON），出参
+// 是字节/结构体，不碰数据库、HTTP 或 biz 的 Server。biz 侧只有
+// acctsec.go 的 Passkey 端点调本包（challenge 签发/校验与落库仍在
+// biz）。
 
 var errWebauthn = errors.New("webauthn verification failed")
 
@@ -40,11 +47,11 @@ func waFail(format string, args ...any) error {
 // bytes_to_base64url：无填充；解码对非字母表字符宽容，与
 // Python binascii 的忽略口径一致） ----
 
-func b64urlEncode(raw []byte) string {
+func Base64URLEncode(raw []byte) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func b64urlDecode(text string) ([]byte, error) {
+func Base64URLDecode(text string) ([]byte, error) {
 	var clean strings.Builder
 	for _, c := range text {
 		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
@@ -656,11 +663,11 @@ type clientData struct {
 
 // parseClientData 对齐 parse_client_data_json。
 func parseClientData(raw []byte) (*clientData, error) {
-	v, err := ParsePyJSON(raw)
+	v, err := pyjson.Parse(raw)
 	if err != nil {
 		return nil, waFail("clientDataJSON malformed")
 	}
-	obj, ok := v.(*PyObj)
+	obj, ok := v.(*pyjson.Obj)
 	if !ok {
 		return nil, waFail("clientDataJSON was not a dict")
 	}
@@ -673,7 +680,7 @@ func parseClientData(raw []byte) (*clientData, error) {
 	cd := &clientData{}
 	cd.typ, _ = typRaw.(string)
 	if s, ok := chalRaw.(string); ok {
-		ch, err := b64urlDecode(s)
+		ch, err := Base64URLDecode(s)
 		if err != nil {
 			return nil, err
 		}
@@ -683,7 +690,7 @@ func parseClientData(raw []byte) (*clientData, error) {
 	}
 	cd.origin, _ = originRaw.(string)
 	if tbRaw, present := obj.Vals["tokenBinding"]; present {
-		if tbObj, ok := tbRaw.(*PyObj); ok {
+		if tbObj, ok := tbRaw.(*pyjson.Obj); ok {
 			statusRaw, hasStatus := tbObj.Vals["status"]
 			if !hasStatus {
 				return nil, waFail("token_binding missing status")
@@ -720,38 +727,41 @@ func (cd *clientData) checkCommon(wantType string, expectedChallenge []byte, exp
 
 // ---- credential JSON 结构（parse_*_credential_json） ----
 
-type credentialJSON struct {
-	id                string
-	rawID             []byte
-	typ               string
-	clientDataJSON    []byte
-	attestationObject []byte
-	authenticatorData []byte
-	signature         []byte
-	transports        []string
-	hasTransports     bool
+// CredentialJSON 是浏览器（navigator.credentials）交回来的凭据原文。
+// 解析与校验分离：ParseCredentialJSON 只解码，VerifyRegistration /
+// VerifyAuthentication 再逐项校验。
+type CredentialJSON struct {
+	ID                string
+	RawID             []byte
+	Typ               string
+	ClientDataJSON    []byte
+	AttestationObject []byte
+	AuthenticatorData []byte
+	Signature         []byte
+	Transports        []string
+	HasTransports     bool
 }
 
-func parseCredentialJSON(obj *PyObj, registration bool) (*credentialJSON, error) {
+func ParseCredentialJSON(obj *pyjson.Obj, registration bool) (*CredentialJSON, error) {
 	if obj == nil {
 		return nil, waFail("credential was not a JSON object")
 	}
-	cred := &credentialJSON{}
+	cred := &CredentialJSON{}
 	idRaw, ok := obj.Vals["id"].(string)
 	if !ok {
 		return nil, waFail("credential missing required id")
 	}
-	cred.id = idRaw
+	cred.ID = idRaw
 	rawIDStr, ok := obj.Vals["rawId"].(string)
 	if !ok {
 		return nil, waFail("credential missing required rawId")
 	}
-	rawID, err := b64urlDecode(rawIDStr)
+	rawID, err := Base64URLDecode(rawIDStr)
 	if err != nil {
 		return nil, err
 	}
-	cred.rawID = rawID
-	respObj, ok := obj.Vals["response"].(*PyObj)
+	cred.RawID = rawID
+	respObj, ok := obj.Vals["response"].(*pyjson.Obj)
 	if !ok {
 		return nil, waFail("credential missing required response")
 	}
@@ -759,29 +769,29 @@ func parseCredentialJSON(obj *PyObj, registration bool) (*credentialJSON, error)
 	if !ok {
 		return nil, waFail("credential response missing required clientDataJSON")
 	}
-	cdj, err := b64urlDecode(cdjStr)
+	cdj, err := Base64URLDecode(cdjStr)
 	if err != nil {
 		return nil, err
 	}
-	cred.clientDataJSON = cdj
+	cred.ClientDataJSON = cdj
 	if registration {
 		aoStr, ok := respObj.Vals["attestationObject"].(string)
 		if !ok {
 			return nil, waFail("credential response missing required attestationObject")
 		}
-		ao, err := b64urlDecode(aoStr)
+		ao, err := Base64URLDecode(aoStr)
 		if err != nil {
 			return nil, err
 		}
-		cred.attestationObject = ao
+		cred.AttestationObject = ao
 		if trRaw, present := respObj.Vals["transports"]; present {
 			if arr, ok := trRaw.([]any); ok {
-				cred.hasTransports = true
+				cred.HasTransports = true
 				for _, t := range arr {
 					if s, ok := t.(string); ok {
 						switch s {
 						case "usb", "ble", "nfc", "internal", "hybrid", "smart-card":
-							cred.transports = append(cred.transports, s)
+							cred.Transports = append(cred.Transports, s)
 						}
 					}
 				}
@@ -792,26 +802,26 @@ func parseCredentialJSON(obj *PyObj, registration bool) (*credentialJSON, error)
 		if !ok {
 			return nil, waFail("credential response missing required authenticatorData")
 		}
-		adBytes, err := b64urlDecode(adStr)
+		adBytes, err := Base64URLDecode(adStr)
 		if err != nil {
 			return nil, err
 		}
-		cred.authenticatorData = adBytes
+		cred.AuthenticatorData = adBytes
 		sigStr, ok := respObj.Vals["signature"].(string)
 		if !ok {
 			return nil, waFail("credential response missing required signature")
 		}
-		sig, err := b64urlDecode(sigStr)
+		sig, err := Base64URLDecode(sigStr)
 		if err != nil {
 			return nil, err
 		}
-		cred.signature = sig
+		cred.Signature = sig
 	}
 	typRaw, _ := obj.Vals["type"].(string)
 	if typRaw != "public-key" {
 		return nil, waFail("credential had unexpected type")
 	}
-	cred.typ = typRaw
+	cred.Typ = typRaw
 	if attRaw, present := obj.Vals["authenticatorAttachment"]; present {
 		if s, ok := attRaw.(string); ok {
 			if s != "platform" && s != "cross-platform" {
@@ -819,7 +829,7 @@ func parseCredentialJSON(obj *PyObj, registration bool) (*credentialJSON, error)
 			}
 		}
 	}
-	if b64urlEncode(cred.rawID) != cred.id {
+	if Base64URLEncode(cred.RawID) != cred.ID {
 		return nil, waFail("id and raw_id were not equivalent")
 	}
 	return cred, nil
@@ -964,28 +974,30 @@ const appleWebauthnRootCA = "-----BEGIN CERTIFICATE-----\n" +
 
 // ---- 注册校验 ----
 
-type verifiedRegistration struct {
-	credentialID   []byte
-	publicKeyBytes []byte // 规范化重编码后的 COSE 字节
-	signCount      uint32
+// VerifiedRegistration 是注册校验的产物：凭据 ID、规范化重编码后的
+// COSE 公钥字节与计数器初值，落库前不需要再解析一次。
+type VerifiedRegistration struct {
+	CredentialID   []byte
+	PublicKeyBytes []byte // 规范化重编码后的 COSE 字节
+	SignCount      uint32
 }
 
-// verifyRegistration 对齐 verify_registration_response
+// VerifyRegistration 对齐 verify_registration_response
 // （require_user_presence=True、require_user_verification=False、
 // supported algs = [-8, -7, -257]、无自定义根证书）。
-func verifyRegistration(credObj *PyObj, expectedChallenge []byte, expectedRPID, expectedOrigin string) (*verifiedRegistration, error) {
-	cred, err := parseCredentialJSON(credObj, true)
+func VerifyRegistration(credObj *pyjson.Obj, expectedChallenge []byte, expectedRPID, expectedOrigin string) (*VerifiedRegistration, error) {
+	cred, err := ParseCredentialJSON(credObj, true)
 	if err != nil {
 		return nil, err
 	}
-	cd, err := parseClientData(cred.clientDataJSON)
+	cd, err := parseClientData(cred.ClientDataJSON)
 	if err != nil {
 		return nil, err
 	}
 	if err := cd.checkCommon("webauthn.create", expectedChallenge, expectedOrigin); err != nil {
 		return nil, err
 	}
-	attVal, err := cborParseFull(cred.attestationObject)
+	attVal, err := cborParseFull(cred.AttestationObject)
 	if err != nil {
 		return nil, err
 	}
@@ -1045,7 +1057,7 @@ func verifyRegistration(credObj *PyObj, expectedChallenge []byte, expectedRPID, 
 	} else {
 		stmt = &attStmt{}
 	}
-	clientHash := sha256.Sum256(cred.clientDataJSON)
+	clientHash := sha256.Sum256(cred.ClientDataJSON)
 	verificationData := append(append([]byte{}, authDataBytes...), clientHash[:]...)
 
 	switch fmtStr {
@@ -1058,7 +1070,7 @@ func verifyRegistration(credObj *PyObj, expectedChallenge []byte, expectedRPID, 
 			return nil, err
 		}
 	case "fido-u2f":
-		if err := verifyFIDOU2F(stmt, cred.clientDataJSON, ad, decoded); err != nil {
+		if err := verifyFIDOU2F(stmt, cred.ClientDataJSON, ad, decoded); err != nil {
 			return nil, err
 		}
 	case "apple":
@@ -1072,10 +1084,10 @@ func verifyRegistration(credObj *PyObj, expectedChallenge []byte, expectedRPID, 
 	default:
 		return nil, waFail("Unsupported attestation type %q", fmtStr)
 	}
-	return &verifiedRegistration{
-		credentialID:   ad.credID,
-		publicKeyBytes: ad.credPubKey,
-		signCount:      ad.signCount,
+	return &VerifiedRegistration{
+		CredentialID:   ad.credID,
+		PublicKeyBytes: ad.credPubKey,
+		SignCount:      ad.signCount,
 	}, nil
 }
 
@@ -1215,21 +1227,21 @@ func verifyApple(stmt *attStmt, authDataBytes []byte, clientHash [32]byte, credP
 
 // ---- 认证校验 ----
 
-// verifyAuthentication 对齐 verify_authentication_response
+// VerifyAuthentication 对齐 verify_authentication_response
 // （require_user_verification=False）。返回 new_sign_count。
-func verifyAuthentication(credObj *PyObj, expectedChallenge []byte, expectedRPID, expectedOrigin string, credPubKeyBytes []byte, currentSignCount int64) (uint32, error) {
-	cred, err := parseCredentialJSON(credObj, false)
+func VerifyAuthentication(credObj *pyjson.Obj, expectedChallenge []byte, expectedRPID, expectedOrigin string, credPubKeyBytes []byte, currentSignCount int64) (uint32, error) {
+	cred, err := ParseCredentialJSON(credObj, false)
 	if err != nil {
 		return 0, err
 	}
-	cd, err := parseClientData(cred.clientDataJSON)
+	cd, err := parseClientData(cred.ClientDataJSON)
 	if err != nil {
 		return 0, err
 	}
 	if err := cd.checkCommon("webauthn.get", expectedChallenge, expectedOrigin); err != nil {
 		return 0, err
 	}
-	ad, err := parseAuthenticatorData(cred.authenticatorData)
+	ad, err := parseAuthenticatorData(cred.AuthenticatorData)
 	if err != nil {
 		return 0, err
 	}
@@ -1243,8 +1255,8 @@ func verifyAuthentication(credObj *PyObj, expectedChallenge []byte, expectedRPID
 	if (ad.signCount > 0 || currentSignCount > 0) && int64(ad.signCount) <= currentSignCount {
 		return 0, waFail("Response sign count of %d was not greater than current count of %d", ad.signCount, currentSignCount)
 	}
-	clientHash := sha256.Sum256(cred.clientDataJSON)
-	signatureBase := append(append([]byte{}, cred.authenticatorData...), clientHash[:]...)
+	clientHash := sha256.Sum256(cred.ClientDataJSON)
+	signatureBase := append(append([]byte{}, cred.AuthenticatorData...), clientHash[:]...)
 	decoded, err := decodeCOSEKey(credPubKeyBytes)
 	if err != nil {
 		return 0, err
@@ -1253,7 +1265,7 @@ func verifyAuthentication(credObj *PyObj, expectedChallenge []byte, expectedRPID
 	if err != nil {
 		return 0, err
 	}
-	if err := verifySignature(pub, decoded.alg, cred.signature, signatureBase); err != nil {
+	if err := verifySignature(pub, decoded.alg, cred.Signature, signatureBase); err != nil {
 		return 0, waFail("Could not verify authentication signature")
 	}
 	return ad.signCount, nil

@@ -1,18 +1,18 @@
-package biz
+package errlex
 
 // 本文件是 backend/error_lexicon.py 的 LEXICON 全表转写
 // （第 6 步 S5b 落地时从 cedar-ref 逐条导出生成；内容变更
 // 须回 Python 源同步）。translate 口径：按表序首个正则命中
 // （re.IGNORECASE）；两条带负向先行断言的 pattern 在 RE2 里
 // 无对应语法，按等价语义拆成子式 + 否定条件手判（见
-// lexiconMatch 的 special 分支）。
+// match 的 special 分支）。
 
 type lexiconEntry struct {
 	id, category, pattern, title, what string
 	steps                              []string
 }
 
-var errorLexicon = []lexiconEntry{
+var lexicon = []lexiconEntry{
 	{id: "probe_resolve_quota", category: "probe", pattern: "解析探测地址.{0,8}配额|resolve.*quota", title: "解析播放地址时配额用完了", what: "还没开始探测、在准备阶段就发现 Google 配额已空。系统会等配额恢复再试。", steps: []string{"不用管：约 24 小时后自动重试", "检查 SA 账号配额分布，看是否需要加账号"}},
 	{id: "probe_resolve_ratelimit", category: "probe", pattern: "解析探测地址.{0,8}限流|解析.*429|resolve.*ratelimit", title: "解析播放地址时被限流了", what: "准备阶段请求太密被 Google 限流，系统已退避等待。", steps: []string{"不用管：约 24 小时后自动重试", "不要手动频繁重试"}},
 	{id: "probe_resolve_server", category: "probe", pattern: "解析探测地址.{0,8}服务异常|解析.*5\\d\\d|resolve.*server", title: "解析播放地址时 Google 抖了", what: "准备阶段遇到 Google 服务端异常，临时性的。", steps: []string{"不用管：约 24 小时后自动重试"}},

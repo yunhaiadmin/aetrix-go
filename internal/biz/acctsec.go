@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/webauthn"
 	"github.com/yunhaiadmin/aetrix-go/internal/fernet"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -616,11 +617,11 @@ func (s *Server) passkeyVerifyAndStore(ctx context.Context, r *http.Request, use
 		return nil, err
 	}
 	rpID, origin := rpContext(r)
-	verified, err := verifyRegistration(credential, expectedChallenge, rpID, origin)
+	verified, err := webauthn.VerifyRegistration(credential, expectedChallenge, rpID, origin)
 	if err != nil {
 		return nil, acctSecErr("Passkey 注册校验未通过，请重试")
 	}
-	credentialIDB64 := b64urlEncode(verified.credentialID)
+	credentialIDB64 := b64urlEncode(verified.CredentialID)
 	if dup, err := s.passkeyByCredentialID(ctx, credentialIDB64); err != nil {
 		return nil, err
 	} else if dup != nil {
@@ -628,8 +629,8 @@ func (s *Server) passkeyVerifyAndStore(ctx context.Context, r *http.Request, use
 	}
 	// transports 从原始 credential 的 response.transports 取。
 	var transports *string
-	if credParsed, perr := parseCredentialJSON(credential, true); perr == nil && credParsed.hasTransports && len(credParsed.transports) > 0 {
-		joined := truncRunes(strings.Join(credParsed.transports, ","), 255)
+	if credParsed, perr := webauthn.ParseCredentialJSON(credential, true); perr == nil && credParsed.HasTransports && len(credParsed.Transports) > 0 {
+		joined := truncRunes(strings.Join(credParsed.Transports, ","), 255)
 		transports = &joined
 	}
 	var deviceNameVal *string
@@ -645,8 +646,8 @@ func (s *Server) passkeyVerifyAndStore(ctx context.Context, r *http.Request, use
 		`INSERT INTO user_passkeys (user_id, credential_id, public_key, sign_count,
 			transports, device_name, created_at, last_used_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULL) RETURNING id`,
-		user.ID, credentialIDB64, b64urlEncode(verified.publicKeyBytes),
-		int64(verified.signCount), transports, deviceNameVal, now).Scan(&id)
+		user.ID, credentialIDB64, b64urlEncode(verified.PublicKeyBytes),
+		int64(verified.SignCount), transports, deviceNameVal, now).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -711,7 +712,7 @@ func (s *Server) passkeyVerifyAssertion(ctx context.Context, r *http.Request, us
 	if err != nil {
 		return acctSecErr("Passkey 校验未通过，请重试")
 	}
-	newCount, err := verifyAuthentication(credential, expectedChallenge, rpID, origin, pubKeyBytes, row.signCount)
+	newCount, err := webauthn.VerifyAuthentication(credential, expectedChallenge, rpID, origin, pubKeyBytes, row.signCount)
 	if err != nil {
 		return acctSecErr("Passkey 校验未通过，请重试")
 	}

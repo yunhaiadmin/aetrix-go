@@ -273,36 +273,36 @@ func (s *Server) msView(ctx context.Context) (*PyObj, error) {
 		var breaker any
 		if br, ok := breakers[sc.ID]; ok {
 			breaker = newPyObj().
-				withKV("state", br.State).
-				withKV("failures", int64(br.Failures)).
-				withKV("open_remaining_sec", int64(br.OpenRemainingSec)).
-				withKV("trips", int64(br.Trips)).
-				withKV("last_error", br.LastError)
+				WithKV("state", br.State).
+				WithKV("failures", int64(br.Failures)).
+				WithKV("open_remaining_sec", int64(br.OpenRemainingSec)).
+				WithKV("trips", int64(br.Trips)).
+				WithKV("last_error", br.LastError)
 		}
 		keyEntry := "inline"
 		if sc.ID == "tmdb" {
 			keyEntry = "pool_card"
 		}
 		rows = append(rows, newPyObj().
-			withKV("id", sc.ID).
-			withKV("label", spec.Label).
-			withKV("note", spec.Note).
-			withKV("position", int64(i+1)).
-			withKV("enabled", sc.Enabled).
-			withKV("requires_key", spec.RequiresKey).
-			withKV("lang", spec.Lang).
-			withKV("rate", pyNumOfFloat(sc.Rate)).
-			withKV("key_count", int64(len(sc.Keys))).
-			withKV("keys", keyRows).
-			withKV("cooling", int64(cooling)).
-			withKV("skipped_reason", skipped).
-			withKV("apply_url", spec.ApplyURL).
-			withKV("apply_hint", spec.ApplyHint).
-			withKV("key_storage", sc.KeyStorage).
-			withKV("keys_legacy", sc.KeysLegacy).
-			withKV("key_entry", keyEntry).
-			withKV("managed_by_card", sc.ID == "douban").
-			withKV("breaker", breaker))
+			WithKV("id", sc.ID).
+			WithKV("label", spec.Label).
+			WithKV("note", spec.Note).
+			WithKV("position", int64(i+1)).
+			WithKV("enabled", sc.Enabled).
+			WithKV("requires_key", spec.RequiresKey).
+			WithKV("lang", spec.Lang).
+			WithKV("rate", pyNumOfFloat(sc.Rate)).
+			WithKV("key_count", int64(len(sc.Keys))).
+			WithKV("keys", keyRows).
+			WithKV("cooling", int64(cooling)).
+			WithKV("skipped_reason", skipped).
+			WithKV("apply_url", spec.ApplyURL).
+			WithKV("apply_hint", spec.ApplyHint).
+			WithKV("key_storage", sc.KeyStorage).
+			WithKV("keys_legacy", sc.KeysLegacy).
+			WithKV("key_entry", keyEntry).
+			WithKV("managed_by_card", sc.ID == "douban").
+			WithKV("breaker", breaker))
 	}
 	order := []any{}
 	for _, id := range snap.Order {
@@ -313,25 +313,25 @@ func (s *Server) msView(ctx context.Context) (*PyObj, error) {
 		defOrder = append(defOrder, id)
 	}
 	return newPyObj().
-		withKV("enabled", snap.Enabled).
-		withKV("prefer_chinese", snap.PreferChinese).
-		withKV("tmdb_miss_fallback", snap.Fallback).
-		withKV("order", order).
-		withKV("sources", rows).
-		withKV("default_order", defOrder).
-		withKV("max_sources", int64(7)).
-		withKV("collect_timeout_sec", pyNumOfFloat(40.0)).
-		withKV("active_count", int64(active)), nil
+		WithKV("enabled", snap.Enabled).
+		WithKV("prefer_chinese", snap.PreferChinese).
+		WithKV("tmdb_miss_fallback", snap.Fallback).
+		WithKV("order", order).
+		WithKV("sources", rows).
+		WithKV("default_order", defOrder).
+		WithKV("max_sources", int64(7)).
+		WithKV("collect_timeout_sec", pyNumOfFloat(40.0)).
+		WithKV("active_count", int64(active)), nil
 }
 
 func msKeyRowOut(kr metasources.KeyStatusRow) *PyObj {
 	return newPyObj().
-		withKV("index", int64(kr.Index)).
-		withKV("masked", kr.Masked).
-		withKV("cooling", kr.Cooling).
-		withKV("cooldown_remaining", int64(kr.CooldownRemaining)).
-		withKV("reason", kr.Reason).
-		withKV("hits", int64(kr.Hits))
+		WithKV("index", int64(kr.Index)).
+		WithKV("masked", kr.Masked).
+		WithKV("cooling", kr.Cooling).
+		WithKV("cooldown_remaining", int64(kr.CooldownRemaining)).
+		WithKV("reason", kr.Reason).
+		WithKV("hits", int64(kr.Hits))
 }
 
 func (s *Server) hMetaSourcesGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -611,9 +611,9 @@ func (s *Server) hMetaSourceKeyReset(w http.ResponseWriter, r *http.Request, par
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("cleared", int64(cleared)).
-		withKV("config", view))
+		WithKV("success", true).
+		WithKV("cleared", int64(cleared)).
+		WithKV("config", view))
 }
 
 // msDeps 组装引擎 Deps（biz 进程内：豆瓣封禁状态恒未封禁，与新启
@@ -653,39 +653,39 @@ func (s *Server) msEngineSnapshot(ctx context.Context) (*metasources.Snapshot, e
 func msCollectOut(res *metasources.CollectResult) *PyObj {
 	fields := newPyObj()
 	for k, v := range res.Fields {
-		fields.withKV(k, v)
+		fields.WithKV(k, v)
 	}
 	ext := newPyObj()
 	for k, v := range res.ExternalIDs {
-		ext.withKV(k, v)
+		ext.WithKV(k, v)
 	}
 	outcomes := []any{}
 	for _, o := range res.Outcomes {
 		outcomes = append(outcomes, newPyObj().
-			withKV("source", o.Source).
-			withKV("label", o.Label).
-			withKV("ok", o.OK).
-			withKV("hit", o.Hit).
-			withKV("error", o.Error).
-			withKV("elapsed_ms", int64(o.ElapsedMs)).
-			withKV("skipped", o.Skipped))
+			WithKV("source", o.Source).
+			WithKV("label", o.Label).
+			WithKV("ok", o.OK).
+			WithKV("hit", o.Hit).
+			WithKV("error", o.Error).
+			WithKV("elapsed_ms", int64(o.ElapsedMs)).
+			WithKV("skipped", o.Skipped))
 	}
 	cast := []any{}
 	for _, c := range res.Cast {
 		cast = append(cast, newPyObj().
-			withKV("name", c.Name).
-			withKV("role", c.Role).
-			withKV("image", c.Image).
-			withKV("sort_order", int64(c.SortOrder)).
-			withKV("person_id", c.PersonID))
+			WithKV("name", c.Name).
+			WithKV("role", c.Role).
+			WithKV("image", c.Image).
+			WithKV("sort_order", int64(c.SortOrder)).
+			WithKV("person_id", c.PersonID))
 	}
 	return newPyObj().
-		withKV("fields", fields).
-		withKV("external_ids", ext).
-		withKV("outcomes", outcomes).
-		withKV("primary", res.Primary()).
-		withKV("prefer_chinese", res.PreferChinese).
-		withKV("cast", cast)
+		WithKV("fields", fields).
+		WithKV("external_ids", ext).
+		WithKV("outcomes", outcomes).
+		WithKV("primary", res.Primary()).
+		WithKV("prefer_chinese", res.PreferChinese).
+		WithKV("cast", cast)
 }
 
 // hMetaSourcesProbe POST /scrape/meta-sources/test（试采集）。
@@ -766,11 +766,11 @@ func (s *Server) hMetaSourcesProbe(w http.ResponseWriter, r *http.Request, _ map
 		sources = v
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("switch_on", engSnap.Enabled).
-		withKV("probe", msCollectOut(res)).
-		withKV("note", note).
-		withKV("sources", sources))
+		WithKV("success", true).
+		WithKV("switch_on", engSnap.Enabled).
+		WithKV("probe", msCollectOut(res)).
+		WithKV("note", note).
+		WithKV("sources", sources))
 }
 
 var _ = time.Now
@@ -859,10 +859,10 @@ func (s *Server) hMetaSourceTest(w http.ResponseWriter, r *http.Request, params 
 				message += "（已冷却，不再使用这把）"
 			}
 			results = append(results, newPyObj().
-				withKV("index", int64(i+1)).
-				withKV("masked", metasources.Mask(key)).
-				withKV("ok", false).
-				withKV("message", truncateRunesBiz(message, 140)))
+				WithKV("index", int64(i+1)).
+				WithKV("masked", metasources.Mask(key)).
+				WithKV("ok", false).
+				WithKV("message", truncateRunesBiz(message, 140)))
 			continue
 		}
 		msg := "可用，但这片没搜到"
@@ -870,12 +870,12 @@ func (s *Server) hMetaSourceTest(w http.ResponseWriter, r *http.Request, params 
 			msg = "可用，搜到「" + hit.Title + "」"
 		}
 		results = append(results, newPyObj().
-			withKV("index", int64(i+1)).
-			withKV("masked", metasources.Mask(key)).
-			withKV("ok", true).
-			withKV("hit", hit != nil).
-			withKV("message", msg).
-			withKV("elapsed_ms", time.Since(began).Milliseconds()))
+			WithKV("index", int64(i+1)).
+			WithKV("masked", metasources.Mask(key)).
+			WithKV("ok", true).
+			WithKV("hit", hit != nil).
+			WithKV("message", msg).
+			WithKV("elapsed_ms", time.Since(began).Milliseconds()))
 	}
 	view, err := s.msView(ctx)
 	if err != nil {
@@ -883,6 +883,6 @@ func (s *Server) hMetaSourceTest(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("results", results).
-		withKV("config", view))
+		WithKV("results", results).
+		WithKV("config", view))
 }

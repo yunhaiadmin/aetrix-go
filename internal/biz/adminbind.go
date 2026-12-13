@@ -191,14 +191,14 @@ func (s *Server) hTmdbPreview(w http.ResponseWriter, r *http.Request, params map
 	}
 	matches := title != "" && normName(title) == normName(item.Name)
 	out := newPyObj().
-		withKV("tmdb_id", tid).
-		withKV("imdb_id", strOrNil(imdbID)).
-		withKV("title", title).
-		withKV("year", year).
-		withKV("poster", strOrNil(strPtrEmpty(mapStr(data, "poster_path")))).
-		withKV("current_name", item.Name).
-		withKV("current_tmdb_id", strOrNil(item.TmdbID)).
-		withKV("matches_current", matches)
+		WithKV("tmdb_id", tid).
+		WithKV("imdb_id", strOrNil(imdbID)).
+		WithKV("title", title).
+		WithKV("year", year).
+		WithKV("poster", strOrNil(strPtrEmpty(mapStr(data, "poster_path")))).
+		WithKV("current_name", item.Name).
+		WithKV("current_tmdb_id", strOrNil(item.TmdbID)).
+		WithKV("matches_current", matches)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -316,13 +316,13 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 			return nil, &httpError{Status: 500, Detail: err.Error()}
 		}
 		return newPyObj().
-			withKV("success", true).
-			withKV("unbound", true).
-			withKV("item", newPyObj().
-				withKV("id", item.ID).
-				withKV("name", item.Name).
-				withKV("item_type", item.ItemType)).
-			withKV("notes", []any{"已解绑（原 TMDB " + before + "）并标记人工解绑：自动刮削不会再绑定，手动绑定可解除标记"}), nil
+			WithKV("success", true).
+			WithKV("unbound", true).
+			WithKV("item", newPyObj().
+				WithKV("id", item.ID).
+				WithKV("name", item.Name).
+				WithKV("item_type", item.ItemType)).
+			WithKV("notes", []any{"已解绑（原 TMDB " + before + "）并标记人工解绑：自动刮削不会再绑定，手动绑定可解除标记"}), nil
 	}
 
 	// ---- 绑定支 ----
@@ -441,14 +441,14 @@ func (s *Server) bindTmdbCore(ctx context.Context, itemID int64,
 		return nil, &httpError{Status: 500, Detail: err.Error()}
 	}
 	return newPyObj().
-		withKV("success", true).
-		withKV("unbound", false).
-		withKV("item", newPyObj().
-			withKV("id", item.ID).
-			withKV("name", item.Name).
-			withKV("item_type", item.ItemType).
-			withKV("tmdb_id", tid)).
-		withKV("notes", notes), nil
+		WithKV("success", true).
+		WithKV("unbound", false).
+		WithKV("item", newPyObj().
+			WithKV("id", item.ID).
+			WithKV("name", item.Name).
+			WithKV("item_type", item.ItemType).
+			WithKV("tmdb_id", tid)).
+		WithKV("notes", notes), nil
 }
 
 // resolveExternalID2 是 resolveExternalID 的无 ResponseWriter 版。
@@ -540,12 +540,12 @@ func (s *Server) itemLockView(ctx context.Context, itemID int64) (*PyObj, *httpE
 		return nil, &httpError{Status: http.StatusNotFound, Detail: "条目不存在"}
 	}
 	return newPyObj().
-		withKV("id", item.ID).
-		withKV("name", item.Name).
-		withKV("item_type", item.ItemType).
-		withKV("tmdb_id", strOrNil(item.TmdbID)).
-		withKV("metadata_locked", item.MetadataLocked).
-		withKV("manual_unbound", item.ManualUnbound), nil
+		WithKV("id", item.ID).
+		WithKV("name", item.Name).
+		WithKV("item_type", item.ItemType).
+		WithKV("tmdb_id", strOrNil(item.TmdbID)).
+		WithKV("metadata_locked", item.MetadataLocked).
+		WithKV("manual_unbound", item.ManualUnbound), nil
 }
 
 func (s *Server) hScrapeItemGet(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -562,8 +562,8 @@ func (s *Server) hScrapeItemGet(w http.ResponseWriter, r *http.Request, params m
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("item", view))
+		WithKV("success", true).
+		WithKV("item", view))
 }
 
 func (s *Server) hScrapeItemLock(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -599,8 +599,8 @@ func (s *Server) scrapeItemLockSet(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("item", view))
+		WithKV("success", true).
+		WithKV("item", view))
 }
 
 // ---- tmdb/search ----
@@ -611,7 +611,7 @@ func (s *Server) hTmdbSearch(w http.ResponseWriter, r *http.Request, _ map[strin
 	}
 	q := r.URL.Query().Get("q")
 	if strings.TrimSpace(q) == "" {
-		writeJSON(w, http.StatusOK, newPyObj().withKV("candidates", []any{}))
+		writeJSON(w, http.StatusOK, newPyObj().WithKV("candidates", []any{}))
 		return
 	}
 	kind := "series"
@@ -662,12 +662,12 @@ func (s *Server) hTmdbSearch(w http.ResponseWriter, r *http.Request, _ map[strin
 		}
 		overview := mapStr(hit, "overview")
 		candidates = append(candidates, newPyObj().
-			withKV("tmdb_id", pyIDValue(hit["id"])).
-			withKV("title", title).
-			withKV("year", yearOut).
-			withKV("overview", truncateRunesBiz(overview, 200)).
-			withKV("poster_path", strOrNil(strPtrEmpty(mapStr(hit, "poster_path")))).
-			withKV("media_type", mediaType))
+			WithKV("tmdb_id", pyIDValue(hit["id"])).
+			WithKV("title", title).
+			WithKV("year", yearOut).
+			WithKV("overview", truncateRunesBiz(overview, 200)).
+			WithKV("poster_path", strOrNil(strPtrEmpty(mapStr(hit, "poster_path")))).
+			WithKV("media_type", mediaType))
 	}
-	writeJSON(w, http.StatusOK, newPyObj().withKV("candidates", candidates))
+	writeJSON(w, http.StatusOK, newPyObj().WithKV("candidates", candidates))
 }
