@@ -29,9 +29,16 @@ check(
   'Network Error',
 )
 check(
-  '403：保持播放门禁文案',
+  '403：播放门禁文案为订阅口径（绑盘已下线、公共池已删，不许再提）',
   playerErrorText({ response: { status: 403, data: {} }, message: 'Forbidden' }, fallback),
-  '还没过播放门禁：先绑定自己的网盘，或等公共池副本就绪后再来。',
+  '还没过播放门禁：需要有效的会员订阅才能播放，请先开通会员。',
+)
+check(
+  '403：文案不含已下线的绑盘/公共池说法',
+  /绑定|网盘|公共池/.test(
+    playerErrorText({ response: { status: 403, data: {} }, message: 'Forbidden' }, fallback),
+  ),
+  false,
 )
 check(
   '409：保持准备中文案',

@@ -25,7 +25,10 @@ export function playerErrorText(e: unknown, fallback: string): string {
   }
   const text = (typeof detail === 'string' ? detail : undefined) || data?.message || data?.msg
   if (typeof text === 'string' && text) return text
-  if (err?.response?.status === 403) return '还没过播放门禁：先绑定自己的网盘，或等公共池副本就绪后再来。'
+  // 播放门禁现行口径（2026-11-22 改版）：有有效订阅（或团队
+  // 播放资格）即可播，绑盘已下线、公共池已删。文案与后端
+  // gateMessageDefault 对齐，不许再提绑盘/公共池。
+  if (err?.response?.status === 403) return '还没过播放门禁：需要有效的会员订阅才能播放，请先开通会员。'
   if (err?.response?.status === 409) return '这部片正在准备中（转存/搬运），过一会儿再点播放。'
   if (
     !err?.response &&
