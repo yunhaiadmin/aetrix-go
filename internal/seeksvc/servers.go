@@ -123,6 +123,9 @@ func knownKeysOf(kind string) map[string]bool {
 func ServerKindsJSON() []any {
 	out := make([]any, 0, len(serverKinds))
 	for _, m := range serverKinds {
+		if m.Value == "ea" || m.Value == "emby" {
+			continue // EA 节点 / 已有 Emby 入口已删，不再作为可添加类型下发
+		}
 		o := NewObj().
 			Set("value", m.Value).
 			Set("label", m.Label).

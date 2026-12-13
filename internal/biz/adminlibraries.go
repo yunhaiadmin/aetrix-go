@@ -568,10 +568,17 @@ func (s *Server) libraryReachability(rc *reachCtx, lib *libRowFull) *PyObj {
 	}
 
 	out := newPyObj()
-	if lib.IsVirtual {
+	// 虚拟库与动态库（kind=dynamic）都没有自己的路径/挂载来源：
+	// 内容来自其它媒体库（动态库按规则聚合），无来源是正常形态，
+	// 不参与 no_sources 警告，可达性随来源库。
+	if lib.IsVirtual || lib.Kind == "dynamic" {
 		out.Set("level", "ok")
 		out.Set("code", "")
-		out.Set("message", "虚拟库：内容来自其它媒体库，可达性随来源库")
+		if lib.Kind == "dynamic" && !lib.IsVirtual {
+			out.Set("message", "动态库：内容按规则从其它媒体库聚合，可达性随来源库")
+		} else {
+			out.Set("message", "虚拟库：内容来自其它媒体库，可达性随来源库")
+		}
 		out.Set("fix", "")
 		out.Set("playback", rc.playback)
 		out.Set("playback_label", rc.label)

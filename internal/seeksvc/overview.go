@@ -227,12 +227,9 @@ func (s *Service) ServersOverview(ctx context.Context, live bool, realmParam *in
 		if err != nil {
 			return nil, Errf(500, "%s", err.Error())
 		}
+		// EA 节点 / 已有 Emby 入口概念已删（单服一体化，面板自己出流）：
+		// 总览不再下发入口行，存量 ea/emby 记录也不再展示与警告。
 		var realmEntries []*ServerRow
-		for _, srv := range realmServers {
-			if _, isLegacy := legacyPrefix[srv.Kind]; isLegacy {
-				realmEntries = append(realmEntries, srv)
-			}
-		}
 		libCounts, byNode, unassigned, err := s.libraryCounts(ctx, realm.ID)
 		if err != nil {
 			return nil, Errf(500, "%s", err.Error())
@@ -425,20 +422,8 @@ func (s *Service) ServersOverview(ctx context.Context, live bool, realmParam *in
 		realmObj.Set("entry", entry)
 		realmObj.Set("libraries", libCounts)
 		realmObj.Set("mounts", mounts)
+		// 入口概念已删：不再报「当前使用入口 / 未添加入口」类警告。
 		realmWarnings := []any{}
-		if len(realmEntries) > 0 && activeEntry == nil {
-			realmWarnings = append(realmWarnings,
-				"这个服还没有「当前使用」的入口：去下面那一行点「设为当前」")
-		}
-		if len(realmEntries) == 0 {
-			w := "这个服还没有添加任何 Emby 入口（EA 或已有 Emby 服）"
-			if mode == "panel" {
-				w += "；当前由面板自己出流，单机单服部署可以保持这样"
-			} else {
-				w += "；请添加一台后端服（EA）或已有的 Emby 服"
-			}
-			realmWarnings = append(realmWarnings, w)
-		}
 		// 注意：totals.warnings 只累计行级 warnings，服级不计
 		// （Python totals 同口径）。
 		realmObj.Set("warnings", realmWarnings)

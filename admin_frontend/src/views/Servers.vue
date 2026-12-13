@@ -21,12 +21,12 @@
  */
 import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   AlertTriangle, CheckCircle2, ChevronDown, CloudDownload, Download, FolderOpen, HardDrive,
-  Info, Library, Pencil, Plus, RefreshCw, Route as RealmIcon, Server, Trash2, Wifi,
+  Pencil, Plus, RefreshCw, Server, Trash2, Wifi,
 } from 'lucide-vue-next'
 import {
   createServer,
@@ -37,11 +37,9 @@ import {
   saveEmbyServerName,
   fetchServers,
   fetchServersOverview,
-  fetchServerOps,
   fetchMounts,
   fetchServerRcloneConf,
   probeMountsHealth,
-  refreshServerMounts,
   saveServerRcloneConf,
   testServer,
   testServerConfig,
@@ -51,8 +49,8 @@ import {
   updateMount,
 } from '@/api/admin'
 import type {
-  RemoteServerRow, ServerKind, ServerKindMeta, ServerOverview, ServerOverviewRealm, ServerOverviewRow,
-  ServerOpsSnapshot, ServerProbeResult, ServerSummary, StorageMount,
+  RemoteServerRow, ServerKind, ServerKindMeta, ServerOverview, ServerOverviewRow,
+  ServerProbeResult, ServerSummary, StorageMount,
 } from '@/types'
 import MountSourceEditor from '@/components/MountSourceEditor.vue'
 import MountBrowseDialog from '@/components/MountBrowseDialog.vue'
@@ -60,7 +58,6 @@ import type { MountTypeValue } from '@/components/MountSourceEditor.vue'
 import { useRealmStore } from '@/stores/realm'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
-import NoticePanel from '@/components/NoticePanel.vue'
 import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
 
 const realm = useRealmStore()
@@ -106,7 +103,6 @@ const summary = ref<ServerSummary | null>(null)
 const overview = ref<ServerOverview | null>(null)
 const loading = ref(false)
 /** 「一键体检」在跑：真去问每台 EA 的节点身份 + 重拉挂载体检 */
-const liveRunning = ref(false)
 /** 范围：默认看**全部服**（总览的意义就在这），也可以只看当前服 */
 const scopeAll = ref(true)
 const kindFilter = ref<ServerKind | ''>('')
@@ -181,20 +177,6 @@ async function runMountHealth() {
 /** 页头「更多」下拉：存储来源 / 媒体库（原来是并排按钮，行为不变） */
 function onHeaderCommand(cmd: string) {
   if (cmd === 'emby') router.push({ name: 'EmbyAdmin' })
-  else if (cmd === 'mounts') openMountsForServer()
-}
-
-/** 「存储来源」按钮：直接开这台服（本服已激活的 EA）的弹窗，里面就是它的挂载区 */
-function openMountsForServer() {
-  const row = servers.value.find((s) => s.kind === 'ea')
-    && (editingId.value ? servers.value.find((s) => s.id === editingId.value)
-                        : servers.value.find((s) => s.kind === 'ea'))
-  if (!row) {
-    ElMessage.warning('还没有添加 EA 服务器，先添加一台再配存储来源')
-    openCreate('ea')
-    return
-  }
-  openEdit(row)
 }
 
 function startEditMount(m: StorageMount) {
@@ -331,7 +313,7 @@ const testingUnsaved = ref(false)
 const unsavedResult = ref<ServerProbeResult | null>(null)
 const form = reactive({
   name: '',
-  kind: 'ea' as ServerKind,
+  kind: 'moviepilot' as ServerKind,
   url: '',
   remark: '',
   is_enabled: true,
@@ -358,28 +340,12 @@ const filterKinds = computed<ServerKind[]>(() =>
     : [...ENTRY_KINDS, ...CONTENT_KINDS]
 )
 
-/** 某台入口行是不是被当前筛选保留 */
-function keepRow(row: ServerOverviewRow): boolean {
-  return filterKinds.value.includes(row.kind)
-}
-
-/** 一段一段：每个服一张卡（按服分组才是「总览」，也避免同一台入口在页面上出现两次） */
-const realmCards = computed(() => {
-  const cards = overview.value?.realms ?? []
-  const rows = (overview.value?.rows ?? []).filter(keepRow)
-  return cards
-    .map((card) => ({ card, rows: rows.filter((r) => r.realm_id === card.id) }))
-    // 只筛某一类时，没有这一类的服不用占位置；看全部时保留空服，好让人一眼看出「这个服还空着」
-    .filter(({ rows: list }) => list.length > 0 || kindFilter.value === '')
-})
-
 /** 内容自动化（MoviePilot / qB）：不属于某个服，多服共用 */
 const contentRows = computed(() =>
   servers.value.filter((s) => filterKinds.value.includes(s.kind) && CONTENT_KINDS.includes(s.kind))
 )
 
 /** 当前筛选下要不要显示两段（出流入口 / 内容自动化） */
-const showEntries = computed(() => !kindFilter.value || ENTRY_KINDS.includes(kindFilter.value))
 const showContent = computed(() => !kindFilter.value || CONTENT_KINDS.includes(kindFilter.value))
 
 const warnCount = computed(() => {
@@ -389,19 +355,6 @@ const warnCount = computed(() => {
 })
 
 // ==================== 表格列 ====================
-
-/** 入口表（EA / 已有 Emby）：一行的所有事实都在这几列里 */
-const entryColumns: DataColumn[] = [
-  { key: 'name', label: '名称', minWidth: 170, mobile: 'title' },
-  { key: 'kind_label', label: '类型', width: 120, mobile: 'hide' },
-  { key: 'url', label: '地址', minWidth: 190 },
-  { key: 'state', label: '连接', width: 170 },
-  { key: 'node', label: '节点 / 归属', minWidth: 200 },
-  { key: 'mounts', label: '挂载体检', minWidth: 190 },
-  { key: 'libraries', label: '媒体库', width: 130 },
-  // 测试 / 编辑 / 停用启用 / 删除 收进「管理」弹窗：行里只留一个入口
-  { key: 'actions', label: '操作', width: 100, fixed: 'right', align: 'right' },
-]
 
 const contentColumns: DataColumn[] = [
   { key: 'name', label: '名称', minWidth: 160, mobile: 'title' },
@@ -461,26 +414,6 @@ async function load() {
     overview.value = ov
   } finally {
     loading.value = false
-  }
-}
-
-/** 一键体检：真的去问每台 EA「你是谁、属于哪个服、负责哪些库」，并重拉当前出流 EA 的挂载体检 */
-async function runLive() {
-  liveRunning.value = true
-  try {
-    const ov = await fetchServersOverview({ ...scopeParams.value, live: true })
-    overview.value = ov
-    const list = await fetchServers(scopeParams.value)
-    servers.value = list.servers
-    summary.value = list.summary
-    const bad = ov.totals?.warnings ?? 0
-    bad
-      ? ElMessage.warning(`体检完成，有 ${bad} 条需要注意（已标在下面各行）`)
-      : ElMessage.success('体检完成，全部正常')
-  } catch {
-    /* 拦截器已提示 */
-  } finally {
-    liveRunning.value = false
   }
 }
 
@@ -545,21 +478,9 @@ function checkedSummary(row: RemoteServerRow): string {
   return [checkedAtText(row), row.last_check_message || ''].filter(Boolean).join(' · ')
 }
 
-/**
- * 一个服的全部告警合并成一条：服级告警在前，每台机器的告警带名字跟在后面，
- * 完全相同的句子去重。手机上一张卡只出一个红框，不再上下刷出两三个。
- */
-function realmWarningText(card: ServerOverviewRealm, rows: ServerOverviewRow[]): string {
-  const parts: string[] = [...(card.warnings ?? [])]
-  for (const row of rows) {
-    for (const warning of row.warnings ?? []) parts.push(`${row.name}：${warning}`)
-  }
-  return [...new Set(parts)].join('；')
-}
-
 // ==================== 对话框 ====================
 
-function resetForm(kind: ServerKind = 'ea', realmId: number | null = null) {
+function resetForm(kind: ServerKind = 'moviepilot', realmId: number | null = null) {
   editingId.value = null
   unsavedResult.value = null
   form.name = ''
@@ -573,7 +494,7 @@ function resetForm(kind: ServerKind = 'ea', realmId: number | null = null) {
 }
 
 /** 从某个服的卡片上添加：直接预填那个服，不用再选一次 */
-function openCreate(kind: ServerKind = 'ea', realmId: number | null = null) {
+function openCreate(kind: ServerKind = 'moviepilot', realmId: number | null = null) {
   resetForm(kind, realmId)
   dialogVisible.value = true
 }
@@ -735,18 +656,6 @@ async function runToggle(row: RemoteServerRow) {
   }
 }
 
-async function runRefreshMounts() {
-  try {
-    const res = await refreshServerMounts()
-    res.success
-      ? ElMessage.success(`已刷新 ${res.server} 上的挂载可达性`)
-      : ElMessage.warning(res.health?.error || 'EA 体检未完成')
-    await load()
-  } catch {
-    /* 拦截器已提示 */
-  }
-}
-
 async function remove(row: RemoteServerRow) {
   try {
     await ElMessageBox.confirm(
@@ -774,60 +683,6 @@ async function remove(row: RemoteServerRow) {
   }
 }
 
-// ==================== 媒体运维（服务器维度） ====================
-/**
- * 把「跑」这个动作从库上移到节点上：路径、策略、挂载仍然在「媒体库」页按库改
- * （这里只读不改），而「一键扫描 + 刮削」「整服扫描历史」「任务流水」都以这台
- * 机器为单位回答。
- */
-const opsVisible = ref(false)
-const opsLoading = ref(false)
-const opsRow = ref<ServerOverviewRow | null>(null)
-const ops = ref<ServerOpsSnapshot | null>(null)
-/** 把同服里还没分配节点的库也算进来（那些库由面板扫，不属于这台节点） */
-const opsIncludeUnassigned = ref(false)
-
-function openOps(row: ServerOverviewRow) {
-  opsRow.value = row
-  ops.value = null
-  opsVisible.value = true
-  loadOps()
-}
-
-async function loadOps() {
-  const row = opsRow.value
-  if (!row) return
-  opsLoading.value = true
-  try {
-    ops.value = await fetchServerOps(row.id, {
-      include_unassigned: opsIncludeUnassigned.value,
-    })
-  } catch {
-    /* 拦截器已提示 */
-  } finally {
-    opsLoading.value = false
-  }
-}
-
-function onOpsScopeChange() {
-  loadOps()
-}
-
-/** 一键扫描：入队结果逐类回报（入队 / 已在队列 / 转发 / 跳过），不只弹一句「已触发」 */
-/** 队列状态 → 一句人话（而不是把 state 原词丢给用户） */
-function opsStateText(state: string): string {
-  switch (state) {
-    case 'running': return '扫描中'
-    case 'queued': return '排队中'
-    case 'done': return '已完成'
-    case 'failed': return '失败'
-    case 'canceled': return '已取消'
-    default: return '空闲'
-  }
-}
-
-/** 耗时：毫秒 → 人话；没跑完（null）不要报 0ms */
-/** 谁触发的（后端给的是机器可读的口径） */
 </script>
 
 <template>
@@ -835,13 +690,9 @@ function opsStateText(state: string): string {
     <PageHeader
       eyebrow="系统与节点"
       title="服务器"
-      description="接了几台后端服、几台已有 Emby、库归谁、这台机器碰不碰得到存储 —— 都在这一页"
+      description="服务器显示名、内容自动化（MoviePilot / qB）与云盘凭据 —— 都在这一页"
     >
       <template #actions>
-        <el-button :loading="liveRunning" @click="runLive">
-          <Wifi :size="14" style="margin-right: 4px" />一键体检
-        </el-button>
-        <el-button @click="runRefreshMounts">EA 挂载体检</el-button>
         <!-- 跳转类入口收进「更多」：页头只留体检与添加，窄屏不再折成三行按钮 -->
         <el-dropdown trigger="click" @command="onHeaderCommand">
           <el-button>
@@ -849,9 +700,6 @@ function opsStateText(state: string): string {
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="mounts">
-                <HardDrive :size="14" style="margin-right: 6px" />存储来源
-              </el-dropdown-item>
               <el-dropdown-item command="emby">
                 <Server :size="14" style="margin-right: 6px" />媒体库
               </el-dropdown-item>
@@ -920,14 +768,8 @@ function opsStateText(state: string): string {
     <!-- 汇总：一眼看出「接了多少、多少可用、多少要处理」 -->
     <SectionCard title="概况" :icon="Server" class="ov-card">
       <div class="ov-grid">
-        <StatTile label="Emby 出流入口" :value="totals?.entry ?? 0" />
         <StatTile label="连接正常" :value="totals?.online ?? 0" />
         <StatTile label="媒体库" :value="totals?.libraries ?? 0" />
-        <StatTile
-          label="未分配节点"
-          :value="totals?.libraries_unassigned ?? 0"
-          :tone="(totals?.libraries_unassigned ?? 0) > 0 ? 'warn' : 'plain'"
-        />
         <StatTile label="需要处理" :value="warnCount" :tone="warnCount > 0 ? 'danger' : 'ok'" />
       </div>
     </SectionCard>
@@ -960,169 +802,6 @@ function opsStateText(state: string): string {
       </button>
     </div>
 
-    <NoticePanel
-      title="每一类分别是干什么的"
-      summary="后端服 / 已有 Emby / MoviePilot / qBittorrent 的职责"
-      :icon="Info"
-      storage-key="servers-kinds"
-      class="guide-panel"
-    >
-      <div class="guide">
-        <b>后端服（EA）</b>＝本项目自带的 Emby API，播放和媒体库都靠它；必须和面板用同一个数据库与
-        SECRET_KEY。<b>已有 Emby 服</b>＝你已经在跑的那台 Emby / Jellyfin，接入后本项目的自建媒体库会停用。
-        <b>MoviePilot</b>＝负责搜索下载与整理，求片批准后一键提交成它的订阅。
-        <b>qBittorrent</b>＝下载器，拿到磁力 / 种子链接就能直接下载（它自己不会去找片子）。
-        EA / Emby 可以加多台，但**同一个服同一时间只有一台是「当前使用」**；MoviePilot 与 qB 可以多台一起接。
-        <b>入口只有一个</b>：以前那页「Emby 服务入口」已并入这里，服务器的添加与管理都在这一页。
-      </div>
-    </NoticePanel>
-
-    <!-- ==================== Emby 总览（按服） ==================== -->
-    <template v-if="showEntries">
-      <div v-loading="loading" class="realm-stack">
-        <EmptyState
-          v-if="!loading && !realmCards.length"
-          :icon="RealmIcon"
-          title="还没有可显示的服务器"
-          description="先添加一台 EA 或已有 Emby 作为出流入口。"
-        />
-        <SectionCard
-          v-for="{ card, rows: entryRows } in realmCards"
-          :key="card.id"
-          class="realm-card"
-          :icon="RealmIcon"
-          :tone="card.warnings?.length ? 'accent' : 'default'"
-        >
-          <template #title>
-            <span class="realm-name">
-              {{ card.name }}
-              <span v-if="!card.is_active" class="mini-badge warn">已停用</span>
-            </span>
-          </template>
-          <template #actions>
-            <span class="realm-actions">
-              <RouterLink :to="`/emby`" class="muted link">媒体库</RouterLink>
-              <el-button size="small" @click="openCreate('ea', card.id)">
-                <Plus :size="13" style="margin-right: 3px" />加 EA
-              </el-button>
-              <el-button size="small" @click="openCreate('emby', card.id)">
-                <Plus :size="13" style="margin-right: 3px" />加 Emby
-              </el-button>
-            </span>
-          </template>
-            <div class="realm-entry">
-              <span class="muted">
-                媒体库 {{ card.libraries.total }} 个<template v-if="card.libraries.unassigned">
-                  （未分配节点 {{ card.libraries.unassigned }}）</template>
-              </span>
-            </div>
-
-          <div v-if="realmWarningText(card, entryRows)" class="warn-box">
-            <span class="warn-line">
-              <AlertTriangle :size="13" /><span class="warn-text">{{ realmWarningText(card, entryRows) }}</span>
-            </span>
-          </div>
-
-          <DataTable
-            :rows="entryRows"
-            :columns="entryColumns"
-            empty="这个服还没有 Emby 出流入口：点右上角「加 EA」或「加 Emby」"
-          >
-            <template #empty>
-              <EmptyState
-                compact
-                :icon="Server"
-                title="这个服还没有 Emby 出流入口"
-                description="点右上角「加 EA」或「加 Emby」。"
-              />
-            </template>
-            <template #cell-name="{ row }">
-              <div class="name-cell">
-                <span class="name">{{ row.name }}</span>
-                <span class="badges">
-                  <span class="mini-badge local name-kind-badge">{{ row.kind_label }}</span>
-                  <span v-if="row.is_current_entry" class="mini-badge ok">当前使用</span>
-                  <span v-if="!row.is_enabled" class="mini-badge off">已停用</span>
-                  <span v-if="row.realm_name && !scopeAll" class="mini-badge muted">{{ row.realm_name }}</span>
-                </span>
-                <span v-if="row.remark" class="muted remark">{{ row.remark }}</span>
-              </div>
-            </template>
-
-            <template #cell-kind_label="{ row }">
-              <span class="mini-badge local">{{ row.kind_label }}</span>
-            </template>
-
-            <template #cell-url="{ row }">
-              <span class="url">{{ row.url }}</span>
-            </template>
-
-            <template #cell-state="{ row }">
-              <div class="state-cell">
-                <span class="mini-badge" :class="stateBadge(row)">{{ stateText(row) }}</span>
-                <span v-if="row.last_checked_at" class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
-                <el-tooltip v-if="row.last_check_message" :content="row.last_check_message" placement="top">
-                  <span class="muted sub ellipsis">{{ row.last_check_message }}</span>
-                </el-tooltip>
-              </div>
-            </template>
-
-            <template #cell-node="{ row }">
-              <el-tooltip :content="nodeText(row)" placement="top">
-              <div class="state-cell">
-                <span class="mini-badge" :class="row.node_key ? 'info' : 'muted'">
-                  {{ row.node_key ? `认领 ${row.node_key}` : (row.kind === 'ea' ? '未认领' : '不适用') }}
-                </span>
-                <span v-if="row.identity?.ok && row.identity.realm_slug" class="muted sub">
-                  EA 自称：{{ row.identity.realm_name || row.identity.realm_slug }}
-                </span>
-                <el-tooltip v-if="row.identity?.ok === false" :content="row.identity.error || ''" placement="top">
-                  <span class="muted sub ellipsis">身份探测失败</span>
-                </el-tooltip>
-                <span v-else-if="typeof row.identity?.libraries === 'number'" class="muted sub">
-                  EA 可见库：{{ row.identity.libraries }}
-                </span>
-              </div>
-              </el-tooltip>
-            </template>
-
-            <template #cell-mounts="{ row }">
-              <el-tooltip v-if="row.mounts" :content="mountText(row.mounts)" placement="top">
-                <div class="state-cell">
-                  <span class="mini-badge" :class="mountBadge(row.mounts)">{{ mountText(row.mounts) }}</span>
-                  <span v-if="row.mounts.unreachable?.length" class="muted sub ellipsis">
-                    不可达：{{ row.mounts.unreachable.join('、') }}
-                  </span>
-                </div>
-              </el-tooltip>
-              <span v-else class="muted">—</span>
-            </template>
-
-            <template #cell-libraries="{ row }">
-              <div class="state-cell">
-                <span class="muted sub">归它 {{ row.libraries_assigned }} 个</span>
-                <span v-if="row.kind === 'ea'" class="muted sub">未分配 {{ row.libraries_unassigned }} 个</span>
-              </div>
-            </template>
-
-            <template #cell-actions="{ row }">
-              <!-- 执行动作上移到服务器维度：扫描 / 刮削 / 历史 / 任务都在这台节点上（配置仍在媒体库页按库改） -->
-              <el-button
-                v-if="row.kind === 'ea'"
-                size="small"
-                plain
-                class="row-action-btn"
-                @click="openOps(row)"
-              >媒体运维</el-button>
-              <!-- 一个入口：测试 / 编辑 / 停用启用 / 删除 都在弹窗里 -->
-              <el-button size="small" plain class="row-action-btn" @click="openManage(row)">管理</el-button>
-            </template>
-
-          </DataTable>
-
-        </SectionCard>
-      </div>
-    </template>
 
     <!-- ==================== 内容自动化（求片用） ==================== -->
     <template v-if="showContent">
@@ -1409,7 +1088,6 @@ function opsStateText(state: string): string {
           <div v-if="isEntryRow(manage.row)" class="kv-row"><span class="kv-key">媒体库归属</span>
             <span class="kv-value">
               归它 {{ manage.row.libraries_assigned }} 个
-              <template v-if="manage.row.kind === 'ea'">· 未分配 {{ manage.row.libraries_unassigned }} 个</template>
             </span>
           </div>
           <div class="kv-row"><span class="kv-key">备注</span><span class="kv-value">{{ manage.row.remark || '—' }}</span></div>
@@ -1462,77 +1140,6 @@ function opsStateText(state: string): string {
         </div>
       </template>
     </el-dialog>
-
-    <!-- ==================== 媒体运维（服务器维度） ==================== -->
-    <el-drawer
-      v-model="opsVisible"
-      :title="`媒体运维 · ${opsRow?.name || ''}`"
-      size="min(760px, 96vw)"
-    >
-      <div v-loading="opsLoading" class="ops">
-        <div class="ops-head">
-          <p class="ops-hint">
-            节点视角：这台机器管哪些库、各自状态如何。
-            <strong>配置不动</strong>——路径、刮削策略、存储挂载仍在「媒体库」页按库改；扫描控制台也在「媒体库」页。
-          </p>
-          <div class="ops-scope">
-            <el-checkbox v-model="opsIncludeUnassigned" @change="onOpsScopeChange">
-              含未分配的库（同服 {{ ops?.scope.unassigned ?? 0 }} 个，由面板扫描）
-            </el-checkbox>
-            <el-button @click="loadOps"><RefreshCw :size="14" style="margin-right: 4px" />刷新</el-button>
-          </div>
-        </div>
-
-        <div v-if="ops?.notes?.length" class="ops-notes">
-          <div v-for="(note, i) in ops.notes" :key="i" class="ops-note">
-            <Info :size="13" />{{ note }}
-          </div>
-        </div>
-
-
-
-
-        <!-- 归这台节点的库（只读：配置在媒体库页改） -->
-        <SectionCard
-          class="ops-card"
-          title="媒体库"
-          :meta="`${ops?.scope.libraries ?? 0} 个，其中 ${ops?.scope.enabled ?? 0} 个可扫`"
-          :icon="Library"
-        >
-          <EmptyState v-if="!ops?.libraries.length" compact :icon="Library" title="这个范围里还没有媒体库" />
-          <table v-else class="ops-table">
-            <thead>
-              <tr><th>库名</th><th>状态</th><th>条目</th><th>来源</th><th>最近扫描</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="lib in ops!.libraries" :key="lib.id">
-                <td>
-                  {{ lib.name }}
-                  <span v-if="lib.virtual" class="mini-badge muted">虚拟库</span>
-                  <span v-else-if="!lib.enabled" class="mini-badge off">已停用</span>
-                </td>
-                <td>
-                  <span class="mini-badge" :class="lib.state === 'running' ? 'local' : 'muted'">
-                    {{ opsStateText(lib.state) }}
-                  </span>
-                  <div v-if="lib.live?.message" class="ops-err">{{ lib.live.message }}</div>
-                </td>
-                <td class="muted">{{ lib.item_count }}</td>
-                <td class="muted">{{ lib.paths }} 路径<span v-if="lib.mount_ids.length"> + {{ lib.mount_ids.length }} 挂载</span></td>
-                <td class="muted">{{ fmtDate(lib.last_scan_at) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </SectionCard>
-      </div>
-
-      <template #footer>
-        <div class="ops-foot">
-          <span class="muted">数据来自既有快照，不新建状态；点「刷新」重新读一次。</span>
-          <el-button @click="opsVisible = false">关闭</el-button>
-        </div>
-      </template>
-    </el-drawer>
 
     <!-- 目录浏览：从「存储来源」页搬过来的独立组件 -->
     <MountBrowseDialog
