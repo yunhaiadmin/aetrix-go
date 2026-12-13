@@ -114,11 +114,11 @@ func scanWaitingRedis() ([]any, bool) {
 			}
 		}
 		waiting = append(waiting, newPyObj().
-			withKV("library_id", libID).
-			withKV("trigger", trigger).
-			withKV("state", "queued").
-			withKV("position", int64(idx+1)).
-			withKV("via", "redis"))
+			WithKV("library_id", libID).
+			WithKV("trigger", trigger).
+			WithKV("state", "queued").
+			WithKV("position", int64(idx+1)).
+			WithKV("via", "redis"))
 	}
 	return waiting, true
 }
@@ -126,25 +126,25 @@ func scanWaitingRedis() ([]any, bool) {
 // dbTaskBase 对齐 _db_task_base。
 func dbTaskBase(libID int64, name string) *PyObj {
 	return newPyObj().
-		withKV("library_id", libID).
-		withKV("name", name).
-		withKV("trigger", "").
-		withKV("state", "running").
-		withKV("mount_ids", []any{}).
-		withKV("local_sources", int64(0)).
-		withKV("requested_at", "").
-		withKV("started_at", nil).
-		withKV("finished_at", nil).
-		withKV("queued_ms", int64(0)).
-		withKV("duration_ms", nil).
-		withKV("waiting_for", []any{}).
-		withKV("result", nil).
-		withKV("error", nil).
-		withKV("request_count", int64(1)).
-		withKV("remote_lists", int64(0)).
-		withKV("remote_reused", int64(0)).
-		withKV("progress", nil).
-		withKV("via", "db")
+		WithKV("library_id", libID).
+		WithKV("name", name).
+		WithKV("trigger", "").
+		WithKV("state", "running").
+		WithKV("mount_ids", []any{}).
+		WithKV("local_sources", int64(0)).
+		WithKV("requested_at", "").
+		WithKV("started_at", nil).
+		WithKV("finished_at", nil).
+		WithKV("queued_ms", int64(0)).
+		WithKV("duration_ms", nil).
+		WithKV("waiting_for", []any{}).
+		WithKV("result", nil).
+		WithKV("error", nil).
+		WithKV("request_count", int64(1)).
+		WithKV("remote_lists", int64(0)).
+		WithKV("remote_reused", int64(0)).
+		WithKV("progress", nil).
+		WithKV("via", "db")
 }
 
 type scanLibRow struct {
@@ -237,18 +237,18 @@ func (s *Server) executorView(ctx context.Context, waiting []any) (running, hist
 			startedIso = isoSeconds(lib.ScanStartedAt)
 			durationMs = int64(now.Sub(*lib.ScanStartedAt).Milliseconds())
 		}
-		data.withKV("state", "running")
-		data.withKV("requested_at", anyStrOrEmpty(startedIso))
-		data.withKV("started_at", startedIso)
-		data.withKV("duration_ms", durationMs)
+		data.WithKV("state", "running")
+		data.WithKV("requested_at", anyStrOrEmpty(startedIso))
+		data.WithKV("started_at", startedIso)
+		data.WithKV("duration_ms", durationMs)
 		if stored != nil {
 			if v, has := stored.Get("remote_lists"); has {
-				data.withKV("remote_lists", pyIntOf(v))
+				data.WithKV("remote_lists", pyIntOf(v))
 			}
 			if v, has := stored.Get("remote_reused"); has {
-				data.withKV("remote_reused", pyIntOf(v))
+				data.WithKV("remote_reused", pyIntOf(v))
 			}
-			data.withKV("progress", stored)
+			data.WithKV("progress", stored)
 		}
 		running = append(running, data)
 	}
@@ -279,15 +279,15 @@ func (s *Server) executorView(ctx context.Context, waiting []any) (running, hist
 			state = "failed"
 		}
 		data := dbTaskBase(lib.ID, lib.Name)
-		data.withKV("state", state)
-		data.withKV("result", status)
-		data.withKV("error", strOrNil(lib.ScanError))
-		data.withKV("requested_at", anyStrOrEmpty(isoSeconds(lib.LastScanAt)))
-		data.withKV("finished_at", isoSeconds(lib.LastScanAt))
-		data.withKV("duration_ms", durationMs)
-		data.withKV("added", statInt("added"))
-		data.withKV("updated", statInt("updated"))
-		data.withKV("removed", statInt("removed"))
+		data.WithKV("state", state)
+		data.WithKV("result", status)
+		data.WithKV("error", strOrNil(lib.ScanError))
+		data.WithKV("requested_at", anyStrOrEmpty(isoSeconds(lib.LastScanAt)))
+		data.WithKV("finished_at", isoSeconds(lib.LastScanAt))
+		data.WithKV("duration_ms", durationMs)
+		data.WithKV("added", statInt("added"))
+		data.WithKV("updated", statInt("updated"))
+		data.WithKV("removed", statInt("removed"))
 		history = append(history, data)
 	}
 	// waiting 补库名
@@ -301,7 +301,7 @@ func (s *Server) executorView(ctx context.Context, waiting []any) (running, hist
 			libID = pyIntOf(v)
 		}
 		if name, ok := names[libID]; ok {
-			obj.withKV("name", name)
+			obj.WithKV("name", name)
 		}
 	}
 	return running, history, waitingOut
@@ -340,7 +340,7 @@ func (s *Server) mountNames(ctx context.Context, ids map[int64]bool) *PyObj {
 			if label == "" {
 				label = mtype
 			}
-			out.withKV(strconv.FormatInt(id, 10), name+"（"+label+"）")
+			out.WithKV(strconv.FormatInt(id, 10), name+"（"+label+"）")
 		}
 	}
 	return out
@@ -362,22 +362,22 @@ func (s *Server) hScanQueueGet(w http.ResponseWriter, r *http.Request, _ map[str
 		}
 	}
 	out := newPyObj().
-		withKV("enabled", scanQueueEnabled()).
-		withKV("max_parallel", scanMaxParallel()).
-		withKV("mount_serial", scanMountSerial()).
-		withKV("running", running).
-		withKV("waiting", waiting).
-		withKV("history", history).
-		withKV("mount_owners", newPyObj()).
-		withKV("remote", newPyObj().
-			withKV("lists", int64(0)).
-			withKV("reused", int64(0)).
-			withKV("inflight", int64(0)).
-			withKV("peak_inflight", int64(0)).
-			withKV("last_at", nil)).
-		withKV("view", view)
+		WithKV("enabled", scanQueueEnabled()).
+		WithKV("max_parallel", scanMaxParallel()).
+		WithKV("mount_serial", scanMountSerial()).
+		WithKV("running", running).
+		WithKV("waiting", waiting).
+		WithKV("history", history).
+		WithKV("mount_owners", newPyObj()).
+		WithKV("remote", newPyObj().
+			WithKV("lists", int64(0)).
+			WithKV("reused", int64(0)).
+			WithKV("inflight", int64(0)).
+			WithKV("peak_inflight", int64(0)).
+			WithKV("last_at", nil)).
+		WithKV("view", view)
 	// mount_names：mount_owners 为空集 → 恒空（waiting 无 waiting_for）。
-	out.withKV("mount_names", s.mountNames(ctx, map[int64]bool{}))
+	out.WithKV("mount_names", s.mountNames(ctx, map[int64]bool{}))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -402,8 +402,8 @@ func (s *Server) hScanQueueCancel(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("library_id", libID))
+		WithKV("success", true).
+		WithKV("library_id", libID))
 }
 
 // scanCancelRedis 对齐 scan_queue_redis.cancel_scan_request。
@@ -463,12 +463,12 @@ func (s *Server) hLibraryScanLive(w http.ResponseWriter, r *http.Request, params
 	}
 	if scanStatus != nil && *scanStatus == "running" {
 		writeJSON(w, http.StatusOK, newPyObj().
-			withKV("library_id", libID).
-			withKV("name", name).
-			withKV("state", "running").
-			withKV("source", "other").
-			withKV("message", "正在由归属节点扫描（进度只在执行那台机器上）").
-			withKV("progress", decodeProgressObj(scanProgress)))
+			WithKV("library_id", libID).
+			WithKV("name", name).
+			WithKV("state", "running").
+			WithKV("source", "other").
+			WithKV("message", "正在由归属节点扫描（进度只在执行那台机器上）").
+			WithKV("progress", decodeProgressObj(scanProgress)))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -520,12 +520,12 @@ func pushScanRequest(libID int64, trigger, scrapePolicy string) (bool, error) {
 		return false, nil
 	}
 	payload := newPyObj().
-		withKV("library_id", libID).
-		withKV("trigger", trigger).
-		withKV("force_full", false).
-		withKV("enqueued_at", pyNumOfFloat(float64(time.Now().UnixNano())/1e9))
+		WithKV("library_id", libID).
+		WithKV("trigger", trigger).
+		WithKV("force_full", false).
+		WithKV("enqueued_at", pyNumOfFloat(float64(time.Now().UnixNano())/1e9))
 	if scrapePolicy != "" {
-		payload.withKV("scrape_policy", scrapePolicy)
+		payload.WithKV("scrape_policy", scrapePolicy)
 	}
 	raw := dumpPyJSON(payload)
 	if _, err := rc.do("RPUSH", scanQueueKey, raw); err != nil {
@@ -590,9 +590,9 @@ func (s *Server) hRescrape(w http.ResponseWriter, r *http.Request, params map[st
 		}
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("started", true).
-		withKV("library_id", libID).
-		withKV("policy", policy).
-		withKV("message", "已触发重新刮削（"+policy+"），后台运行中"))
+		WithKV("success", true).
+		WithKV("started", true).
+		WithKV("library_id", libID).
+		WithKV("policy", policy).
+		WithKV("message", "已触发重新刮削（"+policy+"），后台运行中"))
 }

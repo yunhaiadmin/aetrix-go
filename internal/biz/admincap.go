@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/geoip"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
@@ -520,9 +521,7 @@ func (s *Server) capApply(ctx context.Context, slug string) {
 		s.notify.ReloadChannels(ctx)
 	case "geoip":
 		s.cfg.Invalidate()
-		geoipCacheMu.Lock()
-		geoipCache = map[string]geoipCacheEntry{}
-		geoipCacheMu.Unlock()
+		geoip.ResetCache()
 	}
 }
 
@@ -903,19 +902,7 @@ func (s *Server) capTestTelegram(ctx context.Context, payload *PyObj) *PyObj {
 
 // geoipLookupFresh 对齐 lookup(use_cache=False)：不读不写缓存。
 func (s *Server) geoipLookupFresh(ctx context.Context, ip string) geoipResult {
-	if ip == "" {
-		return geoipResult{Message: "没有 IP"}
-	}
-	provider := s.geoipProvider(ctx)
-	switch provider {
-	case "none":
-		return geoipResult{Message: "未配置 IP 归属地提供方"}
-	case "tencent":
-		return s.geoipFromTencent(ctx, ip)
-	case "mmdb":
-		return s.geoipFromMMDB(ctx, ip)
-	}
-	return geoipResult{Message: "未配置 IP 归属地提供方"}
+	return geoip.LookupFresh(ctx, s.cfg, ip)
 }
 
 func (s *Server) capTestGeoip(ctx context.Context, payload *PyObj) *PyObj {

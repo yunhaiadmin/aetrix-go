@@ -60,22 +60,22 @@ func (s *Server) loadIrevTask(ctx context.Context, taskID int64) (*irevTask, err
 
 func (t *irevTask) payload(withEvidence bool) *PyObj {
 	out := newPyObj().
-		withKV("id", t.ID).
-		withKV("item_id", t.ItemID).
-		withKV("item_name", strOrNil(t.ItemName)).
-		withKV("item_type", strOrNil(t.ItemType)).
-		withKV("item_year", intOrNil(t.ItemYear)).
-		withKV("reason", strOrNil(t.Reason)).
-		withKV("status", t.Status).
-		withKV("created_at", isoOrNil(&t.CreatedAt)).
-		withKV("updated_at", isoOrNil(&t.UpdatedAt)).
-		withKV("resolved_by", intOrNil(t.ResolvedBy)).
-		withKV("resolved_at", isoOrNil(t.ResolvedAt)).
-		withKV("resolved_tmdb_id", strOrNil(t.ResolvedTmdbID)).
-		withKV("item_exists", t.ItemExists).
-		withKV("item_tmdb_id", strOrNil(t.ItemTmdbID)).
-		withKV("item_enrich_status", strOrNil(t.ItemEnrich)).
-		withKV("item_metadata_source", strOrNil(t.ItemMetaSource))
+		WithKV("id", t.ID).
+		WithKV("item_id", t.ItemID).
+		WithKV("item_name", strOrNil(t.ItemName)).
+		WithKV("item_type", strOrNil(t.ItemType)).
+		WithKV("item_year", intOrNil(t.ItemYear)).
+		WithKV("reason", strOrNil(t.Reason)).
+		WithKV("status", t.Status).
+		WithKV("created_at", isoOrNil(&t.CreatedAt)).
+		WithKV("updated_at", isoOrNil(&t.UpdatedAt)).
+		WithKV("resolved_by", intOrNil(t.ResolvedBy)).
+		WithKV("resolved_at", isoOrNil(t.ResolvedAt)).
+		WithKV("resolved_tmdb_id", strOrNil(t.ResolvedTmdbID)).
+		WithKV("item_exists", t.ItemExists).
+		WithKV("item_tmdb_id", strOrNil(t.ItemTmdbID)).
+		WithKV("item_enrich_status", strOrNil(t.ItemEnrich)).
+		WithKV("item_metadata_source", strOrNil(t.ItemMetaSource))
 	if withEvidence {
 		var ev any = newPyObj()
 		if t.EvidenceJSON != nil && *t.EvidenceJSON != "" {
@@ -83,7 +83,7 @@ func (t *irevTask) payload(withEvidence bool) *PyObj {
 				ev = v
 			}
 		}
-		out.withKV("evidence", ev)
+		out.WithKV("evidence", ev)
 	}
 	return out
 }
@@ -146,10 +146,10 @@ func (s *Server) hIrevList(w http.ResponseWriter, r *http.Request, _ map[string]
 		items = append(items, t.payload(false))
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("items", items).
-		withKV("total", total).
-		withKV("page", page).
-		withKV("page_size", pageSize))
+		WithKV("items", items).
+		WithKV("total", total).
+		WithKV("page", page).
+		WithKV("page_size", pageSize))
 }
 
 func (s *Server) hIrevGet(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -250,9 +250,9 @@ func (s *Server) hIrevBind(w http.ResponseWriter, r *http.Request, params map[st
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("task", fresh.payload(true)).
-		withKV("bind", res))
+		WithKV("success", true).
+		WithKV("task", fresh.payload(true)).
+		WithKV("bind", res))
 }
 
 func (s *Server) hIrevIgnore(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -275,8 +275,8 @@ func (s *Server) hIrevIgnore(w http.ResponseWriter, r *http.Request, params map[
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("task", fresh.payload(false)))
+		WithKV("success", true).
+		WithKV("task", fresh.payload(false)))
 }
 
 func (s *Server) hIrevRerun(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -348,6 +348,6 @@ func (s *Server) hIrevRerun(w http.ResponseWriter, r *http.Request, params map[s
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("task", fresh.payload(false)))
+		WithKV("success", true).
+		WithKV("task", fresh.payload(false)))
 }

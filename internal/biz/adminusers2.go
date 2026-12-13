@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/errlex"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
@@ -2192,7 +2193,7 @@ func (s *Server) hAdminLogs(w http.ResponseWriter, r *http.Request, _ map[string
 		var hint *PyObj
 		blob := lr.action + detailsText
 		if logErrorPrefilter.MatchString(blob) {
-			hint = lexiconTranslate(blob)
+			hint = errlex.Translate(blob)
 		}
 		o.Set("error_hint", hint)
 		items = append(items, o)

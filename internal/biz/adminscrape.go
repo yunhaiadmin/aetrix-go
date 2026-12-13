@@ -192,12 +192,12 @@ func (s *Server) chaseGetConfig(ctx context.Context) (*PyObj, error) {
 	lastFound, _ := strconv.ParseInt(strings.TrimSpace(
 		s.cfgFresh(ctx, cfgChaseLastFnd, "0")), 10, 64)
 	return newPyObj().
-		withKV("enabled", enabled).
-		withKV("interval", interval).
-		withKV("excluded", joinIDs(excluded)).
-		withKV("libraries", "").
-		withKV("last_check", s.cfgFresh(ctx, cfgChaseLastChk, "")).
-		withKV("last_found", lastFound), nil
+		WithKV("enabled", enabled).
+		WithKV("interval", interval).
+		WithKV("excluded", joinIDs(excluded)).
+		WithKV("libraries", "").
+		WithKV("last_check", s.cfgFresh(ctx, cfgChaseLastChk, "")).
+		WithKV("last_found", lastFound), nil
 }
 
 // driveChangesStatus 对齐 drive_changes.status（biz 无本地线程 →
@@ -232,20 +232,20 @@ func (s *Server) driveChangesStatus(ctx context.Context) *PyObj {
 						lastPollOut = lastPoll
 					}
 				}
-				out.withKV("running", running)
-				out.withKV("last_poll", lastPollOut)
-				out.withKV("last_changes", changes)
-				out.withKV("last_libs_triggered", libs)
-				out.withKV("heartbeat_source", "shared")
+				out.WithKV("running", running)
+				out.WithKV("last_poll", lastPollOut)
+				out.WithKV("last_changes", changes)
+				out.WithKV("last_libs_triggered", libs)
+				out.WithKV("heartbeat_source", "shared")
 				return out
 			}
 		}
 	}
-	out.withKV("running", false)
-	out.withKV("last_poll", nil)
-	out.withKV("last_changes", int64(0))
-	out.withKV("last_libs_triggered", int64(0))
-	out.withKV("heartbeat_source", "none")
+	out.WithKV("running", false)
+	out.WithKV("last_poll", nil)
+	out.WithKV("last_changes", int64(0))
+	out.WithKV("last_libs_triggered", int64(0))
+	out.WithKV("heartbeat_source", "none")
 	return out
 }
 
@@ -275,12 +275,12 @@ func (s *Server) hChaseNewGet(w http.ResponseWriter, r *http.Request, _ map[stri
 		return
 	}
 	out := newPyObj()
-	out.withKV("success", true)
+	out.WithKV("success", true)
 	for _, k := range cfg.Keys {
 		v, _ := cfg.Get(k)
-		out.withKV(k, v)
+		out.WithKV(k, v)
 	}
-	out.withKV("drive_changes", s.driveChangesStatus(ctx))
+	out.WithKV("drive_changes", s.driveChangesStatus(ctx))
 	// 追新统计：异常回落空（Python try/except 口径）。
 	runs := []any{}
 	alerts := []any{}
@@ -299,16 +299,16 @@ func (s *Server) hChaseNewGet(w http.ResponseWriter, r *http.Request, _ map[stri
 			if rows.Scan(&id, &started, &finished, &source, &libs, &files,
 				&found, &scans, &status, &errText) == nil {
 				runs = append(runs, newPyObj().
-					withKV("id", id).
-					withKV("started_at", isoOrNil(started)).
-					withKV("finished_at", isoOrNil(finished)).
-					withKV("source", source).
-					withKV("libs_checked", libs).
-					withKV("files_listed", files).
-					withKV("new_found", found).
-					withKV("scans_triggered", scans).
-					withKV("status", status).
-					withKV("error", strOrNil(errText)))
+					WithKV("id", id).
+					WithKV("started_at", isoOrNil(started)).
+					WithKV("finished_at", isoOrNil(finished)).
+					WithKV("source", source).
+					WithKV("libs_checked", libs).
+					WithKV("files_listed", files).
+					WithKV("new_found", found).
+					WithKV("scans_triggered", scans).
+					WithKV("status", status).
+					WithKV("error", strOrNil(errText)))
 			}
 		}
 	}
@@ -324,10 +324,10 @@ func (s *Server) hChaseNewGet(w http.ResponseWriter, r *http.Request, _ map[stri
 			var lastOK *time.Time
 			if arows.Scan(&key, &fails, &lastErr, &lastOK) == nil {
 				alerts = append(alerts, newPyObj().
-					withKV("source_key", key).
-					withKV("consec_failures", fails).
-					withKV("last_error", strOrNil(lastErr)).
-					withKV("last_ok_at", isoOrNil(lastOK)))
+					WithKV("source_key", key).
+					WithKV("consec_failures", fails).
+					WithKV("last_error", strOrNil(lastErr)).
+					WithKV("last_ok_at", isoOrNil(lastOK)))
 			}
 		}
 	}
@@ -335,9 +335,9 @@ func (s *Server) hChaseNewGet(w http.ResponseWriter, r *http.Request, _ map[stri
 		`SELECT COALESCE(SUM(new_found), 0) FROM chase_run`).Scan(&totalFound); err != nil {
 		s.log.Warn("chase total found read failed", "error", err)
 	}
-	out.withKV("recent_runs", runs)
-	out.withKV("alerts", alerts)
-	out.withKV("total_found", totalFound)
+	out.WithKV("recent_runs", runs)
+	out.WithKV("alerts", alerts)
+	out.WithKV("total_found", totalFound)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -417,10 +417,10 @@ func (s *Server) hChaseNewSave(w http.ResponseWriter, r *http.Request, _ map[str
 		return
 	}
 	out := newPyObj()
-	out.withKV("success", true)
+	out.WithKV("success", true)
 	for _, k := range cfg.Keys {
 		v, _ := cfg.Get(k)
-		out.withKV(k, v)
+		out.WithKV(k, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -446,9 +446,9 @@ func (s *Server) autoScanConfig(ctx context.Context) *PyObj {
 		tm = "03:00"
 	}
 	return newPyObj().
-		withKV("enabled", enabled).
-		withKV("time", tm).
-		withKV("last_run", strings.TrimSpace(s.cfgFresh(ctx, "auto_scan_last_run", "")))
+		WithKV("enabled", enabled).
+		WithKV("time", tm).
+		WithKV("last_run", strings.TrimSpace(s.cfgFresh(ctx, "auto_scan_last_run", "")))
 }
 
 func (s *Server) hAutoScanGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -457,10 +457,10 @@ func (s *Server) hAutoScanGet(w http.ResponseWriter, r *http.Request, _ map[stri
 	}
 	cfg := s.autoScanConfig(r.Context())
 	out := newPyObj()
-	out.withKV("success", true)
+	out.WithKV("success", true)
 	for _, k := range cfg.Keys {
 		v, _ := cfg.Get(k)
-		out.withKV(k, v)
+		out.WithKV(k, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -516,10 +516,10 @@ func (s *Server) hAutoScanSave(w http.ResponseWriter, r *http.Request, _ map[str
 	}
 	cfg := s.autoScanConfig(ctx)
 	out := newPyObj()
-	out.withKV("success", true)
+	out.WithKV("success", true)
 	for _, k := range cfg.Keys {
 		v, _ := cfg.Get(k)
-		out.withKV(k, v)
+		out.WithKV(k, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -532,8 +532,8 @@ func (s *Server) hDoubanConfigGet(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	ctx := r.Context()
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("enabled", s.doubanEnabledFresh(ctx)).
-		withKV("min_interval", pyNumOfFloat(s.doubanMinIntervalFresh(ctx))))
+		WithKV("enabled", s.doubanEnabledFresh(ctx)).
+		WithKV("min_interval", pyNumOfFloat(s.doubanMinIntervalFresh(ctx))))
 }
 
 func (s *Server) hDoubanConfigSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -579,9 +579,9 @@ func (s *Server) hDoubanConfigSave(w http.ResponseWriter, r *http.Request, _ map
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enabled", s.doubanEnabledFresh(ctx)).
-		withKV("min_interval", pyNumOfFloat(iv)))
+		WithKV("success", true).
+		WithKV("enabled", s.doubanEnabledFresh(ctx)).
+		WithKV("min_interval", pyNumOfFloat(iv)))
 }
 
 const (
@@ -606,8 +606,8 @@ func (s *Server) hAltmetaRatesGet(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	ctx := r.Context()
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("douban_rate", pyNumOfFloat(s.altmetaRate(ctx, cfgAltmetaDoubanRate))).
-		withKV("bangumi_rate", pyNumOfFloat(s.altmetaRate(ctx, cfgAltmetaBangumiRate))))
+		WithKV("douban_rate", pyNumOfFloat(s.altmetaRate(ctx, cfgAltmetaDoubanRate))).
+		WithKV("bangumi_rate", pyNumOfFloat(s.altmetaRate(ctx, cfgAltmetaBangumiRate))))
 }
 
 func (s *Server) hAltmetaRatesSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -658,9 +658,9 @@ func (s *Server) hAltmetaRatesSave(w http.ResponseWriter, r *http.Request, _ map
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("douban_rate", pyNumOfFloat(dr)).
-		withKV("bangumi_rate", pyNumOfFloat(br)))
+		WithKV("success", true).
+		WithKV("douban_rate", pyNumOfFloat(dr)).
+		WithKV("bangumi_rate", pyNumOfFloat(br)))
 }
 
 func (s *Server) hDoubanBanDowngradeGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -670,10 +670,10 @@ func (s *Server) hDoubanBanDowngradeGet(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	enabled := truthyDefault(s.cfgFresh(ctx, "enrich_douban_ban_downgrade", "1"), true)
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enabled", enabled).
-		withKV("banned", false).
-		withKV("ban_remaining_sec", pyNumOfFloat(0)))
+		WithKV("success", true).
+		WithKV("enabled", enabled).
+		WithKV("banned", false).
+		WithKV("ban_remaining_sec", pyNumOfFloat(0)))
 }
 
 func (s *Server) hDoubanBanDowngradeSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -697,8 +697,8 @@ func (s *Server) hUnifiedFallbackGet(w http.ResponseWriter, r *http.Request, _ m
 	}
 	ctx := r.Context()
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enabled", truthyDefault(s.cfgFresh(ctx, "enrich_unified_fallback", "1"), true)))
+		WithKV("success", true).
+		WithKV("enabled", truthyDefault(s.cfgFresh(ctx, "enrich_unified_fallback", "1"), true)))
 }
 
 func (s *Server) hUnifiedFallbackSave(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -739,8 +739,8 @@ func (s *Server) hUnifiedFallbackSave(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("enabled", truthyDefault(s.cfgFresh(ctx, "enrich_unified_fallback", "1"), true)))
+		WithKV("success", true).
+		WithKV("enabled", truthyDefault(s.cfgFresh(ctx, "enrich_unified_fallback", "1"), true)))
 }
 
 // ---- missing-metadata requeue ----
@@ -801,7 +801,7 @@ func (s *Server) hMissingRequeue(w http.ResponseWriter, r *http.Request, _ map[s
 			s.acctSecDetail(w, err)
 			return
 		}
-		layers.withKV(layer.key, n)
+		layers.WithKV(layer.key, n)
 	}
 	requeued := int64(0)
 	if !dryRun && matched > 0 {
@@ -866,11 +866,11 @@ func (s *Server) hMissingRequeue(w http.ResponseWriter, r *http.Request, _ map[s
 		}
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("success", true).
-		withKV("matched", matched).
-		withKV("requeued", requeued).
-		withKV("by_layer", layers).
-		withKV("dry_run", dryRun))
+		WithKV("success", true).
+		WithKV("matched", matched).
+		WithKV("requeued", requeued).
+		WithKV("by_layer", layers).
+		WithKV("dry_run", dryRun))
 }
 
 // ---- items/search + unidentified ----
@@ -909,7 +909,7 @@ func (s *Server) hItemsSearch(w http.ResponseWriter, r *http.Request, _ map[stri
 		s.acctSecDetail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newPyObj().withKV("items", items))
+	writeJSON(w, http.StatusOK, newPyObj().WithKV("items", items))
 }
 
 // queryBindSearchItems 是 items/search 的查询段（对齐 Python
@@ -946,13 +946,13 @@ func (s *Server) queryBindSearchItems(ctx context.Context, q string, year *int64
 			continue
 		}
 		items = append(items, newPyObj().
-			withKV("id", id).
-			withKV("name", name).
-			withKV("year", intOrNil(prodYear)).
-			withKV("item_type", itemType).
-			withKV("tmdb_id", strOrNil(tmdbID)).
-			withKV("metadata_locked", locked).
-			withKV("manual_unbound", unbound))
+			WithKV("id", id).
+			WithKV("name", name).
+			WithKV("year", intOrNil(prodYear)).
+			WithKV("item_type", itemType).
+			WithKV("tmdb_id", strOrNil(tmdbID)).
+			WithKV("metadata_locked", locked).
+			WithKV("manual_unbound", unbound))
 	}
 	return items, rows.Err()
 }
@@ -1011,19 +1011,19 @@ func (s *Server) hLibraryUnidentified(w http.ResponseWriter, r *http.Request, pa
 			continue
 		}
 		items = append(items, newPyObj().
-			withKV("id", id).
-			withKV("name", name).
-			withKV("year", intOrNil(prodYear)).
-			withKV("item_type", itemType).
-			withKV("tmdb_id", strOrNil(tmdbID)).
-			withKV("metadata_locked", locked).
-			withKV("manual_unbound", unbound).
-			withKV("metadata_source", strOrNil(metaSource)).
-			withKV("enrich_status", strOrNil(enrichStatus)))
+			WithKV("id", id).
+			WithKV("name", name).
+			WithKV("year", intOrNil(prodYear)).
+			WithKV("item_type", itemType).
+			WithKV("tmdb_id", strOrNil(tmdbID)).
+			WithKV("metadata_locked", locked).
+			WithKV("manual_unbound", unbound).
+			WithKV("metadata_source", strOrNil(metaSource)).
+			WithKV("enrich_status", strOrNil(enrichStatus)))
 	}
 	writeJSON(w, http.StatusOK, newPyObj().
-		withKV("items", items).
-		withKV("total", total).
-		withKV("page", page).
-		withKV("page_size", pageSize))
+		WithKV("items", items).
+		WithKV("total", total).
+		WithKV("page", page).
+		WithKV("page_size", pageSize))
 }
