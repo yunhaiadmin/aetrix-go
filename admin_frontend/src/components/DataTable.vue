@@ -149,9 +149,14 @@ function field(row: T, key: string): unknown {
 function cellText(row: T, key: string): string {
   const value = field(row, key)
   // 空值统一显示「—」：表格里留白看不出是「没有这项」还是「没加载出来」（v2.42.5）
-  if (value === undefined || value === null) return '—'
-  const text = String(value)
+  const text = value === undefined || value === null ? '' : String(value)
   return text === '' ? '—' : text
+}
+
+/** 空值判定：为空时走 dt-dash（淡一档的「—」），与真正的文字区分开 */
+function isBlank(row: T, key: string): boolean {
+  const value = field(row, key)
+  return value === undefined || value === null || String(value) === ''
 }
 
 function rowId(row: T, index: number): string {
@@ -250,7 +255,13 @@ function onPageChange(page: number) {
       :class="{ 'is-clickable': clickable }"
       @row-click="onRowClick"
     >
-      <el-table-column v-if="selectable" width="48" align="center">
+      <el-table-column
+        v-if="selectable"
+        width="52"
+        align="center"
+        class-name="dt-select"
+        label-class-name="dt-select"
+      >
         <template #header>
           <el-checkbox
             :model-value="allChecked"
@@ -284,7 +295,8 @@ function onPageChange(page: number) {
       >
         <template #default="{ row, $index }">
           <slot :name="`cell-${col.key}`" :row="row" :index="$index">
-            {{ cellText(row, col.key) }}
+            <span v-if="isBlank(row, col.key)" class="dt-dash">—</span>
+            <template v-else>{{ cellText(row, col.key) }}</template>
           </slot>
         </template>
       </el-table-column>
@@ -378,7 +390,8 @@ function onPageChange(page: number) {
               <span class="kv-key">{{ col.label }}</span>
               <span class="kv-value">
                 <slot :name="`cell-${col.key}`" :row="row" :index="index">
-                  {{ cellText(row, col.key) }}
+                  <span v-if="isBlank(row, col.key)" class="dt-dash">—</span>
+                  <template v-else>{{ cellText(row, col.key) }}</template>
                 </slot>
               </span>
             </div>
@@ -532,6 +545,11 @@ function onPageChange(page: number) {
   color: var(--au-text);
   line-height: 1.5;
   word-break: break-word;
+}
+
+/* 空值「—」：淡一档，是「没这项」而不是缺字 */
+.dt-dash {
+  color: var(--au-text-4);
 }
 
 .dt-fields,

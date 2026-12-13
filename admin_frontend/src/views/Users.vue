@@ -44,16 +44,16 @@ const drawerSize = computed(() => (isPhone.value ? '100%' : '620px'))
 
 /** 用户列表：手机端用户名做标题，注册时间隐藏（详情抽屉里有） */
 const columns: DataColumn[] = [
-  { key: 'username', label: '用户', minWidth: 200, mobile: 'title' },
+  { key: 'username', label: '用户', minWidth: 190, mobile: 'title' },
   // 用户类型（v2.55 免费服并入用户管理）：免费服 / 付费 / 普通
-  { key: 'user_type', label: '类型', width: 150 },
-  { key: 'tg_bound', label: 'TG', width: 70 },
-  { key: 'subscription', label: '会员', minWidth: 160 },
+  { key: 'user_type', label: '类型', width: 96 },
+  { key: 'tg_bound', label: 'TG', width: 76 },
+  { key: 'subscription', label: '会员', minWidth: 130 },
   // 注册渠道（v2.44.0 归因）：一眼看出这个号是哪来的
-  { key: 'register_channel_label', label: '来源', width: 105 },
-  { key: 'last_login_at', label: '最近登录', width: 150 },
-  { key: 'created_at', label: '注册时间', width: 150, mobile: 'hide' },
-  { key: 'actions', label: '操作', width: 180, fixed: 'right', align: 'right' },
+  { key: 'register_channel_label', label: '来源', width: 96 },
+  { key: 'last_login_at', label: '最近登录', width: 138 },
+  { key: 'created_at', label: '注册时间', width: 138, mobile: 'hide' },
+  { key: 'actions', label: '操作', width: 168, fixed: 'right', align: 'right' },
 ]
 
 /** 抽屉里的会员记录（抽屉在手机上接近全宽，也用卡片形态） */

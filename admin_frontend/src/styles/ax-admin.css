@@ -292,6 +292,37 @@ html[data-theme='light'] {
   line-height: 1.5;
 }
 
+/* 勾选列：EP 的 .cell 带 text-overflow: ellipsis，48px 列里 checkbox 后面会
+   多出两个「…」小点（单元格没被撑满时 Chrome 画的省略号）。这里把勾选列
+   单独摆平：去掉 .cell 左右内边距、按盒居中、不画省略号；列宽见
+   DataTable.vue（52px，够 14px 勾选框 + 两侧对称留白）。 */
+.admin-layout .el-table td.el-table__cell.dt-select,
+.admin-layout .el-table th.el-table__cell.dt-select {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.admin-layout .el-table .dt-select .cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.admin-layout .el-table .dt-select .el-checkbox {
+  height: auto;
+  margin-right: 0;
+}
+
+/* 右对齐列（操作列）：EP 把 .cell 撑到比表体宽 6px，最右一颗按钮只剩 6px
+   余量，看着像卡在卡片边上；补一档右内边距回到 12px 的常规留白。 */
+.admin-layout .el-table td.el-table__cell.is-right .cell {
+  padding-right: 18px;
+}
+
 /* DataTable 手机卡片：圆角与标题跟卡片一致 */
 .admin-layout .dt-wrap .dt-card { border-radius: var(--au-r-lg); }
 .admin-layout .dt-wrap .dt-title { font-size: var(--ax-fs-aux); font-weight: 600; }
@@ -695,6 +726,13 @@ html[data-theme='light'] .sd-shell::after {
 .sd-crumb-group { color: var(--au-text-4); }
 .sd-crumb-sep { color: var(--au-text-4); opacity: 0.7; }
 .sd-crumb strong { color: var(--au-text); font-weight: 600; }
+
+/* ≥941px：中心名由页内标签条的铭牌负责，顶栏不再重写一遍「中心名 /」。
+   窄屏铭牌收起，面包屑保留完整两段（那时它是唯一的所在位置提示）。 */
+@media (min-width: 941px) {
+  .sd-crumb-group,
+  .sd-crumb-sep { display: none; }
+}
 
 .sd-top-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 

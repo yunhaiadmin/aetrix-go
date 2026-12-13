@@ -2,6 +2,7 @@
 /** 操作日志：管理员操作审计流水（Logs 外壳的默认标签子页，与「双盘审计」标签并列，?tab= 定位见 Logs.vue） */
 import { computed, onMounted, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
+import { AUDIT_ACTION_LABELS, actionLabel, targetTypeLabel } from '@/utils/auditLabels'
 import { RefreshCw, ScrollText } from 'lucide-vue-next'
 import { fetchLogs } from '@/api/admin'
 import { PageHeader, SectionCard } from '@/components/ui'
@@ -16,7 +17,7 @@ const columns: DataColumn[] = [
   { key: 'action', label: '操作', width: 140, mobile: 'title' },
   { key: 'admin_name', label: '操作人', width: 120 },
   { key: 'target_type', label: '目标', width: 130, mobile: 'hide' },
-  { key: 'detail', label: '详情', minWidth: 260 },
+  { key: 'detail', label: '详情', minWidth: 240 },
   { key: 'ip_address', label: 'IP', width: 130, mobile: 'hide' },
   { key: 'created_at', label: '时间', width: 170 },
 ]
@@ -42,34 +43,6 @@ const visibleLogs = computed(() => {
   })
 })
 
-const ACTION_LABELS: Record<string, string> = {
-  admin_change_password: '管理员改密',
-  update_user: '更新用户',
-  reset_user_password: '重置用户密码',
-  send_user_message: '发送用户消息',
-  broadcast_message: '全站广播',
-  create_registration_codes: '生成注册码',
-  update_registration_code: '更新注册码',
-  set_registration_mode: '设置注册模式',
-  create_announcement: '发布公告',
-  update_announcement: '更新公告',
-  delete_announcement: '删除公告',
-  update_ticket: '更新工单',
-  reply_ticket: '回复工单',
-  update_media_seek: '审核求片',
-  grant_subscription: '授予订阅',
-  extend_subscription: '延长订阅',
-  economy_create_plan: '新建套餐',
-  economy_update_plan: '修改套餐',
-  economy_delete_plan: '删除套餐',
-  economy_create_package: '新建充值包',
-  economy_update_package: '修改充值包',
-  economy_delete_package: '删除充值包',
-  economy_create_exchange_codes: '生成兑换码',
-  economy_update_exchange_code: '修改兑换码',
-  economy_mark_order_paid: '人工补单',
-  economy_update_settings: '修改经济设置',
-}
 
 /** 高频操作作为快捷筛选项，其余可在下拉中搜索 */
 const QUICK_ACTIONS = [
@@ -78,46 +51,6 @@ const QUICK_ACTIONS = [
   'update_user',
 ]
 
-/** 目标类型中文（user#123 这类裸英文不上界面） */
-const TARGET_TYPE_LABEL: Record<string, string> = {
-  user: '用户',
-  admin: '管理员',
-  subscription: '会员',
-  plan: '套餐',
-  package: '充值包',
-  order: '订单',
-  code: '码',
-  registration_code: '注册码',
-  invitation_code: '邀请码',
-  exchange_code: '兑换码',
-  invitation: '邀请',
-  coupon: '优惠券',
-  announcement: '公告',
-  ticket: '工单',
-  media_seek: '求片',
-  media_item: '媒体条目',
-  media_request: '媒体请求',
-  device: '设备',
-  user_device: '用户设备',
-  realm: '服',
-  server: '服务器',
-  library: '媒体库',
-  member_level: '会员等级',
-  system: '系统',
-  system_config: '系统配置',
-  config: '配置',
-  gdrive_sa: 'Google 子账号',
-  emby: 'Emby',
-  all_users: '全部用户',
-  alert: '告警',
-  alert_rule: '告警规则',
-  api_key: 'API Key',
-  client: '客户端',
-  share_guard_event: '防共享事件',
-  login_log: '登录日志',
-  capability: '功能开关',
-  self: '自己',
-}
 
 /** 详情字段中文（英文键不上界面，未收录的键原样兜底） */
 const DETAIL_KEY_LABEL: Record<string, string> = {
@@ -179,7 +112,7 @@ const DETAIL_KEY_LABEL: Record<string, string> = {
 
 function targetText(row: AdminLogRow): string {
   if (!row.target_type) return ''
-  const label = TARGET_TYPE_LABEL[row.target_type] ?? row.target_type
+  const label = targetTypeLabel(row.target_type)
   return row.target_id === null || row.target_id === undefined
     ? label
     : `${label} #${row.target_id}`
@@ -253,7 +186,7 @@ const appliedOpFilters = computed<AppliedFilter[]>(() => {
     items.push({
       key: 'action',
       label: '操作类型',
-      text: ACTION_LABELS[actionFilter.value] ?? actionFilter.value,
+      text: actionLabel(actionFilter.value) ?? actionFilter.value,
     })
   }
   return items
@@ -334,7 +267,7 @@ function detailText(log: AdminLogRow): string {
               filterable
               @change="loadFromStart"
             >
-              <el-option v-for="(label, key) in ACTION_LABELS" :key="key" :label="label" :value="key" />
+              <el-option v-for="(label, key) in AUDIT_ACTION_LABELS" :key="key" :label="label" :value="key" />
             </el-select>
           </template>
         </FilterBar>
@@ -350,7 +283,7 @@ function detailText(log: AdminLogRow): string {
           :class="{ active: actionFilter === a }"
           :aria-pressed="actionFilter === a"
           @click="toggleQuick(a)"
-        >{{ ACTION_LABELS[a] }}</button>
+        >{{ actionLabel(a) }}</button>
       </div>
 
       <DataTable
@@ -367,10 +300,17 @@ function detailText(log: AdminLogRow): string {
         @clear-filters="clearOpFilters"
       >
         <template #cell-action="{ row }">
-          <span class="au-badge au-badge-amber">{{ ACTION_LABELS[row.action] || row.action }}</span>
+          <span v-if="actionLabel(row.action)" class="au-badge au-badge-amber">
+            {{ actionLabel(row.action) }}
+          </span>
+          <!-- 未收录的动作码：不裁字、不编中文，等宽小字原样亮出来 -->
+          <span v-else class="log-action-code" :title="row.action">{{ row.action }}</span>
         </template>
 
-        <template #cell-admin_name="{ row }">{{ row.admin_name }}</template>
+        <template #cell-admin_name="{ row }">
+          <span v-if="row.admin_name">{{ row.admin_name }}</span>
+          <span v-else class="log-dash">—</span>
+        </template>
 
         <template #cell-target_type="{ row }">
           <span v-if="row.target_type" class="mono">{{ targetText(row) }}</span>
@@ -378,7 +318,8 @@ function detailText(log: AdminLogRow): string {
         </template>
 
         <template #cell-detail="{ row }">
-          <span class="log-detail">{{ detailText(row) || '—' }}</span>
+          <span v-if="detailText(row)" class="log-detail">{{ detailText(row) }}</span>
+          <span v-else class="log-dash">—</span>
           <div v-if="row.error_hint" class="error-hint">
             <div class="error-hint-title">{{ row.error_hint.title }}</div>
             <div class="error-hint-what">{{ row.error_hint.what }}</div>
@@ -389,7 +330,8 @@ function detailText(log: AdminLogRow): string {
         </template>
 
         <template #cell-ip_address="{ row }">
-          <span class="mono">{{ row.ip_address || '—' }}</span>
+          <span v-if="row.ip_address" class="mono">{{ row.ip_address }}</span>
+          <span v-else class="log-dash">—</span>
         </template>
 
         <template #cell-created_at="{ row }"><span class="mono">{{ fmtDate(row.created_at) }}</span></template>
@@ -451,6 +393,19 @@ function detailText(log: AdminLogRow): string {
   color: var(--au-text-2);
   word-break: break-all;
 }
+
+/* 未收录的动作码：不套胶囊（胶囊会被单元格裁成半截），等宽小字排在
+   主色徽标同样的位置，长码在列宽内折行，不截字也不编中文 */
+.log-action-code {
+  font-family: var(--font-mono);
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+  word-break: break-all;
+  line-height: 1.45;
+}
+
+/* 空单元格的统一「—」：比正文淡一档，读起来是「没这项」而不是缺字 */
+.log-dash { color: var(--au-text-4); }
 
 /** 错误码大白话：日志详情下的中文解释（只用已有 --au-* 令牌） */
 .error-hint {
