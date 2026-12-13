@@ -24,7 +24,7 @@
 # - environment 并集：下方 environment 只放「只有一个二进制读」
 #   的键（四个 *_GO_ADDR 各读各的、 BIZ_START_TASKS /
 #   ITEM_CURSOR_PAGINATION_ENABLED / AETRIX_APP_VERSION /
-#   AETRIX_TG_* 只 biz 读、BACKEND_HOST 只 web 渲染钩子读）。
+#   AETRIX_TG_* 只 biz 读）。
 #   多读者须分值的键由 conductor 角色表注入（EMBY_IMAGE_DIR 只
 #   给 readapi/worker；RELAY_HOT_CACHE_DIR proto 与 relay 两份；
 #   ENRICH_WORKER 只给 biz）——见 cmd/conductor/main.go 的
@@ -81,8 +81,6 @@ services:
       - path: .env.go-worker
         required: false
     environment:
-      # web（旧 frontend compose 逐字）
-      BACKEND_HOST: ${BACKEND_HOST:-aetrix-api:8000}
       # biz（旧 go-biz compose 的单读者键）
       BIZ_GO_ADDR: ":18084"
       BIZ_START_TASKS: "1"

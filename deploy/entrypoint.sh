@@ -8,7 +8,7 @@
 # 配合旧 tag 时用），角色由第一个参数选：
 #   web     → 走 nginx 官方入口 /docker-entrypoint.sh，与原
 #             Dockerfile.frontend 镜像的启动路径逐字一致（含
-#             /docker-entrypoint.d/15-backend-host.sh 渲染钩子）
+#             /docker-entrypoint.d/15-nginx-conf.sh 配置钩子）
 #   biz / readapi / proto / worker / relay
 #           → exec 对应 Go 二进制，其余参数原样透传
 # 全部用 exec 交接：PID 1 与信号语义和原单服务镜像（ENTRYPOINT
