@@ -97,6 +97,8 @@ func TestStaticEndpoints(t *testing.T) {
 		{"GET", "/emby", "application/json", `{"ProductName":"Emby Server","Version":"4.8.0.0","Id":"aetrix-emby-server"}`},
 		{"GET", "/emby/branding/config", "application/json", `{"LoginDisclaimer":"","CustomCss":"","SplashscreenEnabled":false}`},
 		{"GET", "/Branding/Configuration", "application/json", `{"LoginDisclaimer":"","CustomCss":"","SplashscreenEnabled":false}`},
+		{"GET", "/Branding/Css", "text/css; charset=utf-8", ``},
+		{"GET", "/emby/Branding/Css", "text/css; charset=utf-8", ``},
 		{"GET", "/System/Ext/ServerDomains", "application/json", `[]`},
 		{"GET", "/LiveTV/Channels", "application/json", `{"Items":[],"TotalRecordCount":0,"StartIndex":0}`},
 		{"GET", "/Localization/Culture", "application/json", `[{"Name":"Chinese (Simplified)","TwoLetterISOLanguageName":"zh","ThreeLetterISOLanguageName":"chi"},{"Name":"English","TwoLetterISOLanguageName":"en","ThreeLetterISOLanguageName":"eng"}]`},

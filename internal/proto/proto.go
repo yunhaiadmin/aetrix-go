@@ -253,6 +253,9 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/System/Ext/ServerDomains", getOnly(), false, s.handleServerDomains})
 	both(route{"/Branding/Configuration", getOnly(), false, s.handleBrandingConfig})
 	embyOnly(route{"/branding/config", getOnly(), false, s.handleBrandingConfig})
+	// Branding/Css（免鉴权）：CustomCss 恒空，回空 text/css，
+	// 补此前缺失的路由（无条件探它的客户端不再吃 404）。
+	both(route{"/Branding/Css", getOnly(), false, s.handleBrandingCss})
 	// Branding/Splashscreen（Jellyfin 口径，免鉴权）：发内嵌
 	// logo，补此前缺失的路由（无条件探它的客户端不再吃 404）。
 	both(route{"/Branding/Splashscreen", getOnly(), false, s.handleBrandingSplashscreen})

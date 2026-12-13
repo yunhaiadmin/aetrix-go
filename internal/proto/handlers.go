@@ -110,6 +110,17 @@ func (s *Server) handleBrandingConfig(w http.ResponseWriter, r *http.Request, _ 
 	}{"", "", false})
 }
 
+// handleBrandingCss 对齐 Emby/Jellyfin GET /Branding/Css：
+// 返回站点自定义 CSS。本站 CustomCss 恒为空（见
+// handleBrandingConfig），故回 200 + 空 text/css；此前路由
+// 缺失，无条件探它的客户端（登录页样式加载）吃 404。与
+// Branding/Configuration、Splashscreen 同为免鉴权——登录前
+// 就要加载，且内容与 Configuration 里公开的 CustomCss 同源。
+func (s *Server) handleBrandingCss(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleLiveTVChannels 对齐 compat.livetv_channels：恒空集。
 func (s *Server) handleLiveTVChannels(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	writeJSON(w, http.StatusOK, newEmptyItems())
