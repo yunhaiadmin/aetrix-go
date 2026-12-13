@@ -1,26 +1,22 @@
 <script setup lang="ts">
-/** 操作日志：管理员操作审计流水（Logs 外壳的默认标签子页，与「双盘审计」标签并列，?tab= 定位见 Logs.vue） */
+/**
+ * 操作日志（Bento 悬浮总览版 · 系统与节点定稿，2026-12-13）
+ *
+ * 版式对着 work/design-system-page.html：页头 + 常用筛选 chips + 一张圆角
+ * 审计卡片（操作 / 操作人 / 目标 / 详情 / IP / 时间），操作类型用语义色胶囊。
+ * 关键字与操作类型仍走共享 FilterBar（统一标准第 4 条），chips 是它的快捷版。
+ *
+ * 数据口径不变：行来自 GET /logs（新后端 {items,total}、旧后端数组都吃），
+ * 关键字只在当前页已加载的行里查（后端只提供操作类型过滤）。
+ */
 import { computed, onMounted, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { AUDIT_ACTION_LABELS, actionLabel, targetTypeLabel } from '@/utils/auditLabels'
-import { RefreshCw, ScrollText } from 'lucide-vue-next'
+import { RefreshCw } from 'lucide-vue-next'
 import { fetchLogs } from '@/api/admin'
-import { PageHeader, SectionCard } from '@/components/ui'
 import type { AdminLogRow } from '@/types'
-import DataTable from '@/components/DataTable.vue'
-import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
-
-/** 手机卡片以「操作」为标题，时间/目标/IP 作为键值行；详情本来就是长文本 */
-const columns: DataColumn[] = [
-  { key: 'action', label: '操作', width: 140, mobile: 'title' },
-  { key: 'admin_name', label: '操作人', width: 120 },
-  { key: 'target_type', label: '目标', width: 130, mobile: 'hide' },
-  { key: 'detail', label: '详情', minWidth: 240 },
-  { key: 'ip_address', label: 'IP', width: 130, mobile: 'hide' },
-  { key: 'created_at', label: '时间', width: 170 },
-]
 
 const logs = ref<AdminLogRow[]>([])
 const loading = ref(false)
@@ -43,14 +39,13 @@ const visibleLogs = computed(() => {
   })
 })
 
-
 /** 高频操作作为快捷筛选项，其余可在下拉中搜索 */
 const QUICK_ACTIONS = [
   'economy_mark_order_paid',
   'grant_subscription',
   'update_user',
+  'economy_refund_order',
 ]
-
 
 /** 详情字段中文（英文键不上界面，未收录的键原样兜底） */
 const DETAIL_KEY_LABEL: Record<string, string> = {
@@ -142,7 +137,7 @@ async function load() {
       total.value = typeof env.total === 'number' ? env.total : logs.value.length
     }
   } catch (e) {
-    // 查询失败拦截器不弹提示（见 utils/request.ts），由表格错误态兜底
+    // 查询失败拦截器不弹提示（见 utils/request.ts），由卡片错误态兜底
     loadError.value = e instanceof Error ? e.message : '加载失败'
     logs.value = []
   } finally {
@@ -215,6 +210,8 @@ const metaText = computed(() =>
     : `共 ${total.value} 条`,
 )
 
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+
 function fmtDate(s: string): string {
   return formatServerTime(s, true)
 }
@@ -227,223 +224,128 @@ function detailText(log: AdminLogRow): string {
   }
   return parts.join(' ')
 }
+
+/** 操作类型 → 胶囊语义色（授予走薄荷、工单/权限走靛蓝、退款/补单走黄油、扫描走天蓝） */
+function tagTone(action: string): string {
+  if (/grant|extend|coupon/.test(action)) return 't-mint'
+  if (/ticket|admin|api_key|message/.test(action)) return 't-indigo'
+  if (/order|refund|wallet|mark_order/.test(action)) return 't-butter'
+  if (/emby|library|media|scan|identify|seek/.test(action)) return 't-sky'
+  if (/delete|disable|ban/.test(action)) return 't-coral'
+  return 't-mute'
+}
 </script>
 
 <template>
-  <div class="admin-page">
-    <PageHeader
-      eyebrow="系统与节点"
-      title="操作日志"
-      description="每一次管理操作都会留下审计记录；后端按操作类型筛选并分页，关键字只在当前页已加载的记录里查。"
-    >
-      <template #actions>
-        <el-button :loading="loading" @click="load" :icon="RefreshCw">刷新</el-button>
-      </template>
-    </PageHeader>
-
-    <SectionCard title="审计流水" :icon="ScrollText" :meta="loading ? '加载中…' : metaText" flush>
-      <div class="list-bar">
-        <FilterBar
-          class="fb-grow"
-          :search="{
-            value: keyword,
-            placeholder: '搜索操作人 / 目标 / 详情',
-            mode: 'debounced',
-            debounceMs: 0,
-          }"
-          :filters="opFilters"
-          :applied-filters="appliedOpFilters"
-          :loading="loading"
-          @update:search="keyword = $event"
-          @remove-chip="removeOpFilterChip"
-          @clear="clearOpFilters"
-        >
-          <template #filter-action>
-            <el-select
-              v-model="actionFilter"
-              class="op-action-select"
-              placeholder="全部操作类型"
-              clearable
-              filterable
-              @change="loadFromStart"
-            >
-              <el-option v-for="(label, key) in AUDIT_ACTION_LABELS" :key="key" :label="label" :value="key" />
-            </el-select>
-          </template>
-        </FilterBar>
+  <div class="bx-logpage">
+    <div class="bx-pagehead has-viewtabs">
+      <div>
+        <h1 class="bx-h1">操作日志</h1>
+        <p class="bx-sub">每一次管理操作都会留下审计记录 · 后端按操作类型筛选并分页，关键字只在当前页已加载的记录里查</p>
       </div>
+    </div>
 
-      <div class="quick-filters" role="group" aria-label="常用操作快捷筛选">
-        <span class="quick-label">常用</span>
-        <button
-          v-for="a in QUICK_ACTIONS"
-          :key="a"
-          type="button"
-          class="quick-chip"
-          :class="{ active: actionFilter === a }"
-          :aria-pressed="actionFilter === a"
-          @click="toggleQuick(a)"
-        >{{ actionLabel(a) }}</button>
-      </div>
-
-      <DataTable
-        :rows="visibleLogs"
-        :columns="columns"
+    <!-- 筛选一律走共享 FilterBar（统一标准第 4 条），外面套一层 Bento 卡片 -->
+    <div class="bx-filterbar">
+      <FilterBar
+        :search="{
+          value: keyword,
+          placeholder: '搜索操作人 / 目标 / 详情',
+          mode: 'debounced',
+          debounceMs: 0,
+        }"
+        :filters="opFilters"
+        :applied-filters="appliedOpFilters"
         :loading="loading"
-        :error="loadError"
-        :empty="keyword || actionFilter ? '没有匹配的日志' : '暂无操作日志'"
-        :empty-description="keyword || actionFilter ? '换个关键字或清空操作类型再试。' : '管理员的每次改动都会记录在这里。'"
-        :has-active-filters="!!(keyword || actionFilter)"
-        :pagination="{ total, page, pageSize: PAGE_SIZE }"
-        @page-change="onPageChange"
-        @retry="load"
-        @clear-filters="clearOpFilters"
+        @update:search="keyword = $event"
+        @remove-chip="removeOpFilterChip"
+        @clear="clearOpFilters"
       >
-        <template #cell-action="{ row }">
-          <span v-if="actionLabel(row.action)" class="au-badge au-badge-amber">
+        <template #filter-action>
+          <el-select
+            v-model="actionFilter"
+            style="width: 190px; max-width: 100%"
+            placeholder="全部操作类型"
+            clearable
+            filterable
+            @change="loadFromStart"
+          >
+            <el-option v-for="(label, key) in AUDIT_ACTION_LABELS" :key="key" :label="label" :value="key" />
+          </el-select>
+        </template>
+      </FilterBar>
+    </div>
+
+    <div class="bx-logcard">
+      <div class="bx-log-strip">
+        <div class="bx-chips" role="group" aria-label="常用操作快捷筛选">
+          <span>常用筛选：</span>
+          <button
+            v-for="a in QUICK_ACTIONS"
+            :key="a"
+            type="button"
+            class="bx-chip"
+            :class="{ on: actionFilter === a }"
+            :aria-pressed="actionFilter === a"
+            @click="toggleQuick(a)"
+          >{{ actionLabel(a) }}</button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px">
+          <span style="color: var(--bx-text-3); font-size: 12px">{{ loading ? '加载中…' : metaText }}</span>
+          <button type="button" class="bx-btn" :disabled="loading" @click="load">
+            <RefreshCw />刷新
+          </button>
+        </div>
+      </div>
+
+      <div class="bx-log-head">
+        <div>操作</div>
+        <div>操作人</div>
+        <div>目标</div>
+        <div>详情</div>
+        <div>IP</div>
+        <div style="text-align: right">时间</div>
+      </div>
+
+      <div v-if="loading && !visibleLogs.length" class="bx-empty">审计流水加载中…</div>
+      <div v-else-if="loadError" class="bx-empty">
+        {{ loadError }}
+        <button type="button" class="bx-btn" style="margin-left: 8px" @click="load">重试</button>
+      </div>
+      <div v-else-if="!visibleLogs.length" class="bx-empty">
+        {{ keyword || actionFilter ? '没有匹配的日志' : '暂无操作日志' }}
+      </div>
+
+      <div v-for="row in visibleLogs" :key="row.id" class="bx-log-row">
+        <div>
+          <span v-if="actionLabel(row.action)" class="bx-tag" :class="tagTone(row.action)">
             {{ actionLabel(row.action) }}
           </span>
           <!-- 未收录的动作码：不裁字、不编中文，等宽小字原样亮出来 -->
-          <span v-else class="log-action-code" :title="row.action">{{ row.action }}</span>
-        </template>
-
-        <template #cell-admin_name="{ row }">
-          <span v-if="row.admin_name">{{ row.admin_name }}</span>
-          <span v-else class="log-dash">—</span>
-        </template>
-
-        <template #cell-target_type="{ row }">
-          <span v-if="row.target_type" class="mono">{{ targetText(row) }}</span>
-          <span v-else class="muted">—</span>
-        </template>
-
-        <template #cell-detail="{ row }">
-          <span v-if="detailText(row)" class="log-detail">{{ detailText(row) }}</span>
-          <span v-else class="log-dash">—</span>
-          <div v-if="row.error_hint" class="error-hint">
-            <div class="error-hint-title">{{ row.error_hint.title }}</div>
-            <div class="error-hint-what">{{ row.error_hint.what }}</div>
-            <ol v-if="row.error_hint.steps?.length" class="error-hint-steps">
-              <li v-for="(s, i) in row.error_hint.steps" :key="i">{{ s }}</li>
-            </ol>
+          <span v-else style="font-family: var(--font-mono); color: var(--bx-text-3); word-break: break-all">{{ row.action }}</span>
+        </div>
+        <div class="bx-log-dim bx-dim">{{ row.admin_name || '—' }}</div>
+        <div>{{ targetText(row) || '—' }}</div>
+        <div style="min-width: 0">
+          <span v-if="detailText(row)" style="font-family: var(--font-mono); font-size: 11px; word-break: break-all">{{ detailText(row) }}</span>
+          <span v-else class="bx-dim">—</span>
+          <div v-if="row.error_hint" style="margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--bx-indigo)">
+            <div style="color: #a5b4fc; font-weight: 600">{{ row.error_hint.title }}</div>
+            <div style="color: var(--bx-text-2)">{{ row.error_hint.what }}</div>
           </div>
-        </template>
+        </div>
+        <div class="bx-log-ip bx-dim" style="font-family: var(--font-mono)">{{ row.ip_address || '—' }}</div>
+        <time>{{ fmtDate(row.created_at) }}</time>
+      </div>
 
-        <template #cell-ip_address="{ row }">
-          <span v-if="row.ip_address" class="mono">{{ row.ip_address }}</span>
-          <span v-else class="log-dash">—</span>
-        </template>
-
-        <template #cell-created_at="{ row }"><span class="mono">{{ fmtDate(row.created_at) }}</span></template>
-      </DataTable>
-    </SectionCard>
+      <div class="bx-tablefoot">
+        <span>{{ metaText }}</span>
+        <div class="bx-pager">
+          <button type="button" :disabled="page <= 1 || loading" @click="onPageChange(page - 1)">上一页</button>
+          <span>第 {{ page }} / {{ pageCount }} 页</span>
+          <button type="button" :disabled="page >= pageCount || loading" @click="onPageChange(page + 1)">下一页</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
-
-<style scoped>
-.list-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
-  flex-wrap: wrap;
-  padding: 4px 20px 10px;
-}
-
-.list-bar .fb-grow { flex: 1 1 auto; min-width: 0; }
-.list-bar .head-actions { justify-content: flex-end; }
-.op-action-select { width: 190px; max-width: 100%; }
-.w-limit { width: 124px; }
-
-.quick-filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 0 20px 12px;
-}
-
-.quick-label { font-size: var(--ax-fs-aux-sm); color: var(--au-text-4); margin-right: 2px; }
-
-.quick-chip {
-  padding: 4px 12px;
-  border-radius: var(--au-r-full);
-  border: 1px solid var(--au-border);
-  background: transparent;
-  color: var(--au-text-2);
-  font-size: var(--ax-fs-aux-sm);
-  cursor: pointer;
-  transition: color var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease),
-    background var(--au-fast) var(--au-ease);
-}
-
-.quick-chip:hover { color: var(--au-text); border-color: var(--au-border-strong); }
-.quick-chip:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 1px; }
-
-.quick-chip.active {
-  color: var(--au-primary);
-  border-color: var(--au-primary-border);
-  background: var(--au-primary-soft);
-  font-weight: 600;
-}
-
-.log-detail {
-  font-size: var(--ax-fs-aux-sm);
-  font-family: var(--font-mono);
-  color: var(--au-text-2);
-  word-break: break-all;
-}
-
-/* 未收录的动作码：不套胶囊（胶囊会被单元格裁成半截），等宽小字排在
-   主色徽标同样的位置，长码在列宽内折行，不截字也不编中文 */
-.log-action-code {
-  font-family: var(--font-mono);
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
-  word-break: break-all;
-  line-height: 1.45;
-}
-
-/* 空单元格的统一「—」：比正文淡一档，读起来是「没这项」而不是缺字 */
-.log-dash { color: var(--au-text-4); }
-
-/** 错误码大白话：日志详情下的中文解释（只用已有 --au-* 令牌） */
-.error-hint {
-  margin-top: 6px;
-  padding: 8px 10px;
-  /* 设计稿口径 · 实色平面：左侧主色条保留（语义不变） */
-  border: 1px solid var(--au-border);
-  border-left: 2px solid var(--au-primary);
-  background: var(--au-surface-2);
-  border-radius: 0 var(--au-r-sm) var(--au-r-sm) 0;
-}
-
-.error-hint-title {
-  font-size: var(--ax-fs-aux-sm);
-  font-weight: 600;
-  color: var(--au-primary);
-  margin-bottom: 2px;
-}
-
-.error-hint-what {
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-2);
-  line-height: 1.5;
-}
-
-.error-hint-steps {
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-4);
-  line-height: 1.5;
-  margin: 2px 0 0;
-  padding-left: 18px;
-}
-
-.muted { color: var(--au-text-4); }
-
-@media (max-width: 768px) {
-  .list-bar { padding: 4px 16px 10px; }
-  .quick-filters { padding: 0 16px 12px; }
-  .w-limit { flex: 1 1 150px; width: auto; }
-}
-</style>

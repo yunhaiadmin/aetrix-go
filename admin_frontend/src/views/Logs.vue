@@ -77,20 +77,35 @@ const activeTab = computed<LogsTab>({
 </template>
 
 <style scoped>
-/* 页内视图切换：用「分段控件」而不是第二排标签——上面刚是中心标签条（胶囊），
-   这里再排一排胶囊会读成同一层导航；带边框的分段控件明确是「同一页的两个视图」。
-   提示文字仍留在段内，小一档、淡一档，不抢标题。 */
+/* 页内视图切换（Bento 定稿的 sub-seg）：两块胶囊装在一条浅槽里，
+   当前块是抬升面；提示只在选中的块里出现，不抢标题。 */
+.logs-shell {
+  position: relative;
+  height: 100%;
+  gap: 0;
+}
+/* 日志子页吃掉剩余高度：卡片在定稿里是撑满的 */
+.logs-shell .tab-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .tab-bar {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
-  /* 父级 .admin-page 是 flex 列：不给 align-self 会被拉成满宽（一块空条） */
-  align-self: flex-start;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--au-border);
-  border-radius: var(--au-r-full);
-  background: var(--au-glass-soft);
-  box-shadow: var(--au-rim-soft);
+  align-self: flex-end;
+  gap: 4px;
+  padding: 4px;
+  margin-top: 0;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: var(--bx-card);
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
@@ -102,56 +117,40 @@ const activeTab = computed<LogsTab>({
   align-items: baseline;
   gap: 7px;
   flex: none;
-  padding: 5px 12px;
+  padding: 6px 13px;
   background: none;
   border: none;
-  border-radius: var(--au-r-full);
-  color: var(--au-text-3);
+  border-radius: 999px;
+  color: var(--bx-text-2);
   font: inherit;
   font-size: var(--ax-fs-aux-sm);
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease),
-    box-shadow var(--au-fast) var(--au-ease);
+  transition: color 160ms ease, background 160ms ease;
 }
-.tab-btn:hover { color: var(--au-text); }
-.tab-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 1px; }
+.tab-btn:hover { color: var(--bx-text-1); }
+.tab-btn:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 1px; }
 .tab-btn.active {
-  color: var(--au-text);
-  font-weight: 600;
-  background: var(--au-surface);
-  box-shadow: var(--au-shadow-1), inset 0 0 0 1px var(--au-border);
+  color: var(--bx-text-1);
+  font-weight: 700;
+  background: var(--bx-card-hi);
+  box-shadow: inset 0 0 0 1px var(--bx-line);
 }
-/* 提示只在选中段显示：未选中的段只留标签，控件一行永远放得下（四段带长提示
-   会顶出右缘，被切掉的段不适合当导航）；选中段的提示正好说明「现在看的是什么」 */
 .tab-hint {
   display: none;
   font-size: var(--ax-fs-micro);
-  color: var(--au-text-4);
+  color: var(--bx-text-3);
   font-weight: 400;
   white-space: nowrap;
 }
-.tab-btn.active .tab-hint { display: inline; color: var(--au-text-3); }
+.tab-btn.active .tab-hint { display: inline; }
 .tab-panel { min-width: 0; }
-/* 段间发丝分隔线：未选中的段没有底色，靠这条线才读得出「几段」，不会被读成
-   一整句（举报终审 … 治理停权 … 一眼分开）；选中段两侧不画线。 */
-.tab-btn + .tab-btn { position: relative; }
-.tab-btn + .tab-btn::before {
-  content: '';
-  position: absolute;
-  left: -1px;
-  top: 22%;
-  bottom: 22%;
-  width: 1px;
-  background: var(--au-border);
-}
-.tab-btn.active::before,
-.tab-btn.active + .tab-btn::before { opacity: 0; }
 
-/* 窄屏：提示文字收起（标题本身已经说清楚了），只留两段切换 */
 @media (max-width: 640px) {
+  .tab-bar { position: static; align-self: flex-start; margin-bottom: 10px; justify-content: center; }
+  .logs-shell { height: auto; }
+  .logs-shell .tab-panel { flex: none; display: block; }
   .tab-hint { display: none; }
-  .tab-btn { padding: 6px 13px; font-size: var(--ax-fs-caption); }
 }
 </style>

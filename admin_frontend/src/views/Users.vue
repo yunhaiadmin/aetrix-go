@@ -13,14 +13,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  CircleCheck, CircleSlash, Crown, Download, Eye, EyeOff, Film, Gift,
-  History, KeyRound, Mail, MoreHorizontal, PlayCircle, RefreshCw,
-  Server, ShieldCheck, Smartphone, UserX, Users as UsersIcon, Wallet,
+  Check, CircleCheck, CircleSlash, Crown, Download, Eye, EyeOff, Film, Gift,
+  History, KeyRound, Mail, PlayCircle, RefreshCw,
+  Server, ShieldCheck, Smartphone, UserX, Wallet,
 } from 'lucide-vue-next'
-import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
+import { EmptyState, StatTile } from '@/components/ui'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import {
-  extendSubscription, fetchDevices, fetchPlans, fetchUserDetail, fetchUsers,
+  extendSubscription, fetchDevices, fetchOverview, fetchPlans, fetchUserDetail, fetchUsers,
   fetchUserGrants, grantSubscription, removeDevice, resetUserPassword, sendUserMessage, setDeviceBlocked,
   updateUser, type PlanRow,
 } from '@/api/admin'
@@ -41,20 +41,6 @@ const auth = useAuthStore()
 /** 手机上详情抽屉铺满整屏（620px 抽屉在 390px 屏幕上会被裁掉） */
 const { isPhone } = useBreakpoint()
 const drawerSize = computed(() => (isPhone.value ? '100%' : '620px'))
-
-/** 用户列表：手机端用户名做标题，注册时间隐藏（详情抽屉里有） */
-const columns: DataColumn[] = [
-  { key: 'username', label: '用户', minWidth: 190, mobile: 'title' },
-  // 用户类型（v2.55 免费服并入用户管理）：免费服 / 付费 / 普通
-  { key: 'user_type', label: '类型', width: 96 },
-  { key: 'tg_bound', label: 'TG', width: 76 },
-  { key: 'subscription', label: '会员', minWidth: 130 },
-  // 注册渠道（v2.44.0 归因）：一眼看出这个号是哪来的
-  { key: 'register_channel_label', label: '来源', width: 96 },
-  { key: 'last_login_at', label: '最近登录', width: 138 },
-  { key: 'created_at', label: '注册时间', width: 138, mobile: 'hide' },
-  { key: 'actions', label: '操作', width: 168, fixed: 'right', align: 'right' },
-]
 
 /** 抽屉里的会员记录（抽屉在手机上接近全宽，也用卡片形态） */
 const historyColumns: DataColumn[] = [
@@ -126,6 +112,102 @@ const selectedKeys = computed<RowKey[]>({
   set: (v) => { selection.selectedKeys.value = v },
 })
 const bulkBusy = ref(false)
+
+// ==================== 右列 360° 画像（定稿右侧常驻面板） ====================
+
+/** 近 7 日活跃用户数（总览接口真实字段）：拿不到就不写，不编数 */
+const activeUsers = ref<number | null>(null)
+/** 当前在右列选中的用户（行点击），与「完整画像」抽屉互相独立 */
+const selectedUser = ref<AdminUserRow | null>(null)
+const inspDetail = ref<UserDetail | null>(null)
+const inspDevices = ref<DeviceRow[]>([])
+const inspLoading = ref(false)
+let inspSeq = 0
+
+async function loadActiveUsers() {
+  try {
+    activeUsers.value = (await fetchOverview()).users.active
+  } catch {
+    activeUsers.value = null
+  }
+}
+
+/** 行内圆形勾选：与批量工具条同一份 selectedKeys，规则同 isRowSelectable */
+function toggleRowSelection(row: AdminUserRow) {
+  if (!isRowSelectable(row)) return
+  const keys = selection.selectedKeys.value as number[]
+  selection.selectedKeys.value = keys.includes(row.id)
+    ? keys.filter((k) => k !== row.id)
+    : [...keys, row.id]
+}
+
+/** 点一行 → 右侧画像（资料 + 设备）；失败保留行本身，只有副信息走占位 */
+async function selectUser(u: AdminUserRow) {
+  selectedUser.value = u
+  const seq = ++inspSeq
+  inspLoading.value = true
+  inspDetail.value = null
+  inspDevices.value = []
+  try {
+    const [detailRes, deviceRes] = await Promise.all([
+      fetchUserDetail(u.id),
+      fetchDevices({ user_id: u.id, limit: 100 }),
+    ])
+    if (seq !== inspSeq) return
+    inspDetail.value = detailRes ?? null
+    inspDevices.value = deviceRes?.devices ?? []
+  } catch {
+    if (seq === inspSeq) {
+      inspDetail.value = null
+      inspDevices.value = []
+    }
+  } finally {
+    if (seq === inspSeq) inspLoading.value = false
+  }
+}
+
+/** 画像里的会员一句话：有生效订阅说套餐与剩余天数，否则直说没有 */
+const inspPlanText = computed(() => {
+  const active = inspDetail.value?.subscription?.active
+  if (active) return `${active.plan_name} · 剩 ${active.days_left} 天`
+  if (selectedUser.value?.has_subscription) return '会员生效中'
+  return '无会员'
+})
+
+/** 最近关联记录：设备按 last_seen_at 取最近一台（拿不到时间就按原顺序） */
+const latestDevice = computed<DeviceRow | null>(() => {
+  let best: DeviceRow | null = null
+  for (const d of inspDevices.value) {
+    if (!best) { best = d; continue }
+    const a = d.last_seen_at ? parseServerTime(d.last_seen_at).getTime() : Number.NEGATIVE_INFINITY
+    const b = best.last_seen_at ? parseServerTime(best.last_seen_at).getTime() : Number.NEGATIVE_INFINITY
+    if (a > b) best = d
+  }
+  return best
+})
+
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+
+function gotoPage(p: number) {
+  page.value = Math.min(Math.max(0, p), pageCount.value - 1)
+  void load()
+}
+
+/** 相对时间（列表与画像共用）：刚刚 / x 分钟前 / x 小时前 / 昨天 / M月D日 */
+function relAgo(raw: string | null): string {
+  if (!raw) return '—'
+  const d = parseServerTime(raw)
+  if (Number.isNaN(d.getTime())) return '—'
+  const mins = Math.floor((Date.now() - d.getTime()) / 60000)
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const daysAgo = Math.floor(hours / 24)
+  if (daysAgo === 1) return '昨天'
+  if (daysAgo < 7) return `${daysAgo} 天前`
+  return `${d.getMonth() + 1}月${d.getDate()}日`
+}
 
 /** 行可勾选规则：排除自己和超管 */
 function isRowSelectable(row: AdminUserRow): boolean {
@@ -280,6 +362,11 @@ async function load() {
     users.value = res.users
     total.value = res.total
     if (res.channels?.length) channels.value = res.channels
+    // 右列选中的用户跟着刷新后的行走：还能在本页找到就换成新对象，翻页找不到就保持原样
+    const fresh = selectedUser.value
+      ? res.users.find((u) => u.id === selectedUser.value?.id)
+      : undefined
+    if (fresh) selectedUser.value = fresh
   } catch {
     if (seq !== loadSeq) return
     /* 拦截器已提示；保留上一页数据，空态换成可重试的错误提示 */
@@ -290,7 +377,7 @@ async function load() {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadPlans()])
+  await Promise.all([load(), loadPlans(), loadActiveUsers()])
 })
 
 function fmtDate(s: string | null): string {
@@ -328,9 +415,9 @@ const detailUser = ref<AdminUserRow | null>(null)
 const grants = ref<UserGrants | null>(null)
 const grantsLoading = ref(false)
 
-async function openDetail(u: AdminUserRow) {
+async function openDetail(u: AdminUserRow, tab = 'overview') {
   detailUser.value = u
-  detailTab.value = 'overview'
+  detailTab.value = tab
   detail.value = null
   grants.value = null
   detailVisible.value = true
@@ -573,20 +660,6 @@ async function submitMsg() {
   }
 }
 
-function onRowCommand(cmd: string, row: AdminUserRow) {
-  const map: Record<string, () => void> = {
-    detail: () => openDetail(row),
-    grant: () => openGrant(row),
-    extend: () => openExtend(row),
-    password: () => openPwd(row),
-    message: () => openMsg(row),
-    active: () => toggleActive(row),
-    staff: () => toggleStaff(row),
-  }
-  map[cmd]?.()
-}
-
-
 // ==================== 授权资源卡片（Phase 4） ====================
 
 /** 卡片状态点：生效 / 即将到期 / 未授权（颜色只在点上，卡片本体不染色） */
@@ -619,24 +692,33 @@ function fmtCount(n: number | null | undefined): string {
 </script>
 
 <template>
-  <div class="admin-page users-page">
-    <PageHeader
-      eyebrow="用户与风控"
-      title="用户"
-      description="点用户名或「详情」打开 360° 画像：会员、订单、邀请、设备与授权资源都在抽屉里处理。"
-    >
-      <template #actions>
-        <el-button :loading="loading" @click="load">
-          <RefreshCw :size="14" class="btn-ico" />刷新
-        </el-button>
-      </template>
-    </PageHeader>
+  <div class="bx-split bx-split--wide">
+    <section class="bx-main" aria-label="全部用户">
+      <div class="bx-pagehead">
+        <div>
+          <h1 class="bx-h1">用户与风控 · 全部用户</h1>
+          <p class="bx-sub">
+            共 {{ total }} 位用户<template v-if="activeUsers != null"> · {{ activeUsers }} 位近 7 日活跃</template> · 点任意行在右侧查看 360° 画像
+          </p>
+        </div>
+        <div class="bx-head-actions">
+          <button type="button" class="bx-btn" :disabled="loading" @click="load">
+            <RefreshCw />刷新
+          </button>
+          <button
+            type="button"
+            class="bx-btn bx-btn--primary"
+            :disabled="!selection.selectedCount.value || bulkBusy"
+            @click="bulkToggleActive(false)"
+          >
+            + 批量操作<template v-if="selection.selectedCount.value"> · {{ selection.selectedCount.value }}</template>
+          </button>
+        </div>
+      </div>
 
-    <SectionCard title="全部用户" :icon="UsersIcon" :meta="`共 ${total} 位`" flush>
-      <!-- 工具栏：筛选一律 FilterBar（统一标准第 4 条）；清除走 chips 行的「清除全部」 -->
-      <div class="users-toolbar">
+      <!-- 筛选一律走共享 FilterBar（统一标准第 4 条），外面套一层 Bento 卡片 -->
+      <div class="bx-filterbar">
         <FilterBar
-          class="fb-grow"
           :search="{
             value: search,
             placeholder: '搜索用户名 / 邮箱',
@@ -653,88 +735,172 @@ function fmtCount(n: number | null | undefined): string {
         />
       </div>
 
-      <DataTable :rows="users" :columns="columns" :loading="loading"
-        empty="暂无用户"
-        empty-description="用户注册后会出现在这里。"
-        :error="loadError ? '可能是网络或后端暂时不可用。' : ''"
-        :has-active-filters="hasFilter"
-        :pagination="{ total, page: page + 1, pageSize: PAGE_SIZE }"
-        selectable
-        v-model:selectedKeys="selectedKeys"
-        :is-row-selectable="isRowSelectable"
-        @page-change="(p: number) => { page = p - 1; load() }"
-        @retry="load"
-        @clear-filters="resetFilters">
-        <template #bulk-bar>
-          <el-button type="warning" plain size="small" :loading="bulkBusy" @click="bulkToggleActive(false)">批量禁用</el-button>
-          <el-button type="success" plain size="small" :loading="bulkBusy" @click="bulkToggleActive(true)">批量启用</el-button>
-        </template>
+      <div class="bx-tablecard">
+        <div v-if="selectedKeys.length" class="bx-bulkbar">
+          <span>已选 {{ selectedKeys.length }} 位</span>
+          <button type="button" class="bx-btn" :disabled="bulkBusy" @click="bulkToggleActive(false)">批量禁用</button>
+          <button type="button" class="bx-btn" :disabled="bulkBusy" @click="bulkToggleActive(true)">批量启用</button>
+          <button type="button" class="bx-btn" style="margin-left: auto" @click="selection.clear()">取消选择</button>
+        </div>
 
-        <template #cell-username="{ row }">
-          <div class="user-cell">
-            <button class="user-link" @click="openDetail(row)">{{ row.username }}</button>
-            <!-- 角色位始终有值：非管理员的用户不再是一片空白（v2.42.5） -->
-            <span class="au-badge" :class="row.is_staff ? 'au-badge-amber' : 'au-badge-muted'">
-              {{ row.is_staff ? '管理员' : '用户' }}
-            </span>
-            <span v-if="!row.is_active" class="au-badge au-badge-rose">已禁用</span>
-            <!-- 家庭子账号归属标记（2026-11-15）：订阅/流量都记在主账号名下 -->
-            <span v-if="row.parent_username" class="au-badge au-badge-info">
-              子账号 · 主账号 {{ row.parent_username }}
+        <div class="bx-thead">
+          <div></div>
+          <div>用户</div>
+          <div>TG</div>
+          <div>会员等级</div>
+          <div>来源</div>
+          <div>最近登录</div>
+          <div style="text-align: right">操作</div>
+        </div>
+
+        <div v-if="loading && !users.length" class="bx-empty">用户加载中…</div>
+        <div v-else-if="loadError" class="bx-empty">
+          用户列表读取失败，可能是网络或后端暂时不可用。
+          <button type="button" class="bx-btn" style="margin-left: 8px" @click="load">重试</button>
+        </div>
+        <div v-else-if="!users.length" class="bx-empty">
+          {{ hasFilter ? '没有匹配的用户' : '用户注册后会出现在这里' }}
+        </div>
+
+        <div
+          v-for="row in users"
+          :key="row.id"
+          class="bx-trow"
+          :class="{ 'is-selected': selectedUser?.id === row.id }"
+          @click="selectUser(row)"
+        >
+          <button
+            type="button"
+            class="bx-chk"
+            :class="{ on: selectedKeys.includes(row.id) }"
+            :disabled="!isRowSelectable(row)"
+            :aria-label="`选择 ${row.username}`"
+            @click.stop="toggleRowSelection(row)"
+          >
+            <Check v-if="selectedKeys.includes(row.id)" />
+          </button>
+          <div style="min-width: 0">
+            <div class="bx-u-name">
+              {{ row.username }}
+              <span class="bx-pill" :class="row.is_active ? 'is-mint' : 'is-coral'">
+                {{ row.is_active ? '正常' : '已禁用' }}
+              </span>
+              <span v-if="row.is_staff" class="bx-pill is-butter">管理员</span>
+              <span v-if="row.parent_username" class="bx-pill is-indigo">子账号</span>
+            </div>
+            <div class="bx-u-mail">{{ row.email || '未绑定邮箱' }}</div>
+          </div>
+          <div class="bx-cell-tg">
+            <span class="bx-pill" :class="row.tg_bound ? 'is-indigo' : 'is-mute'">
+              {{ row.tg_bound ? '已绑' : '未绑' }}
             </span>
           </div>
-          <div class="user-sub">{{ row.email || '未绑定邮箱' }}</div>
-        </template>
+          <div>
+            <span v-if="row.has_subscription" class="bx-pill is-mint">VIP</span>
+            <span v-else class="bx-pill is-mute">{{ row.user_type === 'paid' ? '付费' : '无会员' }}</span>
+            <div v-if="row.subscription_end" class="bx-u-mail">至 {{ fmtDay(row.subscription_end) }}</div>
+          </div>
+          <div class="bx-cell-source">{{ row.register_channel_label || '未记录' }}</div>
+          <div class="bx-cell-login bx-num">{{ relAgo(row.last_login_at) }}</div>
+          <div class="bx-cell-act bx-cell-right" @click.stop="openDetail(row, 'overview')">详情 →</div>
+        </div>
 
-        <template #cell-subscription="{ row }">
-          <template v-if="row.has_subscription">
-            <span class="au-badge au-badge-green">生效中</span>
-            <div class="user-sub">至 {{ fmtDay(row.subscription_end) }}</div>
-          </template>
-          <span v-else class="au-badge au-badge-muted">无会员</span>
-        </template>
+        <div class="bx-tablefoot">
+          <span>共 {{ total }} 位 · 每页 {{ PAGE_SIZE }} 位</span>
+          <div class="bx-pager">
+            <button type="button" :disabled="page <= 0 || loading" @click="gotoPage(page - 1)">上一页</button>
+            <span>第 {{ page + 1 }} / {{ pageCount }} 页</span>
+            <button type="button" :disabled="page >= pageCount - 1 || loading" @click="gotoPage(page + 1)">下一页</button>
+          </div>
+        </div>
+      </div>
+    </section>
 
-        <template #cell-user_type="{ row }">
-          <span v-if="row.user_type === 'paid'" class="au-badge au-badge-amber">付费</span>
-          <span v-else class="au-badge au-badge-muted">普通</span>
-        </template>
+    <!-- 右列：360° 画像 + 四个即时动作（零弹窗能定的就在这儿定） -->
+    <aside class="bx-deck" aria-label="用户 360° 画像">
+      <div class="bx-insp-head">
+        <span style="font-size: 14px; font-weight: 800">用户 360° 画像</span>
+        <span v-if="selectedUser" class="bx-pill is-indigo">#{{ selectedUser.id }} · 选中</span>
+      </div>
 
-        <template #cell-tg_bound="{ row }">
-          <span v-if="row.tg_bound" class="au-badge au-badge-info" title="已绑定 Telegram">已绑</span>
-          <span v-else class="au-badge au-badge-muted" title="未绑定 Telegram">未绑</span>
-        </template>
+      <div v-if="!selectedUser" class="bx-deck-empty">
+        点左侧任意一行，这里显示会员、来源、设备与四个即时动作。
+      </div>
 
-        <template #cell-last_login_at="{ row }"><span class="au-num">{{ fmtDate(row.last_login_at) }}</span></template>
+      <template v-else>
+        <div class="bx-insp-card">
+          <div class="bx-insp-top">
+            <div class="bx-insp-ava">{{ (selectedUser.username || 'U').slice(0, 2).toUpperCase() }}</div>
+            <div style="min-width: 0; flex: 1">
+              <div class="bx-insp-name">{{ selectedUser.username }}</div>
+              <div class="bx-insp-mail">
+                {{ selectedUser.email || '未绑定邮箱' }}<template v-if="selectedUser.tg_bound"> · TG 已绑</template>
+              </div>
+            </div>
+            <span class="bx-pill" :class="selectedUser.is_active ? 'is-mint' : 'is-coral'">
+              {{ selectedUser.is_active ? '正常' : '已禁用' }}
+            </span>
+          </div>
 
-        <template #cell-created_at="{ row }"><span class="au-num">{{ fmtDate(row.created_at) }}</span></template>
+          <div class="bx-kv">
+            <div class="bx-kv-box">
+              <div class="bx-kv-k">会员权益</div>
+              <div class="bx-kv-v" :style="{ color: selectedUser.has_subscription ? 'var(--bx-mint)' : 'var(--bx-text-2)' }">
+                {{ inspPlanText }}
+              </div>
+            </div>
+            <div class="bx-kv-box">
+              <div class="bx-kv-k">注册来源</div>
+              <div class="bx-kv-v">{{ selectedUser.register_channel_label || '未记录' }}</div>
+            </div>
+            <div class="bx-kv-box">
+              <div class="bx-kv-k">注册时间</div>
+              <div class="bx-kv-v">{{ fmtDay(selectedUser.created_at) }}</div>
+            </div>
+            <div class="bx-kv-box">
+              <div class="bx-kv-k">绑定设备</div>
+              <div class="bx-kv-v">{{ inspLoading ? '读取中…' : inspDevices.length ? `${inspDevices.length} 台` : '—' }}</div>
+            </div>
+          </div>
+        </div>
 
-        <template #cell-actions="{ row }">
-          <el-button size="small" text type="primary" @click="openDetail(row)">
-            <Eye :size="14" class="btn-ico-sm" />详情
-          </el-button>
-          <el-dropdown trigger="click" @command="(cmd: string) => onRowCommand(cmd, row)">
-            <el-button size="small" text aria-label="更多操作">
-              <MoreHorizontal :size="16" />
-            </el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="grant">授予会员</el-dropdown-item>
-                <el-dropdown-item v-if="row.subscription_id" command="extend">延长会员</el-dropdown-item>
+        <div class="bx-insp-actions">
+          <button type="button" class="bx-actbtn" @click="openGrant(selectedUser)">授予订阅</button>
+          <button type="button" class="bx-actbtn" @click="openPwd(selectedUser)">重置密码</button>
+          <button type="button" class="bx-actbtn" @click="openDetail(selectedUser, 'orders')">查看订单</button>
+          <button type="button" class="bx-actbtn is-warn" @click="toggleActive(selectedUser)">
+            {{ selectedUser.is_active ? '停用账号' : '启用账号' }}
+          </button>
+        </div>
 
-                <el-dropdown-item command="password" divided>重置密码</el-dropdown-item>
-                <el-dropdown-item command="message">发送消息</el-dropdown-item>
-                <el-dropdown-item command="active" divided>
-                  {{ row.is_active ? '禁用账号' : '启用账号' }}
-                </el-dropdown-item>
-                <el-dropdown-item command="staff">
-                  {{ row.is_staff ? '移除管理员' : '设为管理员' }}
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </template>
-      </DataTable>
-    </SectionCard>
+        <div class="bx-deck-sub">最近关联记录</div>
+        <div v-if="latestDevice" class="bx-mini-record">
+          <b>
+            {{ latestDevice.name || latestDevice.device_id }}<template v-if="latestDevice.client"> · {{ latestDevice.client }}</template>
+          </b>
+          <div>{{ relAgo(latestDevice.last_seen_at) }}<template v-if="latestDevice.ip"> · {{ latestDevice.ip }}</template></div>
+        </div>
+        <div v-else class="bx-mini-record">
+          <b>{{ selectedUser.has_subscription ? '会员生效中' : '暂无设备记录' }}</b>
+          <div>
+            {{ inspLoading
+              ? '设备与观看数据读取中…'
+              : inspDetail
+                ? `累计付费 $${(inspDetail.orders?.paid_total ?? 0).toFixed(2)} · 观看 ${inspDetail.watch?.plays ?? 0} 次`
+                : '设备与观看数据暂未拿到' }}
+          </div>
+        </div>
+
+        <div style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap">
+          <button type="button" class="bx-btn" @click="openDetail(selectedUser)">打开完整画像</button>
+          <button type="button" class="bx-btn" @click="openMsg(selectedUser)">发送消息</button>
+        </div>
+
+        <p style="margin-top: 14px; color: var(--bx-text-3); font-size: 11px; line-height: 1.6">
+          会员记录、授权资源、订单与设备处置都在「完整画像」里；这一列只放一眼能定的四个动作。
+        </p>
+      </template>
+    </aside>
 
     <!-- ==================== 用户 360° 详情 ==================== -->
     <el-drawer
