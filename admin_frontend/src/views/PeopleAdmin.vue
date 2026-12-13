@@ -205,7 +205,7 @@ onMounted(() => {
 <template>
   <div class="people-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="媒体与内容"
       title="人物管理"
       description="演职人员按条目落库、按人物聚合（有 TMDB id 用 TMDB 键，否则用姓名键）。刮削把同一个人落成两份时，用户端会出现重复人物：改名只改显示名；合并把源人物的全部条目关联改指目标、源人物随之消失。两个动作都记操作日志。"
     />
@@ -429,7 +429,7 @@ onMounted(() => {
 }
 .candidate:hover { border-color: var(--au-border-strong); }
 .candidate.selected { border-color: var(--au-primary); background: var(--au-primary-soft); }
-.merge-preview { border-top: 1px solid #252831; padding-top: 12px; }
+.merge-preview { border-top: 1px solid var(--au-border); padding-top: 12px; }
 .merge-counts { margin: 8px 0 12px; padding-left: 18px; line-height: 1.8; color: var(--au-text-2); }
 .merge-confirm { white-space: normal; height: auto; line-height: 1.6; }
 </style>

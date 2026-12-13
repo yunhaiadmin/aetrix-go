@@ -116,7 +116,7 @@ onMounted(() => {
 <template>
   <div class="wt-page">
     <PageHeader
-      eyebrow="内容"
+      eyebrow="媒体与内容"
       title="一起看管理"
       description="正在进行的一起看房间都在这里。房间里只走同步信号，这里也只看条目、房主、成员和播放进度，不经手任何播放地址。遇到捣乱或僵住的房间可以强制关房，关房会记进操作日志。"
     />

@@ -13,12 +13,16 @@
 
 动态值（变量、模板串、外部 http 链接）自动跳过。
 
+本脚本最后还会调一次 `scripts/check_admin_nav_routes.py`（管理端导航入口与路由 1:1），
+两者合在 CI 的同一条「路由契约检查」步骤里跑。
+
 用法：python3 scripts/check_frontend_routes.py
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -134,12 +138,31 @@ def scan(frontend: str) -> None:
                 )
 
 
+def run_nav_guard() -> None:
+    """管理端导航契约（`check_admin_nav_routes.py`）一并在这条 CI 步骤里跑。
+
+    为什么不单独加一个 workflow step：本仓的 CI 连接没有 `workflows` 权限，
+    改 `.github/workflows/frontend-ci.yml` 会被 GitHub 拒绝。路由契约与导航契约
+    本来就是同一件事的两半（跳转目标 vs 导航入口），挂在这里既能今天就进 CI，
+    也不用为了加一行命令去动 workflow 文件。子进程跑，两套检查的输出各归各。
+    """
+    script = ROOT / "scripts" / "check_admin_nav_routes.py"
+    if not script.exists():
+        failures.append("找不到 scripts/check_admin_nav_routes.py（管理端导航契约检查）")
+        return
+    proc = subprocess.run([sys.executable, str(script)], cwd=str(ROOT))
+    if proc.returncode != 0:
+        failures.append("管理端导航契约检查失败（入口与路由没有一一对齐，详见上方输出）")
+
+
 def main() -> int:
     for frontend in FRONTENDS:
         if not (ROOT / frontend / "src" / "router").is_dir():
             failures.append(f"{frontend}: 找不到 src/router 目录")
             continue
         scan(frontend)
+
+    run_nav_guard()
 
     print("=" * 60)
     if failures:

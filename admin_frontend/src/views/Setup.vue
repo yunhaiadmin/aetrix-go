@@ -5,11 +5,10 @@
  * 页面加载时再向后端确认一次（已完成则直接去登录页）。
  * 成功后跳登录页（?initialized=1），向导入口永久关闭。
  *
- * 设计稿口径（Signal Desk 改版批 5 · 与 Login.vue 同一张「认证卡」）：
- * 深色单主题实色面——页面底 --bg、卡片 --panel + 1px --line 边框 + 13px
- * 圆角（无柔影）、品牌标走壳同款 34px / 11px 圆角的 #1a2a46 蓝字标、
- * 标题 26px、输入框 40px 高 + 8px 圆角、主按钮实色蓝底 + 8px 圆角；
- * 眉题写「初始化向导」，并多一条两步的步骤条。
+ * 与 Login.vue 同一张「认证卡」：页面底 --au-bg、卡片 --panel + 1px
+ * 发丝线 + --au-r-lg 圆角 + --au-panel-shadow、品牌标走壳同款色块
+ * （--au-brandmark-bg / --au-brandmark-fg）、标题 28px、输入框 40px 高 +
+ * 8px 圆角、主按钮实色主色底；眉题写「初始化向导」，并多一条两步的步骤条。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -180,8 +179,7 @@ async function submit() {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  /* 设计稿口径：页面底实色 --bg，不再铺四角光晕 */
-  background: var(--bg);
+  background: var(--au-bg);
 }
 
 .auth-card {
@@ -189,8 +187,8 @@ async function submit() {
   max-width: 420px;
   background: var(--panel);
   border: 1px solid var(--line);
-  /* 设计稿面板口径：13px 圆角、细边框、无柔影 */
-  border-radius: 13px;
+  border-radius: var(--au-r-lg);
+  box-shadow: var(--au-panel-shadow);
   padding: 32px 28px 24px;
   animation: au-fade-up var(--au-fade-in) var(--au-ease) both;
 }
@@ -204,13 +202,13 @@ async function submit() {
   width: 34px;
   height: 34px;
   margin: 0 auto 12px;
-  /* 与壳品牌标同值：11px 圆角、#1a2a46 底、蓝字 */
-  border-radius: 11px;
+  /* 与壳品牌标同值：--au-r-md 圆角、--au-brandmark-bg 底、--au-brandmark-fg 字 */
+  border-radius: var(--au-r-md);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--blue);
-  background: #1a2a46;
+  color: var(--au-brandmark-fg);
+  background: var(--au-brandmark-bg);
   overflow: hidden;
 }
 
@@ -227,30 +225,30 @@ async function submit() {
   color: var(--blue);
 }
 
-/* 眉题：设计稿 eyebrow 口径（10px / 700 / 字距 0.13em / 蓝） */
+/* 眉题：与壳同口径（--ax-fs-micro / 700 / 字距 .14em / 主色） */
 .brand-eyebrow {
-  margin: 0 0 6px;
-  font-size: 10px;
+  margin: 0 0 8px;
+  font-size: var(--ax-fs-micro);
   font-weight: 700;
-  letter-spacing: 0.13em;
-  color: var(--blue);
+  letter-spacing: 0.14em;
+  color: var(--au-primary);
 }
 
-/* 站名：设计稿标题口径 26px / 650 / 字距 -0.03em */
+/* 站名：28px / 650 / 字距 -0.03em（与登录页、页头同阶） */
 .brand-title {
-  font-size: 26px;
+  font-size: 28px;
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.03em;
-  color: var(--text);
-  margin: 0 0 5px;
+  color: var(--au-text);
+  margin: 0 0 6px;
 }
 
 .brand-subtitle {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--ax-fs-aux);
+  color: var(--au-text-3);
   margin: 0;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .auth-form {
@@ -375,7 +373,7 @@ async function submit() {
 @media (max-width: 480px) {
   .auth-page { padding: 14px; align-items: flex-start; padding-top: max(28px, env(safe-area-inset-top)); }
   .auth-card { padding: 26px 20px 20px; }
-  .brand-title { font-size: 23px; }
+  .brand-title { font-size: 24px; }
 }
 
 /* ---------- 初始化向导独有：步骤条 / 检查中 / 完成态 / 字段提示 ---------- */

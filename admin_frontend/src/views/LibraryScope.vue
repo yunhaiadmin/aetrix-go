@@ -301,7 +301,7 @@ async function removeOverride(row: { username: string; user_id: number }) {
 <template>
   <div class="admin-page scope-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="媒体与内容"
       title="媒体库可见范围"
       description="服务器默认范围 + 指定用户单独覆盖。默认关闭——所有启用的媒体库照旧全部可见；工作人员账号不受限制。"
     >
@@ -619,7 +619,7 @@ span.ls-hint { margin-top: 6px; font-size: var(--ax-fs-aux-sm); } /* 对话框�
   min-width: 0;
   padding: 6px 0;
 }
-.ls-pick-item + .ls-pick-item { border-top: 1px solid #252831; }
+.ls-pick-item + .ls-pick-item { border-top: 1px solid var(--au-border); }
 .ls-lib-name { font-size: var(--ax-fs-aux); color: var(--au-text); word-break: break-all; }
 .ls-lib-meta { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .ls-count { font-size: var(--ax-fs-micro); font-variant-numeric: tabular-nums; color: var(--au-text-4); }

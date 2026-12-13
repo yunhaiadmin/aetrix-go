@@ -487,7 +487,7 @@ onMounted(() => {
 <template>
   <div class="admin-page orders-page">
     <PageHeader
-      eyebrow="经营"
+      eyebrow="商业与运营"
       title="订单"
       description="充值 / 订阅订单、营收统计与人工补单。点「处理 / 详情」补单、关单或退款。"
     >
@@ -812,7 +812,7 @@ onMounted(() => {
   font-size: var(--ax-fs-aux-sm);
   color: var(--au-text-2);
 }
-.record + .record { border-top: 1px solid #252831; }
+.record + .record { border-top: 1px solid var(--au-border); }
 .record-id { color: var(--au-text); }
 .record-user { color: var(--au-text-3); }
 .record-reason { flex: 1 1 160px; min-width: 120px; }

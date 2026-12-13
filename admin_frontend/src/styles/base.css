@@ -43,7 +43,7 @@ body {
   overflow-x: hidden;
 }
 
-/* 胶片颗粒（暗房影院，与用户端同配方）：几乎关掉。≤0.02，不混合，不动画、不吃事件。 */
+/* 胶片颗粒（暗房腔调，与用户端同配方）：几乎关掉。≤0.02，不混合，不动画、不吃事件。 */
 body::after {
   content: '';
   position: fixed;
@@ -55,8 +55,9 @@ body::after {
   background-size: 160px 160px;
 }
 
+/* 浅色档：暖白纸上颗粒要更淡，否则整页发脏（0.012 只在放大后看得出来） */
 html[data-theme='light'] body::after {
-  opacity: 0.02;
+  opacity: 0.012;
 }
 
 /* 衬线标题：页标题 / 区块标题 / 弹窗标题走宋体系，正文仍是系统无衬线（同用户端） */

@@ -118,48 +118,82 @@ const activeTab = computed<GovernanceTab>({
 </template>
 
 <style scoped>
+/* 页内视图切换（2026-12-13 精修统一口径）：用「分段控件」而不是第二排标签。
+   上面刚是中心标签条（胶囊行），这里再排一排带下划线的大标签会被读成同一层
+   导航；带边框的分段控件明确是「同一页的几个视图」。提示文字留在段内，小一
+   档、淡一档，不抢标题。与 Logs.vue / Governance.vue / Servers.vue 三处同款。 */
 .tab-bar {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--au-border);
+  display: inline-flex;
+  align-items: center;
+  /* 父级 .admin-page 是 flex 列：不给 align-self 会被拉成满宽（一块空条） */
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-full);
+  background: var(--au-glass-soft);
+  box-shadow: var(--au-rim-soft);
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
+.tab-bar::-webkit-scrollbar { display: none; }
+
 .tab-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  flex-shrink: 0;
-  padding: 10px 18px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: none;
+  padding: 5px 12px;
   background: none;
   border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--au-text-2);
+  border-radius: var(--au-r-full);
+  color: var(--au-text-3);
   font: inherit;
-  font-size: var(--ax-fs-body);
+  font-size: var(--ax-fs-aux-sm);
   font-weight: 500;
   cursor: pointer;
-  margin-bottom: -1px;
-  transition: color var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease);
+  white-space: nowrap;
+  transition: color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease),
+    box-shadow var(--au-fast) var(--au-ease);
 }
 .tab-btn:hover { color: var(--au-text); }
-.tab-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: -2px; }
+.tab-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 1px; }
 .tab-btn.active {
-  color: var(--au-primary);
-  border-bottom-color: var(--au-primary);
+  color: var(--au-text);
+  font-weight: 600;
+  background: var(--au-surface);
+  box-shadow: var(--au-shadow-1), inset 0 0 0 1px var(--au-border);
 }
+/* 提示只在选中段显示：未选中的段只留标签，控件一行永远放得下（四段带长提示
+   会顶出右缘，被切掉的段不适合当导航）；选中段的提示正好说明「现在看的是什么」 */
 .tab-hint {
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
+  display: none;
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
   font-weight: 400;
   white-space: nowrap;
 }
-.tab-btn.active .tab-hint { color: var(--au-primary); }
+.tab-btn.active .tab-hint { display: inline; color: var(--au-text-3); }
 .tab-panel { min-width: 0; }
+/* 段间发丝分隔线：未选中的段没有底色，靠这条线才读得出「几段」，不会被读成
+   一整句（举报终审 … 治理停权 … 一眼分开）；选中段两侧不画线。 */
+.tab-btn + .tab-btn { position: relative; }
+.tab-btn + .tab-btn::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 22%;
+  bottom: 22%;
+  width: 1px;
+  background: var(--au-border);
+}
+.tab-btn.active::before,
+.tab-btn.active + .tab-btn::before { opacity: 0; }
 
+/* 窄屏：提示文字收起（标题本身已经说清楚了），只留几段切换 */
 @media (max-width: 640px) {
-  .tab-btn { padding: 8px 12px; font-size: var(--ax-fs-caption); }
-  .tab-hint { font-size: var(--ax-fs-micro); }
+  .tab-hint { display: none; }
+  .tab-btn { padding: 6px 13px; font-size: var(--ax-fs-caption); }
 }
 </style>

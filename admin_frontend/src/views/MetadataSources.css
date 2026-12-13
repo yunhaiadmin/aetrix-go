@@ -94,13 +94,13 @@
   font-weight: var(--font-weight-medium);
   color: var(--au-text-3);
   padding: 6px 8px;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
   white-space: nowrap;
 }
 
 .ms-table td {
   padding: 7px 8px;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
   vertical-align: top;
 }
 
@@ -111,7 +111,7 @@
 .ms-sub {
   margin-top: 4px;
   padding-top: 8px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
   font-size: var(--ax-fs-aux-sm);
   color: var(--au-text-2);
   font-weight: var(--font-weight-medium);

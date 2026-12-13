@@ -1,38 +1,39 @@
 <script setup lang="ts">
 /**
- * 运营总览（Signal Desk 改版批 1，2026-12-07）
+ * 运营总览（Bento 悬浮总览版，2026-12-13 定版）
  *
- * 版式按设计稿：问候标题区（英文日期眉题 + 时段问候 + 更新时间/刷新）、
- * 「今日经营」4 张统计卡、「需要你处理」待办面板、「系统状态」面板、
- * 「经营趋势」双线面板、「最近动态」表。样式走 ax-admin.css 的 sd- 组件，
- * 本页 scoped 只管版式骨架（网格/标题区/趋势图）。
+ * 版式对着 work/design-real-data.html：
+ *   - 顶部舞台：英文日期眉题 + 时段问候 + 服务一句话；右侧两块实时读数
+ *     （当前播放 / 活跃会话、Emby 媒体库条目）；
+ *   - 中部非对称 Bento：暖黄油今日营收（涨跌 / 累计 / 已付待付）＋
+ *     经营趋势双线（7 / 14 / 30 天）＋ 存储盘；
+ *   - 底部：扫描与刮削队列（只列真实待处理数与速率）＋ 用户与有效订阅；
+ *   - 右侧常驻列：需要你处理（四项真实计数）＋ 最近动态（操作日志最近 4 条）。
  *
- * 数据只许真数，全部复用既有接口（口径与旧仪表盘一致）：
- * - 聚合优先 fetchDashboardAggregate（overview / playback / economy /
- *   trend / ops 五 part），失败回退逐个调用；
- * - 今日营收 / 今日新增用户取趋势序列末点（后端按上海日界补零、序列恒
- *   以今日收尾），涨跌与序列倒数第二点（昨日）同口径计算；
- * - 已支付订单 = economy 的 today_paid_count，注脚待支付 = orders.pending；
- * - 当前播放 = playback.now_playing 条数，注脚活跃会话 = overview.emby.active_sessions；
+ * 数据只许真数，全部复用既有接口（口径与上一版一致）：
+ * - 聚合优先 fetchDashboardAggregate（overview / playback / economy / trend / ops
+ *   五 part），失败回退逐个调用；
+ * - 今日营收 / 今日新增用户取趋势序列末点（后端按上海日界补零、序列恒以今日
+ *   收尾），涨跌与倒二点（昨日）同口径；
+ * - 已支付 = economy.today_paid_count，待支付 = orders.pending；
+ * - 当前播放 = playback.now_playing 条数，活跃会话 = overview.emby.active_sessions；
  * - 待办四行：工单 open / 求片 pending / 订单 pending 走 overview+economy，
- *   识别审查 pending 走审查队列接口的 total；每行「最早等待」由各队列列表
- *   接口按创建时间倒序分页取末行聚合（求片列表有 200 条上限且计数口径
- *   对不上时不下结论），拿不到就不显示，绝不编数；
- * - 系统状态：ops.health + probe（扫描队列）/ enrich（刮削任务）/ disk（存储）。
- *   扫描与刮削队列接口只给待处理数与速率、没有总量分母，量表条无真实
- *   比例可画，故这两条只显数字不画条；存储有真实百分比，照稿画条；
- * - 最近动态 = 操作日志最近 4 条（fetchLogs）；操作列走前端中文映射表
- *   （ACTION_LABELS，未知动作码回退原文），对象列走 TARGET_TYPE_LABELS。
+ *   识别审查 pending 走审查队列接口 total；「最早等待」由各队列列表接口按创建
+ *   时间倒序取末行聚合（拿不到就不显示）；
+ * - 系统状态：ops.health + probe / enrich / disk；服务角色走 /services/status。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { AlertTriangle, ListChecks, Search } from 'lucide-vue-next'
+import {
+  AlertTriangle, ArrowUpRight, ListChecks, RefreshCw, Search,
+} from 'lucide-vue-next'
 import {
   fetchOverview, fetchPlaybackStats,
   fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
-  fetchTickets, fetchMediaSeeks,
-  type DashboardAggregate, type DashboardOps } from '@/api/admin'
+  fetchTickets, fetchMediaSeeks, fetchBackendServices,
+  type BackendServiceStatus, type DashboardAggregate, type DashboardOps } from '@/api/admin'
 import { fetchEconomyStats, fetchEconomyOrders, type EconomyStats } from '@/api/economy'
+import { actionLabel, targetTypeLabel } from '@/utils/auditLabels'
 import type { OverviewStats, PlaybackStats, TrendStats, AdminLogRow } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { parseServerTime } from '@/utils/serverTime'
@@ -43,8 +44,10 @@ const overview = ref<OverviewStats | null>(null)
 const playback = ref<PlaybackStats | null>(null)
 const economy = ref<EconomyStats | null>(null)
 const trend = ref<TrendStats | null>(null)
-/** 聚合 ops part：健康 / 磁盘 / 探测与刮削积压 */
+/** 聚合 ops part：健康 / 磁盘 / 探测与刮削积压 / 订阅 */
 const ops = ref<DashboardOps | null>(null)
+/** 后台服务角色（/services/status）：拿不到为 null，文案走占位，不编造角色 */
+const services = ref<BackendServiceStatus[] | null>(null)
 /** 识别审查待确认数（审查队列接口 total）；拿不到为 null，待办行计数显「—」 */
 const identifyCount = ref<number | null>(null)
 /** 最近动态：操作日志最近 4 条 */
@@ -53,7 +56,7 @@ const loading = ref(true)
 const trendLoading = ref(false)
 /** 核心三项（概览 / 播放 / 经营）里拿不到的那几项：页面照常渲染其余部分，顶部给一条可重试的提示 */
 const failedParts = ref<string[]>([])
-/** 本次数据加载完成时刻（标题区「数据更新于」与系统状态「最近检查」同源） */
+/** 本次数据加载完成时刻（服务状态一行与「最近检查」同源） */
 const updatedAt = ref<Date | null>(null)
 
 const days = ref(14)
@@ -99,6 +102,9 @@ async function loadAggregate(): Promise<boolean> {
   if (days.value === d) trend.value = parts.trend
   // ops 拿不到不点名进 failedParts，各区块自己走占位
   ops.value = parts.ops ?? null
+  // 服务角色：聚合里有就收下；没有就单独补一次（补失败也只是占位，不点名）
+  services.value = parts.backend_services?.services ?? null
+  if (!parts.backend_services) void loadServices()
   failedParts.value = failed
   loading.value = false
   return true
@@ -110,6 +116,16 @@ async function loadLogs() {
     recentLogs.value = Array.isArray(res) ? res.slice(0, 4) : res.items.slice(0, 4)
   } catch {
     recentLogs.value = null
+  }
+}
+
+/** 服务角色状态：聚合 part 缺失时的备用拉取（失败保留 null，面板显占位） */
+async function loadServices() {
+  try {
+    const res = await fetchBackendServices()
+    services.value = res.services
+  } catch {
+    services.value = null
   }
 }
 
@@ -231,6 +247,7 @@ async function loadAll() {
     void loadOldest()
     return
   }
+  void loadServices()
   const failed: string[] = []
   const soft = <T,>(label: string, p: Promise<T>) => p.catch(() => { failed.push(label); return null })
   try {
@@ -261,10 +278,10 @@ const MONTHS_EN = [
   'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER',
 ]
 
-/** 眉题英文日期（设计稿形态）：MONDAY, DECEMBER 07 */
+/** 眉题英文日期（设计稿形态）：SUNDAY, DECEMBER 13 · 总览与监控 */
 const eyebrowDate = computed(() => {
   const d = new Date()
-  return `${WEEKDAYS_EN[d.getDay()]}, ${MONTHS_EN[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')}`
+  return `${WEEKDAYS_EN[d.getDay()]}, ${MONTHS_EN[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')} · 总览与监控`
 })
 
 /** 问候按本地时段：早上好 / 下午好 / 晚上好 */
@@ -298,14 +315,12 @@ const yesterdayPoint = computed(() => {
 const todayRevenue = computed(() => todayPoint.value?.revenue ?? null)
 const todayNewUsers = computed(() => todayPoint.value?.new_users ?? null)
 
-/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null（注脚改走累计口径） */
-function deltaHint(today: number | null, yesterday: number | null): { text: string; cls: string } | null {
+/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null */
+function deltaHint(today: number | null, yesterday: number | null): { text: string; up: boolean } | null {
   if (today == null || yesterday == null || yesterday <= 0) return null
-  if (today === yesterday) return { text: '与昨日持平', cls: '' }
+  if (today === yesterday) return { text: '与昨日持平', up: true }
   const pct = Math.abs(((today - yesterday) / yesterday) * 100).toFixed(1)
-  return today > yesterday
-    ? { text: `↑ ${pct}%`, cls: 'sd-up' }
-    : { text: `↓ ${pct}%`, cls: 'sd-down' }
+  return { text: `${today > yesterday ? '↑' : '↓'} ${pct}%`, up: today > yesterday }
 }
 
 const revenueDelta = computed(() => deltaHint(todayRevenue.value, yesterdayPoint.value?.revenue ?? null))
@@ -318,6 +333,55 @@ function fmtMoney(v: number): string {
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
+function fmtCount(v: number | null | undefined): string {
+  if (v == null) return '—'
+  return v.toLocaleString('en-US')
+}
+
+// ==================== 舞台：服务一句话 ====================
+
+function serviceLagText(s: BackendServiceStatus): string {
+  if (s.lag_seconds == null) return ''
+  const lag = Math.max(0, s.lag_seconds)
+  if (lag < 60) return `心跳 ${Math.round(lag)} 秒前`
+  if (lag < 3600) return `心跳 ${Math.round(lag / 60)} 分钟前`
+  return `心跳 ${Math.round(lag / 3600)} 小时前`
+}
+
+const SERVICE_STATES: Record<string, string> = {
+  healthy: '正常',
+  stale: '心跳滞后',
+  no_heartbeat: '无心跳',
+  unknown: '未知',
+  error: '异常',
+}
+
+/** 舞台副题的真实片段：服务名 + 状态（有滞后就带心跳），最后一句告警结论 */
+const heroLine = computed<string[]>(() => {
+  const parts: string[] = []
+  for (const s of services.value ?? []) {
+    if (s.name === 'aetrix-api') parts.push(`${s.name} ${SERVICE_STATES[s.status] || s.status}`)
+    else if (s.role === 'worker') {
+      const lag = serviceLagText(s)
+      parts.push(`${s.name} ${SERVICE_STATES[s.status] || s.status}${lag ? ` · ${lag}` : ''}`)
+    }
+  }
+  if (!parts.length) {
+    parts.push(services.value == null ? '服务状态暂未拿到' : '后端还没有上报服务角色')
+  }
+  const h = ops.value?.health
+  parts.push(!h ? '告警状态暂未拿到' : h.status === 'healthy' ? '无高优先级告警' : (h.reasons[0] || '有服务异常，需要关注'))
+  return parts
+})
+
+/** 服务角色健康比（存储卡右上角的「2 / 2 正常」） */
+const servicesNote = computed(() => {
+  const list = services.value
+  if (!list || !list.length) return '服务状态待检查'
+  const ok = list.filter((s) => s.status === 'healthy').length
+  return `${ok} / ${list.length} 正常`
+})
+
 // ==================== 需要你处理 ====================
 
 interface TodoRow {
@@ -326,8 +390,7 @@ interface TodoRow {
   desc: string
   count: number | null
   to: string
-  iconTone: 'red' | 'amber' | 'blue'
-  /** 图标位：字形（! / $）或 lucide 组件名标记 */
+  tone: 'coral' | 'butter' | 'indigo' | 'sky'
   glyph?: string
   useIcon?: 'search' | 'list'
 }
@@ -340,22 +403,22 @@ const todoRows = computed<TodoRow[]>(() => {
     {
       key: 'tickets', title: '用户工单', glyph: '!',
       desc: todoDesc('tickets', t == null ? '工单数据暂未拿到' : t > 0 ? '有用户等待回复' : '暂无待回复工单', t),
-      count: t, to: '/tickets?status=open', iconTone: 'red',
+      count: t, to: '/tickets?status=open', tone: 'coral',
     },
     {
       key: 'seeks', title: '求片审核', useIcon: 'search',
       desc: todoDesc('seeks', s == null ? '求片数据暂未拿到' : s > 0 ? '新请求等待审核' : '暂无待审求片', s),
-      count: s, to: '/media-seek?status=pending', iconTone: 'amber',
+      count: s, to: '/media-seek?status=pending', tone: 'butter',
     },
     {
       key: 'orders', title: '待支付订单', glyph: '$',
       desc: todoDesc('orders', o == null ? '订单数据暂未拿到' : o > 0 ? '尚未完成支付' : '暂无待支付订单', o),
-      count: o, to: '/orders?status=pending', iconTone: 'blue',
+      count: o, to: '/orders?status=pending', tone: 'indigo',
     },
     {
       key: 'identify', title: '媒体识别审查', useIcon: 'list',
       desc: todoDesc('identify', identifyCount.value == null ? '审查数据暂未拿到' : identifyCount.value > 0 ? '有条目需要人工确认' : '暂无待确认条目', identifyCount.value),
-      count: identifyCount.value, to: '/identify-review', iconTone: 'blue',
+      count: identifyCount.value, to: '/identify-review', tone: 'sky',
     },
   ]
 })
@@ -367,28 +430,17 @@ const todoTotal = computed<number | null>(() => {
   return counts.reduce((sum: number, c) => sum + (c ?? 0), 0)
 })
 
+/** 最急的一条：计数最大的那行做高亮（定稿里第一行是暖色高亮卡） */
+const hottestKey = computed(() => {
+  let key = ''
+  let best = 0
+  for (const row of todoRows.value) {
+    if ((row.count ?? 0) > best) { best = row.count ?? 0; key = row.key }
+  }
+  return key
+})
+
 // ==================== 系统状态 ====================
-
-const health = computed(() => ops.value?.health ?? null)
-
-const healthTone = computed<'ok' | 'warn' | 'bad'>(() => {
-  const h = health.value
-  if (!h) return 'warn'
-  return h.status === 'healthy' ? 'ok' : 'bad'
-})
-
-const healthTitle = computed(() => {
-  const h = health.value
-  if (!h) return '系统状态暂未拿到'
-  return h.status === 'healthy' ? '所有服务运行正常' : '有服务异常，需要关注'
-})
-
-const healthNote = computed(() => {
-  const h = health.value
-  if (!h) return '健康数据暂未拿到，稍后刷新重试'
-  if (h.status === 'healthy') return '服务可用性良好，暂无高优先级告警'
-  return h.reasons.length ? h.reasons.join('；') : '后端报告异常，原因未细化'
-})
 
 /** 队列 meter 文案：待处理数 + 速率（有才带）；已暂停单独标注 */
 function queueMeterText(q: DashboardOps['probe']): string {
@@ -411,261 +463,98 @@ const diskUsedPct = computed<number | null>(() => {
 
 const diskText = computed(() => {
   const d = ops.value?.disk
-  if (!d) return '—'
-  if (diskUsedPct.value != null) return `${diskUsedPct.value}% 已用`
-  if (d.free_bytes != null) return `${(d.free_bytes / 2 ** 30).toFixed(1)} GB 可用`
+  if (!d) return '存储数据暂未拿到'
+  if (d.free_bytes != null) return `剩余 ${(d.free_bytes / 2 ** 30).toFixed(1)} GB 可用`
+  if (diskUsedPct.value != null) return `已用 ${diskUsedPct.value}%`
   return '余量未知'
+})
+
+/** 环形进度：r=35 的周长为 219.9，按百分比截取 */
+const ringDash = computed(() => {
+  const pct = diskUsedPct.value
+  if (pct == null) return '0 220'
+  return `${((pct / 100) * 219.9).toFixed(1)} 220`
 })
 
 // ==================== 经营趋势 ====================
 
 const series = computed(() => trend.value?.series ?? [])
 
-/** 一条序列 → SVG polyline 点串（各自按自身最大值归一，viewBox 640×100） */
-function toPoints(values: number[]): string {
+const VIEW_W = 380
+const VIEW_H = 125
+const PAD_X = 5
+const BASE_Y = 104
+const TOP_Y = 20
+
+/** 一条序列 → 归一化坐标（各自按自身最大值归一，x 铺满 380 宽） */
+function toCoords(values: number[]): { x: number; y: number }[] {
   const n = values.length
-  if (n < 2) return ''
+  if (n < 2) return []
   const max = Math.max(...values, 1)
-  return values
-    .map((v, i) => `${((i * 640) / (n - 1)).toFixed(1)},${(92 - (v / max) * 84).toFixed(1)}`)
-    .join(' ')
+  return values.map((v, i) => ({
+    x: PAD_X + (i * (VIEW_W - PAD_X * 2)) / (n - 1),
+    y: BASE_Y - (v / max) * (BASE_Y - TOP_Y),
+  }))
 }
 
-const revenuePoints = computed(() => toPoints(series.value.map((p) => Number(p.revenue) || 0)))
-const usersPoints = computed(() => toPoints(series.value.map((p) => Number(p.new_users) || 0)))
+/** 坐标 → 平滑曲线（相邻点中点做锚、原顶点做控制点：不抖的波浪线） */
+function toPath(values: number[]): string {
+  const pts = toCoords(values)
+  if (pts.length < 2) return ''
+  let d = `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
+  for (let i = 1; i < pts.length; i += 1) {
+    const p0 = pts[i - 1]
+    const p1 = pts[i]
+    const mx = ((p0.x + p1.x) / 2).toFixed(1)
+    const my = ((p0.y + p1.y) / 2).toFixed(1)
+    d += ` Q ${p0.x.toFixed(1)},${p0.y.toFixed(1)} ${mx},${my}`
+  }
+  const last = pts[pts.length - 1]
+  d += ` L ${last.x.toFixed(1)},${last.y.toFixed(1)}`
+  return d
+}
+
+const revenuePath = computed(() => toPath(series.value.map((p) => Number(p.revenue) || 0)))
+const usersPath = computed(() => toPath(series.value.map((p) => Number(p.new_users) || 0)))
+
+/** 面积填充：同一条曲线落到基线再闭合（图表底部那层淡淡的色） */
+function toAreaPath(values: number[]): string {
+  const path = toPath(values)
+  const pts = toCoords(values)
+  if (!path || !pts.length) return ''
+  return `${path} L ${pts[pts.length - 1].x.toFixed(1)},${BASE_Y} L ${pts[0].x.toFixed(1)},${BASE_Y} Z`
+}
+const revenueArea = computed(() => toAreaPath(series.value.map((p) => Number(p.revenue) || 0)))
+
+/** 末端点坐标（末点带光圈） */
+function toEnd(values: number[]): { x: number; y: number } | null {
+  const pts = toCoords(values)
+  return pts.length ? pts[pts.length - 1] : null
+}
+const revenueEnd = computed(() => toEnd(series.value.map((p) => Number(p.revenue) || 0)))
 
 /** x 轴日期：首 / 中 / 末（M/D 形态） */
 const axisDates = computed(() => {
   const list = series.value
-  if (!list.length) return []
+  if (!list.length) return [] as { x: number; text: string }[]
   const idx = [0, Math.floor(list.length / 2), list.length - 1]
-  return [...new Set(idx)].map((i) => list[i].date.slice(5).replace('-', '/'))
+  const seen = new Set<number>()
+  const out: { x: number; text: string }[] = []
+  for (const i of idx) {
+    if (seen.has(i)) continue
+    seen.add(i)
+    out.push({
+      x: PAD_X + (i * (VIEW_W - PAD_X * 2)) / (list.length - 1),
+      text: list[i].date.slice(5).replace('-', '/'),
+    })
+  }
+  return out
 })
 
-// ==================== 最近动态 ====================
+// ==================== 用户与订阅 ====================
 
-/**
- * 操作列中文映射：后端动作码 → 大白话。与操作日志页 ACTION_LABELS 同源
- * （那边未导出，这里同值镜像并补齐后端审计动作全集与点号写法）；
- * 未知动作码回退原文，不吞数据。
- */
-const ACTION_LABELS: Record<string, string> = {
-  // 操作日志页既有口径
-  admin_change_password: '修改管理员密码',
-  update_user: '更新用户',
-  reset_user_password: '重置用户密码',
-  send_user_message: '发送用户消息',
-  broadcast_message: '全站广播',
-  create_registration_codes: '生成注册码',
-  update_registration_code: '更新注册码',
-  set_registration_mode: '设置注册模式',
-  create_announcement: '发布公告',
-  update_announcement: '更新公告',
-  delete_announcement: '删除公告',
-  update_ticket: '更新工单',
-  reply_ticket: '回复工单',
-  update_media_seek: '审核求片',
-  grant_subscription: '授予订阅',
-  extend_subscription: '延长订阅',
-  economy_create_plan: '新建套餐',
-  economy_update_plan: '修改套餐',
-  economy_delete_plan: '删除套餐',
-  economy_create_package: '新建充值包',
-  economy_update_package: '修改充值包',
-  economy_delete_package: '删除充值包',
-  economy_create_exchange_codes: '生成兑换码',
-  economy_update_exchange_code: '修改兑换码',
-  economy_mark_order_paid: '人工补单',
-  economy_update_settings: '修改经济设置',
-  // 经济 / 订单 / 钱包
-  economy_refund_order: '订单退款',
-  economy_close_order: '关闭订单',
-  economy_create_coupons: '生成优惠券',
-  economy_update_coupon: '修改优惠券',
-  economy_delete_coupon: '删除优惠券',
-  economy_coupon_settings: '修改优惠券设置',
-  wallet_adjust: '钱包调账',
-  wallet_update_settings: '更新钱包设置',
-  wallet_retry_rebate_reversal: '重试返利撤回',
-  wallet_waive_rebate_reversal: '免除返利撤回',
-  invite_promoter_update: '更新邀请推广设置',
-  invite_rebate_settle: '结算邀请返利',
-  invite_trial_policy_update: '更新邀请试用策略',
-  generate_invitation_codes: '生成邀请码',
-  update_invitation_code: '更新邀请码',
-  revoke_invitation_codes: '吊销邀请码',
-  // 管理员 / 账号 / 安全
-  admin_grant: '授予管理员',
-  admin_update: '更新管理员',
-  admin_revoke: '撤销管理员',
-  admin_logout: '管理员退出登录',
-  admin_magic_login: '免登链接登录',
-  admin_magic_link_generate: '生成免登链接',
-  admin_magic_link_disable: '停用免登链接',
-  admin_magic_frontend_handoff: '免登交接',
-  login_lockout_update_config: '更新登录锁定配置',
-  user_passkey_revoke: '吊销用户 Passkey',
-  user_totp_reset: '重置用户两步验证',
-  create_api_key: '创建 API Key',
-  update_api_key: '更新 API Key',
-  revoke_api_key: '吊销 API Key',
-  capability_update: '更新功能开关',
-  capability_test: '测试功能开关',
-  // 媒体库（emby 写操作审计中间件）
-  emby_create_library: '新建媒体库',
-  emby_update_library: '更新媒体库',
-  emby_delete_library: '删除媒体库',
-  emby_scan_library: '扫描媒体库',
-  emby_upload_library_cover: '上传库封面',
-  emby_remove_library_cover: '移除库封面',
-  emby_generate_virtual_libraries: '生成虚拟库',
-  emby_run_repair: '运行媒体库修复',
-  emby_scan_cancel: '取消扫描',
-  emby_delete_item: '删除媒体条目',
-  emby_stop_session: '停止播放会话',
-  emby_probe_queue_reset: '重置探测队列',
-  emby_create_mount: '新建挂载',
-  emby_update_mount: '更新挂载',
-  emby_delete_mount: '删除挂载',
-  emby_admin_write: '媒体库写操作',
-  save_emby_server_connection: '保存服务器连接',
-  save_emby_server_name: '保存服务器名称',
-  refresh_ea_mounts_health: '刷新节点健康',
-  // 线路 / 可见范围
-  create_realm_line: '新建线路',
-  update_realm_line: '更新线路',
-  delete_realm_line: '删除线路',
-  reset_realm_line_traffic: '重置线路流量',
-  sync_realm_nodes: '同步线路节点',
-  update_library_scope_default: '更新默认可见范围',
-  update_library_scope_user: '更新用户可见范围',
-  remove_library_scope_user: '移除用户可见范围',
-  // 注册码 / 设备 / 日志
-  generate_registration_codes: '生成注册码',
-  disable_registration_code_batch: '停用整批注册码',
-  delete_registration_code: '删除注册码',
-  update_device: '更新设备',
-  remove_device: '移除设备',
-  revoke_emby_token: '吊销播放令牌',
-  revoke_whitelist_account: '撤销白名单账号',
-  purge_login_logs: '清理登录日志',
-  gdrive_sa_rotate: '轮换云盘子账号',
-  // 内容 / 人物 / 封面
-  person_merge: '合并人物',
-  person_rename: '人物改名',
-  merge_episode_versions: '合并剧集版本',
-  unmerge_version: '拆分版本',
-  unmerge_all_versions: '拆分全部版本',
-  artwork_override_set: '设置图墙覆盖',
-  artwork_override_delete: '删除图墙覆盖',
-  cover_strategy_save: '保存封面策略',
-  cover_mirror_retry: '重试封面镜像',
-  // 治理
-  governance_report_decide: '处置举报',
-  governance_suspension_create: '停权处理',
-  governance_suspension_revoke: '撤销停权',
-  governance_freeze: '冻结账号',
-  governance_freeze_release: '解除冻结',
-  share_guard_policy_update: '更新防共享策略',
-  purge_share_guard_events: '清理防共享事件',
-  access_guard_policy_update: '更新访问拦截策略',
-  access_guard_preview: '预览访问拦截',
-  player_blacklist_update_config: '更新播放器黑名单',
-  // 告警 / 提醒
-  update_alert_rule: '更新告警规则',
-  update_alert_settings: '更新告警设置',
-  ack_alert: '确认告警',
-  send_test_alert: '发送测试告警',
-  run_expiry_reminders: '发送到期提醒',
-  update_expiry_reminder_settings: '更新到期提醒设置',
-  // 插件 / 官网 / 配置
-  plugin_config: '更新插件配置',
-  plugin_install: '安装插件',
-  plugin_uninstall: '卸载插件',
-  plugin_reinstall: '重装插件',
-  plugin_purge_data: '清除插件数据',
-  landing_content_update: '更新官网内容',
-  landing_content_reset: '重置官网内容',
-  privacy_policy_update: '更新隐私政策',
-  site_drawer_config_update: '更新站点抽屉配置',
-  license_update_config: '更新授权配置',
-  license_verify_now: '立即校验授权',
-  // 弹幕 / 热搜 / 其他配置
-  danmaku_update_config: '更新弹幕配置',
-  danmaku_delete_comment: '删除弹幕',
-  danmaku_mute_user: '禁言弹幕用户',
-  danmaku_unmute_user: '解除弹幕禁言',
-  danmu_api_update_lines: '更新弹幕接口线路',
-  search_hot_override_set: '设置热搜覆盖',
-  search_hot_override_reorder: '热搜覆盖排序',
-  search_hot_override_remove: '移除热搜覆盖',
-  search_hot_stats_delete: '删除热搜统计',
-  series_follow_admin_cancel: '取消追剧订阅',
-  team_update_config: '更新团队配置',
-  team_activate_playback: '开通团队播放',
-  transfer_variant_transfer: '转存变体转移',
-  transfer_variant_unbind: '解绑转存变体',
-  stream_path_policies_import: '导入播放路径策略',
-  delivery_plan_update_config: '更新交付计划配置',
-  drive_api_update_config: '更新云盘接口配置',
-  hotlink_update_config: '更新防盗链配置',
-  mount_serving_update_config: '更新挂载供给配置',
-  transfer_update_config: '更新转存配置',
-  softdecode_update_config: '更新软解配置',
-  install_app_update_config: '更新装机应用配置',
-  items_dedup_cache_update_config: '更新去重缓存配置',
-  welfare_config_update: '更新福利配置',
-  // 点号写法（历史数据）
-  'order.refund': '完成退款',
-}
+const subscriptions = computed(() => ops.value?.subscriptions ?? null)
 
-/** 对象列类型中文：与操作日志页 TARGET_TYPE_LABEL 同源，未知回退原文 */
-const TARGET_TYPE_LABELS: Record<string, string> = {
-  user: '用户',
-  web_user: '用户',
-  admin: '管理员',
-  subscription: '订阅',
-  plan: '套餐',
-  package: '充值包',
-  order: '订单',
-  code: '码',
-  registration_code: '注册码',
-  invitation_code: '邀请码',
-  exchange_code: '兑换码',
-  invitation: '邀请',
-  coupon: '优惠券',
-  announcement: '公告',
-  ticket: '工单',
-  media_seek: '求片',
-  media_item: '媒体条目',
-  media_request: '媒体请求',
-  device: '设备',
-  user_device: '用户设备',
-  realm: '服',
-  server: '服务器',
-  library: '媒体库',
-  member_level: '会员等级',
-  system: '系统',
-  system_config: '系统配置',
-  config: '配置',
-  gdrive_sa: 'Google 子账号',
-  emby: 'Emby',
-  all_users: '全部用户',
-  alert: '告警',
-  alert_rule: '告警规则',
-  api_key: 'API Key',
-  client: '客户端',
-  share_guard_event: '防共享事件',
-  login_log: '登录日志',
-  capability: '功能开关',
-  self: '自己',
-  plugin: '插件',
-  playback_session: '播放会话',
-  storage_mount: '存储挂载',
-  pan115_account: '115 账号',
-  probe: '探测队列',
-  emby_api_token: '播放令牌',
-}
 // ==================== 最近动态 ====================
 
 /** 相对时间：x 分钟前 / x 小时前 / 昨天 / M月D日 HH:mm */
@@ -686,292 +575,260 @@ function relTime(raw: string): string {
 
 /** 对象列：类型中文 + #编号（缺什么省什么，未知类型回退原文） */
 function logTarget(log: AdminLogRow): string {
-  if (!log.target_type) return '—'
-  const label = TARGET_TYPE_LABELS[log.target_type] ?? log.target_type
+  if (!log.target_type) return ''
+  const label = targetTypeLabel(log.target_type)
   return log.target_id != null ? `${label} #${log.target_id}` : label
 }
 
 /** 操作列：后端大白话标题（error_hint）优先，其次前端中文映射，未知回退动作码原文 */
 function logAction(log: AdminLogRow): string {
-  return log.error_hint?.title || ACTION_LABELS[log.action] || log.action
+  return log.error_hint?.title || actionLabel(log.action) || log.action
+}
+
+/** 动态圆点语义色：按动作归属上色，未命中的轮转用中性色 */
+const LOG_TONES: { test: RegExp; color: string }[] = [
+  { test: /subscription|coupon/, color: 'var(--bx-mint)' },
+  { test: /ticket|message/, color: '#818cf8' },
+  { test: /order|refund|wallet/, color: 'var(--bx-amber)' },
+  { test: /emby|library|media|scan|identify/, color: 'var(--bx-sky)' },
+]
+function logTone(log: AdminLogRow): string {
+  const hit = LOG_TONES.find((t) => t.test.test(log.action))
+  return hit ? hit.color : 'var(--bx-text-3)'
 }
 </script>
 
 <template>
-  <div>
-    <!-- 标题区 -->
-    <section class="ov-heading">
-      <div>
-        <div class="sd-eyebrow">{{ eyebrowDate }}</div>
-        <h1 class="ov-h1">{{ greeting }}</h1>
-        <div class="ov-sub">这是今天的运营概况。先处理待办，再看看全站运行状态。</div>
-      </div>
-      <div class="ov-updated">
-        <span v-if="updatedText">数据更新于 {{ updatedText }}　·　</span>
-        <button type="button" class="ov-refresh" @click="loadAll">刷新 ↻</button>
-      </div>
-    </section>
+  <div class="bx-split">
+    <!-- 左列：舞台 + 中部 Bento + 底部两栏 -->
+    <section class="bx-main" aria-label="运营总览">
+      <el-alert
+        v-if="!loading && failedParts.length"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        :title="`部分数据没拿到：${failedParts.join('、')}。下面对应的数字暂按占位显示。`"
+      >
+        <template #default>
+          <el-button size="small" :icon="AlertTriangle" @click="loadAll">重新加载</el-button>
+        </template>
+      </el-alert>
 
-    <el-alert
-      v-if="!loading && failedParts.length"
-      type="warning"
-      :closable="false"
-      show-icon
-      style="margin-bottom: 18px"
-      :title="`部分数据没拿到：${failedParts.join('、')}。下面对应的数字暂按占位显示。`"
-    >
-      <template #default>
-        <el-button size="small" :icon="AlertTriangle" @click="loadAll">重新加载</el-button>
-      </template>
-    </el-alert>
-
-    <!-- 今日经营 -->
-    <div class="sd-section-title">今日经营</div>
-    <section class="ov-stats" aria-label="今日经营">
-      <div class="sd-stat">
-        <div class="sd-stat-label">今日营收</div>
-        <div class="sd-stat-value">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
-        <div class="sd-stat-hint">
-          <template v-if="revenueDelta">
-            <span :class="revenueDelta.cls">{{ revenueDelta.text }}</span>　较昨日
-          </template>
-          <template v-else>累计营收 {{ fmtMoney(economy?.orders.revenue ?? 0) }}</template>
-        </div>
-      </div>
-      <div class="sd-stat">
-        <div class="sd-stat-label">已支付订单</div>
-        <div class="sd-stat-value">{{ economy?.orders.today_paid_count ?? '—' }}</div>
-        <div class="sd-stat-hint">
-          其中 <span class="sd-amber">{{ economy?.orders.pending ?? '—' }} 笔</span>待支付
-        </div>
-      </div>
-      <div class="sd-stat">
-        <div class="sd-stat-label">新增用户</div>
-        <div class="sd-stat-value">{{ todayNewUsers ?? '—' }}</div>
-        <div class="sd-stat-hint">
-          <template v-if="usersDelta">
-            <span :class="usersDelta.cls">{{ usersDelta.text }}</span>　较昨日
-          </template>
-          <template v-else>近 {{ days }} 天共新增 {{ trend?.totals.new_users ?? 0 }}</template>
-        </div>
-      </div>
-      <div class="sd-stat">
-        <div class="sd-stat-label">当前播放</div>
-        <div class="sd-stat-value">{{ nowPlayingCount ?? '—' }}</div>
-        <div class="sd-stat-hint">活跃会话　{{ overview?.emby.active_sessions ?? '—' }}</div>
-      </div>
-    </section>
-
-    <div class="ov-mid">
-      <!-- 需要你处理 -->
-      <section class="sd-panel" aria-label="需要你处理">
-        <div class="sd-panel-head">
-          <div>
-            <div class="sd-panel-title">需要你处理</div>
-            <div class="sd-meta">按优先级排列 · 点击进入对应队列</div>
-          </div>
-          <span v-if="todoTotal != null" class="sd-pill">{{ todoTotal }} 项待办</span>
-        </div>
+      <!-- 1. 舞台：问候 + 实时读数 -->
+      <section class="bx-hero">
         <div>
-          <RouterLink v-for="row in todoRows" :key="row.key" :to="row.to" class="sd-row">
-            <span class="sd-row-icon" :class="row.iconTone === 'amber' ? '' : row.iconTone">
+          <div class="bx-eyebrow">{{ eyebrowDate }}</div>
+          <h1 class="bx-hero-title">{{ greeting }}</h1>
+          <div class="bx-hero-sub">
+            <template v-for="(part, i) in heroLine" :key="part">
+              <i v-if="i > 0" aria-hidden="true" />
+              <span>{{ part }}</span>
+            </template>
+          </div>
+        </div>
+        <div class="bx-tiles">
+          <div class="bx-tile">
+            <div class="bx-tile-lbl">当前播放 / 活跃会话</div>
+            <div class="bx-tile-val">
+              {{ nowPlayingCount ?? '—' }}<em>/ {{ overview?.emby.active_sessions ?? '—' }} 会话</em>
+            </div>
+            <div class="bx-tile-foot">
+              今日播放 {{ playback?.today.plays ?? '—' }} 次 · {{ playback?.today.users ?? '—' }} 人
+            </div>
+          </div>
+          <div class="bx-tile">
+            <div class="bx-tile-lbl">Emby 媒体库条目</div>
+            <div class="bx-tile-val">{{ fmtCount(overview?.emby.total_items) }}</div>
+            <div class="bx-tile-foot is-mint">
+              今日新增 {{ overview ? `+${overview.emby.today_new_items}` : '—' }} 条
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 中部非对称 Bento -->
+      <div class="bx-mid">
+        <!-- 暖黄油：今日营收 -->
+        <section class="bx-butter" aria-label="今日营收">
+          <div class="bx-watermark" aria-hidden="true">$</div>
+          <div class="bx-butter-top">
+            <span>今日营收</span>
+            <span v-if="revenueDelta" class="bx-butter-delta">{{ revenueDelta.text }} 较昨日</span>
+          </div>
+          <div>
+            <div class="bx-rev">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
+            <div class="bx-rev-sub">累计营收 {{ fmtMoney(economy?.orders.revenue ?? 0) }}</div>
+          </div>
+          <div class="bx-butter-split">
+            <span>已支付 {{ economy?.orders.today_paid_count ?? '—' }} 笔</span>
+            <span>待支付 {{ economy?.orders.pending ?? '—' }} 笔</span>
+          </div>
+        </section>
+
+        <!-- 经营趋势：营收 × 新增用户 -->
+        <section class="bx-cardpad" aria-label="经营趋势">
+          <div class="bx-cardhead">
+            <div>
+              <span class="bx-cardtitle">经营趋势</span>
+              <span class="bx-cardsub">营收与新增用户</span>
+            </div>
+            <div class="bx-mini-seg">
+              <button
+                v-for="d in [7, 14, 30]"
+                :key="d"
+                type="button"
+                :class="{ on: days === d }"
+                @click="days = d"
+              >{{ d }}天</button>
+            </div>
+          </div>
+
+          <svg v-if="revenuePath || usersPath" class="bx-spark" :viewBox="`0 0 ${VIEW_W} ${VIEW_H}`" preserveAspectRatio="none" role="img" aria-label="营收与新增用户趋势">
+            <defs>
+              <linearGradient id="bxRevFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#818CF8" stop-opacity="0.28" />
+                <stop offset="100%" stop-color="#818CF8" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <line class="bx-grid" x1="0" y1="28" x2="380" y2="28" />
+            <line class="bx-grid" x1="0" y1="68" x2="380" y2="68" />
+            <path v-if="revenueArea" class="bx-area" :d="revenueArea" fill="url(#bxRevFill)" />
+            <path v-if="revenuePath" class="bx-line-rev" :d="revenuePath" />
+            <path v-if="usersPath" class="bx-line-usr" :d="usersPath" />
+            <circle v-if="revenueEnd" class="bx-dot-rev" :cx="revenueEnd.x" :cy="revenueEnd.y" r="4.5" />
+            <text
+              v-for="d in axisDates"
+              :key="d.text"
+              class="bx-axis"
+              :x="d.x"
+              y="121"
+              :text-anchor="d.x < 20 ? 'start' : d.x > 360 ? 'end' : 'middle'"
+            >{{ d.text }}</text>
+          </svg>
+          <div v-else class="bx-empty">{{ trendLoading ? '趋势加载中…' : '趋势数据暂未拿到' }}</div>
+
+          <div class="bx-legend">
+            <span><i class="is-rev" />营收</span>
+            <span><i class="is-usr" />新增用户</span>
+            <span style="margin-left: auto">近 {{ days }} 天</span>
+          </div>
+        </section>
+
+        <!-- 存储盘 + 服务状态 -->
+        <section class="bx-dial" aria-label="存储空间">
+          <div class="bx-dial-head">
+            <span>存储空间</span>
+            <em>{{ servicesNote }}</em>
+          </div>
+          <svg class="bx-ring" width="110" height="110" viewBox="0 0 110 110" role="img" aria-label="存储已用比例">
+            <circle class="bx-ring-dots" cx="55" cy="55" r="45" />
+            <circle class="bx-ring-track" cx="55" cy="55" r="35" />
+            <circle
+              class="bx-ring-val"
+              cx="55" cy="55" r="35"
+              :stroke-dasharray="ringDash"
+              transform="rotate(-90 55 55)"
+            />
+            <text x="55" y="53" text-anchor="middle">{{ diskUsedPct != null ? `${diskUsedPct}%` : '—' }}</text>
+            <text x="55" y="68" text-anchor="middle">已用</text>
+          </svg>
+          <div class="bx-dial-foot">{{ diskText }}</div>
+        </section>
+      </div>
+
+      <!-- 3. 底部两栏 -->
+      <div class="bx-bottom">
+        <section class="bx-stripcard" aria-label="扫描与刮削队列">
+          <div class="bx-striphead">
+            <span>扫描与刮削队列</span>
+            <em>仅列真实待处理数与速率</em>
+          </div>
+          <div class="bx-qrow">
+            <span>媒体扫描队列</span>
+            <b>{{ probeText }}</b>
+          </div>
+          <div class="bx-qrow">
+            <span>刮削任务</span>
+            <b>{{ enrichText }}</b>
+          </div>
+        </section>
+
+        <section class="bx-stripcard" aria-label="用户与有效订阅">
+          <div class="bx-striphead">
+            <span>用户与有效订阅</span>
+            <em class="is-amber">
+              {{ subscriptions ? `${subscriptions.expiring_7d} 个 7 日内到期` : '订阅数据暂未拿到' }}
+            </em>
+          </div>
+          <div class="bx-usersrow">
+            <div>
+              <b>{{ todayNewUsers ?? '—' }}</b>
+              <span v-if="usersDelta" class="bx-user-delta" :class="{ 'is-up': usersDelta.up }">
+                今日新增 · {{ usersDelta.text }}
+              </span>
+              <small style="display: block; margin-top: 2px">
+                总用户 {{ fmtCount(overview?.users.total) }} · 活跃 {{ fmtCount(overview?.users.active) }}
+              </small>
+            </div>
+            <div style="text-align: right">
+              <b style="font-size: 24px">{{ subscriptions?.active ?? '—' }}</b>
+              <small style="display: block">有效订阅</small>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 右列：需要你处理 + 最近动态 -->
+    <aside class="bx-deck" aria-label="需要你处理">
+      <div class="bx-deck-head">
+        <span>需要你处理</span>
+        <span v-if="todoTotal != null" class="bx-deck-badge">{{ todoTotal }} 项待办</span>
+      </div>
+
+      <div class="bx-ticket-stack">
+        <RouterLink
+          v-for="row in todoRows"
+          :key="row.key"
+          :to="row.to"
+          class="bx-ticket"
+          :class="{ hi: row.key === hottestKey && (row.count ?? 0) > 0 }"
+        >
+          <span class="bx-ticket-left">
+            <span class="bx-ticket-ico" :class="`is-${row.tone}`">
               <template v-if="row.glyph">{{ row.glyph }}</template>
               <Search v-else-if="row.useIcon === 'search'" />
               <ListChecks v-else />
             </span>
-            <span>
-              <span class="sd-row-title" style="display: block">{{ row.title }}</span>
-              <span class="sd-row-desc" style="display: block">{{ row.desc }}</span>
+            <span style="min-width: 0">
+              <span class="bx-ticket-name" style="display: block">{{ row.title }}</span>
+              <span class="bx-ticket-sub" style="display: block">{{ row.desc }}</span>
             </span>
-            <span class="sd-count">{{ row.count ?? '—' }}</span>
-            <span class="sd-arrow">›</span>
-          </RouterLink>
-        </div>
-      </section>
-
-      <!-- 系统状态 -->
-      <section class="sd-panel" aria-label="系统状态">
-        <div class="sd-panel-head">
-          <div class="sd-panel-title">系统状态</div>
-          <span class="sd-meta">最近检查 {{ updatedText || '—' }}</span>
-        </div>
-        <div class="sd-health" :class="healthTone === 'ok' ? '' : healthTone">
-          <b>●</b>{{ healthTitle }}
-          <small>{{ healthNote }}</small>
-        </div>
-        <div class="sd-meter">
-          媒体扫描队列 <span class="sd-meter-val">{{ probeText }}</span>
-        </div>
-        <div class="sd-meter">
-          刮削任务 <span class="sd-meter-val">{{ enrichText }}</span>
-        </div>
-        <div class="sd-meter">
-          存储空间 <span class="sd-meter-val">{{ diskText }}</span>
-          <div v-if="diskUsedPct != null" class="sd-track">
-            <div class="sd-fill amber" :style="{ width: `${diskUsedPct}%` }" />
-          </div>
-        </div>
-      </section>
-    </div>
-
-    <div class="ov-bottom">
-      <!-- 经营趋势 -->
-      <section class="sd-panel" aria-label="经营趋势">
-        <div class="sd-panel-head">
-          <div>
-            <div class="sd-panel-title">经营趋势</div>
-            <div class="sd-meta">营收与新增用户 · 近 {{ days }} 天</div>
-          </div>
-          <span class="ov-ranges">
-            <button
-              v-for="d in [7, 14, 30]"
-              :key="d"
-              type="button"
-              class="ov-range"
-              :class="{ active: days === d }"
-              @click="days = d"
-            >
-              {{ d }}天
-            </button>
           </span>
-        </div>
-        <svg class="ov-spark" viewBox="0 0 640 100" preserveAspectRatio="none" role="img" aria-label="经营趋势">
-          <line x1="0" y1="20" x2="640" y2="20" />
-          <line x1="0" y1="50" x2="640" y2="50" />
-          <line x1="0" y1="80" x2="640" y2="80" />
-          <polyline v-if="revenuePoints" :points="revenuePoints" style="stroke: var(--blue)" />
-          <polyline v-if="usersPoints" :points="usersPoints" style="stroke: var(--green)" />
-        </svg>
-        <div class="sd-legend">
-          <span style="color: var(--blue)">●</span> 营收　
-          <span style="color: var(--green)">●</span> 新增用户
-          <span style="float: right">{{ axisDates.join('　　') }}</span>
-        </div>
-        <div v-if="!trendLoading && !series.length" class="sd-empty">趋势数据暂未拿到</div>
-      </section>
+          <span class="bx-ticket-count">{{ row.count ?? '—' }}</span>
+        </RouterLink>
+      </div>
 
-      <!-- 最近动态 -->
-      <section class="sd-panel" aria-label="最近动态">
-        <div class="sd-panel-head">
-          <div class="sd-panel-title">最近动态</div>
-          <RouterLink to="/logs" class="sd-meta" style="text-decoration: none">全部记录 →</RouterLink>
+      <div class="bx-deck-head" style="margin-top: 18px">
+        <span>最近动态</span>
+        <RouterLink to="/logs" class="bx-deck-link">全部记录 <ArrowUpRight :size="12" style="vertical-align: -1px" /></RouterLink>
+      </div>
+
+      <div v-if="recentLogs && recentLogs.length" class="bx-audit">
+        <div v-for="log in recentLogs" :key="log.id" class="bx-audit-row">
+          <i :style="{ background: logTone(log), boxShadow: `0 0 8px ${logTone(log)}` }" aria-hidden="true" />
+          <span><b>{{ logAction(log) }}</b><template v-if="logTarget(log)"> · {{ logTarget(log) }}</template></span>
+          <time>{{ relTime(log.created_at) }}</time>
         </div>
-        <table v-if="recentLogs && recentLogs.length" class="sd-table">
-          <thead>
-            <tr><th>操作</th><th>对象</th><th>时间</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="log in recentLogs" :key="log.id">
-              <td>{{ logAction(log) }}</td>
-              <td>{{ logTarget(log) }}</td>
-              <td>{{ relTime(log.created_at) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-else class="sd-empty">{{ recentLogs == null ? '动态暂未拿到' : '暂无记录' }}</div>
-      </section>
-    </div>
+      </div>
+      <div v-else class="bx-deck-empty">{{ recentLogs == null ? '动态暂未拿到' : '暂无记录' }}</div>
+
+      <div style="margin-top: 12px; display: flex; align-items: center; gap: 8px; color: var(--bx-text-3); font-size: 11px">
+        <RefreshCw :size="12" />
+        <span>{{ updatedText ? `数据更新于 ${updatedText}` : '正在读取真实数据' }}</span>
+        <button type="button" class="bx-btn" style="margin-left: auto; padding: 4px 10px" @click="loadAll">刷新</button>
+      </div>
+    </aside>
   </div>
 </template>
-
-<style scoped>
-/* 版式骨架（设计稿数值）；组件形态走 ax-admin.css 的 sd- 一节 */
-.ov-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 18px;
-  margin-bottom: 23px;
-}
-
-.ov-h1 {
-  font-size: 26px;
-  line-height: 1.2;
-  letter-spacing: -0.03em;
-  margin: 8px 0 5px;
-  font-weight: 650;
-  color: var(--text);
-}
-
-.ov-sub { color: var(--muted); font-size: 12px; }
-
-.ov-updated {
-  color: var(--dim);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.ov-refresh {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: var(--blue);
-  font: inherit;
-  cursor: pointer;
-}
-
-.ov-stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 11px;
-  margin-bottom: 18px;
-}
-
-.ov-mid,
-.ov-bottom {
-  display: grid;
-  gap: 12px;
-}
-
-.ov-mid {
-  grid-template-columns: minmax(0, 1.3fr) minmax(260px, 0.8fr);
-  margin-bottom: 12px;
-}
-
-.ov-bottom {
-  grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr);
-}
-
-.ov-ranges { display: inline-flex; gap: 10px; }
-
-.ov-range {
-  border: 0;
-  background: none;
-  padding: 0;
-  font-size: 10px;
-  font-family: inherit;
-  color: var(--dim);
-  cursor: pointer;
-}
-
-.ov-range.active { color: var(--text); font-weight: 650; }
-
-.ov-spark {
-  width: 100%;
-  height: 90px;
-  display: block;
-  margin: 9px 0;
-}
-
-.ov-spark line { stroke: #2a2d35; }
-
-.ov-spark polyline {
-  fill: none;
-  stroke-width: 2;
-}
-
-@media (max-width: 940px) {
-  .ov-mid,
-  .ov-bottom { grid-template-columns: 1fr; }
-  .ov-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@media (max-width: 650px) {
-  .ov-heading { display: block; margin-bottom: 18px; }
-  .ov-h1 { font-size: 23px; }
-  .ov-updated { margin-top: 10px; }
-  .ov-stats { gap: 8px; }
-  .ov-mid,
-  .ov-bottom { gap: 9px; }
-}
-</style>

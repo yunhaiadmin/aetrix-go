@@ -1,0 +1,174 @@
+<script setup lang="ts">
+/**
+ * 中心工作区（Bento 悬浮总览版，2026-12-13 定版）
+ *
+ * 只做两件事：
+ *   1. 顶部一条胶囊标签条 —— 当前中心的全部子页面（真源 composables/adminNav.ts），
+ *      当前项是暖黄油实底 + 墨色字（定稿口径），右侧是真实服务状态、⌘K 与外观切换；
+ *   2. 下面渲染当前路由的页面。带右列的页面（总览 / 用户）在路由 meta 上标 deck，
+ *      这时正文区不滚、由页面自己分栏滚动，右列才能贴住壳的右缘。
+ *
+ * 路由不变：标签全是各自现有的路由地址（含 /logs?tab=audit 这类宿主页标签入口），
+ * 点标签就是普通的路由跳转——深链、收藏、⌘K 与路由契约检查都照旧。
+ */
+import { computed, inject, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
+import { Search, Sun, Moon, Lock } from 'lucide-vue-next'
+import {
+  canonicalPath, hubItems, hubOf, isHubItemActive,
+} from '@/composables/adminNav'
+import { useAuthStore } from '@/stores/auth'
+import { fetchBackendServices, type BackendServiceStatus } from '@/api/admin'
+
+const route = useRoute()
+const auth = useAuthStore()
+
+/** 告诉页头「你在中心工作区里」：中心名已经由标签条交代过，别再写一遍 */
+provide('auHubShell', true)
+
+/** 壳提供的动作与真实计数（Layout.vue provide） */
+interface BxShell {
+  openPalette: () => void
+  toggleTheme: () => void
+  isDarkTheme: { value: boolean }
+  hubCounts: { tickets: number | null; orders: number | null; media: number | null }
+  ticketsPluginEnabled: { value: boolean }
+}
+const shell = inject<(BxShell & Record<string, unknown>) | null>('bxShell', null)
+
+/** 不是 super 时被标记的入口：能看，保存会被服务端拒绝（与图标坞同一口径） */
+const isSuper = computed(() => auth.admin?.is_super !== false)
+const SUPER_ONLY_HINT = '需要超级管理员角色：可以查看，保存会被服务端拒绝'
+
+const path = computed(() => {
+  const rec = route.matched[route.matched.length - 1]
+  return canonicalPath(rec?.path || route.path)
+})
+const tab = computed(() => route.query.tab as string | undefined)
+
+const hub = computed(() => hubOf(path.value, tab.value))
+const items = computed(() => hubItems(hub.value))
+
+/** 带常驻右列的页面：正文区交给页面自己分栏滚动 */
+const hasDeck = computed(() => Boolean(route.meta.deck))
+
+/** 标签上的真实计数：只有工单入口带（定稿「工单 (6)」） */
+function tabCount(itemPath: string): number | null {
+  if (itemPath !== '/tickets') return null
+  const n = shell?.hubCounts?.tickets
+  return n && n > 0 ? n : null
+}
+
+// ==================== 服务状态（真实 /services/status） ====================
+
+const services = ref<BackendServiceStatus[] | null>(null)
+const serviceAt = ref('')
+
+const serviceSummary = computed(() => {
+  const list = services.value
+  if (!list || !list.length) return { text: '服务状态暂未拿到', tone: 'is-mute' }
+  const healthy = list.filter((s) => s.status === 'healthy').length
+  const stamp = serviceAt.value ? ` · ${serviceAt.value}` : ''
+  return healthy === list.length
+    ? { text: `所有服务运行正常${stamp}`, tone: '' }
+    : { text: `${healthy} / ${list.length} 服务正常${stamp}`, tone: 'is-warn' }
+})
+
+async function loadServices() {
+  try {
+    const res = await fetchBackendServices()
+    services.value = res.services
+    const d = new Date()
+    serviceAt.value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  } catch {
+    services.value = null
+  }
+}
+
+// ==================== 标签条：当前标签滑进视野 ====================
+
+const tabsRef = ref<HTMLElement | null>(null)
+
+function revealActive() {
+  const el = tabsRef.value?.querySelector<HTMLElement>('.bx-seg-pill.active')
+  el?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+}
+
+watch(() => [path.value, tab.value, items.value.length], async () => {
+  await nextTick()
+  revealActive()
+})
+
+onMounted(() => {
+  revealActive()
+  if (hub.value.id === 'pulse') void loadServices()
+})
+
+let socketTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => hub.value.id, (id) => {
+  if (id !== 'pulse') return
+  clearTimeout(socketTimer)
+  socketTimer = setTimeout(() => { void loadServices() }, 0)
+})
+onUnmounted(() => clearTimeout(socketTimer))
+</script>
+
+<template>
+  <div class="bx-strip">
+    <nav ref="tabsRef" class="bx-seg" :aria-label="`${hub.title} 中心子页面`">
+      <RouterLink
+        v-for="item in items"
+        :key="item.to ?? item.path"
+        :to="item.to ?? item.path"
+        class="bx-seg-pill"
+        :class="{ active: isHubItemActive(item, path, tab) }"
+        :aria-current="isHubItemActive(item, path, tab) ? 'page' : undefined"
+      >
+        {{ item.label }}
+        <span v-if="tabCount(item.path) != null" class="bx-seg-count">({{ tabCount(item.path) }})</span>
+        <span v-if="item.superOnly && !isSuper" class="bx-seg-lock" :title="SUPER_ONLY_HINT">
+          <Lock />
+        </span>
+      </RouterLink>
+    </nav>
+
+    <div class="bx-strip-right">
+      <!-- 服务状态：只在总览亮出来（定稿里其它中心顶栏只留 ⌘K） -->
+      <span
+        v-if="hub.id === 'pulse'"
+        class="bx-sync"
+        :class="serviceSummary.tone"
+        :title="services ? `${services.length} 个服务角色` : '服务状态暂未拿到'"
+      >
+        <i aria-hidden="true" />{{ serviceSummary.text }}
+      </span>
+
+      <button
+        type="button"
+        class="bx-cmd"
+        title="命令搜索（⌘K / Ctrl+K）"
+        aria-label="命令搜索"
+        @click="shell?.openPalette()"
+      >
+        <Search />
+        <span>搜索页面或操作</span>
+        <span class="bx-kbd">⌘K</span>
+      </button>
+
+      <button
+        type="button"
+        class="bx-iconbtn"
+        :title="shell?.isDarkTheme?.value ? '切换到浅色外观' : '切换到深色外观'"
+        aria-label="切换外观"
+        @click="shell?.toggleTheme()"
+      >
+        <Sun v-if="shell?.isDarkTheme?.value" />
+        <Moon v-else />
+      </button>
+    </div>
+  </div>
+
+  <div class="bx-body" :class="{ 'bx-body--deck': hasDeck }">
+    <RouterView />
+  </div>
+</template>

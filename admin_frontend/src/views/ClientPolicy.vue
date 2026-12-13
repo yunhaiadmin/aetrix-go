@@ -210,7 +210,7 @@ function discardAll() {
 <template>
   <div class="admin-page client-policy">
     <PageHeader
-      eyebrow="安全与准入"
+      eyebrow="系统与节点"
       title="客户端策略"
       description="下载与设备、播放线路：改完对面板与出流的节点同时生效（管理员不受这些策略限制）。服务端不转码。"
     >
@@ -503,7 +503,7 @@ function discardAll() {
   justify-content: space-between;
   gap: 16px;
   padding: 14px 0;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
 }
 .cp-field:first-child { padding-top: 0; }
 .cp-field:last-child { border-bottom: none; padding-bottom: 0; }
@@ -582,7 +582,7 @@ function discardAll() {
   gap: 6px;
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 .risk-row {
   display: flex;
@@ -601,7 +601,7 @@ function discardAll() {
   gap: 6px;
   margin-top: 14px;
   padding-top: 14px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 .cache-list-head { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin-bottom: 2px; }
 .cache-item {

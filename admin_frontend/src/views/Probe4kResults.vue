@@ -141,7 +141,7 @@ onMounted(() => {
 <template>
   <div class="probe-page">
     <PageHeader
-      eyebrow="系统"
+      eyebrow="总览与监控"
       title="4K 探针结果"
       description="探针页在真机上试播 4K 样本后回传的诊断记录，按时间倒序，最新一轮在最上面。点明细看每次尝试的完整留痕（流清单、预检矩阵、报错原文）。"
     />

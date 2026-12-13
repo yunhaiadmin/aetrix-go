@@ -223,7 +223,7 @@ function statusBadge(status: string): string {
 
 <template>
   <div class="admin-page">
-    <PageHeader eyebrow="内容" title="工单" description="点任意一行打开对话；回复会以站内消息通知用户，可在详情里直接改状态与优先级。">
+    <PageHeader eyebrow="用户与风控" title="工单" description="点任意一行打开对话；回复会以站内消息通知用户，可在详情里直接改状态与优先级。">
       <template #actions>
         <el-button :loading="loading" @click="load" :icon="RefreshCw">刷新</el-button>
       </template>
@@ -445,7 +445,7 @@ function statusBadge(status: string): string {
 .msg-meta { font-size: var(--ax-fs-micro); color: var(--au-text-3); margin-bottom: 4px; }
 .msg-body { font-size: var(--ax-fs-aux); line-height: 1.6; white-space: pre-wrap; color: var(--au-text); overflow-wrap: anywhere; }
 
-.reply-box { margin-top: 16px; padding-top: 16px; border-top: 1px solid #252831; }
+.reply-box { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--au-border); }
 .reply-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .closed-hint { margin-top: 16px; text-align: center; color: var(--au-text-3); font-size: var(--ax-fs-aux); }
 

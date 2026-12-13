@@ -461,7 +461,7 @@ onUnmounted(() => {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="系统"
+      eyebrow="总览与监控"
       title="系统健康"
       description="十个子系统的实时状态灯（绿灯正常、黄灯警告、红灯故障，只展示不诊断），以及服务运行态、实时会话、数据库备份与告警通知。"
     >
@@ -799,7 +799,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 10px;
   padding: 10px 0;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
   font-size: var(--ax-fs-aux);
   color: var(--au-text-2);
 }
@@ -929,7 +929,7 @@ onUnmounted(() => {
   display: flex;
   gap: 20px;
   padding-top: 10px;
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
 }
 
 .lamp-metric {

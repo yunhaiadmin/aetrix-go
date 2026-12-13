@@ -231,7 +231,7 @@ onMounted(async () => {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="经营"
+      eyebrow="商业与运营"
       title="钱包管理"
       description="按用户查余额与流水、手工调账、全站流水与钱包配置。金额一律字符串传输，调账必填原因并记操作人。"
     />

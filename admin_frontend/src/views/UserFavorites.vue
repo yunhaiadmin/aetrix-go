@@ -93,7 +93,7 @@ const TYPE_LABELS: Record<string, string> = {
 <template>
   <div class="fav-page">
     <PageHeader
-      eyebrow="用户"
+      eyebrow="用户与风控"
       title="用户收藏"
       description="按用户查看他收藏的作品和演职人员，客服核对、排查投诉时用。这里只看不动：收藏是用户自己的数据，不提供删除或代改。"
     />

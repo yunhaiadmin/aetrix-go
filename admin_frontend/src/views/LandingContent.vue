@@ -154,7 +154,7 @@ onMounted(load)
 <template>
   <div class="landing-page" v-loading="loading">
     <PageHeader
-      eyebrow="内容"
+      eyebrow="系统与节点"
       title="官网内容"
       description="官网落地页（未登录首页）的全部文案：首屏、合作方、设备区、展示区与卖点三卡。保存后立即生效；合作方为纯文字字标名单，可增删排序（无 logo 图片）。"
     >
@@ -417,7 +417,7 @@ onMounted(load)
 }
 
 .card-block {
-  border-top: 1px solid #252831;
+  border-top: 1px solid var(--au-border);
   padding-top: 16px;
   margin-top: 8px;
 }

@@ -230,7 +230,7 @@ onMounted(() => {
 <template>
   <div class="danmaku-page">
     <PageHeader
-      eyebrow="内容"
+      eyebrow="用户与风控"
       title="弹幕治理"
       description="站内弹幕的内容处置面：看全站弹幕、删违规单条、给用户禁言（发送时真生效，到期自动失效）。规则类设置（开关、敏感词、发送间隔、字数上限）在「系统设置 → 弹幕设置」里，这里不重复。删除与禁言都会记入操作日志。"
     />

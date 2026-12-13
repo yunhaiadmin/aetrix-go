@@ -833,7 +833,7 @@ function opsStateText(state: string): string {
 <template>
   <div class="admin-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="系统与节点"
       title="服务器"
       description="接了几台后端服、几台已有 Emby、库归谁、这台机器碰不碰得到存储 —— 都在这一页"
     >
@@ -1580,269 +1580,84 @@ function opsStateText(state: string): string {
   color: var(--el-text-color-secondary);
 }
 
+/* 页内视图切换（2026-12-13 精修统一口径）：用「分段控件」而不是第二排标签。
+   上面刚是中心标签条（胶囊行），这里再排一排带下划线的大标签会被读成同一层
+   导航；带边框的分段控件明确是「同一页的几个视图」。提示文字留在段内，小一
+   档、淡一档，不抢标题。与 Logs.vue / Governance.vue / Servers.vue 三处同款。 */
 .tab-bar {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--au-border);
+  display: inline-flex;
+  align-items: center;
+  /* 父级 .admin-page 是 flex 列：不给 align-self 会被拉成满宽（一块空条） */
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-full);
+  background: var(--au-glass-soft);
+  box-shadow: var(--au-rim-soft);
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
+.tab-bar::-webkit-scrollbar { display: none; }
+/* 页内再来一层的地方（服务器页的「存储账号」）保留上间距 */
 .tab-bar--inner { margin-top: 16px; }
+
 .tab-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  flex-shrink: 0;
-  padding: 10px 18px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: none;
+  padding: 5px 12px;
   background: none;
   border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--au-text-2);
+  border-radius: var(--au-r-full);
+  color: var(--au-text-3);
   font: inherit;
-  font-size: var(--ax-fs-body);
+  font-size: var(--ax-fs-aux-sm);
   font-weight: 500;
   cursor: pointer;
-  margin-bottom: -1px;
-  transition: color var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease);
+  white-space: nowrap;
+  transition: color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease),
+    box-shadow var(--au-fast) var(--au-ease);
 }
 .tab-btn:hover { color: var(--au-text); }
-.tab-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: -2px; }
+.tab-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 1px; }
 .tab-btn.active {
-  color: var(--au-primary);
-  border-bottom-color: var(--au-primary);
+  color: var(--au-text);
+  font-weight: 600;
+  background: var(--au-surface);
+  box-shadow: var(--au-shadow-1), inset 0 0 0 1px var(--au-border);
 }
+/* 提示只在选中段显示：未选中的段只留标签，控件一行永远放得下（四段带长提示
+   会顶出右缘，被切掉的段不适合当导航）；选中段的提示正好说明「现在看的是什么」 */
 .tab-hint {
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
+  display: none;
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
   font-weight: 400;
   white-space: nowrap;
 }
-.tab-btn.active .tab-hint { color: var(--au-primary); }
+.tab-btn.active .tab-hint { display: inline; color: var(--au-text-3); }
 .tab-panel { min-width: 0; }
+/* 段间发丝分隔线：未选中的段没有底色，靠这条线才读得出「几段」，不会被读成
+   一整句（举报终审 … 治理停权 … 一眼分开）；选中段两侧不画线。 */
+.tab-btn + .tab-btn { position: relative; }
+.tab-btn + .tab-btn::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 22%;
+  bottom: 22%;
+  width: 1px;
+  background: var(--au-border);
+}
+.tab-btn.active::before,
+.tab-btn.active + .tab-btn::before { opacity: 0; }
 
+/* 窄屏：提示文字收起（标题本身已经说清楚了），只留几段切换 */
 @media (max-width: 640px) {
-  .tab-btn { padding: 8px 12px; font-size: var(--ax-fs-caption); }
-  .tab-hint { font-size: var(--ax-fs-micro); }
-}
-/* 管理弹窗：详情用全局 .kv-list，只补告警列表与页脚布局 */
-.mg-body { display: flex; flex-direction: column; gap: 12px; }
-.mg-body .kv-row .kv-value { text-align: left; }
-.mg-gap { margin-left: 6px; }
-.mg-msg { display: block; margin-top: 3px; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
-.mg-warn { margin: 0; font-size: var(--ax-fs-aux-sm); line-height: 1.8; }
-.mg-hint {
-  margin: 0;
-  font-size: var(--ax-fs-aux-sm);
-  line-height: 1.8;
-  color: var(--au-text-3);
-  background: var(--au-bg-soft);
-  border-radius: var(--au-r-md);
-  padding: 10px 12px;
-}
-.mg-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
-.mg-footer-right { display: flex; gap: 8px; flex-wrap: wrap; }
-/* 管理弹窗 · 危险区：删除单独隔离，不跟日常操作同排 */
-.mg-danger {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  padding: 12px 14px; margin-top: 12px;
-  border: 1px solid var(--danger-border); border-left: 3px solid var(--danger-border);
-  border-radius: var(--au-r-md); background: var(--danger-bg);
-}
-.mg-danger-text strong { font-size: var(--ax-fs-aux); color: var(--danger); }
-.mg-danger-text p { margin: 4px 0 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); line-height: 1.6; }
-
-/* ==================== 概况（StatTile + 范围切换） ==================== */
-.ov-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
-}
-.ov-scope { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ov-scope-label { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
-.scope-realm { width: 150px; }
-
-/* ==================== 类型卡片 ==================== */
-/* 可点击的筛选卡：与 StatTile 同配方（实色表面 + 发丝线 + 14px），选中 = 琥珀描边 + 浅琥珀底 */
-.kind-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-.filter-card {
-  display: block;
-  width: 100%;
-  padding: 14px 16px;
-  text-align: left;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  /* 设计稿口径 · 实色平面 */
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--au-r-lg);
-  transition: border-color var(--au-fast) var(--au-ease), background-color var(--au-fast) var(--au-ease);
-}
-.filter-card:hover { border-color: var(--au-border-strong); }
-.filter-card:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
-.filter-card:active { transform: scale(0.98); }
-.filter-card.active { border-color: var(--au-primary-border); background: var(--au-primary-soft); }
-.kind-top { display: flex; align-items: center; gap: 8px; }
-.kind-icon {
-  width: 30px; height: 30px; display: grid; place-items: center;
-  border-radius: var(--au-r-sm); background: var(--au-primary-soft); color: var(--au-primary);
-}
-.kind-label { color: var(--au-text-2); font-size: var(--ax-fs-aux); }
-.kind-count {
-  margin-left: auto; font-size: var(--ax-fs-h3); font-weight: 700; color: var(--au-text);
-  font-variant-numeric: tabular-nums;
-}
-.kind-line { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-.kind-current { color: var(--au-text-3); font-size: var(--ax-fs-aux-sm); }
-
-.guide { line-height: 1.75; }
-
-/* ==================== 按服的入口卡片（SectionCard） ==================== */
-.realm-stack { display: flex; flex-direction: column; gap: 16px; min-height: 60px; }
-.realm-name {
-  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
-}
-.realm-slug {
-  font-family: var(--au-font-sans); font-style: normal; font-weight: 400;
-  font-size: var(--ax-fs-aux-sm); color: var(--au-text-4); letter-spacing: 0;
-}
-.realm-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.realm-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.link { font-size: var(--ax-fs-aux-sm); text-decoration: none; }
-.link:hover { color: var(--au-primary); }
-.link:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; border-radius: var(--au-r-sm); }
-
-/* ==================== 告警 ==================== */
-.warn-box, .row-warnings {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 10px;
-}
-.row-warnings { margin: 10px 0 0; }
-.warn-line {
-  display: flex; align-items: flex-start; gap: 6px;
-  padding: 7px 10px;
-  border: 1px solid var(--au-danger-border);
-  border-radius: var(--au-r-md);
-  /* 设计稿口径 · 实色平面：描边保留危险色（语义不变） */
-  background: var(--au-surface-2);
-  color: var(--au-danger);
-  font-size: var(--ax-fs-aux-sm);
-  line-height: 1.6;
-}
-.warn-line svg { flex-shrink: 0; margin-top: 2px; }
-.warn-line b { flex: 0 0 auto; white-space: nowrap; }
-.warn-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-
-/* ==================== 单元格 ==================== */
-.name-cell { display: flex; flex-direction: column; gap: 3px; }
-.name-cell .name { color: var(--au-text); font-weight: var(--font-weight-medium); }
-.badges { display: flex; flex-wrap: wrap; gap: 4px; }
-.name-kind-badge { display: none; }
-.remark { font-size: var(--ax-fs-aux-sm); }
-.url { color: var(--au-text-2); word-break: break-all; font-size: var(--ax-fs-aux); }
-.state-cell { display: flex; flex-direction: column; gap: 3px; }
-.sub { font-size: var(--ax-fs-aux-sm); }
-.ellipsis { display: block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.field-help { color: var(--au-text-3); font-size: var(--ax-fs-aux-sm); margin: 5px 0 0; line-height: 1.6; }
-.rclone-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
-.server-mounts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
-.server-mount-row {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-  padding: 8px 10px; border: 1px solid var(--au-border); border-radius: var(--au-r-md);
-}
-.server-mount-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.server-mount-ops { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.server-mount-main code { font-size: var(--ax-fs-aux-sm); word-break: break-all; }
-.legacy-note {
-  color: var(--au-danger); font-size: var(--ax-fs-aux-sm); line-height: 1.6; margin-top: 2px;
-}
-.add-mount { display: flex; flex-direction: column; gap: 8px; }
-.add-mount-ops { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mount-skeleton { height: 46px; border-radius: var(--au-r-md); }
-.mount-empty {
-  margin-bottom: 10px;
-  border: 1px dashed var(--au-border-strong);
-  border-radius: var(--au-r-md);
-}
-.probe {
-  display: flex; align-items: center; gap: 6px;
-  padding: 9px 11px; border: 1px solid transparent; border-radius: var(--au-r-md);
-  font-size: var(--ax-fs-aux); margin-top: 4px;
-}
-.probe svg { flex-shrink: 0; }
-.probe.ok { color: var(--au-success); background: var(--au-success-soft); border-color: var(--au-success-border); }
-.probe.bad { color: var(--au-danger); background: var(--au-danger-soft); border-color: var(--au-danger-border); }
-
-/* ==================== 媒体运维抽屉 ==================== */
-.ops { display: flex; flex-direction: column; gap: 14px; }
-.ops-head { display: flex; flex-direction: column; gap: 8px; }
-.ops-hint { margin: 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); line-height: 1.8; }
-.ops-hint.bad { color: var(--au-danger); }
-.ops-scope { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ops-notes {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--au-r-md);
-  /* 设计稿口径 · 实色平面 */
-  background: var(--au-surface-2);
-  border: 1px solid var(--au-border);
-}
-.ops-note {
-  display: flex; align-items: flex-start; gap: 6px;
-  font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); line-height: 1.7;
-}
-.ops-note svg { flex-shrink: 0; margin-top: 3px; color: var(--au-text-3); }
-.ops-card :deep(.au-section__body) { display: flex; flex-direction: column; gap: 10px; }
-.ops-sub {
-  font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); font-weight: var(--font-weight-medium);
-  margin-top: 4px; padding-top: 8px; border-top: 1px solid #252831;
-}
-.ops-table { width: 100%; border-collapse: collapse; font-size: var(--ax-fs-aux-sm); }
-.ops-table th {
-  text-align: left; font-weight: var(--font-weight-medium); color: var(--au-text-3); letter-spacing: 0.04em;
-  padding: 6px 8px; border-bottom: 1px solid #252831; white-space: nowrap;
-}
-.ops-table td { padding: 7px 8px; border-bottom: 1px solid #252831; vertical-align: top; }
-.ops-table tr:last-child td { border-bottom: none; }
-.ops-err { color: var(--au-danger); margin-top: 3px; }
-.ops-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.ops-foot .muted { font-size: var(--ax-fs-aux-sm); }
-
-@media (max-width: 1100px) { .kind-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 768px) {
-  .kind-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .filter-card { padding: 12px; }
-  .kind-count { font-size: var(--ax-fs-title); }
-  .ov-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .ov-scope { width: 100%; }
-  .scope-realm { flex: 1 1 120px; width: auto; }
-  .realm-actions { width: 100%; }
-  .server-mount-row { flex-direction: column; }
-  .server-mount-ops { align-self: flex-end; }
-  .mg-footer, .mg-footer-right { width: 100%; }
-}
-@media (max-width: 420px) {
-  .kind-grid { grid-template-columns: 1fr; }
-}
-@media (max-width: 640px) {
-  .ops-table { display: block; overflow-x: auto; white-space: nowrap; }
-  .ops-foot { flex-direction: column; align-items: stretch; }
-  .ops-foot .el-button { width: 100%; }
-}
-
-.realm-card, .server-card { content-visibility: auto; contain-intrinsic-size: auto 280px; }
-
-@media (max-width: 640px) {
-  .name-kind-badge { display: inline-flex; }
-  .row-action-btn { flex: 1 1 0 !important; min-width: 0; }
+  .tab-hint { display: none; }
+  .tab-btn { padding: 6px 13px; font-size: var(--ax-fs-caption); }
 }
 </style>

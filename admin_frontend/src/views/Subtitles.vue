@@ -138,7 +138,7 @@ onMounted(() => {
 <template>
   <div class="subs-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="媒体与内容"
       title="字幕管理"
       description="只读盘点：看每个条目已入库的字幕轨（内嵌轨＋外挂文件），按语言、编码、来源逐轨核对。本页不提供搜字幕、补字幕等写操作；尚未被扫描入库的字幕文件不在盘点范围内。"
     />

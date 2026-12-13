@@ -137,7 +137,7 @@ onMounted(() => {
 <template>
   <div class="follows-page">
     <PageHeader
-      eyebrow="内容"
+      eyebrow="媒体与内容"
       title="追剧订阅"
       description="用户订阅一部剧后，新集到货会自动转存到他自己的盘。这里看全站的订阅情况；需要时可代用户取消（只置已取消、不删记录，用户日后可自行重新订阅），操作会记入操作日志。"
     />

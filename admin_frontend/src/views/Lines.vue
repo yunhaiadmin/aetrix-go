@@ -305,7 +305,7 @@ function trafficPct(line: RealmLine): number {
 <template>
   <div class="admin-page lines-page">
     <PageHeader
-      eyebrow="媒体"
+      eyebrow="系统与节点"
       title="线路管理"
       description="全站播放线路一页看完：按大类（线路自己的分类，如国际线路/国内线路）分组，每个大类下面挂多条线路。配额、用量、重置都按线路计——用量按用户实际进来的入口域名归属，用尽的线路在用户端显示「暂停服务」、新播放自动避开，全部用尽时自动回落正常分配，不断播。买了哪个大类的套餐，用户端就只显示那个大类的线路。播放节点的在线状态与体检也在本页。"
     >
@@ -620,7 +620,7 @@ function trafficPct(line: RealmLine): number {
 .line-row {
   display: flex; align-items: flex-start; gap: 12px;
   padding: 12px 0;
-  border-bottom: 1px solid #252831;
+  border-bottom: 1px solid var(--au-border);
 }
 .line-row:last-child { border-bottom: none; }
 .line-row.is-off .line-main { opacity: 0.55; }

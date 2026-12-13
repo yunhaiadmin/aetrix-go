@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 空状态（设计稿口径）：淡色图标 + 一句话 + 灰色说明 + 可选操作。
- * 图标盘走实色平面（--au-surface-2 底 + --au-border 边）。
+ * 空状态：淡色图标盘 + 一句话 + 灰色说明 + 可选操作。
+ * 图标盘走实色平面（--au-surface-2 底 + --au-border 边），标题与卡片标题同阶。
  * compact：嵌在卡片 / 表格里用（上下留白收小）。用法见 ./README.md。
  */
 withDefaults(
@@ -61,10 +61,9 @@ withDefaults(
 
 .au-empty-state__title {
   margin: 0;
-  font-family: var(--au-font-serif);
-  font-size: var(--ax-fs-body);
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: var(--ax-fs-lead);
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--au-text-2);
 }
 
@@ -73,7 +72,7 @@ withDefaults(
 .au-empty-state__desc {
   margin: 0;
   max-width: 46ch;
-  font-size: var(--ax-fs-aux-sm);
+  font-size: var(--ax-fs-aux);
   line-height: 1.6;
   color: var(--au-text-3);
 }

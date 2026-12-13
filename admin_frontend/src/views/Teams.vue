@@ -335,7 +335,7 @@ onMounted(() => {
 
 <template>
   <div class="admin-page">
-    <PageHeader eyebrow="经营" title="团队管理">
+    <PageHeader eyebrow="商业与运营" title="团队管理">
       <template #description>
         团长钱包购买后团队是「待开通」态：确认客服已完成审核后，在这里开通播放权限，
         成员才能凭团队资格正常使用。购买开关与计价口径在下方配置卡里改，保存即生效。

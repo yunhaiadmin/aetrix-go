@@ -1,53 +1,52 @@
 <script setup lang="ts">
 /**
- * 管理后台外壳（Signal Desk 改版批 1，2026-12-07）
+ * 管理后台外壳（Bento 悬浮总览版，2026-12-13 定版）
  *
- * 结构按设计稿：左侧栏 238px（品牌区 + 两直达 + 可折叠分组 + 管理员卡贴底，
- * ≤940px 收窄 205px、≤650px 变抽屉 + 遮罩）+ 顶栏 58px（面包屑 /
- * ⌘K 搜索）+ 内容区 max-width 1220px。壳的全部样式在
- * styles/ax-admin.css 的 sd- 一节（设计稿令牌与组件形态），本文件不写
+ * 结构对着 work/design-real-data.html 的定稿：
+ *   - 左侧 66px 悬浮图标坞：顶部品牌球（A / 站点 Logo）、中间圆角胶囊坞里
+ *     五个中心图标（带真实待办角标）、底部管理员胶囊（点开是账号菜单）；
+ *   - 主舞台是一块 28px 圆角的 #0F1118 壳，里面由 HubWorkspace 画
+ *     「顶部胶囊标签条 + 当前子页」，右列（待办 / 360° 画像）由页面自己贴
+ *     壳的右缘渲染；
+ *   - ≤900px 图标坞变成底部悬浮胶囊，舞台与分栏收成单列。
+ *
+ * 导航仍只有 5 个顶级中心：46 个页面一个不少、路径一个不改，全部收进各中心
+ * 的页内标签条（HubWorkspace.vue 按 src/composables/adminNav.ts 的真源渲染）。
+ * 功能与上一版一一对应：⌘K 命令面板（页面命令按中心分组）、修改密码、
+ * 免登录链接、管理员菜单、工单插件入口显隐、服信息预载、待办计数角标。
+ * 外观切换：标签条右侧的太阳 / 月亮按钮，三档偏好存 localStorage('aetrix-theme')。
+ *
+ * 壳的全部样式在 styles/ax-admin.css 的 Bento 一节（bx- 前缀），本文件不写
  * 字号字面量（契约脚本规则 6）。
- *
- * 分组按新信息架构：用户与经营 / 内容与交付 / 平台管理（守卫 / 治理类
- * 页面并入平台管理组尾部），现有页面全部可达、路径不变。无独立路由的页面挂宿主页标签：
- * 云盘账号 = 服务器页 ?tab=storage、双盘审计 = 操作日志页 ?tab=audit、
- * 会员码已并入码管理页（Codes 本页即会员卡码）。
- *
- * 功能与旧壳一一对应、一个不少：⌘K 命令面板（页面命令由导航生成）、
- * 修改密码、免登录链接、管理员菜单、工单插件入口显隐、服信息预载、
- * 抽屉焦点陷阱 / 滚动锁 / Esc 关闭、超管限定项锁标记。
- * 外观切换随深色单主题下线（设计稿定版），命令面板里同步摘除。
  */
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch, provide } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
-import { RouterView, RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import {
-  LayoutDashboard, Clock, Users, Package, Ticket, Settings, Server,
-  Menu, X, RefreshCw, LogOut, KeyRound, ExternalLink,
-  Lock, Wallet, Crown, MessageSquareDashed, Link2,
-  TriangleAlert, ScrollText, Smartphone, MonitorCog, MonitorOff, ShieldAlert, Ban, Library, Eye,
-  Image as ImageIcon,
-  Database, Megaphone, Receipt, TicketPercent, UserPlus, KeySquare,
-  UserCog, Activity,
-  MonitorSmartphone, ListChecks, Flag, Gauge, Heart, Clapperboard, Flame, Captions,
-  MonitorPlay, Copy, Puzzle, HardDrive } from 'lucide-vue-next'
+  LogOut, KeyRound, ExternalLink, Link2,
+  TriangleAlert, Clock, Ticket, MessageSquareDashed, Wallet, Crown, RefreshCw, Sun,
+} from 'lucide-vue-next'
 import {
   changePassword,
   disableMagicLink,
   fetchIdentifyReviewTasks,
   fetchMagicLinkStatus,
   fetchOverview,
-  fetchPluginStates,
   generateMagicLink,
   type MagicLinkStatus,
 } from '@/api/admin'
 import { fetchEconomyStats } from '@/api/economy'
 import { useAuthStore } from '@/stores/auth'
 import { useRealmStore } from '@/stores/realm'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import { useAdminTheme } from '@/composables/useTheme'
+import {
+  ADMIN_HUBS, canonicalPath, ensureTicketsPluginState, hubHome, hubItems, hubOf,
+  ticketsPluginEnabled, type AdminHub,
+} from '@/composables/adminNav'
 import CommandPalette, { type PaletteItem } from '@/components/CommandPalette.vue'
+import HubWorkspace from '@/views/HubWorkspace.vue'
 // 站名 / Logo 来自「站点与品牌」能力（改完刷新即生效，不用重新构建）
 import { branding, siteName } from '@/composables/branding'
 
@@ -60,254 +59,86 @@ const realm = useRealmStore()
 const isSuper = computed(() => auth.admin?.is_super !== false)
 /** 为什么有些入口标着锁：不是 super 时那些页面只能看、不能改 */
 const SUPER_ONLY_HINT = '需要超级管理员角色：可以查看，保存会被服务端拒绝'
-/** 侧边栏里的角色名（来自后端 /auth/me）：以前写死「超级管理员」，有角色后就不再真实了 */
+/** 账号菜单里的角色名（来自后端 /auth/me）：以前写死「超级管理员」，有角色后就不再真实了 */
 const roleLabel = computed(() => auth.admin?.role_label || '超级管理员')
 
-const drawerOpen = ref(false)
-
-/** 抽屉断点与设计稿一致（≤650px）：CSS 管形态，这里管焦点陷阱与滚动锁的启停 */
-const isDrawerWidth = ref(false)
-let drawerMql: MediaQueryList | null = null
-function onDrawerMqlChange(e: MediaQueryListEvent) {
-  isDrawerWidth.value = e.matches
+// ==================== 外观切换（深色 obsidian / 浅色 alabaster） ====================
+// 口径与用户端同一套：三档偏好（system / light / dark）存 localStorage，
+// 实际生效只有深浅两档，切换只改 html[data-theme]（令牌层自己跟着换）。
+const { resolved: themeResolved, setPreference: setThemePreference } = useAdminTheme()
+const isDarkTheme = computed(() => themeResolved.value !== 'light')
+function toggleTheme() {
+  setThemePreference(isDarkTheme.value ? 'light' : 'dark')
 }
 
-/** 移动端抽屉模式下的 focus trap：窄屏侧边栏是覆盖层抽屉，Tab 不能跑到背后去 */
-const sidebarRef = ref<HTMLElement | null>(null)
-const sidebarTrapActive = computed(() => drawerOpen.value && isDrawerWidth.value)
-useFocusTrap(sidebarRef, sidebarTrapActive)
+// ==================== 当前中心 ====================
 
-interface NavItem {
-  /** 路由 path（带标签的入口另有 to/tab） */
-  path: string
-  label: string
-  /** 侧边栏 / 命令面板里这一项的图标 */
-  icon: unknown
-  /** 实际跳转目标（缺省 = path）；宿主页标签入口带 ?tab= */
-  to?: string
-  /** 宿主页标签入口的 tab 值：高亮判定按 query 对齐，不与同 path 的正页互抢 */
-  tab?: string
-  /** 仅超级管理员可写（v2.26.0）：其他角色能看，改不了——入口上直接标出来 */
-  superOnly?: boolean
-  /** 待处理队列角标（四队列计数合计，取不到数不显示） */
-  badge?: boolean
-}
-
-interface NavGroup {
-  title: string
-  items: NavItem[]
-}
-
-/** 顶部两直达（设计稿）：运营总览 + 待处理队列 */
-const directItems: NavItem[] = [
-  { path: '/', label: '运营总览', icon: LayoutDashboard },
-  { path: '/queue', label: '待处理队列', icon: Clock, badge: true },
-]
-
-/**
- * 导航分组（Signal Desk 信息架构）：用户与经营 / 内容与交付 / 平台管理。
- * 路径与权限标记与旧壳一致，一个不少；归属按新架构重排。守卫 / 治理类
- * 页面按设计稿的三组结构并入平台管理组尾部，不单列一组。
- */
-const navGroups: NavGroup[] = [
-  {
-    title: '用户与经营',
-    items: [
-      { path: '/users', label: '用户', icon: Users },
-      // 用户收藏查看（二期缺口项 6）：按用户只读查看收藏
-      { path: '/user-favorites', label: '用户收藏', icon: Heart },
-      { path: '/devices', label: '设备与安全', icon: Smartphone },
-      { path: '/login-logs', label: '登录日志', icon: ScrollText },
-      { path: '/subscriptions', label: '订阅权益', icon: Crown },
-      { path: '/goods', label: '订阅套餐', icon: Package },
-      // 团队管理（2026-11-18 重建批 3）：购买制团队列表＋开通＋配置
-      { path: '/teams', label: '团队管理', icon: Users },
-      { path: '/orders', label: '订单与退款', icon: Receipt },
-      { path: '/wallet', label: '钱包管理', icon: Wallet },
-      // 码管理本页即会员卡码（Codes.vue 只剩会员码分区），会员码不另设入口
-      { path: '/codes', label: '码管理', icon: KeySquare },
-      { path: '/coupons', label: '优惠券', icon: TicketPercent },
-      { path: '/invitations', label: '邀请管理', icon: UserPlus },
-    ],
-  },
-  {
-    title: '内容与交付',
-    items: [
-      { path: '/emby', label: '媒体库', icon: Library },
-      // 图片与顺序：媒体库页的支线（海报墙顺序与图片），新架构里回到导航
-      { path: '/media-library', label: '图片与顺序', icon: ImageIcon },
-      // 谁能看到哪些库（服务器默认范围 + 指定用户覆盖）：默认关闭，不改现有行为
-      { path: '/library-scope', label: '可见范围', icon: Eye },
-      // 人物条目管理：同一个人被刮成两份时在这里改名 / 合并
-      { path: '/people', label: '人物管理', icon: Users },
-      // 条目级的元数据（重刮 / 绑定 TMDB / 补全进度）
-      { path: '/metadata-sources', label: '元数据来源', icon: Database },
-      // 字幕管理：已入库字幕轨（内嵌＋外挂）的只读盘点
-      { path: '/subtitles', label: '字幕管理', icon: Captions },
-      // 线路管理（2026-11-19）：播放线路的配额/用量按大类一页管完
-      { path: '/lines', label: '线路管理', icon: Gauge },
-      { path: '/servers', label: '服务器', icon: Server },
-      // 云盘账号（115 / GDrive）是服务器页的「存储账号」标签，不另占路由
-      { path: '/servers', label: '云盘账号', icon: HardDrive, to: '/servers?tab=storage', tab: 'storage' },
-      // 转存变体：转存副本登记/任务观测＋条目级手动转存与解绑
-      { path: '/transfer-variants', label: '转存变体', icon: Copy },
-      // 双盘审计台账在操作日志页的双盘审计标签（旧 /admin/audit 也跳到该标签）
-      { path: '/logs', label: '双盘审计', icon: ScrollText, to: '/logs?tab=audit', tab: 'audit' },
-      // 识别审查：自动刮削认不准（有候选没过置信线）的条目带证据排队，人工在这里处置
-      { path: '/identify-review', label: '识别审查', icon: ListChecks },
-      // 缺集清单：哪部剧缺哪几集、缺了多久、几个人在求补
-      { path: '/missing-episodes', label: '缺集清单', icon: ListChecks },
-      { path: '/tickets', label: '工单', icon: Ticket },
-      { path: '/media-seek', label: '求片管理', icon: MessageSquareDashed },
-      // 追剧订阅管理：全站追剧订阅列表＋管理员代取消
-      { path: '/series-follows', label: '追剧订阅', icon: Clapperboard },
-    ],
-  },
-  {
-    title: '平台管理',
-    items: [
-      // 系统健康：服务健康＋健康总览合并为一页，导航只留一个入口
-      { path: '/health', label: '系统健康', icon: Activity },
-      // 4K 探针结果：真机探针回传记录只读查看
-      { path: '/probe-4k', label: '4K 探针结果', icon: Gauge },
-      // 任务总览：所有后台任务一页看完（状态/进度/开关）
-      { path: '/tasks', label: '后台任务', icon: ListChecks },
-      { path: '/settings', label: '系统设置', icon: Settings, superOnly: true },
-      { path: '/admins', label: '管理员与权限', icon: UserCog, superOnly: true },
-      // 操作日志：页内含「双盘审计」标签（双盘审计入口在内容与交付组）
-      { path: '/logs', label: '操作日志', icon: ScrollText },
-      { path: '/api-keys', label: 'API Key', icon: KeyRound, superOnly: true },
-      { path: '/plugins', label: '插件管理', icon: Puzzle },
-      { path: '/announcements', label: '公告管理', icon: Megaphone },
-      // 官网内容：落地页整页文案编辑（首屏/合作方/卖点）
-      { path: '/landing-content', label: '官网内容', icon: MonitorSmartphone },
-      // 客户端能做什么（转码 / 清晰度 / 准入 / 下载与设备）
-      { path: '/client-policy', label: '客户端策略', icon: MonitorCog, superOnly: true },
-      // —— 守卫 / 治理类页面（防共享、拦截、黑名单、举报停权与内容治理）：
-      // 按设计稿三组结构并入本组尾部，不单列一组 ——
-      // 防共享：跨城市轨迹 + 同播检测。默认关闭，但「处置」档会停用账号 → 仅超管可改
-      { path: '/share-guard', label: '防共享', icon: ShieldAlert, superOnly: true },
-      // 访问拦截：UA 关键词 + IP 归属地。默认全关，但一旦打开就直接影响所有人能否访问 → 仅超管可改
-      { path: '/access-guard', label: '访问拦截', icon: Ban, superOnly: true },
-      // 播放器登录黑名单：命中的播放器在客户端登录环节被拒。后端未收超管名单，运营可改，故不标 superOnly
-      { path: '/player-blacklist', label: '播放器黑名单', icon: MonitorOff },
-      // 等级治理：举报终审队列 + 治理停权（冻结/举报/停权/可见性四个子页在本页标签里）
-      { path: '/governance', label: '举报与停权', icon: Flag },
-      // 一起看管理：活房间观测 + 强制关房（写审计）
-      { path: '/watch-together', label: '一起看管理', icon: MonitorPlay },
-      // 热搜管理：热搜榜置顶/下榜/删词
-      { path: '/search-hot', label: '热搜管理', icon: Flame },
-      // 弹幕治理：弹幕列表/删除＋用户禁言
-      { path: '/danmaku-admin', label: '弹幕治理', icon: Ban },
-    ],
-  },
-]
-
-/** 全部导航项（直达 + 各组）：高亮让位判定与命令面板共用这一份 */
-const allItems: NavItem[] = [...directItems, ...navGroups.flatMap((g) => g.items)]
-
-/** 插件入口显隐（G4）：工单插件禁用/卸载时菜单里不留入口；
- * 状态未回前按启用处理（与后端 /api/site/plugins 回落口径一致） */
-const ticketsPluginEnabled = ref(true)
-
-function navItems(items: NavItem[]): NavItem[] {
-  if (ticketsPluginEnabled.value) return items
-  return items.filter((i) => i.path !== '/tickets')
-}
-
-// ==================== 分组折叠（设计稿：默认全展开，+/− 切换，记 localStorage） ====================
-
-const NAV_CLOSED_GROUPS_KEY = 'aetrix.admin.sd_closed_groups'
-const closedGroups = ref<Set<string>>(new Set())
-try {
-  const raw = localStorage.getItem(NAV_CLOSED_GROUPS_KEY)
-  if (raw) {
-    const arr = JSON.parse(raw)
-    if (Array.isArray(arr)) {
-      closedGroups.value = new Set(arr.filter((x): x is string => typeof x === 'string'))
-    }
-  }
-} catch {
-  /* 存取不可用时不拦使用，本次会话内仍可折叠 */
-}
-
-function isGroupOpen(group: NavGroup): boolean {
-  return !closedGroups.value.has(group.title)
-}
-
-function toggleGroup(group: NavGroup) {
-  const next = new Set(closedGroups.value)
-  if (next.has(group.title)) next.delete(group.title)
-  else next.add(group.title)
-  closedGroups.value = next
-  try {
-    localStorage.setItem(NAV_CLOSED_GROUPS_KEY, JSON.stringify([...next]))
-  } catch {
-    /* 写不进去不影响本次切换 */
-  }
-}
-
-// ==================== 待处理队列角标（四队列计数合计） ====================
-
-/** 四项计数全部取到才显示角标；任一接口失败就不显示（不拿半截数字误导） */
-const queueCount = ref<number | null>(null)
-
-async function loadQueueCount() {
-  try {
-    const [overview, economy, identify] = await Promise.all([
-      fetchOverview(),
-      fetchEconomyStats(),
-      fetchIdentifyReviewTasks('pending', 1, 1),
-    ])
-    queueCount.value =
-      overview.tickets.open + overview.media_seeks.pending + economy.orders.pending + identify.total
-  } catch {
-    queueCount.value = null
-  }
-}
-
-// ==================== 当前页与面包屑 ====================
-
-const pageTitle = computed(() => (route.meta.title as string) || '管理后台')
-
-/**
- * 当前路由的「规范路径」：别名按命中的路由记录取声明的 path，
- * 否则走别名进来的页面在侧边栏里没有高亮、也找不到所属分组。
- */
-const canonicalPath = computed(() => {
+/** 当前路由的「规范路径」：别名按命中的路由记录取声明的 path */
+const currentPath = computed(() => {
   const rec = route.matched[route.matched.length - 1]
-  const p = rec?.path || route.path
-  return p.startsWith('/') ? p : `/${p}`
+  return canonicalPath(rec?.path || route.path)
+})
+const currentTab = computed(() => route.query.tab as string | undefined)
+/** 当前所属中心：图标坞高亮与标签条都从这里取，不维护第二份 */
+const activeHub = computed(() => hubOf(currentPath.value, currentTab.value))
+
+// ==================== 中心角标（真实待办计数） ====================
+
+/**
+ * 角标只看真实计数：工单待回复 → 用户中心；待支付订单 → 商业中心；
+ * 待审求片 + 识别审查 → 媒体中心。任一来源取不到就把那一路置空，
+ * 不拿半截数字误导（媒体中心要两路都拿到才显示）。
+ */
+const hubCounts = reactive<{ tickets: number | null; orders: number | null; media: number | null }>({
+  tickets: null,
+  orders: null,
+  media: null,
 })
 
-/** 当前页判定：总览只认精确的 /，其它入口认自己及子路径；
- * 带 tab 的入口只认自己那个标签，同 path 的正页在落在兄弟标签时让位 */
-function isItemActive(item: NavItem): boolean {
-  const cur = canonicalPath.value
-  if (item.path === '/') return cur === '/'
-  if (cur !== item.path && !cur.startsWith(`${item.path}/`)) return false
-  const tab = route.query.tab as string | undefined
-  if (item.tab) return tab === item.tab
-  const siblings = allItems.filter((i) => i.path === item.path && i.tab)
-  if (siblings.length && siblings.some((s) => tab === s.tab)) return false
-  return true
+async function loadHubCounts() {
+  const [overview, economy, identify] = await Promise.allSettled([
+    fetchOverview(),
+    fetchEconomyStats(),
+    fetchIdentifyReviewTasks('pending', 1, 1),
+  ])
+  if (overview.status === 'fulfilled') {
+    hubCounts.tickets = overview.value.tickets.open
+    hubCounts.media =
+      identify.status === 'fulfilled'
+        ? overview.value.media_seeks.pending + identify.value.total
+        : null
+  } else {
+    hubCounts.tickets = null
+    hubCounts.media = null
+  }
+  hubCounts.orders = economy.status === 'fulfilled' ? economy.value.orders.pending : null
 }
 
-// ==================== 抽屉 ====================
-
-function closeDrawer() {
-  drawerOpen.value = false
+/** 某个中心角标的数字（没有就返回 null，模板里不渲染） */
+function badgeOf(hub: AdminHub): number | null {
+  if (hub.id === 'users') return ticketsPluginEnabled.value ? hubCounts.tickets : null
+  if (hub.id === 'commerce') return hubCounts.orders
+  if (hub.id === 'media') return hubCounts.media
+  return null
 }
 
-watch([drawerOpen, isDrawerWidth], ([open, drawer]) => {
-  // 抽屉打开时锁住背景滚动（否则手机上滚的是底下的内容）
-  document.body.style.overflow = open && drawer ? 'hidden' : ''
-})
+/** 角标配色：工单珊瑚红 / 待支付按钮黄油 / 媒体天蓝（与定稿一致，一眼分得清来源） */
+function badgeTone(hub: AdminHub): string {
+  if (hub.id === 'commerce') return 'is-butter'
+  if (hub.id === 'media') return 'is-sky'
+  return ''
+}
 
-// 窗口从窄屏拉宽到桌面：侧边栏变回常驻，抽屉状态（与背景滚动锁）一并复位
-watch(isDrawerWidth, (drawer) => {
-  if (!drawer) closeDrawer()
-})
+function badgeText(n: number): string {
+  return n > 99 ? '99+' : String(n)
+}
+
+/** 侧栏 / 标签条共用：进入中心落到它的第一个子页 */
+function defaultRouteOf(hub: AdminHub): string {
+  return hubHome(hub)
+}
+
+// ==================== 全局键盘 ====================
 
 function onKeydown(e: KeyboardEvent) {
   // ⌘K / Ctrl+K：全局命令搜索。面板自己会处理 Esc / 方向键 / Enter，
@@ -315,16 +146,16 @@ function onKeydown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     paletteOpen.value = !paletteOpen.value
-    // 命令面板与侧边栏抽屉都是浮层：开着抽屉时开面板，先把抽屉收掉，不叠两层遮罩
-    if (paletteOpen.value) closeDrawer()
-    return
   }
-  if (e.key === 'Escape' && !paletteOpen.value) closeDrawer()
 }
 
-// ==================== 全局命令搜索（Phase 5） ====================
+// ==================== 全局命令搜索 ====================
 
 const paletteOpen = ref(false)
+
+function openPalette() {
+  paletteOpen.value = true
+}
 
 /** 命令面板里的「常用定位」：与总览待办用同一套深链，落地页筛选口径一致 */
 const QUICK_JUMPS: PaletteItem[] = [
@@ -335,32 +166,34 @@ const QUICK_JUMPS: PaletteItem[] = [
   { id: 'jump-expiring', label: '7 天内到期订阅', group: '常用定位', to: '/subscriptions?status=expiring', icon: Crown, hint: '续费窗口里的会员' },
 ]
 
-/** 侧边栏的页面清单——命令面板不维护第二份 */
+/**
+ * 页面命令：按中心分组，每个子页面一条（含宿主页标签入口）。
+ * 选中的目标就是该子页面自己的路由地址，落地后标签条会自己亮到对应的标签。
+ */
 const pageCommands = computed<PaletteItem[]>(() => {
   const items: PaletteItem[] = []
-  const push = (item: NavItem, groupTitle: string) => {
-    // 超级管理员限定的页与侧边栏同一个口径：
-    // 不藏起来（藏了就找不到了），但在提示里说清「进去也没用」
-    const locked = Boolean(item.superOnly) && !isSuper.value
-    items.push({
-      id: `page-${item.to ?? item.path}`,
-      label: item.label,
-      group: groupTitle,
-      to: item.to ?? item.path,
-      icon: item.icon,
-      hint: locked ? SUPER_ONLY_HINT : (item.to ?? item.path),
-      keywords: locked ? '仅超级管理员' : undefined,
-    })
-  }
-  for (const item of navItems(directItems)) push(item, '直达')
-  for (const group of navGroups) {
-    for (const item of navItems(group.items)) push(item, group.title)
+  for (const hub of ADMIN_HUBS) {
+    for (const item of hubItems(hub)) {
+      // 超级管理员限定的页与图标坞同一个口径：
+      // 不藏起来（藏了就找不到了），但在提示里说清「进去也没用」
+      const locked = Boolean(item.superOnly) && !isSuper.value
+      items.push({
+        id: `page-${hub.id}-${item.to ?? item.path}`,
+        label: item.label,
+        group: hub.title,
+        to: item.to ?? item.path,
+        icon: item.icon,
+        hint: locked ? SUPER_ONLY_HINT : `${hub.en} · ${item.to ?? item.path}`,
+        keywords: locked ? '仅超级管理员' : `${hub.title} ${hub.en}`,
+      })
+    }
   }
   return items
 })
 
 const actionCommands = computed<PaletteItem[]>(() => [
   { id: 'act-refresh', label: '刷新当前页', group: '操作', icon: RefreshCw, hint: '重新加载整页' },
+  { id: 'act-theme', label: '切换外观', group: '操作', icon: Sun, hint: isDarkTheme.value ? '深色 → 浅色' : '浅色 → 深色' },
   { id: 'act-password', label: '修改密码', group: '操作', icon: KeyRound, hint: '当前管理员账号' },
   { id: 'act-magic', label: '免登录链接', group: '操作', icon: Link2, hint: '当前管理员账号' },
   { id: 'act-logout', label: '退出登录', group: '操作', icon: LogOut, hint: '清掉本地会话', danger: true },
@@ -370,6 +203,7 @@ const actionCommands = computed<PaletteItem[]>(() => [
 /** 动作命令统一走一张表 → 实际执行；`act-danger` 走深链（给 useQueryFilter 接住） */
 function actionRun(id: string): () => void {
   if (id === 'act-refresh') return refreshPage
+  if (id === 'act-theme') return toggleTheme
   if (id === 'act-password') return openPwdDialog
   if (id === 'act-magic') return openMagicDialog
   if (id === 'act-danger') return () => router.push({ name: 'Settings', query: { tab: 'danger' } })
@@ -392,12 +226,6 @@ function onPaletteRun(item: PaletteItem) {
   }
   item.run?.()
 }
-
-// 切路由就收起抽屉（窄屏）
-watch(
-  () => route.path,
-  () => closeDrawer(),
-)
 
 function refreshPage() {
   router.go(0)
@@ -544,140 +372,80 @@ async function copyMagicUrl() {
 }
 
 const initial = computed(() => (auth.admin?.username || 'A').charAt(0).toUpperCase())
-/** 品牌标：站点名首字（设计稿的字母块形态）；有 Logo 时用 Logo 图 */
+/** 品牌球：站点名首字（定稿的字母块形态）；有 Logo 时用 Logo 图 */
 const brandInitial = computed(() => (siteName() || 'A').charAt(0).toUpperCase())
 
-/**
- * 当前项滚入视野：侧栏分组多、当前页可能在可视区之下；只在必要时滚
- * （block: 'nearest'），本来就看得见的项不动。
- */
-function scrollActiveIntoView() {
-  nextTick(() => {
-    document.querySelector('.sd-navlink.active')?.scrollIntoView({ block: 'nearest' })
-  })
-}
+// 标签条要用到壳的动作（⌘K / 外观）与真实计数：一处出口，不各写一份
+provide('bxShell', {
+  openPalette,
+  toggleTheme,
+  isDarkTheme,
+  hubCounts,
+  ticketsPluginEnabled,
+})
+
+// 切路由就把命令面板收起来（面板自己也会在选中后关，这里兜住深链跳转）
+watch(
+  () => route.path,
+  () => { paletteOpen.value = false },
+)
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
-  if (typeof window !== 'undefined' && window.matchMedia) {
-    drawerMql = window.matchMedia('(max-width: 650px)')
-    isDrawerWidth.value = drawerMql.matches
-    drawerMql.addEventListener('change', onDrawerMqlChange)
-  }
   // 插件入口显隐（工单）：状态接口失败时 fetchPluginStates 回落空表、
   // 缺失即按启用处理，不会误藏
-  void fetchPluginStates().then((states) => {
-    const s = states['aetrix.tickets']
-    if (s) ticketsPluginEnabled.value = s.enabled
-  })
-  // 队列角标：四项计数合计，取不到就不显示
-  void loadQueueCount()
+  void ensureTicketsPluginState()
+  // 中心角标：真实待办计数，取不到就不显示
+  void loadHubCounts()
   // 服信息（单服：各页作用域都取这唯一一个服）；失败不阻断后台
   realm.load().catch(() => undefined)
-  // 管理员身份已由路由守卫里的 auth.ensureSession() 向 /auth/me 核对过（一次页面加载一次），
-  // 这里不再重复请求一遍
-  scrollActiveIntoView()
+  // 管理员身份已由路由守卫里的 auth.ensureSession() 向 /auth/me 核对过（一次页面加载一次）
 })
-
-watch(() => route.path, () => scrollActiveIntoView())
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
-  drawerMql?.removeEventListener('change', onDrawerMqlChange)
-  document.body.style.overflow = ''
 })
 </script>
 
 <template>
-  <div class="sd-shell admin-layout" :class="{ 'menu-open': drawerOpen }">
-    <!-- 侧边栏：宽屏常驻，≤650px 变抽屉 -->
-    <aside
-      ref="sidebarRef"
-      class="sd-aside"
-      :role="isDrawerWidth ? 'dialog' : undefined"
-      :aria-modal="isDrawerWidth ? 'true' : undefined"
-      aria-label="管理导航"
-    >
-      <!-- 品牌区：字母块 / Logo + 站名 + OPERATIONS CONSOLE -->
-      <div class="sd-brand">
-        <RouterLink to="/" class="sd-brand" style="padding: 0; text-decoration: none" @click="closeDrawer">
-          <span class="sd-brandmark">
-            <img v-if="branding.logo_url" :src="branding.logo_url" :alt="branding.site_name" />
-            <template v-else>{{ brandInitial }}</template>
-          </span>
-          <span class="sd-brand-text">
-            <span class="sd-brandname">{{ siteName() }}</span>
-            <span class="sd-brandmeta" style="display: block">OPERATIONS CONSOLE</span>
-          </span>
+  <div class="bx-app">
+    <!-- 左侧悬浮图标坞：品牌球 / 五中心胶囊坞 / 管理员胶囊 -->
+    <aside class="bx-dock" aria-label="管理导航">
+      <RouterLink to="/" class="bx-orb" :title="siteName()" :aria-label="`${siteName()} 运营总览`">
+        <img v-if="branding.logo_url" :src="branding.logo_url" :alt="branding.site_name" />
+        <template v-else>{{ brandInitial }}</template>
+      </RouterLink>
+
+      <nav class="bx-dock-pill" aria-label="五大工作中心">
+        <!-- 五个中心就是全部导航：子页面在页面顶部的标签条里 -->
+        <RouterLink
+          v-for="hub in ADMIN_HUBS"
+          :key="hub.id"
+          :to="defaultRouteOf(hub)"
+          class="bx-dock-btn"
+          :class="{ active: activeHub.id === hub.id }"
+          :aria-current="activeHub.id === hub.id ? 'page' : undefined"
+          :aria-label="hub.title"
+          :title="`${hub.title} · ${hub.en}`"
+        >
+          <component :is="hub.icon" />
+          <span
+            v-if="badgeOf(hub) != null"
+            class="bx-dock-badge"
+            :class="badgeTone(hub)"
+          >{{ badgeText(badgeOf(hub) as number) }}</span>
         </RouterLink>
-        <button class="sd-close-nav" aria-label="关闭导航" @click="closeDrawer">
-          <X :size="16" />
-        </button>
-      </div>
-
-      <nav aria-label="后台页面">
-        <!-- 顶部两直达 -->
-        <div class="sd-nav">
-          <RouterLink
-            v-for="item in navItems(directItems)"
-            :key="item.path"
-            :to="item.to ?? item.path"
-            class="sd-navlink"
-            :class="{ active: isItemActive(item) }"
-            :aria-current="isItemActive(item) ? 'page' : undefined"
-            @click="closeDrawer"
-          >
-            <span class="sd-ico"><component :is="item.icon" /></span>
-            <span class="sd-navlabel">{{ item.label }}</span>
-            <span v-if="item.badge && queueCount != null" class="sd-badge-num">{{ queueCount }}</span>
-          </RouterLink>
-        </div>
-
-        <!-- 可折叠分组（默认展开，+/− 切换） -->
-        <section v-for="group in navGroups" :key="group.title" class="sd-group">
-          <button
-            type="button"
-            class="sd-group-head"
-            :aria-expanded="isGroupOpen(group)"
-            @click="toggleGroup(group)"
-          >
-            <span>{{ group.title }}</span>
-            <span class="sd-group-sign">{{ isGroupOpen(group) ? '−' : '+' }}</span>
-          </button>
-          <div v-show="isGroupOpen(group)" class="sd-nav">
-            <RouterLink
-              v-for="item in navItems(group.items)"
-              :key="item.to ?? item.path"
-              :to="item.to ?? item.path"
-              class="sd-navlink"
-              :class="{ active: isItemActive(item) }"
-              :aria-current="isItemActive(item) ? 'page' : undefined"
-              @click="closeDrawer"
-            >
-              <span class="sd-ico"><component :is="item.icon" /></span>
-              <span class="sd-navlabel">{{ item.label }}</span>
-              <span v-if="item.superOnly && !isSuper" class="sd-super-lock" :title="SUPER_ONLY_HINT">
-                <Lock />
-              </span>
-            </RouterLink>
-          </div>
-        </section>
       </nav>
 
-      <!-- 管理员卡贴底：点开是账号菜单（改密 / 免登 / 回前台 / 退出）。
-           贴底的 margin-top:auto 挂在下拉包裹层上（.sd-admin-dropdown）：
-           aside 是 flex 列，真正的 flex 子元素是包裹层而非卡片本身 -->
-      <el-dropdown class="sd-admin-dropdown" trigger="click" @command="onAdminCommand">
-        <div class="sd-admin-card" role="button" tabindex="0" :title="`${auth.admin?.username || '管理员'} · 账号菜单`">
-          <span class="sd-avatar">{{ initial }}</span>
-          <span style="min-width: 0">
-            <span class="sd-admin-name" style="display: block">{{ auth.admin?.username || '管理员' }}</span>
-            <span class="sd-admin-role" style="display: block">{{ roleLabel }}</span>
-          </span>
-        </div>
+      <!-- 管理员胶囊贴底：点开是账号菜单（改密 / 免登 / 回前台 / 退出） -->
+      <el-dropdown trigger="click" placement="top-start" @command="onAdminCommand">
+        <button type="button" class="bx-userpill" :title="`${auth.admin?.username || '管理员'} · 账号菜单`">
+          {{ initial }}
+        </button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item command="password">
+            <el-dropdown-item disabled>{{ auth.admin?.username || '管理员' }} · {{ roleLabel }}</el-dropdown-item>
+            <el-dropdown-item command="password" divided>
               <KeyRound :size="15" style="margin-right: 8px" />修改密码
             </el-dropdown-item>
             <el-dropdown-item command="magic">
@@ -697,38 +465,10 @@ onUnmounted(() => {
       </el-dropdown>
     </aside>
 
-    <!-- 抽屉遮罩（≤650px 点它关闭） -->
-    <button v-if="drawerOpen" class="sd-shade" aria-label="关闭菜单" @click="closeDrawer" />
-
-    <!-- 主区域 -->
-    <div class="sd-main">
-      <header class="sd-topbar">
-        <div class="sd-crumb">
-          <button class="sd-iconbtn sd-mobile-toggle" aria-label="打开导航菜单" @click="drawerOpen = true">
-            <Menu />
-          </button>
-          <span>工作台　/　<strong>{{ pageTitle }}</strong></span>
-        </div>
-        <div class="sd-top-actions">
-          <!-- 命令搜索：点开既有命令面板（⌘K / Ctrl+K 同效） -->
-          <button
-            class="sd-kbd"
-            title="命令搜索（⌘K / Ctrl+K）"
-            aria-label="命令搜索"
-            @click="paletteOpen = true; closeDrawer()"
-          >
-            <span>⌘ K</span>
-            <span>搜索页面或操作</span>
-          </button>
-        </div>
-      </header>
-
-      <main class="sd-content admin-content">
-        <div class="sd-wrap">
-          <RouterView />
-        </div>
-      </main>
-    </div>
+    <!-- 主舞台：顶部胶囊标签条 + 当前子页 -->
+    <main class="bx-shell">
+      <HubWorkspace />
+    </main>
 
     <CommandPalette
       v-model="paletteOpen"

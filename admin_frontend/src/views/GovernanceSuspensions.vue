@@ -181,7 +181,7 @@ async function submitCreate() {
 <template>
   <div>
     <PageHeader
-      eyebrow="内容"
+      eyebrow="用户与风控"
       title="治理停权"
       description="停权只冻结举报与复核投票权限，不扣经验、不降级、不影响播放与求片。终审驳回累计达标的举报人会被系统自动停权。"
     >

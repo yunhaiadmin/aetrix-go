@@ -77,48 +77,80 @@ const activeTab = computed<LogsTab>({
 </template>
 
 <style scoped>
-.tab-bar {
+/* 页内视图切换（Bento 定稿的 sub-seg）：两块胶囊装在一条浅槽里，
+   当前块是抬升面；提示只在选中的块里出现，不抢标题。 */
+.logs-shell {
+  position: relative;
+  height: 100%;
+  gap: 0;
+}
+/* 日志子页吃掉剩余高度：卡片在定稿里是撑满的 */
+.logs-shell .tab-panel {
+  flex: 1;
+  min-height: 0;
   display: flex;
+  flex-direction: column;
+}
+
+.tab-bar {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-end;
   gap: 4px;
-  border-bottom: 1px solid var(--au-border);
+  padding: 4px;
+  margin-top: 0;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: var(--bx-card);
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
+.tab-bar::-webkit-scrollbar { display: none; }
+
 .tab-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  flex-shrink: 0;
-  padding: 10px 18px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: none;
+  padding: 6px 13px;
   background: none;
   border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--au-text-2);
+  border-radius: 999px;
+  color: var(--bx-text-2);
   font: inherit;
-  font-size: var(--ax-fs-body);
-  font-weight: 500;
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 600;
   cursor: pointer;
-  margin-bottom: -1px;
-  transition: color var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease);
+  white-space: nowrap;
+  transition: color 160ms ease, background 160ms ease;
 }
-.tab-btn:hover { color: var(--au-text); }
-.tab-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: -2px; }
+.tab-btn:hover { color: var(--bx-text-1); }
+.tab-btn:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 1px; }
 .tab-btn.active {
-  color: var(--au-primary);
-  border-bottom-color: var(--au-primary);
+  color: var(--bx-text-1);
+  font-weight: 700;
+  background: var(--bx-card-hi);
+  box-shadow: inset 0 0 0 1px var(--bx-line);
 }
 .tab-hint {
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
+  display: none;
+  font-size: var(--ax-fs-micro);
+  color: var(--bx-text-3);
   font-weight: 400;
   white-space: nowrap;
 }
-.tab-btn.active .tab-hint { color: var(--au-primary); }
+.tab-btn.active .tab-hint { display: inline; }
 .tab-panel { min-width: 0; }
 
 @media (max-width: 640px) {
-  .tab-btn { padding: 8px 12px; font-size: var(--ax-fs-caption); }
-  .tab-hint { font-size: var(--ax-fs-micro); }
+  .tab-bar { position: static; align-self: flex-start; margin-bottom: 10px; justify-content: center; }
+  .logs-shell { height: auto; }
+  .logs-shell .tab-panel { flex: none; display: block; }
+  .tab-hint { display: none; }
 }
 </style>
