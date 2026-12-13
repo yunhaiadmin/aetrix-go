@@ -12,9 +12,9 @@
  * 页签集合是片库面自己的导航（与全局 PanelTabbar 的五项主导航不是同一套，
  * 片库面路由下 App.vue 不再渲染 PanelTabbar，避免双坞并存）。
  */
-import { computed, defineComponent, h, ref } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Calendar, Clapperboard, Heart, Search } from 'lucide-vue-next'
+import { CalendarDays, Heart, LayoutGrid, Search } from 'lucide-vue-next'
 import StreamGuessRow from './StreamGuessRow.vue'
 import { useGuessRecommendations } from '@/composables/useGuessRecommendations'
 
@@ -46,6 +46,8 @@ const AetrixMark = defineComponent({
         [
           h('path', { d: 'M4.5 19.5 12 4l7.5 15.5' }),
           h('path', { d: 'M7.6 14.5h8.8' }),
+          /* 站标点缀三角（借鉴友站站标右上品红小三角形态，图形自有） */
+          h('path', { d: 'M16.8 3.2l4.4 2.6-4.4 2.6z', fill: '#e91e63', stroke: 'none' }),
         ],
       )
   },
@@ -56,8 +58,8 @@ const AetrixMark = defineComponent({
    旧深链 /library/movies、/library/series 路由原样保留可达。 */
 const TABS = [
   { label: '首页', to: '/library', icon: AetrixMark },
-  { label: '追新', to: '/library/calendar', icon: Calendar },
-  { label: '片库', to: '/library/movies', icon: Clapperboard },
+  { label: '追新', to: '/library/calendar', icon: CalendarDays },
+  { label: '片库', to: '/library/movies', icon: LayoutGrid },
   { label: '收藏', to: '/favorites', icon: Heart },
 ] as const
 
@@ -71,6 +73,30 @@ const activeIndex = computed(() => {
 })
 
 /* 详情/搜索页不属于任何页签时滑块回首页位（与顶栏口径一致） */
+
+/* 滚动收起（友站录屏 f111–f116：下滚底栏收成站标圆钮＋搜索圆钮，
+   回滚恢复；停留是否自动恢复录屏未演清，推定只靠回滚/点按恢复） */
+const collapsed = ref(false)
+let lastY = 0
+let accum = 0
+function onScroll() {
+  const y = window.scrollY
+  const dy = y - lastY
+  lastY = y
+  if (y < 80) { collapsed.value = false; accum = 0; return }
+  accum = Math.sign(dy) === Math.sign(accum) ? accum + dy : dy
+  if (accum > 60) collapsed.value = true
+  else if (accum < -24) collapsed.value = false
+}
+onMounted(() => {
+  lastY = window.scrollY
+  window.addEventListener('scroll', onScroll, { passive: true })
+})
+onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
+watch(() => route.path, () => { collapsed.value = false; accum = 0 })
+function onTabClick(e: MouseEvent) {
+  if (collapsed.value) { e.preventDefault(); collapsed.value = false; accum = 0 }
+}
 
 /* ---------- 白色搜索弹窗（仅手机版，批 C 参考站形态） ---------- */
 const searchOpen = ref(false)
@@ -89,7 +115,7 @@ function submitSearch() {
 </script>
 
 <template>
-  <nav class="sbn" aria-label="片库导航（手机）">
+  <nav class="sbn" :class="{ 'sbn--collapsed': collapsed }" aria-label="片库导航（手机）">
     <div class="sbn-main">
       <span
         class="sbn-slider"
@@ -103,8 +129,9 @@ function submitSearch() {
         class="sbn-tab"
         :class="{ 'sbn-tab--on': i === activeIndex }"
         :aria-current="i === activeIndex ? 'page' : undefined"
+        @click="onTabClick"
       >
-        <component :is="tab.icon" :size="22" :stroke-width="i === activeIndex ? 2.2 : 1.8" />
+        <component :is="tab.icon" :size="22" :stroke-width="i === activeIndex ? 2.2 : 2" />
         <span class="sbn-tab__label">{{ tab.label }}</span>
       </RouterLink>
     </div>
@@ -153,7 +180,7 @@ function submitSearch() {
   .sbn {
     display: flex;
     align-items: flex-end;
-    gap: 10px; /* 两块之间 gap-2.5 ≈ 10px */
+    gap: 12px; /* 友站帧量：胶囊与搜索圆间距约 12px（不重叠） */
     position: fixed;
     left: 12px;
     right: 12px;
@@ -166,7 +193,9 @@ function submitSearch() {
 .sbn-main,
 .sbn-search-block {
   border-radius: 28px;
-  background: rgba(255, 255, 255, 0.95);
+  height: 56px; /* 友站帧量胶囊/搜索圆高约 55px */
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.97);
   border: 1px solid rgba(17, 17, 17, 0.08);
   backdrop-filter: blur(24px) saturate(160%);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
@@ -177,6 +206,21 @@ function submitSearch() {
   flex: 1;
   display: flex;
   padding: 4px; /* 内 p-1 */
+  overflow: hidden;
+  transition: flex-grow 0.45s var(--ax-ease-pop);
+}
+/* 收起态：主胶囊缩成站标圆（56px），只留首页站标，搜索圆留在右侧 */
+.sbn--collapsed {
+  justify-content: space-between;
+}
+.sbn--collapsed .sbn-main {
+  flex: 0 0 56px;
+  border-radius: 50%;
+}
+.sbn--collapsed .sbn-slider,
+.sbn--collapsed .sbn-tab:not(:first-of-type),
+.sbn--collapsed .sbn-tab__label {
+  display: none;
 }
 /* 激活滑块：宽 25%（4 页签）、滑动跟随；白胶囊上的选中片为浅灰玻璃
    （原浅色 rgba(17,17,17,0.08) 平灰口径），配 --ax-s-slider-shadow 内高光 */
@@ -187,8 +231,7 @@ function submitSearch() {
   left: 4px;
   width: calc((100% - 8px) / 4);
   border-radius: 24px;
-  background: rgba(17, 17, 17, 0.08);
-  box-shadow: var(--ax-s-slider-shadow);
+  background: #ffdaef; /* 友站选中粉椭圆，帧采样 #FFDAEF */
   /* 滑动时长（2026-12-04 晚实测对齐）：选中胶囊点按后约 0.63s
      内滑动到位（上界），由 0.28s 收正至 0.6s */
   transition: transform 0.6s var(--ax-ease-pop);
@@ -201,11 +244,12 @@ function submitSearch() {
   align-items: center;
   justify-content: center;
   gap: 2px; /* gap-0.5 */
-  padding: 6px 0; /* py-1.5 */
+  padding: 3px 0;
   /* 白胶囊上的文字：未激活深灰、激活近黑（批 A Check，底改白后原主题文字色不可见） */
-  color: #6b7280;
+  color: #3f3d46; /* 友站未选中近黑（非中灰） */
   text-decoration: none;
-  font-size: 11px;
+  font-size: 13px; /* 友站帧量标签约 13px */
+  line-height: 16px;
   font-weight: var(--ax-fw-medium);
   /* 按压微反馈（2026-12-04 学习规格）：全站按压令牌 0.97 / micro
      0.15s；用独立 scale 属性，不干扰滑块 transform */
@@ -215,7 +259,23 @@ function submitSearch() {
   scale: var(--ax-press-scale);
 }
 .sbn-tab--on {
-  color: #111111;
+  color: #c2186b; /* 友站选中品红字/图标 */
+}
+/* 深色态（友站 f001：深紫黑胶囊 #1D182C、选中暗红椭圆、白字） */
+.stream-scope[data-stream-theme="dark"] .sbn-main,
+.stream-scope[data-stream-theme="dark"] .sbn-search-block {
+  background: rgba(29, 24, 44, 0.94);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.stream-scope[data-stream-theme="dark"] .sbn-slider {
+  background: #451a38;
+}
+.stream-scope[data-stream-theme="dark"] .sbn-tab {
+  color: #b8b4c8;
+}
+.stream-scope[data-stream-theme="dark"] .sbn-tab--on,
+.stream-scope[data-stream-theme="dark"] .sbn-search-btn {
+  color: #ffffff;
 }
 .sbn-search-block {
   flex: none;
@@ -223,12 +283,11 @@ function submitSearch() {
   align-items: center;
   justify-content: center;
   /* 块体 = 56×56 按钮 + 1px 边框一圈 = 58×58，不被容器拉伸 */
-  width: 58px;
-  height: 58px;
+  width: 56px;
 }
 .sbn-search-btn {
-  width: 56px;
-  height: 56px;
+  width: 54px;
+  height: 54px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -304,7 +363,8 @@ function submitSearch() {
   color: #6f6a5e;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sbn-slider {
+  .sbn-slider,
+  .sbn-main {
     transition: none;
   }
 }
