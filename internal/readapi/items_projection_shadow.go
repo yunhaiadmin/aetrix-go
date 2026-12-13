@@ -1,0 +1,429 @@
+package readapi
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+)
+
+// 本文件是投影程序 C1 的影子对拍（只观测、不切读路径）：
+// 普通分支命中 C 家族形态（纯 C / 带 provider 过滤 / 带用户态
+// 过滤）时，异步按投影表
+// emby_movie_series_sort_projection 复算一遍代表 id 全序列，
+// 与 live 序列逐字比对，只记结构化日志（"items projection
+// shadow"），响应恒为 live 结果。C2 读路径切换以对拍数据
+// （采样量、差异数、门控原因分布）为据。
+//
+// 投影存全部成员行（见 itemproj/movieseries.go）：近 C 变体
+// 先过滤后去重，复算 SQL 与 live 同序——先按形态过滤成员行
+// （货架门/provider/用户态），再按 dedup_key 以选主三标记
+// 选主，最后 sort_name ASC, item_id ASC（NULL sort_name 按
+// PG 缺省 NULLS LAST，与 live 逐字一致）。
+//
+// 门控与未来 C2 读法同口径（任一不过记 gate 原因、不比对）：
+// 白名单覆盖状态表全部库、状态新鲜（projMaxStaleSec 内）、
+// 逐库计数对齐且投影无状态表外的库、merge_same 构建模式与
+// 库表当前值一致（开关拨动后下一轮重建前回落）、库外无活
+// movie/series 候选（library_id 为空或落在状态表外——live
+// 全库形态含禁用库条目，投影只含启用非虚拟库）。货架门模式
+// 不设门：
+// has_identity 随行落库，复算按请求当刻的有效模式过滤
+// （provider 等值过滤关门，与 live 同口径）。
+
+// msShadowShape 是 C 家族形态判定的输入（已解析的请求维度，
+// 与 itemsShapeInput 同源字段）。
+type msShadowShape struct {
+	hasParent     bool
+	explicitTypes bool
+	mappedTypes   []string
+	recursive     bool
+	sortBy        []string
+	desc          bool
+	search        string
+	hasIDs        bool
+	facet         bool
+	exclude       bool
+	scoped        bool
+	dynamic       bool
+	provider      bool // 可映射 provider 等值过滤或 HasAnyProviderId=true
+	userFilter    bool // 任一 Filters/Is* 用户态过滤在位
+}
+
+// msShadowVariant 判定请求是否属 C 家族并给出变体名：
+// 类型集恰为 {movie,series}（显式拼写顺序不限，或无
+// Recursive 无显式类型的缺省拼写）、单键 SortName 升序、
+// 无 ParentId/搜索/Id 集/facet/排除类型/动态库、不限范围；
+// provider 与用户态过滤可有可无（两者都在时变体名为
+// provider+userfilter，复算口径同样覆盖）。
+func msShadowVariant(in msShadowShape) (string, bool) {
+	if in.hasParent || in.desc || in.search != "" || in.hasIDs ||
+		in.facet || in.exclude || in.scoped || in.dynamic {
+		return "", false
+	}
+	if len(in.sortBy) != 1 || strings.TrimSpace(in.sortBy[0]) != "SortName" {
+		return "", false
+	}
+	if in.explicitTypes {
+		set := map[string]bool{}
+		for _, t := range in.mappedTypes {
+			set[strings.ToLower(strings.TrimSpace(t))] = true
+		}
+		if len(set) != 2 || !set["movie"] || !set["series"] {
+			return "", false
+		}
+	} else if in.recursive {
+		return "", false
+	}
+	switch {
+	case in.provider && in.userFilter:
+		return "provider+userfilter", true
+	case in.provider:
+		return "provider", true
+	case in.userFilter:
+		return "userfilter", true
+	default:
+		return "pure", true
+	}
+}
+
+// providerCond 是一条可映射的 AnyProviderIdEquals 过滤
+// （col 只取 tmdb_id/imdb_id/tvdb_id 三列之一）。
+type providerCond struct {
+	col string
+	val string
+}
+
+// msShadowParams 是一次对拍的全部输入。shelfEffective 是请求
+// 当刻货架门是否实际生效（gateShelf 且无 provider 等值
+// 过滤，与 queryItems 的 identity 子句挂载条件逐字一致）。
+type msShadowParams struct {
+	variant        string
+	userID         int64
+	filters        map[string]bool
+	prov           []providerCond
+	hasAnyProvider bool
+	shelfEffective bool
+	liveIDs        []int64
+}
+
+// msShadowResult 是一次对拍结论。Gate 非空表示门控未过、未
+// 比对（原因见文件头）；Gate 为空时 Match 是序列逐字比对
+// 结果，FirstDiff 是首个差异下标（-1 = 无差异），LiveID/
+// ProjID 是该下标两侧的 id（越界侧为 0）。
+type msShadowResult struct {
+	Gate      string
+	Match     bool
+	LiveN     int
+	ProjN     int
+	FirstDiff int
+	LiveID    int64
+	ProjID    int64
+	Ms        int64
+}
+
+// shadowMovieSeries 同步跑一次对拍（门控＋复算＋比对）。
+// 任何错误都收敛为 Gate 原因，不抛给调用方。
+func (s *Server) shadowMovieSeries(ctx context.Context, p msShadowParams) msShadowResult {
+	t0 := time.Now()
+	res := msShadowResult{LiveN: len(p.liveIDs), FirstDiff: -1}
+	defer func() { res.Ms = time.Since(t0).Milliseconds() }()
+
+	if len(s.projLibs) == 0 {
+		res.Gate = "whitelist"
+		return res
+	}
+	rows, err := s.store.pool.Query(ctx,
+		`SELECT library_id, computed_at, row_count, merge_same
+		 FROM emby_movie_series_projection_state`)
+	if err != nil {
+		res.Gate = "state_read"
+		return res
+	}
+	type stateRow struct {
+		computedAt time.Time
+		rowCount   int64
+		mergeSame  bool
+	}
+	states := map[int64]stateRow{}
+	for rows.Next() {
+		var libID int64
+		var st stateRow
+		if err := rows.Scan(&libID, &st.computedAt, &st.rowCount, &st.mergeSame); err != nil {
+			rows.Close()
+			res.Gate = "state_read"
+			return res
+		}
+		states[libID] = st
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		res.Gate = "state_read"
+		return res
+	}
+	if len(states) == 0 {
+		res.Gate = "state_empty"
+		return res
+	}
+	maxStale := s.projMaxStaleSec
+	if maxStale <= 0 {
+		maxStale = 900
+	}
+	counts := map[int64]int64{}
+	crows, err := s.store.pool.Query(ctx,
+		`SELECT library_id, count(*) FROM emby_movie_series_sort_projection GROUP BY library_id`)
+	if err != nil {
+		res.Gate = "count_read"
+		return res
+	}
+	for crows.Next() {
+		var libID, n int64
+		if err := crows.Scan(&libID, &n); err != nil {
+			crows.Close()
+			res.Gate = "count_read"
+			return res
+		}
+		counts[libID] = n
+	}
+	crows.Close()
+	if err := crows.Err(); err != nil {
+		res.Gate = "count_read"
+		return res
+	}
+	for libID, st := range states {
+		if !s.projLibs[libID] {
+			res.Gate = "whitelist"
+			return res
+		}
+		if nowWall().Sub(st.computedAt) > time.Duration(maxStale)*time.Second {
+			res.Gate = "stale"
+			return res
+		}
+		if counts[libID] != st.rowCount {
+			res.Gate = "count_mismatch"
+			return res
+		}
+	}
+	for libID := range counts {
+		if _, ok := states[libID]; !ok {
+			res.Gate = "count_mismatch"
+			return res
+		}
+	}
+	// merge_same 构建模式门：开关拨动后、工人下一轮重建前，
+	// 投影里的去重键还是旧模式的，记 merge_same_changed。
+	{
+		libIDs := make([]int64, 0, len(states))
+		for libID := range states {
+			libIDs = append(libIDs, libID)
+		}
+		lrows, err := s.store.pool.Query(ctx,
+			`SELECT id, merge_same FROM emby_libraries WHERE id = ANY($1)`, libIDs)
+		if err != nil {
+			res.Gate = "state_read"
+			return res
+		}
+		seen := map[int64]bool{}
+		for lrows.Next() {
+			var libID int64
+			var mergeSame *bool
+			if err := lrows.Scan(&libID, &mergeSame); err != nil {
+				lrows.Close()
+				res.Gate = "state_read"
+				return res
+			}
+			seen[libID] = true
+			// merge_same 空按开（与工人/readapi 同口径）。
+			if (mergeSame == nil || *mergeSame) != states[libID].mergeSame {
+				lrows.Close()
+				res.Gate = "merge_same_changed"
+				return res
+			}
+		}
+		lrows.Close()
+		if err := lrows.Err(); err != nil {
+			res.Gate = "state_read"
+			return res
+		}
+		if len(seen) != len(states) {
+			res.Gate = "merge_same_changed"
+			return res
+		}
+	}
+	// 库外活候选探针：与 live 候选口径一致（未隐藏/未软删/
+	// 非占位/未合并；货架门按请求有效模式）。命中即投影
+	// 覆盖不全，记 outside、不比对（C2 同样回落 live）。
+	var outside bool
+	if err := s.store.pool.QueryRow(ctx,
+		`SELECT EXISTS(
+		   SELECT 1 FROM emby_items i
+		   WHERE (i.library_id IS NULL
+		          OR i.library_id NOT IN (SELECT library_id FROM emby_movie_series_projection_state))
+		     AND i.item_type IN ('movie','series')
+		     AND i.merged_into_id IS NULL AND i.is_hidden = false
+		     AND i.is_announced IS NOT TRUE
+		     AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE)
+		 )`, !p.shelfEffective).Scan(&outside); err != nil {
+		res.Gate = "outside_read"
+		return res
+	}
+	if outside {
+		res.Gate = "outside"
+		return res
+	}
+
+	projIDs, err := s.movieSeriesProjectionIDs(ctx, p)
+	if err != nil {
+		res.Gate = "query_error"
+		return res
+	}
+	res.ProjN = len(projIDs)
+	res.Match = true
+	n := len(p.liveIDs)
+	if len(projIDs) < n {
+		n = len(projIDs)
+	}
+	for i := 0; i < n; i++ {
+		if p.liveIDs[i] != projIDs[i] {
+			res.Match = false
+			res.FirstDiff = i
+			res.LiveID = p.liveIDs[i]
+			res.ProjID = projIDs[i]
+			return res
+		}
+	}
+	if len(p.liveIDs) != len(projIDs) {
+		res.Match = false
+		res.FirstDiff = n
+		if n < len(p.liveIDs) {
+			res.LiveID = p.liveIDs[n]
+		}
+		if n < len(projIDs) {
+			res.ProjID = projIDs[n]
+		}
+	}
+	return res
+}
+
+// movieSeriesProjectionIDs 按投影表复算 C 家族代表 id 全序列：
+// 先过滤成员行、再按 dedup_key 选主、最后 SortName 序。
+// 过滤口径与 queryItems 普通分支逐字一致。
+func (s *Server) movieSeriesProjectionIDs(ctx context.Context, p msShadowParams) ([]int64, error) {
+	b := &argBuilder{}
+	var conds []string
+	if p.shelfEffective {
+		conds = append(conds, "p.has_identity IS TRUE")
+	}
+	if len(p.prov) > 0 {
+		var ors []string
+		for _, pc := range p.prov {
+			ors = append(ors, "p."+pc.col+" = "+b.ph(pc.val))
+		}
+		conds = append(conds, "("+strings.Join(ors, " OR ")+")")
+	}
+	if p.hasAnyProvider {
+		conds = append(conds, "(p.tmdb_id IS NOT NULL OR p.imdb_id IS NOT NULL OR p.tvdb_id IS NOT NULL)")
+	}
+	join := ""
+	if p.filters["isfavorite"] || p.filters["isplayed"] ||
+		p.filters["isunplayed"] || p.filters["isresumable"] {
+		join = " LEFT JOIN emby_user_media_data u ON u.item_id = p.item_id AND u.user_id = " + b.ph(p.userID)
+		if p.filters["isfavorite"] {
+			conds = append(conds, "u.is_favorite = true")
+		}
+		if p.filters["isplayed"] {
+			conds = append(conds, "u.played = true")
+		}
+		if p.filters["isunplayed"] {
+			conds = append(conds, "(u.played = false OR u.played IS NULL)")
+		}
+		if p.filters["isresumable"] {
+			conds = append(conds, "u.playback_position_ticks > 0")
+		}
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	rows, err := s.store.pool.Query(ctx,
+		`SELECT w.item_id FROM (
+		   SELECT DISTINCT ON (p.dedup_key) p.item_id, p.sort_name
+		   FROM emby_movie_series_sort_projection p`+join+where+`
+		   ORDER BY p.dedup_key, p.has_poster DESC, p.has_tmdb DESC,
+		            p.has_overview DESC, p.item_id ASC
+		 ) w
+		 ORDER BY w.sort_name ASC, w.item_id ASC`, b.args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// maybeShadowMovieSeries 在普通分支命中 C 家族形态时异步
+// 派发一次对拍：有界并发（信号量满即丢弃本采样，绝不给
+// 主链路添堵）、脱离请求上下文（10 秒超时）、只记日志。
+// liveIDs/filters 在此复制，调用方后续修改不影响对拍。
+func (s *Server) maybeShadowMovieSeries(ctx context.Context, shape msShadowShape, p msShadowParams) {
+	if len(s.projLibs) == 0 {
+		return // 白名单清空即全关（含对拍），不记日志
+	}
+	variant, ok := msShadowVariant(shape)
+	if !ok {
+		return
+	}
+	p.variant = variant
+	p.liveIDs = append([]int64(nil), p.liveIDs...)
+	if p.filters != nil {
+		f := make(map[string]bool, len(p.filters))
+		for k, v := range p.filters {
+			f[k] = v
+		}
+		p.filters = f
+	}
+	p.prov = append([]providerCond(nil), p.prov...)
+	rid := httpx.RequestIDFromContext(ctx)
+	select {
+	case s.msShadowSem <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-s.msShadowSem }()
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res := s.shadowMovieSeries(cctx, p)
+		args := []any{
+			"variant", p.variant,
+			"match", res.Match,
+			"gate", res.Gate,
+			"live_n", res.LiveN,
+			"proj_n", res.ProjN,
+			"ms", res.Ms,
+		}
+		if res.FirstDiff >= 0 {
+			args = append(args,
+				"first_diff", res.FirstDiff,
+				"live_id", strconv.FormatInt(res.LiveID, 10),
+				"proj_id", strconv.FormatInt(res.ProjID, 10))
+		}
+		if rid != "" {
+			args = append(args, "request_id", rid)
+		}
+		if res.Gate == "" && !res.Match {
+			s.log.Warn("items projection shadow", args...)
+		} else {
+			s.log.Info("items projection shadow", args...)
+		}
+	}()
+}

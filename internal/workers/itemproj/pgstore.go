@@ -28,6 +28,9 @@ func (s *PgStore) Rebuild(ctx context.Context, shelfGate bool) (Stats, error) {
 	if err := ensureEpisodeTables(ctx, tx); err != nil {
 		return Stats{}, err
 	}
+	if err := ensureMovieSeriesTables(ctx, tx); err != nil {
+		return Stats{}, err
+	}
 
 	rows, err := tx.Query(ctx, `
 		SELECT id, merge_same FROM emby_libraries
@@ -163,12 +166,17 @@ func (s *PgStore) Rebuild(ctx context.Context, shelfGate bool) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
+	msUpdated, msDeleted, err := s.rebuildMovieSeries(ctx, tx, libIDs, libMergeSame, shelfGate, now)
+	if err != nil {
+		return Stats{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Stats{}, err
 	}
 	return Stats{
 		Libraries: len(libIDs), Updated: updated, Deleted: deleted,
 		EpisodesUpdated: epUpdated, EpisodesDeleted: epDeleted,
+		MovieSeriesUpdated: msUpdated, MovieSeriesDeleted: msDeleted,
 	}, nil
 }
 
@@ -415,4 +423,220 @@ func intPtrEqual(a, b *int) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+// movieSeriesTablesDDL 与 deploy/migrations/20261214_movie_series_
+// sort_projection.sql 逐字一致（幂等建表，存档与代码两处须同步）。
+const movieSeriesTablesDDL = `
+CREATE TABLE IF NOT EXISTS emby_movie_series_sort_projection (
+	item_id bigint PRIMARY KEY,
+	library_id bigint NOT NULL,
+	dedup_key text NOT NULL DEFAULT '',
+	item_type text NOT NULL,
+	sort_name text,
+	tmdb_id text,
+	imdb_id text,
+	tvdb_id text,
+	has_poster boolean NOT NULL DEFAULT false,
+	has_tmdb boolean NOT NULL DEFAULT false,
+	has_overview boolean NOT NULL DEFAULT false,
+	has_identity boolean NOT NULL DEFAULT false,
+	is_winner boolean NOT NULL DEFAULT false,
+	computed_at timestamp NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ms_sort_projection_order
+	ON emby_movie_series_sort_projection (sort_name, item_id);
+CREATE INDEX IF NOT EXISTS idx_ms_sort_projection_lib
+	ON emby_movie_series_sort_projection (library_id, sort_name, item_id);
+CREATE INDEX IF NOT EXISTS idx_ms_sort_projection_dedup
+	ON emby_movie_series_sort_projection (dedup_key);
+CREATE INDEX IF NOT EXISTS idx_ms_sort_projection_tmdb
+	ON emby_movie_series_sort_projection (tmdb_id) WHERE tmdb_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ms_sort_projection_imdb
+	ON emby_movie_series_sort_projection (imdb_id) WHERE imdb_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ms_sort_projection_tvdb
+	ON emby_movie_series_sort_projection (tvdb_id) WHERE tvdb_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS emby_movie_series_projection_state (
+	library_id bigint PRIMARY KEY,
+	computed_at timestamp NOT NULL,
+	row_count bigint NOT NULL DEFAULT 0,
+	winner_count bigint NOT NULL DEFAULT 0,
+	shelf_gate boolean NOT NULL DEFAULT true,
+	merge_same boolean NOT NULL DEFAULT true
+);`
+
+func ensureMovieSeriesTables(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, movieSeriesTablesDDL)
+	return err
+}
+
+// rebuildMovieSeries 在同一事务里增量重建 movie/series 全库
+// SortName 序投影（C1 写侧影子，只写不对读）：逐库取候选
+// （movie/series、未合并/未隐藏/未软删/非占位；货架门不在
+// 构建时过滤，has_identity 随行落库），算成员行与现存行做
+// 脏检查 diff（新增批量 CopyFrom、变更逐行更新、失效批量
+// 删），最后逐库刷新状态行（整轮时刻＋成员行数＋赢家数＋
+// 本轮货架门模式）。候选量级约 2.6 万窄行，首轮全量与后续
+// diff 都在同一事务里完成，失败整轮回滚、旧行原样保留。
+func (s *PgStore) rebuildMovieSeries(ctx context.Context, tx pgx.Tx, libIDs []int64, libMergeSame map[int64]bool, shelfGate bool, now time.Time) (updated, deleted int, err error) {
+	erows, err := tx.Query(ctx, `
+		SELECT item_id, library_id, dedup_key, item_type, sort_name,
+		       tmdb_id, imdb_id, tvdb_id, has_poster, has_tmdb,
+		       has_overview, has_identity, is_winner
+		FROM emby_movie_series_sort_projection`)
+	if err != nil {
+		return 0, 0, err
+	}
+	existing := map[int64]movieSeriesRow{}
+	for erows.Next() {
+		var r movieSeriesRow
+		if err := erows.Scan(&r.ItemID, &r.LibraryID, &r.DedupKey, &r.ItemType,
+			&r.SortName, &r.TmdbID, &r.ImdbID, &r.TvdbID, &r.HasPoster,
+			&r.HasTmdb, &r.HasOverview, &r.HasIdentity, &r.IsWinner); err != nil {
+			erows.Close()
+			return 0, 0, err
+		}
+		existing[r.ItemID] = r
+	}
+	erows.Close()
+	if err := erows.Err(); err != nil {
+		return 0, 0, err
+	}
+
+	newRows := map[int64]movieSeriesRow{}
+	libCounts := map[int64]int{}
+	libWinners := map[int64]int{}
+	for _, libID := range libIDs {
+		crows, err := tx.Query(ctx, `
+			SELECT id, item_type, name, production_year, sort_name,
+			       tmdb_id, imdb_id, tvdb_id, poster_path,
+			       primary_image_url,
+			       (overview IS NOT NULL AND overview ~ '\S') AS has_overview,
+			       COALESCE(has_identity, FALSE)
+			FROM emby_items
+			WHERE library_id = $1 AND item_type IN ('movie','series')
+			  AND merged_into_id IS NULL AND is_hidden = FALSE
+			  AND deleted_at IS NULL AND is_announced IS NOT TRUE
+			ORDER BY id ASC`, libID)
+		if err != nil {
+			return 0, 0, err
+		}
+		var cands []movieSeriesCand
+		for crows.Next() {
+			var c movieSeriesCand
+			var posterPath, primaryImageURL *string
+			if err := crows.Scan(&c.ID, &c.ItemType, &c.Name, &c.ProductionYear,
+				&c.SortName, &c.TmdbID, &c.ImdbID, &c.TvdbID, &posterPath,
+				&primaryImageURL, &c.HasOverview, &c.HasIdentity); err != nil {
+				crows.Close()
+				return 0, 0, err
+			}
+			c.LibraryID = libID
+			// 优选标记口径与 readapi candRow 逐字一致（见
+			// movieSeriesCand 注释）。
+			c.HasPoster = strPtrVal(posterPath) != "" || strPtrVal(primaryImageURL) != ""
+			c.HasTmdb = strings.TrimSpace(strPtrVal(c.TmdbID)) != ""
+			cands = append(cands, c)
+		}
+		crows.Close()
+		if err := crows.Err(); err != nil {
+			return 0, 0, err
+		}
+		rows := computeMovieSeriesRows(cands, libMergeSame[libID], shelfGate)
+		libCounts[libID] = len(rows)
+		for _, r := range rows {
+			if r.IsWinner {
+				libWinners[libID]++
+			}
+			newRows[r.ItemID] = r
+		}
+	}
+
+	// diff：新增 CopyFrom 分批、变更逐行更新、失效批量删。
+	var inserts []movieSeriesRow
+	for _, r := range newRows {
+		old, ok := existing[r.ItemID]
+		if !ok {
+			inserts = append(inserts, r)
+			continue
+		}
+		if !equalMovieSeriesRow(old, r) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE emby_movie_series_sort_projection
+				SET library_id = $2, dedup_key = $3, item_type = $4,
+				    sort_name = $5, tmdb_id = $6, imdb_id = $7,
+				    tvdb_id = $8, has_poster = $9, has_tmdb = $10,
+				    has_overview = $11, has_identity = $12,
+				    is_winner = $13, computed_at = $14
+				WHERE item_id = $1`,
+				r.ItemID, r.LibraryID, r.DedupKey, r.ItemType, r.SortName,
+				r.TmdbID, r.ImdbID, r.TvdbID, r.HasPoster, r.HasTmdb,
+				r.HasOverview, r.HasIdentity, r.IsWinner, now); err != nil {
+				return 0, 0, err
+			}
+			updated++
+		}
+	}
+	if len(inserts) > 0 {
+		sort.Slice(inserts, func(i, j int) bool { return inserts[i].ItemID < inserts[j].ItemID })
+		src := pgx.CopyFromSlice(len(inserts), func(i int) ([]any, error) {
+			r := inserts[i]
+			return []any{r.ItemID, r.LibraryID, r.DedupKey, r.ItemType,
+				r.SortName, r.TmdbID, r.ImdbID, r.TvdbID, r.HasPoster,
+				r.HasTmdb, r.HasOverview, r.HasIdentity, r.IsWinner, now}, nil
+		})
+		if _, err := tx.CopyFrom(ctx,
+			pgx.Identifier{"emby_movie_series_sort_projection"},
+			[]string{"item_id", "library_id", "dedup_key", "item_type",
+				"sort_name", "tmdb_id", "imdb_id", "tvdb_id", "has_poster",
+				"has_tmdb", "has_overview", "has_identity", "is_winner",
+				"computed_at"}, src); err != nil {
+			return 0, 0, err
+		}
+		updated += len(inserts)
+	}
+	var delIDs []int64
+	for itemID := range existing {
+		if _, ok := newRows[itemID]; !ok {
+			delIDs = append(delIDs, itemID)
+		}
+	}
+	if len(delIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM emby_movie_series_sort_projection WHERE item_id = ANY($1)`, delIDs); err != nil {
+			return 0, 0, err
+		}
+		deleted = len(delIDs)
+	}
+
+	// 状态行：目标库逐库 upsert（整轮时刻＋成员数＋赢家数＋
+	// 货架门/merge_same 构建模式）；非目标库的旧状态行删掉，
+	// 避免读侧误判新鲜。
+	for _, libID := range libIDs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO emby_movie_series_projection_state
+			  (library_id, computed_at, row_count, winner_count, shelf_gate, merge_same)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (library_id) DO UPDATE
+			SET computed_at = EXCLUDED.computed_at,
+			    row_count = EXCLUDED.row_count,
+			    winner_count = EXCLUDED.winner_count,
+			    shelf_gate = EXCLUDED.shelf_gate,
+			    merge_same = EXCLUDED.merge_same`,
+			libID, now, libCounts[libID], libWinners[libID], shelfGate, libMergeSame[libID]); err != nil {
+			return 0, 0, err
+		}
+	}
+	if len(libIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM emby_movie_series_projection_state
+			WHERE library_id <> ALL($1)`, libIDs); err != nil {
+			return 0, 0, err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `DELETE FROM emby_movie_series_projection_state`); err != nil {
+			return 0, 0, err
+		}
+	}
+	return updated, deleted, nil
 }

@@ -20,6 +20,13 @@
 // 读法分页。与 emby_item_sort_projection 分表是刻意的兼容
 // 隔离：biz 的覆盖计数查询不带类型过滤，episode 行进同表会
 // 令 biz 投影路径恒回落。
+//
+// movie/series 扩展（2026-12-14 投影程序 C1）：同一轮重建里
+// 另行维护 emby_movie_series_sort_projection（见 movieseries.go
+// 与 deploy/migrations/20261214_movie_series_sort_projection.sql）
+// ——全库 movie/series SortName 序的成员行物化，覆盖纯 C 与
+// 近 C 变体（provider/用户态过滤）；C1 只写影子＋readapi
+// 影子对拍，不切读路径。
 package itemproj
 
 import (
@@ -40,8 +47,9 @@ type Config struct {
 	MaxStaleSec int  // ITEM_SORT_PROJECTION_MAX_STALE_SEC，默认 900，钳 60-86400
 	// ShelfGate 是 IDENTITY_SHELF_GATE（默认开，与 readapi 同键
 	// 同口径）：剧集投影的候选集按此模式构建，模式随状态行落库，
-	// readapi 只在与自身模式一致时才用投影。movie/series 投影
-	// 不受此开关影响（biz 读法本身不带货架门）。
+	// readapi 只在与自身模式一致时才用投影。movie/series 成员
+	// 投影不按此开关过滤候选（has_identity 随行落库），只用它
+	// 算 is_winner 与状态行模式；biz 的 item 投影不受影响。
 	ShelfGate bool
 }
 
@@ -62,6 +70,10 @@ type Stats struct {
 	Deleted         int
 	EpisodesUpdated int // 剧集投影本轮新增+更新行数
 	EpisodesDeleted int // 剧集投影本轮删除行数
+	// MovieSeriesUpdated/Deleted 是 movie/series 成员投影
+	// （C1 写侧影子）本轮新增+更新 / 删除行数。
+	MovieSeriesUpdated int
+	MovieSeriesDeleted int
 }
 
 // LiveItem 是一条活条目（重建输入）。
@@ -155,8 +167,11 @@ func (r *Runner) RunBatch(ctx context.Context) (Stats, error) {
 	r.counters.Add("deleted", int64(stats.Deleted))
 	r.counters.Add("episodes_updated", int64(stats.EpisodesUpdated))
 	r.counters.Add("episodes_deleted", int64(stats.EpisodesDeleted))
+	r.counters.Add("movie_series_updated", int64(stats.MovieSeriesUpdated))
+	r.counters.Add("movie_series_deleted", int64(stats.MovieSeriesDeleted))
 	r.log.Info("item sort projection round",
 		"libraries", stats.Libraries, "updated", stats.Updated, "deleted", stats.Deleted,
-		"episodes_updated", stats.EpisodesUpdated, "episodes_deleted", stats.EpisodesDeleted)
+		"episodes_updated", stats.EpisodesUpdated, "episodes_deleted", stats.EpisodesDeleted,
+		"movie_series_updated", stats.MovieSeriesUpdated, "movie_series_deleted", stats.MovieSeriesDeleted)
 	return stats, nil
 }
