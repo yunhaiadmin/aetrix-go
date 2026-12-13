@@ -1024,10 +1024,9 @@ function retryCategories() {
   display: none;
 }
 @media (max-width: 767px) {
-  /* 批 A Check：列间距 12→6、行间距 22→6（海报到下一海报约 69→约 47；
-     参考称行间距 40，但参考自家 20px 标题＋16px 元数据本身就需要 ≥45px
-     标题区，40 与其自家字号不自洽，故不硬凑，47 已是本字号下的下限） */
-  .lb-grid { grid-template-columns: repeat(3, 1fr); gap: 6px 6px; }
+  /* 裸图网格卡（2026-12-13 录屏帧实测换算 390 宽：列间距约 8、
+     元信息底→下一行海报顶约 22；卡内已无白框底垫，行距全走 gap） */
+  .lb-grid { grid-template-columns: repeat(3, 1fr); gap: 22px 8px; }
   /* H1 收小（2026-11-15 逐帧量测 f052/f054：友站「剧集/电影」约 30–32px，
      此前 40px 大一号）；分类胶囊高按 f054 实测约 35 收至 36 */
   .lb-h1 { font-size: 32px; }
