@@ -377,7 +377,19 @@ func (m *seekCenterModule) hAdminList(ctx context.Context, req *plugins.Request)
 				realm = &n
 			}
 		}
-		out, herr := m.handlers().AdminList(ctx, realm, queryPtr(req, "order"))
+		var limit, offset int64
+		if v := queryPtr(req, "limit"); v != nil {
+			if n, ok := plugins.PyInt(*v); ok {
+				limit = n
+			}
+		}
+		if v := queryPtr(req, "offset"); v != nil {
+			if n, ok := plugins.PyInt(*v); ok {
+				offset = n
+			}
+		}
+		out, herr := m.handlers().AdminList(ctx, realm,
+			queryPtr(req, "order"), queryPtr(req, "status_filter"), limit, offset)
 		return seekGuard(out, herr)
 	})
 }

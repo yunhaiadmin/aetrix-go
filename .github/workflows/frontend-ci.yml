@@ -110,6 +110,14 @@ jobs:
       - name: 网页播放器 EA 鉴权契约检查（漏带 Emby token 必 401）
         run: python3 scripts/check_web_player_emby_auth.py
 
+      # 纯文本契约检查：总览就地批处理的防重锁必须在确认框之前上、
+      # 处理中禁关抽屉、busy 点击必须有提示、四类待办必须能加载
+      # 下一批（不许假清空）、求片必须传 status_filter、放映带必须
+      # 轻量轮询且场数走真实计数。2026-12-14 #358 深审六项 P2 同源，
+      # 都是交互时序问题，类型检查与构建全看不见（见脚本头部）。
+      - name: 总览批处理防复发检查（防重/假清空/放映带口径）
+        run: python3 scripts/check_dashboard_flow_guards.py
+
       - name: 类型检查（vue-tsc）
         working-directory: ${{ matrix.dir }}
         run: npm run type-check

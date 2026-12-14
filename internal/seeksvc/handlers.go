@@ -7,6 +7,7 @@ package seeksvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,12 @@ func NewHandlers(s *Service) *Handlers { return &Handlers{S: s} }
 func wrapErr(err error) *Error {
 	if err == nil {
 		return nil
+	}
+	// 领域层已定状态码的业务错误原样透传（如参数校验 400），
+	// 不许一律压成 500 把可纠正的请求报成服务器故障。
+	var herr *Error
+	if errors.As(err, &herr) {
+		return herr
 	}
 	return Errf(500, "%s", err.Error())
 }
@@ -325,8 +332,8 @@ func (h *Handlers) StoreAdminList(ctx context.Context) (*Obj, *Error) {
 // ---------------- 管理端求片 ----------------
 
 // AdminList GET /api/admin/media-seek
-func (h *Handlers) AdminList(ctx context.Context, realmParam *int64, orderParam *string) ([]any, *Error) {
-	out, err := h.S.AdminList(ctx, realmParam, orderParam)
+func (h *Handlers) AdminList(ctx context.Context, realmParam *int64, orderParam, statusParam *string, limit, offset int64) ([]any, *Error) {
+	out, err := h.S.AdminList(ctx, realmParam, orderParam, statusParam, limit, offset)
 	return out, wrapErr(err)
 }
 

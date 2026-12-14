@@ -850,7 +850,19 @@ export interface PlaybackStats {
   today: { plays: number; users: number }
   user_ranking: { username: string; plays: number }[]
   item_ranking: { name: string; type: string; plays: number; series_name: string }[]
+  /** 正在放映列表（后端 LIMIT 10 截断，只作展示） */
   now_playing: NowPlayingItem[]
+  /** 真实场数（不受列表截断影响）；旧后端无此字段时为 undefined */
+  now_playing_total?: number
+  /** 在看人数（按用户去重的真实计数） */
+  now_playing_users?: number
+}
+
+/** 放映带轻量轮询快照（GET /stats/now-playing） */
+export interface NowPlayingSnapshot {
+  now_playing: NowPlayingItem[]
+  now_playing_total: number
+  now_playing_users: number
 }
 
 // ==================== v2.4.0 运营管理补全 ====================

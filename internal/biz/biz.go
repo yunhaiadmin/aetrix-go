@@ -905,6 +905,7 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/quota-dashboard", s.hAdminQuotaDashboard)
 	r.Handle([]string{"GET"}, "/api/admin/stats/overview", s.hAdminStatsOverview)
 	r.Handle([]string{"GET"}, "/api/admin/stats/playback", s.hAdminStatsPlayback)
+	r.Handle([]string{"GET"}, "/api/admin/stats/now-playing", s.hAdminNowPlaying)
 	r.Handle([]string{"GET"}, "/api/admin/gdrive/sa-status", s.hAdminSAStatus)
 
 	// ---- 第 6 步 S7：账本核心写面（动钱全量＋边界五件） ----

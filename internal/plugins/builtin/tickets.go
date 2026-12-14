@@ -460,6 +460,26 @@ func (m *ticketsModule) hUserReply(ctx context.Context, req *plugins.Request) (i
 	})
 }
 
+// closeTicketOnce 关单落库段（事务内，调用方提交）：条件 UPDATE
+// 只许非 closed→closed，closedNow=false 表示本次是重复关单——
+// 状态幂等，但调用方不许再发通知（#358 深审 P2-1：旧口径重复
+// 关单照样给用户发「工单已关闭」+ TG 卡）。ownerScope 非空时
+// 限定本人工单（用户端），为空是管理端全量。
+func (m *ticketsModule) closeTicketOnce(ctx context.Context, tx pgx.Tx, ticketID int64, ownerScope *int64) (ownerID int64, title string, closedNow bool, err error) {
+	t, err := m.loadTicket(ctx, tx, ticketID, ownerScope)
+	if err != nil {
+		return 0, "", false, err
+	}
+	tag, err := tx.Exec(ctx,
+		`UPDATE tickets SET status='closed', updated_at=$2
+		 WHERE id=$1 AND status <> 'closed'`,
+		ticketID, plugins.NowWall())
+	if err != nil {
+		return 0, "", false, err
+	}
+	return t.UserID, t.Title, tag.RowsAffected() == 1, nil
+}
+
 func (m *ticketsModule) hUserClose(ctx context.Context, req *plugins.Request) (int, any, error) {
 	return guard(func() (int, any, error) {
 		ticketID, err := ticketIDOf(req)
@@ -473,13 +493,7 @@ func (m *ticketsModule) hUserClose(ctx context.Context, req *plugins.Request) (i
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := m.loadTicket(ctx, tx, ticketID, &userID); err != nil {
-				return err
-			}
-			_, err = tx.Exec(ctx,
-				`UPDATE tickets SET status='closed', updated_at=$2 WHERE id=$1`,
-				ticketID, plugins.NowWall())
-			if err != nil {
+			if _, _, _, err := m.closeTicketOnce(ctx, tx, ticketID, &userID); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
@@ -866,24 +880,17 @@ func (m *ticketsModule) hAdminClose(ctx context.Context, req *plugins.Request) (
 		}
 		var ownerID int64
 		var title string
-		var alreadyClosed bool
+		var closedNow bool
 		err = func() error {
 			tx, err := m.deps.Pool.Begin(ctx)
 			if err != nil {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			t, err := m.loadTicket(ctx, tx, ticketID, nil)
-			if err != nil {
-				return err
-			}
-			ownerID, title = t.UserID, t.Title
-			alreadyClosed = t.Status == "closed"
-			_, err = tx.Exec(ctx,
-				`UPDATE tickets SET status='closed', updated_at=$2 WHERE id=$1`,
-				ticketID, plugins.NowWall())
-			if err != nil {
-				return err
+			var cerr error
+			ownerID, title, closedNow, cerr = m.closeTicketOnce(ctx, tx, ticketID, nil)
+			if cerr != nil {
+				return cerr
 			}
 			return tx.Commit(ctx)
 		}()
@@ -891,16 +898,20 @@ func (m *ticketsModule) hAdminClose(ctx context.Context, req *plugins.Request) (
 			return 0, nil, err
 		}
 		if err := m.audit(ctx, adminID, "close_ticket", ticketID,
-			map[string]any{"already_closed": alreadyClosed}); err != nil {
+			map[string]any{"already_closed": !closedNow}); err != nil {
 			return 0, nil, err
 		}
-		m.ctx.Core.Notify.UserEvent(ctx, "ticket.closed", ownerID,
-			"工单已关闭",
-			fmt.Sprintf("您的工单「%s」已被管理员关闭", title),
-			&ticketID, &adminID)
-		// 第二批：关闭后发工单已关闭卡（覆盖设计稿 §8.1 原口径）。
-		if m.deps.Bot != nil {
-			_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
+		// 重复关单只记审计、不再通知用户（状态已是 closed，
+		// 再发「已被管理员关闭」是骚扰且与事实不符）。
+		if closedNow {
+			m.ctx.Core.Notify.UserEvent(ctx, "ticket.closed", ownerID,
+				"工单已关闭",
+				fmt.Sprintf("您的工单「%s」已被管理员关闭", title),
+				&ticketID, &adminID)
+			// 第二批：关闭后发工单已关闭卡（覆盖设计稿 §8.1 原口径）。
+			if m.deps.Bot != nil {
+				_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
+			}
 		}
 		return 200, map[string]any{"success": true, "message": "工单已关闭"}, nil
 	})

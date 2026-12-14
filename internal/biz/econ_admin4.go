@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
 )
@@ -412,130 +411,11 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 		o.Set("series_name", sn)
 		itemRanking = append(itemRanking, o)
 	}
-	// 正在看。
-	nrows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, item_id, client_name, device_name, is_paused,
-		        position_ticks, start_time
-		 FROM emby_playback_sessions WHERE ended_at IS NULL
-		 ORDER BY last_update_at DESC, id DESC LIMIT 10`)
+	// 正在看：共享快照（列表 LIMIT 10 + 真实场数/人数，见 nowplaying.go）
+	snap, err := s.nowPlayingSnapshot(ctx)
 	if err != nil {
-		writeInternalError(w, "admin_stats_playback_query_now_playing_failed")
+		writeInternalError(w, "admin_stats_playback_now_playing_failed")
 		return
-	}
-	defer nrows.Close()
-	type npRow struct {
-		id, userID, itemID int64
-		client, device     *string
-		paused             *bool
-		posTicks           *int64
-		startTime          *time.Time
-	}
-	nps := []npRow{}
-	npUserIDs := map[int64]bool{}
-	npItemIDs := map[int64]bool{}
-	for nrows.Next() {
-		var nr npRow
-		var uid, iid *int64
-		if err := nrows.Scan(&nr.id, &uid, &iid, &nr.client, &nr.device,
-			&nr.paused, &nr.posTicks, &nr.startTime); err != nil {
-			writeInternalError(w, "admin_stats_playback_scan_now_playing_failed")
-			return
-		}
-		if uid != nil {
-			nr.userID = *uid
-			npUserIDs[*uid] = true
-		}
-		if iid != nil {
-			nr.itemID = *iid
-			npItemIDs[*iid] = true
-		}
-		nps = append(nps, nr)
-	}
-	if err := nrows.Err(); err != nil {
-		writeInternalError(w, "admin_stats_playback_rows_err_now_playing_failed")
-		return
-	}
-	npNames := s.usernameMap(ctx, npUserIDs)
-	type npItem struct {
-		name     *string
-		typ      *string
-		seriesID *int64
-		durTicks *int64
-	}
-	npItems := map[int64]npItem{}
-	if len(npItemIDs) > 0 {
-		ids := make([]int64, 0, len(npItemIDs))
-		for id := range npItemIDs {
-			ids = append(ids, id)
-		}
-		prows, err := s.pool.Query(ctx,
-			`SELECT id, name, item_type, series_id, duration_ticks
-			 FROM emby_items WHERE id = ANY($1)`, ids)
-		if err != nil {
-			writeInternalError(w, "admin_stats_playback_query_now_playing_items_failed")
-			return
-		}
-		defer prows.Close()
-		for prows.Next() {
-			var id int64
-			var it npItem
-			if err := prows.Scan(&id, &it.name, &it.typ, &it.seriesID,
-				&it.durTicks); err != nil {
-				writeInternalError(w, "admin_stats_playback_scan_now_playing_items_failed")
-				return
-			}
-			npItems[id] = it
-		}
-		if err := prows.Err(); err != nil {
-			writeInternalError(w, "admin_stats_playback_rows_err_now_playing_items_failed")
-			return
-		}
-	}
-	npSeriesIDs := map[int64]bool{}
-	for _, it := range npItems {
-		if it.typ != nil && *it.typ == "episode" && it.seriesID != nil {
-			npSeriesIDs[*it.seriesID] = true
-		}
-	}
-	npSeriesNames := s.itemNames(ctx, npSeriesIDs)
-	nowPlaying := []any{}
-	for _, nr := range nps {
-		it, hasItem := npItems[nr.itemID]
-		o := newPyObj()
-		o.Set("username", npNames[nr.userID])
-		name := ""
-		if hasItem && it.name != nil {
-			name = *it.name
-		}
-		o.Set("name", name)
-		sn := ""
-		if hasItem && it.typ != nil && *it.typ == "episode" && it.seriesID != nil {
-			sn = npSeriesNames[*it.seriesID]
-		}
-		o.Set("series_name", sn)
-		o.Set("client_name", strPtrOrEmpty(nr.client))
-		o.Set("device_name", strPtrOrEmpty(nr.device))
-		paused := false
-		if nr.paused != nil {
-			paused = *nr.paused
-		}
-		o.Set("is_paused", paused)
-		var pos int64
-		if nr.posTicks != nil {
-			pos = *nr.posTicks
-		}
-		o.Set("position_ticks", pos)
-		var dur int64
-		if hasItem && it.durTicks != nil {
-			dur = *it.durTicks
-		}
-		o.Set("duration_ticks", dur)
-		st := ""
-		if nr.startTime != nil {
-			st = pyISO(*nr.startTime)
-		}
-		o.Set("start_time", st)
-		nowPlaying = append(nowPlaying, o)
 	}
 	today := newPyObj()
 	today.Set("plays", todayPlays)
@@ -544,7 +424,9 @@ func (s *Server) hAdminStatsPlayback(w http.ResponseWriter, r *http.Request, _ m
 	out.Set("today", today)
 	out.Set("user_ranking", userRanking)
 	out.Set("item_ranking", itemRanking)
-	out.Set("now_playing", nowPlaying)
+	out.Set("now_playing", snap.Items)
+	out.Set("now_playing_total", snap.Total)
+	out.Set("now_playing_users", snap.Users)
 	writeJSON(w, http.StatusOK, out)
 }
 

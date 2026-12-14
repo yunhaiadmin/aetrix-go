@@ -13,8 +13,27 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// adminSeekStatuses 是管理端求片列表 status_filter 的允许集。
+var adminSeekStatuses = map[string]bool{
+	"pending": true, "approved": true, "rejected": true,
+	"completed": true, "withdrawn": true,
+}
+
 // AdminList 对齐 GET /api/admin/media-seek（返回裸数组）。
-func (s *Service) AdminList(ctx context.Context, realmParam *int64, orderParam *string) ([]any, error) {
+// statusParam 非空时按状态过滤（#358 深审 P2-5：总览批处理只拉
+// pending，不再全量拉回前端过滤——旧口径 LIMIT 200 全状态窗口会把
+// pending 挤出）；limit<=0 或 >200 按 200（既有硬上限不放宽），
+// offset<0 按 0。过滤在 SQL 层做，窗口只装目标状态的行。
+func (s *Service) AdminList(ctx context.Context, realmParam *int64, orderParam, statusParam *string, limit, offset int64) ([]any, error) {
+	if statusParam != nil && *statusParam != "" && !adminSeekStatuses[*statusParam] {
+		return nil, Errf(400, "status_filter=%s 不在允许集（pending/approved/rejected/completed/withdrawn）", *statusParam)
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	q := s.deps.Pool
 	var scopeID *int64
 	if realmParam != nil && *realmParam == 0 {
@@ -35,9 +54,16 @@ func (s *Service) AdminList(ctx context.Context, realmParam *int64, orderParam *
 	} else {
 		s.deps.Log.Warn("管理端求片列表：白名单集合读取失败，按空集处理", "error", err)
 	}
-	sql := `SELECT ` + requestCols + ` FROM movie_requests WHERE status <> 'withdrawn'`
+	sql := `SELECT ` + requestCols + ` FROM movie_requests WHERE `
 	args := []any{}
 	n := 1
+	if statusParam != nil && *statusParam != "" {
+		sql += `status = $` + strconv.Itoa(n)
+		args = append(args, *statusParam)
+		n++
+	} else {
+		sql += `status <> 'withdrawn'`
+	}
 	if scopeID != nil {
 		sql += ` AND (realm_id IS NULL OR realm_id = $` + strconv.Itoa(n) + `)`
 		args = append(args, *scopeID)
@@ -48,11 +74,14 @@ func (s *Service) AdminList(ctx context.Context, realmParam *int64, orderParam *
 		for id := range vip {
 			vipIDs = append(vipIDs, id)
 		}
-		sql += ` ORDER BY CASE WHEN user_id = ANY($` + strconv.Itoa(n) + `) THEN 0 ELSE 1 END, created_at DESC LIMIT 200`
+		sql += ` ORDER BY CASE WHEN user_id = ANY($` + strconv.Itoa(n) + `) THEN 0 ELSE 1 END, created_at DESC`
 		args = append(args, vipIDs)
+		n++
 	} else {
-		sql += ` ORDER BY created_at DESC LIMIT 200`
+		sql += ` ORDER BY created_at DESC`
 	}
+	sql += ` LIMIT $` + strconv.Itoa(n) + ` OFFSET $` + strconv.Itoa(n+1)
+	args = append(args, limit, offset)
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -229,15 +258,32 @@ func (s *Service) reviewSeekTx(ctx context.Context, tx pgx.Tx, admin *UserRef, r
 		}
 		return nil, Errf(400, "该求片%s，不可再审核", word)
 	}
+	// 同状态重复审核拒绝（#358 深审 P2-1）：approved 在 activeStatuses
+	// 里，旧口径连点两次批准会再次落库+审计+通知。状态变更
+	// （pending→approved/rejected、approved→rejected 纠正决定）放行。
+	if req.Status == statusValue {
+		word := "已批准"
+		if statusValue == "rejected" {
+			word = "已拒绝"
+		}
+		return nil, Errf(400, "该求片%s，不可重复审核", word)
+	}
 	var noteVal *string
 	if note != "" {
 		noteVal = &note
 	}
 	now := wallNow()
-	if _, err := tx.Exec(ctx,
-		`UPDATE movie_requests SET status = $1, admin_note = $2, updated_at = $3 WHERE id = $4`,
-		statusValue, noteVal, now, requestID); err != nil {
+	// 条件 UPDATE 钉住读到的状态：两个并发审核只有一个能落库，
+	// 另一个 rows=0 回 409，不许后写覆盖先写再各发一份通知。
+	tag, err := tx.Exec(ctx,
+		`UPDATE movie_requests SET status = $1, admin_note = $2, updated_at = $3
+		 WHERE id = $4 AND status = $5`,
+		statusValue, noteVal, now, requestID, req.Status)
+	if err != nil {
 		return nil, Errf(500, "%s", err.Error())
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, Errf(409, "该求片状态已变化（可能已被处理），请刷新后重试")
 	}
 	if s.deps.Audit != nil {
 		targetType := "media_seek"

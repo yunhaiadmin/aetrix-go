@@ -50,6 +50,7 @@ import type {
   RealmSubscriptionsResponse,
   RealmSummary,
   RealmsResponse,
+  NowPlayingSnapshot,
   OverviewStats,
   PlaybackStats,
   RegistrationCode,
@@ -825,9 +826,16 @@ export const fetchPluginStates = () =>
     .catch(() => ({} as Record<string, PluginStateEntry>))
 
 // ==================== 求片 =============
-/** 求片清单；`realm_id=0` = 全部服，不传 = 当前服 */
-export const fetchMediaSeeks = (params: { status_filter?: string; realm_id?: number; order?: string } = {}) =>
-  get<MediaSeekRow[]>('/media-seek', params)
+/** 求片清单；`realm_id=0` = 全部服，不传 = 当前服。
+ * status_filter 在后端 SQL 层过滤（不传 = 除 withdrawn 外全状态）；
+ * limit 上限 200，offset 精确续拉（批处理抽屉边处理边加载下一批）。 */
+export const fetchMediaSeeks = (params: {
+  status_filter?: string
+  realm_id?: number
+  order?: string
+  limit?: number
+  offset?: number
+} = {}) => get<MediaSeekRow[]>('/media-seek', params)
 
 export const updateMediaSeek = (id: number, data: { status: string; admin_note?: string }) =>
   put<{ success: boolean }>(`/media-seek/${id}`, data)
@@ -1165,6 +1173,10 @@ export const revokeApiKey = (keyId: string) => del<{ ok: boolean }>(`/api-keys/$
 // PUT /emby/server-name 改名，见下方 fetchEmbyConnection / saveEmbyServerName）。
 
 export const fetchPlaybackStats = () => get<PlaybackStats>('/stats/playback')
+
+/** 放映带轻量轮询：只回正在放映快照（列表截 10 + 真实场数/人数），
+ * 不带今日统计与排行榜，总览页 30 秒轮询走这个。 */
+export const fetchNowPlaying = () => get<NowPlayingSnapshot>('/stats/now-playing')
 
 // ==================== 自建 Emby 管理（/api/admin/emby/*） =============
 const E = '/emby'
@@ -1940,10 +1952,13 @@ export interface IdentifyReviewTask {
   evidence?: IdentifyReviewEvidence
 }
 
-/** 审查队列分页列表（status 不传 = 全部状态，最新在前） */
-export const fetchIdentifyReviewTasks = (status?: string, page = 1, pageSize = 20) =>
+/** 审查队列分页列表（status 不传 = 全部状态，最新在前）。
+ * offset 显式续拉：边处理边加载下一批时，已处理行离开 pending 集，
+ * page 口径会跳行，offset=已加载未处理行数才精确。 */
+export const fetchIdentifyReviewTasks = (status?: string, page = 1, pageSize = 20, offset?: number) =>
   get<{ items: IdentifyReviewTask[]; total: number; page: number; page_size: number }>(
-    `${E}/identify-review/tasks`, { page, page_size: pageSize, ...(status ? { status } : {}) })
+    `${E}/identify-review/tasks`,
+    { page, page_size: pageSize, ...(status ? { status } : {}), ...(offset != null ? { offset } : {}) })
 
 /** 审查任务详情（含入队时的证据快照：候选与分数） */
 export const fetchIdentifyReviewTask = (taskId: number) =>
