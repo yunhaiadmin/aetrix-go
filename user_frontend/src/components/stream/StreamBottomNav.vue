@@ -2,10 +2,10 @@
 /**
  * StreamBottomNav —— 手机版底部导航（批 3，存档末节源码实证）
  * 只在 <768px 出现；悬浮：左右留 12px、底部 = 安全区 + 10px。
- * 两个胶囊（批 A Check 2026-12-08：参考站为白色胶囊，玻璃深色底改白）：
- * ①主胶囊 4 页签（首页/追新/片库/收藏，2026-12-12 用户点选改四页签；电影/剧集降为片库页内分类），图标 22px 在上、文字在下，
- *   激活 = 文字转强色 + 图标 strokeWidth 2.2（未激活 1.8）+ 背后浅灰滑块跟随；
- * ②独立搜索块 56×56，点开白色搜索弹窗（遮罩 + 顶部白卡，批 C 参考站
+ * 两个胶囊（2026-12-14 用户亲点换回现行五页签形态，深浅两态同形）：
+ * ①主胶囊 5 页签（首页/电影/剧集/日历/收藏），图标 24px 在上、文字在下，
+ *   激活 = 背后灰色 pill 滑块跟随（浅色浅灰、深色半透明白）；
+ * ②独立搜索圆 56×56，点开白色搜索弹窗（遮罩 + 顶部白卡，批 C 参考站
  *   形态，仅手机版）；搜索框 55 高 +「取消」文字钮，空输入时卡内嵌
  *   「猜你想看」（与桌面顶栏共用 useGuessRecommendations 的同一份 5 条，
  *   点卡进详情）。
@@ -14,7 +14,7 @@
  */
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { CalendarDays, Heart, LayoutGrid, Search } from 'lucide-vue-next'
+import { CalendarDays, Clapperboard, Heart, Search, Tv } from 'lucide-vue-next'
 import StreamGuessRow from './StreamGuessRow.vue'
 import { useGuessRecommendations } from '@/composables/useGuessRecommendations'
 
@@ -53,22 +53,22 @@ const AetrixMark = defineComponent({
   },
 })
 
-/* 四页签（2026-12-12 用户点选）：首页/追新/片库/收藏。
-   片库页签落 /library/movies（片库分类页，页内电影/剧集切换）；
-   旧深链 /library/movies、/library/series 路由原样保留可达。 */
+/* 五页签（2026-12-14 用户亲点换回）：首页/电影/剧集/日历/收藏，
+   落点均为现有路由。 */
 const TABS = [
   { label: '首页', to: '/library', icon: AetrixMark },
-  { label: '追新', to: '/library/calendar', icon: CalendarDays },
-  { label: '片库', to: '/library/movies', icon: LayoutGrid },
+  { label: '电影', to: '/library/movies', icon: Clapperboard },
+  { label: '剧集', to: '/library/series', icon: Tv },
+  { label: '日历', to: '/library/calendar', icon: CalendarDays },
   { label: '收藏', to: '/favorites', icon: Heart },
 ] as const
 
 const activeIndex = computed(() => {
   const p = route.path
-  if (p === '/library/calendar') return 1
-  /* 片库内分类页（电影/剧集）都高亮片库 */
-  if (p === '/library/movies' || p === '/library/series') return 2
-  if (p === '/favorites') return 3
+  if (p === '/library/movies') return 1
+  if (p === '/library/series') return 2
+  if (p === '/library/calendar') return 3
+  if (p === '/favorites') return 4
   return 0
 })
 
@@ -131,13 +131,13 @@ function submitSearch() {
         :aria-current="i === activeIndex ? 'page' : undefined"
         @click="onTabClick"
       >
-        <component :is="tab.icon" :size="22" :stroke-width="i === activeIndex ? 2.2 : 2" />
+        <component :is="tab.icon" :size="24" :stroke-width="i === activeIndex ? 2 : 1.8" />
         <span class="sbn-tab__label">{{ tab.label }}</span>
       </RouterLink>
     </div>
     <div class="sbn-search-block">
       <button type="button" class="sbn-search-btn" aria-label="搜索" @click="openSearch">
-        <Search :size="22" />
+        <Search :size="20" />
       </button>
     </div>
 
@@ -180,7 +180,7 @@ function submitSearch() {
   .sbn {
     display: flex;
     align-items: flex-end;
-    gap: 12px; /* 友站帧量：胶囊与搜索圆间距约 12px（不重叠） */
+    gap: 10px; /* 2026-12-14 截图量：胶囊与搜索圆间距约 10px */
     position: fixed;
     left: 12px;
     right: 12px;
@@ -188,12 +188,12 @@ function submitSearch() {
     z-index: 65;
   }
 }
-/* 白色胶囊（批 A Check 2026-12-08：参考站底部导航为白色胶囊约 302×60、
-   深色半透明玻璃底改白；blur 与柔影保留，文字随之改深色以保对比度） */
+/* 胶囊（2026-12-14 截图量：393 宽下胶囊约 303×58、搜索圆 56，
+   底对齐；浅色白胶囊、深色玻璃见下方覆盖） */
 .sbn-main,
 .sbn-search-block {
-  border-radius: 28px;
-  height: 56px; /* 友站帧量胶囊/搜索圆高约 55px */
+  border-radius: 29px;
+  height: 58px;
   box-sizing: border-box;
   background: rgba(255, 255, 255, 0.97);
   border: 1px solid rgba(17, 17, 17, 0.08);
@@ -209,12 +209,12 @@ function submitSearch() {
   overflow: hidden;
   transition: flex-grow 0.45s var(--ax-ease-pop);
 }
-/* 收起态：主胶囊缩成站标圆（56px），只留首页站标，搜索圆留在右侧 */
+/* 收起态：主胶囊缩成站标圆（58px，与胶囊同高），只留首页站标，搜索圆留在右侧 */
 .sbn--collapsed {
   justify-content: space-between;
 }
 .sbn--collapsed .sbn-main {
-  flex: 0 0 56px;
+  flex: 0 0 58px;
   border-radius: 50%;
 }
 .sbn--collapsed .sbn-slider,
@@ -222,16 +222,16 @@ function submitSearch() {
 .sbn--collapsed .sbn-tab__label {
   display: none;
 }
-/* 激活滑块：宽 25%（4 页签）、滑动跟随；白胶囊上的选中片为浅灰玻璃
-   （原浅色 rgba(17,17,17,0.08) 平灰口径），配 --ax-s-slider-shadow 内高光 */
+/* 激活滑块：宽 1/5（5 页签）、滑动跟随；选中为灰色 pill
+   （浅色浅灰、深色半透明白，截图采样选中底 rgb(54,55,59)） */
 .sbn-slider {
   position: absolute;
   top: 4px;
   bottom: 4px;
   left: 4px;
-  width: calc((100% - 8px) / 4);
-  border-radius: 24px;
-  background: #ffdaef; /* 友站选中粉椭圆，帧采样 #FFDAEF */
+  width: calc((100% - 8px) / 5);
+  border-radius: 25px;
+  background: rgba(17, 17, 17, 0.08);
   /* 滑动时长（2026-12-04 晚实测对齐）：选中胶囊点按后约 0.63s
      内滑动到位（上界），由 0.28s 收正至 0.6s */
   transition: transform 0.6s var(--ax-ease-pop);
@@ -243,13 +243,13 @@ function submitSearch() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px; /* gap-0.5 */
+  gap: 1px;
   padding: 3px 0;
   /* 白胶囊上的文字：未激活深灰、激活近黑（批 A Check，底改白后原主题文字色不可见） */
   color: #3f3d46; /* 友站未选中近黑（非中灰） */
   text-decoration: none;
-  font-size: 13px; /* 友站帧量标签约 13px */
-  line-height: 16px;
+  font-size: 12px; /* 截图标签字形高约 10px，反推字号约 12 */
+  line-height: 14px;
   font-weight: var(--ax-fw-medium);
   /* 按压微反馈（2026-12-04 学习规格）：全站按压令牌 0.97 / micro
      0.15s；用独立 scale 属性，不干扰滑块 transform */
@@ -259,19 +259,23 @@ function submitSearch() {
   scale: var(--ax-press-scale);
 }
 .sbn-tab--on {
-  color: #c2186b; /* 友站选中品红字/图标 */
+  color: #111111;
 }
-/* 深色态（友站 f001：深紫黑胶囊 #1D182C、选中暗红椭圆、白字） */
+/* 深色态（2026-12-14 截图采样：胶囊底 rgb(14,15,20) 顶部渐亮、
+   顶缘高光线、选中灰 pill rgb(54,55,59)、全页签白字） */
 .stream-scope[data-stream-theme="dark"] .sbn-main,
 .stream-scope[data-stream-theme="dark"] .sbn-search-block {
-  background: rgba(29, 24, 44, 0.94);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: linear-gradient(180deg, rgba(52, 54, 60, 0.72), rgba(18, 19, 24, 0.88));
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    var(--ax-s-navdock-shadow);
 }
 .stream-scope[data-stream-theme="dark"] .sbn-slider {
-  background: #451a38;
+  background: rgba(255, 255, 255, 0.16);
 }
 .stream-scope[data-stream-theme="dark"] .sbn-tab {
-  color: #b8b4c8;
+  color: #ffffff;
 }
 .stream-scope[data-stream-theme="dark"] .sbn-tab--on,
 .stream-scope[data-stream-theme="dark"] .sbn-search-btn {
@@ -282,8 +286,9 @@ function submitSearch() {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 块体 = 56×56 按钮 + 1px 边框一圈 = 58×58，不被容器拉伸 */
+  /* 搜索圆直径 56（截图量），与 58 高胶囊底对齐 */
   width: 56px;
+  height: 56px;
 }
 .sbn-search-btn {
   width: 54px;
