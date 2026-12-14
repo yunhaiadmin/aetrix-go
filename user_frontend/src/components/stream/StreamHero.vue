@@ -286,6 +286,9 @@ function onBgError() {
 .stream-scope[data-stream-theme="dark"] .sh-play {
   position: relative;
   z-index: 0;
+  /* 边框归零：定位子元素的包含块是内边距盒，留 2px 透明边框会让环缩进 2px、
+     外面多出一圈缝；归零后环压在胶囊最外缘（浅色版仍靠 2px 边框画环）。 */
+  border-width: 0;
   background: transparent;
   box-shadow: var(--ax-s-shadow-pill);
   backdrop-filter: var(--ax-lens-filter);

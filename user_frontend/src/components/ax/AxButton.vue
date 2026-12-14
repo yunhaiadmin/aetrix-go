@@ -125,7 +125,9 @@ withDefaults(
      文字与图标（内联内容）永远压在环与盘之上 */
   z-index: 0;
   color: var(--ax-d-text);
-  border: var(--ax-rainbow-border-w) solid transparent;
+  /* 边框归零：定位子元素的包含块是内边距盒，留 1.5px 透明边框会让环缩进、
+     外面多出一圈缝；归零后环压在胶囊最外缘（浅色版仍靠边框宽画环）。 */
+  border-width: 0;
   background: transparent;
   /* 外柔影走令牌（内高光已移到玻璃盘上，令牌里的 inset 那条被环与盘盖住、无害） */
   box-shadow: var(--ax-shadow-sheet);

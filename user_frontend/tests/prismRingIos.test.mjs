@@ -52,6 +52,7 @@ check('P1 主路径 border-area（@supports 里关掉 mask 兜底）',
 check('P1 玻璃盘在 ::after（inset＝环宽／玻璃底／内高光／负 z）',
   btnPlate.includes('inset: var(--ax-rainbow-border-w)') && btnPlate.includes('var(--ax-glass-btn-d)') &&
   btnPlate.includes('inset 0 1px 0 rgba(255, 255, 255, 0.22)') && btnPlate.includes('z-index: -2'))
+check('P1 深色主钮边框归零（环贴胶囊最外缘）', btnDark.includes('border-width: 0'))
 check('P1 禁用态彩虹环一并退场',
   /\.ax-btn--primary\.ax-btn--dark:disabled::before\s*\{[^}]*display:\s*none/.test(btn))
 const btnLight = (btn.match(/\n\.ax-btn--primary \{([^}]*)\}/) || [])[1] || ''
@@ -90,6 +91,10 @@ for (const [f, sel] of SITES) {
     /@supports \(background-clip: border-area\)/.test(text) && ring.includes('mask-composite: exclude'))
   check(`P3 ${f.split('/').pop()} 深色钮自身钮面透明（环/面全在伪元素上）`,
     /background:\s*transparent/.test(face) && face.includes('z-index: 0'))
+  // 边框归零：定位子元素的包含块是内边距盒，留着透明边框会让环缩进 2px、
+  // 外面多出一圈透背景的缝（详情页播放钮还挂着 overflow:hidden，负 inset 会被裁掉）
+  check(`P3 ${f.split('/').pop()} 深色钮边框归零（环贴胶囊最外缘）`,
+    face.includes('border-width: 0'))
 }
 // 详情页深色播放钮：底环＋流光两层渐变（任何一帧都是满圈七彩，不会半圈剩灰线）
 const mdText = read('src/views/panel/MediaDetailView.vue')

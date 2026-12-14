@@ -1402,6 +1402,10 @@ watch(itemId, () => {
    钮面/环全交给两个伪元素（见上），本钮只留透镜模糊（真机可用的 backdrop-filter）＋外柔影。 */
 .stream-scope[data-stream-theme="dark"] .md-btn--play {
   z-index: 0;
+  /* 边框归零：定位子元素的包含块是「内边距盒」，留着 2px 透明边框会让环整体
+     再往里缩 2px、外面多出一圈透背景的缝（本钮还挂着 overflow: hidden，
+     负 inset 会被裁掉）。边框归零后环正好压在胶囊最外缘，浅色版仍靠 2px 边框画环。 */
+  border-width: 0;
   background: transparent;
   color: #ffffff;
   box-shadow: var(--ax-s-shadow-pill);
