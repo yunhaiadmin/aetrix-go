@@ -134,6 +134,45 @@ const emit = defineEmits<{ 'update:open': [boolean] }>()
     padding-bottom: 18px;
   }
 }
+/* 物理横屏（手机横拿，视口 844×390 这类窄高比；2026-12-14 真机
+   录屏实证）：竖屏那套「上 62 / 130、下 170」的浮层定位是拿 390
+   宽的视口推的，进到只有 390 高的横屏里直接把面板压成 90–158px 的
+   窄条、文字截断、卡片歪斜。横屏统一改成右侧紧凑浮层：上避顶栏
+   52px，下面的控制条由播放器在窄高屏下收起（见 WebPlayerView 的
+   .wp-sheet-open），所以只留 14px 边距，卡片自己滚动。
+   （全站不再有任何 CSS 90° 伪横屏：这里是用户真把手机横过来时
+   的物理视口。） */
+@media (max-height: 500px) {
+  .wp-sheet-root {
+    align-items: center;
+    justify-content: flex-end;
+    padding: 52px max(20px, env(safe-area-inset-right)) 14px
+      max(20px, env(safe-area-inset-left));
+  }
+  /* 四个变体统一：竖屏的 align/justify 与桌面设置面板的底边预留
+     都不许串进横屏 */
+  .wp-sheet-root--settings,
+  .wp-sheet-root--danmaku,
+  .wp-sheet-root--subtitle,
+  .wp-sheet-root--together {
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .wp-sheet-root--settings {
+    padding-bottom: 14px;
+  }
+  .wp-sheet,
+  .wp-sheet--settings,
+  .wp-sheet--danmaku,
+  .wp-sheet--subtitle,
+  .wp-sheet--together {
+    width: min(380px, 80%);
+    max-height: 100%;
+    padding: 14px 16px 16px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
 .wp-sheet-head {
   display: flex;
   align-items: center;

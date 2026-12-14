@@ -2,7 +2,7 @@
   <div
     ref="rootEl"
     class="wp-root"
-    :class="[`wp-cue-${subtitleFontSize}`, { 'wp-idle-cursor': phase === 'playing' && !controlsVisible && !locked, 'wp-bar-on': phase === 'playing' && controlsVisible && !locked, 'wp-fake-landscape': fakeLandscape }]"
+    :class="[`wp-cue-${subtitleFontSize}`, { 'wp-idle-cursor': phase === 'playing' && !controlsVisible && !locked, 'wp-bar-on': phase === 'playing' && controlsVisible && !locked, 'wp-sheet-open': anySheetOpen }]"
     :data-pipeline="pipelineKind"
     :data-seek-guard="seekGuardState"
     @mousemove="pokeControls"
@@ -554,6 +554,13 @@ import {
   fetchDanmakuWindow,
   type DanmakuItem,
 } from '@/api/danmaku'
+import {
+  danmakuMetrics,
+  estimateTextWidthPx,
+  laneHeadwaySeconds,
+  pickLane,
+  type DanmakuMetrics,
+} from '@/utils/danmakuLayout'
 import { validatePlayLine } from '@/composables/usePlayLines'
 import {
   isVideoTranscodeable,
@@ -657,6 +664,12 @@ import {
   fetchPlayStatus,
   type PlayStatus,
 } from '@/api/playStatus'
+import { pickEpisodeForPlayback, sortEpisodes } from '@/utils/episodePick'
+import {
+  PLAYBACK_INFO_MAX_RETRIES,
+  isTransientPlaybackError,
+  playbackRetryDelayMs,
+} from '@/utils/playbackRetry'
 import PlayerDanmakuSheet, { type DanmakuSettings } from '@/components/player/PlayerDanmakuSheet.vue'
 import PlayerSubtitleSheet, {
   type SubtitleFontSize,
@@ -720,9 +733,9 @@ const stageBox = ref({ w: 0, h: 0 })
 /** 舞台顶边距根节点顶的布局距离（判断画面是否顶到顶栏带） */
 const stageTop = ref(0)
 /** 舞台底边距根节点顶的布局距离、控制条顶边距根节点顶的距离：
- * 用 offsetTop/offsetHeight（布局坐标，不受旋转影响）——网页横屏是
- * 把根节点整体 rotate 90°，getBoundingClientRect 会返回交换后的外框，
- * 拿它算字幕让位会错。 */
+ * 用 offsetTop/offsetHeight（布局坐标，不受外部 transform 影响）算
+ * 字幕让位；getBoundingClientRect 会被祖先的缩放/变换改写，布局
+ * 坐标才是稳定的量尺。 */
 const stageBottomRel = ref(0)
 const stageHeight = ref(0)
 /** 控制条节点与实测布局位置（字幕让位用）：v-show 隐藏时保留上次值 */
@@ -758,8 +771,8 @@ const currentSource = ref<EmbyMediaSource | null>(null)
 /** 实际画面宽高比（loadedmetadata 实测优先，流信息 Width/Height
     兜底软解路）；舞台框按它 contain 居中，字幕贴画面底部。 */
 const videoAspect = ref<number | null>(null)
-/** 播放器根节点实测尺寸：画面框按它算（不能用 vw/vh——网页横屏是把
- * 根节点旋转 90°，物理视口的长短边与根节点的宽高正好相反） */
+/** 播放器根节点实测尺寸：画面框按它算（不用 vw/vh——手机上带地址栏
+ * 的 100vh 与实际可视高度不一致，画面框会超出可见区域） */
 const rootBox = ref({ w: 0, h: 0 })
 const stageStyle = computed<Record<string, string>>(() => {
   let ar = videoAspect.value
@@ -815,6 +828,19 @@ const nativeSeeking = ref(false)
  * 缓冲转圈（友站加载态形态，白弧＋深色圆底）；'playing'/
  * canplay/暂停/播完即灭。软解路径无等价事件，未接线。 */
 const buffering = ref(false)
+/** 原生 <video> 断流自动重连（2026-12-14 播放稳定化）：
+ *  播放中「没有进度推进 + 仍在缓冲」持续 12 秒，或直接收到
+ *  MEDIA_ERR_NETWORK 时，记下当前位置、重取一次 PlaybackInfo 拿
+ *  新直链，在原进度续播；一次会话最多自动重连 2 次（切集/换版本/
+ *  手动重试才重置额度），避免弱网下无限重连。 */
+const NATIVE_STALL_MS = 12000
+const NATIVE_STALL_TICK_MS = 3000
+const NATIVE_STALL_MAX_RECONNECTS = 2
+let stallAttempts = 0
+let stallWatchTimer: number | undefined
+let stallProgressAt = 0
+let stallLastTime = 0
+let stallReconnecting = false
 /** 看门狗状态串（写到 .wp-root 的 data-seek-guard）：复测直接读
  * DOM 即可定案看门狗走到了哪一步，不用打开控制台抓日志 */
 const seekGuardState = ref('idle')
@@ -1060,6 +1086,11 @@ const settingsOpen = ref(false)
 /** 设置面板当前子页（控制栏「选集」钮直接开 episodes 子页，激活态跟它走） */
 const settingsView = ref<'main' | 'versions' | 'episodes' | 'speed'>('main')
 const togetherOpen = ref(false)
+/** 四个播放器弹层是否有任一个开着（窄高横屏下据此收起控制条，
+ * 给弹层腾满高度，见样式里的 @media (max-height:500px)） */
+const anySheetOpen = computed(
+  () => danmakuOpen.value || subtitleOpen.value || settingsOpen.value || togetherOpen.value,
+)
 const primarySub = ref<number | null>(null)
 const secondarySub = ref<number | null>(null)
 const subtitleDelayMs = ref(bootPrefs.subtitle?.delayMs ?? 0)
@@ -1089,7 +1120,6 @@ let danmakuFetching = false
 let danmakuSpawnIdx = 0
 let danmakuLastTick = 0
 let danmakuKeySeq = 1
-let danmakuLaneCursor = 0
 const danmakuTimers = new Set<number>()
 
 let controlsTimer: number | undefined
@@ -1101,6 +1131,18 @@ let probeTimer2: number | undefined
 let prepByteTimer: number | undefined
 let lastOpenAt = 0
 let startedFromResume = false
+/** 换源时挂的「元数据到了再定位」监听：只允许存在一份，换源/卸载
+ * 时必须拆掉（否则旧闭包会拿旧进度拖新源） */
+let pendingMetaSeek: { el: HTMLVideoElement; fn: () => void } | null = null
+function clearPendingMetaSeek(): void {
+  if (!pendingMetaSeek) return
+  try {
+    pendingMetaSeek.el.removeEventListener('loadedmetadata', pendingMetaSeek.fn)
+  } catch {
+    /* 节点已销毁 */
+  }
+  pendingMetaSeek = null
+}
 let reportedPlayingFor = ''
 let lastVideoErrorAt = 0
 
@@ -1682,12 +1724,32 @@ async function loadItem(id: string): Promise<void> {
     const it = await embyApi.getItem(id)
     item.value = it
     document.title = `${it.Name} · 播放`
+    // 剧集/季容器不能直接取流（2026-12-14 「服务器没有下发可播放的
+    // 地址」事故的根因）：Series/Season 本身没有文件，PlaybackInfo
+    // 只回 `{"MediaSources":[]}`。这里先自动解出续看集/首集，再把
+    // 地址换成该集的 ID——路由 watcher 会按新 ID 重新走一遍加载，
+    // 选集列表也顺手拿到了。
+    if ((it.Type === 'Series' || it.Type === 'Season') && !(it.MediaSources || []).length) {
+      const ep = await resolveContainerToEpisode(it)
+      if (ep) {
+        showToast(`已为你定位到 ${episodeCodeOf(ep)}`)
+        void router.replace({
+          name: 'web-player',
+          params: { id: ep.Id },
+          query: route.query,
+        })
+        return
+      }
+      noticeText.value = '这部剧还没有可播放的集，稍后再试。'
+      phase.value = 'error'
+      return
+    }
     // 站内弹幕：条目定了就探一次站点开关并预拉首窗（关时 404 静默隐藏）
     void initDanmaku(id)
     if (it.Type === 'Episode' && it.SeriesId) {
       embyApi
         .getEpisodes(it.SeriesId, it.SeasonId || undefined)
-        .then((eps) => (episodes.value = eps))
+        .then((eps) => (episodes.value = sortEpisodes(eps)))
         .catch(() => {})
     }
     phase.value = 'idle'
@@ -1695,6 +1757,31 @@ async function loadItem(id: string): Promise<void> {
     noticeText.value = errorText(e, '条目加载失败，可能不存在或不在你的可见范围内。')
     phase.value = 'error'
   }
+}
+
+/** 剧集/季容器 → 待播的那一集（续看集 / 首个未看集 / 第一集）；
+ * 拉不到集列表返回 null，由调用方给人话。 */
+async function resolveContainerToEpisode(it: EmbyItem): Promise<EmbyItem | null> {
+  const seriesId = it.Type === 'Season' ? it.SeriesId || '' : it.Id
+  const seasonId = it.Type === 'Season' ? it.Id : undefined
+  if (!seriesId) return null
+  try {
+    const eps = await embyApi.getEpisodes(seriesId, seasonId)
+    const pick = pickEpisodeForPlayback(eps)
+    if (eps.length) episodes.value = sortEpisodes(eps)
+    if (!pick) return null
+    return eps.find((ep) => ep.Id === pick.Id) || null
+  } catch {
+    return null
+  }
+}
+
+/** 集号文案（S1E3）：「已为你定位到…」的轻提示与标题行同口径 */
+function episodeCodeOf(ep: EmbyItem): string {
+  const s = ep.ParentIndexNumber
+  const e = ep.IndexNumber
+  if (s == null && e == null) return ep.Name || '这一集'
+  return `S${s ?? 1}E${e ?? 1}`
 }
 
 function pickSource(info: PlaybackInfoResult, wantedId?: string): EmbyMediaSource | null {
@@ -1882,7 +1969,7 @@ async function start(restart: boolean): Promise<void> {
   try {
     await ensureLineBase()
     if (!playbackInfo.value) {
-      playbackInfo.value = await fetchPlaybackInfo(item.value.Id, lineBase.value || undefined)
+      playbackInfo.value = await fetchPlaybackInfoResilient(item.value.Id, lineBase.value || undefined)
     }
     const info = playbackInfo.value
     const wanted = String(route.query.ms || '') || undefined
@@ -1982,15 +2069,19 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   streamRanges.value = []
   applyEffectiveRate()
   if (atSeconds > 0) {
+    // 先拆上一份（换源比元数据到得快时，旧监听会在新源的 loadedmetadata
+    // 上把播放头拉回旧进度——2026-12-14 切版本/重连路径的实际竞态）
+    clearPendingMetaSeek()
     const onMeta = () => {
       try {
         v.currentTime = atSeconds
       } catch {
         /* 个别流不支持定位，忽略 */
       }
-      v.removeEventListener('loadedmetadata', onMeta)
+      clearPendingMetaSeek()
     }
     v.addEventListener('loadedmetadata', onMeta)
+    pendingMetaSeek = { el: v, fn: onMeta }
   }
   void loadSubtitleCues()
   try {
@@ -2007,6 +2098,9 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
 async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<void> {
   const verdict = verdictCache.value.get(source.Id)
   stopWait(false)
+  // 用户/系统主动换源换版本：断流自动重连额度重新开始
+  stallAttempts = 0
+  resetStallWatch()
   // 每次起播尝试都从干净的准备态开始：慢标记、已接收字节、软解
   // load 完成标记不许串到下一个版本/下一集
   prepSlow.value = false
@@ -2616,7 +2710,29 @@ async function retry(): Promise<void> {
   await destroySoft()
   softFailedFor.value = ''
   playbackInfo.value = null
+  // 手动重试也给断流自动重连一次新额度
+  stallAttempts = 0
   await start(false)
+}
+
+/** 取播放信息（带瞬态重试）：断网抖动、网关 502/503 这类一次就
+ * 判死的旧行为，在电梯/地铁里就是把用户踢出播放（2026-12-14
+ * 「不太稳定」的用户反馈）。最多再试 2 次（400/800ms 退避），
+ * 4xx 门禁类错误不重试，一次说清楚。 */
+async function fetchPlaybackInfoResilient(
+  itemId: string,
+  line?: string,
+): Promise<PlaybackInfoResult> {
+  let attempt = 0
+  for (;;) {
+    try {
+      return await fetchPlaybackInfo(itemId, line)
+    } catch (e) {
+      if (attempt >= PLAYBACK_INFO_MAX_RETRIES || !isTransientPlaybackError(e)) throw e
+      await sleep(playbackRetryDelayMs(attempt))
+      attempt += 1
+    }
+  }
 }
 
 // ---------- video 事件 ----------
@@ -2641,12 +2757,105 @@ function onLoadedMetadata(): void {
 }
 function onVideoWaiting(): void {
   buffering.value = true
+  // 缓冲从哪一刻算：到这一刻起 12 秒内视频时间没往前走就判断流
+  const v = videoEl.value
+  if (v) {
+    stallLastTime = v.currentTime || 0
+    stallProgressAt = Date.now()
+  }
+  armStallWatch()
 }
 function onVideoPlaying(): void {
   buffering.value = false
+  // 持续看门：不靠 waiting 事件单点武装（Chrome/Safari 在某些
+  // Range 连接僵住时不再补发 waiting，看门狗就永远不会起步——
+  // 2026-12-14 首次复测：断流后时间停了 45 秒却没有重连）
+  armStallWatch()
+}
+
+/** 缓冲看门狗：播放中「时间不往前走 + 仍在等数据」持续 12 秒才算
+ *  断流（真机弱网下正常的 1–3 秒缓冲不打扰），交给
+ *  recoverNativeStream 刷新直链。软解/暂停/定位中不插手。 */
+function armStallWatch(): void {
+  if (stallWatchTimer !== undefined) return
+  const v = videoEl.value
+  if (!v || softHandle.value) return
+  if (!stallProgressAt) {
+    stallLastTime = v.currentTime || 0
+    stallProgressAt = Date.now()
+  }
+  stallWatchTimer = window.setInterval(() => {
+    const el = videoEl.value
+    if (!el || softHandle.value || phase.value !== 'playing' || el.paused || el.ended) {
+      resetStallWatch()
+      return
+    }
+    // 定位在飞时进度不动是正常的，不算断流
+    if (seeking.value || nativeSeeking.value) {
+      stallLastTime = el.currentTime || 0
+      stallProgressAt = Date.now()
+      return
+    }
+    if (el.currentTime > stallLastTime + 0.25) {
+      stallLastTime = el.currentTime
+      stallProgressAt = Date.now()
+      if (el.readyState >= 3 && !el.seeking) buffering.value = false
+      return
+    }
+    if (Date.now() - stallProgressAt < NATIVE_STALL_MS) return
+    void recoverNativeStream('卡住了')
+  }, NATIVE_STALL_TICK_MS)
+}
+function resetStallWatch(): void {
+  if (stallWatchTimer !== undefined) {
+    window.clearInterval(stallWatchTimer)
+    stallWatchTimer = undefined
+  }
+  stallProgressAt = 0
+}
+
+/** 断流/网络错误自动恢复：保留播放进度、重取直链、原进度续播。
+ *  返回 true 表示已经接手恢复（调用方不要再走报错页）。 */
+async function recoverNativeStream(reason: string): Promise<boolean> {
+  if (stallReconnecting) return true
+  if (softHandle.value || !item.value) return false
+  const v = videoEl.value
+  if (!v) return false
+  resetStallWatch()
+  if (stallAttempts >= NATIVE_STALL_MAX_RECONNECTS) {
+    showToast(`网络不稳，画面${reason}了，点「再试一次」重新连接`)
+    return false
+  }
+  stallAttempts += 1
+  stallReconnecting = true
+  const at = (v.currentTime || 0) > 0.5 ? v.currentTime : currentTime.value
+  showToast(`网络抖动，正在从 ${formatClock(at)} 重连（第 ${stallAttempts} 次）…`)
+  try {
+    // 直链可能是带签名的短时地址：必须重取一次 PlaybackInfo 拿新链接
+    playbackInfo.value = null
+    const info = await fetchPlaybackInfoResilient(item.value.Id, lineBase.value || undefined)
+    playbackInfo.value = info
+    const wanted = currentSource.value?.Id || String(route.query.ms || '') || undefined
+    const source = pickSource(info, wanted)
+    if (!source?.DirectStreamUrl) {
+      showToast('重新连接时服务器没有下发地址，点「再试一次」重试')
+      return false
+    }
+    currentSource.value = source
+    phase.value = 'preparing'
+    prepStepIndex.value = 2
+    await openSource(source, at)
+    return true
+  } catch {
+    showToast('重新连接失败，点「再试一次」重试')
+    return false
+  } finally {
+    stallReconnecting = false
+  }
 }
 function onCanPlay(): void {
   buffering.value = false
+  armStallWatch()
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
@@ -2798,6 +3007,12 @@ function onEnded(): void {
 async function onVideoError(): Promise<void> {
   const v = videoEl.value
   if (!v || phase.value === 'idle' || phase.value === 'loading') return
+  // 网络错误（MEDIA_ERR_NETWORK）：断流/直链过期，先按原进度自动
+  // 重连（最多 2 次），接不住才往错误页走（2026-12-14 用户反馈
+  // 「不太稳定」：以前一次断流就是黑屏报错）。
+  if (phase.value === 'playing' && v.error?.code === 2 && !softHandle.value) {
+    if (await recoverNativeStream('断开')) return
+  }
   // 刚换 src 的 800ms 内、或已经有可播数据时，error 多半是旧资源/轨道的
   // 迟报，不能拿它把正在播的画面打成错误页
   if (Date.now() - lastOpenAt < 800) return
@@ -3026,11 +3241,8 @@ function toggleLock(): void {
 const muted = ref(false)
 /** 播放器整页是否处于全屏（fullscreenchange 回写） */
 const isFullscreen = ref(false)
-/** 网页横屏（CSS 90° 旋转）兜底：iOS Safari 没有 Fullscreen API、
- * 也没有 screen.orientation.lock 时的手机端“横屏全屏” */
-const fakeLandscape = ref(false)
-/** 当前是否处于“沉浸全屏”（原生全屏或网页横屏） */
-const immersive = computed(() => isFullscreen.value || fakeLandscape.value)
+/** 当前是否处于全屏（浏览器整页全屏） */
+const immersive = computed(() => isFullscreen.value)
 const fullscreenLabel = computed(() =>
   isCoarsePointer() ? '横屏' : '全屏',
 )
@@ -3039,13 +3251,6 @@ function isCoarsePointer(): boolean {
     return window.matchMedia('(pointer: coarse)').matches
   } catch {
     return false
-  }
-}
-function isPortrait(): boolean {
-  try {
-    return window.matchMedia('(orientation: portrait)').matches
-  } catch {
-    return true
   }
 }
 /** 原生横屏锁定：桌面/安卓 Chrome 支持；iOS Safari 抛错或没有 API */
@@ -3109,17 +3314,20 @@ function nudgeVolume(delta: number): void {
   showToast(`音量 ${Math.round(v.volume * 100)}%`)
   pokeControls()
 }
-/** 全屏（F / 全屏钮）：目标是播放器整页（控制层、弹层、字幕层都
- * 在根节点里），不是单把 <video> 放大——iOS Safari / 旧浏览器没有
- * 此 API，明说而不是静默 */
 /**
- * 全屏 / 横屏（2026-12-14 手机横屏）：
- * 1) 已在原生全屏 → 退出并解除方向锁；
- * 2) 已在网页横屏 → 退出；
- * 3) 先试原生全屏（桌面、安卓 Chrome、iPad）；成功后再试
- *    screen.orientation.lock('landscape') 锁横屏；
- * 4) 手机竖屏且锁不住（iOS Safari 的常态）→ 网页横屏兜底：
- *    CSS 旋转 90°，控制条/进度条/字幕全按横屏布局走。
+ * 全屏 / 横屏（2026-12-14 用户定的口径：对齐友站，全站不做任何 CSS
+ * 90° 旋转，彻底没有坐标系错位）：
+ * 1) 已在浏览器全屏 → 退出并解除方向锁；
+ * 2) 支持标准 Fullscreen API（桌面、安卓 Chrome、iPadOS、部分
+ *    内置浏览器）→ 播放器整页全屏，再试 screen.orientation.lock
+ *    ('landscape') 锁横屏，锁不住静默忽略（用户自己横拿手机即可）；
+ * 3) 没有该 API 或被浏览器拒绝（iPhone Safari 的常态）→ 用
+ *    <video>.webkitEnterFullscreen() 拉起 iOS 原生全屏播放器（系统
+ *    自带横屏）；软解（canvas）路径没有可进原生的 video，只给
+ *    轻提示让用户横拿手机。
+ * 全程不做 CSS 旋转：旋转会把 env(safe-area-inset-*) 与弹层坐标系
+ * 一起拧 90°，灵动岛/底部指示条对应的边全错位（2026-12-14 真机
+ * 录屏实证：退出胶囊被切、弹层压成窄条）。
  */
 async function toggleFullscreen(): Promise<void> {
   const el = rootEl.value as
@@ -3135,51 +3343,42 @@ async function toggleFullscreen(): Promise<void> {
     unlockOrientation()
     return
   }
-  if (fakeLandscape.value) {
-    fakeLandscape.value = false
-    unlockOrientation()
-    void nextTick(measureLayout)
-    return
-  }
-  // 非触屏（桌面）：只做整页全屏；竖屏显示器不强行旋转
-  if (!isCoarsePointer()) {
-    if (typeof el.requestFullscreen === 'function') {
-      try {
-        await el.requestFullscreen()
-      } catch {
-        showToast('全屏没打开，可能被浏览器拦了')
-      }
-    } else {
-      showToast('这个浏览器不支持网页全屏，可用系统全屏手势')
-    }
-    return
-  }
-  // 触屏手机：全屏 + 锁定横屏；锁不住（iOS Safari 常态）→ 网页横屏
+  // 先是标准全屏（桌面/安卓/大屏）：整页全屏 + 尽力锁横屏
   if (typeof el.requestFullscreen === 'function') {
+    let entered = false
     try {
       await el.requestFullscreen()
+      entered = true
     } catch {
-      /* 浏览器拒绝（权限/手势）：继续走网页横屏兜底 */
+      // 浏览器拒绝（权限/手势/策略）：往下走 iOS 原生全屏兜底
+    }
+    if (entered) {
+      const locked = await tryLockLandscape()
+      void nextTick(measureLayout)
+      if (!locked && isCoarsePointer()) showToast('横拿手机就能横屏观看')
+      return
     }
   }
-  const locked = await tryLockLandscape()
-  if (locked) {
-    void nextTick(measureLayout)
-    return
-  }
-  if (isPortrait()) {
-    // Chrome 对全屏元素强制 transform:none（UA !important），全屏态
-    // 里没法用 CSS 旋转：先退出全屏，再用 fixed 的网页横屏铺满视口
-    if (document.fullscreenElement) {
-      try {
-        await document.exitFullscreen()
-      } catch {
-        /* 忽略 */
-      }
-    }
-    fakeLandscape.value = true
-    showToast('已切到网页横屏')
-    void nextTick(measureLayout)
+  // iOS Safari 常态：没有整页全屏 API → 原生 video 全屏播放器（系统
+  // 界面自带横屏与安全区，不会与本站控制层打架）
+  if (enterNativeVideoFullscreen()) return
+  showToast(
+    softActive.value ? '横拿手机就能横屏观看' : '这个浏览器不支持网页全屏，可用系统全屏手势',
+  )
+}
+/** iOS 原生全屏播放器入口：只有真实 <video> 画面能进（软解 canvas
+ * 路径没有 video）；返回是否已拉起 */
+function enterNativeVideoFullscreen(): boolean {
+  if (softActive.value) return false
+  const v = videoEl.value as
+    | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+    | null
+  if (!v || typeof v.webkitEnterFullscreen !== 'function') return false
+  try {
+    v.webkitEnterFullscreen()
+    return true
+  } catch {
+    return false
   }
 }
 function onFullscreenChange(): void {
@@ -3187,10 +3386,9 @@ function onFullscreenChange(): void {
   if (!isFullscreen.value) unlockOrientation()
   void nextTick(measureLayout)
 }
-/** 设备自己转成横屏时撤掉 CSS 旋转（避免双重旋转）；转回竖屏
- * 不再自动套横屏——是否横屏由用户点按钮决定 */
+/** 屏幕方向变了（用户自己把手机横过来/竖回去）：只重量一次舞台与
+ * 控制条几何，不自动全屏、不做任何旋转 */
 function onOrientationChange(): void {
-  if (!isPortrait() && fakeLandscape.value) fakeLandscape.value = false
   window.setTimeout(measureLayout, 120)
 }
 /** 键盘快进/快退（←/→ ±10s）：软解走软解时钟，原生走原生看门狗驱动 */
@@ -3252,38 +3450,31 @@ function onDanmakuSettings(s: DanmakuSettings): void {
 
 // ---------- 站内弹幕（拉取 / 冒出 / 发送） ----------
 
-/* 弹幕排版（2026-12-14 弹幕优化：不挡画面主体、不压字幕）：
-   区域三档（顶部 1/3 / 半屏 / 全屏）、默认半屏；字号按画面框高度
-   取 5%（13–28px）再乘档位系数——竖屏手机画面矮，固定 24px 会糊；
-   行数按「区域高度 ÷ 行高」实测，最多 14 条轨道；同屏条数上限也
-   收了一档（旧 6/14/26 → 4/8/14），避免整屏都是字。
-   全屏档仍给底部字幕带留 24% 不放弹幕。 */
-const DM_AREA = { third: 0.34, half: 0.5, full: 1 } as const
+/* 弹幕排版（2026-12-14 弹幕防糊脸）：字号/行高/轨道数由
+   utils/danmakuLayout.ts 的纯函数算（矮画面 13–15px、半屏只占上方
+   42%、行高 1.55 倍、同轨按文本宽度算最小头距，不再叠字）；全屏档
+   仍给底部字幕带留 24% 不放弹幕。 */
 const DM_DURATION_S = { slow: 13, standard: 10, fast: 7.5 } as const
 const DM_CAP = { low: 4, standard: 8, high: 14 } as const
-const DM_SIZE_FACTOR = { small: 0.85, medium: 1, large: 1.2 } as const
-/** 全屏档底部字幕带保留比例（弹幕不进入） */
-const DM_BOTTOM_SAFE = 0.24
 /** 顶栏下沿预留（弹幕不从返回胶囊/标题/一起看钮上飘过）：
  * 画面顶到视口顶（横屏、桌面满幅）时留 48–64px 顶栏带；
  * 竖屏手机画面居中、上方本来就是黑边，只留 10px */
 function dmTopInset(stageH: number): number {
   if (stageTop.value >= 80) return 10
-  return Math.min(64, Math.max(48, stageH * 0.14))
+  return Math.min(64, Math.max(46, stageH * 0.14))
 }
 /** 当前设置下的弹幕排版：字号、行高、可轨道数、区域像素高 */
-function dmLayout(): { fontPx: number; laneH: number; lanes: number; top: number } {
+function dmLayout(): DanmakuMetrics {
   const stageH = stageBox.value.h || window.innerHeight * 0.5
-  const frac = DM_AREA[danmaku.value.area] ?? DM_AREA.half
-  const safe = danmaku.value.area === 'full' ? stageH * DM_BOTTOM_SAFE : 0
-  const areaPx = Math.min(stageH * frac, stageH - safe)
-  const fontPx = Math.round(
-    Math.max(13, Math.min(28, stageH * 0.05)) * DM_SIZE_FACTOR[danmaku.value.fontSize],
-  )
-  const laneH = Math.max(20, Math.round(fontPx * 1.5))
-  const top = dmTopInset(stageH)
-  const lanes = Math.max(2, Math.min(14, Math.floor((areaPx - top) / laneH)))
-  return { fontPx, laneH, lanes, top }
+  return danmakuMetrics(stageH, danmaku.value.area, danmaku.value.fontSize, dmTopInset(stageH))
+}
+/** 每条轨道「下一条最早可进入」的时刻（秒，performance 时钟）与
+ * 轮转起点：同轨防重叠用，跳转/换集/设置变更时清空重排 */
+let dmLaneBusyUntil: number[] = []
+let dmLaneCursor = 0
+function resetDanmakuLanes(): void {
+  dmLaneBusyUntil = []
+  dmLaneCursor = 0
 }
 function resetDanmakuData(): void {
   danmakuSiteOn.value = false
@@ -3293,6 +3484,7 @@ function resetDanmakuData(): void {
   danmakuFetching = false
   danmakuSpawnIdx = 0
   danmakuLastTick = 0
+  resetDanmakuLanes()
   for (const t of danmakuTimers) window.clearTimeout(t)
   danmakuTimers.clear()
 }
@@ -3350,9 +3542,22 @@ function spawnDanmaku(entry: DanmakuItem): void {
   // 同屏上限：密度档值与轨道容量取小（轨道少时再密也糊）
   const cap = Math.min(DM_CAP[danmaku.value.density], layout.lanes * 2)
   if (flying.value.length >= cap) return
+  // 同轨防重叠：按文本宽度 + 安全间距算出本轨道的最短头距，轨道还
+  // 没空出来就换下一条；全忙则丢这条（宁少不糊）
+  const width = stageBox.value.w || window.innerWidth
+  const now = performance.now() / 1000
+  if (dmLaneBusyUntil.length !== layout.lanes) {
+    dmLaneBusyUntil = Array.from({ length: layout.lanes }, () => 0)
+    dmLaneCursor %= layout.lanes
+  }
+  const order = Array.from({ length: layout.lanes }, (_, i) => (dmLaneCursor + i) % layout.lanes)
+  const lane = pickLane(dmLaneBusyUntil, now, order)
+  if (lane < 0) return
+  dmLaneCursor = (lane + 1) % layout.lanes
   const key = danmakuKeySeq++
   const dur = DM_DURATION_S[danmaku.value.speed]
-  const lane = danmakuLaneCursor++ % layout.lanes
+  const textW = estimateTextWidthPx(entry.text, layout.fontPx)
+  dmLaneBusyUntil[lane] = now + laneHeadwaySeconds(textW, width, dur, layout.fontPx * 1.6)
   flying.value = [
     ...flying.value,
     {
@@ -3384,6 +3589,7 @@ function danmakuTick(t: number): void {
   // 跳转（seek / 换集）：重定位冒出下标、清掉在飞的，避免旧点弹幕串场
   if (Math.abs(t - danmakuLastTick) > 2) {
     flying.value = []
+    resetDanmakuLanes()
     const idx = danmakuPool.value.findIndex(
       (i) => i.position_seconds + offset > t,
     )
@@ -3803,11 +4009,6 @@ function onKeydown(e: KeyboardEvent): void {
       e.preventDefault()
       return
     }
-    if (fakeLandscape.value && !document.fullscreenElement) {
-      e.preventDefault()
-      fakeLandscape.value = false
-      return
-    }
   }
   if (e.altKey || e.ctrlKey || e.metaKey) return
   if (phase.value !== 'playing') return
@@ -3896,6 +4097,9 @@ watch(
       window.clearInterval(progressTimer)
       // 切集：软解实例先停掉（新集按自己的版本重新决策）
       void destroySoft()
+      // 切集：断流自动重连额度与看门狗都重新算
+      stallAttempts = 0
+      resetStallWatch()
       // 切集：断点是每集自己的，新集重新读记录（旧集的点不许串入）
       applyLocalResume()
       // 切集：字幕选择是每集自己的，复位后按新集的 query/默认轨重新定
@@ -3965,10 +4169,13 @@ onUnmounted(() => {
   window.removeEventListener('pagehide', onPageHide)
   stageObserver?.disconnect()
   stageObserver = null
+  clearPendingMetaSeek()
   window.clearTimeout(controlsTimer)
+  window.clearTimeout(toastTimer)
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
+  resetStallWatch()
   stopDiagTimer()
   stopNoAudioWatch()
   stopFrameSync()
@@ -4011,35 +4218,15 @@ onUnmounted(() => {
 .wp-idle-cursor {
   cursor: none;
 }
-/* 网页横屏里媒体查询仍按物理竖屏视口（390 宽）算，控制条会落成
-   手机两行版；这里按横屏视口还原成单行，别把画面下半截整个盖住 */
-.wp-root.wp-fake-landscape .wp-bar-row {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-.wp-root.wp-fake-landscape .wp-bar-group--transport {
-  justify-content: flex-start;
-  gap: 10px;
-}
-.wp-root.wp-fake-landscape .wp-bar-group--tools {
-  justify-content: flex-end;
-  gap: 2px;
-}
-.wp-root.wp-fake-landscape .wp-chap-tip {
-  bottom: calc(100% + 52px);
-}
-/* 网页横屏（iOS Safari 等没有 Fullscreen API/方向锁的手机）：把播放器
-   整页旋转 90°，尺寸取物理视口的相反两边；控制条、进度条、字幕都按
-   横屏布局重排，触摸坐标由浏览器按变换矩阵映射，拖进度条仍然准。 */
-.wp-root.wp-fake-landscape {
-  inset: auto;
-  top: 50%;
-  left: 50%;
-  width: 100vh;
-  height: 100vw;
-  transform: translate(-50%, -50%) rotate(90deg);
-  transform-origin: center center;
+/* 窄高横屏（手机横拿，844×390 这类）：弹层开着时把控制条收起。
+   控制条在横屏占 100px 高（屏幕的 1/4），不收起的话弹层只剩
+   210px 的窄条、文字要一屏一屏地滚；收起后弹层有 324px，四弹层
+   都能完整展开。面板一关控制条自动回来（v-show 只受
+   controlsVisible/locked 控制，这里只是窄高屏的临时回避）。 */
+@media (max-height: 500px) {
+  .wp-root.wp-sheet-open .wp-bar {
+    display: none;
+  }
 }
 .wp-stage {
   position: absolute;
@@ -4159,7 +4346,12 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+  /* 安全区四边都真实生效（2026-12-14 真机录屏：竖屏只有上边被避让，
+     手机横拿（物理 844×390）时灵动岛/刘海跑到了左边，退出胶囊与
+     一起看钮照样贴着物理边线被切）。左右用 max(14px, inset) 兼容
+     不报安全区的浏览器。 */
+  padding: calc(10px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px
+    max(14px, env(safe-area-inset-left));
   /* 友站顶栏无渐隐罩（f_10s/f_20s：胶囊直接压在画面上），去渐变 */
   background: transparent;
 }
@@ -4570,7 +4762,7 @@ onUnmounted(() => {
 
 .wp-lock {
   position: absolute;
-  left: 10px;
+  left: max(10px, env(safe-area-inset-left));
   top: 50%;
   transform: translateY(-50%);
   z-index: 22;
@@ -4596,7 +4788,7 @@ onUnmounted(() => {
   transform: translateX(-50%);
   bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: 20;
-  width: min(680px, calc(100% - 24px));
+  width: min(680px, calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   /* 友站控制条（研究 §2.2/§4，约 364×95）：实底 #060409＋细边、
      圆角 22；实底下 backdrop 无视觉作用，摘除（textureTokens W8 更新） */
   background: #060409;
