@@ -64,6 +64,10 @@ function onNav(key: string) {
 const menuOpen = ref(false)
 const menuClosing = ref(false)
 const navScrolled = ref(false)
+/* 首屏顶端态（2026-12-14 学习规格）：scrollY === 0 时桌面胶囊导航整条透明、
+   无描边、无毛玻璃，背景光束不被一条玻璃底条切断；一旦离开顶端才浮出
+   毛玻璃与受光边（.landing-nav.is-at-top 的规则在样式末尾）。 */
+const navAtTop = ref(true)
 const burgerBtn = ref<HTMLButtonElement | null>(null)
 const sheetEl = ref<HTMLElement | null>(null)
 const menuModal = ref<HTMLElement | null>(null)
@@ -76,7 +80,10 @@ function cancelCloseTimer() {
   closeTimer = 0
 }
 function onScrollNav() {
-  navScrolled.value = window.scrollY > 40
+  const y = window.scrollY
+  navScrolled.value = y > 40
+  /* 负值（iOS 回弹）同样算顶端 */
+  navAtTop.value = y <= 0
 }
 function focusSheet() {
   const first = sheetEl.value?.querySelector<HTMLElement>('button, a')
@@ -578,7 +585,7 @@ const year = new Date().getFullYear()
 
 <template>
   <div ref="landingRoot" class="landing">
-    <div class="landing-nav">
+    <div class="landing-nav" :class="{ 'is-at-top': navAtTop }">
       <AxNavPill
         :items="navItems"
         active-key="home"
@@ -717,6 +724,11 @@ const year = new Date().getFullYear()
       </div>
       <!-- 彩虹漏光层（友站 .prism-leak 逐字口径）：罩在背景图上、文案之下 -->
       <div class="prism-leak" aria-hidden="true" />
+      <!-- 纯 CSS 棱镜光束（2026-12-14 学习规格，零 canvas / WebGL）：两条窄
+           光带绕棱镜顶点缓慢自转（@property --pg-beam-angle 真角度插值，
+           .pg-beam-spin），只在照片原本的光束走向上加一层流动感；屏幕混合、
+           径向收束，不新增光源、不压暗文案区。移动端不挂旋转（见断点）。 -->
+      <div class="hero-beam" aria-hidden="true" />
       <div class="hero-vignette" aria-hidden="true" />
       <div class="hero-inner" :style="heroInnerStyle()">
         <div class="hero-copy">
@@ -766,7 +778,7 @@ const year = new Date().getFullYear()
     <section class="marquee-sec">
       <p class="eyebrow eyebrow--center rv" data-reveal>{{ landingContent.devices.eyebrow }}</p>
       <h2 id="platforms-heading" ref="platformsTitle" class="sec-title sec-title--platforms"><template v-for="(line, i) in landingContent.devices.title_lines" :key="i">{{ line }}<br v-if="i < landingContent.devices.title_lines.length - 1" /></template></h2>
-      <p class="sec-sub rv rv--lede" data-reveal>{{ landingContent.devices.sub }}</p>
+      <p class="sec-sub sec-sub--shiny rv rv--lede" data-reveal>{{ landingContent.devices.sub }}</p>
       <div class="marquee rv rv--marquee" data-reveal aria-hidden="true">
         <div class="marquee-track marquee-track--a">
           <span v-for="(w, i) in [...marqueeClients, ...marqueeClients]" :key="`a-${i}`" class="marquee-word">{{ w }}</span>
@@ -821,7 +833,7 @@ const year = new Date().getFullYear()
       <p class="sec-sub rv rv--lede2" data-reveal>{{ landingContent.essentials.sub }}</p>
 
       <div class="ess-grid">
-        <article class="ess-card ess-card--wide rv rv--card" data-reveal @pointermove="onSpotlight">
+        <article class="ess-card ess-card--wide pg-beam rv rv--card" data-reveal @pointermove="onSpotlight">
           <div class="ess-card-text">
             <p class="eyebrow">{{ landingContent.essentials.cards[0].eyebrow }}</p>
             <h3 class="ess-h3"><template v-for="(line, i) in landingContent.essentials.cards[0].title_lines" :key="i">{{ line }}<br v-if="i < landingContent.essentials.cards[0].title_lines.length - 1" /></template></h3>
@@ -830,41 +842,52 @@ const year = new Date().getFullYear()
               <AxChip v-for="(chip, i) in landingContent.essentials.cards[0].chips" :key="i" variant="mini">{{ chip }}</AxChip>
             </div>
           </div>
+          <!-- 多端同步切片（2026-12-14 学习规格）：四端各带同步状态点，
+               进度线到 01:24:18 / 02:18:52（61.5%），底行是 SYNCED 状态行 -->
           <div class="ess-devices" aria-hidden="true">
-            <div class="dev dev--tv rv rv--dev" data-reveal><span class="dev-play" /><span class="dev-bar"><i style="--bar-w: 60%" /></span><span class="dev-label">电视</span></div>
-            <div class="dev dev--laptop rv rv--dev rv--dev-d1" data-reveal><span class="dev-play" /><span class="dev-bar"><i style="--bar-w: 60%" /></span><span class="dev-label">电脑</span></div>
-            <div class="dev dev--tablet rv rv--dev rv--dev-d2" data-reveal><span class="dev-play" /><span class="dev-label">平板</span></div>
-            <div class="dev dev--phone rv rv--dev rv--dev-d3" data-reveal><span class="dev-play dev-play--sm" /><span class="dev-label">手机</span></div>
-            <p class="dev-note">上次同步 · 刚刚</p>
+            <div class="dev dev--tv rv rv--dev" data-reveal><span class="dev-play" /><span class="dev-bar"><i style="--bar-w: 61.5%" /></span><span class="dev-label"><i class="dev-dot" />电视</span></div>
+            <div class="dev dev--laptop rv rv--dev rv--dev-d1" data-reveal><span class="dev-play" /><span class="dev-bar"><i style="--bar-w: 61.5%" /></span><span class="dev-label"><i class="dev-dot" />电脑</span></div>
+            <div class="dev dev--tablet rv rv--dev rv--dev-d2" data-reveal><span class="dev-play" /><span class="dev-label"><i class="dev-dot" />平板</span></div>
+            <div class="dev dev--phone rv rv--dev rv--dev-d3" data-reveal><span class="dev-play dev-play--sm" /><span class="dev-label"><i class="dev-dot" />手机</span></div>
+            <p class="dev-note">
+              <span class="dev-note__live"><i class="dev-dot" />SYNCED</span>
+              <span class="dev-note__time">01:24:18 / 02:18:52</span>
+            </p>
           </div>
           <!-- 移动端设备示意（返工单④①）：四台设备线框＋播放键＋进度条，仅 ≤900px 显示 -->
           <div class="ess-devices-m" aria-hidden="true">
             <div class="dm-row">
-              <span class="dm dm--tv"><span class="dm-play" /><span class="dm-bar"><i style="--bar-w: 60%" /></span><span class="dm-label">电视</span></span>
-              <span class="dm dm--laptop"><span class="dm-play" /><span class="dm-bar"><i style="--bar-w: 60%" /></span><span class="dm-label">电脑</span></span>
+              <span class="dm dm--tv"><span class="dm-play" /><span class="dm-bar"><i style="--bar-w: 61.5%" /></span><span class="dm-label">电视</span></span>
+              <span class="dm dm--laptop"><span class="dm-play" /><span class="dm-bar"><i style="--bar-w: 61.5%" /></span><span class="dm-label">电脑</span></span>
               <span class="dm dm--tablet"><span class="dm-play dm-play--sm" /><span class="dm-label">平板</span></span>
               <span class="dm dm--phone"><span class="dm-play dm-play--sm" /><span class="dm-label">手机</span></span>
             </div>
-            <p class="dm-note">SYNCED · 上次同步 刚刚</p>
+            <p class="dm-note">
+              <span class="dev-note__live"><i class="dev-dot" />SYNCED</span>
+              <span class="dev-note__time">01:24:18 / 02:18:52</span>
+            </p>
           </div>
         </article>
 
-        <article class="ess-card rv rv--card rv--d1" data-reveal @pointermove="onSpotlight">
+        <article class="ess-card pg-beam rv rv--card rv--d1" data-reveal @pointermove="onSpotlight">
           <p class="eyebrow">{{ landingContent.essentials.cards[1].eyebrow }}</p>
           <h3 class="ess-h3"><template v-for="(line, i) in landingContent.essentials.cards[1].title_lines" :key="i">{{ line }}<br v-if="i < landingContent.essentials.cards[1].title_lines.length - 1" /></template></h3>
           <p class="ess-desc">{{ landingContent.essentials.cards[1].desc }}</p>
+          <!-- 无广告切片（2026-12-14 学习规格）：一条完整正片的进度条（00:00 →
+               02:18:52、100% 正片），下面把本来会出现的贴片时间划掉——用对比
+               而不是形容词说明“无广告”；数字仅为界面示意，不是本站接口数据。 -->
           <div class="ess-timeline" aria-hidden="true">
-            <div class="ess-timeline-meta"><span>00:00</span><span class="ess-timeline-mid">100% 主内容</span><span>02:15</span></div>
+            <div class="ess-timeline-meta"><span>00:00</span><span class="ess-timeline-mid">100% 正片</span><span>02:18:52</span></div>
             <div class="ess-timeline-bar"><i /></div>
-            <div class="ess-timeline-marks">
-              <span>前贴片 <b>0:00</b></span>
-              <span>中插 <b>0:00</b></span>
-              <span>后贴片 <b>0:00</b></span>
+            <div class="ess-cuts">
+              <Ban :size="17" aria-hidden="true" />
+              <span class="ess-cuts__label">前贴 · 中插 · 后贴</span>
+              <s class="ess-cuts__time">0:30 / 0:45 / 0:30</s>
             </div>
           </div>
         </article>
 
-        <article class="ess-card ess-card--library rv rv--card rv--d2" data-reveal @pointermove="onSpotlight">
+        <article class="ess-card ess-card--library pg-beam rv rv--card rv--d2" data-reveal @pointermove="onSpotlight">
           <div class="ess-wall" aria-hidden="true">
             <span
               v-for="n in 12"
@@ -917,6 +940,22 @@ const year = new Date().getFullYear()
 </template>
 
 <style scoped>
+/* ---------- 展示字：Inter Tight（2026-12-14 学习规格） ----------
+   参考站标题是 Inter Tight 自托管可变字库（fontsource，SIL OFL 1.1），拉丁与
+   数字字形紧实；中文仍落到系统 PingFang / Noto。本站 --ax-font-display 的栈里
+   早就写了 Inter Tight，但全站没有一个 @font-face，等于一直由 SF Pro 兜底。
+   这里补拉丁子集（45KB，font-display: swap，unicode-range 限定拉丁），只在
+   官网面注册：不 preload（不拖累面板页），中文标题不受影响。 */
+@font-face {
+  font-family: 'Inter Tight Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter-tight-latin-wght.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}
 .landing {
   min-height: 100vh;
   background: var(--ax-d-bg);
@@ -933,6 +972,37 @@ const year = new Date().getFullYear()
   left: 0;
   right: 0;
   z-index: 50;
+}
+/* ---------- 首屏透明顶栏（2026-12-14 学习规格） ----------
+   scrollY === 0 时整条胶囊完全透明：无底色、无描边、无毛玻璃——背景光束从
+   顶栏位置穿过去，不在画面顶部切出一条玻璃底条；离开顶端后 0.5s 内平滑回到
+   毛玻璃并浮出受光边（内上高光 + 极淡外轮廓，参考站 pub-nav-pill 口径）。
+   只作用于官网胶囊，AxNavPill 组件本身仍是全站默认玻璃形态。 */
+.landing-nav :deep(.ax-nav__pill) {
+  transition:
+    background-color 0.5s var(--ax-ease-sheet),
+    border-color 0.5s var(--ax-ease-sheet),
+    box-shadow 0.5s var(--ax-ease-sheet);
+}
+.landing-nav.is-at-top :deep(.ax-nav__pill) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* 滚过 40px 后导航收成一条胶囊（AxNavPill 的 is-shrunk）：这一条才是
+   浮起的毛玻璃底条——补内上高光作受光边，并让底色/边色跟着 0.5s 过渡，
+   而不是从透明一步跳成实底。 */
+.landing-nav :deep(.ax-nav--shrink) {
+  transition:
+    max-width 0.5s var(--ax-ease-sheet),
+    background-color 0.5s var(--ax-ease-sheet),
+    border-color 0.5s var(--ax-ease-sheet),
+    box-shadow 0.5s var(--ax-ease-sheet);
+}
+.landing-nav:not(.is-at-top) :deep(.ax-nav--shrink.is-shrunk) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 /* ---------- 移动端顶栏与底部抽屉（仅 ≤900px 启用，桌面走 AxNavPill）
@@ -1054,6 +1124,42 @@ const year = new Date().getFullYear()
   font-size: var(--ax-fs-lead);
   line-height: var(--ax-lh-body);
   color: var(--ax-d-text-2);
+}
+/* ---------- shiny-text 文字扫光（2026-12-14 学习规格） ----------
+   参考站 .animate-shiny-text：一条白色渐变带（--shiny-width 宽）在字形里
+   横向扫过，8s 一轮，只在 30%–60% 之间经过，其余时间静止——扫的是文字
+   本身的填充，不是盖一层膜，所以不会挡住句子。用 background-clip: text
+   实现，零额外 DOM；减动效时不挂动画（背景留在字形外，等于是普通文字）。
+   只给一处引导文案（跑马灯区副题），克制使用。 */
+.sec-sub--shiny {
+  /* 不支持 background-clip: text 的旧浏览器：保持普通副文灰（下面 @supports 里的
+     color: transparent 不能漏到这类浏览器上，否则整行会消失） */
+  color: var(--ax-d-text-2);
+  background-repeat: no-repeat;
+  animation: landing-shiny-text 8s linear infinite;
+}
+/* 两层背景都裁进字形：上层是移动的白色光带，下层是副文原本的灰色。
+   字色置透明，于是“底灰 + 经过的亮带”就是全部字形颜色（单层背景时亮带
+   在字色下面永远看不见——2026-12-14 截图实测）。 */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .sec-sub--shiny {
+    color: transparent;
+    background-image:
+      linear-gradient(100deg, transparent 34%, rgba(255, 255, 255, 0.95) 50%, transparent 66%),
+      linear-gradient(var(--ax-d-text-2), var(--ax-d-text-2));
+    background-size: var(--landing-shiny-width) 100%, 100% 100%;
+    background-position: calc(-100% - var(--landing-shiny-width)) 0, 0 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+}
+@keyframes landing-shiny-text {
+  0%, 90%, 100% {
+    background-position: calc(-100% - var(--landing-shiny-width)) 0, 0 0;
+  }
+  30%, 60% {
+    background-position: calc(100% + var(--landing-shiny-width)) 0, 0 0;
+  }
 }
 
 /* ---------- Hero ---------- */
@@ -1191,6 +1297,60 @@ const year = new Date().getFullYear()
   background: linear-gradient(118deg, transparent 6%, oklch(75% 0.15 25) 13%, oklch(80% 0.14 65) 17%, oklch(87% 0.14 100) 21%, oklch(80% 0.14 150) 25%, oklch(78% 0.12 205) 29%, oklch(68% 0.15 265) 33%, oklch(62% 0.16 305) 37%, transparent 44%);
   -webkit-mask-image: radial-gradient(75% 70% at 8% 0, #000 0%, rgba(0, 0, 0, 0.5) 45%, transparent 78%);
   mask-image: radial-gradient(75% 70% at 8% 0, #000 0%, rgba(0, 0, 0, 0.5) 45%, transparent 78%);
+}
+/* ---------- 纯 CSS 棱镜光束（2026-12-14 学习规格，零 canvas / WebGL） ----------
+   参考站 pg-beam 的机制：conic-gradient 从 --pg-beam-angle 起画，@property
+   注册角度后由 @keyframes 真角度插值旋转（不是步进跳变），不需要 canvas。
+   这里把它用在首屏：两条窄光带以棱镜顶点为圆心反向缓转（26s / 38s），乘上
+   屏幕上原本的光束走向，只加“光在流动”的层次，不另画光源；mix-blend: screen
+   只提亮、不压暗，径向遮罩让近处亮、远处淡出。移动端不挂旋转（见断点）。 */
+.hero-beam {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  /* 0.62：照片本身已是暗底彩光，再高就会把星云洗白；再低在手机上只剩噪点 */
+  opacity: 0.62;
+  -webkit-mask-image: radial-gradient(120% 92% at 36% 70%, #000 0%, rgba(0, 0, 0, 0.55) 40%, transparent 76%);
+  mask-image: radial-gradient(120% 92% at 36% 70%, #000 0%, rgba(0, 0, 0, 0.55) 40%, transparent 76%);
+}
+/* 光带几何：以棱镜顶点（图内 36.3% / 69.8%，与 .hero-visual-frame 同源）为圆心
+   的 150vmax 圆盘，conic 只在一小段角度内透光 */
+.hero-beam::before,
+.hero-beam::after {
+  content: '';
+  position: absolute;
+  left: 36.3%;
+  top: 69.8%;
+  width: 150vmax;
+  height: 150vmax;
+  margin: -75vmax 0 0 -75vmax;
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+.hero-beam::before {
+  background: conic-gradient(
+    from var(--pg-beam-angle),
+    transparent 0deg 12deg,
+    rgba(150, 205, 255, 0.32) 15deg,
+    rgba(255, 255, 255, 0.45) 16.4deg,
+    transparent 18deg 360deg
+  );
+  animation: pg-beam-spin 26s linear infinite;
+}
+.hero-beam::after {
+  background: conic-gradient(
+    from var(--pg-beam-angle),
+    transparent 0deg 24deg,
+    rgba(255, 190, 235, 0.18) 26.5deg,
+    rgba(210, 235, 255, 0.26) 27.6deg,
+    transparent 30deg 360deg
+  );
+  animation: pg-beam-spin 38s linear infinite reverse;
+}
+@keyframes pg-beam-spin {
+  to { --pg-beam-angle: 360deg; }
 }
 /* ---------- Hero 暗角（友站 .hero-vignette 逐字口径，2026-11-18 晚对齐） ----------
    替代原 .hero-scrim 平遮罩：三层——径向（圆心 70% 42%，向外 canvas
@@ -1789,6 +1949,33 @@ const year = new Date().getFullYear()
    不改 .ess-card 的常态 transition——避免顶掉 .rv 入场过渡（.9s）的
    时序（入场仍走 .rv，进入 hover 时才按 .22s spring 接管）。
    全部 hover 规则限定 (hover:hover) and (pointer:fine)，触屏不误触。 */
+/* ---------- pg-beam 弧光描边（2026-12-14 学习规格） ----------
+   参考站 .pg-beam：conic-gradient 只在 74%–88% 一段透光，靠
+   mask-composite: exclude 只留 1.5px 描边环，--pg-beam-angle 自转。
+   三张卖点卡各挂一层：卡面保留原有极淡实线描边，弧光沿边缘扫过，是整页
+   唯一会动的卡片装饰；减少动效时停在静态弧（见文末降级）。 */
+.ess-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--pg-beam-angle),
+    transparent 0% 74%,
+    rgba(255, 255, 255, 0.42) 83%,
+    rgba(170, 212, 255, 0.62) 87.5%,
+    transparent 91% 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0.85;
+  animation: pg-beam-spin 6.5s linear infinite;
+  pointer-events: none;
+}
 .ess-card::after {
   content: '';
   position: absolute;
@@ -1834,6 +2021,22 @@ const year = new Date().getFullYear()
   /* 原站 --text-landing-service-title-lg: clamp(1.6rem, 2.6vw, 2.6rem) */
   font-size: clamp(25.6px, 2.6vw, 41.6px);
 }
+/* ---------- 紧实排版：Inter Tight 字体栈 + -0.06em 负字距（2026-12-14 学习规格） ----------
+   参考站大标题：Inter Tight、-0.06em（62.4px 上实测 -3.744px），行块像一块
+   整面而不是一行行散字。本站只改官网面的大字号件（Hero 主标题、节题、钉住区
+   标题、卡题、大数字），正文与组件不动；窄屏字距收到约 -0.042em，中文在
+   手机宽度上不至于粘字。 */
+.hero-title,
+.sec-title,
+.pin-title,
+.ess-h3,
+.ess-card--wide .ess-h3,
+.ess-stat-num {
+  font-family: var(--landing-font-tight);
+  letter-spacing: var(--landing-ls-display);
+}
+.hero-title { line-height: 1.16; }
+.pin-title { line-height: 1.12; }
 .ess-desc {
   margin: 0;
   max-width: 460px;
@@ -1918,12 +2121,51 @@ const year = new Date().getFullYear()
   transition: width var(--ax-dur-slow) var(--ax-ease-standard) 0.2s;
 }
 .dev.is-in .dev-bar i { width: var(--bar-w, 60%); }
+/* SYNCED 状态行（2026-12-14 学习规格）：左边一个呼吸的在线点＋SYNCED，
+   右边是“看到第几分几秒 / 总时长”。数字用等宽数字，两端设备同步到同一帧。 */
 .dev-note {
   flex: 1 0 100%;
-  margin: 36px 0 0;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 32px 0 0;
   font-size: var(--ax-fs-aux-sm);
   color: var(--ax-d-text-2);
+}
+.dev-note__live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  font-weight: var(--ax-fw-semibold);
+  letter-spacing: 0.24em;
+  color: rgba(255, 255, 255, 0.62);
+}
+.dev-note__time {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: var(--ax-d-text);
+}
+/* 同步状态点：小、亮、带光晕；只有它呼吸，不做整块闪烁 */
+.dev-dot {
+  display: inline-block;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #9ad8ff;
+  box-shadow: 0 0 7px rgba(154, 216, 255, 0.75);
+  vertical-align: 1px;
+}
+.dev-note__live .dev-dot {
+  margin-right: 0;
+  animation: dev-dot-breathe 2.6s ease-in-out infinite;
+}
+@keyframes dev-dot-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
 }
 /* 移动端设备示意条：桌面不显示，仅 ≤900px（见文末断点） */
 .ess-devices-m {
@@ -1998,6 +2240,10 @@ const year = new Date().getFullYear()
 }
 .ess-card.is-in .dm-bar i { width: var(--bar-w, 60%); }
 .dm-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   margin: 14px 0 0;
   text-align: center;
   font-size: var(--ax-fs-aux-sm);
@@ -2029,18 +2275,36 @@ const year = new Date().getFullYear()
   font-weight: var(--ax-fw-semibold);
   color: var(--ax-d-text);
 }
-.ess-timeline-marks {
+/* 被抹掉的贴片时间（2026-12-14 学习规格）：一整条正片下面单独一行，
+   把“会插进来的广告”划掉——用对比说明无广告，不用形容词。 */
+.ess-cuts {
   display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
+  align-items: center;
+  gap: 9px;
+  margin-top: 18px;
+  padding: 11px 14px;
+  border: var(--ax-border-w) solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
   font-size: var(--ax-fs-aux-sm);
   color: var(--ax-d-text-2);
+  flex-wrap: wrap;
   white-space: nowrap;
 }
-.ess-timeline-marks b {
-  color: var(--ax-d-text);
-  font-weight: var(--ax-fw-semibold);
+.ess-cuts svg {
+  flex: none;
+  color: rgba(255, 255, 255, 0.55);
+}
+.ess-cuts__label {
+  letter-spacing: 0.04em;
+}
+.ess-cuts__time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.42);
+  text-decoration: line-through;
+  text-decoration-color: rgba(255, 255, 255, 0.4);
+  text-decoration-thickness: 1px;
 }
 /* 右宽卡海报砖墙占位 */
 .ess-card--library { padding-top: 0; }
@@ -2179,6 +2443,15 @@ const year = new Date().getFullYear()
     pointer-events: none;
   }
   .m-nav.is-on::before { opacity: 1; }
+  /* 首屏顶端（未滚动）：汉堡 chip 也完全透明、无描边、无毛玻璃——
+     顶栏整条与背景光束一致；滚动 >40px 玻璃底条浮起后，chip 维持
+     原有的变平形态（is-flat），不会出现玻璃套玻璃。 */
+  .m-nav:not(.is-on) .m-nav__chip {
+    background: transparent;
+    border-color: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   .m-scrim {
     position: fixed;
     inset: 0;
@@ -2209,6 +2482,17 @@ const year = new Date().getFullYear()
     -webkit-backdrop-filter: blur(20px) saturate(160%);
     box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.45);
     animation: m-sheet-in 0.38s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  /* 两阶段收放（2026-12-14 学习规格）：壳体先滑上来（上一段 m-sheet-in），
+     内容晚 90ms 再淡入；关闭时内容先退（.16s），壳体再滑走（.3s）——
+     开合都不是“整块从无到有”的一步到位。动画件沿用 ax-glass-content-in
+     （纯透明度，无 blur）。 */
+  .m-sheet > * {
+    animation: ax-glass-content-in var(--ax-dur-glass-content) var(--ax-ease-standard) 90ms backwards;
+  }
+  .m-sheet.is-out > * {
+    opacity: 0;
+    transition: opacity var(--ax-dur-glass-content) var(--ax-ease-standard);
   }
   .m-sheet.is-out {
     transform: translateY(100%);
@@ -2340,6 +2624,14 @@ const year = new Date().getFullYear()
   .hero-bg { display: block; }
   .hero-visual,
   .hero-vignette { display: none; }
+  /* 手机：光束层不挂旋转（旋转层是 150vmax 的维形渐变，省电省帧）；
+     光看照片里本身的光束就够，静态弧光仍在卡片上。 */
+  .hero-beam { display: none; }
+  /* 窄屏收紧负字距，中文不致粘字 */
+  .sec-title,
+  .pin-title,
+  .ess-h3,
+  .ess-stat-num { letter-spacing: -0.042em; }
   .hero-copy {
     max-width: none;
     margin: 0;
@@ -2357,6 +2649,7 @@ const year = new Date().getFullYear()
   .hero-title {
     font-size: clamp(28px, 8.4vw, 34px);
     line-height: 1.3;
+    letter-spacing: -0.042em;
     margin-bottom: 16px;
     overflow: visible;
   }
@@ -2506,6 +2799,13 @@ const year = new Date().getFullYear()
   .hp-flash { animation: none; }
   .marquee-track { animation: none; }
   .pin-bands { animation: none; }
+  /* 新增装饰动效的降级：光束/弧光/扫光/同步点全停（静态形态保留） */
+  .hero-beam::before,
+  .hero-beam::after,
+  .ess-card::before,
+  .sec-sub--shiny,
+  .dev-note__live .dev-dot { animation: none; }
+  .m-sheet > * { animation: none; }
   .rv,
   .pt-char {
     opacity: 1;

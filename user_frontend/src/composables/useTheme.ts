@@ -62,10 +62,74 @@ function applyTheme() {
   metaTheme?.setAttribute('content', resolved.value === 'light' ? '#f5f1ea' : '#0c0a09')
 }
 
+/* ---------- 主题切换的扩散波纹（2026-12-14 学习规格） ----------
+   参考站 theme-reveal-vt 的做法：切主题时不直接换色，而是把“新主题”这一帧
+   交给 View Transition 快照，再用以点击点为圆心的径向遮罩把新画面扩散出来
+   （旧画面直接退场）。@property 注册的 --reveal-r 让半径能逐帧插值，不是
+   跳变；圆心取用户最近一次按下处（下拉菜单里点“浅色/深色”时正好是那一下），
+   没有指针记录时退回屏底中央。
+   降级口径：浏览器不支持 View Transition（Safari 17 以前 / Firefox）或系统
+   开了「减少动态效果」时，照旧瞬时切换，不多做任何事。 */
+type ViewTransitionDocument = Document & {
+  startViewTransition?: (callback: () => void) => { finished: Promise<void> }
+}
+
+let lastPointer: { x: number; y: number } | null = null
+let lastPointerAt = 0
+function onPointerOrigin(event: PointerEvent) {
+  lastPointer = { x: event.clientX, y: event.clientY }
+  lastPointerAt = Date.now()
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false
+}
+
+/** 切换后的实际主题（三档折叠成两档），用于判断是否需要波纹 */
+function resolvePreference(value: ThemePreference): ResolvedTheme {
+  if (value === 'system') return systemLight.value ? 'light' : 'dark'
+  return value
+}
+
 function setPreference(value: ThemePreference) {
-  preference.value = value
-  writeStored(value)
-  applyTheme()
+  const apply = () => {
+    preference.value = value
+    writeStored(value)
+    applyTheme()
+  }
+  const doc = document as ViewTransitionDocument
+  // 主题实际没变（例如「跟随系统」与当前主题同色）就不播波纹
+  if (
+    typeof doc.startViewTransition !== 'function' ||
+    prefersReducedMotion() ||
+    resolvePreference(value) === resolved.value
+  ) {
+    apply()
+    return
+  }
+  const point =
+    lastPointer && Date.now() - lastPointerAt < 1500
+      ? lastPointer
+      : { x: window.innerWidth / 2, y: window.innerHeight - 96 }
+  const html = document.documentElement
+  // 终止半径：圆心到最远屏幕角，保证扩散盖满整屏
+  const end = Math.hypot(
+    Math.max(point.x, window.innerWidth - point.x),
+    Math.max(point.y, window.innerHeight - point.y),
+  )
+  html.style.setProperty('--reveal-x', `${Math.round(point.x)}px`)
+  html.style.setProperty('--reveal-y', `${Math.round(point.y)}px`)
+  html.style.setProperty('--reveal-end', `${Math.round(end)}px`)
+  html.classList.add('theme-reveal-vt')
+  const transition = doc.startViewTransition(apply)
+  void transition.finished.finally(() => {
+    html.classList.remove('theme-reveal-vt')
+    html.style.removeProperty('--reveal-x')
+    html.style.removeProperty('--reveal-y')
+    html.style.removeProperty('--reveal-end')
+  })
 }
 
 let mql: MediaQueryList | null = null
@@ -77,6 +141,8 @@ function initTheme() {
     applyTheme()
     return
   }
+  // 记指针落点：主题切换波纹以它为圆心（见 setPreference）
+  document.addEventListener('pointerdown', onPointerOrigin, { passive: true })
   mql = window.matchMedia('(prefers-color-scheme: light)')
   systemLight.value = mql.matches
   // Safari < 14 只有 addListener，补上兜底
@@ -90,6 +156,7 @@ function initTheme() {
 }
 
 function disposeTheme() {
+  document.removeEventListener('pointerdown', onPointerOrigin)
   if (mql && onSystemChange) {
     if (mql.removeEventListener) mql.removeEventListener('change', onSystemChange)
     else if (mql.removeListener) mql.removeListener(onSystemChange)
