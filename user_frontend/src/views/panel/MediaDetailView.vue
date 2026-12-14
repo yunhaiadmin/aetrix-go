@@ -1311,8 +1311,22 @@ watch(itemId, () => {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
     var(--ax-s-shadow-pill);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 透镜级微模糊（光学材质批，2026-12-14）：只虚 2px＋饱和度 160%；
+     深色版是半透黑玻璃（rgba(10,12,18,.40)），背下的页底/剧照颜色能透出来 */
+  backdrop-filter: var(--ax-lens-filter);
+  -webkit-backdrop-filter: var(--ax-lens-filter);
+  /* 弹簧收放：悬浮微浮 1px、按压回弹，走 --ax-ease-spring（带微过冲） */
+  transition:
+    transform var(--ax-dur-base) var(--ax-ease-spring),
+    box-shadow var(--ax-dur-base) var(--ax-ease-spring);
+}
+@media (hover: hover) {
+  .md-btn--play:hover {
+    transform: translateY(-1px);
+  }
+}
+.md-btn--play:active {
+  transform: scale(var(--ax-press-scale));
 }
 /* 深色版彩虹环切（texture-tokens-3）：彩虹只走 2px 细环（::before mask 环切，
    padding 取本钮边框宽 2px），流光位移改走 ::before；钮面只留淡彩底。
@@ -1588,7 +1602,9 @@ watch(itemId, () => {
   padding: 12px 20px;
   border-radius: 18px;
   background: var(--ax-s-card-soft);
-  border: 1px solid var(--ax-s-border);
+  /* 光学材质批（2026-12-14）：实线边退役，改亚像素受光边＋极淡外轮廓 */
+  border: 1px solid transparent;
+  box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring);
 }
 .md-av__body {
   display: flex;

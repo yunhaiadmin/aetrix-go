@@ -1183,13 +1183,22 @@ async function start() {
   --modal-glass-bg: var(--ax-l-surface);
   --modal-glass-edge: rgba(17, 17, 17, 0.12);
   --modal-glass-shadow: 0 24px 56px rgba(30, 32, 60, 0.25);
+  /* 受光边（光学材质批，2026-12-14）：本弹层 Teleport 到 body，深浅只看
+     片库面（缺省浅色 / body.ax-stream-dark 深色）、与全站 data-theme 无关，
+     故在这里把 bevel 三值钉成浅色档，深色档在文末桥接块覆盖 */
+  --ax-bevel-hi: rgba(255, 255, 255, 0.95);
+  --ax-bevel-lo: rgba(20, 22, 28, 0.055);
+  --ax-bevel-ring: 0 0 0 1px rgba(20, 22, 28, 0.06);
   background: var(--modal-glass-bg);
-  border: 1px solid var(--modal-glass-edge);
+  /* 实线单色边退役：透明 1px 留位，形体交给亚像素受光边＋极淡外轮廓 */
+  border: 1px solid transparent;
   color: var(--ax-l-text, #111111);
   border-radius: 24px;
   overflow: hidden;
   font-family: var(--ax-font-sans, sans-serif);
-  box-shadow: var(--modal-glass-shadow);
+  box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring), var(--modal-glass-shadow);
+  /* 入场：iOS Sheet 阻尼上浮（--ax-ease-sheet），只走上浮不淡入 */
+  animation: ax-sheet-in var(--ax-dur-slow) var(--ax-ease-sheet) both;
 }
 /* 头图区 */
 .psp-hero-wrap {
@@ -2088,6 +2097,10 @@ body.ax-stream-dark .psp-sheet {
   --modal-glass-bg: var(--ax-s-modal-bg, #1c1c1c);
   --modal-glass-edge: rgba(255, 255, 255, 0.24);
   --modal-glass-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  /* 受光边深色档（与 :root 深色面同值） */
+  --ax-bevel-hi: rgba(255, 255, 255, 0.24);
+  --ax-bevel-lo: rgba(255, 255, 255, 0.07);
+  --ax-bevel-ring: 0 0 0 1px rgba(255, 255, 255, 0.1);
   color: #ffffff;
 }
 /* 深色桥接下遮罩切深色档（与面板深色档同态；无 blur） */

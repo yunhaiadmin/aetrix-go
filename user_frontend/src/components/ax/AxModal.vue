@@ -80,11 +80,15 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   --ax-l-text-2: var(--modal-glass-dim);
   --ax-l-input-bg: rgba(255, 255, 255, 0.08);
   background: var(--modal-glass-bg);
-  border: 1px solid var(--modal-glass-edge);
+  /* 实线单色边退役（光学材质批，2026-12-14）：面板边改亚像素受光边——
+     1px 边框留位但透明，形体交给 --ax-bevel-in（左上高亮＋右下弱光）
+     与 --ax-bevel-ring（极淡外轮廓），不再是一条均匀的灰线 */
+  border: 1px solid transparent;
   border-radius: var(--ax-radius-modal);
-  box-shadow: var(--modal-glass-shadow);
+  box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring), var(--modal-glass-shadow);
   padding: 32px;
-  animation: ax-blur-in var(--ax-dur-blur-in) var(--ax-ease-pop);
+  /* 入场：轻弹（Y8＋scale .98），曲线走 --ax-ease-pop；不含 blur */
+  animation: ax-pop-in var(--ax-dur-base) var(--ax-ease-pop);
 }
 /* 浅色面：文字令牌恢复 :root 浅面值（深字） */
 html[data-theme='light'] .ax-modal {

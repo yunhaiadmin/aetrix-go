@@ -43,6 +43,9 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
   padding: 4px;
   border-radius: 22px;
   background: var(--ax-l-seg-bg);
+  /* 光学材质批（2026-12-14）：槽体补亚像素受光边——左上高亮＋右下弱光，
+     浅色档的右下改极淡暗光（纯白在浅灰槽上看不见）；不再靠一条实线边撑形体 */
+  box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring);
   font-family: var(--ax-font-sans);
 }
 .ax-seg__item {
@@ -56,14 +59,22 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
   font-weight: var(--ax-fw-medium);
   white-space: nowrap;
   cursor: pointer;
+  /* 弹簧收放：位移/阴影走 --ax-ease-spring（带微过冲），颜色仍走 standard */
   transition:
     background var(--ax-dur-ui) var(--ax-ease-standard),
-    color var(--ax-dur-ui) var(--ax-ease-standard);
+    color var(--ax-dur-ui) var(--ax-ease-standard),
+    box-shadow var(--ax-dur-base) var(--ax-ease-spring),
+    transform var(--ax-press-dur) var(--ax-ease-spring);
+}
+/* 按压微收（与全站 --ax-press-scale 同值），松手靠 spring 弹回 */
+.ax-seg__item:active {
+  transform: scale(var(--ax-press-scale));
 }
 .ax-seg__item--active {
   background: var(--ax-l-surface);
   color: var(--ax-l-text);
   font-weight: var(--ax-fw-semibold);
-  box-shadow: var(--ax-shadow-seg);
+  /* 选中片：左上高光 ＋ 原有轻阴影（顶光叠两层会过亮，故只用 bevel-soft） */
+  box-shadow: var(--ax-bevel-soft), var(--ax-shadow-seg);
 }
 </style>
