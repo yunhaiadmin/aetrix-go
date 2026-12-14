@@ -28,7 +28,23 @@ func (s *Server) hAdminSeekList(w http.ResponseWriter, r *http.Request, _ map[st
 	if !ok {
 		return
 	}
-	out, herr := s.seekHandlers().AdminList(r.Context(), realm, optQueryStr(r, "order"))
+	limit, ok := optQueryInt(w, r, "limit")
+	if !ok {
+		return
+	}
+	offset, ok := optQueryInt(w, r, "offset")
+	if !ok {
+		return
+	}
+	var limitVal, offsetVal int64
+	if limit != nil {
+		limitVal = *limit
+	}
+	if offset != nil {
+		offsetVal = *offset
+	}
+	out, herr := s.seekHandlers().AdminList(r.Context(), realm,
+		optQueryStr(r, "order"), optQueryStr(r, "status_filter"), limitVal, offsetVal)
 	writeSeek(w, out, herr)
 }
 

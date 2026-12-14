@@ -2832,6 +2832,33 @@ html[data-theme='light'] .bx-reel-bar { background: rgba(15, 23, 42, 0.1); }
 
 .bx-flow-row.busy { opacity: 0.72; }
 
+/* busy 期间其他行压暗：点下去吃防重提示，不装作可操作（P2-3） */
+.bx-flow-row.is-dimmed { opacity: 0.55; }
+
+/* 加载下一批：整行虚线钮，与行卡同圆角，浅深都走令牌 */
+.bx-flow-more {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 13px;
+  border: 1px dashed var(--bx-line);
+  border-radius: 16px;
+  background: none;
+  color: var(--bx-text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+.bx-flow-more:hover:not(:disabled) {
+  border-color: rgba(94, 96, 230, 0.5);
+  color: var(--bx-text-1);
+  background: var(--bx-indigo-soft);
+}
+.bx-flow-more:disabled { opacity: 0.6; cursor: default; }
+.bx-flow-more:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
 .bx-flow-pick {
   display: block;
   width: 100%;

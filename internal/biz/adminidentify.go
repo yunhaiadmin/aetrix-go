@@ -6,10 +6,13 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/enrich"
 )
@@ -106,6 +109,18 @@ func (s *Server) hIrevList(w http.ResponseWriter, r *http.Request, _ map[string]
 	if !ok {
 		return
 	}
+	// offset 显式分页（#358 深审 P2-4）：批处理抽屉边处理边加载
+	// 下一批，已处理行离开 pending 集后 page 口径会跳行；offset=
+	// 已加载未处理行数才是精确续拉。传了 offset 就以它为准。
+	offset := (page - 1) * pageSize
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			writeDetail(w, http.StatusBadRequest, "offset 须为非负整数")
+			return
+		}
+		offset = n
+	}
 	ctx := r.Context()
 	where := ""
 	args := []any{}
@@ -120,7 +135,7 @@ func (s *Server) hIrevList(w http.ResponseWriter, r *http.Request, _ map[string]
 		s.acctSecDetail(w, err)
 		return
 	}
-	args = append(args, pageSize, (page-1)*pageSize)
+	args = append(args, pageSize, offset)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id FROM emby_identify_review_tasks`+where+`
 		ORDER BY created_at DESC, id DESC
@@ -168,23 +183,37 @@ func (s *Server) hIrevGet(w http.ResponseWriter, r *http.Request, params map[str
 	writeJSON(w, http.StatusOK, t.payload(true))
 }
 
-// irevMarkResolved 对齐 mark_resolved（调用方已校验 pending 与目标状态）。
+// errIrevAlreadyResolved 重复处置落账（条件 UPDATE 零行）。
+var errIrevAlreadyResolved = errors.New("该审查任务已处置，不能重复操作")
+
+// irevMarkResolved 对齐 mark_resolved。落账带 status='pending'
+// 条件（#358 深审 P2-1）：顺序重复有 irevLoadPending 的 409 挡，
+// 但并发处置都能通过 pending 检查，旧口径后写覆盖先写；现在
+// 只有一个能落账，另一个回 errIrevAlreadyResolved，调用方回 409。
 func (s *Server) irevMarkResolved(ctx context.Context, taskID, staffID int64,
 	status string, tmdbID *string) error {
+	var tag pgconn.CommandTag
+	var err error
 	if tmdbID != nil {
-		_, err := s.pool.Exec(ctx, `
+		tag, err = s.pool.Exec(ctx, `
 			UPDATE emby_identify_review_tasks
 			SET status = $2, resolved_by = $3, resolved_at = now(),
 			    resolved_tmdb_id = $4, updated_at = now()
-			WHERE id = $1`, taskID, status, staffID, *tmdbID)
+			WHERE id = $1 AND status = 'pending'`, taskID, status, staffID, *tmdbID)
+	} else {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE emby_identify_review_tasks
+			SET status = $2, resolved_by = $3, resolved_at = now(),
+			    updated_at = now()
+			WHERE id = $1 AND status = 'pending'`, taskID, status, staffID)
+	}
+	if err != nil {
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE emby_identify_review_tasks
-		SET status = $2, resolved_by = $3, resolved_at = now(),
-		    updated_at = now()
-		WHERE id = $1`, taskID, status, staffID)
-	return err
+	if tag.RowsAffected() == 0 {
+		return errIrevAlreadyResolved
+	}
+	return nil
 }
 
 func (s *Server) irevLoadPending(w http.ResponseWriter, r *http.Request,
@@ -266,6 +295,10 @@ func (s *Server) hIrevIgnore(w http.ResponseWriter, r *http.Request, params map[
 	}
 	ctx := r.Context()
 	if err := s.irevMarkResolved(ctx, t.ID, admin.ID, "ignored", nil); err != nil {
+		if errors.Is(err, errIrevAlreadyResolved) {
+			writeDetail(w, http.StatusConflict, err.Error())
+			return
+		}
 		s.acctSecDetail(w, err)
 		return
 	}
@@ -312,12 +345,19 @@ func (s *Server) hIrevRerun(w http.ResponseWriter, r *http.Request, params map[s
 		s.acctSecDetail(w, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, `
+	// 条件 UPDATE 与条目重置同事务：并发处置抢先落账时零行，
+	// 整事务回滚（条目重置一并撤销），回 409 不许双处置。
+	tag, err := tx.Exec(ctx, `
 		UPDATE emby_identify_review_tasks
 		SET status = 'requeued', resolved_by = $2, resolved_at = now(),
 		    updated_at = now()
-		WHERE id = $1`, t.ID, admin.ID); err != nil {
+		WHERE id = $1 AND status = 'pending'`, t.ID, admin.ID)
+	if err != nil {
 		s.acctSecDetail(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeDetail(w, http.StatusConflict, errIrevAlreadyResolved.Error())
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {

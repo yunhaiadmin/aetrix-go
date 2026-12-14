@@ -297,155 +297,10 @@ func (s *Server) dashPlaybackPart(ctx context.Context) (any, error) {
 		o.Set("series_name", sn)
 		itemRanking = append(itemRanking, o)
 	}
-	// 正在看
-	type npSession struct {
-		userID, itemID *int64
-		client, device *string
-		isPaused       *bool
-		position       *int64
-		startTime      *time.Time
-	}
-	sessions := []npSession{}
-	{
-		rows, err := s.pool.Query(ctx,
-			`SELECT user_id, item_id, client_name, device_name, is_paused,
-				position_ticks, start_time
-			 FROM emby_playback_sessions WHERE ended_at IS NULL
-			 ORDER BY last_update_at DESC, id DESC LIMIT 10`)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var ns npSession
-			if err := rows.Scan(&ns.userID, &ns.itemID, &ns.client, &ns.device,
-				&ns.isPaused, &ns.position, &ns.startTime); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			sessions = append(sessions, ns)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-	}
-	usernames := map[int64]string{}
-	itemInfo := map[int64]struct {
-		name     string
-		typ      string
-		duration *int64
-		seriesID *int64
-	}{}
-	{
-		uids := []int64{}
-		for _, ns := range sessions {
-			if ns.userID != nil {
-				uids = append(uids, *ns.userID)
-			}
-		}
-		if len(uids) > 0 {
-			rows, err := s.pool.Query(ctx,
-				`SELECT id, username FROM web_users WHERE id = ANY($1)`, uids)
-			if err == nil {
-				for rows.Next() {
-					var id int64
-					var name string
-					if err := rows.Scan(&id, &name); err == nil {
-						usernames[id] = name
-					}
-				}
-				rows.Close()
-			}
-		}
-		iids := []int64{}
-		for _, ns := range sessions {
-			if ns.itemID != nil {
-				iids = append(iids, *ns.itemID)
-			}
-		}
-		if len(iids) > 0 {
-			rows, err := s.pool.Query(ctx,
-				`SELECT id, name, item_type, duration_ticks, series_id
-				 FROM emby_items WHERE id = ANY($1)`, iids)
-			if err == nil {
-				for rows.Next() {
-					var id int64
-					var name, typ *string
-					var dur, sid *int64
-					if err := rows.Scan(&id, &name, &typ, &dur, &sid); err == nil {
-						itemInfo[id] = struct {
-							name     string
-							typ      string
-							duration *int64
-							seriesID *int64
-						}{strPtrVal(name), strPtrVal(typ), dur, sid}
-					}
-				}
-				rows.Close()
-			}
-		}
-	}
-	npSeriesNames := map[int64]string{}
-	{
-		ids := []int64{}
-		for _, info := range itemInfo {
-			if info.typ == "episode" && info.seriesID != nil {
-				ids = append(ids, *info.seriesID)
-			}
-		}
-		if len(ids) > 0 {
-			rows, err := s.pool.Query(ctx,
-				`SELECT id, name FROM emby_items WHERE id = ANY($1)`, ids)
-			if err == nil {
-				for rows.Next() {
-					var id int64
-					var name *string
-					if err := rows.Scan(&id, &name); err == nil {
-						npSeriesNames[id] = strPtrVal(name)
-					}
-				}
-				rows.Close()
-			}
-		}
-	}
-	nowPlaying := []any{}
-	for _, ns := range sessions {
-		o := newPyObj()
-		uname := ""
-		if ns.userID != nil {
-			uname = usernames[*ns.userID]
-		}
-		o.Set("username", uname)
-		name, sn := "", ""
-		var dur int64
-		if ns.itemID != nil {
-			if info, ok := itemInfo[*ns.itemID]; ok {
-				name = info.name
-				if info.duration != nil {
-					dur = *info.duration
-				}
-				if info.typ == "episode" && info.seriesID != nil {
-					sn = npSeriesNames[*info.seriesID]
-				}
-			}
-		}
-		o.Set("name", name)
-		o.Set("series_name", sn)
-		o.Set("client_name", strPtrVal(ns.client))
-		o.Set("device_name", strPtrVal(ns.device))
-		paused := false
-		if ns.isPaused != nil {
-			paused = *ns.isPaused
-		}
-		o.Set("is_paused", paused)
-		var pos int64
-		if ns.position != nil {
-			pos = *ns.position
-		}
-		o.Set("position_ticks", PyNum{Raw: itoa64(pos)})
-		o.Set("duration_ticks", PyNum{Raw: itoa64(dur)})
-		o.Set("start_time", isoFull(ns.startTime))
-		nowPlaying = append(nowPlaying, o)
+	// 正在看：共享快照（列表 LIMIT 10 + 真实场数/人数，见 nowplaying.go）
+	snap, err := s.nowPlayingSnapshot(ctx)
+	if err != nil {
+		return nil, err
 	}
 	today := newPyObj()
 	today.Set("plays", PyNum{Raw: itoa64(todayPlays)})
@@ -454,7 +309,9 @@ func (s *Server) dashPlaybackPart(ctx context.Context) (any, error) {
 	out.Set("today", today)
 	out.Set("user_ranking", userRanking)
 	out.Set("item_ranking", itemRanking)
-	out.Set("now_playing", nowPlaying)
+	out.Set("now_playing", snap.Items)
+	out.Set("now_playing_total", PyNum{Raw: itoa64(snap.Total)})
+	out.Set("now_playing_users", PyNum{Raw: itoa64(snap.Users)})
 	return out, nil
 }
 
