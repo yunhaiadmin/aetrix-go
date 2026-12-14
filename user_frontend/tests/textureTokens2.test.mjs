@@ -220,27 +220,39 @@ check('T9 填色用途全走 --ax-rainbow-fill（徽章／404／确认钮／当�
    'src/views/NotFoundView.vue', 'src/views/game/SubscriptionPlansView.vue']
     .every((f) => read(f).includes('var(--ax-rainbow-fill')))
 
-/* ---------- 深色主钮环形-only 透光（返工，2026-11-18） ---------- */
-// 根因：旧写法彩虹渐变铺满 border-box，透过 alpha 0.40 玻璃在钮面内晕染成色块；
-// 友站是钮面全透光、彩虹只在 1.5px 细环。环切：::before 渐变层 padding=边框宽，
-// mask 剔掉 content-box，只剩环形；钮面背景只剩玻璃层。浅色主钮不动（批 A 除外）。
+/* ---------- 深色主钮：环只画边框区（border-area）＋inset 玻璃盘（2026-12-14 返工） ---------- */
+// 根因更新：::before mask-composite 环切在 iOS Safari 真机整条不渲染——2026-12-14
+// 用户 iPhone（Safari、深色）详情页实拍：播放钮只剩一条灰紫暗框（IMG_4353）。
+// 主路径改为 mask-free：环＝::before 边框区 paint（background-clip: border-area，
+// iOS 18.2+／Chrome 150+），面＝::after 玻璃盘 inset 取边框宽。两者不重叠 →
+// 半透玻璃盘不会被彩虹晕染；老内核退回 mask 环切兜底。模糊（backdrop-filter）
+// 留在钮上，负 z 伪元素靠 z-index:0 落在钮自己的底上。
 const btnDark = blockOf(btn, 'ax-btn--primary.ax-btn--dark')
 const ringM = btn.match(/\.ax-btn--primary\.ax-btn--dark::before\s*\{([^}]*)\}/)
 const ring = ringM ? ringM[1] : ''
-check('T14 深色主钮钮面背景只剩玻璃层（无彩虹 border-box 整面铺底）',
-  btnDark.includes('var(--ax-glass-btn-d)') && !btnDark.includes('var(--ax-rainbow)') && !btnDark.includes('border-box'))
-check('T14 深色主钮保留玻璃底＋pill 档模糊',
-  btnDark.includes('var(--ax-glass-btn-d)') && btnDark.includes('backdrop-filter: var(--ax-glass-filter)'))
-check('T14 彩虹环在 ::before 上（渐变层＋mask 环切＋边框宽 padding）',
-  ring.includes('background: var(--ax-rainbow)') &&
-  ring.includes('padding: var(--ax-rainbow-border-w)') &&
-  ring.includes('content-box') &&
-  (ring.includes('mask-composite: exclude') || ring.includes('-webkit-mask-composite: xor')))
+const plateM = btn.match(/\.ax-btn--primary\.ax-btn--dark::after\s*\{([^}]*)\}/)
+const plate = plateM ? plateM[1] : ''
+check('T14 深色主钮钮面透明（无彩虹 border-box 整面铺底、无玻璃整面）',
+  /background:\s*transparent/.test(btnDark) && !btnDark.includes('var(--ax-rainbow)') && !btnDark.includes('border-box'))
+check('T14 深色主钮保留玻璃模糊＋自成层叠上下文',
+  btnDark.includes('backdrop-filter: var(--ax-glass-filter)') && btnDark.includes('z-index: 0'))
+check('T14 彩虹环在 ::before（边框宽＝环宽＋只画边框区＋负 z）',
+  ring.includes('border: var(--ax-rainbow-border-w) solid transparent') &&
+  ring.includes('background-image: var(--ax-rainbow)') &&
+  ring.includes('background-origin: border-box') && ring.includes('z-index: -1'))
+check('T14 border-area 主路径已接（@supports 里关掉 mask 兜底）',
+  /@supports \(background-clip: border-area\)[\s\S]{0,400}background-clip: border-area[\s\S]{0,200}mask-image: none/.test(btn))
+check('T14 玻璃盘在 ::after（inset=边框宽／玻璃底／内高光／负 z）',
+  plate.includes('inset: var(--ax-rainbow-border-w)') && plate.includes('var(--ax-glass-btn-d)') &&
+  plate.includes('inset 0 1px 0 rgba(255, 255, 255, 0.22)') && plate.includes('z-index: -2'))
 check('T14 禁用态彩虹环一并退场',
   /\.ax-btn--primary\.ax-btn--dark:disabled::before\s*\{[^}]*display:\s*none/.test(btn))
-check('T14 浅色主钮白底＋彩虹边框（批 A Check 2026-12-08：参考站主按钮为白底，淡彩底改白底）',
-  blockOf(btn, 'ax-btn--primary').includes('var(--ax-l-surface) padding-box') &&
-  blockOf(btn, 'ax-btn--primary').includes('var(--ax-rainbow) border-box'))
+// 基底规则要按行首锚定取块：blockOf 会先撞到 .ax-btn--primary:not(:disabled):hover
+const btnLight = (btn.match(/\n\.ax-btn--primary \{([^}]*)\}/) || [])[1] || ''
+check('T14 浅色主钮白底＋彩虹边框（双层 background：同色渐变 padding-box＋彩虹 border-box，不用 mask）',
+  btnLight.includes('var(--ax-l-surface), var(--ax-l-surface)) padding-box') &&
+  btnLight.includes('var(--ax-rainbow) border-box') &&
+  !btn.includes('.ax-btn--primary:not(.ax-btn--dark)::before'))
 
 /* ---------- 一手写深色钮全站环切（texture-tokens-3，2026-11-18） ---------- */
 // 根因与 T14 同病：半透玻璃底（--ax-glass-btn-d／--utb-pill-fill）下
@@ -271,12 +283,12 @@ const RING_SITES = [
   ['src/views/game/InstallAppView.vue', '.ia-copy'],
   ['src/views/game/InstallAppView.vue', '.ia-dl'],
   ['src/components/profile/SeriesFollowsPanel.vue', '.ov-page.ov-dark .acct-btn.primary'],
-  ['src/components/stream/StreamHero.vue', '.stream-scope[data-stream-theme="dark"] .sh-play'],
   ['src/views/game/SubscriptionPlansView.vue', "html:not([data-theme='light']) .sub-sticky__cta"],
   ['src/components/panel/PlayerSchemeSheet.vue', 'body.ax-stream-dark .psp-start'],
   ['src/components/profile/ServerLinesSheet.vue', '.sls--dark .sls-badge--primary'],
   ['src/components/player/PlayerTogetherSheet.vue', '.wt-create'],
-  ['src/views/panel/MediaDetailView.vue', '.md-btn--play'],
+  /* 2026-12-14：StreamHero .sh-play／MediaDetailView .md-btn--play 深色版已从 mask 环切
+     改为「彩虹底＋inset 玻璃盘」，从本表摘下、由下方 PLATE_SITES 单列断言。 */
 ]
 // 缺陷写法扫描：同一 background 声明里同时出现半透钮面＋padding-box＋彩虹 border-box。
 const washBad = []
@@ -290,7 +302,7 @@ for (const f of walk(join(ROOT, 'src'))) {
   }
 }
 if (washBad.length) console.log('  残留：\n  ' + washBad.join('\n  '))
-check('T15 全仓不再有半透钮面＋彩虹 border-box 双层写法（23 处已环切）', washBad.length === 0)
+check('T15 全仓不再有半透钮面＋彩虹 border-box 双层写法（21 处已环切）', washBad.length === 0)
 for (const [f, sel] of RING_SITES) {
   const text = read(f)
   const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -300,7 +312,42 @@ for (const [f, sel] of RING_SITES) {
     ringBody.includes('var(--ax-rainbow') && ringBody.includes('content-box') &&
     (ringBody.includes('mask-composite: exclude') || ringBody.includes('-webkit-mask-composite: xor')))
 }
-/* ---------- 观影胶囊 prism 环（友站 .pill-primary 真值，2026-11-18） ---------- */
+/* ---------- 真机 iOS 不可用的 mask 环切：三处主钮已改「彩虹底＋inset 玻璃盘」 ---------- */
+// 2026-12-14 用户 iPhone（Safari，深色）实拍：::before mask-composite 环切在真机
+// 整条不渲染（播放钮只剩灰紫暗框，IMG_4353）。下列主钮改用两层伪元素叠出细环，
+// 不许再退回 mask/mask-composite。
+const PLATE_SITES = [
+  ['src/components/ax/AxButton.vue', '.ax-btn--primary.ax-btn--dark'],
+  ['src/components/stream/StreamHero.vue', '.stream-scope[data-stream-theme="dark"] .sh-play'],
+  ['src/views/panel/MediaDetailView.vue', '.stream-scope[data-stream-theme="dark"] .md-btn--play'],
+]
+for (const [f, sel] of PLATE_SITES) {
+  const text = read(f)
+  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const ringBody = (text.match(new RegExp(esc + '::before\\s*\\{([^}]*)\\}')) || [])[1] || ''
+  const plateBody = (text.match(new RegExp(esc + '::after\\s*\\{([^}]*)\\}')) || [])[1] || ''
+  check(`T15c ${f.split('/').pop()} ${sel} 环只在边框区（边框宽＝环宽＋负 z＋彩虹底）`,
+    ringBody.includes('solid transparent') && ringBody.includes('var(--ax-rainbow') &&
+    ringBody.includes('z-index: -1') && ringBody.includes('background-origin: border-box'))
+  check(`T15c ${f.split('/').pop()} ${sel} 玻璃盘（负 z、玻璃底、inset=环宽）`,
+    plateBody.includes('z-index: -2') && plateBody.includes('var(--ax-glass-btn-d)') &&
+    /inset:\s*(2px|var\(--ax-rainbow-border-w\))/.test(plateBody))
+  check(`T15c ${f.split('/').pop()} ${sel} 有 border-area 主路径＋mask 兜底`, 
+    /@supports \(background-clip: border-area\)/.test(text) && ringBody.includes('mask-composite') || ringBody.includes('-webkit-mask-composite'))
+}
+// 详情页播放钮深色版：环底是满圈彩虹、流光是叠上去的第二层渐变——任何一帧环都是
+// 满圈七彩，不会半圈流光走完只剩灰线（真机 35px 小钮上那就像没亮）。
+const mdText = read('src/views/panel/MediaDetailView.vue')
+const mdDark = (mdText.match(/\.stream-scope\[data-stream-theme="dark"\] \.md-btn--play\s*\{([^}]*)\}/) || [])[1] || ''
+check('T15c MediaDetailView.vue 深色播放钮钮面透明（环/面全在伪元素上）',
+  /background:\s*transparent/.test(mdDark) && mdDark.includes('z-index: 0') && !mdDark.includes('border-box'))
+const mdRing = (mdText.match(/\.stream-scope\[data-stream-theme="dark"\] \.md-btn--play::before\s*\{([^}]*)\}/) || [])[1] || ''
+check('T15c MediaDetailView.vue 深色播放钮流光层引用 flow 令牌（200% 位移）',
+  mdRing.includes('var(--ax-rainbow-border-flow)') && mdRing.includes('background-size: 200% 100%'))
+// Hero 浅色播放钮：首层不能是颜色值（颜色只许在 background 简写最后一层，否则整条被丢弃——
+// 白底与彩虹边一起消失，2026-12-14 Chrome 实测边零饱和像素），必须是同色渐变。
+check('T15d StreamHero 浅色播放钮双层背景首层为同色渐变',
+  /background:\s*\n?\s*linear-gradient\(var\(--ax-l-surface\), var\(--ax-l-surface\)\) padding-box/.test(read('src/components/stream/StreamHero.vue')))
 const pillText = read('src/components/ax/AxWatchPill.vue')
 const pillRing = (pillText.match(/\.utb-pill::before\s*\{([^}]*)\}/) || [])[1] || ''
 check('T15b 观影胶囊彩虹环为 conic 弧段（1.75px／inset -1px／mask 环切）',

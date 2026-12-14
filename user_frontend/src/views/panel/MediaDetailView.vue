@@ -1294,10 +1294,10 @@ watch(itemId, () => {
 }
 /* 播放主胶囊：高 52/圆角 26 + 彩虹渐变边框 + 玻璃栈（2026-11-13 补齐七彩＋玻璃，
    做法同 Hero 播放胶囊：浅色淡彩粉彩底黑字、深色黑毛玻璃白字）。
-   彩虹边走双层 background（padding-box 淡彩底＋border-box 彩虹）：
-   与 AxButton 浅色主钮同机制，真机 iOS 已验证彩虹可见；
-   旧 ::before mask 环切在 iOS 真机上不渲染（2026-12-09 本站详情截图
-   实测：钮边零饱和像素），只留给深色版（见下）。 */
+   浅色版彩虹边走双层 background（padding-box 淡彩底＋border-box 彩虹）：
+   与 AxButton 浅色主钮同机制，真机 iOS 已验证彩虹可见。
+   深色版亦改为同源思路（彩虹底＋inset 玻璃盘两层伪元素，不用 mask），
+   见下方深色块注释：旧 ::before mask 环切在 iOS 真机整条不渲染。 */
 .md-btn--play {
   position: relative;
   border: 2px solid transparent;
@@ -1328,24 +1328,58 @@ watch(itemId, () => {
 .md-btn--play:active {
   transform: scale(var(--ax-press-scale));
 }
-/* 深色版彩虹环切（texture-tokens-3）：彩虹只走 2px 细环（::before mask 环切，
-   padding 取本钮边框宽 2px），流光位移改走 ::before；钮面只留淡彩底。
-   深色覆盖只换面背景，环与流光由本处继承。 */
+/* 深色版 2px 七彩环：环与面严格不重叠——环只画在边框区，面是 inset 2px 的玻璃盘。
+   2026-12-14 用户 iPhone（Safari，深色）实拍：原先 ::before 的 mask-composite 环切
+   在真机整条不渲染，播放钮只剩一条灰紫暗框（截图 IMG_4353）。
+   本节改法（主路径 mask-free）：::before 在边框区上色靠 background-clip: border-area
+   （iOS/iPadOS 18.2+、Chrome 150+ 已支持，边框宽 2px、圆角随 border-radius 贴合胶囊），
+   彩虹根本铺不到钮面，所以半透玻璃盘不会被彩虹晕染（#309 返工的同一个坑）。
+   老内核没有 border-area 时退回 mask 环切兜底：能画就画，画不出也只是少一圈环，
+   不会把彩虹铺满钮面把文字糊掉。
+   层叠：玻璃盘 z −2（钮底之上）→ 环 z −1 → 图标＋文字（内联内容）永远在最上；
+   负层只落在本钮上，靠 z-index: 0 自成的层叠上下文。模糊（backdrop-filter）仍在钮上
+   ——真机已验证可用的用法；玻璃盘只负责半透黑 tint 与顶部内高光。 */
 .stream-scope[data-stream-theme="dark"] .md-btn--play::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 2px;
-  background: var(--ax-rainbow-border-flow);
-  /* 描边流动（G-100）：flow 令牌一图含两周期，200% 宽下位移 0%→100%
-     恰为一个周期、无缝衔接 */
-  background-size: 200% 100%;
-  animation: md-rainbow-flow 6s linear infinite;
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  /* 边框宽＝环宽；border-area 只认这条边框的橙色区，颜色本身保持透明 */
+  border: 2px solid transparent;
+  /* 底：满圈彩虹；面：流光（flow 令牌透明段透出底环，亮段沿线扫一圈，
+     一图含两周期，200% 宽下位移 0%→100% 恰为一个周期、无缝衔接） */
+  background-image: var(--ax-rainbow-border-flow), var(--ax-rainbow);
+  background-size: 200% 100%, 100% 100%;
+  background-origin: border-box;
+  background-repeat: no-repeat;
+  /* 老内核兜底：mask 环切（长手写，避开简写重置 mask-composite 的坑） */
+  -webkit-mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-clip: content-box, border-box;
   -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-clip: content-box, border-box;
   mask-composite: exclude;
+  animation: md-rainbow-flow 6s linear infinite;
+  z-index: -1;
+  pointer-events: none;
+}
+/* 主路径：border-area 支持的浏览器直接用「只画边框区」，关掉 mask 兜底 */
+@supports (background-clip: border-area) {
+  .stream-scope[data-stream-theme="dark"] .md-btn--play::before {
+    background-clip: border-area, border-area;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+/* 玻璃盘：inset=边框宽 2px，圆角 26−1−1=24 与外壳同心；顶部内高光随盘走 */
+.stream-scope[data-stream-theme="dark"] .md-btn--play::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 24px;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  z-index: -2;
   pointer-events: none;
 }
 @keyframes md-rainbow-flow {
@@ -1364,13 +1398,17 @@ watch(itemId, () => {
     animation: none;
   }
 }
-/* 深色版：黑毛玻璃底 + 白字（同 StreamHero .sh-play 深色口径） */
+/* 深色版：黑毛玻璃底 + 白字（同 StreamHero .sh-play 深色口径）
+   钮面/环全交给两个伪元素（见上），本钮只留透镜模糊（真机可用的 backdrop-filter）＋外柔影。 */
 .stream-scope[data-stream-theme="dark"] .md-btn--play {
-  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  z-index: 0;
+  /* 边框归零：定位子元素的包含块是「内边距盒」，留着 2px 透明边框会让环整体
+     再往里缩 2px、外面多出一圈透背景的缝（本钮还挂着 overflow: hidden，
+     负 inset 会被裁掉）。边框归零后环正好压在胶囊最外缘，浅色版仍靠 2px 边框画环。 */
+  border-width: 0;
+  background: transparent;
   color: #ffffff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    var(--ax-s-shadow-pill);
+  box-shadow: var(--ax-s-shadow-pill);
 }
 .md-btn--fav {
   border: 1px solid var(--ax-s-border);
@@ -2005,13 +2043,12 @@ watch(itemId, () => {
     line-height: 1.25;
     text-align: center;
   }
-  /* 手机深色版：黑毛玻璃底 + 白字 */
+  /* 手机深色版：面/环同上（两个伪元素），本断点只把浅色那双层 background
+     与内高光让回透明，模糊沿用上一段的口径 */
   .stream-scope[data-stream-theme="dark"] .md-actions .md-btn--play {
-    background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+    background: transparent;
     color: #ffffff;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.22),
-      var(--ax-s-shadow-pill);
+    box-shadow: var(--ax-s-shadow-pill);
   }
   .md-btn--fav {
     flex: 0 0 35px;

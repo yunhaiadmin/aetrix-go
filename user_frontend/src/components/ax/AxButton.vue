@@ -92,69 +92,87 @@ withDefaults(
 
 /* 主按钮（浅色面）：彩虹边框 + 白底 + 玻璃栈（内高光 + 柔影 + backdrop，2026-11-13 补齐）；
    批 A Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底。
-   彩虹环走 ::before 环切（与深色 primary 同法，见下）：旧写法 background 简写
-   首层是颜色值 var(--ax-l-surface)（非图片），按 CSS 规范颜色只许出现在
-   background 简写的最后一层，整条声明在计算值阶段被丢弃、彩虹边从未生效
-   （2026-12-09 最小复现：background-image: none；改首层为渐变则立即生效）。
-   此处只留 background-color，不再用双层 background 简写。 */
+   彩虹边改双层 background（padding-box 不透明白底＋border-box 彩虹）——与
+   MediaDetailView .md-btn--play 浅色版同机制，真机 iOS 已验证彩虹可见；
+   旧 ::before mask-composite 环切在 iOS Safari 真机不渲染（2026-12-14 用户
+   iPhone 深色详情页实拍坐实），浅色与深色面一并退役。
+   写法坑（2026-12-09 最小复现）：background 简写首层不能是颜色值
+   var(--ax-l-surface)（颜色只许在最后一层，整条会被丢弃），故首层写成同色渐变。 */
 .ax-btn--primary {
   position: relative;
   color: var(--ax-l-text);
   border: var(--ax-rainbow-border-w) solid transparent;
-  background-color: var(--ax-l-surface);
+  background:
+    linear-gradient(var(--ax-l-surface), var(--ax-l-surface)) padding-box,
+    var(--ax-rainbow) border-box;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
     var(--ax-shadow-card-l);
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
 }
-/* 彩虹环（环形-only，浅色面）：与深色 primary 同款 ::before 环切——渐变层
-   padding 取边框宽 1.5px，mask 剔掉 content-box 只剩环形；环与钮面分离，
-   钮面内不再有彩虹晕染。:not(.ax-btn--dark) 与深色环互斥，不抢深色规则。 */
-.ax-btn--primary:not(.ax-btn--dark)::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: var(--ax-rainbow-border-w);
-  background: var(--ax-rainbow);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-}
-/* 禁用态彩虹退场：环随之一并隐藏（与深色规则同款） */
-.ax-btn--primary:not(.ax-btn--dark):disabled::before {
-  display: none;
-}
-/* 主按钮（深色面）：纯透光玻璃底 + 白字 + 玻璃栈（内高光 + 柔影）；
-   彩虹只在 1.5px 细环上（::before 环切，见下）——钮面内一律是玻璃，
-   背景光束全幅透过。旧写法彩虹渐变铺满 border-box，透过半透明玻璃在
-   钮面内晕染成色块（2026-11-18 返工，hero/buttons/scrim 三图亲验打回）。 */
+/* 主按钮（深色面）：纯透光玻璃底 + 白字 + 玻璃栈（内高光 + 柔影）。
+   1.5px 彩虹环走「border-area 只画边框区 ＋ inset 玻璃盘」两层伪元素（见下）：
+   旧 ::before mask 环切在 iOS Safari 真机整条不渲染，钮边只剩灰紫暗框
+   （2026-12-14 用户 iPhone 实拍；落地页首屏「免费注册」就是这颗钮）。
+   模糊（backdrop-filter）仍留在钮上——真机已验证可用的用法；钮面透明，
+   糊过的背景直接透出来，玻璃盘只加半透黑 tint 与顶部内高光。
+   钮面也不用彩虹 border-box 铺底：半透玻璃会让彩虹在钮内晕染成色块
+   （2026-11-18 返工亲验打回）。 */
 .ax-btn--primary.ax-btn--dark {
   position: relative;
+  /* 自成层叠上下文：负 z 伪元素只落在钮自己的底上，不会跑到页面背后；
+     文字与图标（内联内容）永远压在环与盘之上 */
+  z-index: 0;
   color: var(--ax-d-text);
-  border: var(--ax-rainbow-border-w) solid transparent;
-  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  /* 边框归零：定位子元素的包含块是内边距盒，留 1.5px 透明边框会让环缩进、
+     外面多出一圈缝；归零后环压在胶囊最外缘（浅色版仍靠边框宽画环）。 */
+  border-width: 0;
+  background: transparent;
+  /* 外柔影走令牌（内高光已移到玻璃盘上，令牌里的 inset 那条被环与盘盖住、无害） */
   box-shadow: var(--ax-shadow-sheet);
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
 }
-/* 彩虹环（环形-only）：渐变层 padding 取边框宽 1.5px，mask 剔掉 content-box
-   只剩环形；停点走 --ax-rainbow 不对称分布（左鲜明、向右淡出），与钮面
-   玻璃层分离，钮面内不再有彩虹晕染。 */
+/* 环：只画在 1.5px 边框区（background-clip: border-area，iOS 18.2+/Chrome 150+），
+   停点走 --ax-rainbow 不对称分布（左鲜明、向右淡出）；彩虹铺不到钮面，
+   半透玻璃盘不会被晕染。老内核退回 mask 环切兜底（长手写，避开简写重置
+   mask-composite 的坑）：画不出就只是少一圈环，不会糊住钮面文字。 */
 .ax-btn--primary.ax-btn--dark::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: var(--ax-rainbow-border-w);
-  background: var(--ax-rainbow);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  border: var(--ax-rainbow-border-w) solid transparent;
+  background-image: var(--ax-rainbow);
+  background-origin: border-box;
+  background-repeat: no-repeat;
+  -webkit-mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-clip: content-box, border-box;
   -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-clip: content-box, border-box;
   mask-composite: exclude;
+  z-index: -1;
+  pointer-events: none;
+}
+@supports (background-clip: border-area) {
+  .ax-btn--primary.ax-btn--dark::before {
+    background-clip: border-area;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+/* 玻璃盘：inset 取边框宽（环宽），圆角 inherit（pill 999 对 inset 后的小胶囊
+   同样按 min(w,h)/2 收敛成同心胶囊，环宽恒 1.5px）；顶部内高光随盘走 */
+.ax-btn--primary.ax-btn--dark::after {
+  content: "";
+  position: absolute;
+  inset: var(--ax-rainbow-border-w);
+  border-radius: inherit;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  z-index: -2;
   pointer-events: none;
 }
 /* 禁用态彩虹退场：环随之一并隐藏 */
