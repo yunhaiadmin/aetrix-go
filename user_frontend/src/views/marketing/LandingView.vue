@@ -1536,7 +1536,10 @@ const year = new Date().getFullYear()
    --utb-prism-angle 同款先例）；共享组件与其他页面不动，减动效降级
    见文末媒体查询。 */
 .hero-actions :deep(.ax-btn--primary.ax-btn--dark)::before {
-  background: conic-gradient(from var(--hero-prism-angle), oklch(0.82 0.13 25), oklch(0.82 0.13 70), oklch(0.88 0.13 105), oklch(0.82 0.13 155), oklch(0.82 0.13 205), oklch(0.78 0.13 265), oklch(0.78 0.13 305), oklch(0.82 0.13 25));
+  /* 只换底图，绝不写 background 简写：简写会把 AxButton 环上的
+     background-clip: border-area / background-origin: border-box 一起重置，
+     彩虹就整块铺到钮面上把「免费注册」糊成彩虹块（2026-12-14 截图实测）。 */
+  background-image: conic-gradient(from var(--hero-prism-angle), oklch(0.82 0.13 25), oklch(0.82 0.13 70), oklch(0.88 0.13 105), oklch(0.82 0.13 155), oklch(0.82 0.13 205), oklch(0.78 0.13 265), oklch(0.78 0.13 305), oklch(0.82 0.13 25));
   animation: hero-prism-spin 6s linear infinite;
 }
 @keyframes hero-prism-spin {

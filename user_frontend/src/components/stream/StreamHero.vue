@@ -245,9 +245,12 @@ function onBgError() {
   border-radius: 22px;
   border: 2px solid transparent;
   /* 浅色版（2026-11-13 补齐七彩＋玻璃）：白底 + 玻璃栈（内高光 + 柔影 + backdrop，压在 Hero 图上验透感）；
-     批 A2 Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底，彩虹边框不动 */
+     批 A2 Check 2026-12-08：参考站主按钮为白底彩虹边框，淡彩底（--ax-rainbow-soft）改白底，彩虹边框不动。
+     2026-12-14 修：原先首层写 var(--ax-l-surface)（颜色值），按规范颜色只许在 background
+     简写最后一层 → 整条声明在计算值阶段被丢弃，浅色版既没白底也没彩虹边（Chrome 截图实测
+     边零饱和像素）；首层改成同色渐变即生效（同 AxButton 2026-12-09 那次最小复现）。 */
   background:
-    var(--ax-l-surface) padding-box,
+    linear-gradient(var(--ax-l-surface), var(--ax-l-surface)) padding-box,
     var(--ax-rainbow) border-box;
   color: var(--ax-s-pill-active-text);
   box-shadow:
@@ -278,29 +281,58 @@ function onBgError() {
 .sh-play:active {
   transform: scale(var(--ax-press-scale));
 }
-/* 深色版：黑底毛玻璃 + 同一彩虹边框 + 白字 + 玻璃栈（内高光 + 柔影，尺寸不变） */
+/* 深色版：黑底毛玻璃 + 同一彩虹边框 + 白字 + 玻璃栈（内高光 + 柔影，尺寸不变）
+   钮面/环交给两个伪元素（见下），钮只留透镜模糊与外柔影。 */
 .stream-scope[data-stream-theme="dark"] .sh-play {
   position: relative;
-  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    var(--ax-s-shadow-pill);
+  z-index: 0;
+  background: transparent;
+  box-shadow: var(--ax-s-shadow-pill);
   backdrop-filter: var(--ax-lens-filter);
   -webkit-backdrop-filter: var(--ax-lens-filter);
 }
-/* 彩虹环切（texture-tokens-3）：彩虹只走 2px 细环（::before mask 环切，
-   padding 取本钮边框宽 2px），钮面只留玻璃层；浅色基规则不动。 */
+/* 深色版 2px 七彩环：环只画在边框区、面是 inset 2px 的玻璃盘，两者不重叠。
+   2026-12-14 用户 iPhone（Safari，深色）实拍详情页播放钮：::before mask-composite
+   环切在真机上整条不渲染（只剩灰紫暗框）。本钮同病同修，配方与 MediaDetailView
+   .md-btn--play 深色版、AxButton 深色主钮一致：
+     · 环 = ::before，边框宽 2px + background-clip: border-area（iOS 18.2+/Chrome 150+），
+       彩虹铺不到钮面，半透玻璃盘不会被晕染；
+     · 老内核退回 mask 环切兜底（长手写），画不出就只是少一圈环；
+     · 玻璃盘 = ::after，inset 2px、圆角 22−2=20 与外壳同心；
+     · 负 z 两层：本钮 backdrop-filter 自成层叠上下文，三角图标＋文字永远在最上。 */
 .stream-scope[data-stream-theme="dark"] .sh-play::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 2px;
-  background: var(--ax-rainbow);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  border: 2px solid transparent;
+  background-image: var(--ax-rainbow);
+  background-origin: border-box;
+  background-repeat: no-repeat;
+  -webkit-mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-clip: content-box, border-box;
   -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-clip: content-box, border-box;
   mask-composite: exclude;
+  z-index: -1;
+  pointer-events: none;
+}
+@supports (background-clip: border-area) {
+  .stream-scope[data-stream-theme="dark"] .sh-play::before {
+    background-clip: border-area;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+.stream-scope[data-stream-theme="dark"] .sh-play::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 20px;
+  background: linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  z-index: -2;
   pointer-events: none;
 }
 .sh-controls {
