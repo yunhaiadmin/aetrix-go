@@ -14,8 +14,8 @@
  * 59px＋1px 分隔、开关轨道 40×21＋20px 钮（52×44 命中区保留，
  * 配色换片库面 --ax-s-* 等价位）。
  */
-import { computed, onMounted, ref } from 'vue'
-import { ChevronDown, ChevronUp } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Check, ChevronDown, ChevronUp, GripVertical } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import { useToast } from '@/composables/useToast'
 import {
@@ -31,6 +31,11 @@ const toast = useToast()
 const loading = ref(true)
 const loadError = ref('')
 const saving = ref(false)
+/** 保存成功后的轻反馈（「已保存」淡入淡出，不弹 toast 打扰连续操作） */
+const savedFlash = ref(false)
+let savedTimer: ReturnType<typeof setTimeout> | undefined
+/** 保存串行化：请求在飞时又有变更，只标记待重发，不锁界面 */
+let persistQueued = false
 
 /** 当前展示状态（sections 已按 sort 升序排好） */
 const settings = ref<LibrarySettings | null>(null)
@@ -73,7 +78,11 @@ onMounted(() => {
 /** 保存整包：乐观更新已在调用方落到 settings，这里负责发请求、
     成功以回包为准回填、失败回滚到 confirmed 并给可见提示 */
 async function persist() {
-  if (!settings.value || saving.value) return
+  if (!settings.value) return
+  if (saving.value) {
+    persistQueued = true
+    return
+  }
   saving.value = true
   const prevTheme = confirmed.value?.default_theme
   const payload = {
@@ -90,16 +99,33 @@ async function persist() {
     })),
   }
   try {
-    adopt(await embyApi.updateLibrarySettings(payload))
+    const latest = await embyApi.updateLibrarySettings(payload)
+    if (persistQueued) {
+      // 在飞期间又有变更：以本地最新展示为准继续发，回包只更新已确认基线，
+      // 不回填覆盖用户刚做的操作（主题切换的 sections 归属仍由下一次 payload 带）
+      confirmed.value = JSON.parse(JSON.stringify({ ...latest, sections: [...latest.sections].sort((a, b) => a.sort - b.sort) })) as LibrarySettings
+    } else {
+      adopt(latest)
+      savedFlash.value = true
+      clearTimeout(savedTimer)
+      savedTimer = setTimeout(() => (savedFlash.value = false), 1600)
+    }
   } catch {
+    persistQueued = false
     if (confirmed.value) {
       settings.value = JSON.parse(JSON.stringify(confirmed.value)) as LibrarySettings
     }
     toast.error('保存失败，已恢复之前的设置')
   } finally {
     saving.value = false
+    if (persistQueued) {
+      persistQueued = false
+      void persist()
+    }
   }
 }
+
+onBeforeUnmount(() => clearTimeout(savedTimer))
 
 function pickTheme(key: string) {
   if (!settings.value || saving.value || key === defaultTheme.value) return
@@ -108,7 +134,7 @@ function pickTheme(key: string) {
 }
 
 function toggleSection(section: LibrarySettingsSection) {
-  if (!settings.value || saving.value) return
+  if (!settings.value) return
   settings.value = {
     ...settings.value,
     sections: settings.value.sections.map((s) =>
@@ -119,7 +145,7 @@ function toggleSection(section: LibrarySettingsSection) {
 }
 
 function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
-  if (!settings.value || saving.value) return
+  if (!settings.value) return
   const list = [...settings.value.sections]
   const idx = list.findIndex((s) => s.key === section.key)
   const next = idx + dir
@@ -127,6 +153,66 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   ;[list[idx], list[next]] = [list[next], list[idx]]
   settings.value = { ...settings.value, sections: list }
   void persist()
+}
+
+/* ---------- 拖拽排序（把手长按拖动，松手落位保存；上下按钮保留作键盘/无障碍路径） ---------- */
+const dragKey = ref('')
+const dragDy = ref(0)
+const dragTarget = ref(-1)
+let dragStartY = 0
+let dragFrom = -1
+let dragRowH = 60
+
+function onDragStart(event: PointerEvent, section: LibrarySettingsSection, idx: number) {
+  if (!settings.value) return
+  const row = (event.currentTarget as HTMLElement).closest('.ls-row') as HTMLElement | null
+  dragRowH = row?.offsetHeight || 60
+  dragKey.value = section.key
+  dragFrom = idx
+  dragTarget.value = idx
+  dragStartY = event.clientY
+  dragDy.value = 0
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+
+function onDragMove(event: PointerEvent) {
+  if (!dragKey.value || !settings.value) return
+  const dy = event.clientY - dragStartY
+  dragDy.value = dy
+  const offset = Math.round(dy / dragRowH)
+  dragTarget.value = Math.min(
+    settings.value.sections.length - 1,
+    Math.max(0, dragFrom + offset),
+  )
+}
+
+function onDragEnd() {
+  if (!dragKey.value || !settings.value) return
+  const from = dragFrom
+  const to = dragTarget.value
+  dragKey.value = ''
+  dragDy.value = 0
+  dragTarget.value = -1
+  dragFrom = -1
+  if (to < 0 || to === from) return
+  const list = [...settings.value.sections]
+  const [moved] = list.splice(from, 1)
+  list.splice(to, 0, moved)
+  settings.value = { ...settings.value, sections: list }
+  void persist()
+}
+
+/** 拖拽中各行位移：被拖行跟手，其余行给目标位让位 */
+function rowStyle(section: LibrarySettingsSection, idx: number) {
+  if (!dragKey.value) return undefined
+  if (section.key === dragKey.value) {
+    return { transform: `translateY(${dragDy.value}px)`, zIndex: 2 }
+  }
+  const from = dragFrom
+  const to = dragTarget.value
+  if (from < to && idx > from && idx <= to) return { transform: `translateY(${-dragRowH}px)` }
+  if (from > to && idx >= to && idx < from) return { transform: `translateY(${dragRowH}px)` }
+  return undefined
 }
 </script>
 
@@ -161,6 +247,7 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
             >
               <span class="ls-theme__bar" aria-hidden="true"></span>
               <span class="ls-theme__title">{{ theme.title }}</span>
+              <Check v-if="theme.key === defaultTheme" class="ls-theme__check" :size="18" aria-hidden="true" />
             </button>
           </div>
           <p v-else class="ls-empty">暂无可设置的主题</p>
@@ -168,10 +255,29 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
 
         <!-- 集合：分区与片库的合并清单 -->
         <section class="ls-group">
-          <h2 class="ls-gtitle">集合</h2>
-          <p class="ls-note">关掉的只是不在首页出现，片库本身还在，从片库页照样能进。</p>
-          <div v-if="sections.length" class="ls-sections">
-            <div v-for="(section, idx) in sections" :key="section.key" class="ls-row">
+          <div class="ls-ghead">
+            <h2 class="ls-gtitle">集合</h2>
+            <span class="ls-saved" :class="{ 'is-show': savedFlash }" aria-live="polite">已保存</span>
+          </div>
+          <p class="ls-note">关掉的只是不在首页出现，片库本身还在。拖把手或用上下钮调整顺序。</p>
+          <div v-if="sections.length" class="ls-sections" :class="{ 'is-dragging': dragKey }">
+            <div
+              v-for="(section, idx) in sections"
+              :key="section.key"
+              class="ls-row"
+              :class="{ 'is-hidden': !section.visible, 'is-drag': section.key === dragKey }"
+              :style="rowStyle(section, idx)"
+            >
+              <span
+                class="ls-drag"
+                aria-hidden="true"
+                @pointerdown.prevent="onDragStart($event, section, idx)"
+                @pointermove="onDragMove"
+                @pointerup="onDragEnd"
+                @pointercancel="onDragEnd"
+              >
+                <GripVertical :size="18" />
+              </span>
               <span class="ls-row__name">
                 <span class="ls-row__title">{{ section.title }}</span>
                 <span v-if="section.kind === 'library'" class="ls-row__kind">片库</span>
@@ -180,7 +286,7 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
                 <button
                   type="button"
                   class="ls-move"
-                  :disabled="saving || idx === 0"
+                  :disabled="idx === 0"
                   :aria-label="`上移 ${section.title}`"
                   @click="moveSection(section, -1)"
                 >
@@ -189,7 +295,7 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
                 <button
                   type="button"
                   class="ls-move"
-                  :disabled="saving || idx === sections.length - 1"
+                  :disabled="idx === sections.length - 1"
                   :aria-label="`下移 ${section.title}`"
                   @click="moveSection(section, 1)"
                 >
@@ -200,7 +306,6 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
                 type="button"
                 class="ls-switch"
                 :class="{ 'is-on': section.visible }"
-                :disabled="saving"
                 role="switch"
                 :aria-checked="section.visible"
                 :aria-label="section.title"
@@ -217,11 +322,14 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
 
 <style scoped>
 .ls-wrap {
-  padding: 26px clamp(16px, 5vw, 96px) 56px;
+  /* 桌面限宽居中：设置清单拉满 1296px 时开关离标题太远（改前实测） */
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 22px clamp(16px, 5vw, 40px) 40px;
 }
 .ls-h1 {
   margin: 0;
-  font-size: 56px;
+  font-size: var(--ax-fs-h1-app);
   font-weight: var(--ax-fw-black);
   line-height: 1.05;
   letter-spacing: -0.01em;
@@ -229,15 +337,30 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
 }
 @media (max-width: 768px) {
   .ls-h1 {
-    font-size: 40px;
+    /* 与收藏页标题同尺（站内实测 30px），改前 40px 占首屏过重 */
+    font-size: 30px;
   }
 }
 .ls-group {
-  margin-top: 34px;
+  margin-top: 28px;
+}
+.ls-ghead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.ls-saved {
+  font-size: var(--ax-fs-aux);
+  color: var(--ax-s-text-2);
+  opacity: 0;
+  transition: opacity var(--ax-dur-base) var(--ax-ease-standard);
+}
+.ls-saved.is-show {
+  opacity: 1;
 }
 .ls-gtitle {
-  margin: 0 0 14px;
-  font-size: 20px;
+  margin: 0 0 12px;
+  font-size: var(--ax-fs-title);
   font-weight: var(--ax-fw-bold);
   color: var(--ax-s-text);
 }
@@ -276,7 +399,7 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   align-items: center;
   gap: 14px;
   width: 100%;
-  min-height: 64px;
+  min-height: 58px;
   padding: 14px 18px;
   border: 1px solid transparent;
   /* 圆角 20px 为实测值（全局 --ax-radius-card 24px 不动，本页局部收） */
@@ -308,6 +431,11 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
     width var(--ax-dur-base) var(--ax-ease-standard),
     height var(--ax-dur-base) var(--ax-ease-standard),
     background-color var(--ax-dur-base) var(--ax-ease-standard);
+}
+.ls-theme__check {
+  margin-left: auto;
+  flex: none;
+  color: var(--ax-s-text);
 }
 .ls-theme__title {
   font-size: 17px;
@@ -342,14 +470,42 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   gap: 8px;
   /* 行高实测约 59px */
   min-height: 59px;
-  padding: 8px 10px 8px 18px;
+  padding: 8px 10px 8px 8px;
+  position: relative;
+  background: var(--ax-s-panel-bg);
+  transition: transform var(--ax-dur-base) var(--ax-ease-standard);
+}
+.ls-sections.is-dragging .ls-row {
+  transition: transform var(--ax-dur-base) var(--ax-ease-standard);
+}
+.ls-row.is-drag {
+  transition: none;
+  box-shadow: var(--ax-s-shadow-pill);
+  border-radius: 14px;
+}
+.ls-drag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 44px;
+  color: var(--ax-s-text-2);
+  opacity: 0.55;
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ls-row.is-hidden .ls-row__title,
+.ls-row.is-hidden .ls-row__kind {
+  color: var(--ax-s-text-2);
 }
 .ls-row + .ls-row {
   border-top: 1px solid var(--ax-s-divider);
 }
 .ls-note {
-  margin: -6px 0 14px;
-  font-size: 15px;
+  margin: -4px 0 12px;
+  font-size: var(--ax-fs-aux);
   color: var(--ax-s-text-2);
 }
 .ls-row__name {
@@ -383,8 +539,8 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 44px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -445,10 +601,7 @@ function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
 .ls-switch.is-on::after {
   left: 22px;
 }
-.ls-switch:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+/* 保存中不再置灰开关：连续操作走串行队列，界面保持可点 */
 
 @media (prefers-reduced-motion: reduce) {
   .ls-theme,
