@@ -4,6 +4,14 @@
       <button type="button" :class="{ on: slot === 'primary' }" @click="slot = 'primary'">主字幕</button>
       <button type="button" :class="{ on: slot === 'secondary' }" @click="slot = 'secondary'">副字幕</button>
     </div>
+    <!-- 副字幕不可用的明示（2026-12-14）：版本只有一条文本轨时不说清楚
+         就只是「选了没反应」，这里直接讲需要第二条轨 -->
+    <p v-if="slot === 'secondary' && tracks.length < 2" class="wp-hint">
+      这个版本只有 {{ tracks.length }} 条文本字幕轨，副字幕需要另一条轨，现在用不了。
+    </p>
+    <p v-else-if="slot === 'secondary'" class="wp-hint">
+      副字幕叠在画面更高处；原生解码与软解都支持双轨同显。
+    </p>
 
     <div class="wp-list">
       <button type="button" class="wp-row" :class="{ 'wp-row--current': current === null }" @click="pick(null)">
@@ -35,10 +43,17 @@
     <div class="wp-group">
       <p class="wp-label">字幕延迟</p>
       <div class="wp-stepper">
-        <button type="button" aria-label="减少延迟" @click="bumpDelay(-100)">−</button>
-        <span>{{ delayLabel }}</span>
-        <button type="button" aria-label="增加延迟" @click="bumpDelay(100)">+</button>
+        <button type="button" aria-label="减少延迟 0.1 秒" title="提前 0.1 秒" @click="bumpDelay(-100)">−</button>
+        <button
+          type="button"
+          class="wp-step-val"
+          :title="delayMs === 0 ? '已是 0 秒，点一下归零' : '点一下归零'"
+          aria-label="字幕延迟归零"
+          @click="resetDelay"
+        >{{ delayLabel }}</button>
+        <button type="button" aria-label="增加延迟 0.1 秒" title="延后 0.1 秒" @click="bumpDelay(100)">+</button>
       </div>
+      <p class="wp-hint">每次 0.1 秒；播放中按 Ctrl − / Ctrl + 同效，点中间数值归零</p>
     </div>
 
     <div class="wp-group">
@@ -106,6 +121,9 @@ function pick(index: number | null): void {
 }
 function bumpDelay(delta: number): void {
   emit('update:delayMs', Math.max(-5000, Math.min(5000, props.delayMs + delta)))
+}
+function resetDelay(): void {
+  if (props.delayMs !== 0) emit('update:delayMs', 0)
 }
 </script>
 
@@ -221,5 +239,27 @@ function bumpDelay(delta: number): void {
   text-align: center;
   font-size: 15px;
   font-weight: 600;
+}
+/* 延迟数值本身就是归零钮（点击目标与 stepper 同高） */
+.wp-stepper .wp-step-val {
+  flex: 1;
+  height: 40px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.wp-stepper .wp-step-val:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.wp-hint {
+  margin: 8px 2px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.45);
 }
 </style>

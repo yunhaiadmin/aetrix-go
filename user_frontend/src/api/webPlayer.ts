@@ -13,7 +13,8 @@
  *   门禁/quota/副本选路全在服务端取流时现场裁决，前端只消费、不判定。
  * - 字幕：MediaSource.MediaStreams 里的字幕轨（Type=Subtitle、
  *   IsTextSubtitleStream=true）带 DeliveryUrl（Stream.vtt，PlaybackInfo 层
- *   已拼播放签名授权串），直接喂 <track>。
+ *   已拼播放签名授权串）。原生路取回 VTT 自绘主/副两层叠层
+ *   （2026-12-14 双字幕），软解路把它当外挂字幕交给 AVPlayer。
  * - 进度上报：POST {EA}/emby/Sessions/Playing | /Playing/Progress |
  *   /Playing/Stopped，body 与旧 wrapper 逐字一致
  *   { ItemId, PositionTicks, IsPaused?, PlayMethod }，另附 PlaySessionId /

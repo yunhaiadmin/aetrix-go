@@ -1,7 +1,8 @@
 <template>
   <div
+    ref="rootEl"
     class="wp-root"
-    :class="[`wp-cue-${subtitleFontSize}`, { 'wp-idle-cursor': phase === 'playing' && !controlsVisible && !locked }]"
+    :class="[`wp-cue-${subtitleFontSize}`, { 'wp-idle-cursor': phase === 'playing' && !controlsVisible && !locked, 'wp-bar-on': phase === 'playing' && controlsVisible && !locked, 'wp-fake-landscape': fakeLandscape }]"
     :data-pipeline="pipelineKind"
     :data-seek-guard="seekGuardState"
     @mousemove="pokeControls"
@@ -9,10 +10,10 @@
     @pointerdown="onPlayerPointerDown"
   >
     <!-- 画面舞台：尺寸=实际画面框（按视频宽高比 contain 居中），
-         不是整个视口。原生 ::cue 与软解 ASS 字幕层都以舞台为框，
+         不是整个视口。字幕叠层（主/副）与软解 ASS 字幕层都以舞台为框，
          竖屏 letterbox 时字幕贴画面底部，不再沉到黑边最下方
          （2026-12-12 真机截图：字幕贴视口底边被控制栏遮半截）。 -->
-    <div class="wp-stage" :style="stageStyle">
+    <div ref="stageEl" class="wp-stage" :style="stageStyle">
     <video
       ref="videoEl"
       v-show="!softActive"
@@ -32,6 +33,7 @@
       @error="onVideoError"
       @seeking="onNativeSeeking"
       @seeked="onNativeSeeked"
+      @volumechange="onVolumeChange"
     />
 
     <!-- 软解画布：浏览器硬解失败且开关开时，AVPlayer 在此渲染（canvas），
@@ -45,7 +47,7 @@
     <div
       v-if="danmakuSiteOn && danmaku.enabled"
       class="wp-dm-layer"
-      :class="{ half: danmaku.area === 'half' }"
+      :class="danmaku.area"
       aria-hidden="true"
     >
       <span
@@ -53,12 +55,21 @@
         :key="f.key"
         class="wp-dm-item"
         :style="{
-          top: `${(f.lane * 100) / DM_LANES}%`,
+          top: `${f.topPx}px`,
           animationDuration: `${f.duration}s`,
           fontSize: `${f.sizePx}px`,
           opacity: danmaku.opacity / 100,
         }"
       >{{ f.text }}</span>
+    </div>
+    <!-- 字幕叠层（原生路，2026-12-14 双字幕细节）：主/副两条文本各
+         一层，按 currentTime 显示；原生 <video> 的 <track> 一次只能
+         渲染一条、字号/位置也控制不了，所以原生路改由本层自绘（见
+         utils/subtitleCues 与 loadSubtitleCues）。软解路（AVPlayer）
+         自带双轨 ASS 渲染，这两层不出现。 -->
+    <div v-if="sub1Text || sub2Text" class="wp-subs" :style="subsStyle" aria-hidden="true">
+      <div v-if="sub2Text" class="wp-sub2">{{ sub2Text }}</div>
+      <div v-if="sub1Text" class="wp-sub1">{{ sub1Text }}</div>
     </div>
     </div>
 
@@ -71,12 +82,11 @@
         <button
           type="button"
           class="wp-back"
-          :class="{ 'wp-back--titled': hasTopTitle }"
-          aria-label="返回"
+          :aria-label="phase === 'playing' ? '退出播放' : '返回'"
           @click="goBack"
         >
-          <ChevronLeft :size="21" class="wp-back-icon" />
-          <span v-if="!hasTopTitle" class="wp-back-text">返回</span>
+          <ChevronLeft :size="19" class="wp-back-icon" />
+          <span class="wp-back-text">{{ phase === 'playing' ? '退出播放' : '返回' }}</span>
         </button>
         <span v-if="hasTopTitle" class="wp-top-title">{{ displayTitle }}</span>
       </div>
@@ -101,6 +111,16 @@
       </div>
     </dl>
 
+    <!-- 续播选择遮罩（2026-12-14 四项细节 #1）：进页有未看完的进度时，
+         在画面与中央选择层之间压一层薄暗罩，把「继续播放／从头播放」
+         从海报里托出来；纯色透明层，不做模糊入场（防重影契约）。
+         无续播点时不出现，保持原海报观感。 -->
+    <div
+      v-if="phase === 'idle' && resumeSeconds > 5"
+      class="wp-resume-scrim"
+      aria-hidden="true"
+    />
+
     <!-- 未开始：中央开始键 -->
     <div v-if="phase === 'idle'" class="wp-center">
       <!-- 桌面端：大圆形彩虹环播放键（Check 批 C #17；直径 112px 为设计
@@ -115,6 +135,7 @@
         </span>
       </button>
       <span class="wp-start-label" aria-hidden="true">{{ resumeSeconds > 5 ? '继续播放' : '开始播放' }}</span>
+      <p v-if="resumeSeconds > 5" class="wp-start-resume-desk">从 {{ formatClock(resumeSeconds) }} 继续</p>
       <button v-if="resumeSeconds > 5" type="button" class="wp-start-restart-text" @click="start(true)">从头播放</button>
       <!-- 移动端：上下双钮（友站 f_10s，2026-12-11 一律学友站）——
            上为彩虹边「继续播放/开始播放」胶囊（157×46），下为深色
@@ -126,6 +147,7 @@
             <span>{{ resumeSeconds > 5 ? '继续播放' : '开始播放' }}</span>
           </button>
         </div>
+        <p v-if="resumeSeconds > 5" class="wp-start-resume">从 {{ formatClock(resumeSeconds) }} 继续</p>
         <button v-if="resumeSeconds > 5" type="button" class="wp-start-restart" @click="start(true)">
           <RotateCcw :size="16" />
           <span>从头播放</span>
@@ -210,73 +232,109 @@
         <Lock v-else-if="controlsVisible" :size="17" />
       </button>
 
-      <!-- 弹幕发送行：站点开关开时才出现，贴在控制条上方 -->
-      <form
-        v-if="danmakuSiteOn"
-        v-show="controlsVisible && !locked"
-        class="wp-dm-send"
-        @submit.prevent="sendDanmaku"
-      >
-        <input
-          v-model="danmakuText"
-          class="wp-dm-input"
-          type="text"
-          :maxlength="danmakuMaxLen"
-          :placeholder="`发条弹幕，最多 ${danmakuMaxLen} 字`"
-          aria-label="弹幕内容"
-          @click.stop
-        />
-        <button
-          type="submit"
-          class="wp-dm-send-btn"
-          :disabled="danmakuSending || !danmakuText.trim()"
-        >
-          发送
-        </button>
-      </form>
-
-      <div v-show="controlsVisible && !locked" class="wp-bar">
+      <div v-show="controlsVisible && !locked" ref="barEl" class="wp-bar">
         <div class="wp-bar-progress">
           <span class="wp-time">{{ formatClock(currentTime) }}</span>
-          <input
-            class="wp-progress"
-            type="range"
-            min="0"
-            max="1000"
-            step="1"
-            :value="progressPermille"
-            :style="{ background: progressBackground }"
-            :disabled="wtGuestLocked"
-            aria-label="播放进度"
-            @input="onSeekInput"
-            @change="onSeekCommit"
-          />
+          <!-- 章节分段（2026-12-14 四项细节 #2）：真实 Chapters 节点在
+               轨道上画竖向刻度；悬停/拖动时提示当前分段章节名与时刻。
+               后端没下发章节时刻度与提示都不渲染（平滑进度条）。 -->
+          <div
+            class="wp-progress-wrap"
+            @mousemove="onProgressHover"
+            @mouseleave="onProgressLeave"
+          >
+            <input
+              class="wp-progress"
+              type="range"
+              min="0"
+              max="1000"
+              step="1"
+              :value="progressPermille"
+              :style="{ background: progressBackground }"
+              :disabled="wtGuestLocked"
+              aria-label="播放进度"
+              :aria-valuetext="chapterAriaText"
+              @input="onSeekInput"
+              @change="onSeekCommit"
+            />
+            <span
+              v-for="tick in chapterTicks"
+              :key="tick.left"
+              class="wp-chap-tick"
+              :style="{ left: tick.left }"
+              aria-hidden="true"
+            />
+            <span v-if="chapterTip" class="wp-chap-tip" :style="{ left: chapterTip.left }" aria-hidden="true">
+              <strong class="wp-chap-tip-title">{{ chapterTip.title }}</strong>
+              <span class="wp-chap-tip-at">{{ chapterTip.at }}</span>
+            </span>
+          </div>
           <span class="wp-time">{{ formatClock(duration) }}</span>
         </div>
+        <!-- 控制行（2026-12-14 对齐友站）：
+             主组居中：后退 10 秒 / 播放(空格) / 前进 10 秒；
+             工具组靠右：选集 / 弹幕(D) / 字幕(C) / 静音(M) /
+             播放设置 / 全屏(F)。桌面同一行左右分列；手机两行
+             上下排列（主组居中、工具组均分），保证 44×44 热区。 -->
         <div class="wp-bar-row">
-          <div class="wp-bar-group">
-            <button type="button" class="wp-icon" aria-label="上一集" :disabled="!prevEpisode" @click="goEpisode(prevEpisode)">
-              <SkipBack :size="18" />
+          <div class="wp-bar-group wp-bar-group--transport">
+            <button
+              type="button"
+              class="wp-icon"
+              aria-label="后退 10 秒"
+              data-tip="后退 10 秒（←）"
+              @click="seekBy(-10)"
+            >
+              <span class="wp-skip">
+                <RotateCcw :size="20" />
+                <span class="wp-skip-num">10</span>
+              </span>
             </button>
-            <button type="button" class="wp-icon" :class="{ 'wp-icon--locked': wtGuestLocked }" :aria-label="isPaused ? '播放' : '暂停'" @click="togglePlay">
-              <Play v-if="isPaused" :size="20" />
-              <Pause v-else :size="20" />
+            <button
+              type="button"
+              class="wp-icon wp-icon--play"
+              :class="{ 'wp-icon--locked': wtGuestLocked }"
+              :aria-label="isPaused ? '播放' : '暂停'"
+              :data-tip="isPaused ? '播放（空格）' : '暂停（空格）'"
+              @click="togglePlay"
+            >
+              <Play v-if="isPaused" :size="21" />
+              <Pause v-else :size="21" />
             </button>
-            <button type="button" class="wp-icon" aria-label="下一集" :disabled="!nextEpisode" @click="goEpisode(nextEpisode)">
-              <SkipForward :size="18" />
+            <button
+              type="button"
+              class="wp-icon"
+              aria-label="前进 10 秒"
+              data-tip="前进 10 秒（→）"
+              @click="seekBy(10)"
+            >
+              <span class="wp-skip">
+                <RotateCw :size="20" />
+                <span class="wp-skip-num">10</span>
+              </span>
             </button>
           </div>
-          <div class="wp-bar-group">
-            <!-- 右组三钮（友站 f_20s/f_25s）：D 形弹幕钮、列表形字幕钮、
-                 齿轮设置钮；白圆底＝对应弹层正开着（不是功能开着），
-                 弹幕关时 D 字置灰。友站控制条无全屏钮（2026-12-11
-                 一律学友站，本批删全屏钮；小窗仍在设置弹层里）。 -->
+          <div class="wp-bar-group wp-bar-group--tools">
+            <!-- 选集（仅剧集；电影不渲染）：直接打开设置的选集子页，
+                 保留当前播放进度，无需退详情页 -->
+            <button
+              v-if="episodes.length > 1"
+              type="button"
+              class="wp-icon"
+              :class="{ on: settingsOpen && settingsView === 'episodes' }"
+              aria-label="选集"
+              data-tip="选集"
+              @click="openSettings('episodes')"
+            >
+              <ListVideo :size="18" />
+            </button>
             <button
               v-if="danmakuSiteOn"
               type="button"
               class="wp-icon wp-danmaku-btn"
               :class="{ off: !danmaku.enabled, on: danmakuOpen }"
               aria-label="弹幕设置"
+              data-tip="弹幕设置（D）"
               @click="openDanmaku"
             >
               <span class="wp-danmaku-txt">D</span>
@@ -286,12 +344,41 @@
               class="wp-icon"
               :class="{ on: subtitleOpen }"
               aria-label="字幕"
+              data-tip="字幕与双轨（C）"
               @click="openSubtitles"
             >
               <Captions :size="18" />
             </button>
-            <button type="button" class="wp-icon" :class="{ on: settingsOpen }" aria-label="播放设置" @click="settingsOpen = true">
+            <button
+              type="button"
+              class="wp-icon"
+              :aria-label="muted ? '取消静音' : '静音'"
+              :data-tip="muted ? '取消静音（M）' : '静音（M）'"
+              @click="toggleMute"
+            >
+              <VolumeX v-if="muted" :size="18" />
+              <Volume2 v-else :size="18" />
+            </button>
+            <button
+              type="button"
+              class="wp-icon"
+              :class="{ on: settingsOpen && settingsView === 'main' }"
+              aria-label="播放设置"
+              data-tip="播放设置"
+              @click="openSettings('main')"
+            >
               <Settings :size="18" />
+            </button>
+            <button
+              type="button"
+              class="wp-icon"
+              :class="{ on: immersive }"
+              :aria-label="immersive ? '退出全屏' : fullscreenLabel"
+              :data-tip="immersive ? '退出全屏（F）' : `${fullscreenLabel}（F）`"
+              @click="toggleFullscreen"
+            >
+              <Minimize v-if="immersive" :size="18" />
+              <Maximize v-else :size="18" />
             </button>
           </div>
         </div>
@@ -401,6 +488,7 @@
     />
     <PlayerSettingsSheet
       :open="settingsOpen"
+      :initial-view="settingsView"
       :sources="sourceOptions"
       :current-source-id="currentSource?.Id || ''"
       :episodes="episodeOptions"
@@ -411,6 +499,7 @@
       :micro-rate-match="microRateMatch"
       :pip-supported="pipSupported"
       @update:open="settingsOpen = $event"
+      @update:view="settingsView = $event"
       @update:rate="onRate"
       @update:info-visible="onInfoVisible"
       @update:auto-play-next="onAutoPlayNext"
@@ -424,22 +513,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Captions,
   ChevronLeft,
+  ListVideo,
   LoaderCircle,
   Lock,
   LockOpen,
+  Maximize,
+  Minimize,
   Pause,
   Play,
   RotateCcw,
+  RotateCw,
   Settings,
-  SkipBack,
-  SkipForward,
   TriangleAlert,
   Users,
+  Volume2,
+  VolumeX,
 } from 'lucide-vue-next'
 import {
   embyApi,
@@ -459,7 +552,6 @@ import {
 } from '@/api/webPlayer'
 import {
   fetchDanmakuWindow,
-  postDanmaku,
   type DanmakuItem,
 } from '@/api/danmaku'
 import { validatePlayLine } from '@/composables/usePlayLines'
@@ -538,6 +630,12 @@ import {
 } from '@/utils/videoDiag'
 import { prepStatusText as prepStatusTextFor, PREP_DECODER_HINT } from '@/utils/prepStatus'
 import {
+  chapterAt,
+  chapterSegments,
+  chapterTickOffsets,
+} from '@/utils/chapters'
+import { activeCueText, parseVttCues, type SubtitleCue } from '@/utils/subtitleCues'
+import {
   PLAY_RESUME_MIN_SECONDS,
   PLAY_RESUME_SAVE_INTERVAL_MS,
   clearPlayResume,
@@ -598,10 +696,11 @@ type Phase = 'loading' | 'idle' | 'preparing' | 'playing' | 'unsupported' | 'err
 // 放函数体外靠后会 TDZ（loadDanmaku 在 setup 前段就被调用）。
 const DANMAKU_DEFAULTS: DanmakuSettings = {
   enabled: true,
-  // 默认显示区域“上半屏”（研究 §3/§5：友站默认上半屏；旧 'full' 为本站自定）
+  // 默认区域“半屏”（画面上半部）：弹幕不压底部字幕与控制条；
+  // 设置里可选更克制的「顶部 1/3」或铺满（仍避开字幕带）
   area: 'half',
-  // 默认透明度 70%（友站口径，2026-12-12 研究台账）
-  opacity: 70,
+  // 默认透明度 80%：看得见字，又不糊住画面主体（2026-12-14 弹幕优化）
+  opacity: 80,
   fontSize: 'medium',
   density: 'standard',
   speed: 'standard',
@@ -614,6 +713,43 @@ function withDanmakuDefaults(p?: Partial<DanmakuSettings> | null): DanmakuSettin
 const route = useRoute()
 const router = useRouter()
 const videoEl = ref<HTMLVideoElement | null>(null)
+/** 画面舞台节点：弹幕轨道数/字号按它的实际高度算（竖屏手机画面
+ * 只有两百多像素高，按固定 12 条轨道会糊成一团） */
+const stageEl = ref<HTMLElement | null>(null)
+const stageBox = ref({ w: 0, h: 0 })
+/** 舞台顶边距根节点顶的布局距离（判断画面是否顶到顶栏带） */
+const stageTop = ref(0)
+/** 舞台底边距根节点顶的布局距离、控制条顶边距根节点顶的距离：
+ * 用 offsetTop/offsetHeight（布局坐标，不受旋转影响）——网页横屏是
+ * 把根节点整体 rotate 90°，getBoundingClientRect 会返回交换后的外框，
+ * 拿它算字幕让位会错。 */
+const stageBottomRel = ref(0)
+const stageHeight = ref(0)
+/** 控制条节点与实测布局位置（字幕让位用）：v-show 隐藏时保留上次值 */
+const barEl = ref<HTMLElement | null>(null)
+const barTopRel = ref(0)
+const barHeight = ref(0)
+let stageObserver: ResizeObserver | null = null
+/** 量一次舞台/控制条几何：窗口变化、控制条显隐、进入横屏后都要重算 */
+function measureLayout(): void {
+  const root = rootEl.value
+  if (root) rootBox.value = { w: root.offsetWidth, h: root.offsetHeight }
+  const stage = stageEl.value
+  if (stage) {
+    stageBox.value = { w: stage.offsetWidth, h: stage.offsetHeight }
+    stageTop.value = stage.offsetTop
+    stageBottomRel.value = stage.offsetTop + stage.offsetHeight
+    stageHeight.value = stage.offsetHeight
+  }
+  const bar = barEl.value
+  if (bar && bar.offsetParent !== null) {
+    barTopRel.value = bar.offsetTop
+    barHeight.value = bar.offsetHeight
+  }
+}
+/** 播放器根节点（.wp-root）：全屏 API 的目标——整页（含控制层与
+ * 字幕叠层）进全屏，不是只把 <video> 放大到浏览器视口 */
+const rootEl = ref<HTMLElement | null>(null)
 
 const phase = ref<Phase>('loading')
 const item = ref<EmbyItem | null>(null)
@@ -622,6 +758,9 @@ const currentSource = ref<EmbyMediaSource | null>(null)
 /** 实际画面宽高比（loadedmetadata 实测优先，流信息 Width/Height
     兜底软解路）；舞台框按它 contain 居中，字幕贴画面底部。 */
 const videoAspect = ref<number | null>(null)
+/** 播放器根节点实测尺寸：画面框按它算（不能用 vw/vh——网页横屏是把
+ * 根节点旋转 90°，物理视口的长短边与根节点的宽高正好相反） */
+const rootBox = ref({ w: 0, h: 0 })
 const stageStyle = computed<Record<string, string>>(() => {
   let ar = videoAspect.value
   if (!ar) {
@@ -631,10 +770,11 @@ const stageStyle = computed<Record<string, string>>(() => {
   // 宽高比直接拼进内联尺寸，不走 CSS 变量：--wp-ar 这类运行时
   // 注入令牌在样式表里无定义，设计令牌契约检查会判红（#325 CI）。
   if (!ar || !Number.isFinite(ar) || ar <= 0) return {}
-  return {
-    width: `min(100%, calc(100dvh * ${ar}))`,
-    height: `min(100dvh, calc(100vw / ${ar}))`,
-  }
+  const rw = rootBox.value.w || window.innerWidth
+  const rh = rootBox.value.h || window.innerHeight
+  if (!rw || !rh) return {}
+  const w = Math.min(rw, rh * ar)
+  return { width: `${Math.round(w)}px`, height: `${Math.round(w / ar)}px` }
 })
 const episodes = ref<EmbyItem[]>([])
 const prepStepIndex = ref(0)
@@ -917,6 +1057,8 @@ const seekPreview = ref(0)
 const danmakuOpen = ref(false)
 const subtitleOpen = ref(false)
 const settingsOpen = ref(false)
+/** 设置面板当前子页（控制栏「选集」钮直接开 episodes 子页，激活态跟它走） */
+const settingsView = ref<'main' | 'versions' | 'episodes' | 'speed'>('main')
 const togetherOpen = ref(false)
 const primarySub = ref<number | null>(null)
 const secondarySub = ref<number | null>(null)
@@ -930,14 +1072,14 @@ const danmaku = ref<DanmakuSettings>(loadDanmaku())
 // 合并进 danmakuPool（按 id 去重、按时间轴排序），播放头走到点上冒出。
 const DANMAKU_CHUNK_SECONDS = 180
 const danmakuSiteOn = ref(false)
-const danmakuMaxLen = ref(100)
 const danmakuPool = ref<DanmakuItem[]>([])
-const danmakuText = ref('')
-const danmakuSending = ref(false)
 interface FlyingDanmaku {
   key: number
   text: string
+  /** 轨道序号（调试/去重用） */
   lane: number
+  /** 距弹幕层顶部的像素位置（按当前区域/字号算好，翻屏不改） */
+  topPx: number
   duration: number
   sizePx: number
 }
@@ -1342,6 +1484,64 @@ const progressBackground = computed(() => {
      沿用现行白色。 */
   return `linear-gradient(90deg, #fff ${p}%, #302E33 ${p}%) center / 100% 4px no-repeat`
 })
+
+/* ---------- 章节分段（四项细节 #2） ---------- */
+
+/** 章节数据源：正在播的版本 → PlaybackInfo 选定源 → 条目首源。
+ * 章节是 MediaSource 级字段（后端 readapi.chaptersForItem 下发，
+ * 还包含片头/片尾标记），未起播时也能从条目详情拿到分段。 */
+const chaptersSource = computed<EmbyMediaSource | null>(() => {
+  if (currentSource.value) return currentSource.value
+  const info = playbackInfo.value
+  const picked = info
+    ? pickSource(info, String(route.query.ms || '') || undefined)
+    : null
+  return picked ?? item.value?.MediaSources?.[0] ?? null
+})
+/** 章节分段（只含 MarkerType=Chapter；无章节数据时为空数组） */
+const chapters = computed(() =>
+  chapterSegments(
+    chaptersSource.value?.Chapters,
+    duration.value || ticksToSeconds(item.value?.RunTimeTicks),
+  ),
+)
+const chapterTicks = computed(() =>
+  chapterTickOffsets(chapters.value, duration.value),
+)
+/** 进度条悬停位置（百分比 0–100 与对应时刻）：只在章节刻度显示时用 */
+const hoverChapter = ref<{ pct: number; time: number } | null>(null)
+const chapterTip = computed<{ left: string; title: string; at: string } | null>(() => {
+  if (!chapters.value.length || !duration.value) return null
+  // 拖动中优先显示拖动点所在章节（手机没有鼠标悬停）
+  const base = seeking.value
+    ? { pct: (seekPreview.value / duration.value) * 100, time: seekPreview.value }
+    : hoverChapter.value
+  if (!base) return null
+  const seg = chapterAt(chapters.value, base.time)
+  if (!seg) return null
+  return {
+    left: `${Math.min(94, Math.max(6, base.pct)).toFixed(3)}%`,
+    title: `第 ${seg.index} 章 · ${seg.title}`,
+    at: formatClock(base.time),
+  }
+})
+/** 进度条的读屏值：带当前章节名（无章节时退回普通时刻） */
+const chapterAriaText = computed(() => {
+  const now = formatClock(currentTime.value)
+  const seg = chapterAt(chapters.value, currentTime.value)
+  return seg ? `${now}，${seg.title}` : now
+})
+function onProgressHover(e: MouseEvent): void {
+  if (!chapters.value.length || !duration.value) return
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  if (!rect.width) return
+  const pct = ((e.clientX - rect.left) / rect.width) * 100
+  const clamped = Math.min(100, Math.max(0, pct))
+  hoverChapter.value = { pct: clamped, time: (clamped / 100) * duration.value }
+}
+function onProgressLeave(): void {
+  hoverChapter.value = null
+}
 
 const subtitleTracks = computed<SubtitleTrackOption[]>(() => {
   return streamsOf(currentSource.value)
@@ -1792,7 +1992,7 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
     }
     v.addEventListener('loadedmetadata', onMeta)
   }
-  rebuildSubtitleTracks()
+  void loadSubtitleCues()
   try {
     await v.play()
   } catch {
@@ -2695,6 +2895,11 @@ function openSubtitles(): void {
   // 的 subtitles，运行中选轨/延时走 softHandle 同步），软解下照常开
   subtitleOpen.value = true
 }
+/** 开设置面板：可指定子页（控制栏「选集」直接进选集页，2026-12-14） */
+function openSettings(view: 'main' | 'versions' | 'episodes' | 'speed'): void {
+  settingsView.value = view
+  settingsOpen.value = true
+}
 
 // ---------- 上报 ----------
 
@@ -2735,6 +2940,7 @@ function sendStopped(): void {
 function pokeControls(): void {
   if (phase.value !== 'playing' || locked.value) return
   controlsVisible.value = true
+  void nextTick(measureLayout)
   window.clearTimeout(controlsTimer)
   controlsTimer = window.setTimeout(() => {
     if (!isPaused.value) controlsVisible.value = false
@@ -2813,6 +3019,232 @@ function toggleLock(): void {
   controlsVisible.value = !locked.value
   if (!locked.value) pokeControls()
 }
+
+// ---------- 静音 / 全屏 / 音量（四项细节 #4，桌面键鼠入口） ----------
+
+/** 静音状态（原生 <video> 的 muted 镜像，volumechange 回写） */
+const muted = ref(false)
+/** 播放器整页是否处于全屏（fullscreenchange 回写） */
+const isFullscreen = ref(false)
+/** 网页横屏（CSS 90° 旋转）兜底：iOS Safari 没有 Fullscreen API、
+ * 也没有 screen.orientation.lock 时的手机端“横屏全屏” */
+const fakeLandscape = ref(false)
+/** 当前是否处于“沉浸全屏”（原生全屏或网页横屏） */
+const immersive = computed(() => isFullscreen.value || fakeLandscape.value)
+const fullscreenLabel = computed(() =>
+  isCoarsePointer() ? '横屏' : '全屏',
+)
+function isCoarsePointer(): boolean {
+  try {
+    return window.matchMedia('(pointer: coarse)').matches
+  } catch {
+    return false
+  }
+}
+function isPortrait(): boolean {
+  try {
+    return window.matchMedia('(orientation: portrait)').matches
+  } catch {
+    return true
+  }
+}
+/** 原生横屏锁定：桌面/安卓 Chrome 支持；iOS Safari 抛错或没有 API */
+interface OrientationApi {
+  lock?: (orientation: string) => Promise<void>
+  unlock?: () => void
+}
+function orientationApi(): OrientationApi | null {
+  const so = (screen as unknown as { orientation?: OrientationApi }).orientation
+  return so ?? null
+}
+async function tryLockLandscape(): Promise<boolean> {
+  const so = orientationApi()
+  if (typeof so?.lock !== 'function') return false
+  try {
+    await so.lock('landscape')
+    return true
+  } catch {
+    return false
+  }
+}
+function unlockOrientation(): void {
+  try {
+    orientationApi()?.unlock?.()
+  } catch {
+    /* 浏览器不支持解除锁定：忽略 */
+  }
+}
+
+function onVolumeChange(e: Event): void {
+  const v = e.target as HTMLVideoElement | null
+  muted.value = !!v?.muted
+}
+/** 静音（M / 静音钮）：软解音频走 Web Audio，没有静音入口——
+ * 明说用系统音量，不留“按了没反应”的假钮 */
+function toggleMute(): void {
+  if (softActive.value) {
+    showToast('软解模式请用系统音量')
+    return
+  }
+  const v = videoEl.value
+  if (!v) return
+  v.muted = !v.muted
+  muted.value = v.muted
+  showToast(v.muted ? '已静音' : '已取消静音')
+  pokeControls()
+}
+/** 音量微调（↑/↓，每下 5%） */
+function nudgeVolume(delta: number): void {
+  if (softActive.value) {
+    showToast('软解模式请用系统音量')
+    return
+  }
+  const v = videoEl.value
+  if (!v) return
+  v.volume = Math.min(1, Math.max(0, Math.round((v.volume + delta) * 100) / 100))
+  if (v.volume > 0 && v.muted) {
+    v.muted = false
+    muted.value = false
+  }
+  showToast(`音量 ${Math.round(v.volume * 100)}%`)
+  pokeControls()
+}
+/** 全屏（F / 全屏钮）：目标是播放器整页（控制层、弹层、字幕层都
+ * 在根节点里），不是单把 <video> 放大——iOS Safari / 旧浏览器没有
+ * 此 API，明说而不是静默 */
+/**
+ * 全屏 / 横屏（2026-12-14 手机横屏）：
+ * 1) 已在原生全屏 → 退出并解除方向锁；
+ * 2) 已在网页横屏 → 退出；
+ * 3) 先试原生全屏（桌面、安卓 Chrome、iPad）；成功后再试
+ *    screen.orientation.lock('landscape') 锁横屏；
+ * 4) 手机竖屏且锁不住（iOS Safari 的常态）→ 网页横屏兜底：
+ *    CSS 旋转 90°，控制条/进度条/字幕全按横屏布局走。
+ */
+async function toggleFullscreen(): Promise<void> {
+  const el = rootEl.value as
+    | (HTMLElement & { requestFullscreen?: () => Promise<void> })
+    | null
+  if (!el) return
+  if (document.fullscreenElement) {
+    try {
+      await document.exitFullscreen()
+    } catch {
+      /* 退出失败：浏览器自己会处理 Esc */
+    }
+    unlockOrientation()
+    return
+  }
+  if (fakeLandscape.value) {
+    fakeLandscape.value = false
+    unlockOrientation()
+    void nextTick(measureLayout)
+    return
+  }
+  // 非触屏（桌面）：只做整页全屏；竖屏显示器不强行旋转
+  if (!isCoarsePointer()) {
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen()
+      } catch {
+        showToast('全屏没打开，可能被浏览器拦了')
+      }
+    } else {
+      showToast('这个浏览器不支持网页全屏，可用系统全屏手势')
+    }
+    return
+  }
+  // 触屏手机：全屏 + 锁定横屏；锁不住（iOS Safari 常态）→ 网页横屏
+  if (typeof el.requestFullscreen === 'function') {
+    try {
+      await el.requestFullscreen()
+    } catch {
+      /* 浏览器拒绝（权限/手势）：继续走网页横屏兜底 */
+    }
+  }
+  const locked = await tryLockLandscape()
+  if (locked) {
+    void nextTick(measureLayout)
+    return
+  }
+  if (isPortrait()) {
+    // Chrome 对全屏元素强制 transform:none（UA !important），全屏态
+    // 里没法用 CSS 旋转：先退出全屏，再用 fixed 的网页横屏铺满视口
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen()
+      } catch {
+        /* 忽略 */
+      }
+    }
+    fakeLandscape.value = true
+    showToast('已切到网页横屏')
+    void nextTick(measureLayout)
+  }
+}
+function onFullscreenChange(): void {
+  isFullscreen.value = !!document.fullscreenElement
+  if (!isFullscreen.value) unlockOrientation()
+  void nextTick(measureLayout)
+}
+/** 设备自己转成横屏时撤掉 CSS 旋转（避免双重旋转）；转回竖屏
+ * 不再自动套横屏——是否横屏由用户点按钮决定 */
+function onOrientationChange(): void {
+  if (!isPortrait() && fakeLandscape.value) fakeLandscape.value = false
+  window.setTimeout(measureLayout, 120)
+}
+/** 键盘快进/快退（←/→ ±10s）：软解走软解时钟，原生走原生看门狗驱动 */
+function seekBy(delta: number): void {
+  if (wtGuestLocked.value) return
+  const soft = softHandle.value
+  const v = videoEl.value
+  const now = soft ? currentTime.value : v?.currentTime || currentTime.value
+  const max = duration.value > 0 ? duration.value : Number.POSITIVE_INFINITY
+  const target = Math.min(max, Math.max(0, now + delta))
+  if (soft) {
+    void soft.seek(target).catch(() => {})
+  } else if (v) {
+    const driver = ensureNativeDriver()
+    if (driver) driver.seekTo(target)
+    else {
+      try {
+        v.currentTime = target
+      } catch {
+        /* 不支持定位的流忽略 */
+      }
+    }
+  }
+  currentTime.value = target
+  sendProgress(isPaused.value)
+  pokeControls()
+  wtBroadcast('seek')
+}
+/** 关掉最上面的弹层（Esc）：有弹层就关，返回 true */
+function closeTopSheet(): boolean {
+  if (danmakuOpen.value) {
+    danmakuOpen.value = false
+    return true
+  }
+  if (subtitleOpen.value) {
+    subtitleOpen.value = false
+    return true
+  }
+  if (settingsOpen.value) {
+    settingsOpen.value = false
+    return true
+  }
+  if (togetherOpen.value) {
+    togetherOpen.value = false
+    return true
+  }
+  return false
+}
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true
+}
 function onDanmakuSettings(s: DanmakuSettings): void {
   danmaku.value = s
   persistDanmaku()
@@ -2820,19 +3252,39 @@ function onDanmakuSettings(s: DanmakuSettings): void {
 
 // ---------- 站内弹幕（拉取 / 冒出 / 发送） ----------
 
-/* 友站弹幕字号（2026-12-11 研究 §3）：中档字形高约 21.7 CSS px、
-   字号推算约 24px；小/大两档录屏未量出，按既有比例（小/中 0.83、
-   大/中 1.22）锚定中档 24 换算，标为推算值。 */
-const DM_FONT_PX = { small: 20, medium: 24, large: 29 } as const
+/* 弹幕排版（2026-12-14 弹幕优化：不挡画面主体、不压字幕）：
+   区域三档（顶部 1/3 / 半屏 / 全屏）、默认半屏；字号按画面框高度
+   取 5%（13–28px）再乘档位系数——竖屏手机画面矮，固定 24px 会糊；
+   行数按「区域高度 ÷ 行高」实测，最多 14 条轨道；同屏条数上限也
+   收了一档（旧 6/14/26 → 4/8/14），避免整屏都是字。
+   全屏档仍给底部字幕带留 24% 不放弹幕。 */
+const DM_AREA = { third: 0.34, half: 0.5, full: 1 } as const
 const DM_DURATION_S = { slow: 13, standard: 10, fast: 7.5 } as const
-const DM_CAP = { low: 6, standard: 14, high: 26 } as const
-/* 弹幕行道：友站行距约 36 CSS px。半屏（默认区域，上半屏 422px）
-   下 12 道行距 ≈ 35px，与实测行距对上；全屏时行距约 70px
-   （录屏未量出）。 */
-const DM_LANES = 12
-/** 自己刚发的弹幕已手动冒出过，播放头走到点上时不要再冒第二遍 */
-const danmakuLocalPosted = new Set<number>()
-
+const DM_CAP = { low: 4, standard: 8, high: 14 } as const
+const DM_SIZE_FACTOR = { small: 0.85, medium: 1, large: 1.2 } as const
+/** 全屏档底部字幕带保留比例（弹幕不进入） */
+const DM_BOTTOM_SAFE = 0.24
+/** 顶栏下沿预留（弹幕不从返回胶囊/标题/一起看钮上飘过）：
+ * 画面顶到视口顶（横屏、桌面满幅）时留 48–64px 顶栏带；
+ * 竖屏手机画面居中、上方本来就是黑边，只留 10px */
+function dmTopInset(stageH: number): number {
+  if (stageTop.value >= 80) return 10
+  return Math.min(64, Math.max(48, stageH * 0.14))
+}
+/** 当前设置下的弹幕排版：字号、行高、可轨道数、区域像素高 */
+function dmLayout(): { fontPx: number; laneH: number; lanes: number; top: number } {
+  const stageH = stageBox.value.h || window.innerHeight * 0.5
+  const frac = DM_AREA[danmaku.value.area] ?? DM_AREA.half
+  const safe = danmaku.value.area === 'full' ? stageH * DM_BOTTOM_SAFE : 0
+  const areaPx = Math.min(stageH * frac, stageH - safe)
+  const fontPx = Math.round(
+    Math.max(13, Math.min(28, stageH * 0.05)) * DM_SIZE_FACTOR[danmaku.value.fontSize],
+  )
+  const laneH = Math.max(20, Math.round(fontPx * 1.5))
+  const top = dmTopInset(stageH)
+  const lanes = Math.max(2, Math.min(14, Math.floor((areaPx - top) / laneH)))
+  return { fontPx, laneH, lanes, top }
+}
 function resetDanmakuData(): void {
   danmakuSiteOn.value = false
   danmakuPool.value = []
@@ -2841,8 +3293,6 @@ function resetDanmakuData(): void {
   danmakuFetching = false
   danmakuSpawnIdx = 0
   danmakuLastTick = 0
-  danmakuText.value = ''
-  danmakuLocalPosted.clear()
   for (const t of danmakuTimers) window.clearTimeout(t)
   danmakuTimers.clear()
 }
@@ -2852,7 +3302,6 @@ async function initDanmaku(guid: string): Promise<void> {
   try {
     const win = await fetchDanmakuWindow(guid, 0, DANMAKU_CHUNK_SECONDS)
     danmakuSiteOn.value = true
-    danmakuMaxLen.value = win.max_text_length || 100
     mergeDanmakuItems(win.items)
     danmakuFetchedUntil = DANMAKU_CHUNK_SECONDS
   } catch {
@@ -2897,17 +3346,22 @@ async function prefetchDanmaku(): Promise<void> {
 }
 
 function spawnDanmaku(entry: DanmakuItem): void {
-  if (flying.value.length >= DM_CAP[danmaku.value.density]) return
+  const layout = dmLayout()
+  // 同屏上限：密度档值与轨道容量取小（轨道少时再密也糊）
+  const cap = Math.min(DM_CAP[danmaku.value.density], layout.lanes * 2)
+  if (flying.value.length >= cap) return
   const key = danmakuKeySeq++
   const dur = DM_DURATION_S[danmaku.value.speed]
+  const lane = danmakuLaneCursor++ % layout.lanes
   flying.value = [
     ...flying.value,
     {
       key,
       text: entry.text,
-      lane: danmakuLaneCursor++ % DM_LANES,
+      lane,
+      topPx: layout.top + lane * layout.laneH,
       duration: dur,
-      sizePx: DM_FONT_PX[danmaku.value.fontSize],
+      sizePx: layout.fontPx,
     },
   ]
   const timer = window.setTimeout(() => {
@@ -2938,10 +3392,7 @@ function danmakuTick(t: number): void {
   while (danmakuSpawnIdx < danmakuPool.value.length) {
     const entry = danmakuPool.value[danmakuSpawnIdx]
     if (entry.position_seconds + offset > t) break
-    if (
-      entry.position_seconds + offset > danmakuLastTick &&
-      !danmakuLocalPosted.has(entry.id)
-    ) {
+    if (entry.position_seconds + offset > danmakuLastTick) {
       spawnDanmaku(entry)
     }
     danmakuSpawnIdx++
@@ -2955,27 +3406,6 @@ watch(diagVisible, (visible) => {
   if (visible) startDiagTimer()
   else stopDiagTimer()
 })
-
-async function sendDanmaku(): Promise<void> {
-  const text = danmakuText.value.trim()
-  if (!text || danmakuSending.value || !danmakuSiteOn.value) return
-  danmakuSending.value = true
-  try {
-    const res = await postDanmaku(
-      itemId.value,
-      Math.max(0, Math.round(currentTime.value * 10) / 10),
-      text,
-    )
-    danmakuText.value = ''
-    danmakuLocalPosted.add(res.item.id)
-    mergeDanmakuItems([res.item])
-    if (danmaku.value.enabled) spawnDanmaku(res.item)
-  } catch (e) {
-    showToast(errorText(e, '弹幕发送失败'))
-  } finally {
-    danmakuSending.value = false
-  }
-}
 /** 当前完整设置对象（同步口径：danmaku / rate / subtitle / autoPlayNext 四个顶层键） */
 function currentPlayerPrefs(): PlayerPrefs {
   return {
@@ -3016,7 +3446,7 @@ async function applyRemotePlayerPrefs(): Promise<void> {
     subtitleFontSize.value = merged.subtitle.fontSize
     if (merged.subtitle.delayMs !== subtitleDelayMs.value) {
       subtitleDelayMs.value = merged.subtitle.delayMs
-      void rebuildSubtitleTracks()
+      void loadSubtitleCues()
     }
   }
   if (local.autoPlayNext === undefined && merged.autoPlayNext !== undefined) {
@@ -3036,85 +3466,122 @@ function goBack(): void {
   else void router.push({ name: 'media-detail', params: { id: itemId.value } })
 }
 
-// ---------- 字幕 ----------
+// ---------- 字幕（原生路自绘叠层 / 软解路 AVPlayer） ----------
+//
+// 2026-12-14 双字幕细节：原生 <video> 的 <track> 一次只渲染一条
+// （第二条 showing 会把第一条打回 hidden），且原生 ::cue 字号/位置
+// 不可控——16:9 满幅片子的字幕会沉到控制条底下。原生路改为自己
+// 解析 VTT 并按 currentTime 画两层文本叠层：主/副两轨同显、四档
+// 字号、±0.1 秒延迟都在这一层生效；软解路仍由 AVPlayer 的 ASS
+// 渲染层负责（它自带双轨），叠层在软解时清空、不叠加。
 
-const subBlobUrls = new Map<string, string>()
+/** 主字幕 cue（延迟已按当前设置烘进时间轴） */
+const primaryCues = ref<SubtitleCue[]>([])
+/** 副字幕 cue */
+const secondaryCues = ref<SubtitleCue[]>([])
+/** 字幕加载序号：选轨/换源/改延迟期间旧请求回来一律丢弃 */
+let subLoadToken = 0
 
-async function processedSubUrl(track: SpecStreamLike): Promise<string> {
+function textSubtitleTrack(index: number | null): SpecStreamLike | null {
+  if (index === null) return null
+  return (
+    streamsOf(currentSource.value).find(
+      (s) =>
+        s.Type === 'Subtitle' &&
+        s.IsTextSubtitleStream &&
+        s.DeliveryUrl &&
+        s.Index === index,
+    ) ?? null
+  )
+}
+
+/** 字幕原文缓存：URL 已含条目 GUID＋轨 Index（切集/切版不串），
+ * 延迟微调只重算时间轴、不重复下载（Ctrl − 连按时不刷请求）。 */
+const subCueCache = new Map<string, SubtitleCue[]>()
+
+/** 取一条文本字幕轨并解析成 cue；延迟正值＝字幕延后（与软解同号）。 */
+async function fetchSubtitleCues(track: SpecStreamLike): Promise<SubtitleCue[]> {
   const url = track.DeliveryUrl || ''
-  if (!url || subtitleDelayMs.value === 0) return url
-  // 缓存键必须含字幕 URL（内含条目 GUID＋轨 Index）：只按
-  // Index:delay 会在切集/切剧后命中上一部的字幕 blob
-  // （2026-12-12 真机「字幕不是这部剧的」）。
-  const cacheKey = `${url}:${subtitleDelayMs.value}`
-  const hit = subBlobUrls.get(cacheKey)
-  if (hit) return hit
-  const res = await fetch(url)
-  if (!res.ok) throw new Error('subtitle fetch failed')
-  const text = await res.text()
-  const shifted = shiftVtt(text, subtitleDelayMs.value / 1000)
-  const blobUrl = URL.createObjectURL(new Blob([shifted], { type: 'text/vtt' }))
-  subBlobUrls.set(cacheKey, blobUrl)
-  return blobUrl
+  if (!url) return []
+  let raw = subCueCache.get(url)
+  if (!raw) {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error('subtitle fetch failed')
+    raw = parseVttCues(await res.text())
+    if (!raw.length) throw new Error('subtitle empty')
+    subCueCache.set(url, raw)
+  }
+  const cues = raw
+  const shift = subtitleDelayMs.value / 1000
+  if (!shift) return cues
+  return cues
+    .map((c) => ({ start: c.start + shift, end: c.end + shift, text: c.text }))
+    .filter((c) => c.end > 0)
 }
 
-function shiftVtt(text: string, deltaSeconds: number): string {
-  const toSeconds = (h: string, m: string, s: string) =>
-    Number(h) * 3600 + Number(m) * 60 + Number(s)
-  const fmt = (total: number) => {
-    const t = Math.max(0, total)
-    const hh = String(Math.floor(t / 3600)).padStart(2, '0')
-    const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0')
-    const ss = (t % 60).toFixed(3).padStart(6, '0')
-    return `${hh}:${mm}:${ss}`
+/** 原生路字幕装载：主轨、副轨并行取；软解路清空叠层（AVPlayer 负责）。 */
+async function loadSubtitleCues(): Promise<void> {
+  const token = ++subLoadToken
+  if (softActive.value) {
+    primaryCues.value = []
+    secondaryCues.value = []
+    return
   }
-  return text.replace(
-    /(\d{2}):(\d{2}):(\d{2}\.\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2}\.\d{3})/g,
-    (_all, h1, m1, s1, h2, m2, s2) =>
-      `${fmt(toSeconds(h1, m1, s1) + deltaSeconds)} --> ${fmt(toSeconds(h2, m2, s2) + deltaSeconds)}`,
-  )
+  const pIdx = primarySub.value
+  const sIdx = secondarySub.value
+  const pTrack = textSubtitleTrack(pIdx)
+  const sTrack = sIdx !== null && sIdx !== pIdx ? textSubtitleTrack(sIdx) : null
+  const [pc, sc] = await Promise.all([
+    pTrack ? fetchSubtitleCues(pTrack).catch((): null => null) : Promise.resolve([] as SubtitleCue[]),
+    sTrack ? fetchSubtitleCues(sTrack).catch((): null => null) : Promise.resolve([] as SubtitleCue[]),
+  ])
+  if (token !== subLoadToken) return
+  if (pc === null) {
+    primaryCues.value = []
+    showToast('主字幕文件取不到，先不显示字幕')
+  } else {
+    primaryCues.value = pc
+  }
+  secondaryCues.value = sc ?? []
+  if (sc === null) showToast('副字幕文件取不到，只显示主字幕')
 }
 
-async function rebuildSubtitleTracks(): Promise<void> {
-  const v = videoEl.value
-  if (!v) return
-  v.querySelectorAll('track').forEach((t) => t.remove())
-  const wanted: Array<{ track: SpecStreamLike; kind: 'primary' | 'secondary' }> = []
-  const all = streamsOf(currentSource.value).filter(
-    (s) => s.Type === 'Subtitle' && s.IsTextSubtitleStream && s.DeliveryUrl,
-  )
-  for (const t of all) {
-    if (t.Index === primarySub.value) wanted.push({ track: t, kind: 'primary' })
-    else if (t.Index === secondarySub.value) wanted.push({ track: t, kind: 'secondary' })
+/** 主位字幕叠层文本（原生路，播放中才出）：主槽为空时副轨顶位
+ * （与软解路「实际渲染轨 = 主 ?? 副」同口径） */
+const sub1Text = computed(() => {
+  if (phase.value !== 'playing' || softActive.value) return ''
+  const cues =
+    primarySub.value !== null
+      ? primaryCues.value
+      : secondarySub.value !== null
+        ? secondaryCues.value
+        : []
+  return activeCueText(cues, currentTime.value)
+})
+/** 控制条正显示（字幕要让到它上面） */
+const barOn = computed(
+  () => phase.value === 'playing' && controlsVisible.value && !locked.value,
+)
+/** 字幕组的下边距：默认贴画面底部 8%；控制条出现时抬到条顶上方 12px。
+ * 横屏手机画面矮（约 390px），固定 17% 会让字幕沉进控制条，必须按实测
+ * 控制条高度算（2026-12-14 横屏验收发现）。 */
+const subsStyle = computed<Record<string, string>>(() => {
+  const stageH = stageHeight.value
+  let bottom = stageH * 0.08
+  if (barOn.value && barHeight.value > 0) {
+    const overlap = stageBottomRel.value - barTopRel.value
+    if (overlap > 0) bottom = Math.max(bottom, overlap + 12)
   }
-  for (const { track } of wanted) {
-    let src = track.DeliveryUrl || ''
-    if (subtitleDelayMs.value !== 0) {
-      try {
-        src = await processedSubUrl(track)
-      } catch {
-        showToast('字幕延迟没能应用（字幕文件取不到），先按原时间显示')
-      }
-    }
-    const el = document.createElement('track')
-    el.kind = 'subtitles'
-    el.label = track.DisplayTitle || track.Language || `字幕 ${track.Index}`
-    if (track.Language) el.srclang = track.Language.slice(0, 2)
-    el.src = src
-    el.default = true
-    v.appendChild(el)
-  }
-  applySubtitleModes()
-}
+  return { bottom: `${Math.round(bottom)}px` }
+})
 
-function applySubtitleModes(): void {
-  const v = videoEl.value
-  if (!v) return
-  const modes = Array.from(v.textTracks)
-  modes.forEach((t) => {
-    t.mode = 'showing'
-  })
-}
+/** 副字幕叠层文本：主副都在且不是同一条轨时渲染 */
+const sub2Text = computed(() => {
+  if (phase.value !== 'playing' || softActive.value) return ''
+  if (primarySub.value === null || secondarySub.value === null) return ''
+  if (primarySub.value === secondarySub.value) return ''
+  return activeCueText(secondaryCues.value, currentTime.value)
+})
 
 /** 软解字幕选轨同步：主/副选择递给 AVPlayer（实际渲染轨的取舍
     在 softDecode 的 applySubtitleSelection 里） */
@@ -3129,24 +3596,44 @@ function onPrimarySub(index: number | null): void {
     showToast('软解模式暂不支持图形字幕（PGS 等），请选择文本字幕')
     return
   }
+  // 主副不能是同一轨：把主轨选到副轨上时自动关副轨（而不是让
+  // 双轨静默变成单轨，弹层里却两行都打勾）
+  if (index !== null && index === secondarySub.value) {
+    secondarySub.value = null
+    showToast('已关掉副字幕（主副不能选同一条轨）')
+  }
   primarySub.value = index
   if (softActive.value) syncSoftSubtitleSelection()
-  else void rebuildSubtitleTracks()
+  else void loadSubtitleCues()
 }
 function onSecondarySub(index: number | null): void {
   if (isGraphicSubtitleIndex(index)) {
     showToast('软解模式暂不支持图形字幕（PGS 等），请选择文本字幕')
     return
   }
+  if (index !== null && index === primarySub.value) {
+    showToast('副字幕不能和主字幕选同一条轨')
+    return
+  }
   secondarySub.value = index
   if (softActive.value) syncSoftSubtitleSelection()
-  else void rebuildSubtitleTracks()
+  else void loadSubtitleCues()
 }
+/** 字幕延迟统一入口（面板 stepper、点击归零、Ctrl −/+ 快捷键共用）：
+ * ±5000ms 夹紧，0.1 秒步进由调用方给 */
 function onSubtitleDelay(ms: number): void {
-  subtitleDelayMs.value = ms
-  if (softActive.value) softHandle.value?.setSubtitleDelayMs(ms)
-  else void rebuildSubtitleTracks()
+  const clamped0 = Math.max(-5000, Math.min(5000, Math.round(ms)))
+  subtitleDelayMs.value = clamped0
+  if (softActive.value) softHandle.value?.setSubtitleDelayMs(clamped0)
+  else void loadSubtitleCues()
   persistPlayerPrefs()
+}
+/** 字幕延迟微调（Ctrl − / Ctrl +）：暂停中也生效，面板开着同样生效；
+ * 没有字幕轨时也允许先调（用户常在开音轨前先校时） */
+function nudgeSubtitleDelay(deltaMs: number): void {
+  onSubtitleDelay(subtitleDelayMs.value + deltaMs)
+  const s = subtitleDelayMs.value / 1000
+  showToast(`字幕延迟 ${s > 0 ? '+' : ''}${s.toFixed(1)} 秒`)
 }
 function onSubtitleFontSize(fs: SubtitleFontSize): void {
   subtitleFontSize.value = fs
@@ -3296,20 +3783,91 @@ async function onPip(): Promise<void> {
 // ---------- 生命周期 ----------
 
 function onKeydown(e: KeyboardEvent): void {
+  // 输入框里的按键归输入框（弹幕/搜索框等），不抢
+  if (isTypingTarget(e.target)) return
+  // 字幕延迟微调：Ctrl − / Ctrl +（含 ⌘；0.1 秒步进，与面板 stepper 同源）
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (e.key === '-' || e.key === '_') {
+      e.preventDefault()
+      nudgeSubtitleDelay(-100)
+      return
+    }
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault()
+      nudgeSubtitleDelay(100)
+      return
+    }
+  }
+  if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (closeTopSheet()) {
+      e.preventDefault()
+      return
+    }
+    if (fakeLandscape.value && !document.fullscreenElement) {
+      e.preventDefault()
+      fakeLandscape.value = false
+      return
+    }
+  }
+  if (e.altKey || e.ctrlKey || e.metaKey) return
   if (phase.value !== 'playing') return
   const v = videoEl.value
-  if (!v) return
-  if (e.key === ' ') {
-    e.preventDefault()
-    togglePlay()
-  } else if (e.key === 'ArrowRight') {
-    if (wtGuestLocked.value) return
-    v.currentTime = Math.min((v.duration || 0), v.currentTime + 10)
-    wtBroadcast('seek')
-  } else if (e.key === 'ArrowLeft') {
-    if (wtGuestLocked.value) return
-    v.currentTime = Math.max(0, v.currentTime - 10)
-    wtBroadcast('seek')
+  if (!v && !softHandle.value) return
+  switch (e.key) {
+    case ' ':
+      e.preventDefault()
+      togglePlay()
+      break
+    case 'k':
+    case 'K':
+      e.preventDefault()
+      togglePlay()
+      break
+    case 'm':
+    case 'M':
+      e.preventDefault()
+      toggleMute()
+      break
+    case 'f':
+    case 'F':
+      e.preventDefault()
+      void toggleFullscreen()
+      break
+    case 'c':
+    case 'C':
+      e.preventDefault()
+      if (subtitleOpen.value) subtitleOpen.value = false
+      else openSubtitles()
+      break
+    case 'd':
+    case 'D':
+      if (!danmakuSiteOn.value) return
+      e.preventDefault()
+      if (danmakuOpen.value) danmakuOpen.value = false
+      else openDanmaku()
+      break
+    case 'ArrowRight':
+      e.preventDefault()
+      if (e.shiftKey) {
+        if (nextEpisode.value) goEpisode(nextEpisode.value)
+      } else seekBy(10)
+      break
+    case 'ArrowLeft':
+      e.preventDefault()
+      if (e.shiftKey) {
+        if (prevEpisode.value) goEpisode(prevEpisode.value)
+      } else seekBy(-10)
+      break
+    case 'ArrowUp':
+      e.preventDefault()
+      nudgeVolume(0.05)
+      break
+    case 'ArrowDown':
+      e.preventDefault()
+      nudgeVolume(-0.05)
+      break
+    default:
+      break
   }
 }
 function onVisibility(): void {
@@ -3353,6 +3911,15 @@ onMounted(() => {
   document.body.style.overflow = 'hidden'
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibility)
+  document.addEventListener('fullscreenchange', onFullscreenChange)
+  window.addEventListener('orientationchange', onOrientationChange)
+  if (stageEl.value && typeof ResizeObserver !== 'undefined') {
+    stageObserver = new ResizeObserver(() => measureLayout())
+    stageObserver.observe(stageEl.value)
+    if (rootEl.value) stageObserver.observe(rootEl.value)
+    measureLayout()
+  }
+  window.addEventListener('resize', measureLayout)
   window.addEventListener('pagehide', onPageHide)
   // 断点续播：挂载时读本地记录（同条目、同版本、24 小时内才认），
   // 续播点与服务端进度取更新者（见 resumeSeconds）。
@@ -3392,7 +3959,12 @@ onUnmounted(() => {
   document.body.style.overflow = ''
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibility)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  window.removeEventListener('orientationchange', onOrientationChange)
+  window.removeEventListener('resize', measureLayout)
   window.removeEventListener('pagehide', onPageHide)
+  stageObserver?.disconnect()
+  stageObserver = null
   window.clearTimeout(controlsTimer)
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
@@ -3409,7 +3981,6 @@ onUnmounted(() => {
   nativeDriver = null
   void destroySoft()
   sendStopped()
-  subBlobUrls.forEach((u) => URL.revokeObjectURL(u))
 })
 </script>
 
@@ -3440,10 +4011,43 @@ onUnmounted(() => {
 .wp-idle-cursor {
   cursor: none;
 }
+/* 网页横屏里媒体查询仍按物理竖屏视口（390 宽）算，控制条会落成
+   手机两行版；这里按横屏视口还原成单行，别把画面下半截整个盖住 */
+.wp-root.wp-fake-landscape .wp-bar-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.wp-root.wp-fake-landscape .wp-bar-group--transport {
+  justify-content: flex-start;
+  gap: 10px;
+}
+.wp-root.wp-fake-landscape .wp-bar-group--tools {
+  justify-content: flex-end;
+  gap: 2px;
+}
+.wp-root.wp-fake-landscape .wp-chap-tip {
+  bottom: calc(100% + 52px);
+}
+/* 网页横屏（iOS Safari 等没有 Fullscreen API/方向锁的手机）：把播放器
+   整页旋转 90°，尺寸取物理视口的相反两边；控制条、进度条、字幕都按
+   横屏布局重排，触摸坐标由浏览器按变换矩阵映射，拖进度条仍然准。 */
+.wp-root.wp-fake-landscape {
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  width: 100vh;
+  height: 100vw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+}
 .wp-stage {
   position: absolute;
   inset: 0;
   margin: auto;
+  /* 字幕字号以舞台高度为基准（cqh）：竖屏手机 16:9 画面只有约 219px
+     高，按 vh 算字号会把字幕撑满画面；横屏/桌面又需要大字 */
+  container-type: size;
   /* 无宽高比（元数据未到）时撑满视口，与旧行为一致；
      有宽高比时内联 style 按 contain 收缩（见 stageStyle） */
   width: 100%;
@@ -3473,23 +4077,68 @@ onUnmounted(() => {
   height: 100% !important;
   object-fit: contain;
 }
-.wp-video::cue {
+/* 原生路字幕叠层（2026-12-14）：主/副两条文本各占一层，字号四档
+   （默认/小 0.75× / 中 1× / 大 1.35×）；叠层在 .wp-stage 内，竖直位置
+   按播放状态换：控制条藏起时贴画面底（8%/16%），控制条出现时上台
+   （17%/25%）不压进度条与按钮——旧 ::cue 只有一条轨、字号/位置都控制
+   不了，16:9 满幅时字幕会沉到控制条底下（真机截图实证）。 */
+.wp-subs {
+  position: absolute;
+  left: 50%;
+  bottom: 8%;
+  transform: translateX(-50%);
+  z-index: 9;
+  width: max-content;
+  max-width: min(92%, 960px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+/* 控制条出现时的上抬距离由 subsStyle 按实测条高算（见 subsStyle） */
+.wp-sub1,
+.wp-sub2 {
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: 4px;
   background: rgba(0, 0, 0, 0.55);
   color: #fff;
+  font-size: clamp(15px, 3.3vh, 32px);
+  /* 支持容器查询的浏览器按舞台高度算（竖屏手机 ≈13px、桌面 ≈32px） */
+  font-size: clamp(13px, 5.2cqh, 32px);
+  line-height: 1.35;
+  text-align: center;
+  white-space: pre-wrap;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }
-.wp-cue-small .wp-video::cue {
-  font-size: 0.72em;
+/* 副字幕略小一档（在 DOM 里排主字幕之上，两轨同显不重叠） */
+.wp-sub2 {
+  font-size: clamp(13px, 2.9vh, 28px);
+  font-size: clamp(12px, 4.6cqh, 28px);
 }
-.wp-cue-medium .wp-video::cue {
-  font-size: 1em;
+.wp-cue-small .wp-sub1 {
+  font-size: clamp(11px, 2.5vh, 24px);
 }
-.wp-cue-large .wp-video::cue {
-  font-size: 1.35em;
+.wp-cue-small .wp-sub2 {
+  font-size: clamp(10px, 2.2vh, 21px);
 }
-/* 软解字幕走 AVPlayer 的 ASS 渲染层（.ASS-dialogue），::cue 规则
-   对它无效：字号按同一组系数（0.72/1/1.35）映射为容器高度比例
-   的扁平覆盖（原生 ::cue 本身也是扁平口径；default 不覆盖、用
-   渲染层自带大小） */
+.wp-cue-medium .wp-sub1 {
+  font-size: clamp(15px, 3.3vh, 32px);
+}
+.wp-cue-medium .wp-sub2 {
+  font-size: clamp(13px, 2.9vh, 28px);
+  font-size: clamp(12px, 4.6cqh, 28px);
+}
+.wp-cue-large .wp-sub1 {
+  font-size: clamp(20px, 4.5vh, 43px);
+}
+.wp-cue-large .wp-sub2 {
+  font-size: clamp(18px, 3.9vh, 38px);
+}
+/* 软解字幕走 AVPlayer 的 ASS 渲染层（.ASS-dialogue），叠层规则对它
+   无效：字号按同一组系数（0.72/1/1.35）映射为容器高度比例的扁平
+   覆盖（default 不覆盖、用渲染层自带大小） */
 .wp-cue-small .wp-soft .ASS-dialogue {
   font-size: 3.6cqh !important;
 }
@@ -3520,18 +4169,16 @@ onUnmounted(() => {
   gap: 10px;
   min-width: 0;
 }
-/* 返回钮（友站 f_10s/f_20s，2026-12-11）：文字胶囊高 35、圆角 18；
-   标题在位时（.wp-back--titled）为 Ø43 玻璃圆钮，标题以 14px 白字
-   并列于钮右；标题只在播放中出现（见 hasTopTitle），未开始/准备态
-   退回「← 返回」文字胶囊 */
+/* 返回胶囊（2026-12-14 对齐友站顶栏）：左上恒为液态玻璃胶囊
+   「‹ 返回」（未开始/准备态）/「‹ 退出播放」（播放中）＋右侧标题，
+   干净不杂乱；不再随标题在位缩成无字圆钮。 */
 .wp-back {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   height: 35px;
-  max-width: min(52vw, 320px);
-  padding: 0 16px 0 10px;
+  padding: 0 14px 0 8px;
   border-radius: 18px;
   border: 1px solid var(--ax-glass-border);
   background: var(--ax-glass-d);
@@ -3541,22 +4188,13 @@ onUnmounted(() => {
   color: #fff;
   font-size: 14px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .wp-back-icon {
   flex: none;
 }
 .wp-back-text {
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* 标题在位时的圆钮形态（双端）：Ø43、居中 chevron，与桌面圆钮同形 */
-.wp-back--titled {
-  width: 43px;
-  height: 43px;
-  padding: 0;
-  border-radius: 50%;
-  justify-content: center;
 }
 /* 顶栏标题（友站实拍 d-01/d-03/m-01/m-03）：14px 白字，单行截断 */
 .wp-top-title {
@@ -3663,6 +4301,33 @@ onUnmounted(() => {
 }
 .wp-start-icon {
   fill: #fff;
+}
+
+/* 续播选择层（四项细节 #1）：有未看完进度时，画面与中控层之间压一层
+   薄暗罩，把两个选择从海报里托出（不模糊、不动画，防重影契约） */
+.wp-resume-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 13;
+  background: rgba(0, 0, 0, 0.34);
+  pointer-events: none;
+}
+/* 「从 mm:ss 继续」：主钮下的一行小字，标出续播点 */
+.wp-start-resume {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.5);
+  font-variant-numeric: tabular-nums;
+}
+/* 桌面版同一行（放在文案与「从头播放」之间） */
+.wp-start-resume-desk {
+  display: none;
+  margin: -4px 0 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 桌面端大圆形彩虹环播放键（Check 批 C #17）：移动端默认隐藏，
@@ -3987,6 +4652,65 @@ onUnmounted(() => {
   background: #fff;
   border: none;
 }
+/* 进度条包裹层（章节分段，2026-12-14）：包住 range 输入框与刻度/提示
+   层；刻度不拦鼠标，悬停/拖动在包裹层上算位置 */
+.wp-progress-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.wp-progress {
+  min-width: 0;
+}
+/* 章节刻度：1px 竖线骑在轨道上（12px 高），半透明白，不抢滑块视觉 */
+.wp-chap-tick {
+  position: absolute;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  margin-left: -0.5px;
+  transform: translateY(-50%);
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+/* 章节提示：悬停/拖动时浮在轨道上方，章节名＋时刻 */
+.wp-chap-tip {
+  position: absolute;
+  /* 抬到控制条上方浮在画面上（贴着轨道放会与控制条同色、看不出是气泡） */
+  bottom: calc(100% + 30px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(70vw, 260px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(10, 10, 13, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+.wp-chap-tip-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-chap-tip-at {
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 768px) {
+  /* 桌面控制条更矮、进度行贴近条顶：再多抬 22px 才出得来 */
+  .wp-chap-tip {
+    bottom: calc(100% + 52px);
+  }
+}
 /* 房主独控（G-189）：成员视角进度条不可拖，置灰 */
 .wp-progress:disabled {
   opacity: 0.45;
@@ -3999,11 +4723,53 @@ onUnmounted(() => {
   /* 行距 9px：与 .wp-bar 上下 padding 11px 配合，条高 95、轨中心到钮行
      中心 40（见 .wp-bar 注释推导；研究 §4.1）。 */
   margin-top: 9px;
+  gap: 8px;
 }
 .wp-bar-group {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+/* 主组（后退 10 / 播放 / 前进 10）与工具组（选集/弹幕/字幕/静音/设置/全屏）：
+   桌面同一行左右分列；手机上下两行（主组居中、工具组均分撑满），
+   保证 44×44 热区不拥挤不歪斜 */
+.wp-bar-group--transport {
+  gap: 10px;
+}
+.wp-bar-group--tools {
+  gap: 2px;
+}
+@media (max-width: 767px) {
+  .wp-bar-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .wp-bar-group--transport {
+    justify-content: center;
+    gap: 12px;
+  }
+  .wp-bar-group--tools {
+    justify-content: space-between;
+    gap: 0;
+  }
+}
+/* 10 秒快进退：图标里叠一个 10 字（与常见播放器口径一致） */
+.wp-skip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.wp-skip-num {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  transform: translateY(1.5px);
 }
 .wp-icon {
   width: 38px;
@@ -4047,8 +4813,47 @@ onUnmounted(() => {
 .wp-danmaku-btn.off {
   color: rgba(255, 255, 255, 0.45);
 }
+/* 触屏（pointer: coarse）：控制钮点击热区 ≥44×44（四项细节 #4）。
+   图标本身仍是 18px，只放大命中盒——手指好按，视觉不撑大控制条。 */
+@media (pointer: coarse) {
+  .wp-icon {
+    width: 44px;
+    height: 44px;
+  }
+}
+/* 桌面悬停提示：悬停/聚焦时在钮上方浮出「动作（快捷键）」，
+   与设置面板的快捷键表同一套文案；触屏不渲染（没有悬停态） */
+@media (hover: hover) and (pointer: fine) {
+  .wp-icon[data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 5px 9px;
+    border-radius: 8px;
+    background: rgba(10, 10, 13, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+    z-index: 5;
+  }
+  .wp-icon[data-tip]:hover::after,
+  .wp-icon[data-tip]:focus-visible::after {
+    opacity: 1;
+    visibility: visible;
+  }
+}
 
-/* 站内弹幕层：覆盖画面上部（area=half 时只占上半屏），不挡点击 */
+/* 站内弹幕层：按设置只占画面上部（顶部 1/3 / 半屏 / 全屏），
+   不挡点击；全屏档的底部字幕带由 dmLayout() 预留，行位置不进入 */
 .wp-dm-layer {
   position: absolute;
   left: 0;
@@ -4058,6 +4863,9 @@ onUnmounted(() => {
   z-index: 8;
   overflow: hidden;
   pointer-events: none;
+}
+.wp-dm-layer.third {
+  height: 34%;
 }
 .wp-dm-layer.half {
   height: 50%;
@@ -4090,51 +4898,8 @@ onUnmounted(() => {
   }
 }
 
-/* 弹幕发送行：贴在控制条上方居中，形态与控制条同族（深色玻璃） */
-.wp-dm-send {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(128px + env(safe-area-inset-bottom));
-  z-index: 20;
-  width: min(680px, calc(100% - 24px));
-  display: flex;
-  gap: 8px;
-  background: var(--ax-glass-d);
-  border: 1px solid var(--ax-glass-border);
-  border-radius: 999px;
-  padding: 6px 6px 6px 16px;
-  backdrop-filter: var(--ax-glass-slab-filter);
-  -webkit-backdrop-filter: var(--ax-glass-slab-filter);
-  box-shadow: var(--ax-glass-slab-shadow);
-}
-.wp-dm-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: #fff;
-  font-size: 14px;
-}
-.wp-dm-input::placeholder {
-  color: rgba(255, 255, 255, 0.4);
-}
-.wp-dm-send-btn {
-  flex: none;
-  border: none;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #111;
-  font-size: 13.5px;
-  font-weight: 600;
-  padding: 7px 16px;
-  cursor: pointer;
-}
-.wp-dm-send-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
+/* 弹幕发送行（2026-12-14 删除）：播放器只留弹幕开关/展示控制，
+   不再提供发弹幕输入框 */
 
 .wp-notice {
   position: absolute;
@@ -4264,17 +5029,12 @@ onUnmounted(() => {
 }
 
 @media (min-width: 768px) {
-  /* 桌面返回钮恒为 Ø40 玻璃圆钮，「返回」胶囊文字隐藏（差距 #1/#2，
-     2026-11-26 皮肤重做：标题在位时 .wp-top-title 并列于钮右） */
+  /* 桌面返回胶囊与手机同形（只是在左端留出 28px 边距），
+     不再缩成圆钮——顶部栏左右两端对齐口径双端一致 */
   .wp-back {
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border-radius: 50%;
-    justify-content: center;
-  }
-  .wp-back-text {
-    display: none;
+    height: 38px;
+    padding: 0 16px 0 10px;
+    border-radius: 19px;
   }
   /* 桌面端中央键：横向胶囊换成大圆形彩虹环（Check 批 C #17）——
      外圈 3px 彩虹渐变（与 --ax-rainbow 正典同口径），内圆深色毛玻璃；
@@ -4321,6 +5081,9 @@ onUnmounted(() => {
     font-weight: 600;
     color: #fff;
     text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+  }
+  .wp-start-resume-desk {
+    display: block;
   }
   .wp-start-restart-text {
     display: block;

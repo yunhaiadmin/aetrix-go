@@ -75,19 +75,29 @@ const emit = defineEmits<{ 'update:open': [boolean] }>()
     border-radius: 13px;
     max-height: 84%;
   }
+  /* 设置面板内容最长（含快捷键表）：桌面底边贴在控制条上方，
+     不压进度条；其余弹层维持居中 */
+  .wp-sheet-root--settings {
+    align-items: flex-end;
+    padding-bottom: 140px;
+  }
+  .wp-sheet--settings {
+    max-height: calc(100vh - 144px);
+  }
 }
 /* 手机四弹层浮动位置（友站实测，390px 口径；控制条高约 95px，
    卡底一律留 120px 不压控制条） */
 @media (max-width: 767px) {
-  /* 设置：右贴边浮动面板（宽 287，右 19），垂直居中 */
+  /* 设置：右贴边浮动面板（宽 287，右 19），底边贴在控制条上方
+     （控制条两行 146px＋14px 边距 → 预留 170px，面板向上长） */
   .wp-sheet-root--settings {
-    align-items: center;
+    align-items: flex-end;
     justify-content: flex-end;
-    padding: 24px 19px;
+    padding: 24px 19px calc(170px + env(safe-area-inset-bottom));
   }
   .wp-sheet--settings {
     width: 287px;
-    max-height: 78%;
+    max-height: 100%;
     padding-bottom: 18px;
   }
   /* 弹幕：近全宽浮动卡（左 11、宽 344），上 130 */
@@ -98,7 +108,7 @@ const emit = defineEmits<{ 'update:open': [boolean] }>()
   }
   .wp-sheet--danmaku {
     width: min(344px, calc(100vw - 46px));
-    max-height: calc(100% - 130px - 120px);
+    max-height: calc(100% - 130px - 170px);
     padding-bottom: 18px;
   }
   /* 字幕：居中浮动卡（宽 304），上 62 */
@@ -109,7 +119,7 @@ const emit = defineEmits<{ 'update:open': [boolean] }>()
   }
   .wp-sheet--subtitle {
     width: min(304px, calc(100vw - 86px));
-    max-height: calc(100% - 62px - 120px);
+    max-height: calc(100% - 62px - 170px);
     padding-bottom: 18px;
   }
   /* 一起看：右贴边浮动卡（宽 298，右 19），上 108 */
@@ -120,7 +130,7 @@ const emit = defineEmits<{ 'update:open': [boolean] }>()
   }
   .wp-sheet--together {
     width: min(298px, calc(100vw - 92px));
-    max-height: calc(100% - 108px - 120px);
+    max-height: calc(100% - 108px - 170px);
     padding-bottom: 18px;
   }
 }

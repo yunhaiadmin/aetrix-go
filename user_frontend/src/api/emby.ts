@@ -298,6 +298,17 @@ export interface EmbyMediaSource {
     DeliveryUrl?: string
   }>
   DefaultSubtitleStreamIndex?: number | null
+  /**
+   * 章节（后端 readapi.chaptersForItem 下发）：「内容章节」是
+   * MarkerType='Chapter' 的 ffprobe 节点（Name + StartPositionTicks）；
+   * 另有片头/片尾标记 'IntroStart' / 'IntroEnd' / 'Credits'（media_segments，
+   * 不是章节分段，播放器进度条只取 Chapter）。多数影片没打章节 → 空数组。
+   */
+  Chapters?: Array<{
+    Name?: string | null
+    StartPositionTicks?: number | null
+    MarkerType?: string | null
+  }> | null
   /** 默认音频轨 Index（后端 mediaSource 已下发）：解码探测以实际
       播放的轨为准（见 decodeSupport.ts）。 */
   DefaultAudioStreamIndex?: number | null

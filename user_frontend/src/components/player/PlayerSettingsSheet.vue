@@ -126,8 +126,7 @@
 
     <!-- 工具段：常驻（友站 f_30s：版本子页展开时下方仍见截图/播放信息；
          音轨行未加：WebPlayerView 里无音轨切换状态/能力，加行是死钮，
-         属引擎能力缺口，记入 PR 未做项） -->
-    <p class="wp-sec">工具</p>
+         属引擎能力缺口，记入 PR 未做项） -->    <p class="wp-sec">工具</p>
     <div class="wp-list">
       <button type="button" class="wp-row" @click="emit('screenshot')">
         <span class="wp-row-main"><Camera :size="17" class="wp-dim" /><span>截图</span></span>
@@ -148,6 +147,23 @@
         ></button>
       </div>
     </div>
+
+  <!-- 快捷键说明（2026-12-14 四项细节 #4）：控制栏提示条与这里同一套
+       文案；触屏设备没有键盘，整段不渲染（CSS 隐藏） -->
+  <div class="wp-keys">
+    <p class="wp-label">快捷键</p>
+    <dl class="wp-key-list">
+      <div class="wp-key-row"><dt>播放 / 暂停</dt><dd><kbd>空格</kbd> / <kbd>K</kbd></dd></div>
+      <div class="wp-key-row"><dt>后退 / 前进 10 秒</dt><dd><kbd>←</kbd> / <kbd>→</kbd></dd></div>
+      <div class="wp-key-row"><dt>上 / 下一集</dt><dd><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></dd></div>
+      <div class="wp-key-row"><dt>音量</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd></dd></div>
+      <div class="wp-key-row"><dt>静音</dt><dd><kbd>M</kbd></dd></div>
+      <div class="wp-key-row"><dt>全屏</dt><dd><kbd>F</kbd></dd></div>
+      <div class="wp-key-row"><dt>字幕/弹幕面板</dt><dd><kbd>C</kbd>/<kbd>D</kbd></dd></div>
+      <div class="wp-key-row"><dt>字幕延迟</dt><dd><kbd>Ctrl</kbd>+<kbd>−</kbd>/<kbd>+</kbd></dd></div>
+      <div class="wp-key-row"><dt>关闭面板</dt><dd><kbd>Esc</kbd></dd></div>
+    </dl>
+  </div>
 
   </PlayerSheet>
 </template>
@@ -186,9 +202,12 @@ const props = defineProps<{
   microRateMatch: boolean
   /** 浏览器支持标准 PiP（requestPictureInPicture）时才渲染小窗行，不支持不许留假钮 */
   pipSupported: boolean
+  /** 打开时直接进的子页（控制栏「选集」钮 → episodes；默认 main） */
+  initialView?: 'main' | 'versions' | 'episodes' | 'speed'
 }>()
 const emit = defineEmits<{
   'update:open': [boolean]
+  'update:view': ['main' | 'versions' | 'episodes' | 'speed']
   'update:rate': [number]
   'update:info-visible': [boolean]
   'update:auto-play-next': [boolean]
@@ -202,6 +221,9 @@ const emit = defineEmits<{
 const view = ref<'main' | 'versions' | 'episodes' | 'speed'>('main')
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
+/** 子页变化回传父级（控制栏「选集」钮的激活态要跟上） */
+watch(view, (v) => emit('update:view', v))
+
 /** 主行右侧当前值（友站 f_30s：版本行右侧为当前源 label，如 "4K SDR HEVC"） */
 const currentSourceLabel = computed(() => props.sources.find((s) => s.id === props.currentSourceId)?.label ?? '')
 const currentEpisodeLabel = computed(() => props.episodes.find((ep) => ep.id === props.currentEpisodeId)?.label ?? '')
@@ -209,7 +231,7 @@ const currentEpisodeLabel = computed(() => props.episodes.find((ep) => ep.id ===
 watch(
   () => props.open,
   (o) => {
-    if (o) view.value = 'main'
+    if (o) view.value = props.initialView ?? 'main'
   },
 )
 
@@ -380,5 +402,59 @@ button.wp-row:hover {
 .wp-range {
   width: 100%;
   accent-color: #fff;
+}
+/* 快捷键说明：与在播控制栏的提示同源（提示条写「按 X」，这里列全表）。
+   触屏设备没有键盘，整段隐藏（pointer: coarse），不让手机面板变长。 */
+.wp-keys {
+  margin-top: 18px;
+}
+.wp-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+}
+.wp-key-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
+  margin: 0;
+}
+.wp-key-row dt {
+  white-space: nowrap;
+}
+.wp-key-row dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #fff;
+  white-space: nowrap;
+}
+/* 桌面双列：9 项快捷键压成 5 行，设置面板不因附表变长、不压控制条 */
+@media (min-width: 768px) {
+  .wp-key-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 18px;
+  }
+}
+.wp-key-row kbd {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 5px;
+  padding: 0 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+@media (pointer: coarse) {
+  .wp-keys {
+    display: none;
+  }
 }
 </style>
