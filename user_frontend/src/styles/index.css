@@ -403,3 +403,87 @@ html {
     padding: 1rem;
   }
 }
+
+/* ========================================
+   官网首屏排版与主题切换（2026-12-14，学参考站 uhdnow 五处细节）
+   只新增令牌与两条全局规则，不改任何现有值：
+   - 标题紧实排版：Inter Tight 字体栈 + 负字距（数值在 ax 令牌之外单列，
+     后台管理端不共用，避免两端 ax-tokens.css 同步口径被打散）
+   - 参考站的光束角、扫光宽度、主题波纹半径全部走已注册的自定义属性
+   ======================================== */
+@property --pg-beam-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+@property --reveal-r {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+:root {
+  /* 展示字栈：拉丁/数字用 Inter Tight（官网面 @font-face 自托管），
+     中文照旧落到系统 PingFang / Noto */
+  --landing-font-tight: 'Inter Tight Variable', 'Inter Tight', 'SF Pro Display', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  /* 大标题负字距：桌面 -0.06em（苹果官网级紧实），窄屏在组件内收浅 */
+  --landing-ls-display: -0.06em;
+  /* shiny-text 扫光带宽度（参考站 --shiny-width） */
+  --landing-shiny-width: 260px;
+  /* 棱镜光线自转角：@property 声明了初值，这里再落一份供契约检查解析 */
+  --pg-beam-angle: 0deg;
+  /* 主题波纹：圆心与终止半径由 useTheme 在切换瞬间写入，这里是兜底值 */
+  --reveal-x: 50vw;
+  --reveal-y: 50vh;
+  --reveal-end: 120vmax;
+  /* 遮罩边缘羽化：浅↔深反差大，带宽一点才像扩散的光而不是硬边圆盘 */
+  --reveal-band: 72px;
+}
+
+/* ---------- 玻璃弹层两阶段：壳体展开后内容渐显（全站可复用） ----------
+   壳体动效由各弹层自己的入场承担（上浮/轻弹），这一条只管第二阶段：
+   壳体落定约 40ms 后，弹层内直接子元素再淡入。参考站 glass-emerge +
+   glass-content-in 两段式口径；关键帧沿用 ax-tokens 的 ax-glass-content-in
+   （纯透明度，无 blur，不触重影契约）。导航下拉卡是首页与全站都有的玻璃
+   弹层，先接在这里；其余弹层可在各自组件里挂同名动画。 */
+.ax-nav__dropdown > * {
+  animation: ax-glass-content-in var(--ax-dur-glass-content) var(--ax-ease-standard) 40ms backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ax-nav__dropdown > * {
+    animation: none;
+  }
+}
+
+/* ---------- 深浅色切换的扩散波纹（参考站 theme-reveal-vt 口径） ----------
+   用 View Transition 快照「新主题」这一层，按圆心半径做遮罩扩散；旧层直接
+   消失。不支持 View Transition 或系统开了「减少动态效果」时不加这个类，
+   useTheme 会退回瞬时切换。@property 让 --reveal-r 能逐帧插值（否则
+   渐变半径是离散跳变）。 */
+@media (prefers-reduced-motion: no-preference) {
+  :root.theme-reveal-vt::view-transition-old(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  :root.theme-reveal-vt::view-transition-new(root) {
+    mix-blend-mode: normal;
+    -webkit-mask-image: radial-gradient(
+      circle at var(--reveal-x) var(--reveal-y),
+      #000 calc(var(--reveal-r) - var(--reveal-band)),
+      transparent var(--reveal-r)
+    );
+    mask-image: radial-gradient(
+      circle at var(--reveal-x) var(--reveal-y),
+      #000 calc(var(--reveal-r) - var(--reveal-band)),
+      transparent var(--reveal-r)
+    );
+    animation: theme-reveal var(--ax-dur-cinematic) var(--ax-ease-standard) both;
+  }
+}
+@keyframes theme-reveal {
+  from {
+    --reveal-r: 0px;
+  }
+  to {
+    --reveal-r: var(--reveal-end);
+  }
+}
