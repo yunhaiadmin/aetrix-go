@@ -11,6 +11,7 @@
  * 否则 375px 宽的屏幕上列宽合计近 1000px，必须先横向拖很远才能看到操作列。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Check, CircleCheck, CircleSlash, Crown, Download, Eye, EyeOff, Film, Gift,
@@ -165,6 +166,56 @@ async function selectUser(u: AdminUserRow) {
     if (seq === inspSeq) inspLoading.value = false
   }
 }
+
+// ==================== 命令面板直达：?user=<id> 打开该用户的 360° 画像 ====================
+
+/**
+ * ⌘K 里搜到一个用户后选中：落到本页并带 `?user=<id>`，右列直接切换到他的画像。
+ * 不在当前页时用用户详情合成一行（比再打一次列表接口省一次往返），
+ * 详情拿不到就什么都不改（拦截器已经提示），不把「失败」渲染成「无此用户」。
+ */
+const route = useRoute()
+let focusSeq = 0
+
+async function focusUserFromQuery() {
+  const raw = route.query.user
+  const id = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!id || Number.isNaN(id)) return
+  const seq = ++focusSeq
+  const row = users.value.find((u) => u.id === id)
+  if (row) {
+    void selectUser(row)
+    return
+  }
+  try {
+    const d = await fetchUserDetail(id)
+    if (seq !== focusSeq) return
+    const p = d.profile
+    const synth: AdminUserRow = {
+      id: p.id,
+      username: p.username,
+      email: p.email,
+      is_active: p.is_active,
+      is_staff: p.is_staff,
+      has_subscription: Boolean(d.subscription?.active),
+      subscription_id: d.subscription?.active?.id ?? null,
+      subscription_end: d.subscription?.active?.end_date ?? null,
+      last_login_at: p.last_login_at,
+      register_channel: '',
+      register_channel_label: '',
+      created_at: p.created_at ?? '',
+      user_type: d.subscription?.active ? 'paid' : 'normal',
+      tg_bound: false,
+      parent_user_id: null,
+      parent_username: null,
+    }
+    void selectUser(synth)
+  } catch {
+    /* 拦截器已提示；保留原选中 */
+  }
+}
+
+watch(() => route.query.user, () => { void focusUserFromQuery() }, { immediate: true })
 
 /** 画像里的会员一句话：有生效订阅说套餐与剩余天数，否则直说没有 */
 const inspPlanText = computed(() => {

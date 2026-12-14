@@ -27,6 +27,7 @@ import { toAdminError } from '@/utils/errorMessage'
 import {
   LogOut, KeyRound, ExternalLink, Link2,
   TriangleAlert, Clock, Ticket, MessageSquareDashed, Wallet, Crown, RefreshCw, Sun,
+  UserRound, Receipt,
 } from 'lucide-vue-next'
 import {
   changePassword,
@@ -34,10 +35,12 @@ import {
   fetchIdentifyReviewTasks,
   fetchMagicLinkStatus,
   fetchOverview,
+  fetchTickets,
+  fetchUsers,
   generateMagicLink,
   type MagicLinkStatus,
 } from '@/api/admin'
-import { fetchEconomyStats } from '@/api/economy'
+import { fetchEconomyOrders, fetchEconomyStats } from '@/api/economy'
 import { useAuthStore } from '@/stores/auth'
 import { useRealmStore } from '@/stores/realm'
 import { useAdminTheme } from '@/composables/useTheme'
@@ -217,6 +220,88 @@ const paletteItems = computed<PaletteItem[]>(() => [
   ...pageCommands.value,
   ...actionCommands.value,
 ])
+
+// ==================== ⌘K 真实实体检索（2026-12-14 全能指挥台） ====================
+
+/** 订单状态中文名（与 Orders.vue 的筛选口径一致；未知状态原样显示，不吞数据） */
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  pending: '待支付',
+  paid: '已支付',
+  refunded: '已退款',
+  closed: '已关闭',
+}
+
+/** 工单状态中文名（与 Tickets.vue 的状态标签一致） */
+const TICKET_STATUS_LABELS: Record<string, string> = {
+  open: '进行中',
+  pending: '待处理',
+  closed: '已关闭',
+}
+
+/**
+ * 输入关键词 → 现有管理端接口的真实结果（全部是 GET，不新增写口）：
+ *   - 用户：按用户名 / 邮箱搜（/users?search=），选中落到用户页并打开 360° 画像；
+ *   - 订单：按订单号搜（/economy/orders?search=），选中落到订单页并带着同一个关键词；
+ *   - 工单：按标题 / 正文关键词搜（插件工单列表的 keyword），落到工单页同词筛选。
+ * 三路互不拖累：任一路失败只是少一类结果，其余照常显示。
+ */
+async function paletteSearch(q: string): Promise<PaletteItem[]> {
+  const [users, orders, tickets] = await Promise.allSettled([
+    fetchUsers({ search: q, limit: 5 }),
+    fetchEconomyOrders({ search: q, limit: 4 }),
+    ticketsPluginEnabled.value
+      ? fetchTickets({ keyword: q, limit: 4 })
+      : Promise.resolve(null),
+  ])
+  const out: PaletteItem[] = []
+
+  if (users.status === 'fulfilled') {
+    for (const row of users.value.users ?? []) {
+      out.push({
+        id: `search-user-${row.id}`,
+        label: row.username,
+        group: '用户 · 搜索结果',
+        hint: `${row.email || '未绑定邮箱'} · #${row.id} · 打开 360° 画像`,
+        keywords: `${row.email ?? ''} ${row.id}`,
+        to: `/users?user=${row.id}`,
+        icon: UserRound,
+      })
+    }
+  }
+
+  if (orders.status === 'fulfilled') {
+    for (const row of orders.value.orders ?? []) {
+      out.push({
+        id: `search-order-${row.order_id}`,
+        label: row.order_id,
+        group: '订单 · 搜索结果',
+        hint: `${row.item_name} · $${Number(row.amount ?? 0).toFixed(2)} · ${ORDER_STATUS_LABELS[row.status] || row.status}`,
+        keywords: `${row.item_name} ${row.username}`,
+        to: `/orders?search=${encodeURIComponent(row.order_id)}`,
+        icon: Receipt,
+      })
+    }
+  }
+
+  if (tickets.status === 'fulfilled' && tickets.value) {
+    const page = tickets.value
+    const rows = Array.isArray(page) ? page : page.tickets
+    for (const row of rows ?? []) {
+      out.push({
+        id: `search-ticket-${row.id}`,
+        label: row.title,
+        group: '工单 · 搜索结果',
+        hint: `${row.user_name} · #${row.id} · ${TICKET_STATUS_LABELS[row.status] ?? row.status} · 打开这条`,
+        keywords: `${row.user_name} ${row.category}`,
+        // 用这条工单的标题做关键词：落到工单页就是这一条（标题比搜索词更精确）
+        to: `/tickets?keyword=${encodeURIComponent(row.title)}`,
+        icon: Ticket,
+      })
+    }
+  }
+
+  return out
+}
 
 function onPaletteRun(item: PaletteItem) {
   if (item.to) {
@@ -473,6 +558,7 @@ onUnmounted(() => {
     <CommandPalette
       v-model="paletteOpen"
       :items="paletteItems"
+      :remote-search="paletteSearch"
       @run="onPaletteRun"
     />
 

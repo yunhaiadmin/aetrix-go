@@ -22,21 +22,31 @@
  *   时间倒序取末行聚合（拿不到就不显示）；
  * - 系统状态：ops.health + probe / enrich / disk；服务角色走 /services/status。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  AlertTriangle, ArrowUpRight, ListChecks, RefreshCw, Search,
+  AlertTriangle, ArrowUpRight, Check, ChevronRight, Keyboard, ListChecks, RefreshCw, Search, X,
 } from 'lucide-vue-next'
 import {
   fetchOverview, fetchPlaybackStats,
   fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
   fetchTickets, fetchMediaSeeks, fetchBackendServices,
-  type BackendServiceStatus, type DashboardAggregate, type DashboardOps } from '@/api/admin'
-import { fetchEconomyStats, fetchEconomyOrders, type EconomyStats } from '@/api/economy'
+  closeTicket, ignoreIdentifyReviewTask, rerunIdentifyReviewTask, updateMediaSeek,
+  type BackendServiceStatus, type DashboardAggregate, type DashboardOps,
+  type IdentifyReviewTask } from '@/api/admin'
+import {
+  fetchEconomyStats, fetchEconomyOrders, closeOrder, markOrderPaid,
+  type EconomyStats, type OrderRow,
+} from '@/api/economy'
 import { actionLabel, targetTypeLabel } from '@/utils/auditLabels'
-import type { OverviewStats, PlaybackStats, TrendStats, AdminLogRow } from '@/types'
+import type {
+  OverviewStats, PlaybackStats, TrendStats, AdminLogRow, MediaSeekRow, NowPlayingItem, TicketRow,
+} from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { parseServerTime } from '@/utils/serverTime'
+import { useAnimatedNumber } from '@/composables/useAnimatedNumber'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 
 const auth = useAuthStore()
 
@@ -268,7 +278,15 @@ async function loadAll() {
   }
 }
 
-onMounted(() => { loadAll() })
+onMounted(() => {
+  loadAll()
+  // 就地批处理的键盘流转（只在抽屉打开时生效，函数内部自己判定）
+  window.addEventListener('keydown', onFlowKey)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onFlowKey)
+})
 
 // ==================== 标题区 ====================
 
@@ -329,6 +347,56 @@ const usersDelta = computed(() => deltaHint(todayNewUsers.value, yesterdayPoint.
 /** 当前播放：正在播的条目数（playback.now_playing），注脚活跃会话数 */
 const nowPlayingCount = computed(() => playback.value?.now_playing.length ?? null)
 
+// ==================== 实时放映带（2026-12-14） ====================
+//
+// 数据真源只有 playback.now_playing（片名 / 剧名 / 观看人 / 客户端 / 进度 ticks）。
+// 接口**没有封面图字段**，所以不做「猜封面地址」的假图：每条用按片名哈希出来的
+// 电影感渐变牌位 + 首字，不会破图，也不会把别人的海报安错片子。
+// 0 场时整条不渲染（Hero 保持原高度），会话多了只展示前 4 条并给「+N」。
+
+const REEL_LIMIT = 4
+const reelItems = computed(() => (playback.value?.now_playing ?? []).slice(0, REEL_LIMIT))
+const reelCount = computed(() => playback.value?.now_playing.length ?? 0)
+const reelMore = computed(() => Math.max(0, reelCount.value - reelItems.value.length))
+/** 在看人数（按用户名去重；同一个人的多设备算一人） */
+const reelUsers = computed(
+  () => new Set((playback.value?.now_playing ?? []).map((i) => i.username)).size,
+)
+
+function hashText(text: string): number {
+  let h = 0
+  for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) % 360
+  return h
+}
+
+/** 片名哈希 → 两档邻近色相的渐变牌位（同一部片每次打开颜色一致） */
+function posterStyle(item: NowPlayingItem): Record<string, string> {
+  const h = hashText(item.series_name || item.name || item.username || 'aetrix')
+  const h2 = (h + 38) % 360
+  return {
+    background: `radial-gradient(circle at 28% 18%, hsl(${h} 68% 58% / 0.55), transparent 62%), linear-gradient(160deg, hsl(${h} 56% 34%) 0%, hsl(${h2} 62% 18%) 68%, #0c0e15 100%)`,
+  }
+}
+
+function posterInitial(item: NowPlayingItem): string {
+  const text = (item.name || item.series_name || item.username || '?').trim()
+  return text.slice(0, 1).toUpperCase()
+}
+
+/** 播放进度（百分比）；duration 缺失或为 0 时返回 null，不编一个百分比 */
+function progressPct(item: NowPlayingItem): number | null {
+  if (!item.duration_ticks || item.duration_ticks <= 0) return null
+  const pct = (Number(item.position_ticks) / Number(item.duration_ticks)) * 100
+  if (Number.isNaN(pct)) return null
+  return Math.max(0, Math.min(100, pct))
+}
+
+function progressText(item: NowPlayingItem): string {
+  if (item.is_paused) return '已暂停'
+  const pct = progressPct(item)
+  return pct == null ? '进度未知' : `${Math.round(pct)}%`
+}
+
 function fmtMoney(v: number): string {
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
@@ -337,6 +405,16 @@ function fmtCount(v: number | null | undefined): string {
   if (v == null) return '—'
   return v.toLocaleString('en-US')
 }
+
+// ==================== KPI 计数感（微交互） ====================
+// 接口值变化时缓动到新值；`prefers-reduced-motion` 下直接跳变（composable 内处理）。
+// 渲染层拿到的仍是数字，金额的千分位与两位小数不会被动画拆坏。
+
+const animatedRevenue = useAnimatedNumber(() => todayRevenue.value)
+const animatedNewUsers = useAnimatedNumber(() => todayNewUsers.value)
+const animatedPlaying = useAnimatedNumber(() => nowPlayingCount.value)
+const animatedTotalUsers = useAnimatedNumber(() => overview.value?.users.total ?? null)
+const animatedActiveSubs = useAnimatedNumber(() => ops.value?.subscriptions?.active ?? null)
 
 // ==================== 舞台：服务一句话 ====================
 
@@ -384,8 +462,10 @@ const servicesNote = computed(() => {
 
 // ==================== 需要你处理 ====================
 
+type TodoKey = 'tickets' | 'seeks' | 'orders' | 'identify'
+
 interface TodoRow {
-  key: string
+  key: TodoKey
   title: string
   desc: string
   count: number | null
@@ -438,6 +518,389 @@ const hottestKey = computed(() => {
     if ((row.count ?? 0) > best) { best = row.count ?? 0; key = row.key }
   }
   return key
+})
+
+// ==================== 就地批处理（2026-12-14） ====================
+//
+// 右列四项待办不再是「跳去别的页」，而是在总览页里滑出一块批处理抽屉：
+// 拉该分类的真实待办列表，原地执行「关闭工单 / 批准·拒绝求片 / 补单·关单 /
+// 忽略·重跑识别」，键盘 ↑↓ 选行、1–9 处理、Esc 收尾。
+//
+// 三条口径：
+//   1. 写操作全部走现有管理端接口，确认文案与对应页面一致（工单关单、求片拒绝
+//      必须先写理由、订单补单/作废都要二次确认）——抽屉是同一动作的另一个入口，
+//      不是「快捷跳过确认」；
+//   2. 处理后计数立刻就地减一，并在后台重新拉一次概览/经营/审查的真实总量，
+//      右列数字与侧栏角标不会停留在旧值；
+//   3. 列表本身拿不到时只说「直接打开完整页」，不造假列表。
+
+interface FlowAction {
+  label: string
+  tone: 'ok' | 'warn' | 'mute'
+  run: () => void | Promise<void>
+}
+
+interface FlowRow {
+  /** 列表内唯一键（跨分类也不重复） */
+  id: string
+  title: string
+  sub: string
+  meta: string
+  /** 一行原文预览（工单最新一句 / 求片备注）：就地处理前至少能看到对方说了什么 */
+  preview?: string
+  tag?: string
+  tagTone?: string
+  actions: FlowAction[]
+}
+
+const FLOW_META: Record<TodoKey, { title: string; en: string; to: string; empty: string }> = {
+  tickets: { title: '用户工单', en: 'TICKETS', to: '/tickets?status=open', empty: '没有待回复的工单' },
+  seeks: { title: '求片审核', en: 'REQUESTS', to: '/media-seek?status=pending', empty: '没有待审核的求片' },
+  orders: { title: '待支付订单', en: 'ORDERS', to: '/orders?status=pending', empty: '没有待支付的订单' },
+  identify: { title: '媒体识别审查', en: 'IDENTIFY', to: '/identify-review', empty: '没有待确认的条目' },
+}
+
+const PRIORITY_LABELS: Record<string, string> = { low: '低', medium: '中', high: '高', urgent: '紧急' }
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  pending: '待支付', paid: '已支付', refunded: '已退款', closed: '已关闭',
+}
+
+const router = useRouter()
+const flowKey = ref<TodoKey | null>(null)
+const flowOpen = computed(() => flowKey.value !== null)
+const flowMeta = computed(() => FLOW_META[flowKey.value ?? 'tickets'])
+const flowRef = ref<HTMLElement | null>(null)
+useFocusTrap(flowRef, flowOpen)
+const flowRows = ref<FlowRow[]>([])
+const flowLoading = ref(false)
+const flowError = ref('')
+const flowActive = ref(0)
+/** 正在执行的那一行（防重复点击 / 键盘连发） */
+const flowBusy = ref<string | null>(null)
+/** 本次抽屉会话已处理条数 */
+const flowDone = ref(0)
+const flowBodyRef = ref<HTMLElement | null>(null)
+
+const ticketPriorityTone = (p: string): string => (p === 'urgent' || p === 'high' ? 'is-coral' : 'is-mute')
+
+/** 各分类的真实待办列表（全部复用既有 GET 接口，口径与对应页面一致） */
+async function loadFlowRows(key: TodoKey): Promise<FlowRow[]> {
+  if (key === 'tickets') {
+    const res = await fetchTickets({ status_filter: 'open', limit: 20, offset: 0 })
+    const rows = Array.isArray(res) ? res : res.tickets
+    return (rows ?? []).map((t: TicketRow) => ({
+      id: `ticket-${t.id}`,
+      title: t.title,
+      sub: `${t.user_name} · #${t.id}`,
+      meta: relTime(t.updated_at || t.created_at),
+      preview: t.latest_message || undefined,
+      tag: PRIORITY_LABELS[t.priority] ?? t.priority,
+      tagTone: ticketPriorityTone(t.priority),
+      actions: [{ label: '关闭工单', tone: 'warn', run: () => flowCloseTicket(t) }],
+    }))
+  }
+
+  if (key === 'seeks') {
+    // realm_id=0＝全部服，与总览待办计数同一口径（不传只看当前服会少算）
+    const list = await fetchMediaSeeks({ realm_id: 0 })
+    return (Array.isArray(list) ? list : [])
+      .filter((s) => s.status === 'pending')
+      .slice(0, 20)
+      .map((s: MediaSeekRow) => ({
+        id: `seek-${s.id}`,
+        title: `${s.movie_name}${s.year ? ` (${s.year})` : ''}`,
+        sub: `${s.user_name} · ${s.season_label || (s.type === 'tv' ? '剧集' : '电影')}`,
+        meta: relTime(s.created_at),
+        preview: s.note || undefined,
+        tag: '待审核',
+        tagTone: 'is-butter',
+        actions: [
+          { label: '批准', tone: 'ok', run: () => flowApproveSeek(s) },
+          { label: '拒绝', tone: 'warn', run: () => flowRejectSeek(s) },
+        ],
+      }))
+  }
+
+  if (key === 'orders') {
+    const res = await fetchEconomyOrders({ status_filter: 'pending', limit: 20, offset: 0 })
+    return (res.orders ?? []).map((o: OrderRow) => ({
+      id: `order-${o.order_id}`,
+      title: o.order_id,
+      sub: `${o.username} · ${o.item_name}`,
+      meta: `${fmtMoney(Number(o.amount ?? 0))}${o.created_at ? ` · ${relTime(o.created_at)}` : ''}`,
+      tag: ORDER_STATUS_LABELS[o.status] || o.status,
+      tagTone: 'is-indigo',
+      actions: [
+        { label: '补单', tone: 'ok', run: () => flowMarkPaid(o) },
+        { label: '关闭', tone: 'warn', run: () => flowCloseOrder(o) },
+      ],
+    }))
+  }
+
+  const res = await fetchIdentifyReviewTasks('pending', 1, 20)
+  return (res.items ?? []).map((t: IdentifyReviewTask) => ({
+    id: `identify-${t.id}`,
+    title: t.item_name || `条目 #${t.item_id}`,
+    sub: `#${t.id}${t.item_type ? ` · ${t.item_type}` : ''}${t.reason ? ` · ${t.reason}` : ''}`,
+    meta: relTime(t.created_at || ''),
+    tag: '待确认',
+    tagTone: 'is-sky',
+    actions: [
+      { label: '忽略', tone: 'mute', run: () => flowIgnoreIdentify(t) },
+      { label: '重跑识别', tone: 'ok', run: () => flowRerunIdentify(t) },
+    ],
+  }))
+}
+
+async function openFlow(key: TodoKey) {
+  flowKey.value = key
+  flowActive.value = 0
+  flowDone.value = 0
+  flowRows.value = []
+  flowError.value = ''
+  flowLoading.value = true
+  try {
+    flowRows.value = await loadFlowRows(key)
+  } catch {
+    flowError.value = '列表没拿到，可以直接打开完整页处理'
+  } finally {
+    flowLoading.value = false
+  }
+}
+
+function closeFlow() {
+  flowKey.value = null
+  flowRows.value = []
+  flowError.value = ''
+  flowBusy.value = null
+}
+
+function jumpFlowFull() {
+  const to = flowMeta.value.to
+  closeFlow()
+  router.push(to)
+}
+
+/** 处理完一行：从本地列表移除、焦点下移、计数立即减一 + 后台重拉真实总量 */
+function finishFlowRow(rowId: string, key: TodoKey) {
+  const i = flowRows.value.findIndex((r) => r.id === rowId)
+  if (i >= 0) flowRows.value.splice(i, 1)
+  if (flowActive.value >= flowRows.value.length) {
+    flowActive.value = Math.max(0, flowRows.value.length - 1)
+  }
+  flowDone.value += 1
+  if (key === 'tickets' && overview.value && overview.value.tickets.open > 0) {
+    overview.value.tickets.open -= 1
+  } else if (key === 'seeks' && overview.value && overview.value.media_seeks.pending > 0) {
+    overview.value.media_seeks.pending -= 1
+  } else if (key === 'orders' && economy.value && economy.value.orders.pending > 0) {
+    economy.value.orders.pending -= 1
+  } else if (key === 'identify' && identifyCount.value != null && identifyCount.value > 0) {
+    identifyCount.value -= 1
+  }
+  void refreshTodoCounts()
+}
+
+/** 只重拉三路真实计数（不整页重载，抽屉不被打断） */
+async function refreshTodoCounts() {
+  const [o, e, i] = await Promise.allSettled([
+    fetchOverview(),
+    fetchEconomyStats(),
+    fetchIdentifyReviewTasks('pending', 1, 1),
+  ])
+  if (o.status === 'fulfilled') overview.value = o.value
+  if (e.status === 'fulfilled') economy.value = e.value
+  if (i.status === 'fulfilled') identifyCount.value = i.value.total
+}
+
+async function withFlowBusy(rowId: string, fn: () => Promise<void>) {
+  if (flowBusy.value) return
+  flowBusy.value = rowId
+  try {
+    await fn()
+  } finally {
+    flowBusy.value = null
+  }
+}
+
+// ---- 各分类的真实处置（确认文案与对应页面一致，退款不在此处：它要选区金额） ----
+
+async function flowCloseTicket(t: TicketRow) {
+  try {
+    await ElMessageBox.confirm(
+      `关闭「${t.title}」后用户不能再回复，确定吗？`,
+      '关闭工单',
+      { type: 'warning' },
+    )
+  } catch { return }
+  await withFlowBusy(`ticket-${t.id}`, async () => {
+    try {
+      await closeTicket(t.id)
+      ElMessage.success('工单已关闭')
+      finishFlowRow(`ticket-${t.id}`, 'tickets')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+async function flowApproveSeek(s: MediaSeekRow) {
+  await withFlowBusy(`seek-${s.id}`, async () => {
+    try {
+      await updateMediaSeek(s.id, { status: 'approved' })
+      ElMessage.success('已批准')
+      finishFlowRow(`seek-${s.id}`, 'seeks')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+async function flowRejectSeek(s: MediaSeekRow) {
+  let note = ''
+  try {
+    const res = await ElMessageBox.prompt(
+      '拒绝求片要给用户一个理由，这条说明会直接发给他。',
+      '拒绝求片',
+      {
+        confirmButtonText: '拒绝',
+        cancelButtonText: '取消',
+        inputPlaceholder: '例如：片源不存在 / 版权限制',
+        inputValidator: (v: string) => (v && v.trim() ? true : '请填写拒绝理由'),
+      },
+    )
+    note = (res.value || '').trim()
+  } catch { return }
+  await withFlowBusy(`seek-${s.id}`, async () => {
+    try {
+      await updateMediaSeek(s.id, { status: 'rejected', admin_note: note })
+      ElMessage.success('已拒绝')
+      finishFlowRow(`seek-${s.id}`, 'seeks')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+async function flowMarkPaid(o: OrderRow) {
+  try {
+    await ElMessageBox.confirm(
+      `确认将订单 ${o.order_id} 标记为已支付并履约？用于线下收款或回调丢失的补单。`,
+      '人工补单',
+      { confirmButtonText: '确认补单', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch { return }
+  await withFlowBusy(`order-${o.order_id}`, async () => {
+    try {
+      await markOrderPaid(o.order_id)
+      ElMessage.success('补单成功，已发货')
+      finishFlowRow(`order-${o.order_id}`, 'orders')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+async function flowCloseOrder(o: OrderRow) {
+  try {
+    await ElMessageBox.confirm(
+      `订单 ${o.order_id} 将被作废；它还没有支付，用户不会收到通知。`,
+      '关闭订单',
+      { confirmButtonText: '关闭这个订单', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch { return }
+  await withFlowBusy(`order-${o.order_id}`, async () => {
+    try {
+      await closeOrder(o.order_id)
+      ElMessage.success('订单已关闭')
+      finishFlowRow(`order-${o.order_id}`, 'orders')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+async function flowIgnoreIdentify(t: IdentifyReviewTask) {
+  const name = t.item_name || `条目 #${t.item_id}`
+  try {
+    await ElMessageBox.confirm(
+      `忽略「${name}」这条审查记录吗？条目保持现状（仍未识别），这条记录会标记为已忽略留痕。`,
+      '确认忽略',
+      { type: 'warning' },
+    )
+  } catch { return }
+  await withFlowBusy(`identify-${t.id}`, async () => {
+    try {
+      await ignoreIdentifyReviewTask(t.id)
+      ElMessage.success(`「${name}」已忽略`)
+      finishFlowRow(`identify-${t.id}`, 'identify')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+async function flowRerunIdentify(t: IdentifyReviewTask) {
+  const name = t.item_name || `条目 #${t.item_id}`
+  try {
+    await ElMessageBox.confirm(
+      `把「${name}」送回重新识别吗？条目会重新排入补全队列，自动刮削再试一遍。`,
+      '确认重跑',
+      { type: 'warning' },
+    )
+  } catch { return }
+  await withFlowBusy(`identify-${t.id}`, async () => {
+    try {
+      await rerunIdentifyReviewTask(t.id)
+      ElMessage.success(`「${name}」已重新排入补全队列`)
+      finishFlowRow(`identify-${t.id}`, 'identify')
+    } catch {
+      /* 拦截器已提示 */
+    }
+  })
+}
+
+// ---- 键盘流转：↑↓ 选行 · 1–9 处理当前行 · Esc 关闭 ----
+
+function moveFlow(step: number) {
+  const total = flowRows.value.length
+  if (!total) return
+  flowActive.value = (flowActive.value + step + total) % total
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+}
+
+function onFlowKey(e: KeyboardEvent) {
+  if (!flowOpen.value) return
+  // 确认框 / 理由输入框开着时把按键让给弹层自己处理（Enter·Esc·输入）
+  if (document.querySelector('.el-overlay-message-box, .el-message-box')) return
+  if (isTypingTarget(e.target)) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeFlow()
+    return
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    moveFlow(e.key === 'ArrowDown' ? 1 : -1)
+    return
+  }
+  if (!/^[1-9]$/.test(e.key)) return
+  const row = flowRows.value[flowActive.value]
+  const action = row?.actions[Number(e.key) - 1]
+  if (!action) return
+  e.preventDefault()
+  void action.run()
+}
+
+watch(flowActive, () => {
+  nextTick(() => {
+    flowBodyRef.value?.querySelector('.bx-flow-row.active')?.scrollIntoView({ block: 'nearest' })
+  })
 })
 
 // ==================== 系统状态 ====================
@@ -631,7 +1094,7 @@ function logTone(log: AdminLogRow): string {
           <div class="bx-tile">
             <div class="bx-tile-lbl">当前播放 / 活跃会话</div>
             <div class="bx-tile-val">
-              {{ nowPlayingCount ?? '—' }}<em>/ {{ overview?.emby.active_sessions ?? '—' }} 会话</em>
+              {{ animatedPlaying ?? '—' }}<em>/ {{ overview?.emby.active_sessions ?? '—' }} 会话</em>
             </div>
             <div class="bx-tile-foot">
               今日播放 {{ playback?.today.plays ?? '—' }} 次 · {{ playback?.today.users ?? '—' }} 人
@@ -643,6 +1106,39 @@ function logTone(log: AdminLogRow): string {
             <div class="bx-tile-foot is-mint">
               今日新增 {{ overview ? `+${overview.emby.today_new_items}` : '—' }} 条
             </div>
+          </div>
+        </div>
+
+        <!-- 实时放映带：只在真的有会话时出现（0 场整条不渲染，Hero 高度不变） -->
+        <div v-if="reelCount > 0" class="bx-reel" aria-label="实时放映带">
+          <div class="bx-reel-head">
+            <span class="bx-reel-live"><i aria-hidden="true" />正在放映</span>
+            <span class="bx-reel-sub">{{ reelCount }} 场 · {{ reelUsers }} 人在看</span>
+          </div>
+          <div class="bx-reel-track">
+            <article
+              v-for="(it, i) in reelItems"
+              :key="`${it.username}-${it.name}-${i}`"
+              class="bx-reel-card"
+              :class="{ 'is-paused': it.is_paused }"
+            >
+              <span class="bx-reel-poster" :style="posterStyle(it)" aria-hidden="true">
+                <em>{{ posterInitial(it) }}</em>
+              </span>
+              <div class="bx-reel-body">
+                <b>{{ it.name || '未命名' }}</b>
+                <small>
+                  <template v-if="it.series_name && it.series_name !== it.name">{{ it.series_name }} · </template>{{ it.username }}
+                </small>
+                <div class="bx-reel-bar">
+                  <i :style="{ width: `${progressPct(it) ?? 0}%` }" />
+                </div>
+                <span class="bx-reel-foot">
+                  {{ progressText(it) }}<em v-if="it.client_name">{{ it.client_name }}</em>
+                </span>
+              </div>
+            </article>
+            <span v-if="reelMore > 0" class="bx-reel-more">+{{ reelMore }}</span>
           </div>
         </div>
       </section>
@@ -657,7 +1153,7 @@ function logTone(log: AdminLogRow): string {
             <span v-if="revenueDelta" class="bx-butter-delta">{{ revenueDelta.text }} 较昨日</span>
           </div>
           <div>
-            <div class="bx-rev">{{ todayRevenue != null ? fmtMoney(todayRevenue) : '—' }}</div>
+            <div class="bx-rev">{{ animatedRevenue != null ? fmtMoney(animatedRevenue) : '—' }}</div>
             <div class="bx-rev-sub">累计营收 {{ fmtMoney(economy?.orders.revenue ?? 0) }}</div>
           </div>
           <div class="bx-butter-split">
@@ -763,16 +1259,16 @@ function logTone(log: AdminLogRow): string {
           </div>
           <div class="bx-usersrow">
             <div>
-              <b>{{ todayNewUsers ?? '—' }}</b>
+              <b>{{ animatedNewUsers ?? '—' }}</b>
               <span v-if="usersDelta" class="bx-user-delta" :class="{ 'is-up': usersDelta.up }">
                 今日新增 · {{ usersDelta.text }}
               </span>
               <small style="display: block; margin-top: 2px">
-                总用户 {{ fmtCount(overview?.users.total) }} · 活跃 {{ fmtCount(overview?.users.active) }}
+                总用户 {{ fmtCount(animatedTotalUsers) }} · 活跃 {{ fmtCount(overview?.users.active) }}
               </small>
             </div>
             <div style="text-align: right">
-              <b style="font-size: 24px">{{ subscriptions?.active ?? '—' }}</b>
+              <b style="font-size: 24px">{{ animatedActiveSubs ?? '—' }}</b>
               <small style="display: block">有效订阅</small>
             </div>
           </div>
@@ -788,12 +1284,18 @@ function logTone(log: AdminLogRow): string {
       </div>
 
       <div class="bx-ticket-stack">
-        <RouterLink
+        <!-- 点一行＝就地批处理（不跳离总览）；Shift+点或抽屉里的「打开完整页」才去原页面 -->
+        <button
           v-for="row in todoRows"
           :key="row.key"
-          :to="row.to"
+          type="button"
           class="bx-ticket"
-          :class="{ hi: row.key === hottestKey && (row.count ?? 0) > 0 }"
+          :class="{
+            hi: row.key === hottestKey && (row.count ?? 0) > 0,
+            'is-open': flowKey === row.key,
+          }"
+          :aria-label="`就地处理${row.title}（${row.count ?? 0} 项）`"
+          @click="openFlow(row.key)"
         >
           <span class="bx-ticket-left">
             <span class="bx-ticket-ico" :class="`is-${row.tone}`">
@@ -807,7 +1309,8 @@ function logTone(log: AdminLogRow): string {
             </span>
           </span>
           <span class="bx-ticket-count">{{ row.count ?? '—' }}</span>
-        </RouterLink>
+          <ChevronRight class="bx-ticket-go" :size="14" aria-hidden="true" />
+        </button>
       </div>
 
       <div class="bx-deck-head" style="margin-top: 18px">
@@ -830,5 +1333,93 @@ function logTone(log: AdminLogRow): string {
         <button type="button" class="bx-btn" style="margin-left: auto; padding: 4px 10px" @click="loadAll">刷新</button>
       </div>
     </aside>
+
+    <!-- ==================== 就地批处理抽屉 ====================
+         Teleport 到 body：主壳 .bx-shell 是 overflow:hidden，抽屉留在壳里会被裁。
+         遮罩用 --au-scrim（与 ⌘K 面板同一枚令牌，不写字面量）。 -->
+    <Teleport to="body">
+      <div v-if="flowOpen" class="bx-flow-mask" @click.self="closeFlow">
+        <aside
+          ref="flowRef"
+          class="bx-flow"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`${flowMeta.title}就地批处理`"
+        >
+          <header class="bx-flow-head">
+            <div>
+              <div class="bx-flow-eyebrow">待办批处理 · {{ flowMeta.en }}</div>
+              <h2 class="bx-flow-title">
+                {{ flowMeta.title }}
+                <span class="bx-flow-badge">{{ flowRows.length || (flowLoading ? '…' : 0) }} 条</span>
+              </h2>
+            </div>
+            <button type="button" class="bx-flow-x" aria-label="关闭批处理" @click="closeFlow">
+              <X :size="16" />
+            </button>
+          </header>
+
+          <div class="bx-flow-hint">
+            <Keyboard :size="13" aria-hidden="true" />
+            <span><kbd>↑</kbd><kbd>↓</kbd> 选行</span>
+            <span><kbd>1</kbd>–<kbd>9</kbd> 处理</span>
+            <span><kbd>Esc</kbd> 关闭</span>
+            <span v-if="flowDone > 0" class="bx-flow-done">已处理 {{ flowDone }} 条</span>
+          </div>
+
+          <div ref="flowBodyRef" class="bx-flow-body">
+            <div v-if="flowLoading" class="bx-flow-empty">正在读取真实待办…</div>
+            <div v-else-if="flowError" class="bx-flow-empty">{{ flowError }}</div>
+            <div v-else-if="!flowRows.length" class="bx-flow-empty is-done">
+              <Check :size="18" aria-hidden="true" />
+              <span>{{ flowMeta.empty }}</span>
+            </div>
+            <ul v-else class="bx-flow-list">
+              <li
+                v-for="(row, i) in flowRows"
+                :key="row.id"
+                class="bx-flow-row"
+                :class="{ active: i === flowActive, busy: flowBusy === row.id }"
+                @mouseenter="flowActive = i"
+              >
+                <button type="button" class="bx-flow-pick" @click="flowActive = i">
+                  <span class="bx-flow-rowtop">
+                    <b>{{ row.title }}</b>
+                    <span v-if="row.tag" class="bx-flow-tag" :class="row.tagTone">{{ row.tag }}</span>
+                  </span>
+                  <span class="bx-flow-rowsub">
+                    {{ row.sub }}<template v-if="row.meta"> · {{ row.meta }}</template>
+                  </span>
+                  <span v-if="row.preview" class="bx-flow-preview">{{ row.preview }}</span>
+                </button>
+                <div class="bx-flow-actions">
+                  <button
+                    v-for="(a, ai) in row.actions"
+                    :key="a.label"
+                    type="button"
+                    class="bx-flow-act"
+                    :class="`is-${a.tone}`"
+                    :disabled="flowBusy === row.id"
+                    @click.stop="a.run()"
+                  >
+                    <kbd>{{ ai + 1 }}</kbd>{{ a.label }}
+                  </button>
+                  <span v-if="flowBusy === row.id" class="bx-flow-working">处理中…</span>
+                </div>
+              </li>
+            </ul>
+          </div>
+
+          <footer class="bx-flow-foot">
+            <span>
+              {{ flowRows.length ? `还剩 ${flowRows.length} 条` : '本分类已清空' }}<template v-if="flowDone > 0"> · 已处理 {{ flowDone }} 条</template>
+            </span>
+            <button type="button" class="bx-btn bx-btn--primary" @click="jumpFlowFull">
+              打开完整页 <ArrowUpRight :size="13" />
+            </button>
+          </footer>
+        </aside>
+      </div>
+    </Teleport>
   </div>
 </template>

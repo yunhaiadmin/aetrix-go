@@ -55,6 +55,8 @@ const total = ref(0)
 let lastKeyword = ''
 // 深链：仪表盘「待处理工单」/ 命令面板跳过来时带的就是这个筛选（Phase 5）
 useQueryFilter(statusFilter, 'status', () => { page.value = 1; void load() })
+// ⌘K 搜到一条工单后落到本页：带着同一个关键词继续筛（2026-12-14 指挥台升级）
+useQueryFilter(keyword, 'keyword', () => { page.value = 1; void load() })
 
 function onKeywordUpdate(value: string) {
   keyword.value = value

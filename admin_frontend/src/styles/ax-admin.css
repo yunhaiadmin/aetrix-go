@@ -1573,15 +1573,17 @@ html[data-theme='light'] .bx-dock-btn.active {
   line-height: 1.2;
   text-decoration: none;
   white-space: nowrap;
-  transition: background 160ms ease, color 160ms ease;
+  transition: background 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
 
-.bx-seg-pill:hover { background: var(--bx-fill-2); color: var(--bx-text-1); }
+.bx-seg-pill:hover { background: var(--bx-fill-2); color: var(--bx-text-1); transform: translateY(-1px); }
+.bx-seg-pill:active { transform: translateY(0) scale(0.975); }
 
 .bx-seg-pill.active {
   background: var(--bx-butter);
   color: var(--bx-butter-ink);
   font-weight: 800;
+  box-shadow: 0 6px 16px -10px rgba(247, 217, 91, 0.9);
 }
 
 .bx-seg-pill:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
@@ -1887,7 +1889,15 @@ html[data-theme='light'] .bx-tile { background: rgba(15, 23, 42, 0.03); }
   border: 1px solid var(--bx-line);
   border-radius: 24px;
   background: var(--bx-card);
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
+
+.bx-cardpad:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  transform: translateY(-1px);
+  box-shadow: 0 16px 32px -28px rgba(0, 0, 0, 0.95);
+}
+html[data-theme='light'] .bx-cardpad:hover { border-color: rgba(15, 23, 42, 0.16); }
 
 .bx-cardhead {
   display: flex;
@@ -1989,7 +1999,11 @@ html[data-theme='light'] .bx-ring .bx-ring-dots { stroke: rgba(15, 23, 42, 0.12)
   border-radius: 22px;
   background: var(--bx-card);
   min-height: 118px;
+  transition: border-color 180ms ease, transform 180ms ease;
 }
+
+.bx-stripcard:hover { border-color: rgba(255, 255, 255, 0.14); transform: translateY(-1px); }
+html[data-theme='light'] .bx-stripcard:hover { border-color: rgba(15, 23, 42, 0.16); }
 
 .bx-striphead {
   display: flex;
@@ -2066,16 +2080,42 @@ html[data-theme='light'] .bx-ring .bx-ring-dots { stroke: rgba(15, 23, 42, 0.12)
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  width: 100%;
   padding: 11px 13px;
   border: 1px solid var(--bx-line);
   border-radius: 16px;
   background: var(--bx-card);
   color: inherit;
+  font-family: inherit;
+  text-align: left;
   text-decoration: none;
-  transition: border-color 160ms ease, transform 160ms ease, background 160ms ease;
+  cursor: pointer;
+  transition: border-color 160ms ease, transform 160ms ease, background 160ms ease, box-shadow 160ms ease;
 }
 
-.bx-ticket:hover { border-color: rgba(255, 255, 255, 0.16); transform: translateX(-2px); }
+.bx-ticket:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  transform: translateX(-2px);
+  box-shadow: 0 10px 22px -18px rgba(0, 0, 0, 0.9);
+}
+.bx-ticket:active { transform: translateX(-2px) scale(0.99); }
+.bx-ticket:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+html[data-theme='light'] .bx-ticket:hover { border-color: rgba(15, 23, 42, 0.2); }
+
+/* 浅色下把琥珀 / 珊瑚压深一档：淡色底上的中文小字要读得清 */
+html[data-theme='light'] .bx-flow-eyebrow { color: #b45309; }
+html[data-theme='light'] .bx-flow-tag.is-butter { color: #b45309; }
+html[data-theme='light'] .bx-flow-tag.is-sky { color: #0369a1; }
+html[data-theme='light'] .bx-reel-live { color: #e11d48; }
+
+.bx-ticket-go {
+  flex: none;
+  color: var(--bx-text-3);
+  opacity: 0.55;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+.bx-ticket:hover .bx-ticket-go { opacity: 1; transform: translateX(2px); }
+.bx-ticket.is-open { border-color: var(--bx-butter); }
 
 .bx-ticket.hi {
   border-color: rgba(94, 96, 230, 0.38);
@@ -2171,9 +2211,10 @@ html[data-theme='light'] .bx-ticket.hi {
   font-weight: 700;
   text-align: center;
   cursor: pointer;
-  transition: border-color 160ms ease, background 160ms ease;
+  transition: border-color 160ms ease, background 160ms ease, transform 120ms ease;
 }
 .bx-actbtn:hover { border-color: rgba(255, 255, 255, 0.2); }
+.bx-actbtn:active { transform: translateY(1px) scale(0.985); }
 .bx-actbtn:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
 .bx-actbtn.is-warn {
   border-color: rgba(251, 113, 133, 0.28);
@@ -2481,6 +2522,427 @@ html[data-theme='light'] .bx-tag.t-indigo { color: #4c4fd0; }
 .bx-tag.t-coral { background: var(--bx-coral-soft); color: var(--bx-coral); }
 .bx-tag.t-mute { background: rgba(255, 255, 255, 0.06); color: var(--bx-text-2); }
 
+/* ==================== 七、实时放映带（2026-12-14） ==================== */
+/* Hero 内第三条（grid-column 1/-1）：只在有会话时渲染，0 场时 Hero 高度与原版一致。
+   接口没有封面字段，牌位是按片名哈希出来的渐变色块 + 首字——不是假海报，也不会破图。 */
+
+.bx-reel {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--bx-line);
+}
+
+.bx-reel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.bx-reel-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--bx-coral);
+}
+
+.bx-reel-live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+  animation: bx-live-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes bx-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.86); }
+}
+
+.bx-reel-sub { color: var(--bx-text-3); font-weight: 600; }
+
+.bx-reel-track {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.bx-reel-track::-webkit-scrollbar { display: none; }
+
+.bx-reel-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 0;
+  min-width: 168px;
+  max-width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--bx-line);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+}
+html[data-theme='light'] .bx-reel-card { background: rgba(15, 23, 42, 0.03); }
+
+.bx-reel-card.is-paused { opacity: 0.72; }
+
+.bx-reel-poster {
+  position: relative;
+  width: 30px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.bx-reel-poster em {
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 15px;
+  font-style: normal;
+  font-weight: 900;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+}
+
+.bx-reel-body { min-width: 0; flex: 1; }
+
+.bx-reel-body b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bx-reel-body small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+  color: var(--bx-text-3);
+  font-size: 10px;
+}
+
+.bx-reel-bar {
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+html[data-theme='light'] .bx-reel-bar { background: rgba(15, 23, 42, 0.1); }
+.bx-reel-bar i {
+  display: block;
+  height: 100%;
+  min-width: 3px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--bx-indigo), var(--bx-sky));
+  transition: width 600ms ease;
+}
+
+.bx-reel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--bx-text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.bx-reel-foot em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: normal;
+  opacity: 0.8;
+}
+
+.bx-reel-more {
+  flex: none;
+  align-self: center;
+  padding: 4px 9px;
+  border-radius: 99px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-2);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* ==================== 八、就地批处理抽屉（2026-12-14） ==================== */
+
+.bx-flow-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 12px;
+  background: var(--au-scrim);
+}
+
+.bx-flow {
+  width: min(440px, 100%);
+  /* 高度跟内容走（桌面 few items 时不拖一条空底），超过视口才在列表内滚 */
+  height: auto;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--bx-line);
+  border-radius: 24px;
+  background: var(--bx-surface);
+  color: var(--bx-text-1);
+  box-shadow: 0 40px 90px -32px rgba(0, 0, 0, 0.95);
+  overflow: hidden;
+  animation: bx-flow-in 220ms ease-out;
+}
+
+@keyframes bx-flow-in {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.bx-flow-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--bx-line);
+  background: linear-gradient(180deg, var(--bx-indigo-soft) 0%, transparent 96%);
+}
+
+.bx-flow-eyebrow {
+  color: var(--bx-amber);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.bx-flow-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.bx-flow-badge {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--bx-butter);
+  color: var(--bx-butter-ink);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0;
+}
+
+.bx-flow-x {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--bx-line);
+  border-radius: 50%;
+  background: var(--bx-card);
+  color: var(--bx-text-2);
+  cursor: pointer;
+  transition: color 160ms ease, border-color 160ms ease, transform 120ms ease;
+}
+.bx-flow-x:hover { color: var(--bx-text-1); border-color: rgba(255, 255, 255, 0.2); }
+.bx-flow-x:active { transform: scale(0.94); }
+.bx-flow-x:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
+.bx-flow-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--bx-line-soft);
+  color: var(--bx-text-3);
+  font-size: 11px;
+}
+.bx-flow-hint > span { display: inline-flex; align-items: center; gap: 3px; }
+.bx-flow-hint kbd {
+  padding: 0 5px;
+  border: 1px solid var(--bx-line);
+  border-radius: 5px;
+  background: var(--bx-card-hi);
+  color: var(--bx-text-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.6;
+}
+.bx-flow-done { margin-left: auto; color: var(--bx-mint); font-weight: 700; }
+
+.bx-flow-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bx-line) transparent;
+}
+
+.bx-flow-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 6px;
+  padding: 30px 14px;
+  border: 1px dashed var(--bx-line);
+  border-radius: 16px;
+  color: var(--bx-text-3);
+  font-size: 12px;
+  text-align: center;
+}
+.bx-flow-empty.is-done { color: var(--bx-mint); border-color: rgba(52, 211, 153, 0.3); }
+
+.bx-flow-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+
+.bx-flow-row {
+  border: 1px solid var(--bx-line);
+  border-radius: 16px;
+  background: var(--bx-card);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.bx-flow-row.active {
+  border-color: rgba(94, 96, 230, 0.5);
+  background: linear-gradient(120deg, var(--bx-indigo-soft) 0%, var(--bx-card) 72%);
+  box-shadow: inset 3px 0 0 var(--bx-indigo);
+}
+
+.bx-flow-row.busy { opacity: 0.72; }
+
+.bx-flow-pick {
+  display: block;
+  width: 100%;
+  padding: 11px 13px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bx-flow-pick:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: -2px; border-radius: 14px; }
+
+.bx-flow-rowtop { display: flex; align-items: center; gap: 8px; }
+.bx-flow-rowtop b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.bx-flow-tag {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.bx-flow-tag.is-coral { background: var(--bx-coral-soft); color: var(--bx-coral); }
+.bx-flow-tag.is-mute { background: var(--bx-fill-2); color: var(--bx-text-2); }
+.bx-flow-tag.is-butter { background: var(--bx-amber-soft); color: var(--bx-amber); }
+.bx-flow-tag.is-indigo { background: var(--bx-indigo-soft); color: #a5b4fc; }
+html[data-theme='light'] .bx-flow-tag.is-indigo { color: #4c4fd0; }
+.bx-flow-tag.is-sky { background: var(--bx-sky-soft); color: var(--bx-sky); }
+
+.bx-flow-preview {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bx-text-2);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.bx-flow-rowsub {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bx-text-3);
+  font-size: 11px;
+}
+
+.bx-flow-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 13px 11px;
+}
+
+.bx-flow-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--bx-line);
+  border-radius: 99px;
+  background: var(--bx-surface);
+  color: var(--bx-text-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, transform 120ms ease, background 150ms ease;
+}
+.bx-flow-act kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.bx-flow-act:hover { border-color: rgba(255, 255, 255, 0.2); color: var(--bx-text-1); }
+html[data-theme='light'] .bx-flow-act:hover { border-color: rgba(15, 23, 42, 0.2); }
+.bx-flow-act:active { transform: translateY(1px) scale(0.98); }
+.bx-flow-act:disabled { opacity: 0.5; cursor: not-allowed; }
+.bx-flow-act.is-ok { border-color: rgba(52, 211, 153, 0.3); background: var(--bx-mint-soft); color: var(--bx-mint); }
+.bx-flow-act.is-warn { border-color: rgba(251, 113, 133, 0.3); background: var(--bx-coral-soft); color: var(--bx-coral); }
+.bx-flow-working { color: var(--bx-text-3); font-size: 11px; }
+
+.bx-flow-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 18px;
+  border-top: 1px solid var(--bx-line);
+  background: var(--bx-fill);
+  color: var(--bx-text-3);
+  font-size: 11px;
+}
+
 /* ==================== 六、响应式 ==================== */
 
 @media (max-width: 1180px) {
@@ -2594,4 +3056,58 @@ html[data-theme='light'] .bx-tag.t-indigo { color: #4c4fd0; }
   .bx-tiles { grid-template-columns: 1fr; }
   .bx-h1 { font-size: 20px; }
   .bx-insp-actions { grid-template-columns: 1fr; }
+}
+
+/* 放映带 / 批处理抽屉的窄屏收口（2026-12-14） */
+@media (max-width: 900px) {
+  .bx-reel-track {
+    gap: 6px;
+    padding-right: 10px;
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+  }
+  .bx-reel-card { min-width: 156px; padding: 6px 8px; }
+  .bx-reel-body small, .bx-reel-foot em { display: none; }
+
+  /* 手机上抽屉铺满整宽：390px 下不横向溢出（100% 减两侧 10px 边距） */
+  .bx-flow-mask { padding: 10px; align-items: flex-end; }
+  .bx-flow {
+    width: 100%;
+    height: auto;
+    max-height: calc(100dvh - 20px);
+    border-radius: 22px;
+  }
+  .bx-flow-head { padding: 14px 14px 10px; }
+  /* 手机没有物理键盘：整条快捷键提示与按钮上的数字键收起，「已处理 N 条」改在页脚说 */
+  .bx-flow-hint { display: none; }
+  .bx-flow-act kbd { display: none; }
+  .bx-flow-body { padding: 8px 10px 12px; }
+  .bx-flow-foot { padding: 10px 14px; }
+  .bx-flow-rowtop b { white-space: normal; }
+}
+
+/* 克制动效的底线：系统要求减少动态时，新加的过渡/动画一律停下 */
+@media (prefers-reduced-motion: reduce) {
+  .bx-live-pulse,
+  .bx-reel-live i { animation: none; }
+  .bx-flow { animation: none; }
+  .bx-reel-bar i { transition: none; }
+  .bx-seg-pill,
+  .bx-ticket,
+  .bx-ticket-go,
+  .bx-cardpad,
+  .bx-stripcard,
+  .bx-actbtn,
+  .bx-flow-x,
+  .bx-flow-act,
+  .bx-flow-row { transition: none; }
+  .bx-seg-pill:hover,
+  .bx-seg-pill:active,
+  .bx-ticket:hover,
+  .bx-ticket:active,
+  .bx-cardpad:hover,
+  .bx-stripcard:hover,
+  .bx-actbtn:active,
+  .bx-flow-act:active,
+  .bx-flow-x:active { transform: none; }
 }
