@@ -82,12 +82,13 @@ watch(
   text-decoration: none;
   color: var(--ax-s-text);
   min-width: 0;
-  /* 白底卡片容器（批 A Check 2026-12-08：参考站卡片白底、圆角约 24、细灰边；
-     令牌走主题：浅色面为白底，深色面为 --ax-s-card 的深灰底） */
-  background: var(--ax-s-card);
-  border: 1px solid var(--ax-s-border);
-  border-radius: 24px;
-  overflow: hidden;
+  /* 裸图（网格卡 2026-12-13、行卡 2026-12-14 用户亲令）：去底板/描边/
+     圆角裁切，海报满卡宽，片名元信息在海报下方裸排、贴海报左缘。
+     此前行卡桌面端留盒、海报下垫黑底标题板，用户截图判「窄卡」 */
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
   /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈（实测尺寸/
      位置/亮度全不变），第二批的 0.97 :active scale 已撤，不许再加 */
 }
@@ -97,19 +98,6 @@ watch(
 }
 .sp-card--grid {
   width: 100%;
-  /* 网格卡裸图（2026-12-13 用户真机：白框盒窄而笨重）：去白底/描边/
-     圆角裁切，海报满卡宽，片名元信息在海报下方框外，与友站网格卡
-     同形态（录屏帧实测：无盒、文字贴海报左缘）。行卡桌面形态不动 */
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  overflow: visible;
-}
-.sp-card--grid .sp-title {
-  padding: 0;
-}
-.sp-card--grid .sp-meta {
-  padding: 0;
 }
 .sp-poster {
   position: relative;
@@ -144,17 +132,9 @@ watch(
 .sp-img--loaded {
   opacity: 1;
 }
-/* 悬停反馈（批 B）：只在真有悬停能力的设备上——海报轻缩放＋框影加深，
-   不加浮层（守本组件实测口径）。阴影挂卡片本体（批 A 后卡片 overflow:hidden，
-   挂海报上会被卡片裁掉） */
+/* 悬停反馈（批 B）：只在真有悬停能力的设备上——裸图无盒可挂影，
+   悬停只保留海报轻缩放，不加浮层（守本组件实测口径） */
 @media (hover: hover) {
-  .sp-card:hover {
-    box-shadow: var(--ax-s-shadow-pill);
-  }
-  /* 裸图网格卡无盒可挂影，悬停只保留海报轻缩放 */
-  .sp-card--grid:hover {
-    box-shadow: none;
-  }
   .sp-card:hover .sp-img {
     transform: scale(1.04);
   }
@@ -165,7 +145,7 @@ watch(
 .sp-title {
   display: block;
   margin-top: 14px;
-  padding: 0 12px;
+  padding: 0;
   font-size: 17px;
   font-weight: var(--ax-fw-bold);
   line-height: 1.3;
@@ -177,7 +157,7 @@ watch(
   display: flex;
   align-items: baseline;
   margin-top: 4px;
-  padding: 0 12px 14px;
+  padding: 0;
   font-size: 14px;
   color: var(--ax-s-text-2);
   white-space: nowrap;
@@ -206,10 +186,6 @@ watch(
   display: none;
 }
 @media (max-width: 767px) {
-  .sp-card {
-    /* 移动端卡片圆角 16（友站海报实测约 16，见 texturePages2 L3） */
-    border-radius: 16px;
-  }
   .sp-card--row {
     /* 友站行卡 160 宽（本站 152）；横向间距 12 走 StreamRow 的 track gap */
     flex-basis: 160px;
