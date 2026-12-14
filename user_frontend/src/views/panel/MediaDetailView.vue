@@ -929,7 +929,7 @@ watch(itemId, () => {
           <SeriesEpisodeList :series-id="item.Id" :tmdb-id="tmdbId" />
         </section>
 
-        <!-- 字幕与弹幕（FE-14）：字幕轨只读清单（与播放弹层同源，
+        <!-- 字幕与弹幕（FE-14）：字幕摘要卡（与播放弹层同源，
              数据口径见脚本 subtitleTracks），选轨/发弹幕的动作仍在
              播放弹层与播放器里，本页只做可达入口；弹幕卡只在站点
              开关开时渲染（关时接口 404、整卡不出现，与播放器同口径） -->
@@ -953,13 +953,6 @@ watch(itemId, () => {
                 <ChevronRight :size="15" />
               </button>
             </div>
-            <ul v-if="subtitleTracks.length" class="md-av__tracks">
-              <li v-for="t in subtitleTracks" :key="t.key" class="md-av__track">
-                <span class="md-av__tag">{{ t.external ? '外挂' : '内嵌' }}</span>
-                <span class="md-av__tlabel">{{ t.label }}</span>
-                <span v-if="t.meta" class="md-av__tmeta">{{ t.meta }}</span>
-              </li>
-            </ul>
             <div v-if="danmakuOn" class="md-av__card">
               <span class="md-av__body">
                 <span class="md-av__label">
@@ -1634,43 +1627,6 @@ watch(itemId, () => {
   font-size: 13px;
   font-family: inherit;
   cursor: pointer;
-}
-.md-av__tracks {
-  list-style: none;
-  margin: 0;
-  padding: 0 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: min(580px, 100%);
-}
-.md-av__track {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-  min-width: 0;
-}
-.md-av__tag {
-  flex: none;
-  font-size: 11px;
-  line-height: 18px;
-  padding: 0 8px;
-  border-radius: 10px;
-  border: 1px solid var(--ax-s-border);
-  color: var(--ax-s-text-2);
-}
-.md-av__tlabel {
-  flex: none;
-  font-weight: var(--ax-fw-semibold);
-  color: var(--ax-s-text);
-  white-space: nowrap;
-}
-.md-av__tmeta {
-  color: var(--ax-s-text-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 /* 演职人员横滑 */
 .md-cast {
