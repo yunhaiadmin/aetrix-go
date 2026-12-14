@@ -178,6 +178,10 @@ function onNavKey(event: KeyboardEvent) {
   border: var(--ax-border-w) solid var(--ax-glass-border);
   border-radius: 23px;
   background: var(--ax-glass-d);
+  /* 光学材质批（2026-12-14）：玻璃边补亚像素受光——左上 1px 高光、
+     右下 -1px 弱光（光在描边内侧半像素上，不会糊成 2px）；外轮廓仍由
+     上面 1px 半透描边承担，不另盖 --ax-bevel-ring */
+  box-shadow: var(--ax-bevel-in);
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
   z-index: 3;
@@ -226,9 +230,11 @@ function onNavKey(event: KeyboardEvent) {
   /* 质感第二波（2026-11-18）：圆角收 20（友站实测下拉圆角约 20） */
   border-radius: 20px;
   background: var(--ax-glass-d);
+  box-shadow: var(--ax-bevel-in);
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
-  animation: ax-blur-in var(--ax-dur-blur-in) var(--ax-ease-pop);
+  /* 入场：轻弹（Y8＋scale .98，--ax-ease-pop）；原纯淡入 .56s 太长，下拉顿一下 */
+  animation: ax-pop-in var(--ax-dur-base) var(--ax-ease-pop);
 }
 .ax-nav__drop-row {
   display: flex;

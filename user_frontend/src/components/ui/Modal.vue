@@ -244,9 +244,11 @@ export default {
   position: relative;
   width: 100%;
   background: var(--modal-glass-bg);
-  border: 1px solid var(--modal-glass-edge);
+  /* 光学材质批（2026-12-14）：实线单色边退役，面板改亚像素受光边
+     （左上高光＋右下弱光）＋极淡外轮廓，形体不再靠一条均匀灰线 */
+  border: 1px solid transparent;
   border-radius: var(--neo-radius-lg, 18px);
-  box-shadow: var(--modal-glass-shadow);
+  box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring), var(--modal-glass-shadow);
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 2rem);

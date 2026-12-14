@@ -52,6 +52,13 @@ withDefaults(
     background-color var(--ax-dur-base) var(--ax-ease-standard),
     box-shadow var(--ax-dur-base) var(--ax-ease-standard);
 }
+/* 悬浮微浮（光学材质批，2026-12-14）：主钮悬浮时抬 1px，走 --ax-ease-spring
+   的微过冲；必须写在 :active 之前，按压缩放才不会被悬浮态盖回去 */
+@media (hover: hover) {
+  .ax-btn--primary:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+}
 /* 按压回弹（批 B 微交互，报告 §2.4）：缩放＋亮度＋时长走 --ax-press 三值；
    禁用态不触发，松手靠 spring 曲线回弹 */
 .ax-btn:not(:disabled):active {

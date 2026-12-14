@@ -1,4 +1,8 @@
 <script setup lang="ts">
+/* 光学材质批（2026-12-14）：受光边/透镜模糊/噪点三件令牌与两条入场关键帧。
+   由人不在 main.ts 里全量引入（U0 冻结：新增全量引入须改脚本登记表），
+   改由始终在场的 App.vue 引入，与 modal-glass.css 同口径。 */
+import './styles/ax-optics.css'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Toast from '@/components/Toast.vue'

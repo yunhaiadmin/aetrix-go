@@ -49,6 +49,7 @@ withDefaults(
     <div class="ax-member__card">
       <div class="ax-member__sheen" aria-hidden="true" />
       <div class="ax-member__foil" aria-hidden="true" />
+      <div class="ax-member__grain" aria-hidden="true" />
       <div class="ax-member__bevel" aria-hidden="true" />
       <div class="ax-member__top">
         <span class="ax-member__brand">
@@ -115,6 +116,18 @@ withDefaults(
   inset: 0;
   border-radius: inherit;
   background: repeating-linear-gradient(115deg, transparent 0 4.5px, rgba(255, 255, 255, .45) 4.5px 5.5px);
+  pointer-events: none;
+}
+/* grain：细噪点（光学材质批，2026-12-14）——大块渐变在手机 OLED 上
+   容易出色带/断层，铺一层 120px 的 feTurbulence 灰噪点（0.05 档）把
+   断层打散；压在 foil 之上、bevel 之下，不碰描边与文字。 */
+.ax-member__grain {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--ax-grain);
+  background-size: 120px 120px;
+  opacity: var(--ax-grain-opacity);
   pointer-events: none;
 }
 /* bevel：1.5px mask 环切斜光环（145deg） */

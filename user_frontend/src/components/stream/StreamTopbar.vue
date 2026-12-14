@@ -14,7 +14,7 @@
  * 协议口 Items 按 CommunityRating 降序（高分补齐），按序去重取满 5 条；
  * 某一路拉不到就用其余路补，不新建行为追踪、不造假数据。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Clapperboard, MonitorSmartphone, Moon, Search, Settings, Sun, X } from 'lucide-vue-next'
 import BrandMark from '@/components/BrandMark.vue'
@@ -156,8 +156,34 @@ function segments(name: string): Array<{ text: string; hit: boolean }> {
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && searchOpen.value) closeSearch()
 }
+/* 全局「/」快捷键（隐蔽交互补齐，2026-12-14）：不在输入态时按下就展开
+   顶部搜索并聚焦并全选；已在 input/textarea/select/contentEditable 里
+   打字时不拦（否则用户打不出斜杠）。与搜索页 /search 的同名快捷键同口径。 */
+const searchInput = ref<HTMLInputElement | null>(null)
+function isTypingTarget(el: EventTarget | null): boolean {
+  const t = el as HTMLElement | null
+  if (!t) return false
+  return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable
+}
+function onGlobalSlash(e: KeyboardEvent) {
+  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
+  /* 搜索页自带同一个「/」监听（聚焦页内搜索胶囊）：那里让给它，
+     否则一次按键会同时弹出顶栏搜索条又聚焦页内输入框 */
+  if (route.name === 'search') return
+  if (isTypingTarget(e.target)) return
+  e.preventDefault()
+  if (!searchOpen.value) openSearch()
+  void nextTick(() => {
+    searchInput.value?.focus()
+    searchInput.value?.select()
+  })
+}
 document.addEventListener('keydown', onKeydown)
-onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
+document.addEventListener('keydown', onGlobalSlash)
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('keydown', onGlobalSlash)
+})
 </script>
 
 <template>
@@ -181,6 +207,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
       <div v-if="searchOpen" class="st-searchbar">
         <Search :size="18" class="st-searchbar__icon" aria-hidden="true" />
         <input
+          ref="searchInput"
           v-model="query"
           class="st-searchbar__input"
           type="search"
@@ -229,11 +256,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         <button
           v-if="!searchOpen"
           type="button"
-          class="st-tool"
-          aria-label="搜索"
+          class="st-tool st-tool--search"
+          aria-label="搜索（按 / 快速搜索）"
+          title="搜索（/）"
           @click="openSearch"
         >
           <Search :size="18" />
+          <!-- 极简「/」键提示角标（手机不显示，触屏没有键盘） -->
+          <kbd class="st-tool__kbd" aria-hidden="true">/</kbd>
         </button>
         <RouterLink
           v-if="settingsEntry"
@@ -283,7 +313,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   border-radius: 23px;
   background: var(--ax-s-pill-bg);
   border: 1px solid var(--ax-s-pill-border);
-  box-shadow: var(--ax-glass-slab-shadow);
+  /* 光学材质批（2026-12-14）：双胶囊补亚像素受光边（左上高光＋右下弱光），
+     压在 slab 玻璃阴影束之上（顶部只叠 1px，不会过亮） */
+  box-shadow: var(--ax-bevel-in), var(--ax-glass-slab-shadow);
   backdrop-filter: var(--ax-glass-slab-filter);
   -webkit-backdrop-filter: var(--ax-glass-slab-filter);
 }
@@ -346,6 +378,29 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   color: var(--ax-s-text);
   cursor: pointer;
 }
+/* 搜索钮：带「/」键提示角标（桌面显、手机隐） */
+.st-tool--search {
+  position: relative;
+}
+.st-tool__kbd {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border: 1px solid var(--ax-s-border);
+  border-radius: 4px;
+  background: var(--ax-s-card-soft);
+  color: var(--ax-s-text-2);
+  font-family: var(--ax-font-mono);
+  font-size: 9px;
+  line-height: 1;
+  pointer-events: none;
+}
 /* 设置入口是 RouterLink（<a>），去掉锚点默认下划线，形态与同胶囊钮一致 */
 a.st-tool {
   text-decoration: none;
@@ -378,7 +433,7 @@ a.st-tool {
   border-radius: 23px;
   background: var(--ax-s-pill-bg);
   border: 1px solid var(--ax-s-pill-border);
-  box-shadow: var(--ax-s-shadow-pill);
+  box-shadow: var(--ax-bevel-in), var(--ax-s-shadow-pill);
   backdrop-filter: blur(12px) saturate(160%);
   -webkit-backdrop-filter: blur(12px) saturate(160%);
 }
@@ -422,10 +477,12 @@ a.st-tool {
   overflow: hidden auto;
   border-radius: 20px;
   background: var(--ax-s-panel-bg);
-  border: 1px solid var(--ax-s-border);
-  box-shadow: var(--ax-shadow-modal);
+  /* 光学材质批（2026-12-14）：下拉面板的实线边退役，改受光边＋极淡外轮廓 */
+  border: 1px solid transparent;
+  box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring), var(--ax-shadow-modal);
   padding: 10px;
   z-index: 70;
+  animation: ax-pop-in var(--ax-dur-base) var(--ax-ease-pop);
 }
 .st-panel__more {
   display: block;
@@ -536,6 +593,10 @@ a.st-tool {
     left: 12px;
     right: 12px;
     top: 10px;
+  }
+  /* 触屏没有键盘：隐藏「/」角标 */
+  .st-tool__kbd {
+    display: none;
   }
 }
 </style>

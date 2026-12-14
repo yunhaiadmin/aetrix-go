@@ -1,0 +1,101 @@
+/* ============================================================
+   光学材质批（2026-12-14，user_frontend 专用）
+
+   只放三件「微观质感」令牌，不覆盖任何既有令牌的值，不改配色：
+     1. 亚像素斜角受光玻璃边（bevel）：左上高亮 + 右下弱光 + 极淡 1px 外轮廓；
+     2. 透镜级微模糊（lens）：blur 2px saturate 160%，压在图上的主钮用；
+     3. 会员卡细噪点（grain）：约 0.05 档，防止大块渐变出现断层/色带；
+   外加两条全站通用的入场关键帧（sheet 阻尼上浮 / 浮层轻弹）。
+
+   为什么单独成表、不进 ax-tokens.css：
+   ax-tokens.css 有一份逐字同步的 admin_frontend 副本（契约脚本
+   check_frontend_tokens.py 规则 5 守着），本批只允许改用户端，
+   故新令牌落在用户端独立表里，由 styles/index.css 顶部 @import 引入。
+
+   深浅两档：本站 data-theme 缺省即深（useTheme 只在浅色时写
+   data-theme="light"）；片库面另有 data-stream-theme（与全站主题
+   互不污染），故片库面用 .stream-scope[data-stream-theme] 再覆盖一份，
+   组件无需自己判断主题。
+   ============================================================ */
+
+:root {
+  /* ---------- 1. 亚像素斜角受光玻璃边 ----------
+     结构照友站浮层材质原文：inset 1px 1px 0 -0.25px（左上高亮）＋
+     inset -1px -1px 0 -0.25px（右下弱光）＋ 0 0 0 1px（外轮廓）。
+     -0.25px 的扩散收口让 1px 边只落在描边内侧半像素上，不会糊成 2px 硬边。
+     深色面（缺省）：两段都是白光，只差 alpha（左上 .24 / 右下 .07），
+     与 --ax-glass-float-shadow 同口径；浅色面见下方 data-theme 块。 */
+  --ax-bevel-hi: rgba(255, 255, 255, 0.24);
+  --ax-bevel-lo: rgba(255, 255, 255, 0.07);
+  --ax-bevel-ring: rgba(255, 255, 255, 0.1);
+  /* 合成件：组件只引这两条，别自己再拼 --ax-bevel-hi/lo */
+  --ax-bevel-in: inset 1px 1px 0 -0.25px var(--ax-bevel-hi),
+    inset -1px -1px 0 -0.25px var(--ax-bevel-lo);
+  /* 只留左上高亮（已有顶部落光的玻璃件追加用，避免顶部叠两层白光） */
+  --ax-bevel-soft: inset 1px 1px 0 -0.25px var(--ax-bevel-hi);
+
+  /* ---------- 2. 透镜级微模糊 ----------
+     友站主钮口径：blur 2px saturate 160%——只虚掉 2px，剧照的色块与明暗
+     还看得出来，不像 16px 毛玻璃那样糊成一片灰。 */
+  --ax-lens-filter: blur(2px) saturate(160%);
+
+  /* ---------- 3. 会员卡细噪点 ----------
+     feTurbulence 灰噪点（先 saturate 0 去色），铺 120px 平铺；用法：
+       background-image: var(--ax-grain); opacity: var(--ax-grain-opacity);
+     0.05 是「看得出纸感、看不出颗粒」的档位（深浅两档同值）。 */
+  --ax-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)'/%3E%3C/svg%3E");
+  --ax-grain-opacity: 0.05;
+}
+
+/* 浅色面：左上仍取白光（白卡上靠外轮廓与右下阴影出形体），
+   右下弱光改「极淡暗光」——纯白光在浅底上完全看不见，友站浅色卡
+   的右下收边也是暗的（对照 --ax-shadow-member-l 的 #14161c33）。 */
+:root[data-theme='light'] {
+  --ax-bevel-hi: rgba(255, 255, 255, 0.95);
+  --ax-bevel-lo: rgba(20, 22, 28, 0.055);
+  --ax-bevel-ring: rgba(20, 22, 28, 0.06);
+}
+
+/* 片库面（data-stream-theme 自成一套，与全站主题无关） */
+.stream-scope[data-stream-theme='dark'] {
+  --ax-bevel-hi: rgba(255, 255, 255, 0.24);
+  --ax-bevel-lo: rgba(255, 255, 255, 0.07);
+  --ax-bevel-ring: rgba(255, 255, 255, 0.1);
+}
+.stream-scope[data-stream-theme='light'] {
+  --ax-bevel-hi: rgba(255, 255, 255, 0.95);
+  --ax-bevel-lo: rgba(20, 22, 28, 0.055);
+  --ax-bevel-ring: rgba(20, 22, 28, 0.06);
+}
+
+/* ---------- 4. 全站两条入场关键帧 ----------
+   sheet：iOS 弹层的阻尼上浮（只走上浮，不淡入——整块淡入的中间帧在
+   2026-11-13 被用户录屏抓成过重影，见 scripts/check_no_ghost_entrance.py）；
+   pop：浮层/小卡入场，Y8＋scale .98，收起落的生硬感。
+   两者都不含 filter: blur——入场只许淡入/位移，契约脚本守着。 */
+@keyframes ax-sheet-in {
+  from { transform: translateY(26px); }
+  to { transform: translateY(0); }
+}
+@keyframes ax-pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ---------- 5. 动效降级 ----------
+   本批新增的入场与位移在 reduced-motion 下一律关掉；只保留颜色/阴影过渡，
+   避免「关掉动效后连按压反馈都没了」的观感。 */
+@media (prefers-reduced-motion: reduce) {
+  .ax-modal,
+  .psp-sheet,
+  .modal-content-wrapper,
+  .ax-nav__dropdown,
+  .st-panel,
+  .ax-seg__item,
+  .md-btn--play,
+  .sh-play,
+  .utb-pill {
+    animation: none !important;
+    transition-property: opacity, background-color, color, box-shadow, border-color !important;
+  }
+}

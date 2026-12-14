@@ -253,16 +253,30 @@ function onBgError() {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
     var(--ax-s-shadow-pill);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  /* 透镜级微模糊（光学材质批，2026-12-14）：blur 2px saturate 160%——
+     只虚 2px，剧照的色块/明暗还能透出来，比 16px 毛玻璃更像“带在剧照上的透镜” */
+  backdrop-filter: var(--ax-lens-filter);
+  -webkit-backdrop-filter: var(--ax-lens-filter);
   font-size: 15px;
   font-weight: var(--ax-fw-bold);
   font-family: inherit;
   cursor: pointer;
+  /* 弹簧收放：悬浮微浮（1px）＋按压回弹，走 --ax-ease-spring（带微过冲） */
+  transition:
+    transform var(--ax-dur-base) var(--ax-ease-spring),
+    box-shadow var(--ax-dur-base) var(--ax-ease-spring);
 }
 .sh-play__tri {
   display: block;
   flex: none;
+}
+@media (hover: hover) {
+  .sh-play:hover {
+    transform: translateY(-1px);
+  }
+}
+.sh-play:active {
+  transform: scale(var(--ax-press-scale));
 }
 /* 深色版：黑底毛玻璃 + 同一彩虹边框 + 白字 + 玻璃栈（内高光 + 柔影，尺寸不变） */
 .stream-scope[data-stream-theme="dark"] .sh-play {
@@ -271,8 +285,8 @@ function onBgError() {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     var(--ax-s-shadow-pill);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
+  backdrop-filter: var(--ax-lens-filter);
+  -webkit-backdrop-filter: var(--ax-lens-filter);
 }
 /* 彩虹环切（texture-tokens-3）：彩虹只走 2px 细环（::before mask 环切，
    padding 取本钮边框宽 2px），钮面只留玻璃层；浅色基规则不动。 */
