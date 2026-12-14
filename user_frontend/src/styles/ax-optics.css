@@ -10,7 +10,7 @@
    为什么单独成表、不进 ax-tokens.css：
    ax-tokens.css 有一份逐字同步的 admin_frontend 副本（契约脚本
    check_frontend_tokens.py 规则 5 守着），本批只允许改用户端，
-   故新令牌落在用户端独立表里，由 styles/index.css 顶部 @import 引入。
+   故新令牌落在用户端独立表里，由 App.vue 引入。
 
    深浅两档：本站 data-theme 缺省即深（useTheme 只在浅色时写
    data-theme="light"）；片库面另有 data-stream-theme（与全站主题
@@ -27,7 +27,7 @@
      与 --ax-glass-float-shadow 同口径；浅色面见下方 data-theme 块。 */
   --ax-bevel-hi: rgba(255, 255, 255, 0.24);
   --ax-bevel-lo: rgba(255, 255, 255, 0.07);
-  --ax-bevel-ring: rgba(255, 255, 255, 0.1);
+  --ax-bevel-ring: 0 0 0 1px rgba(255, 255, 255, 0.1);
   /* 合成件：组件只引这两条，别自己再拼 --ax-bevel-hi/lo */
   --ax-bevel-in: inset 1px 1px 0 -0.25px var(--ax-bevel-hi),
     inset -1px -1px 0 -0.25px var(--ax-bevel-lo);
@@ -53,19 +53,19 @@
 :root[data-theme='light'] {
   --ax-bevel-hi: rgba(255, 255, 255, 0.95);
   --ax-bevel-lo: rgba(20, 22, 28, 0.055);
-  --ax-bevel-ring: rgba(20, 22, 28, 0.06);
+  --ax-bevel-ring: 0 0 0 1px rgba(20, 22, 28, 0.06);
 }
 
 /* 片库面（data-stream-theme 自成一套，与全站主题无关） */
 .stream-scope[data-stream-theme='dark'] {
   --ax-bevel-hi: rgba(255, 255, 255, 0.24);
   --ax-bevel-lo: rgba(255, 255, 255, 0.07);
-  --ax-bevel-ring: rgba(255, 255, 255, 0.1);
+  --ax-bevel-ring: 0 0 0 1px rgba(255, 255, 255, 0.1);
 }
 .stream-scope[data-stream-theme='light'] {
   --ax-bevel-hi: rgba(255, 255, 255, 0.95);
   --ax-bevel-lo: rgba(20, 22, 28, 0.055);
-  --ax-bevel-ring: rgba(20, 22, 28, 0.06);
+  --ax-bevel-ring: 0 0 0 1px rgba(20, 22, 28, 0.06);
 }
 
 /* ---------- 4. 全站两条入场关键帧 ----------

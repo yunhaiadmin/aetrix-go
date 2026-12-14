@@ -1188,7 +1188,7 @@ async function start() {
      故在这里把 bevel 三值钉成浅色档，深色档在文末桥接块覆盖 */
   --ax-bevel-hi: rgba(255, 255, 255, 0.95);
   --ax-bevel-lo: rgba(20, 22, 28, 0.055);
-  --ax-bevel-ring: rgba(20, 22, 28, 0.06);
+  --ax-bevel-ring: 0 0 0 1px rgba(20, 22, 28, 0.06);
   background: var(--modal-glass-bg);
   /* 实线单色边退役：透明 1px 留位，形体交给亚像素受光边＋极淡外轮廓 */
   border: 1px solid transparent;
@@ -2100,7 +2100,7 @@ body.ax-stream-dark .psp-sheet {
   /* 受光边深色档（与 :root 深色面同值） */
   --ax-bevel-hi: rgba(255, 255, 255, 0.24);
   --ax-bevel-lo: rgba(255, 255, 255, 0.07);
-  --ax-bevel-ring: rgba(255, 255, 255, 0.1);
+  --ax-bevel-ring: 0 0 0 1px rgba(255, 255, 255, 0.1);
   color: #ffffff;
 }
 /* 深色桥接下遮罩切深色档（与面板深色档同态；无 blur） */
