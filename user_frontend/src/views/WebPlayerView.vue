@@ -2823,11 +2823,16 @@ async function recoverNativeStream(reason: string): Promise<boolean> {
   if (!v) return false
   resetStallWatch()
   if (stallAttempts >= NATIVE_STALL_MAX_RECONNECTS) {
-    showToast(`网络不稳，画面${reason}了，点「再试一次」重新连接`)
+    // 额度用完：不再默默转圈（用户只看到一个永久卡住的画面），改成
+    // 带「再试一次」的错误页，重试会从本地断点继续，不回到开头
+    buffering.value = false
+    noticeText.value = `网络连接不稳定，画面${reason}了。点「再试一次」会从刚才的位置继续。`
+    phase.value = 'error'
     return false
   }
   stallAttempts += 1
   stallReconnecting = true
+  let recovered = false
   const at = (v.currentTime || 0) > 0.5 ? v.currentTime : currentTime.value
   showToast(`网络抖动，正在从 ${formatClock(at)} 重连（第 ${stallAttempts} 次）…`)
   try {
@@ -2845,12 +2850,19 @@ async function recoverNativeStream(reason: string): Promise<boolean> {
     phase.value = 'preparing'
     prepStepIndex.value = 2
     await openSource(source, at)
+    recovered = true
     return true
   } catch {
     showToast('重新连接失败，点「再试一次」重试')
     return false
   } finally {
     stallReconnecting = false
+    // 本轮没接上（比如还在隧道里）：重新武装看门狗，给下一次自动
+    // 重连机会；额度用完时 recoverNativeStream 开头就把话说清楚。
+    if (!recovered && phase.value === 'playing') {
+      stallProgressAt = 0
+      armStallWatch()
+    }
   }
 }
 function onCanPlay(): void {
