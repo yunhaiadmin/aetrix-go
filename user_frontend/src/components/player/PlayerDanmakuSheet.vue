@@ -66,7 +66,7 @@
 
     <!-- 站内弹幕（2026-11-15）：数据来自观众在播放页发的弹幕，
          按时间点飘过；这里的设置即时生效。 -->
-    <p class="wp-note">弹幕由大家在播放页发送，会在对应的时间点飘过画面。关掉显示开关就只看片、不看弹幕。</p>
+    <p class="wp-note">弹幕按时间点飘过画面上部，默认半屏、避开底部字幕带；全屏档也只铺到字幕带上沿。关掉显示开关就只看片、不看弹幕。</p>
   </PlayerSheet>
 </template>
 
@@ -75,7 +75,7 @@ import PlayerSheet from './PlayerSheet.vue'
 
 export interface DanmakuSettings {
   enabled: boolean
-  area: 'half' | 'full'
+  area: 'third' | 'half' | 'full'
   opacity: number
   fontSize: 'small' | 'medium' | 'large'
   density: 'low' | 'standard' | 'high'
@@ -90,7 +90,8 @@ const emit = defineEmits<{
 }>()
 
 const AREAS = [
-  { value: 'half' as const, label: '上半屏' },
+  { value: 'third' as const, label: '顶部 1/3' },
+  { value: 'half' as const, label: '半屏' },
   { value: 'full' as const, label: '全屏' },
 ]
 type SegKey = 'fontSize' | 'density' | 'speed'
