@@ -64,6 +64,40 @@ function tabCount(itemPath: string): number | null {
 const services = ref<BackendServiceStatus[] | null>(null)
 const serviceAt = ref('')
 
+/**
+ * 系统健康呼吸灯（v3 · 2026-12-15）
+ *
+ * 三态，全部由真数决定，不另造指标：
+ *   - 稳态（绿点极淡）：每个服务角色都是 healthy；
+ *   - 脉冲（柔和琥珀）：有服务异常 / 心跳滱后 / 无心跳——worker 心跳滱后就是
+ *     队列在积压（真积压时宁可让灯闪，也不把「有待办」当成异常常态）；
+ *   - 静默（灰点）：服务状态本身没拿到。
+ * 悬停提示里带真实待办计数（只作参考，不参与点色）。
+ */
+const healthTone = computed<'ok' | 'warn' | 'mute'>(() => {
+  const list = services.value
+  if (!list || !list.length) return 'mute'
+  return list.some((s) => s.status !== 'healthy') ? 'warn' : 'ok'
+})
+
+const backlogHint = computed(() => {
+  const c = shell?.hubCounts
+  if (!c) return ''
+  const parts: string[] = []
+  if (c.tickets != null && c.tickets > 0) parts.push(`工单 ${c.tickets}`)
+  if (c.orders != null && c.orders > 0) parts.push(`待支付 ${c.orders}`)
+  if (c.media != null && c.media > 0) parts.push(`待审 ${c.media}`)
+  return parts.length ? ` · 待办 ${parts.join(' / ')}` : ''
+})
+
+const healthHint = computed(() => {
+  if (healthTone.value === 'mute') return '服务状态暂未拿到'
+  const base = healthTone.value === 'warn'
+    ? '有服务异常或队列心跳滞后，值得看一眼'
+    : '服务全绿'
+  return `${base}${backlogHint.value}`
+})
+
 const serviceSummary = computed(() => {
   const list = services.value
   if (!list || !list.length) return { text: '服务状态暂未拿到', tone: 'is-mute' }
@@ -133,14 +167,16 @@ onUnmounted(() => clearTimeout(socketTimer))
     </nav>
 
     <div class="bx-strip-right">
-      <!-- 服务状态：只在总览亮出来（定稿里其它中心顶栏只留 ⌘K） -->
+      <!-- 服务状态：只在总览亮出来（定稿里其它中心顶栏只留 ⌘K）。
+           左边那盏点就是系统健康呼吸灯：全绿时极淡稳态，异常时琥珀脉冲。 -->
       <span
         v-if="hub.id === 'pulse'"
         class="bx-sync"
         :class="serviceSummary.tone"
-        :title="services ? `${services.length} 个服务角色` : '服务状态暂未拿到'"
+        :title="`${healthHint}${services ? ` · ${services.length} 个服务角色` : ''}`"
+        :aria-label="healthHint"
       >
-        <i aria-hidden="true" />{{ serviceSummary.text }}
+        <i :class="`is-${healthTone}`" aria-hidden="true" />{{ serviceSummary.text }}
       </span>
 
       <button

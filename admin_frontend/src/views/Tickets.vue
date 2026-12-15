@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /** 工单管理：列表筛选/回复/关闭，回复联动站内通知 */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Inbox, RefreshCw, Send, Ticket } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard } from '@/components/ui'
+import BxPanel from '@/components/BxPanel.vue'
 import { closeTicket, fetchTicketMessages, fetchTickets, replyTicket, updateTicket } from '@/api/admin'
 import type { TicketMessageRow, TicketRow } from '@/types'
 import { useQueryFilter } from '@/composables/useQueryFilter'
@@ -80,6 +81,8 @@ const ticketFilterConfigs = computed<FilterConfig[]>(() => [
 
 const drawerVisible = ref(false)
 const current = ref<TicketRow | null>(null)
+/** 当前选中的行下标（J / K 键盘流）：与右侧面板同源，一改就两边一起变 */
+const activeIdx = ref(-1)
 const messages = ref<TicketMessageRow[]>([])
 // 抽屉先开、消息后到：不给这个状态的话，拉取期间会先闪一下「两个管理员之间的空白」
 const detailLoading = ref(false)
@@ -126,10 +129,18 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  window.addEventListener('keydown', onRowKey)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onRowKey)
+})
 
 async function openDetail(t: TicketRow) {
   current.value = t
+  activeIdx.value = list.value.findIndex((x) => x.id === t.id)
   messages.value = []
   replyText.value = ''
   drawerVisible.value = true
@@ -142,6 +153,45 @@ async function openDetail(t: TicketRow) {
     detailError.value = true
   } finally {
     detailLoading.value = false
+  }
+}
+
+// ==================== J / K 键盘流（v3 · 2026-12-15） ====================
+//
+// 与用户页同一套手：J 下一行、K 上一行，选中即开右侧面板；Esc 关面板。
+// 指针在输入框里（包括面板里的回复框）打字时不抢键，确认框开着时也不拦。
+// 面板关掉后 J / K 仍可接着翻——相当于「边看边处理」的阅读位。
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+}
+
+function moveRow(step: number) {
+  const total = list.value.length
+  if (!total) return
+  const next = activeIdx.value < 0
+    ? (step > 0 ? 0 : total - 1)
+    : (activeIdx.value + step + total) % total
+  const row = list.value[next]
+  if (!row) return
+  activeIdx.value = next
+  void openDetail(row)
+}
+
+function onRowKey(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (isTypingTarget(e.target)) return
+  // 确认框 / 提示框开着时，键位交给弹层（Enter / Esc）
+  if (document.querySelector('.el-overlay-message-box, .el-message-box')) return
+  const k = e.key.toLowerCase()
+  if (k === 'j') {
+    e.preventDefault()
+    moveRow(1)
+  } else if (k === 'k') {
+    e.preventDefault()
+    moveRow(-1)
   }
 }
 
@@ -225,11 +275,15 @@ function statusBadge(status: string): string {
 
 <template>
   <div class="admin-page">
-    <PageHeader eyebrow="用户与风控" title="工单" description="点任意一行打开对话；回复会以站内消息通知用户，可在详情里直接改状态与优先级。">
+    <PageHeader eyebrow="用户与风控" title="工单" description="点任意一行在右侧面板看对话并就地回复；回复会以站内消息通知用户。">
       <template #actions>
         <el-button :loading="loading" @click="load" :icon="RefreshCw">刷新</el-button>
       </template>
     </PageHeader>
+
+    <p class="tk-kbd-hint">
+      <kbd>J</kbd><kbd>K</kbd> 上下切行（选中即开右侧面板） · <kbd>Esc</kbd> 关面板 · 面板里可直接回复 / 关闭
+    </p>
 
     <SectionCard title="工单列表" :icon="Ticket" :meta="loading ? '' : `共 ${total} 条`" flush>
       <EmptyState
@@ -262,6 +316,7 @@ function statusBadge(status: string): string {
         :empty="statusFilter ? `没有${statusLabel(statusFilter)}的工单` : '还没有工单'"
         :empty-description="statusFilter ? '切到「全部」看看其它状态。' : '用户提交的工单会出现在这里。'"
         clickable
+        :active-key="current?.id ?? null"
         :pagination="{ total, page, pageSize: PAGE_SIZE }"
         @page-change="onPageChange"
         @row-click="openDetail"
@@ -298,7 +353,14 @@ function statusBadge(status: string): string {
       </DataTable>
     </SectionCard>
 
-    <el-drawer v-model="drawerVisible" :title="current?.title || '工单详情'" size="min(460px, 92vw)">
+    <!-- 右侧滑出面板（Bento）：对话 + 就地回复 / 关闭，不再弹居中大框 -->
+    <BxPanel
+      v-model="drawerVisible"
+      :title="current?.title || '工单详情'"
+      :eyebrow="current ? `工单 #${current.id} · ${statusLabel(current.status)}` : '用户工单'"
+      :label="current ? `工单详情：${current.title}` : '工单详情'"
+      width="560px"
+    >
       <div v-if="current" class="ticket-meta">
         <dl class="meta-line">
           <div><dt>提交人</dt><dd>{{ current.user_name }}</dd></div>
@@ -354,16 +416,31 @@ function statusBadge(status: string): string {
       </div>
 
       <div v-if="current && current.status !== 'closed'" class="reply-box">
-        <el-input v-model="replyText" type="textarea" :rows="3" placeholder="输入回复内容…" />
-        <div class="reply-actions">
-          <el-button :disabled="sending || !replyText.trim()" @click="send(false)" :icon="Send">
-            回复
-          </el-button>
-          <el-button type="primary" :disabled="sending || !replyText.trim()" @click="send(true)">回复并关闭</el-button>
-        </div>
+        <el-input v-model="replyText" type="textarea" :rows="3" placeholder="回复会以站内消息送达用户，可与工单关闭同时进行…" />
       </div>
-      <div v-else class="closed-hint">工单已关闭</div>
-    </el-drawer>
+      <div v-else class="closed-hint">工单已关闭，用户不能再回复</div>
+
+      <template #footer>
+        <template v-if="current">
+          <el-button
+            v-if="current.status !== 'closed'"
+            type="danger"
+            plain
+            :loading="rowBusyId === current.id"
+            @click="close(current)"
+          >
+            关闭工单
+          </el-button>
+          <span v-else class="muted">已关闭</span>
+          <span v-if="current.status !== 'closed'" class="tk-foot-actions">
+            <el-button :disabled="sending || !replyText.trim()" @click="send(false)" :icon="Send">
+              回复
+            </el-button>
+            <el-button type="primary" :disabled="sending || !replyText.trim()" @click="send(true)">回复并关闭</el-button>
+          </span>
+        </template>
+      </template>
+    </BxPanel>
   </div>
 </template>
 
@@ -447,9 +524,33 @@ function statusBadge(status: string): string {
 .msg-meta { font-size: var(--ax-fs-micro); color: var(--au-text-3); margin-bottom: 4px; }
 .msg-body { font-size: var(--ax-fs-aux); line-height: 1.6; white-space: pre-wrap; color: var(--au-text); overflow-wrap: anywhere; }
 
-.reply-box { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--au-border); }
+.reply-box { margin-top: 16px; }
 .reply-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .closed-hint { margin-top: 16px; text-align: center; color: var(--au-text-3); font-size: var(--ax-fs-aux); }
+
+/* 键位提示（v3）：只给有物理键盘的宽屏看，手机上隐掉 */
+.tk-kbd-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: -4px 0 10px;
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux-sm);
+}
+.tk-kbd-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--au-border);
+  border-radius: 5px;
+  background: var(--au-surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--ax-fs-micro);
+}
+.tk-foot-actions { display: inline-flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .tk-kbd-hint { display: none; }
+  .tk-foot-actions { margin-left: 0; }
+  .tk-foot-actions :deep(.el-button) { flex: 1 1 40%; margin-left: 0; }
+}
 
 @media (max-width: 768px) {
   .list-bar { padding: 2px 16px 12px; }

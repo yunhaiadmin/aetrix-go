@@ -81,6 +81,11 @@ const props = withDefaults(
      * 未传时保持兼容：走原有的 empty 逻辑。
      */
     hasActiveFilters?: boolean
+    /**
+     * 当前选中的行（J / K 键盘流、点行开右侧面板）：桌面整行高亮，手机卡片高亮。
+     * 只影响样式，不改行点击与选择器行为。
+     */
+    activeKey?: RowKey | null
   }>(),
   {
     loading: false,
@@ -91,6 +96,7 @@ const props = withDefaults(
     clickable: false,
     selectable: false,
     hasActiveFilters: false,
+    activeKey: null,
   },
 )
 
@@ -234,6 +240,17 @@ function onRowClick(row: T) {
   if (props.clickable) emit('row-click', row)
 }
 
+/** 选中行：与 activeKey 同值就高亮（只做样式，供 J/K 键盘流与右侧面板对齐） */
+function isActive(row: T, index: number): boolean {
+  if (props.activeKey == null) return false
+  return String(keyOf(row, index)) === String(props.activeKey)
+}
+
+/** el-table 的 row-class-name：返回类名，每行调用一次 */
+function tableRowClass(scope: { row: T; rowIndex: number }): string {
+  return isActive(scope.row, scope.rowIndex) ? 'dt-row-active' : ''
+}
+
 /** 是否显示分页：传入 pagination 且总数超过一页 */
 const showPagination = computed(
   () => !!props.pagination && props.pagination.total > props.pagination.pageSize,
@@ -252,6 +269,7 @@ function onPageChange(page: number) {
       v-loading="loading"
       :data="tableRows"
       :row-key="rowKey"
+      :row-class-name="tableRowClass"
       :class="{ 'is-clickable': clickable }"
       @row-click="onRowClick"
     >
@@ -364,7 +382,7 @@ function onPageChange(page: number) {
           v-for="(row, index) in rows"
           :key="rowId(row, index)"
           class="dt-card"
-          :class="{ 'is-clickable': clickable }"
+          :class="{ 'is-clickable': clickable, 'is-active': isActive(row, index) }"
           :tabindex="clickable ? 0 : undefined"
           :role="clickable ? 'button' : undefined"
           @click="onRowClick(row)"
@@ -671,6 +689,18 @@ function onPageChange(page: number) {
 }
 
 :deep(.el-table.is-clickable .el-table__row) { cursor: pointer; }
+
+/* 选中行：左侧一道主色标记 + 很淡的主色底，不做整行反色（表格里太跳） */
+:deep(.el-table__row.dt-row-active > td.el-table__cell) {
+  background: var(--au-primary-soft);
+}
+:deep(.el-table__row.dt-row-active > td.el-table__cell:first-child) {
+  box-shadow: inset 2px 0 0 var(--au-primary);
+}
+.dt-card.is-active {
+  border-color: var(--au-primary-border);
+  background: var(--au-primary-soft);
+}
 </style>
 
 <style>
