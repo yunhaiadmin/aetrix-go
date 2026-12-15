@@ -33,7 +33,6 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
-	"github.com/yunhaiadmin/aetrix-go/internal/libsettings"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/zhconv"
@@ -110,10 +109,6 @@ type Server struct {
 	// 份结果；facetCoverBatchRuns 计实际执行次数（观测用）。
 	facetCoverBatch     singleflight.Group
 	facetCoverBatchRuns atomic.Int64
-
-	// libClass 是媒体库设置的片库主题分类器（internal/libsettings，
-	// 零值可用、进程内缓存），Views 的设置应用面使用。
-	libClass libsettings.Classifier
 
 	// ---- 第 5 步 S6 全保真鉴权（auth_full.go） ----
 	// tokenTouchSeconds 是 EMBY_TOKEN_TOUCH_SECONDS（env_float，

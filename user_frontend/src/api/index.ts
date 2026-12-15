@@ -589,11 +589,6 @@ export interface HotSearchTerm {
   count: number
 }
 
-/** 媒体库设置 · 主题（/api/user/media-library/settings）：key 稳定标识，title 展示名 */
-export interface LibrarySettingsTheme {
-  key: string
-  title: string
-}
 
 /** 媒体库设置 · 清单行：kind 区分分区（section）与片库（library，
     library 行 key 为 "library:<id>"、title 为库名）；visible 显隐，
@@ -606,20 +601,13 @@ export interface LibrarySettingsSection {
   sort: number
 }
 
-/** 媒体库设置整包：default_theme 是当前默认主题 key；sections 是该主题的集合清单 */
+/** 媒体库设置整包：sections 是完整集合清单（分区＋片库） */
 export interface LibrarySettings {
-  default_theme: string
-  themes: LibrarySettingsTheme[]
   sections: LibrarySettingsSection[]
 }
 
-/** 媒体库设置保存入参：主题 + 完整集合清单（key/visible/sort）。
-    sections_theme 标明 sections 的归属主题：切主题时清单仍是切换前主题的，
-    后端按 sections_theme 保存、回包返回新 default_theme 的清单；同主题内
-    保存可省略（后端按 default_theme 处理）。 */
+/** 媒体库设置保存入参：完整集合清单（key/visible/sort） */
 export interface LibrarySettingsUpdate {
-  default_theme: string
-  sections_theme?: string
   sections: Array<Pick<LibrarySettingsSection, 'key' | 'visible' | 'sort'>>
 }
 
@@ -750,7 +738,7 @@ export const embyApi = {
   getHomeSections: (config?: HttpRequestConfig) =>
     api.get<never, { sections: HomeSection[] }>('/api/user/media-library/home/sections', config),
 
-  // 媒体库设置（学习规格：默认主题 + 每主题集合显隐/排序，按用户存取；
+  // 媒体库设置（集合显隐/排序，按用户存取；
   // PUT 回最新完整结果，页面以回包为准回填）
   getLibrarySettings: () => api.get<never, LibrarySettings>('/api/user/media-library/settings'),
   updateLibrarySettings: (payload: LibrarySettingsUpdate) =>

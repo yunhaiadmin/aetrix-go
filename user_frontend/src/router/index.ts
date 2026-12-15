@@ -76,7 +76,7 @@ const router = createRouter({
             component: () => import('@/views/panel/ChaseCalendarView.vue'),
             meta: { title: '追新日历', requiresAuth: true },
           },
-          // 媒体库设置（学习规格）：默认主题二选一 + 集合显隐/排序；
+          // 媒体库设置：集合显隐/排序；
           // 入口只在片库首页顶栏（桌面双胶囊 / 手机右上胶囊），数据走
           // /api/user/media-library/settings（GET 读整包、PUT 存整包）。
           {

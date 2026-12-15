@@ -576,7 +576,7 @@ async function load(opts?: { silent?: boolean }) {
   void (async () => {
     try {
       const views = await fetchHome(() =>
-        embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS, applyLibrarySettings: true }),
+        embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS }),
       )
       if (my !== loadSeq) return
       raw.views = views
@@ -695,7 +695,7 @@ async function retryViews() {
   viewRows.value = viewRows.value.filter((r) => r.status === 'ready')
   try {
     const views = await fetchHome(() =>
-      embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS, applyLibrarySettings: true }),
+      embyProtocol.getViews({ timeout: HOME_TIMEOUT_MS }),
     )
     const viewList = views || []
     const pending = viewList.filter(

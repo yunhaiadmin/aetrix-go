@@ -1,22 +1,21 @@
 <script setup lang="ts">
 /**
  * 媒体库设置（/library/settings，学习规格）
- * 三区块：①默认主题——主题逐行，选中态为大圆角卡（粗竖条＋粗标题）、
- * 未选态为裸行（细竖线＋常规字重），点卡即切换并保存，下方清单
- * 随主题换；②首页分区——只有显隐开关（分区在首页的位置固定，
- * 不给假排序）；③片库——显隐开关＋拖拽/上下钮排序。每次变更即保存。
- * （2026-12-15 功能盘点：删「继续观看」假开关——首页该行独立供数、
- * 设置从无消费者；分区与片库拆组，混排 sort 不再冒充可跨组排序。）数据走 /api/user/media-library/settings
+ * 两区块：①首页分区——只有显隐开关（分区在首页的位置固定，
+ * 不给假排序）；②片库——显隐开关＋拖拽/上下钮排序，隐藏对
+ * 第三方客户端同样生效。每次变更即保存。
+ * （2026-12-15 功能盘点：删「继续观看」假开关、分区与片库拆组；
+ * 同日用户拍板删「默认主题」，首页恒全库呈现。）数据走 /api/user/media-library/settings
  * （GET 读整包、PUT 存整包并回最新完整结果，以回包为准回填）。
  * 保存失败：回滚到上次已确认状态并弹错提示，不静默吞。
  * 数值口径：时长/缓动走 --ax-dur-* / --ax-ease-*、按压 --ax-press-*；
  * 几何按 2026-12-04 晚实测对齐（本页局部值，不动全局令牌/组件）：
- * 主题卡圆角 20px、选中竖条 10×36 黑胶囊/未选 4×25 灰、集合行高
+ * 集合行高
  * 59px＋1px 分隔、开关轨道 40×21＋20px 钮（52×44 命中区保留，
  * 配色换片库面 --ax-s-* 等价位）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Check, ChevronDown, ChevronUp, GripVertical } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, GripVertical } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import { useToast } from '@/composables/useToast'
 import {
@@ -43,13 +42,11 @@ const settings = ref<LibrarySettings | null>(null)
 /** 上次已确认状态（GET 或最近一次 PUT 回包）：保存失败时回滚到这里 */
 const confirmed = ref<LibrarySettings | null>(null)
 
-const themes = computed(() => settings.value?.themes ?? [])
 const sections = computed(() => settings.value?.sections ?? [])
 /** 首页分区（kind=section）：位置在首页固定，只管显隐 */
 const homeSections = computed(() => sections.value.filter((s) => s.kind === 'section'))
 /** 片库（kind=library）：显隐＋排序，排序只在片库之间生效 */
 const libraries = computed(() => sections.value.filter((s) => s.kind === 'library'))
-const defaultTheme = computed(() => settings.value?.default_theme ?? '')
 
 function errText(err: unknown): string {
   const msg = (err as { userMessage?: string })?.userMessage
@@ -94,14 +91,7 @@ async function persist() {
     return
   }
   saving.value = true
-  const prevTheme = confirmed.value?.default_theme
   const payload = {
-    default_theme: settings.value.default_theme,
-    // 切主题时 sections 仍是切换前主题的清单：带 sections_theme 标明归属，
-    // 后端据此把清单存到旧主题、回包返回新主题的清单
-    ...(prevTheme && prevTheme !== settings.value.default_theme
-      ? { sections_theme: prevTheme }
-      : {}),
     sections: settings.value.sections.map((s, i) => ({
       key: s.key,
       visible: s.visible,
@@ -112,7 +102,7 @@ async function persist() {
     const latest = await embyApi.updateLibrarySettings(payload)
     if (persistQueued) {
       // 在飞期间又有变更：以本地最新展示为准继续发，回包只更新已确认基线，
-      // 不回填覆盖用户刚做的操作（主题切换的 sections 归属仍由下一次 payload 带）
+      // 不回填覆盖用户刚做的操作
       confirmed.value = JSON.parse(JSON.stringify({ ...latest, sections: [...latest.sections].sort((a, b) => a.sort - b.sort) })) as LibrarySettings
     } else {
       adopt(latest)
@@ -136,12 +126,6 @@ async function persist() {
 }
 
 onBeforeUnmount(() => clearTimeout(savedTimer))
-
-function pickTheme(key: string) {
-  if (!settings.value || saving.value || key === defaultTheme.value) return
-  settings.value = { ...settings.value, default_theme: key }
-  void persist()
-}
 
 function toggleSection(section: LibrarySettingsSection) {
   if (!settings.value) return
@@ -246,29 +230,6 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
 
       <!-- 加载中不渲染占位（骨架已删，站内口径）：只留页面底色与标题 -->
       <template v-else-if="settings">
-        <!-- 默认主题 -->
-        <section class="ls-group">
-          <h2 class="ls-gtitle">默认主题</h2>
-          <div v-if="themes.length" class="ls-themes" role="radiogroup" aria-label="默认主题">
-            <button
-              v-for="theme in themes"
-              :key="theme.key"
-              type="button"
-              class="ls-theme"
-              :class="{ 'ls-theme--on': theme.key === defaultTheme }"
-              role="radio"
-              :aria-checked="theme.key === defaultTheme"
-              :disabled="saving"
-              @click="pickTheme(theme.key)"
-            >
-              <span class="ls-theme__bar" aria-hidden="true"></span>
-              <span class="ls-theme__title">{{ theme.title }}</span>
-              <Check v-if="theme.key === defaultTheme" class="ls-theme__check" :size="18" aria-hidden="true" />
-            </button>
-          </div>
-          <p v-else class="ls-empty">暂无可设置的主题</p>
-        </section>
-
         <!-- 首页分区：位置固定，只管显隐 -->
         <section v-if="homeSections.length" class="ls-group">
           <div class="ls-ghead">
@@ -305,7 +266,7 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
             <h2 class="ls-gtitle">片库</h2>
             <span v-if="!homeSections.length" class="ls-saved" :class="{ 'is-show': savedFlash }" aria-live="polite">已保存</span>
           </div>
-          <p class="ls-note">关掉的只是不在首页出现，片库本身还在。拖把手或用上下钮调整顺序。</p>
+          <p class="ls-note">关掉的片库在首页和第三方客户端都不出现，片库本身还在。拖把手或用上下钮调整顺序。</p>
           <div v-if="libraries.length" class="ls-sections" :class="{ 'is-dragging': dragKey }">
             <div
               v-for="(section, idx) in libraries"
@@ -358,7 +319,7 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
               ></button>
             </div>
           </div>
-          <p v-else class="ls-empty">当前主题下暂无片库</p>
+          <p v-else class="ls-empty">暂无片库</p>
         </section>
       </template>
     </div>
@@ -431,75 +392,6 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
   margin: 0;
   font-size: 15px;
   color: var(--ax-s-text-2);
-}
-
-/* ---------- 默认主题：选中＝大圆角卡（粗竖条＋粗标题），未选＝裸行（细竖线） ---------- */
-.ls-themes {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ls-theme {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 58px;
-  padding: 14px 18px;
-  border: 1px solid transparent;
-  /* 圆角 20px 为实测值（全局 --ax-radius-card 24px 不动，本页局部收） */
-  border-radius: 20px;
-  background: transparent;
-  color: var(--ax-s-text);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--ax-dur-base) var(--ax-ease-standard),
-    border-color var(--ax-dur-base) var(--ax-ease-standard),
-    scale var(--ax-press-dur) var(--ax-ease-spring);
-}
-.ls-theme:active {
-  scale: var(--ax-press-scale);
-}
-.ls-theme:disabled {
-  cursor: default;
-}
-.ls-theme__bar {
-  flex: none;
-  /* 未选竖条实测约 4×25 灰 */
-  width: 4px;
-  height: 25px;
-  border-radius: var(--ax-radius-pill);
-  background: var(--ax-s-border);
-  transition:
-    width var(--ax-dur-base) var(--ax-ease-standard),
-    height var(--ax-dur-base) var(--ax-ease-standard),
-    background-color var(--ax-dur-base) var(--ax-ease-standard);
-}
-.ls-theme__check {
-  margin-left: auto;
-  flex: none;
-  color: var(--ax-s-text);
-}
-.ls-theme__title {
-  font-size: 17px;
-  font-weight: var(--ax-fw-medium);
-  transition: font-weight var(--ax-dur-base) var(--ax-ease-standard);
-}
-.ls-theme--on {
-  background: var(--ax-s-panel-bg);
-  border-color: var(--ax-s-border);
-  box-shadow: var(--ax-s-shadow-pill);
-}
-.ls-theme--on .ls-theme__bar {
-  /* 选中竖条实测约 10×36 黑色全圆角胶囊 */
-  width: 10px;
-  height: 36px;
-  background: var(--ax-s-text);
-}
-.ls-theme--on .ls-theme__title {
-  font-weight: var(--ax-fw-bold);
 }
 
 /* ---------- 集合行 ---------- */
@@ -642,9 +534,6 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
 /* 保存中不再置灰开关：连续操作走串行队列，界面保持可点 */
 
 @media (prefers-reduced-motion: reduce) {
-  .ls-theme,
-  .ls-theme__bar,
-  .ls-theme__title,
   .ls-move,
   .ls-switch::before,
   .ls-switch::after {

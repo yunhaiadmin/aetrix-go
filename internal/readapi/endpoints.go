@@ -101,17 +101,16 @@ func (s *Server) handleViews(w http.ResponseWriter, r *http.Request, params map[
 		}
 		visible = append(visible, viewLib{lib: lib, isVirtual: isVirtual, isDynamic: isDynamic})
 	}
-	// 媒体库设置（library_settings.go）：生效排序对全部
-	// Views 出口统一应用——用户存了 sort 的库按用户 sort
-	// 在前、没存的按默认序跟随（片库索引页、第三方客户端
-	// 同一出口同序）。主题过滤与隐藏仍只在请求显式 opt-in
-	// （ApplyLibrarySettings=true，首页片库行专用）时应用，
-	// 语义与合并前一致。
-	uo := s.loadUserLibOrder(ctx, user, libs)
-	visible = orderViewLibsByUser(visible, uo)
-	if truthy(qget(r, "ApplyLibrarySettings")) {
-		visible = applyUserLibrarySettings(visible, uo)
+	// 媒体库设置（library_settings.go）：生效排序与隐藏过滤
+	// 对全部 Views 出口统一应用——用户存了 sort 的库按用户
+	// sort 在前、没存的按默认序跟随；隐藏的库全出口过滤
+	// （2026-12-15 扩到第三方客户端），管理员豁免恒全显。
+	// 旧参数 ApplyLibrarySettings 不再需要、带了也忽略。
+	uo := s.loadUserLibOrder(ctx, user)
+	if !user.IsStaff {
+		visible = filterHiddenViewLibs(visible, uo)
 	}
+	visible = orderViewLibsByUser(visible, uo)
 	type viewFacet struct {
 		coverTag      string
 		imageTags     M
