@@ -81,6 +81,9 @@ type Server struct {
 	// （items_projection_shadow.go）：满即丢弃采样，
 	// 对拍绝不给主链路添堵。
 	msShadowSem chan struct{}
+	// msShadowStatsReady 标记对拍聚合表已建（懒建一次，
+	// 发版重建不抹样本，见 items_projection_shadow.go）。
+	msShadowStatsReady atomic.Bool
 	// 繁简转换（OpenCC 口径，internal/zhconv 内嵌映射表；
 	// 原 gocc 装配/失败恒等的退化路径已随依赖剥离删除）。
 	toSimplified  func(string) string

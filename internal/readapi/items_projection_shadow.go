@@ -425,5 +425,56 @@ func (s *Server) maybeShadowMovieSeries(ctx context.Context, shape msShadowShape
 		} else {
 			s.log.Info("items projection shadow", args...)
 		}
+		s.recordShadowStats(cctx, p.variant, res)
 	}()
 }
+
+// recordShadowStats 把对拍结论聚合落库（variant×gate×match
+// 一行计数＋首末时刻＋最近一次规模/首差下标）。容器日志随
+// 发版重建清空，C2 判据（24h＋≥1000 采样＋0 差异）不能只
+// 靠日志攒——2026-12-15 查数时 step98→110 多次重建把 27
+// 小时样本抹到只剩当前容器 15 分钟 10 条，故落库持久化。
+// 失败只记日志，绝不影响主链路（本函数本就在异步 goroutine）。
+func (s *Server) recordShadowStats(ctx context.Context, variant string, res msShadowResult) {
+	if !s.msShadowStatsReady.Load() {
+		if _, err := s.store.pool.Exec(ctx, msShadowStatsDDL); err != nil {
+			s.log.Warn("items projection shadow stats ddl", "err", err.Error())
+			return
+		}
+		s.msShadowStatsReady.Store(true)
+	}
+	_, err := s.store.pool.Exec(ctx,
+		`INSERT INTO emby_ms_projection_shadow_stats
+		   (variant, gate, match, samples, first_at, last_at,
+		    last_live_n, last_proj_n, last_first_diff, last_live_id, last_proj_id)
+		 VALUES ($1,$2,$3,1,now(),now(),$4,$5,$6,$7,$8)
+		 ON CONFLICT (variant, gate, match) DO UPDATE SET
+		   samples = emby_ms_projection_shadow_stats.samples + 1,
+		   last_at = now(),
+		   last_live_n = EXCLUDED.last_live_n,
+		   last_proj_n = EXCLUDED.last_proj_n,
+		   last_first_diff = EXCLUDED.last_first_diff,
+		   last_live_id = EXCLUDED.last_live_id,
+		   last_proj_id = EXCLUDED.last_proj_id`,
+		variant, res.Gate, res.Match, res.LiveN, res.ProjN,
+		res.FirstDiff, res.LiveID, res.ProjID)
+	if err != nil {
+		s.log.Warn("items projection shadow stats", "err", err.Error())
+	}
+}
+
+const msShadowStatsDDL = `
+CREATE TABLE IF NOT EXISTS emby_ms_projection_shadow_stats (
+	variant text NOT NULL,
+	gate text NOT NULL DEFAULT '',
+	match boolean NOT NULL DEFAULT false,
+	samples bigint NOT NULL DEFAULT 0,
+	first_at timestamptz NOT NULL DEFAULT now(),
+	last_at timestamptz NOT NULL DEFAULT now(),
+	last_live_n bigint NOT NULL DEFAULT 0,
+	last_proj_n bigint NOT NULL DEFAULT 0,
+	last_first_diff bigint NOT NULL DEFAULT -1,
+	last_live_id bigint NOT NULL DEFAULT 0,
+	last_proj_id bigint NOT NULL DEFAULT 0,
+	PRIMARY KEY (variant, gate, match)
+)`
