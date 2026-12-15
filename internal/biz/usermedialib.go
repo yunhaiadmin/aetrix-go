@@ -999,7 +999,6 @@ func (s *Server) ensureSections(ctx context.Context) ([]*homeSectionRow, error) 
 		key, title, provider string
 		position             int64
 	}{
-		{"continue_watching", "继续观看", "resume", 0},
 		{"recently_updated", "最近更新", "recently_added", 1},
 	}
 	for _, seed := range seeds {
@@ -1029,6 +1028,12 @@ func (s *Server) ensureSections(ctx context.Context) ([]*homeSectionRow, error) 
 			return nil, err
 		}
 		sec.Provider = strPtrVal(provider)
+		// 存量 continue_watching 行不再供数：首页继续观看行走
+		// 独立 resume 口径，此分区在设置与首页都没有消费者
+		// （2026-12-15 盘点删除），DB 旧行留着也不出参。
+		if sec.Key == "continue_watching" {
+			continue
+		}
 		out = append(out, sec)
 	}
 	return out, rows2.Err()
@@ -1102,14 +1107,6 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 	for _, sec := range sections {
 		items := []any{}
 		switch sec.Key {
-		case "continue_watching":
-			resume, err := s.resumeItems(ctx, user, 12)
-			if err != nil {
-				s.logReqError(r, "home sections resume failed", err)
-				writeInternalError(w, "home_sections_resume_failed")
-				return
-			}
-			items = resume
 		case "recently_updated":
 			recent, err := s.recentlyUpdatedItems(ctx, 20)
 			if err != nil {

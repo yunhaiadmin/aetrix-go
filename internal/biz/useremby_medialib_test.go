@@ -417,7 +417,8 @@ func TestHomeSectionsShapeAndResume(t *testing.T) {
 		}
 	}
 	h := s.Handler()
-	// 首页分区：两区种子 + 最近更新含电影与剧集。
+	// 首页分区：只剩最近更新一区（继续观看走独立 resume
+	// 端点，见下），含电影与剧集。
 	rec := doUserReq(h, "GET", "/api/user/media-library/home/sections", token, "")
 	if rec.Code != 200 {
 		t.Fatalf("sections = %d %s", rec.Code, rec.Body.String())
@@ -432,23 +433,22 @@ func TestHomeSectionsShapeAndResume(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &sections); err != nil {
 		t.Fatal(err)
 	}
-	if len(sections.Sections) != 2 || sections.Sections[0].Key != "continue_watching" ||
-		sections.Sections[1].Key != "recently_updated" {
+	if len(sections.Sections) != 1 || sections.Sections[0].Key != "recently_updated" {
 		t.Fatalf("sections shape = %s", rec.Body.String())
 	}
-	if len(sections.Sections[1].Items) != 2 {
+	if len(sections.Sections[0].Items) != 2 {
 		t.Fatalf("recently_updated items = %s", rec.Body.String())
 	}
 	var recentItem struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(sections.Sections[1].Items[0], &recentItem); err != nil || recentItem.ID == 0 {
-		t.Fatalf("recently_updated item shape = %s", sections.Sections[1].Items[0])
+	if err := json.Unmarshal(sections.Sections[0].Items[0], &recentItem); err != nil || recentItem.ID == 0 {
+		t.Fatalf("recently_updated item shape = %s", sections.Sections[0].Items[0])
 	}
 	/* P4：电影行的类型/评分/总时长必须下发（前端「年份 · 类型 · 评分 · 时长」用） */
 	foundMovie := false
-	for _, raw := range sections.Sections[1].Items {
+	for _, raw := range sections.Sections[0].Items {
 		var it struct {
 			ID              int64    `json:"id"`
 			Genres          []string `json:"genres"`

@@ -107,9 +107,9 @@ func entryKeys(out settingsLibResp) string {
 	return strings.Join(keys, ",")
 }
 
-// 默认（film）：合并清单 = 两分区＋影视类片库（22、24），
-// kind 与默认 sort（合并序号）正确；切 anime 只剩通用分区＋
-// 动漫类片库（21、23）。
+// 默认（film）：合并清单 = recently_updated 分区＋影视类片库
+// （22、24），kind 与默认 sort（合并序号）正确；切 anime
+// 只剩通用分区＋动漫类片库（21、23）。
 func TestLibrarySettingsMergedDefaultAndThemeFilter(t *testing.T) {
 	pool := librarySettingsLibPool(t)
 	s, token := userEmbyServer(t, pool)
@@ -118,21 +118,21 @@ func TestLibrarySettingsMergedDefaultAndThemeFilter(t *testing.T) {
 	if out.DefaultTheme != "film" {
 		t.Fatalf("default_theme = %q", out.DefaultTheme)
 	}
-	want := "continue_watching,recently_updated,library:22,library:24"
+	want := "recently_updated,library:22,library:24"
 	if got := entryKeys(out); got != want {
 		t.Fatalf("film merged = %s, want %s", got, want)
 	}
 	for i, e := range out.Sections {
 		wantKind := "section"
-		if i >= 2 {
+		if i >= 1 {
 			wantKind = "library"
 		}
 		if e.Kind != wantKind || !e.Visible || e.Sort != int64(i) {
 			t.Fatalf("entry[%d] = %+v", i, e)
 		}
 	}
-	if out.Sections[2].Title != "国产剧" || out.Sections[3].Title != "高分电影" {
-		t.Fatalf("library titles = %+v", out.Sections[2:])
+	if out.Sections[1].Title != "国产剧" || out.Sections[2].Title != "高分电影" {
+		t.Fatalf("library titles = %+v", out.Sections[1:])
 	}
 
 	rec := doUserReq(s.Handler(), "PUT", "/api/user/media-library/settings", token,
@@ -141,12 +141,12 @@ func TestLibrarySettingsMergedDefaultAndThemeFilter(t *testing.T) {
 		t.Fatalf("PUT anime = %d %s", rec.Code, rec.Body.String())
 	}
 	out = getSettingsLib(t, s, token)
-	want = "continue_watching,recently_updated,library:21,library:23"
+	want = "recently_updated,library:21,library:23"
 	if got := entryKeys(out); got != want {
 		t.Fatalf("anime merged = %s, want %s", got, want)
 	}
-	if out.Sections[2].Title != "动漫" || out.Sections[3].Title != "动画电影" {
-		t.Fatalf("anime library titles = %+v", out.Sections[2:])
+	if out.Sections[1].Title != "动漫" || out.Sections[2].Title != "动画电影" {
+		t.Fatalf("anime library titles = %+v", out.Sections[1:])
 	}
 }
 
@@ -163,10 +163,10 @@ func TestLibrarySettingsPutLibraryPrefs(t *testing.T) {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body.String())
 	}
 	out := getSettingsLib(t, s, token)
-	// 有效序：library:24(sort 0) 与 continue_watching(默认 0)
-	// 同分时按合并序号——分区在前；recently_updated 默认 1；
-	// library:22 隐藏但仍在设置清单里（sort 9 殿后）。
-	want := "continue_watching,library:24,recently_updated,library:22"
+	// 有效序：library:24(sort 0) 与 recently_updated(默认 0)
+	// 同分时按合并序号——分区在前；library:22 隐藏但仍在
+	// 设置清单里（sort 9 殿后）。
+	want := "recently_updated,library:24,library:22"
 	if got := entryKeys(out); got != want {
 		t.Fatalf("merged after PUT = %s, want %s", got, want)
 	}
@@ -204,8 +204,9 @@ func TestLibrarySettingsPutInvalidLibraryKeys(t *testing.T) {
 	}
 }
 
-// 老设置行（只有 #111 时期的分区条目）：读回时片库默认全显、
-// 按默认序排在分区之后，分区已存设置照常生效。
+// 老设置行（只有 #111 时期的分区条目、含已删的
+// continue_watching）：读回时已删分区被过滤不出参，片库
+// 默认全显、按默认序排在分区之后，分区已存设置照常生效。
 func TestLibrarySettingsOldRowLibrariesDefault(t *testing.T) {
 	pool := librarySettingsLibPool(t)
 	s, token := userEmbyServer(t, pool)
@@ -219,15 +220,16 @@ func TestLibrarySettingsOldRowLibrariesDefault(t *testing.T) {
 		t.Fatalf("insert old row: %v", err)
 	}
 	out := getSettingsLib(t, s, token)
-	want := "continue_watching,recently_updated,library:22,library:24"
+	want := "recently_updated,library:22,library:24"
 	if got := entryKeys(out); got != want {
 		t.Fatalf("old row merged = %s, want %s", got, want)
 	}
-	if out.Sections[0].Visible {
+	// recently_updated 的已存设置（可见、sort 1）照常生效。
+	if !out.Sections[0].Visible || out.Sections[0].Sort != 1 {
 		t.Fatalf("old section pref lost: %+v", out.Sections[0])
 	}
-	for i, e := range out.Sections[2:] {
-		if e.Kind != "library" || !e.Visible || e.Sort != int64(i+2) {
+	for i, e := range out.Sections[1:] {
+		if e.Kind != "library" || !e.Visible || e.Sort != int64(i+1) {
 			t.Fatalf("old row library entry = %+v", e)
 		}
 	}

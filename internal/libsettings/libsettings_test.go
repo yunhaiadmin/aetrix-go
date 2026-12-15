@@ -61,9 +61,13 @@ func TestSortCanonical(t *testing.T) {
 
 // 纯逻辑：分区主题归属与有效设置取值。
 func TestSectionInThemeAndEffectivePref(t *testing.T) {
-	if !SectionInTheme("continue_watching", "anime") ||
+	if !SectionInTheme("recently_updated", "anime") ||
 		!SectionInTheme("recently_updated", "film") {
 		t.Fatal("generic sections belong to both themes")
+	}
+	// continue_watching 已删（2026-12-15 盘点）：不再是通用分区
+	if SectionInTheme("continue_watching", "anime") {
+		t.Fatal("continue_watching must not be a generic section anymore")
 	}
 	if SectionInTheme("some_custom_section", "anime") ||
 		!SectionInTheme("some_custom_section", "film") {

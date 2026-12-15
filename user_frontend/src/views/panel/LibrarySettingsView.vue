@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
  * 媒体库设置（/library/settings，学习规格）
- * 两区块：①默认主题——主题逐行，选中态为大圆角卡（粗竖条＋粗标题）、
- * 未选态为裸行（细竖线＋常规字重），点卡即切换并保存，下方集合清单
- * 随主题换；②集合——当前主题的分区与片库合并清单（统一 sort 混排，
- * 同一种行形态：显隐开关＋上移/下移；片库行仅在标题后带一个极小的
- * 「片库」字样区分），每次变更即保存。数据走 /api/user/media-library/settings
+ * 三区块：①默认主题——主题逐行，选中态为大圆角卡（粗竖条＋粗标题）、
+ * 未选态为裸行（细竖线＋常规字重），点卡即切换并保存，下方清单
+ * 随主题换；②首页分区——只有显隐开关（分区在首页的位置固定，
+ * 不给假排序）；③片库——显隐开关＋拖拽/上下钮排序。每次变更即保存。
+ * （2026-12-15 功能盘点：删「继续观看」假开关——首页该行独立供数、
+ * 设置从无消费者；分区与片库拆组，混排 sort 不再冒充可跨组排序。）数据走 /api/user/media-library/settings
  * （GET 读整包、PUT 存整包并回最新完整结果，以回包为准回填）。
  * 保存失败：回滚到上次已确认状态并弹错提示，不静默吞。
  * 数值口径：时长/缓动走 --ax-dur-* / --ax-ease-*、按压 --ax-press-*；
@@ -44,6 +45,10 @@ const confirmed = ref<LibrarySettings | null>(null)
 
 const themes = computed(() => settings.value?.themes ?? [])
 const sections = computed(() => settings.value?.sections ?? [])
+/** 首页分区（kind=section）：位置在首页固定，只管显隐 */
+const homeSections = computed(() => sections.value.filter((s) => s.kind === 'section'))
+/** 片库（kind=library）：显隐＋排序，排序只在片库之间生效 */
+const libraries = computed(() => sections.value.filter((s) => s.kind === 'library'))
 const defaultTheme = computed(() => settings.value?.default_theme ?? '')
 
 function errText(err: unknown): string {
@@ -55,7 +60,12 @@ function errText(err: unknown): string {
 
 function adopt(data: LibrarySettings) {
   const sorted = [...data.sections].sort((a, b) => a.sort - b.sort)
-  settings.value = { ...data, sections: sorted }
+  // 分组呈现：分区在前、片库在后（组内保持 sort 序），保存时同序回传
+  const grouped = [
+    ...sorted.filter((s) => s.kind === 'section'),
+    ...sorted.filter((s) => s.kind === 'library'),
+  ]
+  settings.value = { ...data, sections: grouped }
   confirmed.value = JSON.parse(JSON.stringify(settings.value)) as LibrarySettings
 }
 
@@ -144,14 +154,20 @@ function toggleSection(section: LibrarySettingsSection) {
   void persist()
 }
 
+/** 片库重排后与分区拼回整包（分区恒在前） */
+function setLibraries(list: LibrarySettingsSection[]) {
+  if (!settings.value) return
+  settings.value = { ...settings.value, sections: [...homeSections.value, ...list] }
+}
+
 function moveSection(section: LibrarySettingsSection, dir: -1 | 1) {
   if (!settings.value) return
-  const list = [...settings.value.sections]
+  const list = [...libraries.value]
   const idx = list.findIndex((s) => s.key === section.key)
   const next = idx + dir
   if (idx < 0 || next < 0 || next >= list.length) return
   ;[list[idx], list[next]] = [list[next], list[idx]]
-  settings.value = { ...settings.value, sections: list }
+  setLibraries(list)
   void persist()
 }
 
@@ -181,7 +197,7 @@ function onDragMove(event: PointerEvent) {
   dragDy.value = dy
   const offset = Math.round(dy / dragRowH)
   dragTarget.value = Math.min(
-    settings.value.sections.length - 1,
+    libraries.value.length - 1,
     Math.max(0, dragFrom + offset),
   )
 }
@@ -195,10 +211,10 @@ function onDragEnd() {
   dragTarget.value = -1
   dragFrom = -1
   if (to < 0 || to === from) return
-  const list = [...settings.value.sections]
+  const list = [...libraries.value]
   const [moved] = list.splice(from, 1)
   list.splice(to, 0, moved)
-  settings.value = { ...settings.value, sections: list }
+  setLibraries(list)
   void persist()
 }
 
@@ -253,16 +269,46 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
           <p v-else class="ls-empty">暂无可设置的主题</p>
         </section>
 
-        <!-- 集合：分区与片库的合并清单 -->
-        <section class="ls-group">
+        <!-- 首页分区：位置固定，只管显隐 -->
+        <section v-if="homeSections.length" class="ls-group">
           <div class="ls-ghead">
-            <h2 class="ls-gtitle">集合</h2>
+            <h2 class="ls-gtitle">首页分区</h2>
             <span class="ls-saved" :class="{ 'is-show': savedFlash }" aria-live="polite">已保存</span>
           </div>
-          <p class="ls-note">关掉的只是不在首页出现，片库本身还在。拖把手或用上下钮调整顺序。</p>
-          <div v-if="sections.length" class="ls-sections" :class="{ 'is-dragging': dragKey }">
+          <p class="ls-note">关掉的只是不在首页出现，内容本身还在。</p>
+          <div class="ls-sections">
             <div
-              v-for="(section, idx) in sections"
+              v-for="section in homeSections"
+              :key="section.key"
+              class="ls-row"
+              :class="{ 'is-hidden': !section.visible }"
+            >
+              <span class="ls-row__name">
+                <span class="ls-row__title">{{ section.title }}</span>
+              </span>
+              <button
+                type="button"
+                class="ls-switch"
+                :class="{ 'is-on': section.visible }"
+                role="switch"
+                :aria-checked="section.visible"
+                :aria-label="section.title"
+                @click="toggleSection(section)"
+              ></button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 片库：显隐＋排序（排序只在片库之间生效，含第三方客户端） -->
+        <section class="ls-group">
+          <div class="ls-ghead">
+            <h2 class="ls-gtitle">片库</h2>
+            <span v-if="!homeSections.length" class="ls-saved" :class="{ 'is-show': savedFlash }" aria-live="polite">已保存</span>
+          </div>
+          <p class="ls-note">关掉的只是不在首页出现，片库本身还在。拖把手或用上下钮调整顺序。</p>
+          <div v-if="libraries.length" class="ls-sections" :class="{ 'is-dragging': dragKey }">
+            <div
+              v-for="(section, idx) in libraries"
               :key="section.key"
               class="ls-row"
               :class="{ 'is-hidden': !section.visible, 'is-drag': section.key === dragKey }"
@@ -280,7 +326,6 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
               </span>
               <span class="ls-row__name">
                 <span class="ls-row__title">{{ section.title }}</span>
-                <span v-if="section.kind === 'library'" class="ls-row__kind">片库</span>
               </span>
               <span class="ls-row__moves">
                 <button
@@ -295,7 +340,7 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
                 <button
                   type="button"
                   class="ls-move"
-                  :disabled="idx === sections.length - 1"
+                  :disabled="idx === libraries.length - 1"
                   :aria-label="`下移 ${section.title}`"
                   @click="moveSection(section, 1)"
                 >
@@ -313,7 +358,7 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
               ></button>
             </div>
           </div>
-          <p v-else class="ls-empty">当前主题下暂无集合</p>
+          <p v-else class="ls-empty">当前主题下暂无片库</p>
         </section>
       </template>
     </div>
@@ -496,8 +541,7 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
-.ls-row.is-hidden .ls-row__title,
-.ls-row.is-hidden .ls-row__kind {
+.ls-row.is-hidden .ls-row__title {
   color: var(--ax-s-text-2);
 }
 .ls-row + .ls-row {
@@ -523,12 +567,6 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-/* 片库行的小字样标记：只用既有弱文字令牌，不造徽章 */
-.ls-row__kind {
-  flex: none;
-  font-size: 12px;
-  color: var(--ax-s-text-2);
 }
 .ls-row__moves {
   display: flex;
