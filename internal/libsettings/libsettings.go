@@ -115,12 +115,12 @@ func EffectivePref(prefs []Pref, key string, defaultSort int64) (bool, int64) {
 
 // ---- 分区主题归属 ----
 
-// genericSectionKeys 是与来源库无关的通用分区：继续观看的供数是
-// 用户本人的 resume、最近更新的供数跨全部 enabled 库，两者都
-// 不绑定某个来源库，故两套主题都包含。
+// genericSectionKeys 是与来源库无关的通用分区：最近更新的供数
+// 跨全部 enabled 库，不绑定某个来源库，故两套主题都包含。
+// （继续观看行由首页独立供数、不进设置清单，2026-12-15 盘点
+// 删除：设置里的开关/排序对它从来没有消费者。）
 var genericSectionKeys = map[string]bool{
-	"continue_watching": true,
-	"recently_updated":  true,
+	"recently_updated": true,
 }
 
 // SectionInTheme 判断分区（按 key）是否属于某主题：通用分区两套

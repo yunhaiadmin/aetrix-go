@@ -574,8 +574,8 @@ export interface RecentAddedItem {
   date_added?: string | null
 }
 
-/** 首页分区（/api/user/media-library/home/sections）：每分区保持各自供数形态，
-    按 key 区分（continue_watching 是续看形，recently_updated 是条目形）。 */
+/** 首页分区（/api/user/media-library/home/sections）：条目形分区
+    （recently_updated）；继续观看行走独立 resume 口径，不在此列。 */
 export interface HomeSection {
   key: string
   title: string
@@ -597,7 +597,7 @@ export interface LibrarySettingsTheme {
 
 /** 媒体库设置 · 清单行：kind 区分分区（section）与片库（library，
     library 行 key 为 "library:<id>"、title 为库名）；visible 显隐，
-    sort 排序权重（分区与片库统一混排，升序展示） */
+    sort 排序权重（升序展示；分区固定在片库之前，只有片库之间可排序） */
 export interface LibrarySettingsSection {
   key: string
   kind: 'section' | 'library'

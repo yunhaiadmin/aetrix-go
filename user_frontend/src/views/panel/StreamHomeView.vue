@@ -390,7 +390,6 @@ const brokenNextUpThumbs = ref(new Set<string>())
 function applySections(res: { sections: HomeSection[] } | undefined) {
   const out: RowEntry[] = []
   for (const sec of res?.sections || []) {
-    if (sec.key === 'continue_watching') continue
     const items = (sec.items || []) as Array<{
       guid?: string
       id?: number | string
