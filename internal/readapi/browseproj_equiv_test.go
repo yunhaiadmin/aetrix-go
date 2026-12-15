@@ -163,15 +163,14 @@ func liveIDs(t *testing.T, srv *Server, rows []equivRow, libID int64, gate bool)
 		}
 		lib := r.lib
 		cands = append(cands, &candRow{
-			ID:              r.id,
-			LibraryID:       &lib,
-			ItemType:        r.typ,
-			Name:            &r.name,
-			ProductionYear:  r.year,
-			TmdbID:          r.tmdb,
-			PosterPath:      r.poster,
-			PrimaryImageURL: nil,
-			HasOverview:     r.overview != nil && strings.TrimSpace(*r.overview) != "",
+			ID:             r.id,
+			LibraryID:      &lib,
+			ItemType:       r.typ,
+			Name:           &r.name,
+			ProductionYear: r.year,
+			TmdbID:         r.tmdb,
+			HasPoster:      r.poster != nil && *r.poster != "",
+			HasOverview:    r.overview != nil && strings.TrimSpace(*r.overview) != "",
 		})
 	}
 	got, err := srv.dedupPrimaryIDs(context.Background(), cands)

@@ -128,6 +128,15 @@ type dtoCtx struct {
 	pageIDs    map[int64]bool
 	relations  map[int64]*Item // series/parent 关系行（软删口径同 ORM 钩子）
 	seriesName map[int64]string
+	// full DTO 批量预取缓存（prefetch_full.go）：nil = 未预取，
+	// 逐条旧路径；非 nil 时整页只读共享。
+	streams       map[int64][]*Stream
+	segments      map[int64][]*Segment
+	versionGroups map[int64][]*Item
+	signOnce      sync.Once
+	signVal       bool
+	segOnce       sync.Once
+	segVal        bool
 }
 
 func (s *Server) newDtoCtx(ctx context.Context, user *User) *dtoCtx {

@@ -138,10 +138,7 @@ func (dc *dtoCtx) fillFullDTO(dto M, it *Item, base, apiKey, authQs string) {
 		dto["MediaSourceCount"] = 1
 		if it.ItemType == "movie" || it.ItemType == "episode" {
 			if strVal(it.FilePath) != "" {
-				withSign := false
-				if dc.user != nil {
-					withSign = s.signAllowedForItem(dc.ctx, dc.user)
-				}
+				withSign := dc.signAllowed()
 				var uid int64
 				if dc.user != nil {
 					uid = dc.user.ID
@@ -446,6 +443,11 @@ func (dc *dtoCtx) alternateVersions(primaryID int64) []*Item {
 
 // versionGroupItems 对齐 _version_group_items。
 func (dc *dtoCtx) versionGroupItems(it *Item) []*Item {
+	if dc.versionGroups != nil {
+		if out, ok := dc.versionGroups[it.ID]; ok {
+			return out
+		}
+	}
 	if it.ItemType != "movie" && it.ItemType != "episode" {
 		return []*Item{it}
 	}

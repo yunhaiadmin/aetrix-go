@@ -162,6 +162,13 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 		fields[strings.ToLower(strings.TrimSpace(f))] = true
 	}
 	wantSources := fields["mediasources"]
+	if wantSources {
+		// full DTO 输入整页批量预取（逐集 N+1 是 p50 95ms 根因）。
+		if err := dc.prefetchFull(page); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	base := s.clientBaseURL(r)
 	apiKey := s.apiKeyFor(r)
 	out := make([]any, 0, len(page))

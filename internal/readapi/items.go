@@ -182,6 +182,9 @@ type itemsSegments struct {
 	// Recursive/ParentId 有无/各过滤维度有无，只记形态，不记
 	// 用户身份、不记具体参数值（见 itemsShape）。
 	Shape string
+	// CacheHit 普通分支去重结果缓存命中（candidate/dedup 段
+	// 为零不是真零成本，观测口径须区分）。
+	CacheHit bool
 }
 
 // logItemsSegments 打一行 H2 分段日志（合法 JSON，带 request_id）。
@@ -196,6 +199,9 @@ func (s *Server) logItemsSegments(ctx context.Context, seg itemsSegments) {
 	}
 	if seg.Shape != "" {
 		args = append(args, "shape", seg.Shape)
+	}
+	if seg.CacheHit {
+		args = append(args, "cache_hit", true)
 	}
 	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
 		args = append(args, "request_id", rid)
@@ -712,9 +718,12 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		case "CommunityRating":
 			orderCols = append(orderCols, dir("i.community_rating"))
 		case "DateLastContentAdded":
-			orderCols = append(orderCols, dir(`COALESCE(i.last_content_added_at,
-				(SELECT MAX(c.date_added) FROM emby_items c WHERE c.series_id = i.id AND c.deleted_at IS NULL),
-				i.date_added)`))
+			// 不带相关子查询兜底：COALESCE 里的子查询在 ORDER BY
+			// 排序键求值时逐行执行（生产实测 3257 行 1.3–1.9s，
+			// 子查询本身从不真正需要——last_content_added_at 由
+			// janitor 补齐/维护，生产非空率 99.99%，facetcover
+			// 同口径已是 COALESCE(last, date_added)）。
+			orderCols = append(orderCols, dir(`COALESCE(i.last_content_added_at, i.date_added)`))
 		}
 	}
 	if len(orderCols) == 0 {
@@ -1022,18 +1031,28 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	segStart := time.Now()
 	candT0 := time.Now()
 	orderCols = append(orderCols, "i.id ASC")
-	cands, err := s.store.queryCandRows(ctx,
-		"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
+	// 去重结果缓存（items_dedup_cache.go）：命中时 candidate/
+	// dedup 段计时自然趋零；未命中走原两段式并入缓存。
+	var candidateMs, dedupMs int64
+	candRows := 0
+	primaryIDs, cacheHit, err := s.cachedPrimaryIDs(ctx,
+		s.dedupCacheKey(from, orderCols, b.args),
+		func() ([]int64, error) {
+			cands, err := s.store.queryCandRows(ctx,
+				"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
+			if err != nil {
+				return nil, err
+			}
+			candidateMs = time.Since(candT0).Milliseconds()
+			candRows = len(cands)
+			dedupT0 := time.Now()
+			ids, err := s.dedupPrimaryIDs(ctx, cands)
+			dedupMs = time.Since(dedupT0).Milliseconds()
+			return ids, err
+		})
 	if err != nil {
 		return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 	}
-	candidateMs := time.Since(candT0).Milliseconds()
-	dedupT0 := time.Now()
-	primaryIDs, err := s.dedupPrimaryIDs(ctx, cands)
-	if err != nil {
-		return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
-	}
-	dedupMs := time.Since(dedupT0).Milliseconds()
 	var total int64
 	var hasMore *bool
 	var pageIDs []int64
@@ -1082,41 +1101,45 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	})
 	s.logItemsSegments(ctx, itemsSegments{
 		Branch:      "ordinary",
-		CandidateMs: candidateMs, CandidateRows: len(cands),
-		DedupMs: dedupMs, DedupIn: len(cands), DedupOut: len(primaryIDs),
+		CandidateMs: candidateMs, CandidateRows: candRows,
+		DedupMs: dedupMs, DedupIn: candRows, DedupOut: len(primaryIDs),
 		PageMs: time.Since(pageT0).Milliseconds(), PageRows: len(page),
 		TotalMs: time.Since(segStart).Milliseconds(),
-		Shape:   shape,
+		Shape:   shape, CacheHit: cacheHit,
 	})
 	// C1 影子对拍（只观测、不切读路径）：C 家族形态异步按
 	// 投影表复算代表序列与 live 逐字比对、只记日志；形态外
 	// 直接返回，响应恒为上方 live 结果。货架门有效模式与
 	// identity 子句挂载条件逐字一致（provider 等值过滤关门）。
 	hasAnyProv := strings.ToLower(qget(r, "HasAnyProviderId")) == "true"
-	s.maybeShadowMovieSeries(ctx, msShadowShape{
-		hasParent:     hasParent,
-		explicitTypes: explicitTypes,
-		mappedTypes:   mapTypes(includeTypes),
-		recursive:     recursive,
-		sortBy:        sortBy,
-		desc:          desc,
-		search:        search,
-		hasIDs:        len(ids) > 0,
-		facet: len(genreNames) > 0 || len(studioNames) > 0 || len(yearValues) > 0 ||
-			len(ratingValues) > 0 || len(tagNames) > 0,
-		exclude:    len(excludeTypes) > 0 && excludeTypes[0] != "",
-		scoped:     allowed != nil,
-		dynamic:    dynamicJoin != "" || dynamicRankOrder,
-		provider:   hasProv || hasAnyProv,
-		userFilter: len(filters) > 0,
-	}, msShadowParams{
-		userID:         user.ID,
-		filters:        filters,
-		prov:           provList,
-		hasAnyProvider: hasAnyProv,
-		shelfEffective: s.gateShelf && !hasProv,
-		liveIDs:        primaryIDs,
-	})
+	// 缓存命中时 live 序列可滞后 TTL，影子对拍会记假差异污染
+	// C1 切读门槛——命中跳过采样，只对新鲜重算采样。
+	if !cacheHit {
+		s.maybeShadowMovieSeries(ctx, msShadowShape{
+			hasParent:     hasParent,
+			explicitTypes: explicitTypes,
+			mappedTypes:   mapTypes(includeTypes),
+			recursive:     recursive,
+			sortBy:        sortBy,
+			desc:          desc,
+			search:        search,
+			hasIDs:        len(ids) > 0,
+			facet: len(genreNames) > 0 || len(studioNames) > 0 || len(yearValues) > 0 ||
+				len(ratingValues) > 0 || len(tagNames) > 0,
+			exclude:    len(excludeTypes) > 0 && excludeTypes[0] != "",
+			scoped:     allowed != nil,
+			dynamic:    dynamicJoin != "" || dynamicRankOrder,
+			provider:   hasProv || hasAnyProv,
+			userFilter: len(filters) > 0,
+		}, msShadowParams{
+			userID:         user.ID,
+			filters:        filters,
+			prov:           provList,
+			hasAnyProvider: hasAnyProv,
+			shelfEffective: s.gateShelf && !hasProv,
+			liveIDs:        primaryIDs,
+		})
+	}
 	return res, nil
 }
 
@@ -1165,17 +1188,53 @@ func (s *Server) fillListMediaSources(ctx context.Context, r *http.Request, user
 		return
 	}
 	base := s.clientBaseURL(r)
+	// 整页 guid 一条 ANY 回取条目（旧版逐条 itemByGUID），再整页
+	// 批量预取 full DTO 输入；预取失败降级逐条旧路径（缓存置空）。
+	guids := make([]string, 0, len(items))
+	for _, raw := range items {
+		if dto, _ := raw.(M); dto != nil {
+			if guid, _ := dto["Id"].(string); guid != "" {
+				guids = append(guids, guid)
+			}
+		}
+	}
+	byGUID := map[string]*Item{}
+	if len(guids) > 0 {
+		sql := `SELECT ` + itemCols + ` FROM emby_items WHERE guid = ANY($1)`
+		if s.softDelete {
+			sql += ` AND deleted_at IS NULL`
+		}
+		if rows, err := s.store.queryItems(ctx, sql, guids); err == nil {
+			for _, it := range rows {
+				byGUID[it.GUID] = it
+			}
+		}
+	}
+	var pageItems []*Item
+	for _, raw := range items {
+		dto, _ := raw.(M)
+		if dto == nil {
+			continue
+		}
+		guid, _ := dto["Id"].(string)
+		if it := byGUID[guid]; it != nil && (it.ItemType == "movie" || it.ItemType == "episode") {
+			pageItems = append(pageItems, it)
+		}
+	}
+	if err := dc.prefetchFull(pageItems); err != nil {
+		dc.streams, dc.segments, dc.versionGroups = nil, nil, nil
+	}
 	// 逐条补齐互相独立（每条只写自己的 dto；dc 的懒加载关系写
-	// 入已由 relMu 串行化），有界并发扇出（规格 §20.1）。单条
-	// 失败口径与串行版一致：跳过该条、不影响整页。
+	// 入已由 relMu 串行化、批量缓存只读），有界并发扇出
+	// （规格 §20.1）。单条失败口径与串行版一致：跳过该条。
 	parallelFor(len(items), 8, func(i int) {
 		dto, _ := items[i].(M)
 		if dto == nil {
 			return
 		}
 		guid, _ := dto["Id"].(string)
-		it, err := s.store.itemByGUID(ctx, guid, true)
-		if err != nil || it == nil {
+		it := byGUID[guid]
+		if it == nil {
 			return
 		}
 		if it.ItemType != "movie" && it.ItemType != "episode" {
