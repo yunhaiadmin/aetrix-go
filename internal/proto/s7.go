@@ -62,6 +62,8 @@ type s7Fields struct {
 
 	playEvents    chan playStartEvent
 	playEventsOn  bool
+	playMu        sync.Mutex
+	playLast      map[string]time.Time
 	watchEvents   chan watchEvent
 	watchEventsOn bool
 	watchMu       sync.Mutex
@@ -82,6 +84,7 @@ func (s *Server) initS7Fields() {
 		rangeLimiter:       newRangeLimiter(),
 		paceMem:            newPaceMemoryStore(),
 		playEvents:         make(chan playStartEvent, 2048),
+		playLast:           map[string]time.Time{},
 		watchEvents:        make(chan watchEvent, 1024),
 		watchLast:          map[string]time.Time{},
 		trafficPending:     map[trafficKey]*trafficCell{},

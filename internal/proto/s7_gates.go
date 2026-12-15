@@ -804,12 +804,48 @@ type playStartEvent struct {
 	TotalMs   *int
 }
 
+// playStartThrottleWindow 起播事件去重窗口（L-088）：分段取流
+// 客户端约 2 秒一个 Range 请求、一场播放数千行。60 秒同键只记
+// 一次后，一场 2 小时电影约 120 行；消费方口径：census 计数
+// 回到「起播」语义，RecentPlayStarts 闲置闸（5 分钟计数）
+// 单会话贡献 5、预存闸阈值 5 仍触发，缺集闸阈值 30 需约
+// 6 路并发会话才触发（单人观看不再长期挡住缺集核算）。
+const playStartThrottleWindow = 60 * time.Second
+
 // notePlayStartSafe 对齐 _note_play_start_safe：从条目推导源维度后入队。
+// L-088 起加节流：键 (user,item,method,variant,result,error_kind)
+// 窗口内只记一次，流量计量走独立链路不受影响。
 func (s *Server) notePlayStartSafe(it *readapi.Item, ev playStartEvent) {
 	defer func() { _ = recover() }()
 	if !s.s7.playEventsOn {
 		return
 	}
+	key := "|"
+	if ev.UserID != nil {
+		key = strconv.FormatInt(*ev.UserID, 10) + key
+	}
+	key += strconv.FormatInt(it.ID, 10) + "|" + ev.Method + "|" +
+		ev.Variant + "|" + ev.Result + "|" + ev.ErrorKind
+	now := time.Now()
+	st := s.s7
+	st.playMu.Lock()
+	if st.playLast == nil {
+		st.playLast = map[string]time.Time{}
+	}
+	if last, ok := st.playLast[key]; ok && now.Sub(last) < playStartThrottleWindow {
+		st.playMu.Unlock()
+		return
+	}
+	st.playLast[key] = now
+	if len(st.playLast) > 8192 {
+		cutoff := now.Add(-playStartThrottleWindow)
+		for k, v := range st.playLast {
+			if v.Before(cutoff) {
+				delete(st.playLast, k)
+			}
+		}
+	}
+	st.playMu.Unlock()
 	provider := "local"
 	var mountID *int64
 	if mid, _, ok := parseMountPath(derefStr(it.FilePath)); ok {
