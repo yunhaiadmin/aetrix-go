@@ -6,14 +6,6 @@
  */
 import api from '@/api'
 
-/** 播放路径（已废弃）：只有 'relay' */
-export type PlayLine = 'relay'
-
-/** 设置播放路径（已废弃）：空操作，永远返回 relay */
-export async function setPlayLine(_line: PlayLine): Promise<PlayLine> {
-  return 'relay'
-}
-
 /** 测速页网络信息（GET /api/user/network-info）：IP 已在服务端打码，
  * 地区/运营商推导不到时为 null（页面显示 --）。失败同样按 null 处理。 */
 export interface MyNetworkInfo {

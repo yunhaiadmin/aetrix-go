@@ -53,9 +53,6 @@ export function defaultChipText(value: any, options?: FilterOption[]): string {
   return option ? option.label : String(value)
 }
 
-export function defaultIsEmpty(value: any): boolean {
-  return value === '' || value == null || value === false
-}
 </script>
 
 <script setup lang="ts">
