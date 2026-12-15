@@ -9,13 +9,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// 本文件覆盖「媒体库设置」新功能：GET/PUT
+// 本文件覆盖「媒体库设置」：GET/PUT
 // /api/user/media-library/settings 与 home/sections 的设置应用。
 // 真库部分以 MB_TEST_DATABASE_URL 门控（未设 skip），与
 // useremby_medialib_test.go 同一 harness。
-// 非法输入口径（handler 注释同款，一律 400）：default_theme
-// 缺失/不在注册表、sections 含未知 key、含不属于该主题的 key、
-// key 重复、字段类型不符、body 非合法 JSON 对象。
+// 非法输入口径（handler 注释同款，一律 400）：sections 含未知
+// key、key 重复、字段类型不符、body 非合法 JSON 对象。
+// 默认主题已删（2026-12-15 用户拍板）：出参无
+// default_theme/themes，旧客户端带的主题字段忽略。
 
 func librarySettingsPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -31,13 +32,9 @@ func librarySettingsPool(t *testing.T) *pgxpool.Pool {
 }
 
 type settingsResp struct {
-	DefaultTheme string `json:"default_theme"`
-	Themes       []struct {
-		Key   string `json:"key"`
-		Title string `json:"title"`
-	} `json:"themes"`
 	Sections []struct {
 		Key     string `json:"key"`
+		Kind    string `json:"kind"`
 		Title   string `json:"title"`
 		Visible bool   `json:"visible"`
 		Sort    int64  `json:"sort"`
@@ -50,6 +47,10 @@ func getSettings(t *testing.T, s *Server, token string) settingsResp {
 	if rec.Code != 200 {
 		t.Fatalf("GET settings = %d %s", rec.Code, rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "default_theme") ||
+		strings.Contains(rec.Body.String(), "\"themes\"") {
+		t.Fatalf("GET settings still carries theme fields: %s", rec.Body.String())
+	}
 	var out settingsResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("GET settings decode: %v (%s)", err, rec.Body.String())
@@ -57,20 +58,13 @@ func getSettings(t *testing.T, s *Server, token string) settingsResp {
 	return out
 }
 
-// 无保存记录：默认主题 film、两主题齐、分区全显且默认序。
-// 设置清单的分区只剩 recently_updated（继续观看由首页独立
-// 供数、不进设置，2026-12-15 删除）。
+// 无保存记录：分区全显且默认序。设置清单的分区只剩
+// recently_updated（继续观看由首页独立供数、不进设置，
+// 2026-12-15 删除）。
 func TestLibrarySettingsGetDefault(t *testing.T) {
 	pool := librarySettingsPool(t)
 	s, token := userEmbyServer(t, pool)
 	out := getSettings(t, s, token)
-	if out.DefaultTheme != "film" {
-		t.Fatalf("default_theme = %q", out.DefaultTheme)
-	}
-	if len(out.Themes) != 2 || out.Themes[0].Key != "film" || out.Themes[0].Title != "影视" ||
-		out.Themes[1].Key != "anime" || out.Themes[1].Title != "动漫" {
-		t.Fatalf("themes = %+v", out.Themes)
-	}
 	if len(out.Sections) != 1 {
 		t.Fatalf("sections = %+v", out.Sections)
 	}
@@ -89,22 +83,21 @@ func TestLibrarySettingsRequireAuth(t *testing.T) {
 		t.Fatalf("unauthenticated GET settings = 200 %s", rec.Body.String())
 	}
 	rec = doUserReq(s.Handler(), "PUT", "/api/user/media-library/settings", "",
-		`{"default_theme":"film"}`)
+		`{"sections":[]}`)
 	if rec.Code == 200 {
 		t.Fatalf("unauthenticated PUT settings = 200 %s", rec.Body.String())
 	}
 }
 
 // 保存后读回：隐藏＋非默认 sort，PUT 出参与 GET 读回一致；
-// 只改主题时已存的分区设置保留。（单分区无从换序，换序由
-// 片库合并清单用例覆盖。）
+// 不带 sections 的 PUT 不改动；旧客户端带的 default_theme /
+// sections_theme 字段忽略、不报错。
 func TestLibrarySettingsPutAndReadBack(t *testing.T) {
 	pool := librarySettingsPool(t)
 	s, token := userEmbyServer(t, pool)
 	h := s.Handler()
 	rec := doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"film","sections":[
-			{"key":"recently_updated","visible":false,"sort":3}]}`)
+		`{"sections":[{"key":"recently_updated","visible":false,"sort":3}]}`)
 	if rec.Code != 200 {
 		t.Fatalf("PUT settings = %d %s", rec.Code, rec.Body.String())
 	}
@@ -117,34 +110,29 @@ func TestLibrarySettingsPutAndReadBack(t *testing.T) {
 		t.Fatalf("PUT out sections = %+v", putOut.Sections)
 	}
 	got := getSettings(t, s, token)
-	if got.DefaultTheme != "film" || len(got.Sections) != 1 ||
-		got.Sections[0].Key != "recently_updated" || got.Sections[0].Sort != 3 ||
-		got.Sections[0].Visible {
+	if len(got.Sections) != 1 || got.Sections[0].Key != "recently_updated" ||
+		got.Sections[0].Sort != 3 || got.Sections[0].Visible {
 		t.Fatalf("read back = %+v", got)
 	}
-	// 只改主题（不带 sections）：主题切换成功，分区回该主题默认。
-	rec = doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"anime"}`)
+	// 不带 sections：不改动、回当前清单。
+	rec = doUserReq(h, "PUT", "/api/user/media-library/settings", token, `{}`)
 	if rec.Code != 200 {
-		t.Fatalf("PUT theme only = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT empty = %d %s", rec.Code, rec.Body.String())
 	}
 	got = getSettings(t, s, token)
-	if got.DefaultTheme != "anime" {
-		t.Fatalf("after theme switch default_theme = %q", got.DefaultTheme)
+	if len(got.Sections) != 1 || got.Sections[0].Sort != 3 || got.Sections[0].Visible {
+		t.Fatalf("empty PUT changed prefs: %+v", got.Sections)
 	}
-	if len(got.Sections) != 1 || !got.Sections[0].Visible || got.Sections[0].Sort != 0 {
-		t.Fatalf("anime sections should default visible: %+v", got.Sections)
-	}
-	// 切回 film：先前存的 film 分区设置还在。
+	// 旧客户端主题字段忽略：带 default_theme 照常保存 sections。
 	rec = doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"film"}`)
+		`{"default_theme":"anime","sections_theme":"film","sections":[
+			{"key":"recently_updated","visible":true,"sort":7}]}`)
 	if rec.Code != 200 {
-		t.Fatalf("PUT back to film = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT legacy theme fields = %d %s", rec.Code, rec.Body.String())
 	}
 	got = getSettings(t, s, token)
-	if len(got.Sections) != 1 || got.Sections[0].Key != "recently_updated" ||
-		got.Sections[0].Visible || got.Sections[0].Sort != 3 {
-		t.Fatalf("film prefs lost after theme roundtrip: %+v", got.Sections)
+	if len(got.Sections) != 1 || !got.Sections[0].Visible || got.Sections[0].Sort != 7 {
+		t.Fatalf("legacy-field PUT read back = %+v", got.Sections)
 	}
 }
 
@@ -155,16 +143,13 @@ func TestLibrarySettingsPutInvalid(t *testing.T) {
 	s, token := userEmbyServer(t, pool)
 	h := s.Handler()
 	bodies := map[string]string{
-		"bad theme":          `{"default_theme":"kids"}`,
-		"missing theme":      `{"sections":[]}`,
-		"unknown key":        `{"default_theme":"film","sections":[{"key":"nope","visible":true,"sort":0}]}`,
-		"removed section":    `{"default_theme":"film","sections":[{"key":"continue_watching","visible":true,"sort":0}]}`,
-		"duplicate key":      `{"default_theme":"film","sections":[{"key":"recently_updated"},{"key":"recently_updated"}]}`,
-		"bad sections_theme": `{"default_theme":"anime","sections_theme":"kids","sections":[]}`,
-		"visible notbool":    `{"default_theme":"film","sections":[{"key":"recently_updated","visible":"yes"}]}`,
-		"sort notnumber":     `{"default_theme":"film","sections":[{"key":"recently_updated","sort":"1"}]}`,
-		"not json":           `{oops`,
-		"array body":         `[{"default_theme":"film"}]`,
+		"unknown key":     `{"sections":[{"key":"nope","visible":true,"sort":0}]}`,
+		"removed section": `{"sections":[{"key":"continue_watching","visible":true,"sort":0}]}`,
+		"duplicate key":   `{"sections":[{"key":"recently_updated"},{"key":"recently_updated"}]}`,
+		"visible notbool": `{"sections":[{"key":"recently_updated","visible":"yes"}]}`,
+		"sort notnumber":  `{"sections":[{"key":"recently_updated","sort":"1"}]}`,
+		"not json":        `{oops`,
+		"array body":      `[{"sections":[]}]`,
 	}
 	for name, body := range bodies {
 		rec := doUserReq(h, "PUT", "/api/user/media-library/settings", token, body)
@@ -182,57 +167,9 @@ func TestLibrarySettingsPutInvalid(t *testing.T) {
 	}
 }
 
-// 切主题 PUT：sections_theme=旧主题、default_theme=新主题 →
-// 旧主题设置被保存、回包是新主题的完整清单；切回旧主题能读回。
-func TestLibrarySettingsPutSectionsThemeSwitch(t *testing.T) {
-	pool := librarySettingsPool(t)
-	s, token := userEmbyServer(t, pool)
-	h := s.Handler()
-	// 在 film 下先存一版：最近更新隐藏。
-	rec := doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"film","sections":[
-			{"key":"recently_updated","visible":false,"sort":0}]}`)
-	if rec.Code != 200 {
-		t.Fatalf("PUT film prefs = %d %s", rec.Code, rec.Body.String())
-	}
-	// 切到 anime，同时回传 film 的新清单（最近更新恢复显示、
-	// sort 改 7 以区别于默认值）。
-	rec = doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"anime","sections_theme":"film","sections":[
-			{"key":"recently_updated","visible":true,"sort":7}]}`)
-	if rec.Code != 200 {
-		t.Fatalf("PUT switch = %d %s", rec.Code, rec.Body.String())
-	}
-	var out settingsResp
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	// 回包必须是新主题 anime 的完整清单（默认全显、canonical 序），
-	// 不是刚存的 film 清单。
-	if out.DefaultTheme != "anime" {
-		t.Fatalf("switch resp default_theme = %q", out.DefaultTheme)
-	}
-	if len(out.Sections) != 1 || out.Sections[0].Key != "recently_updated" ||
-		!out.Sections[0].Visible || out.Sections[0].Sort != 0 {
-		t.Fatalf("switch resp sections = %+v", out.Sections)
-	}
-	// 切回 film：读回的是 sections_theme 那批（最近更新可见、sort 7）。
-	rec = doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"film"}`)
-	if rec.Code != 200 {
-		t.Fatalf("PUT back = %d %s", rec.Code, rec.Body.String())
-	}
-	got := getSettings(t, s, token)
-	if got.DefaultTheme != "film" || len(got.Sections) != 1 ||
-		got.Sections[0].Key != "recently_updated" || got.Sections[0].Sort != 7 ||
-		!got.Sections[0].Visible {
-		t.Fatalf("film prefs after switch roundtrip = %+v", got)
-	}
-}
-
 // home/sections 应用设置：隐藏的分区不出；无设置记录的用户
 // 出参只剩 recently_updated（继续观看不在此端点、首页独立
-// 供数）。单分区无从验换序，换序由片库合并清单用例覆盖。
+// 供数）。
 func TestHomeSectionsApplyLibrarySettings(t *testing.T) {
 	pool := librarySettingsPool(t)
 	s, token := userEmbyServer(t, pool)
@@ -267,8 +204,7 @@ func TestHomeSectionsApplyLibrarySettings(t *testing.T) {
 	}
 	// 隐藏唯一分区：home/sections 出参为空。
 	rec := doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"film","sections":[
-			{"key":"recently_updated","visible":false,"sort":0}]}`)
+		`{"sections":[{"key":"recently_updated","visible":false,"sort":0}]}`)
 	if rec.Code != 200 {
 		t.Fatalf("PUT settings = %d %s", rec.Code, rec.Body.String())
 	}
@@ -277,8 +213,7 @@ func TestHomeSectionsApplyLibrarySettings(t *testing.T) {
 	}
 	// 恢复显示（非默认 sort）：分区回来。
 	rec = doUserReq(h, "PUT", "/api/user/media-library/settings", token,
-		`{"default_theme":"film","sections":[
-			{"key":"recently_updated","visible":true,"sort":2}]}`)
+		`{"sections":[{"key":"recently_updated","visible":true,"sort":2}]}`)
 	if rec.Code != 200 {
 		t.Fatalf("PUT reshow = %d %s", rec.Code, rec.Body.String())
 	}

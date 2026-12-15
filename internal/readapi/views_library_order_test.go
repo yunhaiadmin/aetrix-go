@@ -19,16 +19,13 @@ import (
 //   - 排序只有一处口径：用户存了 sort 的库按用户 sort 在前，
 //     没存的按默认序（sort_order→id，即原 L4 库设序冻结值）
 //     跟在后面；无设置用户整表默认序；
-//   - 该排序在不带 ApplyLibrarySettings 的普通 Views（片库
-//     索引页、第三方客户端同一出口）同样生效——本文件的主
-//     证据；
-//   - ApplyLibrarySettings 路径的主题过滤与隐藏语义不变，
-//     段内排序与全局生效排序同口径。
+//   - 该排序在普通 Views（片库索引页、第三方客户端同一
+//     出口）同样生效——本文件的主证据；
+//   - 隐藏过滤同为全出口（普通用户），与排序同口径。
 // 夹具与生产同形：15 个库，sort_order 按生产现行值
 // （17→1, 16→2, 15→3, 1→4, 2→5, 3→6, 4→7, 5→8, 6→9,
 // 7→10, 9→11, 10→12, 11→13, 12→14, 14→15），默认序即
-// [17 16 15 1 2 3 4 5 6 7 9 10 11 12 14]。库 1、11 内容
-// 全动画 → 动漫类，其余剧情 → 影视类。
+// [17 16 15 1 2 3 4 5 6 7 9 10 11 12 14]。
 
 var orderDefaultIDs = []int64{17, 16, 15, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14}
 
@@ -55,8 +52,8 @@ func viewsOrderServer(t *testing.T) (*Server, *pgxpool.Pool, map[int64]string) {
 	if _, err := pool.Exec(ctx, viewsSettingsSchema); err != nil {
 		t.Fatalf("schema: %v", err)
 	}
-	// staff 用户（可见范围不设限）：11 无设置、12 部分存序、
-	// 13 完整存序、14 opt-in 回归用。
+	// 普通用户：11 无设置、12 部分存序、13 完整存序、
+	// 14 隐藏＋存序回归用。
 	tokens := map[int64]string{}
 	for _, id := range []int64{11, 12, 13, 14} {
 		raw := "order-token-" + strconv.FormatInt(id, 10)
@@ -64,7 +61,7 @@ func viewsOrderServer(t *testing.T) (*Server, *pgxpool.Pool, map[int64]string) {
 		sum := sha256.Sum256([]byte(raw))
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO web_users (id, username, is_active, is_staff)
-			 VALUES ($1, $2, true, true)`, id, "orduser"+strconv.FormatInt(id, 10)); err != nil {
+			 VALUES ($1, $2, true, false)`, id, "orduser"+strconv.FormatInt(id, 10)); err != nil {
 			t.Fatalf("seed user: %v", err)
 		}
 		if _, err := pool.Exec(ctx,
@@ -73,9 +70,7 @@ func viewsOrderServer(t *testing.T) (*Server, *pgxpool.Pool, map[int64]string) {
 			t.Fatalf("seed token: %v", err)
 		}
 	}
-	// 15 个本地库（生产同形 sort_order）＋每库一条目供分类：
-	// 库 1、11 的条目挂「动画」facet（占比 1 → 动漫类），
-	// 其余挂「剧情」（→ 影视类）。
+	// 15 个本地库（生产同形 sort_order）＋每库一条目。
 	sortOf := map[int64]int64{}
 	for rank, id := range orderDefaultIDs {
 		sortOf[id] = int64(rank + 1)
@@ -125,17 +120,17 @@ func TestViewsLibraryOrderUnified(t *testing.T) {
 	ctx := context.Background()
 	wantDefault := orderGUIDs(orderDefaultIDs)
 
-	// 无设置用户：带参与不带参都是默认序（与合并前逐字一致）。
+	// 无设置用户：带旧参数与不带参都是默认序。
 	if got := strings.Join(viewsIDs(t, s, tokens[11], ""), ","); got != wantDefault {
 		t.Fatalf("no-settings plain Views = %s, want %s", got, wantDefault)
 	}
 	if got := strings.Join(viewsIDs(t, s, tokens[11], "?ApplyLibrarySettings=true"), ","); got != wantDefault {
-		t.Fatalf("no-settings opt-in Views = %s, want %s", got, wantDefault)
+		t.Fatalf("no-settings legacy-param Views = %s, want %s", got, wantDefault)
 	}
 
-	// 部分存序（12 号）：动漫主题存 library:1 sort=0、影视
-	// 主题存 library:2 sort=1，其余库无条目。普通 Views：
-	// 存序两库按存序在前，其余按默认序跟随。
+	// 部分存序（12 号，老分主题文档）：library:1 sort=0、
+	// library:2 sort=1，其余库无条目。普通 Views：存序两库
+	// 按存序在前，其余按默认序跟随（老文档合并读入）。
 	_, err := pool.Exec(ctx,
 		`INSERT INTO user_library_settings (user_id, default_theme, sections)
 		 VALUES (12, 'film', '{"anime":[
@@ -184,10 +179,10 @@ func TestViewsLibraryOrderUnified(t *testing.T) {
 		t.Fatalf("full plain Views = %s, want %s", got, wantFull)
 	}
 
-	// opt-in 回归（14 号）：默认主题 film，存 library:2
-	// sort=0、library:3 sort=1 且隐藏、library:17 sort=2。
-	// 带参：只剩 film 库、3 被隐藏、存序在前其余默认序；
-	// 不带参：隐藏不生效（3 照常在列），但排序同样生效。
+	// 隐藏回归（14 号）：存 library:2 sort=0、library:3
+	// sort=1 且隐藏、library:17 sort=2。普通 Views（第三方
+	// 同一出口）：3 被过滤、存序在前其余默认序；带旧参数
+	// 结果不变。
 	_, err = pool.Exec(ctx,
 		`INSERT INTO user_library_settings (user_id, default_theme, sections)
 		 VALUES (14, 'film', '{"film":[
@@ -197,12 +192,11 @@ func TestViewsLibraryOrderUnified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed opt-in settings: %v", err)
 	}
-	wantOptIn := orderGUIDs([]int64{2, 17, 16, 15, 4, 5, 6, 7, 9, 10, 12, 14})
-	if got := strings.Join(viewsIDs(t, s, tokens[14], "?ApplyLibrarySettings=true"), ","); got != wantOptIn {
-		t.Fatalf("opt-in Views = %s, want %s", got, wantOptIn)
+	wantHidden14 := orderGUIDs([]int64{2, 17, 16, 15, 1, 4, 5, 6, 7, 9, 10, 11, 12, 14})
+	if got := strings.Join(viewsIDs(t, s, tokens[14], ""), ","); got != wantHidden14 {
+		t.Fatalf("plain Views (hide+order applied) = %s, want %s", got, wantHidden14)
 	}
-	wantPlain14 := orderGUIDs([]int64{2, 3, 17, 16, 15, 1, 4, 5, 6, 7, 9, 10, 11, 12, 14})
-	if got := strings.Join(viewsIDs(t, s, tokens[14], ""), ","); got != wantPlain14 {
-		t.Fatalf("plain Views (hide not applied, order applied) = %s, want %s", got, wantPlain14)
+	if got := strings.Join(viewsIDs(t, s, tokens[14], "?ApplyLibrarySettings=true"), ","); got != wantHidden14 {
+		t.Fatalf("legacy-param Views = %s, want %s", got, wantHidden14)
 	}
 }

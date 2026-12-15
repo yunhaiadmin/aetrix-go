@@ -58,27 +58,51 @@ func TestSortCanonical(t *testing.T) {
 		}
 	}
 }
-
-// 纯逻辑：分区主题归属与有效设置取值。
-func TestSectionInThemeAndEffectivePref(t *testing.T) {
-	if !SectionInTheme("recently_updated", "anime") ||
-		!SectionInTheme("recently_updated", "film") {
-		t.Fatal("generic sections belong to both themes")
-	}
-	// continue_watching 已删（2026-12-15 盘点）：不再是通用分区
-	if SectionInTheme("continue_watching", "anime") {
-		t.Fatal("continue_watching must not be a generic section anymore")
-	}
-	if SectionInTheme("some_custom_section", "anime") ||
-		!SectionInTheme("some_custom_section", "film") {
-		t.Fatal("custom sections belong to film only")
-	}
+// 纯逻辑：有效设置取值。
+func TestEffectivePref(t *testing.T) {
 	prefs := []Pref{{Key: "library:2", Visible: false, Sort: 7}}
 	if vis, srt := EffectivePref(prefs, "library:2", 3); vis || srt != 7 {
 		t.Fatalf("stored pref = (%v, %d)", vis, srt)
 	}
 	if vis, srt := EffectivePref(prefs, "library:9", 3); !vis || srt != 3 {
 		t.Fatalf("default pref = (%v, %d)", vis, srt)
+	}
+}
+
+// 纯逻辑：sections 解析——新形态扁平数组直读；旧形态分主题
+// 对象合并（片库并集、通用分区以当时 default_theme 那份为准）；
+// 坏 JSON 按空清单。
+func TestParseSections(t *testing.T) {
+	flat := parseSections([]byte(
+		`[{"key":"library:2","visible":false,"sort":3}]`), "film")
+	if len(flat) != 1 || flat[0].Key != "library:2" || flat[0].Visible {
+		t.Fatalf("flat = %+v", flat)
+	}
+	legacy := parseSections([]byte(`{
+		"film":[{"key":"recently_updated","visible":true,"sort":0},
+			{"key":"library:2","visible":false,"sort":5}],
+		"anime":[{"key":"recently_updated","visible":false,"sort":0},
+			{"key":"library:21","visible":false,"sort":1}]}`), "anime")
+	byKey := map[string]Pref{}
+	for _, p := range legacy {
+		byKey[p.Key] = p
+	}
+	if len(legacy) != 3 {
+		t.Fatalf("legacy merged = %+v", legacy)
+	}
+	// 用户当时默认动漫：recently_updated 以 anime 那份（隐藏）为准
+	if byKey["recently_updated"].Visible {
+		t.Fatalf("default theme pref must win: %+v", legacy)
+	}
+	// 两主题片库条目并集，隐藏都保留
+	if byKey["library:2"].Visible || byKey["library:21"].Visible {
+		t.Fatalf("library hides lost in merge: %+v", legacy)
+	}
+	if got := parseSections([]byte(`not json`), "film"); got != nil {
+		t.Fatalf("bad json = %+v", got)
+	}
+	if got := parseSections(nil, "film"); got != nil {
+		t.Fatalf("empty = %+v", got)
 	}
 }
 
@@ -98,8 +122,8 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// Load：表不存在 → Found=false 不报错；有行 → 主题与 Doc 读回；
-// 非法主题回落 film。
+// Load：表不存在 → Found=false 不报错；扁平数组与旧分主题
+// 文档都读回合并清单。
 func TestLoadSettings(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -107,98 +131,32 @@ func TestLoadSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := Load(ctx, pool, 42)
-	if err != nil || st.Found || st.DefaultTheme != "film" {
+	if err != nil || st.Found {
 		t.Fatalf("missing table Load = (%+v, %v)", st, err)
 	}
 	_, err = pool.Exec(ctx, `
 		CREATE TABLE user_library_settings (
 			user_id bigint PRIMARY KEY, default_theme text NOT NULL DEFAULT 'film',
-			sections jsonb NOT NULL DEFAULT '{}'::jsonb,
+			sections jsonb NOT NULL DEFAULT '[]'::jsonb,
 			created_at timestamp NOT NULL DEFAULT now(),
 			updated_at timestamp NOT NULL DEFAULT now());
 		INSERT INTO user_library_settings (user_id, default_theme, sections)
 		VALUES (42, 'anime', '{"anime":[{"key":"library:2","visible":false,"sort":3}]}'::jsonb),
-			(43, 'bogus', '{}'::jsonb);`)
+			(43, 'film', '[{"key":"library:5","visible":true,"sort":1}]'::jsonb);`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	st, err = Load(ctx, pool, 42)
-	if err != nil || !st.Found || st.DefaultTheme != "anime" {
-		t.Fatalf("Load = (%+v, %v)", st, err)
-	}
-	prefs := st.Doc["anime"]
-	if len(prefs) != 1 || prefs[0].Key != "library:2" || prefs[0].Visible || prefs[0].Sort != 3 {
-		t.Fatalf("doc = %+v", st.Doc)
+	if err != nil || !st.Found || len(st.Prefs) != 1 ||
+		st.Prefs[0].Key != "library:2" || st.Prefs[0].Visible || st.Prefs[0].Sort != 3 {
+		t.Fatalf("legacy Load = (%+v, %v)", st, err)
 	}
 	st, err = Load(ctx, pool, 43)
-	if err != nil || !st.Found || st.DefaultTheme != "film" {
-		t.Fatalf("bogus theme Load = (%+v, %v)", st, err)
+	if err != nil || !st.Found || len(st.Prefs) != 1 || st.Prefs[0].Key != "library:5" {
+		t.Fatalf("flat Load = (%+v, %v)", st, err)
 	}
 	st, err = Load(ctx, pool, 99)
 	if err != nil || st.Found {
 		t.Fatalf("no-row Load = (%+v, %v)", st, err)
-	}
-}
-
-// Classifier：本地库按自有条目占比、动态库按当前代成员占比、
-// virtual/空库归影视；阈值 50% 含界判动漫。
-func TestClassifierThemes(t *testing.T) {
-	pool := testPool(t)
-	ctx := context.Background()
-	_, err := pool.Exec(ctx, `
-		DROP TABLE IF EXISTS emby_items, emby_item_facets, emby_dynamic_library_items CASCADE;
-		CREATE TABLE emby_items (id bigint PRIMARY KEY, library_id bigint,
-			item_type text, deleted_at timestamp);
-		CREATE TABLE emby_item_facets (id bigserial PRIMARY KEY,
-			item_id bigint, kind text, value text);
-		CREATE TABLE emby_dynamic_library_items (id bigserial PRIMARY KEY,
-			library_id bigint, item_id bigint, generation bigint);
-		INSERT INTO emby_items (id, library_id, item_type) VALUES
-			(1, 1, 'series'), (2, 1, 'series'), (3, 1, 'series'), (4, 1, 'series'),
-			(5, 2, 'series'), (6, 2, 'series'), (7, 2, 'series'), (8, 2, 'series'),
-			(9, 3, 'movie'), (10, 3, 'movie'), (11, 3, 'movie'),
-			(12, 6, 'movie');
-		INSERT INTO emby_item_facets (item_id, kind, value) VALUES
-			(1, 'genre', '动画'), (2, 'genre', 'Animation'),
-			(3, 'genre', '剧情'), (4, 'genre', '剧情'),
-			(5, 'genre', '动画'), (6, 'genre', '剧情'),
-			(7, 'genre', '剧情'), (8, 'genre', '剧情'),
-			(9, 'genre', '动画'), (10, 'genre', '动画'), (11, 'genre', 'Anime'),
-			(12, 'genre', '剧情');
-		INSERT INTO emby_dynamic_library_items (library_id, item_id, generation)
-		VALUES (3, 9, 2), (3, 10, 2), (3, 11, 2), (3, 12, 1);`)
-	if err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-	var c Classifier
-	got, err := c.Themes(ctx, pool, []LibraryRef{
-		{ID: 1, Kind: "local"},                  // 2/4 = 50% → anime（含界）
-		{ID: 2, Kind: "local"},                  // 1/4 → film
-		{ID: 3, Kind: "dynamic"},                // 当前代 3/3 动画 → anime
-		{ID: 4, Kind: "local", IsVirtual: true}, // virtual → film
-		{ID: 5, Kind: "local"},                  // 空库 → film
-	})
-	if err != nil {
-		t.Fatalf("Themes: %v", err)
-	}
-	want := map[int64]string{1: "anime", 2: "film", 3: "anime", 4: "film", 5: "film"}
-	for id, theme := range want {
-		if got[id] != theme {
-			t.Errorf("library %d = %q, want %q", id, got[id], theme)
-		}
-	}
-	// 软删条目不计：把库 1 的两部动画剧软删后占比变 0 → film
-	// （新分类器实例，避开进程内缓存）。
-	if _, err := pool.Exec(ctx,
-		`UPDATE emby_items SET deleted_at = now() WHERE id IN (1, 2)`); err != nil {
-		t.Fatal(err)
-	}
-	var c2 Classifier
-	got, err = c2.Themes(ctx, pool, []LibraryRef{{ID: 1, Kind: "local"}})
-	if err != nil {
-		t.Fatalf("Themes after soft delete: %v", err)
-	}
-	if got[1] != "film" {
-		t.Fatalf("soft-deleted anime items still counted: %q", got[1])
 	}
 }

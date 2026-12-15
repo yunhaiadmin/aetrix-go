@@ -1095,7 +1095,7 @@ func (s *Server) hMediaLibraryHomeSections(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// 媒体库设置（userlibrarysettings.go）：有保存记录的用户按其
-	// 默认主题＋显隐/排序呈现；无记录的用户不走此路、与现状逐字
+	// 显隐/排序呈现；无记录的用户不走此路、与现状逐字
 	// 一致。设置读取失败只记日志回退默认呈现，不让首页陪葬。
 	if st, lerr := s.loadLibrarySettings(ctx, user.ID); lerr != nil {
 		s.logReqError(r, "home sections load library settings failed", lerr)
