@@ -174,44 +174,6 @@ export interface RebateRow {
   credited_at: string | null
 }
 
-// ==================== 会员卡码（续期码 / 白名单码） ====================
-
-export interface CodePreview {
-  valid: boolean
-  // coupon（v2.10.1）：优惠券与卡码共用同一个入口，由后端预检识别来源
-  kind: 'code' | 'invite' | 'coupon' | 'unknown'
-  code_type?: number
-  type_name?: string
-  days?: number
-  days_text?: string
-  discount_text?: string
-  is_named?: boolean
-  target_username?: string | null
-  remaining_uses?: number
-  /** 这张卡码开通哪个服的会员（一个服一个） */
-  realm_id?: number
-  realm_name?: string
-  message: string
-}
-
-export const membershipApi = {
-  /** 预检卡码：仅识别类型与天数，不核销（POST 以免卡码进访问日志） */
-  preview: (code: string) =>
-    api.post<never, CodePreview>('/api/user/membership/redeem/preview', { code }),
-  /** 核销卡码：成功后直接开通或叠加会员 */
-  redeem: (code: string) =>
-    api.post<never, {
-      success: boolean
-      message: string
-      code_type?: number
-      days?: number
-      realm_id?: number
-      realm_name?: string
-      end_date?: string
-    }>(
-      '/api/user/membership/redeem', { code }),
-}
-
 // ==================== 我的设备（第三方播放器登录设备） ====================
 
 export interface MyDevice {
@@ -353,16 +315,6 @@ export const couponApi = {
   /** 试算：POST 以免优惠码进访问日志/浏览器历史；code 可空＝按自动权益口径试算 */
   quote: (data: { code: string; kind: 'subscription'; item_id: number; months?: number }) =>
     api.post<never, CouponQuote>('/api/user/economy/payment/coupon/quote', data),
-}
-
-export interface DiscountCredit {
-  has_credit: boolean
-  discount_pct?: number
-  expires_at?: string | null
-}
-/** 折扣权益：用户核销 discount 型卡码后获得，订阅下单自动抵扣 */
-export const discountCreditApi = {
-  get: () => api.get<never, DiscountCredit>('/api/user/economy/exchange/discount-credit'),
 }
 
 // ==================== 支付 ====================

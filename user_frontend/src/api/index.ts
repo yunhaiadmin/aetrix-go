@@ -783,29 +783,6 @@ export const embyApi = {
     api.get<never, WatchHistory>('/api/user/emby/history', { params }),
 }
 
-// ==================== 站内消息 API（backend/api/user.py + admin 联动） ====================
-
-export interface StationMessage {
-  id: number
-  title: string
-  content: string
-  message_type: string
-  related_id?: number | null
-  is_read: boolean
-  created_at: string
-  from_user?: string | null
-}
-
-export const messageApi = {
-  getMessages: (params?: { unread_only?: boolean; limit?: number }) =>
-    api.get<never, StationMessage[]>('/api/user/messages', { params }),
-
-  getUnreadCount: () => api.get<never, { unread_count: number }>('/api/user/messages/unread-count'),
-
-  markAsRead: (messageId: number) => api.post(`/api/user/messages/${messageId}/read`),
-
-  markAllRead: () => api.post('/api/user/messages/read-all'),
-}
 
 // ==================== 公告 API ====================
 
@@ -818,9 +795,6 @@ export interface Announcement {
   created_at: string
 }
 
-export const announcementApi = {
-  getAnnouncements: () => api.get<never, Announcement[]>('/api/user/announcements'),
-}
 
 // ==================== 工单 API ====================
 
@@ -1267,45 +1241,4 @@ export const subscriptionApi = {
   setAutoRenew: (id: number, enabled: boolean) => api.post<never, { success: boolean; auto_renew: boolean; message: string }>(`/api/user/subscriptions/${id}/auto-renew`, { enabled }),
 }
 
-// ==================== 想看商店求片 R1 读口（backend/api/store_requests.py） ====================
-// 总闸 STORE_ENABLED 关时读口都 404（与商店同款惰性 404），调用方按“商店未开启”处理。
-// 读口要登录 + 有效会员订阅（非会员 403）。登记写口已下线（后端 410）：
-// 求片登记合并到许愿池（mediaSeekApi 建单/投票），这里只剩我的列表与榜单两个读口。
-
-/** 求片展示态（与后端 R1_STATE_LABELS 同口径；未知态原样回，前端不编造） */
-export type StoreRequestState =
-  | 'registered'
-  | 'seeking'
-  | 'stored'
-  | 'not_found'
-  | 'withdrawn'
-  | 'in_library'
-
-/** 一条求片记录（我的列表 / 榜单同形；request_id 为 null 只出现在“已在库”这一支） */
-export interface StoreRequestRecord {
-  request_id: number | null
-  tmdb_id: string
-  movie_name?: string | null
-  vote_count: number
-  /** Step 1 加权附议和（投票时刻等级权重快照之和） */
-  weighted_vote_count: number
-  status: string
-  state: StoreRequestState
-  in_library: boolean
-  library_item_id?: number | null
-  voted: boolean
-  message: string
-}
-
-export interface StoreRequestListResponse {
-  items: StoreRequestRecord[]
-}
-
-export const storeRequestsApi = {
-  // 我的求片：创建的 + 附议过的（tmdb 绑定行）
-  getMine: () => api.get<never, StoreRequestListResponse>('/api/user/store/requests'),
-
-  // 求片榜：处理中的行按附议数排榜
-  getBoard: () => api.get<never, StoreRequestListResponse>('/api/user/store/requests/board'),
-}
 

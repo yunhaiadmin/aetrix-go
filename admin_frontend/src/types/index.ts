@@ -56,29 +56,6 @@ export interface PlaybackRuntime {
   playback_node: string
 }
 
-/** 一条线路的降级原因（本进程累计，按次数降序） */
-export interface LineDegradeReason {
-  reason: string
-  count: number
-}
-
-/** 一张线路卡片的**效果**数据：各线路不同，由后端按线路给（缓存给命中率、CDN 给缓存口径…） */
-export interface LineEffect {
-  /** cache：命中率（null = 还没有过任何一次查找） */
-  hit_rate?: number | null
-  hits?: number
-  misses?: number
-  bytes_used?: number
-  max_bytes?: number
-  entries?: Record<string, number>
-  entries_total?: number
-  /** cdn：分片缓存口径 / 生效域名 */
-  segment_cache_header?: string
-  domain?: string
-  /** direct（已下线）：历史口径里「不经本机」这类说明 */
-  vps_bytes?: number
-  note?: string
-}
 
 /** 播放路径可观测（2026-10 简化：单路径，/api/admin/playback/lines） */
 export interface PlayLineCard {
@@ -689,113 +666,6 @@ export interface ServerOverview {
   kinds: ServerKindMeta[]
 }
 
-/** 服务器维度媒体运维里的一个库（**只读事实**：配置仍在媒体库页改） */
-export interface ServerOpsLibrary {
-  id: number
-  name: string
-  enabled: boolean
-  virtual: boolean
-  platform: string | null
-  item_count: number
-  paths: number
-  mount_ids: number[]
-  last_scan_at: string | null
-  last_scan: EmbyScanResult | null
-  /** live 有值 = 此刻在队列里 / 在扫（含 source=other：由归属节点在扫） */
-  live: EmbyScanLive | null
-  /** 从 live 归约出来的状态；空闲为 idle */
-  state: EmbyScanTaskState | 'idle'
-}
-
-/** 整服扫描流水里的一条（比单库的多了库名，跨库合并后按时间倒序） */
-export interface ServerOpsRun extends EmbyScanRun {
-  library_id: number
-  library_name: string
-}
-
-/** 扫描队列（只含这个节点范围内的行） */
-export interface ServerOpsQueue {
-  view: 'panel' | 'db' | string
-  enabled: boolean
-  max_parallel: number | null
-  mount_serial: boolean
-  running: EmbyScanTask[]
-  waiting: EmbyScanTask[]
-  history: EmbyScanTask[]
-  /** 挂载 id → 名字（只带这个范围正在等的那些） */
-  mount_names: Record<string, string>
-  remote: { lists: number; reused: number; inflight: number; peak_inflight: number; last_at: string | null } | null
-}
-
-/** 刮削补全 / 探测 / 修复：按这个节点范围内的条目聚合 */
-export interface ServerOpsPipeline {
-  items: number
-  /** enrich_status → 条数（pending / enriching / done / failed） */
-  enrich: Record<string, number>
-  /** probe_status → 条数 */
-  probe: Record<string, number>
-  repair: {
-    total: number
-    items: {
-      id: string
-      name: string
-      type: string | null
-      library_id: number
-      requested_at: string | null
-      file_exists: boolean
-    }[]
-  }
-  note?: string
-}
-
-/**
- * 内容转交（求片 → MoviePilot / qBittorrent）
- *
- * scope=realm：**服级**，不是这台节点在跑（外部服务自己找片、下载、整理入库），
- * 面板不能把它写成「这台服务器在转存」。
- */
-export interface ServerOpsHandoff {
-  scope: 'realm' | 'none' | string
-  realm_id?: number | null
-  total: number
-  items: {
-    id: number
-    movie_name: string
-    type: string | null
-    season: string | null
-    status: string
-    push_target: string | null
-    push_status: string | null
-    push_message: string | null
-    pushed_at: string | null
-  }[]
-  note?: string
-}
-
-/** 服务器维度媒体运维快照（`GET /api/admin/servers/{id}/ops`） */
-export interface ServerOpsSnapshot {
-  server_id: number
-  realm_id: number | null
-  server: RemoteServerRow
-  scope: {
-    include_unassigned: boolean
-    libraries: number
-    enabled: number
-    /** 同服里还没分配给任何节点的库数（默认不算进本节点视图） */
-    unassigned: number
-    runs_limit: number
-    scan_cap: number
-  }
-  libraries: ServerOpsLibrary[]
-  /** 整服视角扫描历史：跨库合并，新的在前 */
-  runs: ServerOpsRun[]
-  queue: ServerOpsQueue
-  pipeline: ServerOpsPipeline
-  handoff: ServerOpsHandoff
-  /** 把「这个视图意味着什么」写成人话；面板直接展示，不自己推断 */
-  notes: string[]
-}
-
 export interface ServerProbeResult {
   ok: boolean
   message?: string
@@ -1002,11 +872,6 @@ export interface RealmSubscriptionsResponse extends SubscriptionOverview {
   realm_id: number | null
   realm_name: string
   active_realm_id: number
-}
-
-export interface EconomyOverview {
-  orders: { pending: number; revenue: number; today_paid_count: number }
-  invitations: number
 }
 
 /** 存储后端：本地文件 / Rclone / 115 网盘（label 由后端下发，前端不自己维护） */
@@ -1493,17 +1358,6 @@ export interface MountTypeMeta {
   /** 是否可以从 rclone.conf 拉取「已配置的 remote 列表」（rclone） */
   remotes?: boolean
   fields: MountTypeField[]
-}
-
-/** rclone.conf：用户粘贴的标准 INI 文本（面板不代管，只负责跑 rclone） */
-export interface RcloneConfStatus {
-  /** 实际落盘路径（data/rclone/rclone.conf） */
-  path: string
-  /** 是否已配置（至少有一个 remote 段） */
-  configured: boolean
-  /** 已配置的 remote 名，带尾冒号 */
-  remotes: string[]
-  total: number
 }
 
 /** 存储挂载：媒体库的内容来源（local / 115 / rclone / drive，类型由路径前缀决定） */

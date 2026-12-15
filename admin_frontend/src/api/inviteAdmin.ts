@@ -78,9 +78,6 @@ export const fetchInviteRebates = (params?: { limit?: number; status?: string })
 export const settleInviteRebates = () =>
   post<{ settled: number; pending_remaining: number }>(`${E}/rebates/settle`)
 
-export const fetchTrialPolicy = () =>
-  get<{ policy: InviteTrialPolicy }>(`${E}/trial-policy`)
-
 export const updateTrialPolicy = (data: {
   invite_trial_enabled?: boolean
   invite_trial_days?: number

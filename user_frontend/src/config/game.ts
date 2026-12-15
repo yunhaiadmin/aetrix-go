@@ -32,19 +32,6 @@ export interface GameFacility {
   guideTip?: string
 }
 
-/** 营地地图各分区的分区牌文案（顺序即地图展示顺序） */
-export const gameFacilityGroups: {
-  key: GameFacilityGroup
-  icon: string
-  title: string
-  sub: string
-}[] = [
-  { key: 'daily', icon: '⛺', title: '营地门口', sub: '每日必做' },
-  { key: 'social', icon: '📡', title: '传讯高地', sub: '社交' },
-  { key: 'asset', icon: '📒', title: '账房小屋', sub: '资产' },
-  { key: 'account', icon: '⚙️', title: '账号小屋', sub: '账号' },
-]
-
 /** 全部游戏设施（营地设施）—— order 即数组顺序，0 起 */
 export const gameFacilities: GameFacility[] = [
   {
@@ -72,10 +59,3 @@ export const gameFacilities: GameFacility[] = [
   },
 ]
 
-/**
- * 按 key 取设施印章（各游戏页 <span class="v4-stamp"> 模板直接绑定，
- * 不在组件里 hardcode —— R27 修复：模板硬编码「探险日志 · 营地设施」根本没读这里）
- */
-export function facilityStamp(key: string): string {
-  return gameFacilities.find((f) => f.key === key)?.stamp ?? '探险日志 · 营地设施'
-}

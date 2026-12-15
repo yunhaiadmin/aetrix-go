@@ -38,7 +38,6 @@ import type {
   ServerKind,
   ServerKindMeta,
   ServerOverview,
-  ServerOpsSnapshot,
   ServerProbeResult,
   ServerSummary,
   LoginResponse,
@@ -895,9 +894,6 @@ const R = '/realms'
  * 各页仍从这里取作用域与节点状态；建服/改名/删服/切换的写口已下线。 */
 export const fetchRealms = () => get<RealmsResponse>(R)
 
-/** 只取运营数据：给「数据概览」的服卡片用 */
-export const fetchRealmOverview = () => get<RealmOverview>(`${R}/overview`)
-
 // ==================== 线路（播放线路，配额按线路计） ====================
 
 export interface RealmLinePayload {
@@ -923,9 +919,6 @@ export interface RealmLineUpdateData {
   /** 所属服 id：与当前不同 = 把线路挪到那个服（id/流量/配额随线走） */
   realm_id?: number
 }
-
-export const fetchRealmLines = (realmId: number) =>
-  get<{ realm_id: number; realm_name: string; lines: RealmLine[] }>(`${R}/${realmId}/lines`)
 
 export const createRealmLine = (realmId: number, data: RealmLinePayload) =>
   post<{ success: boolean; line: RealmLine; realm: RealmRow; summary: RealmSummary }>(
@@ -980,17 +973,6 @@ export const fetchServersOverview = (params: { realm_id?: number; live?: boolean
 
 export const fetchServersSummary = () => get<ServerSummary>(`${S}/summary`)
 
-/**
- * 媒体运维快照（服务器维度）：整服扫描历史 + 扫描任务 + 刮削补全 / 修复 + 内容转交
- *
- * 按库的配置不在这里改，这里只回答「这台机器现在跑得怎么样」。
- * `include_unassigned=true` 把同服里还没分配节点的库也算进来（默认不算）。
- */
-export const fetchServerOps = (serverId: number, params: {
-  include_unassigned?: boolean
-  runs_limit?: number
-} = {}) => get<ServerOpsSnapshot>(`${S}/${serverId}/ops`, params)
-
 export interface BackendServiceStatus {
   name: string; role: string; status: string
   last_heartbeat?: number | null; lag_seconds?: number | null
@@ -1029,27 +1011,8 @@ export const testServerConfig = (data: {
 
 export const testServer = (id: number) => post<ServerProbeResult>(`${S}/${id}/test`)
 
-/** 设为该类型的「当前使用」（EA / Emby）：服务端会先重新体检一次再切换 */
-export const activateServer = (id: number) =>
-  post<{
-    success: boolean
-    activated?: boolean
-    mode?: string
-    message?: string
-    probe: ServerProbeResult
-    server?: RemoteServerRow
-    /** 激活 EA 时会顺带拉一次「EA 视角的挂载体检」，失败代表那台机器碰不到你的存储 */
-    mounts_health?: { ok: boolean; error?: string; checked_at?: string | null; failed_count?: number } | null
-  }>(`${S}/${id}/activate`)
-
 export const toggleServer = (id: number) =>
   post<{ success: boolean; server: RemoteServerRow; summary: ServerSummary }>(`${S}/${id}/toggle`)
-
-/** 重拉一次「EA 视角的挂载体检」（挂载页也有入口，这里给服务器页用） */
-export const refreshServerMounts = () =>
-  post<{ success: boolean; health: { ok: boolean; error?: string; checked_at?: string | null }; server: string }>(
-    `${S}/mounts/health`
-  )
 
 // ==================== 日志与统计 =============
 /** 操作日志分页信封（后端 #438 定版）：{items, total} */
@@ -2468,21 +2431,6 @@ export const fetchAltmetaRates = () =>
 export const saveAltmetaRates = (data: AltmetaRates) =>
   put<{ success: boolean; douban_rate: number; bangumi_rate: number }>(`${E}/scrape/altmeta-rates`, data)
 
-// ==================== 播放策略（/api/admin/emby/playback） =============
-export interface PlaybackDirectSource {
-  name: string
-  type: string
-  endpoint: string
-  bucket: string
-  region: string
-  access_key_id: string
-  /** 回显打码为 ********；保存时留空或原样回传都表示不改 */
-  secret_key: string
-  has_secret_key?: boolean
-  path_style: boolean
-  enabled: boolean
-}
-
 // ==================== 每台 EA 一份 rclone.conf =============
 /** 读这台 EA 的 rclone.conf：**只返 remote 名，不返明文**（含 token） */
 export const fetchServerRcloneConf = (serverId: number) =>
@@ -2518,41 +2466,6 @@ export const fetchGDriveSaStatus = () =>
     cache_size_bytes: number
     cache_size_human: string
   }>('/gdrive/sa-status')
-
-/** 额度驾驶舱（只读管理端口；开关关时后端返回 404，调用方按未启用处理） */
-export type QuotaDashboard = {
-  sa_pool: { count: number | null; status: string; note: string }
-  user_disks: {
-    items: Array<{ binding_id: number; user_id: number; account_label: string; limit: number | null; usage: number | null; free: number | null; status: string }>
-    status: string
-    truncated: boolean
-  }
-  transfer_queue: {
-    counts: { pending: number; running: number; done: number; failed: number }
-    status: string
-    recent_failed: Array<{ job_id: number; item_id: number; trigger: string; error_kind: string | null; error_detail: string }>
-  }
-}
-export const fetchQuotaDashboard = () => get<QuotaDashboard>('/quota-dashboard')
-
-/** 起播统计（GET /api/admin/playback/play-start-stats）：起播事件按来源
- * （provider × 挂载）与错误类型聚合，字段与后端聚合函数逐一对应，不另发明。 */
-export type PlayStartStats = {
-  window_hours: number
-  by_provider: Array<{
-    provider: string
-    mount_id: number | null
-    mount_name: string | null
-    mount_type: string | null
-    total: number
-    errors: number
-    avg_resolve_ms: number | null
-    max_resolve_ms: number | null
-  }>
-  by_error_kind: Array<{ error_kind: string; total: number }>
-}
-export const fetchPlayStartStats = (hours = 24) =>
-  get<PlayStartStats>('/playback/play-start-stats', { hours })
 
 /** 手动触发 SA 轮换（Fix 6） */
 export const rotateGDriveSa = () =>
