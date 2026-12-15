@@ -63,11 +63,10 @@ func (s *Server) seriesKeyMap(ctx context.Context, seriesIDs map[int64]bool) (ma
 	return out, rows.Err()
 }
 
-// dedupKeepIDs 对齐 _dedup_keep_ids。输入为一期候选窄行
-// （candRow）：优选输入（海报/tmdb/简介有无）与全行版逐项一致，
-// 简介只用 has_overview 布尔（见 candColsAliased 的等价说明）。
-func dedupKeepIDs(rows []*candRow, skm map[int64]string) map[int64]bool {
-	groups := map[string][]dedup.Member{}
+// dedupGroups 按去重键分组（键口径与 dedupKeepIDs 逐字一致），
+// 返回组键序与每组成员行。
+func dedupGroups(rows []*candRow, skm map[int64]string) ([]string, map[string][]*candRow) {
+	groups := map[string][]*candRow{}
 	var order []string
 	for _, r := range rows {
 		var key string
@@ -95,20 +94,82 @@ func dedupKeepIDs(rows []*candRow, skm map[int64]string) map[int64]bool {
 		if _, ok := groups[key]; !ok {
 			order = append(order, key)
 		}
-		groups[key] = append(groups[key], dedup.Member{
-			ID:       r.ID,
-			Poster:   strVal(r.PosterPath) != "" || strVal(r.PrimaryImageURL) != "",
-			Tmdb:     strings.TrimSpace(strVal(r.TmdbID)) != "",
-			Overview: r.HasOverview,
-		})
+		groups[key] = append(groups[key], r)
 	}
+	return order, groups
+}
+
+// dedupKeepIDs 对齐 _dedup_keep_ids。输入为一期候选窄行
+// （candRow）：优选输入（海报/tmdb/简介有无）与全行版逐项一致，
+// 简介只用 has_overview 布尔。调用方须先对多成员组回填
+// has_poster/has_overview（fillWinnerInputs），单成员组不看。
+func dedupKeepIDs(rows []*candRow, skm map[int64]string) map[int64]bool {
+	order, groups := dedupGroups(rows, skm)
+	return keepFromGroups(order, groups)
+}
+
+func keepFromGroups(order []string, groups map[string][]*candRow) map[int64]bool {
 	keep := map[int64]bool{}
 	for _, key := range order {
 		group := groups[key]
-		best, _ := dedup.SelectWinner(group)
+		members := make([]dedup.Member, 0, len(group))
+		for _, r := range group {
+			members = append(members, dedup.Member{
+				ID:       r.ID,
+				Poster:   r.HasPoster,
+				Tmdb:     strings.TrimSpace(strVal(r.TmdbID)) != "",
+				Overview: r.HasOverview,
+			})
+		}
+		best, _ := dedup.SelectWinner(members)
 		keep[best.ID] = true
 	}
 	return keep
+}
+
+// fillWinnerInputs 只对多成员组的成员回填优选输入
+// （has_poster/has_overview）：一期候选不取这两项（overview
+// 存在性逐行 detoast 是 32 万行形态约 1s 的主因），单成员组
+// 优选结果与这两项无关。has_overview 口径与旧一期表达式逐字
+// 一致：(overview ~ '\\S') 与 TrimSpace 非空等价（纯空白
+// overview 生产实测 0 行）。
+func (s *Server) fillWinnerInputs(ctx context.Context, groups map[string][]*candRow) error {
+	byID := map[int64]*candRow{}
+	var ids []int64
+	for _, group := range groups {
+		if len(group) < 2 {
+			continue
+		}
+		for _, r := range group {
+			byID[r.ID] = r
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	qrows, err := s.store.pool.Query(ctx,
+		`SELECT id,
+		   ((poster_path IS NOT NULL AND poster_path <> '') OR
+		    (primary_image_url IS NOT NULL AND primary_image_url <> '')) AS has_poster,
+		   (overview IS NOT NULL AND overview ~ '\\S') AS has_overview
+		 FROM emby_items WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return err
+	}
+	defer qrows.Close()
+	for qrows.Next() {
+		var id int64
+		var hasPoster, hasOverview bool
+		if err := qrows.Scan(&id, &hasPoster, &hasOverview); err != nil {
+			return err
+		}
+		if r := byID[id]; r != nil {
+			r.HasPoster = hasPoster
+			r.HasOverview = hasOverview
+		}
+	}
+	return qrows.Err()
 }
 
 // dedupPrimaryIDs 对齐 _dedup_primary_ids（全量基准实现）：输入为已按
@@ -127,7 +188,11 @@ func (s *Server) dedupPrimaryIDs(ctx context.Context, rows []*candRow) ([]int64,
 	if err != nil {
 		return nil, err
 	}
-	keep := dedupKeepIDs(rows, skm)
+	order, groups := dedupGroups(rows, skm)
+	if err := s.fillWinnerInputs(ctx, groups); err != nil {
+		return nil, err
+	}
+	keep := keepFromGroups(order, groups)
 	// N4-3 关库门控。
 	offLibs, err := s.dedupOffLibraries(ctx)
 	if err != nil {

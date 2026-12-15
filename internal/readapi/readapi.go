@@ -95,6 +95,9 @@ type Server struct {
 
 	anonLimiter *ipLimiter
 	thumbCache  *memLRU
+	// 普通分支去重结果缓存与统计计数 Redis（items_dedup_cache.go）。
+	dedupCache *dedupCache
+	statsRedis *workers.RedisMini
 	// proxyClient 供 proxyRemoteImage 复用（审计 8a）：不自动跟随重定向，
 	// 逐跳 Location 由调用方拿回后经 verifyOutboundURL 再校验。
 	proxyClient *http.Client
@@ -172,6 +175,8 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		serverID:        sid,
 		anonLimiter:     newIPLimiter(),
 		thumbCache:      newMemLRU(32 << 20),
+		dedupCache:      newDedupCache(),
+		statsRedis:      statsRedisClient(cfg),
 		proxyClient: &http.Client{
 			Timeout: 10 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {

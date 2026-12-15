@@ -1,0 +1,257 @@
+package readapi
+
+import (
+	"context"
+	"strings"
+)
+
+// full DTO 批量预取：Episodes 页（Limit≤200、Fields 含
+// MediaSources）逐集走 fillFullDTO 时，每集各查 streams、
+// segments、versionGroup（2 查询）、sign 资格（2 查询），合计
+// 约 6 查询/集串行 ≈1200 次往返——生产 p50 95ms/p90 280ms 的
+// 根因。prefetchFull 把这四类输入整页批量取回填进 dtoCtx
+// 缓存，逐集组装只读缓存；未预取的单条路径（详情等）行为
+// 逐字不变。缓存只在 prefetchFull 后只读，fillListMediaSources
+// 的并发扇出可安全共享；sign/segments 开关经 sync.Once 定格。
+
+// prefetchFull 整页预取 full DTO 输入。失败即整体返回错误，
+// 调用方按 prefetch 同口径处理（Episodes 整页失败；列表补齐
+// 降级逐条旧路径）。
+func (dc *dtoCtx) prefetchFull(items []*Item) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.ID)
+	}
+	dc.streams = map[int64][]*Stream{}
+	dc.segments = map[int64][]*Segment{}
+	for _, id := range ids {
+		dc.streams[id] = nil
+		dc.segments[id] = nil
+	}
+	return fanout(dc.ctx, 0,
+		func(ctx context.Context) error { return dc.prefetchStreams(ids) },
+		func(ctx context.Context) error { return dc.prefetchSegments(ids) },
+		func(ctx context.Context) error { return dc.prefetchVersionGroups(items) },
+	)
+}
+
+// prefetchStreams 批量取整页流（ORDER BY id 与 streamsOf 同序）。
+func (dc *dtoCtx) prefetchStreams(ids []int64) error {
+	rows, err := dc.s.store.pool.Query(dc.ctx,
+		`SELECT `+streamCols+` FROM emby_media_streams WHERE item_id = ANY($1) ORDER BY id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		st, err := scanStream(rows)
+		if err != nil {
+			return err
+		}
+		dc.streams[st.ItemID] = append(dc.streams[st.ItemID], st)
+	}
+	return rows.Err()
+}
+
+// prefetchSegments 批量取整页片段并逐条选优胜（口径同
+// winningSegments）。
+func (dc *dtoCtx) prefetchSegments(ids []int64) error {
+	rows, err := dc.s.store.pool.Query(dc.ctx,
+		`SELECT id, item_id, segment_type, start_ticks, end_ticks, source, is_suppressed
+		 FROM emby_media_segments WHERE item_id = ANY($1) ORDER BY id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byItem := map[int64][]*Segment{}
+	for rows.Next() {
+		seg, err := scanSegment(rows)
+		if err != nil {
+			return err
+		}
+		byItem[seg.ItemID] = append(byItem[seg.ItemID], seg)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, segs := range byItem {
+		dc.segments[id] = pickWinningSegments(segs)
+	}
+	return nil
+}
+
+// prefetchVersionGroups 批量算整页 versionGroupItems：anchor
+// 批量回取、episode 按 (series,season,episode) 元组集、movie
+// 按 tmdb 集、merged_into 一条 ANY，组装口径与逐条版逐字一致
+// （含缺号/空 tmdb 时只回自身、anchor 已删时锚自身）。
+func (dc *dtoCtx) prefetchVersionGroups(items []*Item) error {
+	dc.versionGroups = map[int64][]*Item{}
+	// anchor 回取。
+	var anchorIDs []int64
+	for _, it := range items {
+		if (it.ItemType == "movie" || it.ItemType == "episode") && it.MergedIntoID != nil {
+			anchorIDs = append(anchorIDs, *it.MergedIntoID)
+		}
+	}
+	anchors, err := dc.s.store.itemsByIDs(dc.ctx, anchorIDs)
+	if err != nil {
+		return err
+	}
+	type epTuple struct{ series, season, episode int64 }
+	anchorOf := map[int64]*Item{}
+	epTuples := map[epTuple]bool{}
+	tmdbSet := map[string]bool{}
+	for _, it := range items {
+		if it.ItemType != "movie" && it.ItemType != "episode" {
+			dc.versionGroups[it.ID] = []*Item{it}
+			continue
+		}
+		anchor := it
+		if it.MergedIntoID != nil {
+			if primary := anchors[*it.MergedIntoID]; primary != nil && primary.DeletedAt == nil {
+				anchor = primary
+			}
+		}
+		anchorOf[it.ID] = anchor
+		if it.ItemType == "episode" {
+			if anchor.SeriesID == nil || anchor.SeasonNumber == nil || anchor.EpisodeNumber == nil {
+				dc.versionGroups[it.ID] = []*Item{it}
+				continue
+			}
+			epTuples[epTuple{*anchor.SeriesID, *anchor.SeasonNumber, *anchor.EpisodeNumber}] = true
+		} else {
+			tmdb := strings.TrimSpace(strVal(anchor.TmdbID))
+			if tmdb == "" {
+				dc.versionGroups[it.ID] = []*Item{it}
+				continue
+			}
+			tmdbSet[tmdb] = true
+		}
+	}
+	// 同组行：episode 元组集 + movie tmdb 集，两条查询。
+	epRows := map[epTuple][]*Item{}
+	if len(epTuples) > 0 {
+		seriesArr := make([]int64, 0, len(epTuples))
+		seasonArr := make([]int64, 0, len(epTuples))
+		episodeArr := make([]int64, 0, len(epTuples))
+		for t := range epTuples {
+			seriesArr = append(seriesArr, t.series)
+			seasonArr = append(seasonArr, t.season)
+			episodeArr = append(episodeArr, t.episode)
+		}
+		rows, err := dc.s.store.queryItems(dc.ctx,
+			`SELECT `+itemCols+` FROM emby_items
+			 WHERE item_type = 'episode' AND deleted_at IS NULL
+			   AND (series_id, season_number, episode_number) IN
+			       (SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]))`,
+			seriesArr, seasonArr, episodeArr)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			k := epTuple{intVal(r.SeriesID), intVal(r.SeasonNumber), intVal(r.EpisodeNumber)}
+			epRows[k] = append(epRows[k], r)
+		}
+	}
+	movieRows := map[string][]*Item{}
+	if len(tmdbSet) > 0 {
+		tmdbs := make([]string, 0, len(tmdbSet))
+		for t := range tmdbSet {
+			tmdbs = append(tmdbs, t)
+		}
+		rows, err := dc.s.store.queryItems(dc.ctx,
+			`SELECT `+itemCols+` FROM emby_items
+			 WHERE item_type = 'movie' AND tmdb_id = ANY($1) AND deleted_at IS NULL`, tmdbs)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			movieRows[strVal(r.TmdbID)] = append(movieRows[strVal(r.TmdbID)], r)
+		}
+	}
+	// merged_into 展开：整页组员 id 集一条 ANY（逐条版每集一条）。
+	memberIDs := map[int64]bool{}
+	groups := map[int64]map[int64]*Item{}
+	for _, it := range items {
+		if _, done := dc.versionGroups[it.ID]; done {
+			continue
+		}
+		anchor := anchorOf[it.ID]
+		group := map[int64]*Item{}
+		var rows []*Item
+		if it.ItemType == "episode" {
+			rows = epRows[epTuple{*anchor.SeriesID, *anchor.SeasonNumber, *anchor.EpisodeNumber}]
+		} else {
+			rows = movieRows[strings.TrimSpace(strVal(anchor.TmdbID))]
+		}
+		for _, r := range rows {
+			group[r.ID] = r
+			memberIDs[r.ID] = true
+		}
+		groups[it.ID] = group
+	}
+	if len(memberIDs) > 0 {
+		keys := make([]int64, 0, len(memberIDs))
+		for id := range memberIDs {
+			keys = append(keys, id)
+		}
+		mergedRows, err := dc.s.store.queryItems(dc.ctx,
+			`SELECT `+itemCols+` FROM emby_items
+			 WHERE merged_into_id = ANY($1) AND deleted_at IS NULL`, keys)
+		if err != nil {
+			return err
+		}
+		byMergedInto := map[int64][]*Item{}
+		for _, r := range mergedRows {
+			if r.MergedIntoID != nil {
+				byMergedInto[*r.MergedIntoID] = append(byMergedInto[*r.MergedIntoID], r)
+			}
+		}
+		for _, group := range groups {
+			for id := range group {
+				for _, r := range byMergedInto[id] {
+					if _, ok := group[r.ID]; !ok {
+						group[r.ID] = r
+					}
+				}
+			}
+		}
+	}
+	for _, it := range items {
+		if _, done := dc.versionGroups[it.ID]; done {
+			continue
+		}
+		anchor := anchorOf[it.ID]
+		group := groups[it.ID]
+		group[anchor.ID] = anchor
+		group[it.ID] = it
+		out := make([]*Item, 0, len(group))
+		for _, r := range group {
+			out = append(out, r)
+		}
+		dc.versionGroups[it.ID] = out
+	}
+	return nil
+}
+
+// signAllowed 本 dtoCtx 内只算一次播放签名资格（逐集版每集
+// 查订阅+团队，整页 200 集重复 200 遍）。
+func (dc *dtoCtx) signAllowed() bool {
+	dc.signOnce.Do(func() {
+		if dc.user != nil {
+			dc.signVal = dc.s.signAllowedForItem(dc.ctx, dc.user)
+		}
+	})
+	return dc.signVal
+}
+
+// segmentsEnabled 本 dtoCtx 内只读一次 media_segments_enabled。
+func (dc *dtoCtx) segmentsEnabled() bool {
+	dc.segOnce.Do(func() {
+		dc.segVal = dc.s.mediaSegmentsEnabled(dc.ctx)
+	})
+	return dc.segVal
+}

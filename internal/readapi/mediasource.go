@@ -112,8 +112,31 @@ func isTextTrack(codec *string) bool {
 	return false
 }
 
+// scanStream 扫一行流（streamsOf 与批量预取共用列序）。
+func scanStream(rows interface{ Scan(...any) error }) (*Stream, error) {
+	var st Stream
+	if err := rows.Scan(&st.ID, &st.ItemID, &st.StreamIndex, &st.StreamType,
+		&st.Codec, &st.Language, &st.DisplayTitle, &st.Title, &st.IsDefault,
+		&st.IsForced, &st.IsExternal, &st.ExternalPath, &st.Channels,
+		&st.BitRate, &st.FrameRate, &st.VideoRange, &st.Profile, &st.Level,
+		&st.PixelFormat, &st.AspectRatio, &st.BitDepth,
+		&st.SampleRate, &st.ChannelLayout, &st.SampleFormat,
+		&st.CodecTag, &st.ColorPrimaries, &st.ColorSpace, &st.ColorTransfer,
+		&st.DvVersionMajor, &st.DvVersionMinor, &st.DvProfile, &st.DvLevel,
+		&st.DvRpuPresent, &st.DvElPresent, &st.DvBlPresent, &st.DvBlCompatID,
+		&st.Hdr10Plus); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
 // streamsOf 取条目流（关系无 order_by：按 id 序，与库内实际返回序一致）。
 func (dc *dtoCtx) streamsOf(it *Item) []*Stream {
+	if dc.streams != nil {
+		if out, ok := dc.streams[it.ID]; ok {
+			return out
+		}
+	}
 	rows, err := dc.s.store.pool.Query(dc.ctx,
 		`SELECT `+streamCols+` FROM emby_media_streams WHERE item_id = $1 ORDER BY id`, it.ID)
 	if err != nil {
@@ -122,21 +145,11 @@ func (dc *dtoCtx) streamsOf(it *Item) []*Stream {
 	defer rows.Close()
 	var out []*Stream
 	for rows.Next() {
-		var st Stream
-		if err := rows.Scan(&st.ID, &st.ItemID, &st.StreamIndex, &st.StreamType,
-			&st.Codec, &st.Language, &st.DisplayTitle, &st.Title, &st.IsDefault,
-			&st.IsForced, &st.IsExternal, &st.ExternalPath, &st.Channels,
-			&st.BitRate, &st.FrameRate, &st.VideoRange, &st.Profile, &st.Level,
-			&st.PixelFormat, &st.AspectRatio, &st.BitDepth,
-			&st.SampleRate, &st.ChannelLayout, &st.SampleFormat,
-			&st.CodecTag, &st.ColorPrimaries, &st.ColorSpace, &st.ColorTransfer,
-			&st.DvVersionMajor, &st.DvVersionMinor, &st.DvProfile, &st.DvLevel,
-			&st.DvRpuPresent, &st.DvElPresent, &st.DvBlPresent, &st.DvBlCompatID,
-			&st.Hdr10Plus); err != nil {
+		st, err := scanStream(rows)
+		if err != nil {
 			return nil
 		}
-		cp := st
-		out = append(out, &cp)
+		out = append(out, st)
 	}
 	return out
 }
@@ -448,7 +461,7 @@ func (dc *dtoCtx) chaptersForItem(it *Item) []any {
 			}
 		}
 	}
-	if dc.s.mediaSegmentsEnabled(dc.ctx) {
+	if dc.segmentsEnabled() {
 		for _, seg := range dc.winningSegments(it) {
 			switch seg.SegmentType {
 			case "intro":
@@ -518,27 +531,25 @@ var segmentSourceRank = map[string]int{
 
 var segmentTypesOrder = []string{"intro", "recap", "outro", "preview", "commercial"}
 
-// winningSegments 对齐 media_segments.winning_segments（读失败回空）。
-func (dc *dtoCtx) winningSegments(it *Item) []*Segment {
-	rows, err := dc.s.store.pool.Query(dc.ctx,
-		`SELECT id, item_id, segment_type, start_ticks, end_ticks, source, is_suppressed
-		 FROM emby_media_segments WHERE item_id = $1 ORDER BY id`, it.ID)
-	if err != nil {
-		return nil
+// scanSegment 扫一行片段（winningSegments 与批量预取共用）。
+func scanSegment(rows interface{ Scan(...any) error }) (*Segment, error) {
+	var seg Segment
+	// is_suppressed 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
+	var isSuppressed *bool
+	if err := rows.Scan(&seg.ID, &seg.ItemID, &seg.SegmentType, &seg.StartTicks,
+		&seg.EndTicks, &seg.Source, &isSuppressed); err != nil {
+		return nil, err
 	}
-	defer rows.Close()
+	if isSuppressed != nil {
+		seg.IsSuppressed = *isSuppressed
+	}
+	return &seg, nil
+}
+
+// pickWinningSegments 逐类型选优胜片段（口径同 winningSegments）。
+func pickWinningSegments(segs []*Segment) []*Segment {
 	best := map[string]*Segment{}
-	for rows.Next() {
-		var seg Segment
-		// is_suppressed 可空口径：指针中转扫，NULL 按 falsy 落 false（R7 硬化）。
-		var isSuppressed *bool
-		if err := rows.Scan(&seg.ID, &seg.ItemID, &seg.SegmentType, &seg.StartTicks,
-			&seg.EndTicks, &seg.Source, &isSuppressed); err != nil {
-			return nil
-		}
-		if isSuppressed != nil {
-			seg.IsSuppressed = *isSuppressed
-		}
+	for _, seg := range segs {
 		if seg.IsSuppressed {
 			continue
 		}
@@ -548,8 +559,7 @@ func (dc *dtoCtx) winningSegments(it *Item) []*Segment {
 		}
 		cur := best[seg.SegmentType]
 		if cur == nil {
-			cp := seg
-			best[seg.SegmentType] = &cp
+			best[seg.SegmentType] = seg
 			continue
 		}
 		curRank := 99
@@ -557,12 +567,8 @@ func (dc *dtoCtx) winningSegments(it *Item) []*Segment {
 			curRank = r
 		}
 		if rank < curRank {
-			cp := seg
-			best[seg.SegmentType] = &cp
+			best[seg.SegmentType] = seg
 		}
-	}
-	if rows.Err() != nil {
-		return nil
 	}
 	var out []*Segment
 	for _, t := range segmentTypesOrder {
@@ -571,6 +577,34 @@ func (dc *dtoCtx) winningSegments(it *Item) []*Segment {
 		}
 	}
 	return out
+}
+
+// winningSegments 对齐 media_segments.winning_segments（读失败回空）。
+func (dc *dtoCtx) winningSegments(it *Item) []*Segment {
+	if dc.segments != nil {
+		if out, ok := dc.segments[it.ID]; ok {
+			return out
+		}
+	}
+	rows, err := dc.s.store.pool.Query(dc.ctx,
+		`SELECT id, item_id, segment_type, start_ticks, end_ticks, source, is_suppressed
+		 FROM emby_media_segments WHERE item_id = $1 ORDER BY id`, it.ID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var segs []*Segment
+	for rows.Next() {
+		seg, err := scanSegment(rows)
+		if err != nil {
+			return nil
+		}
+		segs = append(segs, seg)
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return pickWinningSegments(segs)
 }
 
 // mediaSource 对齐 _media_source（synthesize 仅详情面传 true）。

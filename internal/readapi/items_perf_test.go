@@ -19,39 +19,36 @@ import (
 
 func TestCandColsNarrow(t *testing.T) {
 	cols := candColsAliased("i")
-	// 必须包含的窄列与简介存在性表达式。
+	// 必须包含的窄列；优选输入一期只许 false 占位。
 	for _, want := range []string{
 		"i.id", "i.library_id", "i.item_type", "i.name",
-		"i.production_year", "i.tmdb_id", "i.poster_path",
-		"i.primary_image_url", "i.series_id", "i.season_number",
-		"i.episode_number", "has_overview",
+		"i.production_year", "i.tmdb_id", "i.series_id", "i.season_number",
+		"i.episode_number", "false AS has_poster", "false AS has_overview",
 	} {
 		if !strings.Contains(cols, want) {
 			t.Fatalf("候选列缺 %q：%s", want, cols)
 		}
 	}
-	// 禁止出现的宽列（裸列选择形态）。overview 只许出现在
-	// has_overview 存在性表达式里（以 "(i.overview" 开头），裸列
-	// 形态 "i.overview," 不许出现。
+	// 禁止出现的宽列与逐行 detoast 表达式：overview/poster 一期
+	// 一律不碰（多成员组二期 fillWinnerInputs 才回取）。
 	for _, bad := range []string{
 		"i.chapters_json", "i.external_ids", "i.file_path",
 		"i.drive_file_id", "i.genres", "i.aliases", "i.pinyin_full",
-		"i.backdrop_path", "i.overview,",
+		"i.backdrop_path", "i.overview", "i.poster_path",
+		"i.primary_image_url",
 	} {
 		if strings.Contains(cols, bad) {
 			t.Fatalf("候选列混入宽列 %q：%s", bad, cols)
 		}
-	}
-	if !strings.Contains(cols, "(i.overview") {
-		t.Fatalf("缺 has_overview 存在性表达式：%s", cols)
 	}
 }
 
 func sp(s string) *string { return &s }
 func ip(v int64) *int64   { return &v }
 
-// TestCandRowsScanGated 真库验证一期窄行扫描：has_overview 与
-// TrimSpace 口径一致（有正文 = true、NULL/空串/纯空白 = false）。
+// TestCandRowsScanGated 真库验证：一期窄行 has_overview 恒 false
+// 占位；二期 fillWinnerInputs 回填后与 TrimSpace 口径一致
+// （有正文 = true、NULL/空串/纯空白 = false）。
 func TestCandRowsScanGated(t *testing.T) {
 	dsn := os.Getenv("MB_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -103,8 +100,20 @@ func TestCandRowsScanGated(t *testing.T) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(fixtures))
 	}
 	for i, f := range fixtures {
+		if rows[i].HasOverview {
+			t.Fatalf("fixture %s: 一期 HasOverview 应为 false 占位", f.suffix)
+		}
+		_ = f
+	}
+	// 同名同库无 tmdb 四行同组（多成员组）→ 二期回填真值。
+	srv := &Server{store: st}
+	_, groups := dedupGroups(rows, nil)
+	if err := srv.fillWinnerInputs(ctx, groups); err != nil {
+		t.Fatalf("fillWinnerInputs: %v", err)
+	}
+	for i, f := range fixtures {
 		if rows[i].HasOverview != f.want {
-			t.Fatalf("fixture %s: HasOverview = %v, want %v", f.suffix, rows[i].HasOverview, f.want)
+			t.Fatalf("fixture %s: 回填 HasOverview = %v, want %v", f.suffix, rows[i].HasOverview, f.want)
 		}
 		if rows[i].ItemType != "movie" || rows[i].LibraryID == nil || *rows[i].LibraryID != libID {
 			t.Fatalf("fixture %s: 窄行字段错位：%+v", f.suffix, rows[i])
@@ -132,7 +141,7 @@ func BenchmarkDedupKeepIDsLarge(b *testing.B) {
 		rows = append(rows, &candRow{
 			ID: 9000000 + s, LibraryID: ip(2), ItemType: "episode",
 			SeriesID: ip(s), SeasonNumber: ip(1), EpisodeNumber: ip(1),
-			PosterPath: sp("/p.jpg"),
+			HasPoster: true,
 		})
 	}
 	b.ResetTimer()
@@ -148,7 +157,7 @@ func TestDedupKeepIDsCandRows(t *testing.T) {
 	// 同 tmdb 的两份电影：有海报的胜出（哪怕 id 更大）。
 	rows := []*candRow{
 		{ID: 3, LibraryID: ip(2), ItemType: "movie", TmdbID: sp("100"), Name: sp("A")},
-		{ID: 5, LibraryID: ip(2), ItemType: "movie", TmdbID: sp("100"), Name: sp("A"), PosterPath: sp("/p.jpg")},
+		{ID: 5, LibraryID: ip(2), ItemType: "movie", TmdbID: sp("100"), Name: sp("A"), HasPoster: true},
 		// 无 tmdb 按名+年去重：有简介的胜出。
 		{ID: 9, LibraryID: ip(2), ItemType: "series", Name: sp("剧 X"), ProductionYear: ip(2020), HasOverview: true},
 		{ID: 7, LibraryID: ip(2), ItemType: "series", Name: sp("剧 X"), ProductionYear: ip(2020)},
@@ -157,7 +166,7 @@ func TestDedupKeepIDsCandRows(t *testing.T) {
 		{ID: 20, LibraryID: ip(2), ItemType: "movie", TmdbID: sp("200"), Name: sp("B")},
 		// 剧集：同剧同季同集只留一份（有海报者），异集号各留。
 		{ID: 31, LibraryID: ip(2), ItemType: "episode", SeriesID: ip(9), SeasonNumber: ip(1), EpisodeNumber: ip(1)},
-		{ID: 32, LibraryID: ip(2), ItemType: "episode", SeriesID: ip(9), SeasonNumber: ip(1), EpisodeNumber: ip(1), PosterPath: sp("/e.jpg")},
+		{ID: 32, LibraryID: ip(2), ItemType: "episode", SeriesID: ip(9), SeasonNumber: ip(1), EpisodeNumber: ip(1), HasPoster: true},
 		{ID: 33, LibraryID: ip(2), ItemType: "episode", SeriesID: ip(9), SeasonNumber: ip(1), EpisodeNumber: ip(2)},
 		// season 不参与去重，各自保留。
 		{ID: 41, LibraryID: ip(2), ItemType: "season", SeriesID: ip(9), SeasonNumber: ip(1)},
