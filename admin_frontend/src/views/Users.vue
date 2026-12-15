@@ -217,6 +217,82 @@ async function focusUserFromQuery() {
 
 watch(() => route.query.user, () => { void focusUserFromQuery() }, { immediate: true })
 
+// ==================== J / K 键盘流（v3 · 2026-12-15） ====================
+//
+// 与工单 / 求片同一套手：J 下一行、K 上一行，选中即刷新右列 360° 画像；
+// 指针在输入框里打字时不抢键；开着的弹框（确认 / 软盘）也不拦。
+// Esc 只用来关「完整画像」抽屉（右列是常驻的，不清空）。
+
+/** 当前高亮的行下标（-1 = 还没用键盘选过） */
+const activeIdx = ref(-1)
+
+function pickUser(row: AdminUserRow, index: number) {
+  activeIdx.value = index
+  void selectUser(row)
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+}
+
+function moveUser(step: number) {
+  const total = users.value.length
+  if (!total) return
+  const next = activeIdx.value < 0
+    ? (step > 0 ? 0 : total - 1)
+    : (activeIdx.value + step + total) % total
+  const row = users.value[next]
+  if (!row) return
+  pickUser(row, next)
+  // 键盘选中后把那一行滚进视区（翻页 / 长列表都跟得上）
+  requestAnimationFrame(() => {
+    document.querySelector<HTMLElement>(`.bx-trow[data-row-idx="${next}"]`)
+      ?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+function onRowKey(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (isTypingTarget(e.target)) return
+  if (document.querySelector('.el-overlay-message-box, .el-message-box, .el-dialog')) return
+  const k = e.key.toLowerCase()
+  if (k === 'j') {
+    e.preventDefault()
+    moveUser(1)
+  } else if (k === 'k') {
+    e.preventDefault()
+    moveUser(-1)
+  } else if (e.key === 'Escape' && detailVisible.value) {
+    detailVisible.value = false
+  }
+}
+
+// ==================== 深链 ?search=<关键词>（v3） ====================
+//
+// 总览「放映监视卡」里点「查看用户 360°」时，按改名 / 查不到 id 就带用户名过来，
+// 这里把它当搜索条件预填并查一次（与手打搜索同口径，不另造接口）。
+
+let queryApplied = false
+
+function syncSearchFromQuery() {
+  const raw = route.query.search
+  const q = (Array.isArray(raw) ? raw[0] : raw) ?? ''
+  const text = String(q).trim()
+  if (!text) return
+  if (text === search.value && text === appliedSearch.value) return
+  search.value = text
+  appliedSearch.value = text
+  page.value = 0
+}
+
+watch(() => route.query.search, () => {
+  if (!queryApplied) return
+  syncSearchFromQuery()
+  void load()
+})
+
 /** 画像里的会员一句话：有生效订阅说套餐与剩余天数，否则直说没有 */
 const inspPlanText = computed(() => {
   const active = inspDetail.value?.subscription?.active
@@ -428,7 +504,15 @@ async function load() {
 }
 
 onMounted(async () => {
+  // 深链关键词先落到筛选状态，首次加载只跑一次
+  syncSearchFromQuery()
+  queryApplied = true
+  window.addEventListener('keydown', onRowKey)
   await Promise.all([load(), loadPlans(), loadActiveUsers()])
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onRowKey)
 })
 
 function fmtDate(s: string | null): string {
@@ -750,6 +834,7 @@ function fmtCount(n: number | null | undefined): string {
           <h1 class="bx-h1">用户与风控 · 全部用户</h1>
           <p class="bx-sub">
             共 {{ total }} 位用户<template v-if="activeUsers != null"> · {{ activeUsers }} 位近 7 日活跃</template> · 点任意行在右侧查看 360° 画像
+            <span class="bx-kbd-hint"><kbd>J</kbd><kbd>K</kbd> 切行 · <kbd>Esc</kbd> 关完整画像</span>
           </p>
         </div>
         <div class="bx-head-actions">
@@ -815,11 +900,12 @@ function fmtCount(n: number | null | undefined): string {
 
         <div class="bx-rows">
           <div
-            v-for="row in users"
+            v-for="(row, index) in users"
             :key="row.id"
             class="bx-trow"
             :class="{ 'is-selected': selectedUser?.id === row.id }"
-            @click="selectUser(row)"
+            :data-row-idx="index"
+            @click="pickUser(row, index)"
           >
             <button
               type="button"

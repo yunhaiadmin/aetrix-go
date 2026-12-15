@@ -272,6 +272,9 @@ function onKeydown(e: KeyboardEvent) {
 </template>
 
 <style scoped>
+/* 遮罩：半透暗底 + 轻微景深柔焦（v3）。
+   柔焦只写在遮罩元素上（backdrop-filter 恒定），入场关键帧只推 opacity——
+   不在 opacity: 0 的起始帧里写 filter/backdrop-filter，不会把背后文字抽成重影。 */
 .cmd-mask {
   position: fixed;
   inset: 0;
@@ -282,8 +285,18 @@ function onKeydown(e: KeyboardEvent) {
   /* 顶部留白：面板落在顶栏下方，不遮住标题与面包屑 */
   padding: 12vh 16px 16px;
   background: var(--au-scrim);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(6px) saturate(1.06);
+  backdrop-filter: blur(6px) saturate(1.06);
+  animation: cmd-mask-in 180ms ease-out both;
+}
+
+@keyframes cmd-mask-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmd-mask { animation: none; }
 }
 
 /* 面板：弹窗面板一律实色（用户定版）——实色底 var(--au-surface)、普通边与柔影，
@@ -442,5 +455,9 @@ function onKeydown(e: KeyboardEvent) {
   }
   .cmd-input { font-size: var(--ax-fs-caption); }
   .cmd-item-hint { display: none; }
+  /* 页脚的键位提示不拆行（手机上「选择 / 执行 / 关闭」曾逐字换行） */
+  .cmd-foot { gap: 10px; }
+  .cmd-foot > span { white-space: nowrap; }
+  .cmd-foot-scope { display: none; }
 }
 </style>

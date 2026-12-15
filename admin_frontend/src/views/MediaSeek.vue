@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /** 求片管理：审核批准/拒绝/标记完成，联动用户通知 */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import { Check, CloudDownload, Download, MessageSquareDashed, RefreshCw, X } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
+import BxPanel from '@/components/BxPanel.vue'
 import {
   approveAllPendingMediaSeeks, batchApproveMediaSeeks, fetchMediaSeeks, fetchServersSummary, getMediaSeekUserQuota, markMediaSeekInLibrary, pushMediaSeek, updateMediaSeek,
 } from '@/api/admin'
@@ -264,6 +265,7 @@ function isActionable(r: MediaSeekRow): boolean {
 const handleQuota = ref<MediaSeekMonthlyQuota | null>(null)
 
 function openHandle(r: MediaSeekRow) {
+  activeIdx.value = list.value.findIndex((x) => x.id === r.id)
   handle.value = { visible: true, row: r, note: r.admin_note || '', link: '' }
   // 拉取该用户本月求片额度：审核时一眼看到还剩几次
   handleQuota.value = null
@@ -271,6 +273,46 @@ function openHandle(r: MediaSeekRow) {
     (q) => { handleQuota.value = q },
     () => { /* 拿不到就不展示，不挡审核 */ },
   )
+}
+
+// ==================== J / K 键盘流（v3 · 2026-12-15） ====================
+//
+// 与工单 / 用户页同一套手：J 下一行、K 上一行，选中即开右侧处理面板；
+// Esc 关面板（面板自己在 input / textarea 里不抢键）。
+// 面板关掉后 J / K 仍可接着翻，审核节奏不用回鼠标。
+
+const activeIdx = ref(-1)
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+}
+
+function moveRow(step: number) {
+  const total = list.value.length
+  if (!total) return
+  const next = activeIdx.value < 0
+    ? (step > 0 ? 0 : total - 1)
+    : (activeIdx.value + step + total) % total
+  const row = list.value[next]
+  if (!row) return
+  activeIdx.value = next
+  openHandle(row)
+}
+
+function onRowKey(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (isTypingTarget(e.target)) return
+  if (document.querySelector('.el-overlay-message-box, .el-message-box')) return
+  const k = e.key.toLowerCase()
+  if (k === 'j') {
+    e.preventDefault()
+    moveRow(1)
+  } else if (k === 'k') {
+    e.preventDefault()
+    moveRow(-1)
+  }
 }
 
 /** 动作做完刷新列表，并把弹窗里的行换成最新快照（转交结果、状态就地可见） */
@@ -380,6 +422,11 @@ onMounted(() => {
   committedStatus.value = statusFilter.value
   load()
   loadPushTargets()
+  window.addEventListener('keydown', onRowKey)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onRowKey)
 })
 
 function fmtDate(s: string): string {
@@ -413,11 +460,15 @@ function statusLabel(status: string): string {
 
 <template>
   <div class="admin-page">
-    <PageHeader eyebrow="用户与风控" title="求片管理" description="批准 / 拒绝、转交外部下载服务、标记已入库都在「处理」弹窗里；审核结果会通知提交用户。">
+    <PageHeader eyebrow="用户与风控" title="求片管理" description="点行在右侧滑出处理面板：批准 / 拒绝、转交外部服务、标记已入库都在同一处，审核结果会通知提交用户。">
       <template #actions>
         <el-button :loading="loading" @click="load" :icon="RefreshCw">刷新</el-button>
       </template>
     </PageHeader>
+
+    <p class="ms-kbd-hint">
+      <kbd>J</kbd><kbd>K</kbd> 上下切行（选中即开右侧处理面板） · <kbd>Esc</kbd> 关面板
+    </p>
 
     <!-- 没接好 MoviePilot / qB 时，求片批了也没法真的把片子弄进来：如实说明并给出入口 -->
     <el-alert v-if="pushChecked && noPushTarget && !loading && !loadError" type="warning" :closable="false" show-icon class="push-guide">
@@ -474,6 +525,9 @@ function statusLabel(status: string): string {
         selectable
         v-model:selectedKeys="selectedIds"
         :is-row-selectable="isRowSelectable"
+        :active-key="handle.row?.id ?? null"
+        clickable
+        @row-click="openHandle"
         @retry="load"
         @clear-filters="clearStatus"
       >
@@ -535,37 +589,43 @@ function statusLabel(status: string): string {
         <template #cell-created_at="{ row }"><span class="mono">{{ fmtDate(row.created_at) }}</span></template>
 
         <template #cell-actions="{ row }">
-          <!-- 已在库的行给一键标记：判定已对上，不必再开弹窗走 409 确认流程 -->
-          <el-button
-            v-if="row.in_library && isActionable(row)"
-            size="small"
-            type="success"
-            :loading="busyId === row.id"
-            @click="rowMarkInLibrary(row)"
-          >
-            标记已入库
-          </el-button>
-          <!-- 一个入口：详情 + 批准 / 拒绝 / 转交 / 标记已入库 都在弹窗里（原来这行有 5 个按钮） -->
-          <el-button
-            size="small"
-            :type="isActionable(row) ? 'primary' : 'default'"
-            @click="openHandle(row)"
-          >
-            {{ isActionable(row) ? '处理' : '查看' }}
-          </el-button>
+          <!-- 整行可点开右侧面板后，行内动作要把冒泡拦住（否则点「标记已入库」会连带开面板） -->
+          <span @click.stop>
+            <!-- 已在库的行给一键标记：判定已对上，不必再开面板走 409 确认流程 -->
+            <el-button
+              v-if="row.in_library && isActionable(row)"
+              size="small"
+              type="success"
+              :loading="busyId === row.id"
+              @click="rowMarkInLibrary(row)"
+            >
+              标记已入库
+            </el-button>
+            <!-- 一个入口：详情 + 批准 / 拒绝 / 转交 / 标记已入库 都在右侧面板里 -->
+            <el-button
+              size="small"
+              :type="isActionable(row) ? 'primary' : 'default'"
+              @click="openHandle(row)"
+            >
+              {{ isActionable(row) ? '处理' : '查看' }}
+            </el-button>
+          </span>
         </template>
       </DataTable>
     </SectionCard>
 
     <!--
-      处理弹窗（v2.29.0）：求片详情 + 处理备注 + 全部动作都在这一处。
-      动作做完弹窗不关——就地换成最新快照，转交结果 / 新状态直接可见，
+      右侧处理面板（v3）：求片详情 + 处理备注 + 全部动作都在这一块，从右侧滑出、
+      不再弹居中大框；动作做完面板不关——就地换成最新快照，转交结果 / 新状态直接可见，
       而且换行的动作（批准 → 标记已入库）不用再重新找到那一行。
     -->
-    <el-dialog
+    <BxPanel
       v-model="handle.visible"
       :title="handle.row ? `处理求片《${handle.row.movie_name}》` : '处理求片'"
-      width="min(560px, 92vw)"
+      :eyebrow="handle.row ? `${typeLabel(handle.row.type)} · ${statusLabel(handle.row.status)}` : '求片审核'"
+      :label="handle.row ? `处理求片：${handle.row.movie_name}` : '处理求片'"
+      width="560px"
+      @close="handle.row = null"
     >
       <div v-if="handle.row" class="handle-body">
         <div class="kv-list">
@@ -628,7 +688,7 @@ function statusLabel(status: string): string {
 
       <template #footer>
         <div class="handle-footer">
-          <el-button @click="handle.visible = false">关闭</el-button>
+          <span class="handle-hint">批准 / 拒绝会立刻通知提交用户</span>
           <div class="handle-actions">
             <el-button
               v-if="handle.row?.status === 'pending'"
@@ -684,7 +744,7 @@ function statusLabel(status: string): string {
           </div>
         </div>
       </template>
-    </el-dialog>
+    </BxPanel>
   </div>
 </template>
 
@@ -723,6 +783,28 @@ function statusLabel(status: string): string {
 .handle-form { margin-top: 2px; }
 .handle-form :deep(.el-form-item) { margin-bottom: 12px; }
 .push-msg-line { display: block; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin-top: 2px; }
+/* 键位提示（v3）：只给有物理键盘的宽屏看，手机上隐掉 */
+.ms-kbd-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: -4px 0 10px;
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux-sm);
+}
+.ms-kbd-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--au-border);
+  border-radius: 5px;
+  background: var(--au-surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--ax-fs-micro);
+}
+@media (max-width: 900px) {
+  .ms-kbd-hint { display: none; }
+}
+
+.handle-hint { color: var(--au-text-3); font-size: var(--ax-fs-aux-sm); }
 .handle-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .handle-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 

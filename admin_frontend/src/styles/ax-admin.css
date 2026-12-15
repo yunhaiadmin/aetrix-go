@@ -1275,6 +1275,8 @@ html[data-theme='light'] .sd-shell::after {
   --bx-coral: #fb7185;
   --bx-sky: #38bdf8;
   --bx-amber: #fbbf24;
+  /* 右侧滑出面板的默认宽度（BxPanel 用内联 style 按页覆盖：工单 / 求片 560px） */
+  --bx-panel-w: 520px;
 }
 
 /* 深色（可选档）：深空画布 + 舞台壳 + 卡片三层 */
@@ -2970,6 +2972,296 @@ html[data-theme='light'] .bx-flow-act:hover { border-color: rgba(15, 23, 42, 0.2
   font-size: 11px;
 }
 
+/* ==================== 九、v3 交互打磨（2026-12-15） ====================
+   放映监视卡（浮卡 / 窄屏底部抽屉）、趋势游标胶囊、待办完成微弹、
+   顶栏健康呼吸灯。动效一律克制：位移 ≤ 12px、时长 ≤ 900ms，
+   且不在任何起始帧为 opacity: 0 的关键帧里写 filter: blur（入场重影契约）。 */
+
+/* 放映带牌位现在是按钮：去掉原生按钮外观（排版沿用上面的 .bx-reel-card） */
+.bx-reel-card {
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+}
+.bx-reel-card:hover { border-color: rgba(255, 255, 255, 0.18); transform: translateY(-1px); }
+.bx-reel-card:active { transform: translateY(0) scale(0.99); }
+.bx-reel-card:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+.bx-reel-card.is-open { border-color: var(--bx-butter); }
+html[data-theme='light'] .bx-reel-card:hover { border-color: rgba(15, 23, 42, 0.2); }
+
+/* 浮卡遮罩：透明的点击层（轻量浮卡不压暗整页，点空白处收起）。
+   窄屏的底部抽屉才需要一层淡底，否则浮卡会飘在页面内容上看不出是浮层。 */
+.bx-watch-mask {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal) - 1);
+  background: transparent;
+}
+.bx-watch-mask.is-sheet { background: rgba(2, 6, 23, 0.22); }
+
+.bx-watch {
+  position: fixed;
+  z-index: var(--z-modal);
+  width: 316px;
+  max-width: calc(100vw - 20px);
+  padding: 12px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
+  color: var(--bx-text-1);
+  box-shadow: var(--bx-shadow-float), 0 24px 48px -30px rgba(0, 0, 0, 0.85);
+  animation: bx-watch-in 160ms ease-out both;
+}
+@keyframes bx-watch-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.bx-watch.is-sheet {
+  left: 10px;
+  right: 10px;
+  top: auto;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  width: auto;
+  max-width: none;
+  animation: bx-watch-sheet-in 200ms ease-out both;
+}
+@keyframes bx-watch-sheet-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+.bx-watch-head { display: flex; align-items: flex-start; gap: 10px; }
+
+.bx-watch-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.bx-watch-titles b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 800;
+}
+.bx-watch-titles small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bx-text-3);
+  font-size: 11px;
+}
+
+.bx-watch-eyebrow {
+  color: var(--bx-coral);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+html[data-theme='light'] .bx-watch-eyebrow { color: #e11d48; }
+
+.bx-watch-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--bx-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bx-text-3);
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.bx-watch-x:hover { color: var(--bx-text-1); border-color: rgba(255, 255, 255, 0.2); }
+.bx-watch-x:active { transform: scale(0.94); }
+.bx-watch-x:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22); }
+
+.bx-watch-kv { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 0; }
+.bx-watch-kv > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.bx-watch-kv dt { flex: none; color: var(--bx-text-3); font-size: 11px; }
+.bx-watch-kv dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.bx-watch-progress { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--bx-line); }
+.bx-watch-bar { height: 4px; border-radius: 99px; background: var(--bx-fill-2); overflow: hidden; }
+.bx-watch-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--bx-indigo), var(--bx-sky));
+  /* 走秒是每秒 +1 秒的真实进度：过渡也取 1 秒线性，看起来是连续在走 */
+  transition: width 1s linear;
+}
+.bx-watch-bar.is-paused i { background: var(--bx-text-3); transition: none; }
+
+.bx-watch-time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--bx-text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.bx-watch-time em { font-style: normal; color: var(--bx-text-3); }
+
+.bx-watch-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(94, 96, 230, 0.4);
+  border-radius: 12px;
+  background: var(--bx-indigo-soft);
+  color: var(--bx-text-1);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background 160ms ease, transform 160ms ease;
+}
+.bx-watch-go:hover { background: rgba(94, 96, 230, 0.26); }
+.bx-watch-go:active { transform: translateY(1px); }
+.bx-watch-go:disabled { opacity: 0.65; cursor: default; }
+.bx-watch-go:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
+/* 趋势图：游标层与浮动胶囊（svg 本体样式沿用上面的 .bx-spark） */
+.bx-spark-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 118px;
+  max-height: 260px;
+  touch-action: pan-y;
+}
+.bx-spark-wrap .bx-spark { flex: 1 1 auto; }
+
+.bx-cursor line {
+  stroke: var(--bx-text-3);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.8;
+}
+.bx-spark .bx-dot-hover.is-rev { fill: #818cf8; stroke: var(--bx-card); stroke-width: 2; }
+.bx-spark .bx-dot-hover.is-usr { fill: var(--bx-mint); stroke: var(--bx-card); stroke-width: 2; }
+
+.bx-tip {
+  position: absolute;
+  top: 0;
+  min-width: 118px;
+  padding: 7px 9px;
+  border: 1px solid var(--bx-line);
+  border-radius: 12px;
+  background: var(--bx-card);
+  box-shadow: 0 14px 28px -20px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  transform: translateX(-50%);
+  font-size: 11px;
+}
+.bx-tip.is-left { transform: translateX(-4px); }
+.bx-tip.is-right { transform: translateX(calc(-100% + 4px)); }
+.bx-tip-date { margin-bottom: 3px; font-weight: 800; }
+.bx-tip-row { display: flex; align-items: center; gap: 5px; color: var(--bx-text-2); line-height: 1.8; }
+.bx-tip-row b { margin-left: auto; color: var(--bx-text-1); font-variant-numeric: tabular-nums; }
+.bx-tip-row i { width: 6px; height: 6px; border-radius: 50%; }
+.bx-tip-row i.is-rev { background: #818cf8; }
+.bx-tip-row i.is-usr { background: var(--bx-mint); }
+
+/* 键位提示（J / K 切行 · Esc 关闭）：只给有物理键盘的宽屏看 */
+.bx-kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 10px;
+  color: var(--bx-text-3);
+}
+.bx-kbd-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--bx-line);
+  border-radius: 5px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.6;
+}
+@media (max-width: 900px) {
+  .bx-kbd-hint { display: none; }
+}
+
+/* 待办完成：小勾微弹 + 角标数字弹一下 */
+.bx-ticket-tick {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bx-mint-soft);
+  color: var(--bx-mint);
+  animation: bx-tick-pop 620ms cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+@keyframes bx-tick-pop {
+  0% { opacity: 0; transform: scale(0.6); }
+  55% { opacity: 1; transform: scale(1.12); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.bx-ticket-count { animation: bx-num-pop 380ms cubic-bezier(0.2, 1.2, 0.4, 1); }
+@keyframes bx-num-pop {
+  0% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+.bx-flow-done-tick {
+  display: inline-grid;
+  place-items: center;
+  margin-right: 2px;
+  vertical-align: -2px;
+  animation: bx-tick-pop 520ms cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+
+/* 暖黄油营收卡：数字刷新时一道柔光从左侧扫过（不位移、不闪） */
+.bx-butter.is-fresh::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 22%, rgba(255, 255, 255, 0.38) 50%, transparent 78%);
+  transform: translateX(-100%);
+  animation: bx-butter-sweep 820ms ease-out both;
+  pointer-events: none;
+}
+@keyframes bx-butter-sweep {
+  from { opacity: 0.9; transform: translateX(-100%); }
+  to { opacity: 0; transform: translateX(100%); }
+}
+
+/* 顶栏健康呼吸灯：全绿 = 极淡稳态；异常 / 队列滱后 = 柔和琥珀脉冲（类在 HubWorkspace） */
+.bx-sync i.is-ok { animation: bx-health-steady 5.2s ease-in-out infinite; }
+@keyframes bx-health-steady {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.95; }
+}
+.bx-sync.is-warn i { animation: bx-health-pulse 2.6s ease-in-out infinite; }
+@keyframes bx-health-pulse {
+  0%, 100% { opacity: 0.5; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.14); }
+}
+.bx-sync i.is-mute { animation: none; opacity: 0.7; }
+
 /* ==================== 六、响应式 ==================== */
 
 @media (max-width: 1180px) {
@@ -3116,9 +3408,21 @@ html[data-theme='light'] .bx-flow-act:hover { border-color: rgba(15, 23, 42, 0.2
 /* 克制动效的底线：系统要求减少动态时，新加的过渡/动画一律停下 */
 @media (prefers-reduced-motion: reduce) {
   .bx-live-pulse,
-  .bx-reel-live i { animation: none; }
+  .bx-reel-live i,
+  .bx-sync i.is-ok,
+  .bx-sync.is-warn i,
+  .bx-ticket-tick,
+  .bx-ticket-count,
+  .bx-flow-done-tick,
+  .bx-watch,
+  .bx-watch.is-sheet,
+  .bx-butter.is-fresh::after { animation: none; }
+  .bx-ticket-tick { opacity: 1; }
   .bx-flow { animation: none; }
-  .bx-reel-bar i { transition: none; }
+  .bx-reel-bar i,
+  .bx-watch-bar i { transition: none; }
+  .bx-watch-go,
+  .bx-reel-card,
   .bx-seg-pill,
   .bx-ticket,
   .bx-ticket-go,
@@ -3132,9 +3436,12 @@ html[data-theme='light'] .bx-flow-act:hover { border-color: rgba(15, 23, 42, 0.2
   .bx-seg-pill:active,
   .bx-ticket:hover,
   .bx-ticket:active,
+  .bx-reel-card:hover,
+  .bx-reel-card:active,
   .bx-cardpad:hover,
   .bx-stripcard:hover,
   .bx-actbtn:active,
   .bx-flow-act:active,
-  .bx-flow-x:active { transform: none; }
+  .bx-flow-x:active,
+  .bx-watch-go:active { transform: none; }
 }

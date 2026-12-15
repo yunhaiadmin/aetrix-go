@@ -23,6 +23,15 @@
  *   识别审查 pending 走审查队列接口 total；「最早等待」由各队列列表接口按创建
  *   时间倒序取末行聚合（拿不到就不显示）；
  * - 系统状态：ops.health + probe / enrich / disk；服务角色走 /services/status。
+ *
+ * 三期升级（2026-12-15，版式不动、只叠交互与质感）：
+ * - 放映带牌位可点：原地弹轻量「放映监视卡」（片名/剧集、观看用户、设备与
+ *   客户端、实时走秒进度 + 「查看用户 360°」）；接口没有转码 / 直链 / 码率
+ *   字段，所以卡片不写播放方式，也不假装转码状态；
+ * - 趋势图加磁吸游标 + 浮动数据胶囊（日期 / 营收 / 新增用户），7·14·30 天
+ *   切换时两条折线按数值插值缓过云（交替采样重算路径，不硬切）；
+ * - 待办批完一条：右列冒一个微弹勾号，角标数字跟着弹一下；
+ * - 今日营收数字更新时，暖黄油卡片扫过一道柔光。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
@@ -33,7 +42,7 @@ import {
 import {
   fetchOverview, fetchPlaybackStats, fetchNowPlaying,
   fetchStatsTrend, fetchDashboardAggregate, fetchLogs, fetchIdentifyReviewTasks,
-  fetchTickets, fetchMediaSeeks, fetchBackendServices,
+  fetchTickets, fetchMediaSeeks, fetchBackendServices, fetchUsers,
   closeTicket, ignoreIdentifyReviewTask, rerunIdentifyReviewTask, updateMediaSeek,
   type BackendServiceStatus, type DashboardAggregate, type DashboardOps,
   type IdentifyReviewTask } from '@/api/admin'
@@ -296,6 +305,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onFlowKey)
   if (reelTimer != null) window.clearInterval(reelTimer)
   document.removeEventListener('visibilitychange', onReelVisibility)
+  stopReelTick()
+  window.removeEventListener('keydown', onReelPopKey)
+  window.removeEventListener('resize', onReelResize)
+  document.removeEventListener('pointerdown', onReelDocDown, true)
 })
 
 // ==================== 标题区 ====================
@@ -447,6 +460,213 @@ function progressText(item: NowPlayingItem): string {
 
 function fmtMoney(v: number): string {
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+// ==================== 放映监视卡片（v3 · 2026-12-15） ====================
+//
+// 点放映带里任意一场，原地弹一张轻量监视卡：只展示 NowPlayingItem 真实返回的
+// 字段——片名 / 剧集、观看用户、设备与客户端、实时走秒进度（position_ticks ÷
+// duration_ticks），加一个「查看用户 360°」直达。
+//
+// 口径：
+//   1. 接口没有转码 / 直链字段，也没有码率分辨率，所以卡片**不写播放方式**，
+//      更不假装转码状态（「现在没有转码」）——没有的字段一律不展示；
+//   2. 走秒只在有 duration_ticks（>0）时进行：每秒把 position_ticks 加一秒的
+//      tick 数，30 秒轮询回来的真值到了就以真值为准（用户拖了进度条也能对上）；
+//      暂停的会话显示「已暂停」并且不走秒；
+//   3. 会话在下一次轮询里消失（散场）就自动收起卡片，不留在页面上报旧数据。
+
+/** Emby 口径：1 秒 = 10,000,000 ticks */
+const TICKS_PER_SECOND = 10_000_000
+
+const reelSelected = ref<NowPlayingItem | null>(null)
+const reelPopRef = ref<HTMLElement | null>(null)
+const reelAnchorEl = ref<HTMLElement | null>(null)
+/** 浮卡点击定位：桌面贴在被点的那张牌位下方，窄屏改底部抽屉（见样式） */
+const reelPopPos = ref({ left: 0, top: 0 })
+const reelSheet = ref(false)
+/** 走秒中的当前进度（ticks）；打开时取快照值，之后每秒 +1 秒 */
+const reelTicks = ref(0)
+let reelTickTimer: number | null = null
+
+const REEL_POP_W = 316
+const REEL_POP_GAP = 10
+const REEL_SHEET_MAX = 900
+
+function reelDuration(it: NowPlayingItem | null): number {
+  const d = Number(it?.duration_ticks ?? 0)
+  return Number.isFinite(d) && d > 0 ? d : 0
+}
+
+/** 走秒百分比：没有时长就返回 null（只显示已有字段，不编百分比） */
+const reelPct = computed<number | null>(() => {
+  const dur = reelDuration(reelSelected.value)
+  if (!dur) return null
+  return Math.max(0, Math.min(100, (reelTicks.value / dur) * 100))
+})
+
+/** ticks → 时间码（H:MM:SS / M:SS） */
+function fmtTicks(ticks: number): string {
+  const total = Math.max(0, Math.round(Number(ticks) / TICKS_PER_SECOND))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`
+}
+
+/** 设备 / 客户端：接口给的两个字段都可能是空串，有什么显示什么 */
+function reelDeviceText(it: NowPlayingItem): string {
+  const parts = [it.device_name, it.client_name].map((s) => (s || '').trim()).filter(Boolean)
+  return parts.length ? parts.join(' · ') : '未上报'
+}
+
+function stopReelTick() {
+  if (reelTickTimer != null) window.clearInterval(reelTickTimer)
+  reelTickTimer = null
+}
+
+function startReelTick() {
+  stopReelTick()
+  reelTicks.value = Number(reelSelected.value?.position_ticks ?? 0) || 0
+  const dur = reelDuration(reelSelected.value)
+  if (!dur) return
+  const paused = Boolean(reelSelected.value?.is_paused)
+  if (paused) return
+  reelTickTimer = window.setInterval(() => {
+    const it = reelSelected.value
+    if (!it || it.is_paused) return
+    const max = reelDuration(it)
+    if (!max) return
+    // 到片尾就停在整段，不越过 duration 报 101%
+    reelTicks.value = Math.min(max, reelTicks.value + TICKS_PER_SECOND)
+  }, 1000)
+}
+
+/** 浮卡定位：牌位下方优先，放不下就翻到上方，再不行贴住可视区底边 */
+function placeReelPop() {
+  const el = reelAnchorEl.value
+  const box = reelPopRef.value
+  if (!el || !box) return
+  const rect = el.getBoundingClientRect()
+  const w = box.offsetWidth || REEL_POP_W
+  const h = box.offsetHeight || 220
+  const margin = 10
+  const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - w - margin))
+  let top = rect.bottom + REEL_POP_GAP
+  if (top + h > window.innerHeight - margin) {
+    const up = rect.top - h - REEL_POP_GAP
+    top = up > margin ? up : Math.max(margin, window.innerHeight - h - margin)
+  }
+  reelPopPos.value = { left, top }
+}
+
+function openReelPop(it: NowPlayingItem, el: HTMLElement) {
+  reelSelected.value = it
+  reelAnchorEl.value = el
+  reelSheet.value = window.innerWidth <= REEL_SHEET_MAX
+  startReelTick()
+  if (!reelSheet.value) {
+    // 先按已知宽度放一版再量真实高度，避免首帧跳到 (0,0)
+    const rect = el.getBoundingClientRect()
+    reelPopPos.value = { left: rect.left, top: rect.bottom + REEL_POP_GAP }
+    nextTick(placeReelPop)
+  }
+}
+
+function closeReelPop() {
+  reelSelected.value = null
+  reelAnchorEl.value = null
+  stopReelTick()
+}
+
+function toggleReelPop(it: NowPlayingItem, el: HTMLElement) {
+  const same = reelSelected.value
+    && reelSelected.value.username === it.username
+    && reelSelected.value.name === it.name
+    && reelSelected.value.start_time === it.start_time
+  if (same) closeReelPop()
+  else openReelPop(it, el)
+}
+
+/** Esc 收卡片 / 窗口变化重排（只在卡片开着时挂） */
+function onReelPopKey(e: KeyboardEvent) {
+  if (!reelSelected.value) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeReelPop()
+  }
+}
+function onReelResize() {
+  if (!reelSelected.value) return
+  reelSheet.value = window.innerWidth <= REEL_SHEET_MAX
+  if (!reelSheet.value) placeReelPop()
+}
+
+watch(reelSelected, (it) => {
+  if (it) {
+    window.addEventListener('keydown', onReelPopKey)
+    window.addEventListener('resize', onReelResize)
+    document.addEventListener('pointerdown', onReelDocDown, true)
+  } else {
+    window.removeEventListener('keydown', onReelPopKey)
+    window.removeEventListener('resize', onReelResize)
+    document.removeEventListener('pointerdown', onReelDocDown, true)
+  }
+})
+
+/**
+ * 点浮卡外面就收起（桌面）：不用盖一层全屏遮罩，
+ * 否则浮卡开着时点别的牌位会先被遮罩吃掉（得点两次才能切）。
+ * 点别的牌位不在这里收：那条的 click 自己会把旧卡换成新的。
+ */
+function onReelDocDown(e: Event) {
+  if (!reelSelected.value || reelSheet.value) return
+  const t = e.target as HTMLElement | null
+  if (!t) return
+  if (t.closest('.bx-watch') || t.closest('.bx-reel-card')) return
+  closeReelPop()
+}
+
+/**
+ * 轮询快照到了：仍在这场就同步真进度（拖进度条 / 暂停都跟得上），
+ * 已经不在列表里说明散场了——收起卡片，不留在页面上报旧数据。
+ */
+watch(reelSource, (list) => {
+  const cur = reelSelected.value
+  if (!cur) return
+  const live = list.find((i) => i.username === cur.username
+    && i.name === cur.name
+    && i.start_time === cur.start_time)
+  if (!live) {
+    closeReelPop()
+    return
+  }
+  reelSelected.value = live
+  reelTicks.value = Number(live.position_ticks ?? 0) || 0
+  startReelTick()
+})
+
+/** 「查看用户 360°」：按用户名查一次真实用户表拿 id，落到用户页右列画像 */
+const reelUserJumping = ref(false)
+async function openReelUser360() {
+  const it = reelSelected.value
+  if (!it || reelUserJumping.value) return
+  reelUserJumping.value = true
+  try {
+    const res = await fetchUsers({ search: it.username, limit: 10 })
+    const hit = res.users.find((u) => u.username === it.username)
+    closeReelPop()
+    // 查不到 id 就带着用户名去用户页筛（页面支持 ?search=），不瞎猜 id
+    router.push(hit ? { path: '/users', query: { user: String(hit.id) } }
+      : { path: '/users', query: { search: it.username } })
+  } catch {
+    closeReelPop()
+    router.push({ path: '/users', query: { search: it.username } })
+  } finally {
+    reelUserJumping.value = false
+  }
 }
 
 function fmtCount(v: number | null | undefined): string {
@@ -872,6 +1092,7 @@ function finishFlowRow(rowId: string, key: TodoKey) {
   } else if (key === 'identify' && identifyCount.value != null && identifyCount.value > 0) {
     identifyCount.value -= 1
   }
+  pulseTodo(key)
   void refreshTodoCounts()
   if (!flowRows.value.length && flowHasMore.value) void loadMoreFlow(true)
 }
@@ -1088,6 +1309,43 @@ watch(flowActive, () => {
   })
 })
 
+// ==================== 完成微弹（v3 · 2026-12-15） ====================
+//
+// 批完一条待办时给两个克制的物理反馈，不做庆祝动效：
+//   1. 右列那一行冒出一个小勾，按 0.72 → 1.08 → 1 的微弹曲线弹一下，900ms 后消失；
+//   2. 角标数字用 keyed 重挂载触发一次「从 1.18 缩回 1」的弹跳，进出数字有感但不跳字。
+// 系统要求减少动态时两者都直接不过渡（见 ax-admin.css 的 reduced-motion 段）。
+
+const todoTick = ref<Record<string, number>>({})
+const todoTickTimers = new Map<string, number>()
+
+function pulseTodo(key: TodoKey) {
+  todoTick.value = { ...todoTick.value, [key]: Date.now() }
+  const prev = todoTickTimers.get(key)
+  if (prev) window.clearTimeout(prev)
+  todoTickTimers.set(key, window.setTimeout(() => {
+    const next = { ...todoTick.value }
+    delete next[key]
+    todoTick.value = next
+    todoTickTimers.delete(key)
+  }, 900))
+}
+
+// ==================== 暖黄油营收卡：数字更新时的一道柔光（v3） ====================
+// 数字本身由 useAnimatedNumber 缓动；这里只在「今日营收真的变了」时给卡片一道
+// 从左往右淡出的光带（820ms），提示「这个数刚刷新」，不用闪烁、不用位移。
+
+const butterFresh = ref(false)
+let butterTimer: number | null = null
+
+watch(todayRevenue, (v, old) => {
+  if (v == null || old == null || v === old) return
+  butterFresh.value = false
+  nextTick(() => { butterFresh.value = true })
+  if (butterTimer != null) window.clearTimeout(butterTimer)
+  butterTimer = window.setTimeout(() => { butterFresh.value = false }, 820)
+})
+
 // ==================== 系统状态 ====================
 
 /** 队列 meter 文案：待处理数 + 速率（有才带）；已暂停单独标注 */
@@ -1125,6 +1383,16 @@ const ringDash = computed(() => {
 })
 
 // ==================== 经营趋势 ====================
+//
+// v3（2026-12-15）：
+//   1. 指针悬停「磁吸游标」：鼠标在图上时取最近的日点，画一根竖线与两条线上的
+//      高亮点，浮一枚数据胶囊（日期 / 营收 / 新增用户）；离开图面就收起；
+//   2. 切 7 / 14 / 30 天（或新数据到了）时，两条折线按**数值插值**从旧形状缓到
+//      新形状（点权重采样后再重算路径），不是硬切——SVG 的 d 属性本身没有过渡，
+//      只靠 CSS 做不到，所以这里用 rAF 推进。
+//
+// 口径：数值只来自趋势接口 series（真数）；没有数据的点不计数，百分比 / 日点
+// 一律按接口给的日期显示。
 
 const series = computed(() => trend.value?.series ?? [])
 
@@ -1133,6 +1401,72 @@ const VIEW_H = 125
 const PAD_X = 5
 const BASE_Y = 104
 const TOP_Y = 20
+
+const reduceMotion = typeof window !== 'undefined'
+  && typeof window.matchMedia === 'function'
+  && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** 画在 SVG 上的两条序列（插值中间帧）；与接口 series 等长 */
+const drawRev = ref<number[]>([])
+const drawUsr = ref<number[]>([])
+
+/** 把旧序列重采样成新长度：点数变了（7↔30 天）也能从当前形状接着长 */
+function resample(values: number[], n: number): number[] {
+  if (!values.length) return new Array(n).fill(0)
+  if (n <= 1) return [values[values.length - 1] ?? 0]
+  if (values.length === n) return values.slice()
+  const out: number[] = []
+  for (let i = 0; i < n; i += 1) {
+    const t = (i / (n - 1)) * (values.length - 1)
+    const lo = Math.floor(t)
+    const hi = Math.min(values.length - 1, lo + 1)
+    out.push(values[lo] + (values[hi] - values[lo]) * (t - lo))
+  }
+  return out
+}
+
+let drawRaf = 0
+
+function animateDraw(nextRev: number[], nextUsr: number[]) {
+  if (drawRaf) cancelAnimationFrame(drawRaf)
+  drawRaf = 0
+  const n = nextRev.length
+  if (!n) {
+    drawRev.value = []
+    drawUsr.value = []
+    return
+  }
+  if (reduceMotion || !drawRev.value.length || drawRev.value.length === 0) {
+    drawRev.value = nextRev
+    drawUsr.value = nextUsr
+    return
+  }
+  const fromRev = resample(drawRev.value, n)
+  const fromUsr = resample(drawUsr.value, n)
+  const startedAt = performance.now()
+  const dur = 420
+  const ease = (t: number): number => 1 - (1 - t) ** 3
+  const step = (now: number) => {
+    const t = Math.min(1, (now - startedAt) / dur)
+    const k = ease(t)
+    drawRev.value = nextRev.map((v, i) => fromRev[i] + (v - fromRev[i]) * k)
+    drawUsr.value = nextUsr.map((v, i) => fromUsr[i] + (v - fromUsr[i]) * k)
+    if (t < 1) drawRaf = requestAnimationFrame(step)
+    else drawRaf = 0
+  }
+  drawRaf = requestAnimationFrame(step)
+}
+
+watch(series, (list) => {
+  animateDraw(
+    list.map((p) => Number(p.revenue) || 0),
+    list.map((p) => Number(p.new_users) || 0),
+  )
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (drawRaf) cancelAnimationFrame(drawRaf)
+})
 
 /** 一条序列 → 归一化坐标（各自按自身最大值归一，x 铺满 380 宽） */
 function toCoords(values: number[]): { x: number; y: number }[] {
@@ -1162,8 +1496,8 @@ function toPath(values: number[]): string {
   return d
 }
 
-const revenuePath = computed(() => toPath(series.value.map((p) => Number(p.revenue) || 0)))
-const usersPath = computed(() => toPath(series.value.map((p) => Number(p.new_users) || 0)))
+const revenuePath = computed(() => toPath(drawRev.value))
+const usersPath = computed(() => toPath(drawUsr.value))
 
 /** 面积填充：同一条曲线落到基线再闭合（图表底部那层淡淡的色） */
 function toAreaPath(values: number[]): string {
@@ -1172,14 +1506,14 @@ function toAreaPath(values: number[]): string {
   if (!path || !pts.length) return ''
   return `${path} L ${pts[pts.length - 1].x.toFixed(1)},${BASE_Y} L ${pts[0].x.toFixed(1)},${BASE_Y} Z`
 }
-const revenueArea = computed(() => toAreaPath(series.value.map((p) => Number(p.revenue) || 0)))
+const revenueArea = computed(() => toAreaPath(drawRev.value))
 
 /** 末端点坐标（末点带光圈） */
 function toEnd(values: number[]): { x: number; y: number } | null {
   const pts = toCoords(values)
   return pts.length ? pts[pts.length - 1] : null
 }
-const revenueEnd = computed(() => toEnd(series.value.map((p) => Number(p.revenue) || 0)))
+const revenueEnd = computed(() => toEnd(drawRev.value))
 
 /** x 轴日期：首 / 中 / 末（M/D 形态） */
 const axisDates = computed(() => {
@@ -1198,6 +1532,66 @@ const axisDates = computed(() => {
   }
   return out
 })
+
+// ==================== 趋势图磁吸游标（v3） ====================
+
+const sparkSvgRef = ref<SVGSVGElement | null>(null)
+const hoverIdx = ref<number | null>(null)
+
+const revCoords = computed(() => toCoords(drawRev.value))
+const usrCoords = computed(() => toCoords(drawUsr.value))
+
+interface HoverPoint {
+  x: number
+  /** 胶囊水平定位（viewBox 百分比） */
+  pct: number
+  /** 数据胶囊靠左 / 居中 / 靠右：贴边时不把胶囊顶出卡片 */
+  align: 'left' | 'center' | 'right'
+  date: string
+  revenue: number
+  users: number
+  revY: number | null
+  usrY: number | null
+}
+
+const hover = computed<HoverPoint | null>(() => {
+  const i = hoverIdx.value
+  const list = series.value
+  if (i == null || !list[i] || list.length < 2) return null
+  const n = list.length
+  const x = PAD_X + (i * (VIEW_W - PAD_X * 2)) / (n - 1)
+  const ratio = x / VIEW_W
+  const d = list[i].date
+  const dt = d ? new Date(`${d}T00:00:00`) : null
+  const dateText = dt && !Number.isNaN(dt.getTime())
+    ? `${dt.getMonth() + 1} 月 ${dt.getDate()} 日`
+    : d
+  return {
+    x,
+    pct: ratio * 100,
+    align: ratio < 0.2 ? 'left' : ratio > 0.8 ? 'right' : 'center',
+    date: dateText,
+    revenue: Number(list[i].revenue) || 0,
+    users: Number(list[i].new_users) || 0,
+    revY: revCoords.value[i]?.y ?? null,
+    usrY: usrCoords.value[i]?.y ?? null,
+  }
+})
+
+/** 指针位置 → 最近的日点（磁吸）：按 SVG 实际宽度换算回 viewBox 坐标 */
+function onSparkMove(e: PointerEvent) {
+  const svg = sparkSvgRef.value
+  const n = series.value.length
+  if (!svg || n < 2) return
+  const rect = svg.getBoundingClientRect()
+  if (!rect.width) return
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+  hoverIdx.value = Math.round(ratio * (n - 1))
+}
+
+function leaveSpark() {
+  hoverIdx.value = null
+}
 
 // ==================== 用户与订阅 ====================
 
@@ -1301,11 +1695,19 @@ function logTone(log: AdminLogRow): string {
             <span class="bx-reel-sub">{{ reelCount }} 场 · {{ reelUsers }} 人在看</span>
           </div>
           <div class="bx-reel-track">
-            <article
+            <button
               v-for="(it, i) in reelItems"
               :key="`${it.username}-${it.name}-${i}`"
+              type="button"
               class="bx-reel-card"
-              :class="{ 'is-paused': it.is_paused }"
+              :class="{
+                'is-paused': it.is_paused,
+                'is-open': reelSelected && reelSelected.username === it.username
+                  && reelSelected.name === it.name && reelSelected.start_time === it.start_time,
+              }"
+              :aria-label="`查看监视：${it.name || '未命名'} · ${it.username}（Enter 打开）`"
+              :aria-expanded="reelSelected?.username === it.username"
+              @click="toggleReelPop(it, $event.currentTarget as HTMLElement)"
             >
               <span class="bx-reel-poster" :style="posterStyle(it)" aria-hidden="true">
                 <em>{{ posterInitial(it) }}</em>
@@ -1322,7 +1724,7 @@ function logTone(log: AdminLogRow): string {
                   {{ progressText(it) }}<em v-if="it.client_name">{{ it.client_name }}</em>
                 </span>
               </div>
-            </article>
+            </button>
             <span v-if="reelMore > 0" class="bx-reel-more">+{{ reelMore }}</span>
           </div>
         </div>
@@ -1330,8 +1732,8 @@ function logTone(log: AdminLogRow): string {
 
       <!-- 2. 中部非对称 Bento -->
       <div class="bx-mid">
-        <!-- 暖黄油：今日营收 -->
-        <section class="bx-butter" aria-label="今日营收">
+        <!-- 暖黄油：今日营收（数字缓动 + 更新时一道柔光） -->
+        <section class="bx-butter" :class="{ 'is-fresh': butterFresh }" aria-label="今日营收">
           <div class="bx-watermark" aria-hidden="true">$</div>
           <div class="bx-butter-top">
             <span>今日营收</span>
@@ -1365,28 +1767,65 @@ function logTone(log: AdminLogRow): string {
             </div>
           </div>
 
-          <svg v-if="revenuePath || usersPath" class="bx-spark" :viewBox="`0 0 ${VIEW_W} ${VIEW_H}`" preserveAspectRatio="none" role="img" aria-label="营收与新增用户趋势">
-            <defs>
-              <linearGradient id="bxRevFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#818CF8" stop-opacity="0.28" />
-                <stop offset="100%" stop-color="#818CF8" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <line class="bx-grid" x1="0" y1="28" x2="380" y2="28" />
-            <line class="bx-grid" x1="0" y1="68" x2="380" y2="68" />
-            <path v-if="revenueArea" class="bx-area" :d="revenueArea" fill="url(#bxRevFill)" />
-            <path v-if="revenuePath" class="bx-line-rev" :d="revenuePath" />
-            <path v-if="usersPath" class="bx-line-usr" :d="usersPath" />
-            <circle v-if="revenueEnd" class="bx-dot-rev" :cx="revenueEnd.x" :cy="revenueEnd.y" r="4.5" />
-            <text
-              v-for="d in axisDates"
-              :key="d.text"
-              class="bx-axis"
-              :x="d.x"
-              y="121"
-              :text-anchor="d.x < 20 ? 'start' : d.x > 360 ? 'end' : 'middle'"
-            >{{ d.text }}</text>
-          </svg>
+          <!-- 趋势图：指针悬停磁吸游标 + 浮动数据胶囊（无指针操作时不占位） -->
+          <div
+            v-if="revenuePath || usersPath"
+            class="bx-spark-wrap"
+            @pointermove="onSparkMove"
+            @pointerdown="onSparkMove"
+            @pointerleave="leaveSpark"
+            @pointercancel="leaveSpark"
+          >
+            <svg
+              ref="sparkSvgRef"
+              class="bx-spark"
+              :viewBox="`0 0 ${VIEW_W} ${VIEW_H}`"
+              preserveAspectRatio="none"
+              role="img"
+              :aria-label="hover ? `营收与新增用户趋势，${hover.date}：营收 ${fmtMoney(hover.revenue)}，新增用户 ${hover.users} 人` : '营收与新增用户趋势'"
+            >
+              <defs>
+                <linearGradient id="bxRevFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#818CF8" stop-opacity="0.28" />
+                  <stop offset="100%" stop-color="#818CF8" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <line class="bx-grid" x1="0" y1="28" x2="380" y2="28" />
+              <line class="bx-grid" x1="0" y1="68" x2="380" y2="68" />
+              <path v-if="revenueArea" class="bx-area" :d="revenueArea" fill="url(#bxRevFill)" />
+              <path v-if="revenuePath" class="bx-line-rev" :d="revenuePath" />
+              <path v-if="usersPath" class="bx-line-usr" :d="usersPath" />
+              <circle v-if="revenueEnd && hoverIdx == null" class="bx-dot-rev" :cx="revenueEnd.x" :cy="revenueEnd.y" r="4.5" />
+              <!-- 游标：一根磁吸竖线 + 两条线上的高亮点 -->
+              <g v-if="hover" class="bx-cursor" aria-hidden="true">
+                <line :x1="hover.x" y1="8" :x2="hover.x" :y2="BASE_Y + 4" />
+                <circle v-if="hover.revY != null" class="bx-dot-hover is-rev" :cx="hover.x" :cy="hover.revY" r="4" />
+                <circle v-if="hover.usrY != null" class="bx-dot-hover is-usr" :cx="hover.x" :cy="hover.usrY" r="3.4" />
+              </g>
+              <text
+                v-for="d in axisDates"
+                :key="d.text"
+                class="bx-axis"
+                :x="d.x"
+                y="121"
+                :text-anchor="d.x < 20 ? 'start' : d.x > 360 ? 'end' : 'middle'"
+              >{{ d.text }}</text>
+            </svg>
+
+            <!-- 数据胶囊：按游标位置定位，贴边时改靠左 / 靠右，不顶出卡片 -->
+            <div
+              v-if="hover"
+              class="bx-tip"
+              :class="`is-${hover.align}`"
+              :style="{ left: `${hover.pct}%` }"
+              role="status"
+              aria-live="polite"
+            >
+              <div class="bx-tip-date">{{ hover.date }}</div>
+              <div class="bx-tip-row"><i class="is-rev" aria-hidden="true" />营收 <b>{{ fmtMoney(hover.revenue) }}</b></div>
+              <div class="bx-tip-row"><i class="is-usr" aria-hidden="true" />新增用户 <b>{{ hover.users }} 人</b></div>
+            </div>
+          </div>
           <div v-else class="bx-empty">{{ trendLoading ? '趋势加载中…' : '趋势数据暂未拿到' }}</div>
 
           <div class="bx-legend">
@@ -1493,7 +1932,15 @@ function logTone(log: AdminLogRow): string {
               <span class="bx-ticket-sub" style="display: block">{{ row.desc }}</span>
             </span>
           </span>
-          <span class="bx-ticket-count">{{ row.count ?? '—' }}</span>
+          <!-- 刚批完一条：一个小勾微弹一下，900ms 后自己消失 -->
+          <span
+            v-if="todoTick[row.key]"
+            :key="todoTick[row.key]"
+            class="bx-ticket-tick"
+            aria-hidden="true"
+          ><Check :size="11" /></span>
+          <!-- 角标：keyed 重挂载 → 数字变化时一次克制的弹跳 -->
+          <span class="bx-ticket-count" :key="`${row.key}-${row.count ?? 'x'}`">{{ row.count ?? '—' }}</span>
           <ChevronRight class="bx-ticket-go" :size="14" aria-hidden="true" />
         </button>
       </div>
@@ -1518,6 +1965,72 @@ function logTone(log: AdminLogRow): string {
         <button type="button" class="bx-btn" style="margin-left: auto; padding: 4px 10px" @click="loadAll">刷新</button>
       </div>
     </aside>
+
+    <!-- ==================== 放映监视卡片（v3） ====================
+         点放映带里的一场就地弹轻量浮卡：片名/剧集、观看用户、设备与客户端、
+         实时走秒进度条，以及「查看用户 360°」直达。
+         接口没有转码 / 直链 / 码率字段，所以卡片不写播放方式，也不假装转码状态。
+         桌面贴在牌位下方（放不下就翻上去），窄屏改成底部抽屉。 -->
+    <Teleport to="body">
+      <div v-if="reelSelected && reelSheet" class="bx-watch-mask is-sheet" @click.self="closeReelPop" />
+      <aside
+        v-if="reelSelected"
+        ref="reelPopRef"
+        class="bx-watch"
+        :class="{ 'is-sheet': reelSheet }"
+        role="dialog"
+        :aria-label="`放映监视：${reelSelected.name || '未命名'} · ${reelSelected.username}`"
+        :style="reelSheet ? undefined : { left: `${reelPopPos.left}px`, top: `${reelPopPos.top}px` }"
+      >
+        <header class="bx-watch-head">
+          <span class="bx-reel-poster" :style="posterStyle(reelSelected)" aria-hidden="true">
+            <em>{{ posterInitial(reelSelected) }}</em>
+          </span>
+          <div class="bx-watch-titles">
+            <span class="bx-watch-eyebrow">{{ reelSelected.is_paused ? '已暂停' : '正在放映' }}</span>
+            <b>{{ reelSelected.name || '未命名' }}</b>
+            <small v-if="reelSelected.series_name && reelSelected.series_name !== reelSelected.name">
+              {{ reelSelected.series_name }}
+            </small>
+          </div>
+          <button type="button" class="bx-watch-x" aria-label="关闭监视卡片" @click="closeReelPop">
+            <X :size="14" />
+          </button>
+        </header>
+
+        <dl class="bx-watch-kv">
+          <div>
+            <dt>观看用户</dt>
+            <dd>{{ reelSelected.username || '—' }}</dd>
+          </div>
+          <div>
+            <dt>设备 / 客户端</dt>
+            <dd>{{ reelDeviceText(reelSelected) }}</dd>
+          </div>
+        </dl>
+
+        <div class="bx-watch-progress">
+          <div class="bx-watch-bar" :class="{ 'is-paused': reelSelected.is_paused }">
+            <i :style="{ width: `${reelPct ?? 0}%` }" />
+          </div>
+          <div class="bx-watch-time">
+            <span>{{ reelSelected.is_paused ? '已暂停' : (reelPct == null ? '进度未知' : `已看 ${Math.round(reelPct)}%`) }}</span>
+            <em v-if="reelPct != null">
+              {{ fmtTicks(reelTicks) }} / {{ fmtTicks(reelDuration(reelSelected)) }}
+            </em>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="bx-watch-go"
+          :disabled="reelUserJumping"
+          @click="openReelUser360"
+        >
+          {{ reelUserJumping ? '正在打开…' : '查看用户 360°' }}<ArrowUpRight :size="13" />
+        </button>
+      </aside>
+    </Teleport>
 
     <!-- ==================== 就地批处理抽屉 ====================
          Teleport 到 body：主壳 .bx-shell 是 overflow:hidden，抽屉留在壳里会被裁。
@@ -1549,7 +2062,9 @@ function logTone(log: AdminLogRow): string {
             <span><kbd>↑</kbd><kbd>↓</kbd> 选行</span>
             <span><kbd>1</kbd>–<kbd>9</kbd> 处理</span>
             <span><kbd>Esc</kbd> 关闭</span>
-            <span v-if="flowDone > 0" class="bx-flow-done">已处理 {{ flowDone }} 条</span>
+            <span v-if="flowDone > 0" class="bx-flow-done">
+              <i :key="flowDone" class="bx-flow-done-tick" aria-hidden="true"><Check :size="11" /></i>已处理 {{ flowDone }} 条
+            </span>
           </div>
 
           <div ref="flowBodyRef" class="bx-flow-body">
