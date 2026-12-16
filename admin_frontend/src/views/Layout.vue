@@ -45,8 +45,8 @@ import { useAuthStore } from '@/stores/auth'
 import { useRealmStore } from '@/stores/realm'
 import { useAdminTheme } from '@/composables/useTheme'
 import {
-  ADMIN_HUBS, canonicalPath, ensureTicketsPluginState, hubHome, hubItems, hubOf,
-  ticketsPluginEnabled, type AdminHub,
+  ADMIN_HUBS, benchItems, canonicalPath, ensureTicketsPluginState, hubBenches,
+  hubHome, hubOf, ticketsPluginEnabled, type AdminHub,
 } from '@/composables/adminNav'
 import CommandPalette, { type PaletteItem } from '@/components/CommandPalette.vue'
 import HubWorkspace from '@/views/HubWorkspace.vue'
@@ -170,25 +170,28 @@ const QUICK_JUMPS: PaletteItem[] = [
 ]
 
 /**
- * 页面命令：按中心分组，每个子页面一条（含宿主页标签入口）。
- * 选中的目标就是该子页面自己的路由地址，落地后标签条会自己亮到对应的标签。
+ * 页面命令：按「中心 · 工作台」分组，每个入口一条（含宿主页标签入口），
+ * 46 条一个不少。选中的目标就是该入口自己的路由地址，落地后两层标签条
+ * 会自己亮到对应的台与段；搜工作台名也能命中台内全部入口。
  */
 const pageCommands = computed<PaletteItem[]>(() => {
   const items: PaletteItem[] = []
   for (const hub of ADMIN_HUBS) {
-    for (const item of hubItems(hub)) {
-      // 超级管理员限定的页与图标坞同一个口径：
-      // 不藏起来（藏了就找不到了），但在提示里说清「进去也没用」
-      const locked = Boolean(item.superOnly) && !isSuper.value
-      items.push({
-        id: `page-${hub.id}-${item.to ?? item.path}`,
-        label: item.label,
-        group: hub.title,
-        to: item.to ?? item.path,
-        icon: item.icon,
-        hint: locked ? SUPER_ONLY_HINT : `${hub.en} · ${item.to ?? item.path}`,
-        keywords: locked ? '仅超级管理员' : `${hub.title} ${hub.en}`,
-      })
+    for (const bench of hubBenches(hub)) {
+      for (const item of benchItems(bench)) {
+        // 超级管理员限定的页与图标坞同一个口径：
+        // 不藏起来（藏了就找不到了），但在提示里说清「进去也没用」
+        const locked = Boolean(item.superOnly) && !isSuper.value
+        items.push({
+          id: `page-${hub.id}-${item.to ?? item.path}`,
+          label: item.label,
+          group: `${hub.title} · ${bench.title}`,
+          to: item.to ?? item.path,
+          icon: item.icon,
+          hint: locked ? SUPER_ONLY_HINT : `${hub.en} · ${item.to ?? item.path}`,
+          keywords: `${hub.title} ${bench.title} ${hub.en}${locked ? ' 仅超级管理员' : ''}`,
+        })
+      }
     }
   }
   return items

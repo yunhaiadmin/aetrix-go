@@ -1554,16 +1554,67 @@ html[data-theme='light'] .bx-dock-btn.active {
   overflow: hidden;
 }
 
-/* ---- 顶部条：胶囊标签 + 右侧状态 / ⌘K ---- */
+/* ---- 顶部条：两层胶囊标签（上工作台 / 下段）+ 右侧状态 / ⌘K ---- */
 .bx-strip {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 18px 10px;
+}
+
+.bx-strip-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px 10px;
+  min-width: 0;
 }
 
+/* 上层工作台：描边胶囊，当前台墨色实底（与下层段的黄油实底分层） */
+.bx-bench {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.bx-bench::-webkit-scrollbar { display: none; }
+
+.bx-bench-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 8px 16px;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bx-text-2);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease, transform 180ms ease;
+}
+
+.bx-bench-pill:hover { background: var(--bx-fill-2); color: var(--bx-text-1); transform: translateY(-1px); }
+.bx-bench-pill:active { transform: translateY(0) scale(0.975); }
+
+.bx-bench-pill.active {
+  background: var(--bx-text-1);
+  border-color: transparent;
+  color: var(--bx-surface);
+  font-weight: 800;
+  box-shadow: var(--bx-card-rest);
+}
+
+.bx-bench-pill:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
+/* 下层段：当前台的子页面（形态同归并前标签条） */
 .bx-seg {
   display: flex;
   align-items: center;
@@ -3330,8 +3381,9 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
 
   .bx-shell { border-radius: 22px; }
 
-  .bx-strip { padding: 12px 12px 8px; gap: 8px; }
-  /* 标签条在窄屏横向滑：右缘淡出，读得出「后面还有」而不是被硬切 */
+  .bx-strip { padding: 12px 12px 8px; gap: 7px; }
+  /* 两层标签条在窄屏都横向滑：右缘淡出，读得出「后面还有」而不是被硬切 */
+  .bx-bench,
   .bx-seg {
     -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 22px), transparent 100%);
     mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 22px), transparent 100%);
@@ -3439,6 +3491,7 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
   .bx-watch-bar i { transition: none; }
   .bx-watch-go,
   .bx-reel-card,
+  .bx-bench-pill,
   .bx-seg-pill,
   .bx-ticket,
   .bx-ticket-go,
@@ -3448,6 +3501,8 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
   .bx-flow-x,
   .bx-flow-act,
   .bx-flow-row { transition: none; }
+  .bx-bench-pill:hover,
+  .bx-bench-pill:active,
   .bx-seg-pill:hover,
   .bx-seg-pill:active,
   .bx-ticket:hover,
