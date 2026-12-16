@@ -277,10 +277,9 @@ function discardAll() {
         :hint="opsError ? '配置没读到，见下方提示' : '客户端下载（含 /Items/{id}/File），管理员不受限'"
       />
       <StatTile
-        label="设备上限"
+        label="设备上限（台 / 人）"
         :icon="Smartphone"
         :value="opsError ? '—' : ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? ops.device_limit_per_user : '不限'"
-        :suffix="!opsError && ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? '台 / 人' : ''"
         :hint="opsError ? '配置没读到，见下方提示' : ops.device_limit_auto_evict === 'true' ? '超限自动踢最久未用的设备' : '超限直接拒绝新设备'"
       />
       <StatTile
