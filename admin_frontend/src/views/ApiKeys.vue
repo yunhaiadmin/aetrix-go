@@ -16,6 +16,7 @@ import { PageHeader, SectionCard, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import NoticePanel from '@/components/NoticePanel.vue'
+import { useBreakpoint } from '@/composables/useBreakpoint'
 import {
   createApiKey,
   fetchApiKeys,
@@ -28,6 +29,9 @@ import {
 const keys = ref<ApiKeyRow[]>([])
 const loading = ref(false)
 const loadError = ref('')
+
+/** 窄屏（≤640px）时表单标签改上下排：抽屉只有 92vw，右对齐标签会把输入框挤窄 */
+const { isPhone } = useBreakpoint()
 
 // 创建弹窗
 const showCreate = ref(false)
@@ -267,9 +271,9 @@ onMounted(load)
       </p>
     </NoticePanel>
 
-    <!-- 创建弹窗 -->
-    <el-dialog v-model="showCreate" title="创建 API Key" width="480px">
-      <el-form label-width="90px">
+    <!-- 创建（右侧滑出面板）：表单不再用遮罩弹窗打断，填完直接滑回列表 -->
+    <el-drawer v-model="showCreate" title="创建 API Key" size="min(460px, 92vw)" :close-on-click-modal="false">
+      <el-form :label-position="isPhone ? 'top' : 'right'" label-width="90px">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="比如：XX 系统对接" maxlength="100" />
         </el-form-item>
@@ -280,17 +284,23 @@ onMounted(load)
             </el-checkbox>
           </el-checkbox-group>
         </el-form-item>
-        <el-form-item label="有效期">
-          <el-checkbox v-model="noExpire">永不过期</el-checkbox>
-          <el-input-number v-if="!noExpire" v-model="form.expires_days" :min="1" :max="3650" style="margin-left: 12px" />
-          <span v-if="!noExpire" class="scope-desc"> 天</span>
+        <el-form-item label="有效期（天）">
+          <div class="exp-row">
+            <el-checkbox v-model="noExpire">永不过期</el-checkbox>
+            <el-input-number v-if="!noExpire" v-model="form.expires_days" :min="1" :max="3650" />
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showCreate = false">取消</el-button>
-        <el-button type="primary" @click="doCreate" :loading="creating">创建</el-button>
+        <div class="drawer-foot">
+          <span class="drawer-foot-hint">创建后明文只显示一次</span>
+          <div class="drawer-foot-btns">
+            <el-button @click="showCreate = false">取消</el-button>
+            <el-button type="primary" @click="doCreate" :loading="creating">创建</el-button>
+          </div>
+        </div>
       </template>
-    </el-dialog>
+    </el-drawer>
 
     <!-- 明文展示（只一次） -->
     <el-dialog v-model="showPlaintext" title="创建成功" width="520px" :close-on-click-modal="false" @close="closePlaintext">
@@ -304,9 +314,9 @@ onMounted(load)
       </div>
     </el-dialog>
 
-    <!-- 编辑弹窗 -->
-    <el-dialog v-model="showEdit" title="编辑 API Key" width="480px">
-      <el-form label-width="90px">
+    <!-- 编辑（右侧滑出面板）：与创建同一套位置，改完直接滑回列表 -->
+    <el-drawer v-model="showEdit" title="编辑 API Key" size="min(460px, 92vw)" :close-on-click-modal="false">
+      <el-form :label-position="isPhone ? 'top' : 'right'" label-width="90px">
         <el-form-item label="名称">
           <el-input v-model="editForm.name" maxlength="100" />
         </el-form-item>
@@ -320,10 +330,15 @@ onMounted(load)
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showEdit = false">取消</el-button>
-        <el-button type="primary" @click="doEdit" :loading="savingEdit">保存</el-button>
+        <div class="drawer-foot">
+          <span class="drawer-foot-hint">吊销是另一个动作（列表行里的红色按钮）</span>
+          <div class="drawer-foot-btns">
+            <el-button @click="showEdit = false">取消</el-button>
+            <el-button type="primary" @click="doEdit" :loading="savingEdit">保存</el-button>
+          </div>
+        </div>
       </template>
-    </el-dialog>
+    </el-drawer>
   </div>
 </template>
 
@@ -377,6 +392,30 @@ onMounted(load)
 .scope-desc {
   color: var(--au-text-2);
   font-size: var(--ax-fs-aux-sm);
+}
+
+/* 右侧滑出面板的底栏：左边一句「这一步之后会怎样」，右边取消 / 主操作 */
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.drawer-foot-hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
+.drawer-foot-btns { display: flex; align-items: center; gap: 8px; }
+
+/* 有效期：「永不过期」勾选框与天数输入同排，窄屏各自成行 */
+.exp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 520px) {
+  .drawer-foot-btns { flex: 1 1 100%; }
+  .drawer-foot-btns .el-button { flex: 1 1 0; margin-left: 0; }
 }
 .plaintext-box {
   margin-top: 16px;

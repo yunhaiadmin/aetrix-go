@@ -80,7 +80,7 @@ const WRITE_HINT = '防共享的「处置」档会停用账号、拦下播放会
 const ACTION_OPTIONS = [
   { value: 'off', label: '关闭', hint: '不判定、不写库、不通知' },
   { value: 'record', label: '只记录', hint: '写事件流水，后台可查，不打扰任何人' },
-  { value: 'alert', label: '记录并告警', hint: '额外给管理员发站内信，不影响用户' },
+  { value: 'alert', label: '记录并告警', hint: '记录风控告警日志（后台可查），不影响用户' },
   { value: 'enforce', label: '记录、告警并处置', hint: '停用账号 / 拦下多余会话（会误伤，请先只记录观察几天）' },
 ]
 
@@ -426,22 +426,28 @@ const emptyText = computed(() => {
             </el-form-item>
           </el-form>
         </div>
-      </div>
 
-      <!-- 保留天数：自己就是入口，不再指向另一个页面 -->
-      <div class="sg-keep">
-        <span class="sg-keep-label">记录保留</span>
-        <el-input-number
-          v-model="draft.retention_days"
-          :min="0"
-          :max="3650"
-          :step="10"
-          :disabled="!canWrite"
-          controls-position="right"
-          size="small"
-          class="sg-num-sm"
-        />
-        <span class="sg-hint sg-hint-inline">天。0 = 永不清理；「判定记录」里的「清理过期」按已保存的天数立即执行一次（不影响账号状态）。</span>
+        <!-- 记录保留：自己就是入口，不再指向另一个页面；与两项检测并排成第三块 -->
+        <div class="sg-block sg-block-keep">
+          <h4 class="sg-block-title"><CalendarClock :size="15" />记录保留</h4>
+          <p class="sg-hint">
+            判定记录留多久。0 = 永不清理；「判定记录」里的「清理过期」按已保存的天数立即执行一次
+            （不影响账号状态与已生效的处置）。
+          </p>
+          <el-form label-position="top" class="sg-form">
+            <el-form-item label="保留天数">
+              <el-input-number
+                v-model="draft.retention_days"
+                :min="0"
+                :max="3650"
+                :step="10"
+                :disabled="!canWrite"
+                controls-position="right"
+                class="sg-num"
+              />
+            </el-form-item>
+          </el-form>
+        </div>
       </div>
 
       <template #footer>
@@ -564,10 +570,12 @@ const emptyText = computed(() => {
 .sg-alert { margin: 0 0 16px; }
 
 /* ===== 策略 ===== */
+/* 三块并排（跨城市 / 同播 / 记录保留）：桌面一屏排得下，窄屏自动折成单列 */
 .sg-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(248px, 1fr));
+  gap: 14px;
+  align-items: start;
 }
 .sg-block {
   min-width: 0;
@@ -598,23 +606,11 @@ const emptyText = computed(() => {
 .sg-hint-inline { margin: 0; }
 .sg-full { width: 100%; }
 .sg-num { width: 160px; }
-.sg-num-sm { width: 130px; }
 .sg-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .sg-field .sg-hint { margin: 0; }
 .sg-form :deep(.el-form-item) { margin-bottom: 12px; }
-.sg-keep {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 16px;
-}
-.sg-keep-label {
-  font-size: var(--ax-fs-aux);
-  color: var(--au-text-2);
-  white-space: nowrap;
-}
-.sg-keep .sg-hint { flex: 1 1 260px; }
+/* 记录保留块：说明占位较矮，内容顶上对齐即可 */
+.sg-block-keep .sg-form { margin-top: 2px; }
 .sg-actions {
   display: flex;
   align-items: center;
@@ -662,6 +658,8 @@ const emptyText = computed(() => {
 .share-guard :deep(.dt-cards) { padding: 0 12px 12px; }
 
 @media (max-width: 768px) {
+  /* 手机：四张瓦片两列两行，不再一列竖堆（一列要滚一屏才看到策略） */
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .sg-grid { grid-template-columns: 1fr; gap: 12px; }
   .sg-toolbar { padding: 10px 16px 0; }
   .sg-table-hint { padding: 8px 16px 4px; }

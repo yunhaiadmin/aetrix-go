@@ -15,7 +15,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import {
-  Activity, AlertTriangle, Download, Gauge, Info, RefreshCw, Save,
+  Activity, AlertTriangle, Download, Info, RefreshCw, Save,
   Server, Smartphone, Zap,
 } from 'lucide-vue-next'
 import { AdvancedSettings, EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
@@ -259,91 +259,152 @@ function discardAll() {
       description="下面显示的是默认值，请勿直接保存。点右上角「刷新」重试。"
     />
 
-    <!-- 运行态：当前出流节点（转码删除后不再有转码运行态） -->
-    <SectionCard
-      v-if="runtime"
-      title="运行态"
-      :icon="Gauge"
-      meta="本进程"
-      description="分离部署时这里的节点是面板本机的。"
-    >
-      <div class="tile-grid">
-        <StatTile
-          label="当前出流"
-          :icon="Server"
-          :value="PLAYBACK_NODE_LABEL[runtime.playback_node] || runtime.playback_node"
-          class="text-tile"
-        />
-      </div>
-    </SectionCard>
-
-    <!-- 下载与设备：这批配置键的唯一写入口（系统设置页只读回显） -->
-    <SectionCard title="下载与设备" :icon="Download" description="下载与设备风控的唯一配置入口，在本页直接修改并保存。">
-      <el-alert
-        v-if="opsError"
-        type="error"
-        show-icon
-        :closable="false"
-        class="cp-ops-alert"
-        title="下载与设备配置读取失败"
-        description="下面不是当前生效值，已禁止保存；点右上角「刷新」重新读取。"
+    <!-- 核心策略总览（Bento 首屏）：四张状态瓦片把「现在是什么状态」一次摊开，
+         下面再分「下载与设备」与「协议通道 / 播放路径」两组 -->
+    <div class="cp-overview">
+      <StatTile
+        label="当前出流"
+        :icon="Server"
+        :value="runtime ? PLAYBACK_NODE_LABEL[runtime.playback_node] || runtime.playback_node : '—'"
+        :hint="runtime ? '分离部署时这里是面板本机' : '运行态未读到，点右上角刷新'"
+        class="text-tile"
       />
-      <div class="cp-field">
-        <div class="cp-field-main">
-          <label class="cp-label">允许下载</label>
-          <p class="cp-hint">
-            关闭后客户端下载（含 <code>/Items/{id}/File</code>）一并拦截，管理员不受限。
-          </p>
-        </div>
-        <el-switch
-          :model-value="ops.allow_download === 'true'"
-          :disabled="!isSuper"
-          @update:model-value="(v: string | number | boolean) => (ops.allow_download = v ? 'true' : 'false')"
-        />
-      </div>
+      <StatTile
+        label="下载"
+        :icon="Download"
+        :value="ops.allow_download === 'true' ? '允许' : '拦截'"
+        :tone="ops.allow_download === 'true' ? 'plain' : 'warn'"
+        hint="客户端下载（含 /Items/{id}/File），管理员不受限"
+      />
+      <StatTile
+        label="设备上限"
+        :icon="Smartphone"
+        :value="ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? ops.device_limit_per_user : '不限'"
+        suffix="台 / 人"
+        :hint="ops.device_limit_auto_evict === 'true' ? '超限自动踢最久未用的设备' : '超限直接拒绝新设备'"
+      />
+      <StatTile
+        label="Drive 302 直链"
+        :icon="Zap"
+        :value="policy.drive_direct_play_enabled ? '已开启' : '已关闭'"
+        :tone="policy.drive_direct_play_enabled ? 'ok' : 'warn'"
+        :hint="policy.drive_relay_enabled ? '服务器中继同时开启' : '服务器中继未开启'"
+      />
+    </div>
 
-      <div class="cp-field">
-        <div class="cp-field-main">
-          <label class="cp-label">设备上限（台 / 人）</label>
-          <p class="cp-hint">0 或不填表示不限；只统计近 30 天活跃设备。</p>
-        </div>
-        <el-input v-model="ops.device_limit_per_user" class="cp-num" :disabled="!isSuper" />
-      </div>
-
-      <!-- 配置瘦身第 3 批：低频调优项收进高级折叠（默认收起） -->
-      <AdvancedSettings
-        count="2 项"
-        description="调了也不影响主流程的参数：设备超限时的自动踢人策略、日志保留期。"
+    <div class="cp-bento">
+      <!-- 下载与设备：这批配置键的唯一写入口（系统设置页只读回显） -->
+      <SectionCard
+        title="下载与设备"
+        :icon="Download"
+        description="下载与设备风控的唯一配置入口，在本页直接修改并保存。"
+        class="cp-main-card"
       >
+        <el-alert
+          v-if="opsError"
+          type="error"
+          show-icon
+          :closable="false"
+          class="cp-ops-alert"
+          title="下载与设备配置读取失败"
+          description="下面不是当前生效值，已禁止保存；点右上角「刷新」重新读取。"
+        />
         <div class="cp-field">
           <div class="cp-field-main">
-            <label class="cp-label">超限自动踢人</label>
+            <label class="cp-label">允许下载</label>
             <p class="cp-hint">
-              开启则自动移除最久未使用的设备；关闭则直接拒绝新设备登录。
+              关闭后客户端下载（含 <code>/Items/{id}/File</code>）一并拦截，管理员不受限。
             </p>
           </div>
           <el-switch
-            :model-value="ops.device_limit_auto_evict === 'true'"
+            :model-value="ops.allow_download === 'true'"
             :disabled="!isSuper"
-            @update:model-value="(v: string | number | boolean) => (ops.device_limit_auto_evict = v ? 'true' : 'false')"
+            @update:model-value="(v: string | number | boolean) => (ops.allow_download = v ? 'true' : 'false')"
           />
         </div>
 
         <div class="cp-field">
           <div class="cp-field-main">
-            <label class="cp-label">日志保留（天）</label>
-            <p class="cp-hint">登录与安全日志的保留期，未设置时默认 90 天。</p>
+            <label class="cp-label">设备上限（台 / 人）</label>
+            <p class="cp-hint">0 或不填表示不限；只统计近 30 天活跃设备。</p>
           </div>
-          <el-input v-model="ops.login_log_retention_days" class="cp-num" :disabled="!isSuper" />
+          <el-input v-model="ops.device_limit_per_user" class="cp-num" :disabled="!isSuper" />
         </div>
-      </AdvancedSettings>
 
-      <template #footer>
-        <span class="cp-save-hint cp-inline-icon">
-          <Smartphone :size="13" /> 逐台设备与登录日志在「设备与安全 / 登录日志」；这里只决定「多一台设备时怎么处理」。
-        </span>
-      </template>
-    </SectionCard>
+        <!-- 配置瘦身第 3 批：低频调优项收进高级折叠（默认收起） -->
+        <AdvancedSettings
+          count="2 项"
+          description="调了也不影响主流程的参数：设备超限时的自动踢人策略、日志保留期。"
+        >
+          <div class="cp-field">
+            <div class="cp-field-main">
+              <label class="cp-label">超限自动踢人</label>
+              <p class="cp-hint">
+                开启则自动移除最久未使用的设备；关闭则直接拒绝新设备登录。
+              </p>
+            </div>
+            <el-switch
+              :model-value="ops.device_limit_auto_evict === 'true'"
+              :disabled="!isSuper"
+              @update:model-value="(v: string | number | boolean) => (ops.device_limit_auto_evict = v ? 'true' : 'false')"
+            />
+          </div>
+
+          <div class="cp-field">
+            <div class="cp-field-main">
+              <label class="cp-label">日志保留（天）</label>
+              <p class="cp-hint">登录与安全日志的保留期，未设置时默认 90 天。</p>
+            </div>
+            <el-input v-model="ops.login_log_retention_days" class="cp-num" :disabled="!isSuper" />
+          </div>
+        </AdvancedSettings>
+
+        <template #footer>
+          <span class="cp-save-hint cp-inline-icon">
+            <Smartphone :size="13" /> 逐台设备与登录日志在「设备与安全 / 登录日志」；这里只决定「多一台设备时怎么处理」。
+          </span>
+        </template>
+      </SectionCard>
+
+    <!-- 协议通道：302 直链与服务器中继并成一张卡，各自带状态徽标（开关走服务端配置） -->
+      <SectionCard
+        title="协议通道"
+        :icon="Zap"
+        meta="服务端配置控制"
+        description="两条出流通道都由服务端配置决定，面板只读；出问题先看「播放风控」的计数。"
+      >
+        <div class="cp-proto">
+          <div class="cp-proto-head">
+            <span class="cp-label">Drive 文件 302 直链</span>
+            <span class="au-badge" :class="policy.drive_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
+              {{ policy.drive_direct_play_enabled ? '已开启' : '已关闭' }}
+            </span>
+          </div>
+          <p class="cp-hint">
+            开启（默认）：Drive 文件直接 302 到谷歌直链，播放器自拉，字节不经服务器。
+            关闭时纯 Drive 文件播放返回 410；挂载条目不受影响，改走服务器中继（现行口径）。
+            当前状态由服务端配置控制（面板不再提供开关）；如大量用户报播放 403
+            （分享权限还没开完），改服务端配置关闭止血。
+          </p>
+        </div>
+
+        <div class="cp-proto">
+          <div class="cp-proto-head">
+            <span class="cp-label">服务器中继（自有盘文件专用）</span>
+            <span class="au-badge" :class="policy.drive_relay_enabled ? 'au-badge-green' : 'au-badge-muted'">
+              {{ policy.drive_relay_enabled ? '已开启' : '已关闭' }}
+            </span>
+          </div>
+          <p class="cp-hint">
+            挂载中继：运行中（现行主线）——现行片库条目均为挂载来源，播放一律走
+            挂载中继，不受本块开关影响、常开。本块开关只影响带 drive_file_id 的
+            纯 Drive 文件条目（绑盘 / BYOS 那条腿）：开启时服务器用子账号身份取流、
+            走自有带宽发给用户，不碰全网共用的公开下载池。当前状态由服务端配置控制
+            （面板不提供开关）；中继出问题先看「播放风控」里的 Drive 403 / 429 计数。
+          </p>
+        </div>
+      </SectionCard>
+    </div>
 
     <!-- 播放可观测（2026-10 简化）：单路径，只读 -->
     <SectionCard
@@ -382,13 +443,40 @@ function discardAll() {
     >
       <template v-if="playRisk">
         <div class="tile-grid">
-          <StatTile label="正在播放" :value="playRisk.active_sessions ?? '—'" :hint="`${Math.round(playRisk.window_seconds / 60)} 分钟内有上报`" />
-          <StatTile label="叠播文件" :value="playRisk.stacked_items" :tone="playRisk.stacked_items > 0 ? 'warn' : 'plain'" :hint="`同时 ≥${playRisk.stack_threshold} 人`" />
-          <StatTile label="302 跳转" :value="playRisk.counters.redirect_302" />
-          <StatTile label="存在性检查命中率" :value="riskHitRate" :hint="`命中 ${playRisk.counters.exists_cache_hit} / 实查 ${playRisk.counters.exists_cache_miss}；缓存 ${playRisk.exists_cache_ttl_sec ?? '—'}s`" />
-          <StatTile label="文件不存在（404）" :value="playRisk.counters.exists_404" :tone="playRisk.counters.exists_404 > 0 ? 'warn' : 'plain'" />
-          <StatTile label="暂不可用（503）" :value="playRisk.counters.exists_503" :tone="playRisk.counters.exists_503 > 0 ? 'warn' : 'plain'" />
-          <StatTile label="Drive 403 / 429" :value="`${playRisk.counters.drive_403} / ${playRisk.counters.drive_429}`" :tone="riskDriveErrors > 0 ? 'danger' : 'plain'" />
+          <StatTile
+            label="正在播放"
+            :value="playRisk.active_sessions ?? '—'"
+            :hint="`${Math.round(playRisk.window_seconds / 60)} 分钟内有上报`"
+          />
+          <StatTile
+            label="叠播文件"
+            :value="playRisk.stacked_items"
+            :tone="playRisk.stacked_items > 0 ? 'warn' : 'plain'"
+            :hint="`同时 ≥${playRisk.stack_threshold} 人`"
+          />
+          <StatTile
+            label="存在性检查命中率"
+            :value="riskHitRate"
+            :hint="`命中 ${playRisk.counters.exists_cache_hit} / 实查 ${playRisk.counters.exists_cache_miss}；缓存 ${playRisk.exists_cache_ttl_sec ?? '—'}s`"
+          />
+          <StatTile
+            label="Drive 403 / 429"
+            :value="`${playRisk.counters.drive_403} / ${playRisk.counters.drive_429}`"
+            :tone="riskDriveErrors > 0 ? 'danger' : 'plain'"
+            hint="配额与风控的直接信号"
+          />
+        </div>
+        <!-- 其余计数收成一行小字：数字仍全在，占位从四张瓦片降到一条 -->
+        <div class="cp-mini">
+          <span class="cp-mini-item">
+            302 跳转 <b>{{ playRisk.counters.redirect_302 }}</b>
+          </span>
+          <span class="cp-mini-item" :class="{ 'is-warn': playRisk.counters.exists_404 > 0 }">
+            文件不存在 404 <b>{{ playRisk.counters.exists_404 }}</b>
+          </span>
+          <span class="cp-mini-item" :class="{ 'is-warn': playRisk.counters.exists_503 > 0 }">
+            暂不可用 503 <b>{{ playRisk.counters.exists_503 }}</b>
+          </span>
         </div>
         <p class="cp-hint">计数起点：{{ riskSince }}（{{ riskScopeLabel }}）</p>
         <div v-if="playRisk.top_items.length" class="risk-list">
@@ -410,49 +498,6 @@ function discardAll() {
         title="播放风控数据读取失败"
         description="不影响播放；点右上角「刷新」重试。"
       />
-    </SectionCard>
-
-    <!-- Drive 302 直链状态（#957；开关已摘面板，服务端配置控制） -->
-    <SectionCard title="Drive 302 直链" :icon="Zap">
-      <template #actions>
-        <span class="au-badge" :class="policy.drive_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
-          {{ policy.drive_direct_play_enabled ? '已开启' : '已关闭' }}
-        </span>
-      </template>
-
-      <div class="cp-field">
-        <div class="cp-field-main">
-          <label class="cp-label">Drive 文件 302 直链</label>
-          <p class="cp-hint">
-            开启（默认）：Drive 文件直接 302 到谷歌直链，播放器自拉，字节不经服务器。
-            关闭时纯 Drive 文件播放返回 410；挂载条目不受影响，改走服务器中继（现行口径）。
-            当前状态由服务端配置控制（面板不再提供开关）；如大量用户报播放 403
-            （分享权限还没开完），改服务端配置关闭止血。
-          </p>
-        </div>
-      </div>
-    </SectionCard>
-
-    <!-- Drive 中继状态（重新布局批 5：与 302 直链卡对称，只读；开关走服务端配置） -->
-    <SectionCard title="Drive 中继（自有盘文件专用）" :icon="Zap">
-      <template #actions>
-        <span class="au-badge" :class="policy.drive_relay_enabled ? 'au-badge-green' : 'au-badge-muted'">
-          {{ policy.drive_relay_enabled ? '已开启' : '已关闭' }}
-        </span>
-      </template>
-
-      <div class="cp-field">
-        <div class="cp-field-main">
-          <label class="cp-label">Drive 文件服务器中继</label>
-          <p class="cp-hint">
-            挂载中继：运行中（现行主线）——现行片库条目均为挂载来源，播放一律走
-            挂载中继，不受本卡开关影响、常开。本卡开关只影响带 drive_file_id 的
-            纯 Drive 文件条目（绑盘 / BYOS 那条腿）：开启时服务器用子账号身份取流、
-            走自有带宽发给用户，不碰全网共用的公开下载池。当前状态由服务端配置控制
-            （面板不提供开关）；中继出问题先看「播放风控」里的 Drive 403 / 429 计数。
-          </p>
-        </div>
-      </div>
     </SectionCard>
 
 
@@ -479,6 +524,56 @@ function discardAll() {
 .client-policy { gap: 16px; }
 .btn-ico { margin-right: 4px; }
 .policy-guide { line-height: 1.7; }
+
+/* ===== Bento 分组：核心策略总览 + 左宽（下载与设备）右窄（协议/播放）===== */
+.cp-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+.cp-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.cp-main-card { min-width: 0; }
+
+/* 协议通道里的两条通道：各自一个头行（名称 + 状态徽标）+ 说明 */
+.cp-proto + .cp-proto {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--au-border);
+}
+.cp-proto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+/* 播放风控的次级计数：一行小字，不再各占一张瓦片 */
+.cp-mini {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-top: 12px;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+}
+.cp-mini-item b {
+  margin-left: 4px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--au-text);
+}
+.cp-mini-item.is-warn b { color: var(--au-warning); }
+
+@media (max-width: 1080px) {
+  .cp-bento { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* ===== 骨架 / 瓦片网格 ===== */
 .cp-skeleton {
@@ -650,6 +745,7 @@ code {
 }
 
 @media (max-width: 768px) {
+  .cp-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   /* 左说明右控件 → 上下排，控件铺满 */
   .cp-field { flex-direction: column; align-items: stretch; gap: 10px; }
   .cp-field > .el-switch { align-self: flex-start; }
