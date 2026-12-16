@@ -176,8 +176,10 @@ interface LibFormState {
   account_115_id: number | null
   /** 媒体路径（简化形式）：路径与存储后端分开，不出现 mount:// 前缀 */
   path_entries: LibraryPathEntry[]
-  /** 是否纳入「自动发现新增文件」轮询监听（仅编辑可用；自动发现新增文件本身是全局开关） */
-  chase: boolean
+  /** 本库是否参与「远端挂载定时轮询（自动发现新增文件）」
+   *  （仅编辑可用；轮询本身是全局开关，纳不纳入某个库在这里定）
+   *  注意：它只是草稿 —— 点「保存」才写进排除清单，取消 / 还原一行都不写。 */
+  chase_included: boolean
 }
 
 function emptyLibForm(): LibFormState {
@@ -191,7 +193,7 @@ function emptyLibForm(): LibFormState {
     scrape_policy: 'missing_only',
     account_115_id: null,
     path_entries: [],
-    chase: false,
+    chase_included: true,
   }
 }
 
@@ -425,11 +427,71 @@ function optionLabel(list: LibOption[], value: string | null | undefined): strin
   return hit ? (hit.recommended ? `${hit.label}（推荐）` : hit.label) : ''
 }
 
-// ---- 扫描策略开关（v2.44.0）----
-/** 增量扫描：走目录/文件指纹，没变动的目录不重扫 */
-const incrementalScan = ref(true)
-/** 本机目录实时监听：新片入库自动触发增量扫描，不用等定时扫描 */
-const fsWatch = ref(true)
+// ---- 扫描策略开关（全站，v2.44.0 起；2026-12 从单库弹窗收口到「定时与刮削」）----
+// 增量扫描与本机目录实时监听（inotify）以前摆在「媒体库设置 · 某某库」弹窗里，看着像只改
+// 这一个库，其实是全站口径（后端按库存，但语义是「所有库都这么扫」）。现在统一在「定时与刮削」
+// 标签页里配置：一次写入 = 写给所有有目录的库，单库弹窗只留一句状态提示。
+/** 真正会被扫描的库：虚拟库 / 动态库没有自己的目录，扫不扫都一样 */
+const dirLibraries = computed(() =>
+  libraries.value.filter((l) => !l.is_virtual && l.kind !== 'dynamic'))
+const incrementalOnCount = computed(
+  () => dirLibraries.value.filter((l) => l.incremental_scan !== false).length)
+const fsWatchOnCount = computed(
+  () => dirLibraries.value.filter((l) => l.fs_watch !== false).length)
+const incrementalMixed = computed(() =>
+  incrementalOnCount.value > 0 && incrementalOnCount.value < dirLibraries.value.length)
+const fsWatchMixed = computed(() =>
+  fsWatchOnCount.value > 0 && fsWatchOnCount.value < dirLibraries.value.length)
+/** '' = 空闲；否则是正在写的那一项（开关上转圈） */
+const scanGlobalSaving = ref<'' | 'incremental' | 'fs_watch'>('')
+const scanGlobalProgress = ref('')
+
+/**
+ * 全站写一遍：后端没有「全局扫描开关」这个接口，两个开关是存在每个库上的列，
+ * 所以只能逐个库 PUT 同一个值。失败的库逐个点名——一句话盖掉会让人以为全站都改了。
+ */
+async function applyGlobalScanFlag(which: 'incremental' | 'fs_watch', on: boolean) {
+  const targets = dirLibraries.value
+  const label = which === 'incremental' ? '增量扫描' : '本机目录实时监听'
+  if (!targets.length) {
+    ElMessage.warning('还没有可扫描的媒体库（虚拟库 / 动态库没有自己的目录）')
+    return
+  }
+  if (scanGlobalSaving.value) return
+  scanGlobalSaving.value = which
+  const failed: string[] = []
+  let done = 0
+  try {
+    for (const l of targets) {
+      scanGlobalProgress.value = `正在写入 ${done + failed.length + 1}/${targets.length}`
+      try {
+        await updateLibrary(l.id, which === 'incremental'
+          ? { incremental_scan: on }
+          : { fs_watch: on })
+        if (which === 'incremental') l.incremental_scan = on
+        else l.fs_watch = on
+        done += 1
+      } catch {
+        failed.push(l.name)
+      }
+    }
+  } finally {
+    scanGlobalSaving.value = ''
+    scanGlobalProgress.value = ''
+  }
+  if (failed.length) {
+    ElMessage.warning(`${label}：已写入 ${done}/${targets.length} 个库，失败的 ${failed.length} 个：${failed.join('、')}`)
+  } else {
+    ElMessage.success(`${label}已对全部 ${targets.length} 个库${on ? '开启' : '关闭'}`)
+  }
+}
+
+function onGlobalScanChange(which: 'incremental' | 'fs_watch', v: unknown) {
+  void applyGlobalScanFlag(which, v === true)
+}
+function onGlobalIncrementalChange(v: unknown) { onGlobalScanChange('incremental', v) }
+function onGlobalFsWatchChange(v: unknown) { onGlobalScanChange('fs_watch', v) }
+
 // ---- 多版本展示合并开关（N4-3，照 Nova 两档）----
 /** 同库合并展示：本库同片多行并成一条（默认开 = 一直以来的行为） */
 const mergeSame = ref(true)
@@ -447,12 +509,25 @@ const posterLanguageLib = ref('')
 const posterTextlessFirst = ref(false)
 /** 实时监听健康状况（降级原因要让人看见：默默不工作比报错更糟） */
 const fsWatchStatus = ref<Awaited<ReturnType<typeof fetchFsWatchStatus>> | null>(null)
-const fsWatchForThisLib = computed(() => {
-  const id = libForm.id
-  if (id == null || !fsWatchStatus.value) return null
-  if (!fsWatchStatus.value.available) return '未安装监听组件，已改用定时扫描'
-  const reason = fsWatchStatus.value.degraded[String(id)]
-  return reason ? `${reason}（已改用定时扫描）` : null
+const fsWatchStatusError = ref(false)
+
+async function loadFsWatchStatus() {
+  try {
+    fsWatchStatus.value = await fetchFsWatchStatus()
+    fsWatchStatusError.value = false
+  } catch {
+    fsWatchStatusError.value = true
+  }
+}
+
+/** 降级到定时扫描的库：把 id 翻成库名，管理员不用去对编号 */
+const fsWatchDegraded = computed(() => {
+  const s = fsWatchStatus.value
+  if (!s) return []
+  return Object.entries(s.degraded || {}).map(([id, reason]) => ({
+    name: libraries.value.find((l) => String(l.id) === id)?.name || `库 #${id}`,
+    reason,
+  }))
 })
 
 /** 后端标签：优先用后端下发的（本地文件 / Rclone / 115 网盘），没下发时回落到标识本身 */
@@ -506,8 +581,6 @@ function formFingerprint(): string {
     // 只改它时 libFormDirty 为 false，“保存”一直灰着，开关就永远存不进去
     cover_refresh_mode: coverRefreshMode.value,
     cover_auto_regen: coverRefreshMode.value === 'on_new',
-    incremental_scan: incrementalScan.value,
-    fs_watch: fsWatch.value,
     // 展示合并开关同理要进指纹：只改它时也得让「保存」亮起来
     merge_same: mergeSame.value,
     enable_merge: enableMerge.value,
@@ -516,7 +589,9 @@ function formFingerprint(): string {
     metadata_language: metadataLanguage.value,
     poster_language: posterLanguageLib.value,
     poster_textless_first: posterTextlessFirst.value,
-    chase: libForm.chase,
+    // 本库是否参与远端轮询：以前拨一下立即落库（取消也没用），现在只是草稿，
+    // 点「保存」才写排除清单 —— 但同样要进指纹，不然只改它时「保存」不亮。
+    chase_included: libForm.chase_included,
   })
 }
 
@@ -531,6 +606,53 @@ const libFormPathsChanged = computed(() => {
   return JSON.stringify(before.paths) !== JSON.stringify(
     libForm.path_entries.map((e) => `${e.backend}|${e.mount_id ?? ''}|${e.path}`))
 })
+
+/** 打开时那一份指纹（解析失败就给空对象：不让一行坏数据把整个表单卡死） */
+function fingerprintAtOpen(): Record<string, unknown> {
+  try {
+    const v = JSON.parse(libFormFingerprintAtOpen.value || '{}')
+    return v && typeof v === 'object' ? v as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 打开时「本库是否参与远端轮询」（null = 新建 / 没有基线） */
+function chaseIncludedAtOpen(): boolean | null {
+  const v = fingerprintAtOpen().chase_included
+  return typeof v === 'boolean' ? v : null
+}
+
+/** 只改了「本库是否参与远端轮询」：底栏要说清它也是草稿 */
+const chaseDraftChanged = computed(() => {
+  if (!libFormVisible.value) return false
+  const atOpen = chaseIncludedAtOpen()
+  return atOpen !== null && atOpen !== libForm.chase_included
+})
+
+/** 单库设置的三个分段：基础与路径 / 刮削与播放 / 封面与目录监听 */
+const LIB_FORM_TABS = [
+  { key: 'basic', label: '基础与路径' },
+  { key: 'scrape', label: '刮削与播放' },
+  { key: 'cover', label: '封面与目录监听' },
+] as const
+type LibFormTab = (typeof LIB_FORM_TABS)[number]['key']
+const libFormTab = ref<LibFormTab>('basic')
+
+/** 每个分段管哪些指纹字段：切过去时给标签点一个小圆点（哪一页还没存一目了然） */
+const TAB_FINGERPRINT_FIELDS: Record<LibFormTab, string[]> = {
+  basic: ['name', 'collection_type', 'is_enabled', 'realm_id', 'node_id', 'paths'],
+  scrape: ['scrape_policy', 'merge_same', 'enable_merge', 'direct_play', 'metadata_language', 'poster_language', 'poster_textless_first'],
+  cover: ['cover_refresh_mode', 'cover_auto_regen', 'chase_included'],
+}
+
+function tabDirty(key: LibFormTab): boolean {
+  if (!libFormVisible.value || !libFormDirty.value) return false
+  const now = JSON.parse(formFingerprint())
+  const before = fingerprintAtOpen()
+  return TAB_FINGERPRINT_FIELDS[key].some(
+    (f) => JSON.stringify(now[f]) !== JSON.stringify(before[f]))
+}
 
 // ==================== 动态媒体库（kind='dynamic'，2026-11-28） ====================
 const dynFormVisible = ref(false)
@@ -578,6 +700,7 @@ function openCreate() {
   metadataLanguage.value = ''
   posterLanguageLib.value = ''
   posterTextlessFirst.value = false
+  libFormTab.value = 'basic'
   libFormVisible.value = true
   libFormFingerprintAtOpen.value = formFingerprint()
 }
@@ -589,8 +712,6 @@ function openSettings(l: EmbyLibrary) {
   coverTitle.value = l.cover_title || ''
   coverSubtitle.value = l.cover_subtitle || ''
 coverRefreshMode.value = l.cover_refresh_mode ?? (l.cover_auto_regen === true ? 'on_new' : 'off')
-  incrementalScan.value = l.incremental_scan !== false
-  fsWatch.value = l.fs_watch !== false
   mergeSame.value = l.merge_same !== false
   enableMerge.value = l.enable_merge === true
   directPlay.value = l.direct_play === true
@@ -610,13 +731,15 @@ coverRefreshMode.value = l.cover_refresh_mode ?? (l.cover_auto_regen === true ? 
     scrape_policy: l.scrape_policy || 'missing_only',
     account_115_id: l.account_115_id ?? null,
     path_entries: pathEntriesOf(l).map((e) => ({ ...e })),
-    chase: chaseExcluded(l.id),
+    // 只是草稿：打开时的真实状态（排除清单里没有 = 在听），保存时才写回
+    chase_included: !chaseExcluded(l.id),
   })
+  libFormTab.value = 'basic'
   libFormVisible.value = true
   libFormFingerprintAtOpen.value = formFingerprint()
 }
 
-/** 还原：回到打开时的样子（自动发现新增文件监听是即时保存的，不在这份还原范围内） */
+/** 还原：回到打开时的样子（含参与/排除远端轮询的状态；两者都只是草稿，还原不写任何接口） */
 function revertForm() {
   if (libFormTarget.value) openSettings(libFormTarget.value)
   else openCreate()
@@ -644,10 +767,44 @@ function cancelForm() {
   })
 }
 
-/** 自动发现新增文件开关：即时代理到全局清单，失败弹回原状态（toggleChase 里处理） */
-function onChaseSwitch(v: unknown) {
-  // 开关现在是「监听 / 排除」，而排除清单是反着存的：开关为真 = 监听 = 不排除
-  toggleChase(!v)
+/** «本库是否参与远端轮询» 的开关：只是改草稿，不调接口（以前拨一下就落库，取消也没用） */
+function onChaseSwitch(v: string | number | boolean) {
+  libForm.chase_included = v === true
+}
+
+/**
+ * 提交«本库是否参与远端轮询»：只有指纹变了才写一次排除清单。
+ *
+ * 排除清单是反着存的（开关为真 = 监听 = 不排除），所以这里按「监听」语义翻回去。
+ * 写成功就把指纹基线对齐这一项 —— 这样主表单万一失败，重试时不会重复写一次。
+ * 返回 false 表示写入失败，主表单也不再提交（避免只存了一半却看不出来）。
+ */
+async function commitChaseDraft(): Promise<boolean> {
+  if (libForm.id == null || libFormTarget.value?.is_virtual) return true
+  const atOpen = chaseIncludedAtOpen()
+  if (atOpen === null || atOpen === libForm.chase_included) return true
+  const cfg = chaseNew.value
+  if (!cfg) {
+    ElMessage.error('自动发现新增文件配置读取失败，本库的监听参与状态没能保存')
+    return false
+  }
+  const ids = new Set(chaseExcludedIds())
+  if (libForm.chase_included) ids.delete(libForm.id)
+  else ids.add(libForm.id)
+  chaseLibSaving.value = true
+  try {
+    const res = await saveChaseNew(cfg.enabled, cfg.interval, [...ids].sort((a, b) => a - b).join(','))
+    chaseNew.value = normalizeChase(res)
+    const before = fingerprintAtOpen()
+    before.chase_included = libForm.chase_included
+    libFormFingerprintAtOpen.value = JSON.stringify(before)
+    return true
+  } catch (e) {
+    ElMessage.error(toAdminError(e, '本库的监听参与状态保存失败，其它改动未提交'))
+    return false
+  } finally {
+    chaseLibSaving.value = false
+  }
 }
 
 /**
@@ -675,6 +832,8 @@ async function saveForm(thenScan = false) {
     ElMessage.warning('请至少添加一个媒体路径，否则扫不到任何内容')
     return
   }
+  // 目录监听参与状态也是草稿：保存时先把它写回排除清单（失败就整个不提交）
+  if (!(await commitChaseDraft())) return
   libFormSaving.value = true
   try {
     let savedId: number | null = null
@@ -693,8 +852,9 @@ async function saveForm(thenScan = false) {
         cover_subtitle: coverSubtitle.value || null,
         cover_refresh_mode: coverRefreshMode.value,
     cover_auto_regen: coverRefreshMode.value === 'on_new',
-        incremental_scan: incrementalScan.value,
-        fs_watch: fsWatch.value,
+        // 新库跟随「定时与刮削」里的全站扫描开关，不再在弹窗里逐库选
+        incremental_scan: incrementalOnCount.value > 0,
+        fs_watch: fsWatchOnCount.value > 0,
         merge_same: mergeSame.value,
         enable_merge: enableMerge.value,
         direct_play: directPlay.value,
@@ -725,8 +885,8 @@ async function saveForm(thenScan = false) {
         cover_subtitle: coverSubtitle.value || null,
         cover_refresh_mode: coverRefreshMode.value,
     cover_auto_regen: coverRefreshMode.value === 'on_new',
-        incremental_scan: incrementalScan.value,
-        fs_watch: fsWatch.value,
+        // incremental_scan / fs_watch 不再随单库表单提交：它们已收口到「定时与刮削」的全站开关，
+        // 这里再传一份只会两处说法打架（省略 = 后端不修改）
         merge_same: mergeSame.value,
         enable_merge: enableMerge.value,
         direct_play: directPlay.value,
@@ -756,7 +916,8 @@ async function saveForm(thenScan = false) {
   }
 }
 
-// ---- 目录变更监听（自动发现新增文件）：全局开关 + 每库一个「纳不纳入」 ----
+// ---- 目录变更监听（远端挂载定时轮询）：全局开关 + 每库一个「纳不纳入」 ----
+// 排除清单是反着存的（不在清单 = 在听）；拨开关只改草稿，保存时才由 commitChaseDraft 写一次。
 
 /** 自动发现新增文件**排除**清单的库 id（v2.45.0 起）。空 = 全部启用库都监听 */
 function chaseExcludedIds(): number[] {
@@ -771,54 +932,21 @@ function chaseExcluded(id: number | null): boolean {
   return id != null && chaseExcludedIds().includes(id)
 }
 
-/**
- * 把当前库挪进 / 挪出**排除清单**（改的是全局配置里的一行，保存即生效）
- *
- * 语义是「排除」而不是「纳入」：以前想关掉一个库，得先去别的库上打开开关、让包含
- * 清单被写出来，再回来把它删掉。现在直接加进排除清单即可，不需要任何前置步骤。
- */
-async function toggleChase(on: boolean) {
-  const cfg = chaseNew.value
-  if (!cfg || libForm.id == null) return
-  const ids = new Set(chaseExcludedIds())
-  if (on) ids.add(libForm.id)
-  else ids.delete(libForm.id)
-  chaseLibSaving.value = true
-  try {
-    const res = await saveChaseNew(cfg.enabled, cfg.interval, [...ids].sort((a, b) => a - b).join(','))
-    chaseNew.value = normalizeChase(res)
-    libForm.chase = on
-    // 自动发现新增文件是即时保存的，不算「未保存的改动」——只把指纹里的这一项对齐，
-    // 其余字段的改动状态要原样留着
-    const before = JSON.parse(libFormFingerprintAtOpen.value || '{}')
-    before.chase = on
-    libFormFingerprintAtOpen.value = JSON.stringify(before)
-    ElMessage.success(on
-      ? `「${libFormTarget.value?.name || '本库'}」已排除在自动发现新增文件之外，不再自动扫描新文件`
-      : `已重新纳入自动发现新增文件监听（每 ${res.interval} 分钟检查一次新文件）`)
-  } catch {
-    // 拦截器已提示；开关弹回去，别留一个「看起来生效了」的假状态
-    libForm.chase = !on
-  } finally {
-    chaseLibSaving.value = false
-  }
-}
-
 // ---- 卡片上的一句话策略摘要（不用点进设置就知道这个库怎么跑的） ----
 
 function policyLabel(value: string | null | undefined): string {
   return optionOf(POLICIES, value)?.label || '仅缺失时刮削'
 }
 
-/** 这个库在不在自动发现新增文件轮询里；不在也要说清是「自动发现新增文件没开」还是「就它没参与」 */
+/** 这个库在不在远端定时轮询里；不在也要说清是「轮询没开」还是「就它没参与」 */
 function chaseFact(l: EmbyLibrary): string {
   const cfg = chaseNew.value
-  // 配置没读到时不能说「自动发现新增文件关」——那是在编一个结论
-  if (!cfg) return '自动发现新增文件状态未知'
-  if (!cfg.enabled) return '自动发现新增文件已关闭'
+  // 配置没读到时不能说「轮询关」——那是在编一个结论
+  if (!cfg) return '远端轮询状态未知'
+  if (!cfg.enabled) return '远端定时轮询已关闭'
   const covered = !chaseExcluded(l.id)
-  // 措辞跟着新语义走：不在排除清单 = 在听；在清单里 = 已排除自动发现新增文件
-  return covered ? `自动发现新增文件每 ${cfg.interval} 分钟` : '已排除在自动发现新增文件之外'
+  // 措辞跟着新语义走：不在排除清单 = 在听；在清单里 = 已排除
+  return covered ? `远端定时轮询每 ${cfg.interval} 分钟` : '已排除在轮询之外'
 }
 
 /** 老库上的库级挂载拼成一句话（卡片与悬停全文共用的口径） */
@@ -886,6 +1014,8 @@ async function load() {
       loadEnrichEpisodeFieldsConfig().catch(() => undefined),
       loadEnrichTuningConfig().catch(() => undefined),
       loadUnifiedFallbackConfig().catch(() => undefined),
+      // 本机监听状态随页面一起拿：全站扫描开关里的「监听中 / 降级」要用它
+      loadFsWatchStatus().catch(() => undefined),
     ])
     // mount_ids 兼容旧响应（老后端没有这个字段）
     libraries.value = l.libraries.map((lib) => ({ ...lib, mount_ids: lib.mount_ids || [] }))
@@ -1132,6 +1262,39 @@ function onTabChange(name: string | number) {
   const tab = String(name)
   router.replace({ query: { ...route.query, tab: tab === 'libraries' ? undefined : tab } })
 }
+
+/** 跳到一个页内标签（也会写回地址栏，刷新后仍停在这一页） */
+function gotoEmbyTab(tab: EmbyTab) {
+  activeTab.value = tab
+  onTabChange(tab)
+}
+
+/**
+ * 弹窗里那句只读提示上的「去改」：关掉弹窗并切到「定时与刮削」。
+ * 表单还有未保存改动时先拦一下（与关抽屉同一条路，不另开一个“要不要保存”的对话框）。
+ */
+function openGlobalScanTab() {
+  beforeCloseForm(() => {
+    libFormVisible.value = false
+    libFormTarget.value = null
+    gotoEmbyTab('schedule')
+  })
+}
+
+/** 弹窗里那句只读提示的正文：说清全站现在怎么扫，不要求记数字 */
+const scanGlobalHint = computed(() => {
+  const total = dirLibraries.value.length
+  if (!total) return '还没有需要扫描的媒体库（虚拟库 / 动态库没有自己的目录）'
+  const inc = incrementalOnCount.value
+  const watch = fsWatchOnCount.value
+  const incText = inc === total
+    ? '增量扫描开'
+    : inc === 0 ? '增量扫描关（每轮完整重扫）' : `增量扫描 ${inc}/${total} 个库开着`
+  const watchText = watch === total
+    ? '本机监听开'
+    : watch === 0 ? '本机监听关' : `本机监听 ${watch}/${total} 个库开着`
+  return `${incText} · ${watchText}`
+})
 /** 标签上的计数：正在跑 + 排队中（有数字才显示，0 不打扰） */
 const queueActiveCount = computed(
   () => (scanQueue.value?.running.length || 0) + (scanQueue.value?.waiting.length || 0),
@@ -1860,7 +2023,7 @@ function typeLabel(t: string): string {
     <PageHeader
       eyebrow="媒体与内容"
       title="媒体库"
-      description="点「新建媒体库」或卡片上的「设置」打开同一张配置表单：分组改完路径、归属、刮削与自动发现新增文件"
+      description="卡片上的「设置」打开同一张配置表单，分三段改：基础与路径 / 刮削与播放 / 封面与目录监听；全站扫描开关在「定时与刮削」标签里"
     >
       <template #actions>
         <el-button v-if="repairCount > 0" @click="repairNow">
@@ -2051,15 +2214,22 @@ function typeLabel(t: string): string {
       </el-tab-pane>
 
       <el-tab-pane label="定时与刮削" name="schedule">
-        <!-- 元数据与刮削：按库的扫描 / 定时 / 自动发现新增文件收在这里（密钥不在本页填，见页面末尾的说明） -->
-        <SectionCard class="scrape-card" title="元数据与刮削" :icon="CalendarClock">
+        <!--
+          全站扫描开关（v2.76）：增量扫描 / 本机目录实时监听（inotify）以前挂在「媒体库设置 · 某某库」
+          弹窗里，实际是全站口径的开关。现在连同定时扫描、远端轮询一起收在这里：
+          什么时候扫、怎么发现新片，都在这一页说清楚；单库弹窗只留一句只读提示。
+        -->
+        <SectionCard class="scan-global-card" title="扫描计划与开关" :icon="ScanSearch">
           <template #actions>
             <div class="queue-facts">
-              <span class="fact" :class="{ warn: tmdbStatus !== null && !tmdbStatus.configured }">
-                TMDB：{{ tmdbStatusText }}
-              </span>
+              <span class="fact">{{ dirLibraries.length }} 个库有目录</span>
+              <span v-if="scanGlobalSaving" class="fact">{{ scanGlobalProgress }}</span>
             </div>
           </template>
+          <p class="drawer-hint">
+            下面是「什么时候扫、怎么发现新片」。增量扫描与本机监听是全站口径：改一次就写给所有有目录的库
+            （{{ dirLibraries.length }} 个，虚拟库 / 动态库没有自己的目录不参与），不再在单个库的弹窗里重复。
+          </p>
           <div class="scrape-grid">
             <div class="scrape-block">
               <h3>定时扫描</h3>
@@ -2093,9 +2263,98 @@ function typeLabel(t: string): string {
               </div>
             </div>
             <div class="scrape-block">
-              <h3>自动发现新增文件</h3>
+              <h3>增量扫描（全站）</h3>
               <p class="drawer-hint">
-                每隔 N 分钟检查新文件，发现即自动扫描刮削
+                走目录 / 文件指纹：只处理新增或改过的文件，没变动的目录直接跳过（一般秒级扫完）。
+                关掉 = 每轮都完整重扫一遍，只在排查指纹异常时才需要。
+              </p>
+              <div class="scrape-actions">
+                <el-switch
+                  :model-value="incrementalOnCount > 0"
+                  :loading="scanGlobalSaving === 'incremental'"
+                  active-text="开"
+                  inactive-text="关"
+                  aria-label="全站增量扫描开关"
+                  @change="onGlobalIncrementalChange"
+                />
+                <span class="scrape-count" :class="{ 'is-mixed': incrementalMixed }">
+                  {{ !dirLibraries.length ? '没有可扫描的库'
+                    : incrementalMixed
+                      ? `部分开启 · ${incrementalOnCount}/${dirLibraries.length} 个库`
+                      : (incrementalOnCount > 0 ? `全部 ${dirLibraries.length} 个库开着` : '全部关闭') }}
+                </span>
+              </div>
+              <p class="drawer-hint drawer-hint--after">
+                关增量后，定时扫描与手动扫描都变成全量重扫，大库会很慢。
+              </p>
+            </div>
+            <div class="scrape-block">
+              <h3>本机目录实时监听 (inotify)</h3>
+              <p class="drawer-hint">
+                只对<strong>本机目录</strong>（如 <code>/mnt/...</code>）有效：文件一落地就触发一轮增量扫描，
+                1 秒内的多个变动合并成一次，不会把队列灌满。远端挂载（115 / rclone / 网盘）拿不到文件事件，
+                靠下面的「远端挂载定时轮询」兜底。
+              </p>
+              <div class="scrape-actions">
+                <el-switch
+                  :model-value="fsWatchOnCount > 0"
+                  :loading="scanGlobalSaving === 'fs_watch'"
+                  active-text="开"
+                  inactive-text="关"
+                  aria-label="全站本机目录实时监听开关"
+                  @change="onGlobalFsWatchChange"
+                />
+                <span class="scrape-count" :class="{ 'is-mixed': fsWatchMixed }">
+                  {{ !dirLibraries.length ? '没有可扫描的库'
+                    : fsWatchMixed
+                      ? `部分开启 · ${fsWatchOnCount}/${dirLibraries.length} 个库`
+                      : (fsWatchOnCount > 0 ? `全部 ${dirLibraries.length} 个库开着` : '全部关闭') }}
+                </span>
+              </div>
+              <dl v-if="fsWatchStatus" class="chase-facts">
+                <div>
+                  <dt>监听组件</dt>
+                  <dd>{{ fsWatchStatus.available ? '可用' : '未安装（已改用定时扫描）' }}</dd>
+                </div>
+                <div>
+                  <dt>运行状态</dt>
+                  <dd>
+                    <span class="chase-state" :class="{ 'is-on': fsWatchStatus.running }">
+                      {{ fsWatchStatus.running ? '运行中' : '未运行' }}
+                    </span>
+                    · 正在监听 {{ fsWatchStatus.watched_libraries.length }} 个库
+                  </dd>
+                </div>
+                <div>
+                  <dt>事件 / 触发</dt>
+                  <dd>
+                    收 {{ fsWatchStatus.stats.events }} 个事件 · 合并 {{ fsWatchStatus.stats.coalesced }} 次 ·
+                    触发 {{ fsWatchStatus.stats.triggers }} 轮扫描
+                    <template v-if="fsWatchStatus.stats.errors"> · 错误 {{ fsWatchStatus.stats.errors }} 次</template>
+                  </dd>
+                </div>
+                <div>
+                  <dt>合并窗口</dt>
+                  <dd>{{ fsWatchStatus.debounce_sec }} 秒内合并，最快 {{ fsWatchStatus.min_interval_sec }} 秒触发一次</dd>
+                </div>
+              </dl>
+              <div v-else-if="fsWatchStatusError" class="drawer-hint drawer-hint--after">
+                监听状态读取失败
+                <el-button size="small" text @click="loadFsWatchStatus">重试</el-button>
+              </div>
+              <div v-else class="au-skeleton scrape-skeleton" aria-busy="true" />
+              <div v-if="fsWatchDegraded.length" class="chase-alert" role="alert">
+                <div class="chase-alert-title">{{ fsWatchDegraded.length }} 个库的监听降级了（已改用定时扫描）</div>
+                <ul class="chase-alert-list">
+                  <li v-for="d in fsWatchDegraded" :key="d.name">{{ d.name }}：{{ d.reason }}</li>
+                </ul>
+              </div>
+            </div>
+            <div class="scrape-block span-all">
+              <h3>远端挂载定时轮询（自动发现新增文件）</h3>
+              <p class="drawer-hint">
+                远端挂载拿不到文件事件，只能每隔 N 分钟列一遍目录做对比：发现新视频就自动入队扫描并刮削。
+                本机目录在监听关闭 / 降级时也由它兜底。
               </p>
               <div v-if="chaseNew" class="scrape-actions">
                 <el-switch v-model="chaseNew.enabled" active-text="开启" inactive-text="关闭" />
@@ -2171,6 +2430,19 @@ function typeLabel(t: string): string {
                 </details>
               </template>
             </div>
+          </div>
+        </SectionCard>
+
+        <!-- 刮削策略与性能：真正属于「刮削怎么干」的全局旋钮（密钥不在本页填，见页面末尾说明） -->
+        <SectionCard class="scrape-card" title="刮削策略与性能" :icon="CalendarClock">
+          <template #actions>
+            <div class="queue-facts">
+              <span class="fact" :class="{ warn: tmdbStatus !== null && !tmdbStatus.configured }">
+                TMDB：{{ tmdbStatusText }}
+              </span>
+            </div>
+          </template>
+          <div class="scrape-grid">
             <div class="scrape-block">
               <h3>单集夜间刮削</h3>
               <p class="drawer-hint">
@@ -2478,6 +2750,30 @@ function typeLabel(t: string): string {
       :before-close="beforeCloseForm"
     >
       <div class="library-settings">
+        <!--
+          三个分段标签：以前是 7 个大分组滚到底，找一个字段要滚三屏。
+          现在按「归谁、怎么刮、怎么露脸」分三页，每页都是 Bento 底卡，未保存的页带一个小圆点。
+        -->
+        <div class="lib-tabs-dock">
+          <div class="lib-tabs" role="tablist" aria-label="媒体库设置分组">
+            <button
+              v-for="t in LIB_FORM_TABS"
+              :key="t.key"
+              type="button"
+              role="tab"
+              class="lib-tab"
+              :class="{ 'is-active': libFormTab === t.key }"
+              :aria-selected="libFormTab === t.key"
+              :tabindex="libFormTab === t.key ? 0 : -1"
+              @click="libFormTab = t.key"
+            >
+              {{ t.label }}
+              <span v-if="tabDirty(t.key)" class="lib-tab-dot" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div v-show="libFormTab === 'basic'" class="lib-tab-panel">
         <!-- 分组一：基础信息 -->
         <div class="settings-section">
           <div class="settings-section-title">基础信息</div>
@@ -2564,44 +2860,46 @@ function typeLabel(t: string): string {
           <span>虚拟媒体库</span>
           <p>
             按发行平台「{{ libFormTarget.platform || '—' }}」聚合库里已识别到的条目，条目仍归属原媒体库。
-            它没有自己的目录与挂载，所以下面不列「媒体路径」与「自动发现新增文件监听」——要改内容来源，去改原始媒体库。
+            它没有自己的目录与挂载，所以下面不列「媒体路径」与「目录监听」——要改内容来源，去改原始媒体库。
           </p>
         </div>
 
-        <!-- 分组二：扫描性能 -->
-        <div class="settings-section">
-          <div class="settings-section-title">扫描性能与刮削</div>
+        <!-- 分组：媒体路径（属于「这一个库」，跟着基础信息一起看） -->
+        <div v-if="!libFormTarget?.is_virtual" class="settings-section">
+          <div class="settings-section-title">媒体路径</div>
           <p class="form-hint">
-            这一组决定扫描时花多少力气：刮削策略决定要不要回头重刮「已经刮过」的条目，
-            直接影响 TMDB 配额与扫描耗时。
+            决定扫描哪些目录：<strong>一行一条</strong>，路径只写目录本身（如 <code>/mnt/电影</code>），
+            它存在哪种存储上由每行的标签决定（本地文件 / Rclone / 115 网盘）。
+            点「按类型添加路径」选好类型再浏览目录，默认就是服务器本地硬盘。
+          </p>
+          <LibraryPathManager
+            v-model="libForm.path_entries"
+            :mounts="mounts"
+            :backends="storageBackends"
+          />
+          <!--
+            老库的「库级挂载」：v2.46.0 起了独立的下拉框去重，这里只读回显。
+            不删它是因为扫描 / 自动发现新增文件 / 挂载健康都还按 mount_ids 走，写成「已删除」等于
+            骗用户说数据没了 —— 实际它还在生效，只是不能再从这里改。
+          -->
+          <div v-if="legacyMountIds.length" class="legacy-mount-note">
+            <b>还挂着 {{ legacyMountIds.length }} 个库级挂载</b>：{{ legacyMountNames }}
+            <p>
+              这是旧配置留下的，内容仍会一起扫描。为了不再两处说法打架，v2.46.0 起不再单独编辑它
+              —— 要加目录请用上面的「按类型添加路径」，要解除绑定请到「服务器」页删掉对应挂载。
+            </p>
+          </div>
+        </div>
+        </div><!-- /基础与路径 -->
+
+        <div v-show="libFormTab === 'scrape'" class="lib-tab-panel">
+        <!-- 分组：刮削策略（本库自己的刮削力度） -->
+        <div class="settings-section">
+          <div class="settings-section-title">刮削策略</div>
+          <p class="form-hint">
+            决定这个库要不要回头重刮「已经刮过」的条目，直接影响 TMDB 配额与扫描耗时。
           </p>
           <el-form label-position="top">
-            <el-form-item label="增量扫描">
-              <el-switch
-                v-model="incrementalScan"
-                active-text="开"
-                inactive-text="关（每轮全量重扫）"
-              />
-              <p class="field-help">
-                开着时，只有新增或改动过的文件会重新处理，没变动的目录直接跳过——
-                没变动的库一般秒级扫完。关掉则每轮都完整处理一遍（排查指纹异常时才需要）。
-              </p>
-            </el-form-item>
-
-            <el-form-item label="新片入库实时监听">
-              <el-switch
-                v-model="fsWatch"
-                active-text="开"
-                inactive-text="关"
-              />
-              <p class="field-help">
-                对**本机目录**（如 <code>/mnt/...</code>）用 inotify 监听：文件一落地就自动触发
-                一轮增量扫描，不用等定时扫描。1 秒内的多个变动会合并成一次，不会把队列灌满。
-                远程挂载（115 / rclone）拿不到事件源，仍由定时扫描兜底。
-              </p>
-              <p v-if="fsWatchForThisLib" class="field-warn">{{ fsWatchForThisLib }}</p>
-            </el-form-item>
-
             <el-form-item label="刮削策略">
               <el-select
                 v-model="libForm.scrape_policy"
@@ -2624,18 +2922,6 @@ function typeLabel(t: string): string {
               </el-select>
               <p class="field-help">{{ optionOf(POLICIES, libForm.scrape_policy)?.hint }}</p>
             </el-form-item>
-
-            <div class="settings-paths">
-              <span>定时扫描（全局）</span>
-              <p v-if="autoScan">
-                {{ autoScan.enabled
-                  ? `已开启：每天 ${autoScan.time} 把所有启用库入队扫描（增量，没变化的目录跳过）。`
-                  : '未开启：只在手动点「扫描」、或自动发现新增文件发现新文件时扫。' }}
-                上次执行：{{ autoScan.last_run || '还没有执行过' }}。
-              </p>
-              <p v-else>读取中…</p>
-              <p>所有启用库共用一份计划，开关与时间在本页「定时与刮削」标签里改。</p>
-            </div>
           </el-form>
         </div>
 
@@ -2652,6 +2938,7 @@ function typeLabel(t: string): string {
               <el-select
                 v-model="metadataLanguage"
                 style="width: 100%"
+                placeholder="跟随全站设置"
                 popper-class="lib-opt-popper"
               >
                 <el-option label="跟随全站设置" value="" />
@@ -2670,6 +2957,7 @@ function typeLabel(t: string): string {
               <el-select
                 v-model="posterLanguageLib"
                 style="width: 100%"
+                placeholder="跟随全站设置"
                 popper-class="lib-opt-popper"
               >
                 <el-option label="跟随全站设置" value="" />
@@ -2752,8 +3040,27 @@ function typeLabel(t: string): string {
             </el-form-item>
           </el-form>
         </div>
+        <!-- 全局扫描状态（只读）：增量扫描 / 本机监听 / 定时扫描都是全站口径，不在这里改 -->
+        <div class="settings-paths">
+          <span>全站扫描状态（只读）</span>
+          <p>{{ scanGlobalHint }}</p>
+          <p v-if="autoScan">
+            定时扫描：{{ autoScan.enabled
+              ? `每天 ${autoScan.time} 把所有启用库入队扫描（增量，没变化的目录跳过）`
+              : '未开启，只在手动点「扫描」或远端轮询发现新片时扫' }}。
+            上次执行：{{ autoScan.last_run || '还没有执行过' }}。
+          </p>
+          <p v-else>定时扫描：读取中…</p>
+          <p>
+            <el-button text size="small" class="lib-global-link" @click="openGlobalScanTab">
+              去「定时与刮削」改全站扫描开关 →
+            </el-button>
+          </p>
+        </div>
+        </div><!-- /刮削与播放 -->
 
-        <!-- 分组三：媒体库封面 -->
+        <div v-show="libFormTab === 'cover'" class="lib-tab-panel">
+        <!-- 分组：媒体库封面 -->
         <div v-if="libFormTarget" class="settings-section">
           <div class="settings-section-title">媒体库封面</div>
           <p class="form-hint">
@@ -2932,79 +3239,61 @@ function typeLabel(t: string): string {
   </template>
         </div>
 
-
-        <!-- 分组四：媒体路径 -->
-        <div v-if="!libFormTarget?.is_virtual" class="settings-section">
-          <div class="settings-section-title">媒体路径</div>
-          <p class="form-hint">
-            决定扫描哪些目录：<strong>一行一条</strong>，路径只写目录本身（如 <code>/mnt/电影</code>），
-            它存在哪种存储上由每行的标签决定（本地文件 / Rclone / 115 网盘）。
-            点「按类型添加路径」选好类型再浏览目录，默认就是服务器本地硬盘。
-          </p>
-          <LibraryPathManager
-            v-model="libForm.path_entries"
-            :mounts="mounts"
-            :backends="storageBackends"
-          />
-          <!--
-            老库的「库级挂载」：v2.46.0 起了独立的下拉框去重，这里只读回显。
-            不删它是因为扫描 / 自动发现新增文件 / 挂载健康都还按 mount_ids 走，写成「已删除」等于
-            骗用户说数据没了 —— 实际它还在生效，只是不能再从这里改。
-          -->
-          <div v-if="legacyMountIds.length" class="legacy-mount-note">
-            <b>还挂着 {{ legacyMountIds.length }} 个库级挂载</b>：{{ legacyMountNames }}
-            <p>
-              这是旧配置留下的，内容仍会一起扫描。为了不再两处说法打架，v2.46.0 起不再单独编辑它
-              —— 要加目录请用上面的「按类型添加路径」，要解除绑定请到「服务器」页删掉对应挂载。
-            </p>
-          </div>
-        </div>
-
-        <!-- 分组五：目录变更监听 -->
+        <!-- 分组：目录变更监听（本库参不参与远端轮询；拨动只是草稿，点「保存」才写） -->
         <div v-if="libFormTarget && !libFormTarget.is_virtual" class="settings-section">
-          <div class="settings-section-title">目录变更监听</div>
+          <div class="settings-section-title">目录监听</div>
           <p class="form-hint">
-            「自动发现新增文件」每隔几分钟扫一遍目录，发现新视频文件就自动触发一次扫描 + 刮削（NFO 优先 → TMDB → 豆瓣），
-            不用等手动扫描。开关与间隔是全局的，纳不纳入某个库在这里定。
+            远端挂载（115 / rclone / 网盘）拿不到文件事件，只能靠「远端挂载定时轮询（自动发现新增文件）」
+            每隔几分钟列一遍目录做对比，发现新视频就自动触发一次扫描 + 刮削（NFO 优先 → TMDB → 豆瓣）。
+            轮询的开关与间隔是全站的（在「定时与刮削」改），纳不纳入这个库在这里定。
           </p>
           <el-form label-position="top">
-            <el-form-item label="本库是否参与自动发现新增文件">
+            <el-form-item label="本库是否参与远端定时轮询">
               <el-switch
-                :model-value="!libForm.chase"
-                :loading="chaseLibSaving"
+                :model-value="libForm.chase_included"
                 active-text="监听"
                 inactive-text="排除"
+                aria-label="本库是否参与远端定时轮询"
                 @change="onChaseSwitch"
               />
               <p class="field-help">
-                <template v-if="!chaseNew">{{ chaseNewError ? '自动发现新增文件配置读取失败，暂时无法切换（可到「定时与刮削」标签重试）' : '自动发现新增文件配置读取中…' }}</template>
+                <template v-if="!chaseNew">{{ chaseNewError ? '轮询配置读取失败，这一项暂时改不了（可到「定时与刮削」重试）' : '轮询配置读取中…' }}</template>
                 <template v-else>
-                  改动即时生效：开「监听」就是正常扫新片；开「排除」就是把这个库加进
-                  <strong>排除清单</strong>（当前已排除 {{ chaseExcludedIds().length }} 个库），
-                  不会再自动发现新片——手动扫描与定时扫描不受影响。
+                  拨动只是改草稿：<strong>点右下角「保存」才写进排除清单</strong>
+                  （当前已排除 {{ chaseExcludedIds().length }} 个库），点「取消」或「还原」什么都不写。
+                  开「排除」后这个库不再自动发现新片，手动扫描与定时扫描不受影响。
                 </template>
               </p>
             </el-form-item>
             <div class="settings-paths">
-              <span>自动发现新增文件总开关（全局）</span>
+              <span>远端定时轮询（全站，只读）</span>
               <p v-if="chaseNew">
                 {{ chaseNew.enabled
                   ? `已开启 · 每 ${chaseNew.interval} 分钟检查一次`
-                  : '未开启（开关与间隔在本页「定时与刮削」标签）' }}
+                  : '未开启（开关与间隔在「定时与刮削」）' }}
               </p>
+              <p v-else>读取中…</p>
               <p v-if="chaseNew?.last_check">
                 上次检查：{{ chaseNew.last_check }} ｜ 上轮发现 {{ chaseNew.last_found }} 个新文件
+              </p>
+              <p>
+                <el-button text size="small" class="lib-global-link" @click="openGlobalScanTab">
+                  去「定时与刮削」改全站开关 →
+                </el-button>
               </p>
             </div>
           </el-form>
         </div>
+        </div><!-- /封面与目录监听 -->
       </div>
 
       <template #footer>
         <div class="lib-form-foot">
           <span class="lib-form-dirty">
             {{ libFormDirty
-              ? (libFormPathsChanged ? '路径已改：保存会连带重新扫描一次' : '有未保存的改动')
+              ? (libFormPathsChanged
+                ? '路径已改：保存会连带重新扫描一次'
+                : (chaseDraftChanged ? '有未保存的改动（含目录监听参与状态）' : '有未保存的改动'))
               : '' }}
           </span>
           <div class="lib-form-foot-btns">
@@ -3232,8 +3521,81 @@ function typeLabel(t: string): string {
   .chase-facts dt { flex-basis: auto; }
 }
 
+/* ==================== 单库设置：Bento 分段标签 ==================== */
+/* 抽屉里三个分段（基础与路径 / 刮削与播放 / 封面与目录监听）：
+   底座吸顶、里面是一排实色胶囊；选中的那一段抬成面板色，和总览的 Bento 卡同一块料。
+   底座用负外边距撑到抽屉两边，往上滚的内容就不会从抽屉内边距那条缝里冒出来。 */
+.lib-tabs-dock {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: -24px -32px 0;
+  padding: 16px 32px 8px;
+  background: var(--au-surface);
+}
+.lib-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-md);
+  background: var(--au-surface-2);
+  /* 滚到封面预览 / 路径列表上面时会与底下的灰色块粘在一起，给一条轻投影
+     让它看得出是「浮在上面的一层」，不是内容的一部分 */
+  box-shadow: var(--au-panel-shadow);
+}
+.lib-tab {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--au-r-md) - 2px);
+  background: transparent;
+  color: var(--au-text-3);
+  font-family: inherit;
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
+}
+.lib-tab:hover { color: var(--au-text); }
+.lib-tab:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 1px; }
+.lib-tab.is-active {
+  background: var(--panel);
+  border-color: var(--au-border);
+  color: var(--au-text);
+}
+/* 这一页有未保存的改动：一个小圆点，不用逐页翻也能看出存没存 */
+.lib-tab-dot {
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: var(--au-r-full);
+  background: var(--au-primary);
+}
+.lib-tab-panel { display: flex; flex-direction: column; gap: 22px; }
+/* 只读提示里的「去改」：文字按钮，不抢右侧主按钮的位置 */
+.lib-global-link { padding: 0; height: auto; }
+
 /* ==================== 定时与刮削 ==================== */
 .scrape-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
+/* 远端轮询那一块内容多（告警 + 运行记录），横跨整行 */
+.scrape-grid > .span-all { grid-column: 1 / -1; }
+/* 全站开关卡片的四块高度差很大（一块只有开关、一块带运行读数）：
+   让它们各自贴着内容长，不要拉到同一行高、底下留一大片空白 */
+.scan-global-card .scrape-grid { align-items: start; }
+/* 全站开关的生效范围（全部 / 部分 / 关）：数字要紧跟着开关，不然看不出改的是什么 */
+.scrape-count {
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--au-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.scrape-count.is-mixed { color: var(--au-warning); }
 .scrape-block {
   display: flex; flex-direction: column;
   padding: 14px 16px;
@@ -3309,6 +3671,9 @@ function typeLabel(t: string): string {
   .lib-toolbar-actions .el-button { flex: 1; margin-left: 0; }
   .scrape-grid { grid-template-columns: 1fr; gap: 12px; }
   .emby-tabs :deep(.el-tabs__nav-wrap) { overflow-x: auto; }
+  /* 三段标签在手机上会挤成两行：缩字号、减内边距，宁可选中小一点也不要折行 */
+  .lib-tab { padding: 7px 6px; font-size: var(--ax-fs-micro); gap: 4px; }
+  .lib-tabs-dock { margin: -14px -16px 0; padding: 12px 16px 8px; }
 }
 
 .lib-grid { content-visibility: auto; contain-intrinsic-size: auto 400px; }
