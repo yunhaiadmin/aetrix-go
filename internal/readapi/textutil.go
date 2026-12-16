@@ -192,12 +192,55 @@ func splitComma(raw *string, strip bool) []string {
 
 var pinyinInputRe = regexp.MustCompile(`^[A-Za-z ]+$`)
 
+// searchPrefilterNeeded 判定字元预筛是否必要：预筛只为单串
+// 1–2 字词服务（pg_trgm 对单个 <3 字符词提不出可用 trigram，
+// 该变体的 ILIKE 臂无索引可用、整条 OR 退化全表扫；多串词
+// 靠每串的填充 trigram 仍可走索引，生产 EXPLAIN 实证
+// 「第 1 集」「a b」均走 idx_item_name_trgm）。任一变体是
+// 单串短词即需要预筛；全部变体可走 trigram 时 ILIKE 六列
+// 索引已足够，预筛反而有害——bitmap heap recheck 会逐行重算
+// aetrix_item_search_vec（plpgsql 字元展开）：生产实测「第 1 集」
+// COUNT 带预筛 2.37s、不带 0.13s；「xia」9.59s → 0.32s
+// （2026-12-16 晚高峰复测慢形态定位）。
+func searchPrefilterNeeded(variants []string) bool {
+	for _, v := range variants {
+		runs, run, longest := 0, 0, 0
+		for _, r := range v {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				run++
+				if run > longest {
+					longest = run
+				}
+				if run == 1 {
+					runs++
+				}
+			} else {
+				run = 0
+			}
+		}
+		if longest < 3 && runs < 2 {
+			return true
+		}
+	}
+	return len(variants) == 0
+}
+
 // searchTSQuery 取字元预筛 tsquery（函数族由 internal/biz/searchgram.go
 // 的 ensureSearchGramFunctions 在 biz 启动时刷回，存档见
 // deploy/migrations/20261205_l063_search_func_qualify.sql）。函数缺失
 // 或任一变体提不出字元（纯符号词，函数返回 NULL）时 ok=false，调用
 // 方不预筛、回落原 ILIKE 扫描——与 Python 侧
 // _apply_search_gram_prefilter 同口径。
+// searchTSQueryIfNeeded 是 searchTSQuery 的门控版：不需要预筛的
+// 变体集直接 ok=false（连 tsquery 都不取），调用方不加预筛条件、
+// 只走 ILIKE trigram 索引。
+func (s *Server) searchTSQueryIfNeeded(ctx context.Context, variants []string) (string, bool) {
+	if !searchPrefilterNeeded(variants) {
+		return "", false
+	}
+	return s.searchTSQuery(ctx, variants)
+}
+
 func (s *Server) searchTSQuery(ctx context.Context, variants []string) (string, bool) {
 	var sq *string
 	err := s.store.pool.QueryRow(ctx,

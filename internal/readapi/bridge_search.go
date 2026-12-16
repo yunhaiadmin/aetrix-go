@@ -91,7 +91,7 @@ func (s *Server) SearchSurface(ctx context.Context, user *User, term string, inc
 		if len(ors) > 0 {
 			conds = append(conds, "("+strings.Join(ors, " OR ")+")")
 		}
-		if sq, ok := s.searchTSQuery(ctx, variants); ok {
+		if sq, ok := s.searchTSQueryIfNeeded(ctx, variants); ok {
 			conds = append(conds, "aetrix_item_search_vec(i.name, i.original_title, i.sort_name, i.aliases, i.pinyin_full, i.pinyin_initials) @@ CAST("+b.ph(sq)+" AS tsquery)")
 		}
 	}
