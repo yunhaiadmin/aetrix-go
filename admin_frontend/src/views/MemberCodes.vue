@@ -27,7 +27,7 @@ import { computed, onMounted, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  AlertTriangle, CalendarPlus, Copy, Download, KeySquare, Layers, Pencil, Plus, RefreshCw, ShieldAlert, TimerOff, Trash2,
+  AlertTriangle, CalendarPlus, Copy, Download, KeySquare, Layers, Plus, RefreshCw, ShieldAlert, TimerOff,
 } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
 import {
@@ -50,6 +50,7 @@ import type { CodeBatch, CodeStats, RegistrationCode } from '@/types'
 import { useRealmStore } from '@/stores/realm'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import { useRowKeys } from '@/composables/useRowKeys'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -191,24 +192,14 @@ const columns = computed<DataColumn[]>(() => [
   { key: 'batch', label: '批次', minWidth: 120, mobile: 'hide' },
   { key: 'days_text', label: '授予', width: 90 },
   { key: 'use_count', label: '用量', width: 84, mobile: 'hide' },
-  { key: 'source', label: '来源', width: 90, mobile: 'hide' },
-  { key: 'created_by', label: '出品人', width: 110, mobile: 'hide' },
   { key: 'starts_at', label: '生效时间', width: 150, mobile: 'hide' },
   // 每人限领（2026-11-29 参数补全）：DTO 四项展示收口——batch / starts_at / per_user_limit
   // 都在表里可见；0/NULL = 不限（站内一人一批一码是硬规则，实际每人每批最多 1 张）
-  { key: 'per_user_limit', label: '每人限领', width: 90, mobile: 'hide' },
-  { key: 'target_username', label: '指名', width: 110, mobile: 'hide' },
   { key: 'expires_at', label: '有效期至', width: 150 },
-  { key: 'note', label: '备注', minWidth: 120, mobile: 'hide' },
-  { key: 'used_by', label: '使用者', minWidth: 150, mobile: 'hide' },
-  { key: 'actions', label: '操作', width: 280, fixed: 'right', align: 'right' },
+  // 操作收成一个「详情」：编辑 / 流水 / 停用 / 删除 全在右列面板里（2026-12-16 列密度收一档）
+  { key: 'actions', label: '操作', width: 96, fixed: 'right', align: 'right' },
 ])
 
-/** 来源展示名（后端 source 只有 admin 在写，invite 是给以后留的口径，未知值原样显示） */
-const SOURCE_LABEL: Record<string, string> = { admin: '管理员', invite: '邀请' }
-function sourceLabel(row: RegistrationCode): string {
-  return SOURCE_LABEL[row.source] ?? row.source ?? '—'
-}
 /** 出品人展示名：看 created_by */
 function creatorLabel(row: RegistrationCode): string {
   return row.created_by_name || '—'
@@ -270,6 +261,7 @@ async function load() {
     ])
     codes.value = list.codes
     total.value = list.total
+    if (selectedCode.value) selectedCode.value = list.codes.find((c) => c.id === selectedCode.value?.id) ?? null
     stats.value = stat
     if (list.realms?.length) realmOptions.value = list.realms
   } catch {
@@ -401,7 +393,7 @@ const appliedFilters = computed<AppliedFilter[]>(() => {
     items.push({ key: 'state', label: '状态', text: STATE_LABEL[filters.value.state] ?? filters.value.state })
   }
   if (filters.value.source) {
-    items.push({ key: 'source', label: '来源', text: SOURCE_LABEL[filters.value.source] ?? filters.value.source })
+    items.push({ key: 'source', label: '来源', text: filters.value.source === 'admin' ? '管理员' : filters.value.source })
   }
   if (filters.value.batch_id) {
     const b = batches.value.find((x) => x.batch_id === filters.value.batch_id)
@@ -749,13 +741,30 @@ function fmtDateTime(s: string | null): string {
   return s ? fmtDate(s) : '—'
 }
 
-function usedByNames(row: RegistrationCode): string {
-  return row.used_by.map((u) => u.username).join('、')
+// ==================== 右列详情（2026-12-16：列表 + 面板，J / K 切行） ====================
+
+const selectedCode = ref<RegistrationCode | null>(null)
+
+function pickCode(row: RegistrationCode) {
+  selectedCode.value = row
 }
+
+useRowKeys({
+  count: () => codes.value.length,
+  currentIndex: () => codes.value.findIndex((c) => c.id === selectedCode.value?.id),
+  pick: (i) => {
+    const row = codes.value[i]
+    if (row) pickCode(row)
+  },
+  cancel: () => {
+    selectedCode.value = null
+  },
+})
 </script>
 
 <template>
-  <div class="admin-page codes-page">
+  <div class="bx-split bx-split--wide">
+    <section class="bx-main" aria-label="会员卡码">
     <PageHeader
       eyebrow="商业与运营"
       title="会员卡码管理"
@@ -773,7 +782,7 @@ function usedByNames(row: RegistrationCode): string {
     </PageHeader>
 
     <!-- 运营总览：数字走正文色，只有诱饵码被命中才染危险色 -->
-    <section v-if="stats" class="stat-row" aria-label="会员卡码总览">
+    <section v-if="stats" class="au-stat-row" aria-label="会员卡码总览">
       <StatTile label="会员卡码总数" :value="stats.total" :icon="KeySquare" :hint="`可用 ${stats.active} · 停用 ${stats.disabled}`" />
       <StatTile
         label="已过期 / 已用尽"
@@ -1041,6 +1050,10 @@ function usedByNames(row: RegistrationCode): string {
         selectable
         v-model:selectedKeys="selectedKeys"
         :is-row-selectable="(row: RegistrationCode) => row.is_active"
+        clickable
+        row-key="id"
+        :active-key="selectedCode?.id ?? null"
+        @row-click="pickCode"
         @page-change="onPageChange"
       >
         <template #bulk-bar="{ count }">
@@ -1072,18 +1085,9 @@ function usedByNames(row: RegistrationCode): string {
           <span v-else class="faint">—</span>
         </template>
 
-        <template #cell-source="{ row }">{{ sourceLabel(row) }}</template>
-
-        <template #cell-created_by="{ row }">{{ creatorLabel(row) }}</template>
-
         <template #cell-starts_at="{ row }">
           <span v-if="!row.starts_at" class="faint">立即生效</span>
           <span v-else class="num">{{ fmtDateTime(row.starts_at) }}</span>
-        </template>
-
-        <template #cell-per_user_limit="{ row }">
-          <span v-if="!row.per_user_limit" class="faint">不限</span>
-          <span v-else class="num">{{ row.per_user_limit }} 张</span>
         </template>
 
         <template #cell-realm="{ row }">
@@ -1100,38 +1104,15 @@ function usedByNames(row: RegistrationCode): string {
           </span>
         </template>
 
-        <template #cell-target_username="{ row }">
-          <span v-if="!row.target_username" class="faint">—</span>
-          <span v-else>{{ row.target_username }}</span>
-        </template>
-
         <template #cell-expires_at="{ row }"><span class="num">{{ fmtDateTime(row.expires_at) }}</span></template>
 
-        <template #cell-note="{ row }">
-          <span v-if="!row.note" class="faint">—</span>
-          <span v-else>{{ row.note }}</span>
-        </template>
-
-        <template #cell-used_by="{ row }">
-          <span v-if="row.used_by.length === 0" class="faint">—</span>
-          <span v-else>{{ usedByNames(row) }}</span>
-        </template>
-
         <template #cell-actions="{ row }">
-          <el-button size="small" :icon="Pencil" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" plain @click="openFlow(row)">流水</el-button>
           <el-button
             size="small"
-            :type="row.is_active ? 'warning' : 'success'"
+            :type="selectedCode?.id === row.id ? 'primary' : 'default'"
             plain
-            :loading="rowBusyId === row.id"
-            @click="toggle(row)"
-          >
-            {{ row.is_active ? '停用' : '启用' }}
-          </el-button>
-          <el-button size="small" type="danger" plain :icon="Trash2" :loading="rowBusyId === row.id" @click="remove(row)">
-            删除
-          </el-button>
+            @click.stop="pickCode(row)"
+          >详情</el-button>
         </template>
 
         <template #empty>
@@ -1194,16 +1175,112 @@ function usedByNames(row: RegistrationCode): string {
         </template>
       </DataTable>
     </SectionCard>
+    </section>
+
+    <!-- 右列：这一张会员卡码的全貌与就地操作（J / K 切行） -->
+    <aside class="bx-deck" aria-label="会员卡码详情">
+      <div class="bx-insp-head">
+        <span class="deck-title">会员卡码</span>
+        <span v-if="selectedCode" class="bx-pill" :class="selectedCode.is_active ? 'is-mint' : 'is-mute'">
+          {{ selectedCode.is_active ? '可用' : '已停用' }}
+        </span>
+      </div>
+
+      <div v-if="!selectedCode" class="bx-deck-empty">
+        点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这张码的类型、用量与核销记录。
+      </div>
+
+      <template v-else>
+        <div class="code-hero">
+          <button type="button" class="code-chip is-big" title="点击复制" @click="copyText(selectedCode.code)">
+            {{ selectedCode.code }}<Copy :size="12" />
+          </button>
+          <div class="code-hero-tags">
+            <span class="au-badge" :class="TYPE_BADGE[selectedCode.code_type] || 'au-badge-muted'">{{ selectedCode.code_type_name }}</span>
+            <span v-if="selectedCode.is_decoy" class="au-badge au-badge-rose">诱饵</span>
+            <span class="au-badge" :class="selectedCode.state === 'active' ? 'au-badge-green' : 'au-badge-muted'">{{ STATE_LABEL[selectedCode.state] || selectedCode.state }}</span>
+          </div>
+        </div>
+
+        <div class="bx-kv">
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">授予</div>
+            <div class="bx-kv-v">{{ selectedCode.days_text }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">用量</div>
+            <div class="bx-kv-v">{{ selectedCode.use_count }} / {{ selectedCode.max_uses || '不限' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">有效期至</div>
+            <div class="bx-kv-v">{{ fmtDateTime(selectedCode.expires_at) }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">归属服</div>
+            <div class="bx-kv-v">{{ selectedCode.realm_name || (scope === 'all' ? '未标注' : '当前服') }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">指名</div>
+            <div class="bx-kv-v">{{ selectedCode.target_username || '不限' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">出品人</div>
+            <div class="bx-kv-v">{{ creatorLabel(selectedCode) }}</div>
+          </div>
+        </div>
+
+        <p v-if="selectedCode.note" class="deck-note">{{ selectedCode.note }}</p>
+
+        <div class="bx-deck-sub">使用者</div>
+        <div v-if="!selectedCode.used_by.length" class="bx-mini-record">
+          <b>还没有人核销</b><div>核销后这里会出现使用者与时间</div>
+        </div>
+        <div v-for="u in selectedCode.used_by" :key="u.id" class="deck-line">
+          <span class="deck-line-main">{{ u.username }}</span>
+          <span class="bx-pill is-mute">已核销</span>
+        </div>
+
+        <div class="deck-acts is-columns">
+          <button type="button" class="bx-btn" @click="openEdit(selectedCode)">编辑</button>
+          <button type="button" class="bx-btn" @click="openFlow(selectedCode)">核销流水</button>
+          <button
+            type="button"
+            class="bx-btn"
+            :disabled="rowBusyId === selectedCode.id"
+            @click="toggle(selectedCode)"
+          >{{ selectedCode.is_active ? '停用这张码' : '启用这张码' }}</button>
+          <button
+            type="button"
+            class="bx-btn is-danger"
+            :disabled="rowBusyId === selectedCode.id"
+            @click="remove(selectedCode)"
+          >删除</button>
+        </div>
+      </template>
+    </aside>
   </div>
 </template>
 
 <style scoped>
-/* 统计格：窄格 200px（改版批 0 · 盘点 4.8） */
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
+/* ---------- 右列详情（2026-12-16） ---------- */
+.code-hero {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
 }
+.code-chip.is-big {
+  width: 100%;
+  justify-content: center;
+  font-size: var(--ax-fs-caption);
+  letter-spacing: 0.02em;
+}
+.code-hero-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+/* 面板里的四个动作排成两列（窄列里一列四个太长） */
+.deck-acts.is-columns { display: grid; grid-template-columns: 1fr 1fr; }
+.deck-acts.is-columns .bx-btn { justify-content: center; }
+
 
 /* 按批操作条（改版批 1）：筛到某一批时才出现 */
 .batch-bar {

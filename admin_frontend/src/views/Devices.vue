@@ -209,7 +209,7 @@ function ago(s: string | null): string {
       </template>
     </PageHeader>
 
-    <div v-if="stats" class="stat-row">
+    <div v-if="stats" class="au-stat-row">
       <StatTile label="设备总数" :value="stats.total" :icon="Smartphone" :hint="`来自 ${stats.users} 位用户`" />
       <StatTile
         :label="`近 ${stats.active_days} 天活跃`"
@@ -231,7 +231,7 @@ function ago(s: string | null): string {
         :hint="stats.auto_evict ? '超限自动踢最久未用' : '超限直接拒绝新设备'"
       />
     </div>
-    <div v-else-if="loading" class="stat-row" aria-hidden="true">
+    <div v-else-if="loading" class="au-stat-row" aria-hidden="true">
       <span v-for="n in 4" :key="n" class="au-skeleton stat-skeleton" />
     </div>
 
@@ -384,11 +384,6 @@ function ago(s: string | null): string {
 </template>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-}
 .stat-skeleton { display: block; height: 96px; border-radius: var(--au-r-lg); }
 
 .list-bar {
@@ -438,7 +433,6 @@ function ago(s: string | null): string {
 }
 
 @media (max-width: 640px) {
-  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .dev-footer { flex-direction: column-reverse; align-items: stretch; }
   .dev-footer-right :deep(.el-button) { flex: 1; margin-left: 0; }
 }

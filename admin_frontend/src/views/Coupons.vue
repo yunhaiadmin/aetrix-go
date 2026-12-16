@@ -25,6 +25,7 @@ import {
 import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import { useRowKeys } from '@/composables/useRowKeys'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import { useRealmStore } from '@/stores/realm'
@@ -82,7 +83,6 @@ const columns: DataColumn[] = [
   { key: 'limits', label: '额度', width: 130 },
   { key: 'scope', label: '适用范围', width: 150 },
   { key: 'valid', label: '有效期', width: 150 },
-  { key: 'note', label: '备注', minWidth: 130, mobile: 'hide' },
   { key: 'is_active', label: '状态', width: 90 },
   // 记录 / 编辑 / 停用 / 删除收进「管理」弹窗：行里只留一个入口
   { key: 'actions', label: '操作', width: 100, fixed: 'right', align: 'right' },
@@ -117,6 +117,7 @@ async function loadList() {
     })
     if (seq !== listSeq) return
     coupons.value = list.coupons
+    if (selectedCoupon.value) selectedCoupon.value = list.coupons.find((c) => c.id === selectedCoupon.value?.id) ?? null
     // 设置接口读到时以它为准；没读到才用列表附带的开关
     if (!settingsLoaded) enabled.value = list.enabled
   } catch {
@@ -531,6 +532,7 @@ function openManage(row: CouponRow) {
 async function refreshManage(id: number) {
   await load()
   const fresh = coupons.value.find((c) => c.id === id)
+  selectedCoupon.value = fresh ?? selectedCoupon.value
   if (fresh) {
     manage.value.row = fresh
   } else {
@@ -538,6 +540,26 @@ async function refreshManage(id: number) {
     manage.value.visible = false
   }
 }
+
+// ==================== 右列详情（2026-12-16：列表 + 面板，J / K 切行） ====================
+
+const selectedCoupon = ref<CouponRow | null>(null)
+
+function pickCoupon(row: CouponRow) {
+  selectedCoupon.value = row
+}
+
+useRowKeys({
+  count: () => coupons.value.length,
+  currentIndex: () => coupons.value.findIndex((c) => c.id === selectedCoupon.value?.id),
+  pick: (i) => {
+    const row = coupons.value[i]
+    if (row) pickCoupon(row)
+  },
+  cancel: () => {
+    selectedCoupon.value = null
+  },
+})
 
 /** 从弹窗进编辑：先关管理弹窗，避免两层叠着 */
 function editFromManage(row: CouponRow) {
@@ -659,7 +681,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="admin-page coupons-page">
+  <div class="bx-split bx-split--wide">
+    <section class="bx-main" aria-label="优惠券">
     <PageHeader
       eyebrow="商业与运营"
       title="优惠券"
@@ -675,7 +698,7 @@ onMounted(() => {
     <!-- 四种码的分工说明已收敛到「码管理」页顶（Batch F）；这里只留跳转，不再各写一遍 -->
     <p class="division-pointer">四种码的分工说明见「<router-link to="/codes">码管理</router-link>」页顶。</p>
 
-    <section class="stat-row" aria-label="优惠券概况">
+    <section class="au-stat-row" aria-label="优惠券概况">
       <StatTile label="优惠券" :value="summary.total" suffix="张" :icon="Tickets" hint="当前筛选范围内" />
       <StatTile label="可用" :value="summary.usable" :icon="CircleCheck" :tone="summary.usable > 0 ? 'ok' : 'plain'" />
       <StatTile
@@ -733,7 +756,19 @@ onMounted(() => {
         <template #actions><el-button :loading="loading" @click="load">重试</el-button></template>
       </EmptyState>
 
-      <DataTable v-else class="flush-table" :rows="coupons" :columns="columns" :loading="loading" empty="还没有优惠券" empty-description="点右上角「新建优惠券」做第一张券。">
+      <DataTable
+        v-else
+        class="flush-table"
+        :rows="coupons"
+        :columns="columns"
+        :loading="loading"
+        empty="还没有优惠券"
+        empty-description="点右上角「新建优惠券」做第一张券。"
+        clickable
+        row-key="id"
+        :active-key="selectedCoupon?.id ?? null"
+        @row-click="pickCoupon"
+      >
         <template #cell-code="{ row }">
           <span class="mono code">{{ row.code }}</span>
         </template>
@@ -758,11 +793,6 @@ onMounted(() => {
 
         <template #cell-valid="{ row }">
           <span :class="row.valid_until ? 'num' : 'faint'">{{ validText(row) }}</span>
-        </template>
-
-        <template #cell-note="{ row }">
-          <span v-if="!row.note" class="faint">—</span>
-          <span v-else>{{ row.note }}</span>
         </template>
 
         <template #cell-is_active="{ row }">
@@ -1040,18 +1070,111 @@ onMounted(() => {
         </div>
       </template>
     </el-dialog>
+    </section>
+
+    <!-- 右列：这张券的全貌与就地操作（J / K 切行） -->
+    <aside class="bx-deck" aria-label="优惠券详情">
+      <div class="bx-insp-head">
+        <span class="deck-title">优惠券</span>
+        <span v-if="selectedCoupon" class="bx-pill" :class="selectedCoupon.usable ? 'is-mint' : 'is-mute'">
+          {{ selectedCoupon.usable ? '可用' : selectedCoupon.is_active ? '暂不可用' : '已停用' }}
+        </span>
+      </div>
+
+      <div v-if="!selectedCoupon" class="bx-deck-empty">
+        点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这张券的额度、适用范围与停用 / 编辑入口。
+      </div>
+
+      <template v-else>
+        <div class="cp-hero">
+          <div class="cp-code mono">{{ selectedCoupon.code }}</div>
+          <div class="cp-discount">{{ discountText(selectedCoupon) }}</div>
+        </div>
+
+        <div class="bx-kv">
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">额度</div>
+            <div class="bx-kv-v">{{ usageText(selectedCoupon) }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">每人限用</div>
+            <div class="bx-kv-v">{{ selectedCoupon.per_user_limit ? selectedCoupon.per_user_limit + ' 次' : '不限' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">占用 / 已用</div>
+            <div class="bx-kv-v">
+              {{ selectedCoupon.stats?.reserved || 0 }} / {{ selectedCoupon.stats?.consumed || 0 }}
+            </div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">有效期</div>
+            <div class="bx-kv-v">{{ validText(selectedCoupon) }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">门槛 / 封顶</div>
+            <div class="bx-kv-v">
+              {{ selectedCoupon.min_amount > 0 ? `满 $${selectedCoupon.min_amount.toFixed(2)}` : '无门槛' }}
+              · {{ selectedCoupon.max_discount > 0 ? `省 $${selectedCoupon.max_discount.toFixed(2)}` : '不封顶' }}
+            </div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">适用范围</div>
+            <div class="bx-kv-v">{{ scopeText(selectedCoupon) }}</div>
+          </div>
+        </div>
+
+        <p v-if="selectedCoupon.note" class="deck-note">{{ selectedCoupon.note }}</p>
+        <p class="deck-note">
+          停用立即生效（用户端不再能使用，已下的单不受影响）；删除只能删从没用过的券，
+          有核销记录的请改用停用（否则对账对不上）。
+        </p>
+
+        <div class="deck-acts is-columns">
+          <button type="button" class="bx-btn" @click="openUsages(selectedCoupon)">核销记录</button>
+          <button type="button" class="bx-btn" @click="openEdit(selectedCoupon)">编辑</button>
+          <button
+            type="button"
+            class="bx-btn"
+            @click="toggleCoupon(selectedCoupon)"
+          >{{ selectedCoupon.is_active ? '停用' : '启用' }}</button>
+          <button
+            type="button"
+            class="bx-btn is-danger"
+            @click="handleDelete(selectedCoupon)"
+          >删除</button>
+        </div>
+      </template>
+    </aside>
   </div>
 </template>
 
 <style scoped>
+/* ---------- 右列详情（2026-12-16） ---------- */
+.cp-hero {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
+}
+.cp-code {
+  font-size: var(--ax-fs-micro);
+  color: var(--bx-text-3);
+  letter-spacing: 0.04em;
+}
+.cp-discount {
+  margin-top: 6px;
+  font-size: var(--ax-fs-title);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: var(--bx-text-1);
+}
+.deck-acts.is-columns { display: grid; grid-template-columns: 1fr 1fr; }
+.deck-acts.is-columns .bx-btn { justify-content: center; }
+
 /* 四种码分工说明已收敛到「码管理」页顶；这里只留一行跳转提示 */
 .division-pointer { margin: 0 0 12px; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
 .division-pointer a { color: var(--au-primary); }
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
 
 /* ---------- 功能设置：一行一项，说明在左、控件在右 ---------- */
 .settings { display: flex; flex-direction: column; }

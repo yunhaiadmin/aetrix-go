@@ -66,8 +66,9 @@ async function submit() {
           <img v-if="branding.logo_url" :src="branding.logo_url" :alt="branding.site_name" />
           <span v-else class="brand-mark__fallback"><BrandMark /></span>
         </div>
+        <p class="brand-eyebrow">运营管理后台</p>
         <h1 class="brand-title">{{ branding.site_name }}</h1>
-        <p class="brand-subtitle">运营管理后台 · 仅限管理员账号登录</p>
+        <p class="brand-subtitle">仅限管理员账号登录 · 登录后进入五中心工作台</p>
       </div>
 
       <!-- 首次运行向导刚完成：告诉用户用刚建的账号登录 -->
@@ -226,7 +227,7 @@ html[data-theme='light'] .auth-vignette {
   -webkit-backdrop-filter: blur(28px) saturate(1.4);
   backdrop-filter: blur(28px) saturate(1.4);
   border: 1px solid var(--au-glass-border);
-  border-radius: var(--au-r-xl);
+  border-radius: 22px;
   box-shadow: var(--au-rim), 0 40px 90px -40px rgba(0, 0, 0, 0.92),
     0 0 0 1px rgba(255, 255, 255, 0.02);
   padding: 38px 34px 26px;
@@ -274,7 +275,7 @@ html[data-theme='light'] .auth-vignette {
   color: var(--au-brandmark-fg);
   background-color: var(--au-brandmark-bg);
   background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 46%, rgba(0, 0, 0, 0.3));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 18px 40px -18px rgba(86, 118, 255, 0.95),
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 18px 40px -18px var(--au-primary-glow),
     0 0 0 1px rgba(255, 255, 255, 0.07);
   overflow: hidden;
 }
@@ -299,17 +300,26 @@ html[data-theme='light'] .auth-vignette {
   font-weight: 650;
   letter-spacing: -0.035em;
   margin: 0 0 8px;
-  background: linear-gradient(180deg, #ffffff 0%, #e3e9f7 56%, #b9c4dc 100%);
+  background: linear-gradient(180deg, var(--bx-text-1) 0%, var(--au-text) 56%, var(--au-text-2) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 html[data-theme='light'] .brand-title {
-  background: linear-gradient(180deg, #16181d 0%, #2a2f3a 60%, #4b5262 100%);
+  background: linear-gradient(180deg, var(--bx-text-1) 0%, var(--au-text) 62%, var(--au-text-3) 100%);
   -webkit-background-clip: text;
   background-clip: text;
 }
+
+.brand-eyebrow {
+  margin: 0 0 6px;
+  color: var(--bx-amber);
+  font-size: var(--ax-fs-micro);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+html[data-theme='light'] .brand-eyebrow { color: #a16207; }
 
 .brand-subtitle {
   font-size: var(--ax-fs-aux);
@@ -423,15 +433,14 @@ html[data-theme='light'] .field-box {
   height: 46px;
   margin-top: 6px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: var(--au-r-md);
-  background: linear-gradient(180deg, #b9caff 0%, #8ca6ff 52%, #7190f5 100%);
-  color: #080b14;
+  border-radius: 14px;
+  background: var(--bx-butter);
+  color: var(--bx-butter-ink);
   font-size: var(--ax-fs-caption);
   font-weight: 650;
   letter-spacing: 0.02em;
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 14px 32px -14px rgba(140, 166, 255, 0.85),
-    0 0 0 1px rgba(140, 166, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 16px 34px -18px rgba(247, 217, 91, 0.85);
   transition: transform var(--au-fast) var(--au-ease), box-shadow var(--au-med) var(--au-ease),
     filter var(--au-fast) var(--au-ease);
 }
@@ -439,8 +448,7 @@ html[data-theme='light'] .field-box {
 .submit-btn:hover:not(:disabled) {
   filter: brightness(1.06);
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 18px 38px -14px rgba(140, 166, 255, 1),
-    0 0 0 1px rgba(140, 166, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 20px 42px -18px rgba(247, 217, 91, 1);
 }
 
 .submit-btn:active:not(:disabled) {
@@ -449,10 +457,8 @@ html[data-theme='light'] .field-box {
 }
 
 html[data-theme='light'] .submit-btn {
-  border-color: rgba(43, 79, 212, 0.4);
-  background: linear-gradient(180deg, #3f61e0 0%, #2b4fd4 58%, #1f3fba 100%);
-  color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 14px 28px -14px rgba(43, 79, 212, 0.7);
+  border-color: rgba(21, 18, 5, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 16px 32px -20px rgba(180, 140, 20, 0.75);
 }
 
 /* 禁用态：中性实色面 + 弱化字（不做「褪色主色」） */

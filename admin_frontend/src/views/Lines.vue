@@ -314,7 +314,7 @@ function trafficPct(line: RealmLine): number {
       </template>
     </PageHeader>
 
-    <section class="stat-row" aria-label="线路总览">
+    <section class="au-stat-row" aria-label="线路总览">
       <StatTile label="线路" :value="allLines.length" :icon="Route" hint="全站播放线路总数" />
       <StatTile label="已用尽" :value="exhaustedCount" :icon="Gauge" :tone="exhaustedCount ? 'warn' : 'plain'" hint="这些线路在用户端显示「暂停服务」" />
       <StatTile label="全站线路已用" :value="fmtBytes(totalUsed)" :icon="Gauge" hint="各线路当前周期已用合计（不限额线路也计）" />
@@ -332,6 +332,11 @@ function trafficPct(line: RealmLine): number {
           <li v-for="node in nodeRealm.nodes" :key="node.id">
             <Server :size="12" class="node-icon" />
             <span class="node-name">{{ node.name }}</span>
+            <span
+              class="au-live"
+              :class="node.is_enabled ? (node.online ? '' : 'is-warn') : 'is-idle'"
+              :aria-label="nodeText(node)"
+            />
             <span class="au-badge" :class="nodeBadge(node)">{{ nodeText(node) }}</span>
             <span class="node-time">{{ shortDate(node.last_checked_at) }}</span>
           </li>
@@ -399,6 +404,11 @@ function trafficPct(line: RealmLine): number {
                   class="au-badge"
                   :class="line.is_primary ? 'au-badge-info' : 'au-badge-muted'"
                 >{{ line.is_primary ? '主线路' : '副线路' }}</span>
+                <span
+                  class="au-live"
+                  :class="!line.is_active ? 'is-idle' : line.traffic?.exhausted ? 'is-bad' : ''"
+                  aria-hidden="true"
+                />
                 <span class="line-name">{{ line.name || '未命名线路' }}</span>
                 <span v-if="line.traffic?.exhausted" class="au-badge au-badge-rose">流量已用尽</span>
                 <span v-if="!line.is_active" class="au-badge au-badge-muted">已停用</span>
@@ -418,12 +428,14 @@ function trafficPct(line: RealmLine): number {
                   · 自 {{ fmtDay(line.traffic.period_started_at) }} 起计
                 </span>
               </p>
-              <div v-if="line.traffic && line.traffic.quota_bytes > 0" class="line-bar" aria-hidden="true">
-                <span
-                  class="line-bar__fill"
-                  :class="{ 'is-exhausted': line.traffic.exhausted }"
-                  :style="{ width: `${trafficPct(line)}%` }"
-                />
+              <div
+                v-if="line.traffic && line.traffic.quota_bytes > 0"
+                class="au-meter line-bar"
+                :class="line.traffic.exhausted ? 'is-bad' : trafficPct(line) >= 80 ? 'is-warn' : 'is-mint'"
+                role="img"
+                :aria-label="`本周期已用 ${trafficPct(line)}%`"
+              >
+                <i :style="{ width: `${trafficPct(line)}%` }" />
               </div>
             </div>
             <div class="line-actions">
@@ -635,9 +647,8 @@ function trafficPct(line: RealmLine): number {
 }
 .line-nums { margin: 0; font-size: var(--ax-fs-aux-sm); font-variant-numeric: tabular-nums; color: var(--au-text); }
 .line-since { color: var(--au-text-4); font-size: var(--ax-fs-aux-sm); }
-.line-bar { height: 6px; border-radius: var(--au-r-full); background: var(--au-track); overflow: hidden; }
-.line-bar__fill { display: block; height: 100%; border-radius: inherit; background: var(--au-primary); transition: width 0.3s ease; }
-.line-bar__fill.is-exhausted { background: var(--au-danger); }
+/* 用量条：高度走全局 .au-meter（8px 圆角槽 + 渐变填充），这里只收窄一档 */
+.line-bar { height: 6px; margin-top: 8px; }
 .line-actions { flex: none; display: flex; align-items: center; gap: 2px; }
 .field-help { margin: 6px 0 0; font-size: var(--ax-fs-aux-sm); line-height: 1.6; color: var(--au-text-3); }
 </style>

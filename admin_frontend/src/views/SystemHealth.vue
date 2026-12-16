@@ -844,16 +844,40 @@ onUnmounted(() => {
 .lamp-overall.is-warn { border-left-color: var(--au-warning); }
 .lamp-overall.is-down { border-left-color: var(--au-danger); }
 
+/* 呼吸灯（2026-12-16 全盘 Bento）：绿灯缓慢呼吸、黄/红灯更快更亮，
+   一眼能看出「这盏灯是活的」而不是一张静态截图。 */
 .lamp-dot {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 12px;
+  position: relative;
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
   border-radius: 50%;
-  background: var(--au-success);
+  background: var(--bx-mint);
+  color: var(--bx-mint);
+  box-shadow: 0 0 10px -1px currentColor;
+}
+.lamp-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  opacity: 0.3;
+  animation: lamp-breathe 2.6s ease-in-out infinite;
+}
+.lamp-dot.is-warn { background: var(--bx-amber); color: var(--bx-amber); }
+.lamp-dot.is-down { background: var(--bx-coral); color: var(--bx-coral); }
+.lamp-dot.is-warn::after,
+.lamp-dot.is-down::after { animation-duration: 1.6s; opacity: 0.42; }
+
+@keyframes lamp-breathe {
+  0%, 100% { transform: scale(0.82); opacity: 0.32; }
+  50% { transform: scale(1.3); opacity: 0.06; }
 }
 
-.lamp-dot.is-warn { background: var(--au-warning); }
-.lamp-dot.is-down { background: var(--au-danger); }
+@media (prefers-reduced-motion: reduce) {
+  .lamp-dot::after { animation: none; }
+}
 
 .lamp-overall-text {
   font-size: var(--ax-fs-caption);

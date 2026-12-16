@@ -1300,6 +1300,12 @@ html:not([data-theme='light']) {
   --bx-amber-soft: rgba(251, 191, 36, 0.16);
   --bx-active-ink: #090a0e;
   --bx-shadow-float: 0 18px 40px -22px rgba(0, 0, 0, 0.9);
+  /* 全盘 Bento 升级（2026-12-16）：共享组件（SectionCard / StatTile / DataTable /
+     FilterBar）的卡片材质令牌——静止几乎只靠发丝线分层，悬停才给一层柔影，
+     与总览 Bento 卡（.bx-cardpad）同手感。 */
+  --bx-card-rest: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --bx-card-hover: 0 18px 38px -26px rgba(0, 0, 0, 0.95);
+  --bx-fill-3: rgba(255, 255, 255, 0.07);
 }
 
 /* 浅色（alabaster）：纸底 + 白卡；暖黄油与语义色保持不变 */
@@ -1323,6 +1329,9 @@ html[data-theme='light'] {
   --bx-amber-soft: rgba(200, 140, 10, 0.12);
   --bx-active-ink: #090a0e;
   --bx-shadow-float: 0 18px 40px -26px rgba(15, 23, 42, 0.35);
+  --bx-card-rest: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --bx-card-hover: 0 18px 38px -28px rgba(15, 23, 42, 0.3);
+  --bx-fill-3: rgba(15, 23, 42, 0.07);
 }
 
 /* 页面与共享组件（--au-*）跟着换到 Bento 配色 */
@@ -3445,3 +3454,226 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
   .bx-flow-x:active,
   .bx-watch-go:active { transform: none; }
 }
+
+/* ============================================================
+   十、全盘 Bento 升级（2026-12-16）
+
+   总览页（Dashboard）早就落成了 Bento：实心卡面 + 发丝线 + 22px 圆角 + 暖黄油主 KPI。
+   其余 46 个页面还停在「玻璃卡 + 平面瓦片 + 方块按钮」的模板感上。本段把共享
+   组件（PageHeader / SectionCard / StatTile / EmptyState / DataTable / FilterBar）
+   统一到同一套材质与节奏，页面调用一行未改，逐页只做专项精修。
+
+   纪律：
+   - 只消费 --bx-* / --au-* / --ax-fs-* 令牌，不写死色值（深浅两档同一段规则）；
+   - 入场动画只用位移与淡入（check_no_ghost_entrance.py 守着，不加 blur）；
+   - 本文件在壳层，font-size 不许出现分数值。
+   ============================================================ */
+
+/* ---------- 10.1 页面节奏：卡片之间一律 14px（与总览 Bento 的栅格间距同值） ---------- */
+.bx-body .admin-page { gap: 14px; }
+.bx-body .admin-page .au-page-header { margin-bottom: 0; }
+.bx-main .admin-page { gap: 14px; }
+
+/* ---------- 10.2 统计瓦片栅格：共享类 au-stat-row（各页把 .stat-row 收编到这个类） ---------- */
+.au-stat-row {
+  display: grid;
+  /* 172px 下限：带右列面板的页面里主列约 980px，5 块瓦片正好一排放下（184 会掉第 5 块） */
+  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 手机：两列（一列太浪费，四列挤成一团） */
+@media (max-width: 640px) {
+  .au-stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .au-stat-row > * { min-width: 0; }
+}
+
+/* ---------- 10.3 按钮：管理端一律胶囊（Bento 的按钮没有方块角） ---------- */
+.bx-app .el-button {
+  border-radius: 999px;
+}
+/* 文字按钮 / 链接按钮保持小圆角（它们在表格行里是「可点的字」不是按钮） */
+.bx-app .el-button.is-text,
+.bx-app .el-button.is-link {
+  border-radius: var(--au-r-sm);
+}
+.bx-app .el-button + .el-button { margin-left: 8px; }
+
+/* ---------- 10.4 输入 / 下拉：胶囊外廓 + 内沉柔底 ---------- */
+.bx-app .el-input__wrapper,
+.bx-app .el-textarea__inner,
+.bx-app .el-select__wrapper {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--bx-line) inset;
+  background: var(--bx-fill);
+  transition: box-shadow 150ms ease, background 150ms ease;
+}
+.bx-app .el-input__wrapper:hover,
+.bx-app .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--au-glass-border-hover) inset;
+}
+.bx-app .el-input__wrapper.is-focus,
+.bx-app .el-select__wrapper.is-focused {
+  background: var(--bx-card);
+  box-shadow: 0 0 0 1px var(--au-primary) inset, 0 0 0 3px var(--au-primary-soft);
+}
+
+/* 筛选条里的搜索框与下拉是胶囊（筛选 = 一枚可以摘掉的标签，形状跟着语义走） */
+.bx-app .au-filterbar .el-input__wrapper,
+.bx-app .au-filterbar .el-select__wrapper {
+  border-radius: 999px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+/* ---------- 10.5 表格：更舒服的行高、悬停整行提亮、首末列留白 ---------- */
+.bx-app .el-table {
+  --el-table-border-color: var(--bx-line-soft);
+  --el-table-row-hover-bg-color: var(--bx-fill);
+  background: transparent;
+}
+
+.bx-app .el-table::before,
+.bx-app .el-table::after { display: none; }
+
+.bx-app .el-table th.el-table__cell {
+  height: 42px;
+  padding: 0 10px;
+  font-size: var(--ax-fs-micro);
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--bx-text-3);
+  background: transparent;
+  border-bottom: 1px solid var(--bx-line);
+}
+
+.bx-app .el-table td.el-table__cell {
+  padding: 13px 10px;
+  border-bottom: 1px solid var(--bx-line-soft);
+  color: var(--bx-text-2);
+}
+
+/* 第一列左内距、最后一列右内距：表格贴进卡片后不再顶到卡片边上 */
+.bx-app .el-table th.el-table__cell:first-child,
+.bx-app .el-table td.el-table__cell:first-child { padding-left: 20px; }
+
+.bx-app .el-table th.el-table__cell:last-child,
+.bx-app .el-table td.el-table__cell:last-child { padding-right: 20px; }
+
+.bx-app .el-table__row:last-child td.el-table__cell { border-bottom: 0; }
+
+.bx-app .el-table__body tr:hover > td.el-table__cell { background: var(--bx-fill); }
+
+/* 行内主字段（用户名 / 订单号）：亮一档、加粗一点，一眼能扫 */
+.bx-app .el-table .cell { line-height: 1.5; }
+
+/* 数字列（金额 / 计数 / 时间）一律等宽数字，列与列对得齐 */
+.bx-app .el-table td.el-table__cell { font-variant-numeric: tabular-nums; }
+
+/* 分页：丸形按钮，居中收在卡片右下 */
+.bx-app .el-pagination { --el-pagination-button-bg-color: transparent; }
+.bx-app .el-pagination button,
+.bx-app .el-pagination .el-pager li {
+  border-radius: 999px;
+  min-width: 30px;
+  height: 30px;
+  font-variant-numeric: tabular-nums;
+}
+.bx-app .el-pagination .el-pager li.is-active {
+  background: var(--bx-butter);
+  color: var(--bx-butter-ink);
+  font-weight: 800;
+}
+
+/* ---------- 10.6 呼吸灯圆点（在线 / 异常）与容量条：监控类页面共用 ---------- */
+/* 在线：薄荷实心点 + 一圈会呼吸的光晕；静止时也看得见（不是靠闪烁刷存在） */
+.au-live {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--bx-mint);
+  color: var(--bx-mint);
+}
+.au-live::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  opacity: 0.35;
+  animation: au-live-breathe 2.4s ease-in-out infinite;
+}
+.au-live.is-warn { background: var(--bx-amber); color: var(--bx-amber); }
+.au-live.is-bad { background: var(--bx-coral); color: var(--bx-coral); }
+.au-live.is-idle { background: var(--bx-text-3); color: var(--bx-text-3); }
+.au-live.is-idle::after { animation: none; opacity: 0.18; }
+
+@keyframes au-live-breathe {
+  0%, 100% { transform: scale(0.85); opacity: 0.34; }
+  50% { transform: scale(1.25); opacity: 0.08; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .au-live::after { animation: none; }
+}
+
+/* 容量 / 负载条：8px 圆角槽，内置渐变填充，阈值色由页面给 tone 类 */
+.au-meter {
+  position: relative;
+  height: 8px;
+  width: 100%;
+  border-radius: 99px;
+  background: var(--bx-fill-2);
+  overflow: hidden;
+}
+.au-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--bx-indigo), #a5b4fc);
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.au-meter.is-warn > i { background: linear-gradient(90deg, #b45309, var(--bx-amber)); }
+.au-meter.is-bad > i { background: linear-gradient(90deg, #9f1239, var(--bx-coral)); }
+.au-meter.is-mint > i { background: linear-gradient(90deg, #0f766e, var(--bx-mint)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .au-meter > i { transition: none; }
+}
+
+/* ---------- 10.7 列表页右列面板（2026-12-16：订单 / 订阅 / 卡密 / 邀请 / 优惠券共用） ---------- */
+/* 面板标题：与右列既有「用户 360° 画像」同阶 */
+.deck-title { font-size: var(--ax-fs-caption); font-weight: 800; letter-spacing: -0.01em; }
+
+/* 面板底部的一排主操作 */
+.deck-acts { display: flex; gap: 8px; margin-top: 12px; }
+.deck-acts .bx-btn { flex: 1; justify-content: center; }
+
+/* 面板空态的键位提示 */
+.bx-deck-empty kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-2);
+  font-family: inherit;
+  font-size: var(--ax-fs-micro);
+  font-weight: 700;
+}
+
+/* 危险语气的胶囊按钮（终止 / 退款 / 踢下线），与 .bx-btn--primary 同一套尺寸 */
+.bx-btn.is-danger {
+  border-color: rgba(251, 113, 133, 0.28);
+  color: var(--bx-coral);
+}
+.bx-btn.is-danger:hover { color: var(--bx-coral); border-color: rgba(251, 113, 133, 0.5); }
+
+/* 列表页左栏的「列表卡片」里放 DataTable 时：卡片自己负责圆角与裁切 */
+.bx-tablecard > .dt-wrap { padding: 0; }
+.bx-tablecard .dt-pagination { padding: 4px 16px 12px; margin-top: 0; }
