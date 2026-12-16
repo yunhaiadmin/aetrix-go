@@ -16,9 +16,10 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { formatServerDate } from '@/utils/serverTime'
 import { ElMessage } from 'element-plus'
 import {
-  AlertTriangle, BellRing, CalendarClock, Crown, ListChecks, RefreshCw, TimerOff, Users,
+  AlertTriangle, BellRing, CalendarClock, Crown, RefreshCw, TimerOff, Users,
 } from 'lucide-vue-next'
-import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
+import { EmptyState, SectionCard, StatTile } from '@/components/ui'
+import { useRowKeys } from '@/composables/useRowKeys'
 import { fetchPlans, fetchRealmSubscriptions, type PlanRow } from '@/api/admin'
 import {
   extendUserSubscription, grantUserSubscription,
@@ -96,6 +97,10 @@ async function load() {
     const res = await fetchRealmSubscriptions(scope.value === 'all' ? 0 : realm.activeId ?? 0, params)
     if (seq !== loadSeq) return
     rows.value = res.subscriptions
+    if (selected.value) {
+      const fresh = res.subscriptions.find((r) => r.id === selected.value?.id)
+      selected.value = fresh ?? null
+    }
     summary.value = res.summary
     total.value = typeof res.total === 'number' ? res.total : res.summary?.total ?? res.subscriptions.length
     scopeRealmName.value = res.realm_name
@@ -283,6 +288,25 @@ function kindText(kind: string): string {
   return kind === 'expired' ? '已到期' : `剩 ${kind.replace('d', '')} 天`
 }
 
+// ==================== 右列详情（2026-12-16：列表 + 面板，J / K 切行） ====================
+
+const selected = ref<SubscriptionOverviewRow | null>(null)
+
+function pickRow(row: SubscriptionOverviewRow) {
+  selected.value = row
+}
+
+useRowKeys({
+  count: () => rows.value.length,
+  pick: (i) => {
+    const row = rows.value[i]
+    if (row) pickRow(row)
+  },
+  cancel: () => {
+    selected.value = null
+  },
+})
+
 // ==================== 延长 / 授予 ====================
 
 const dialog = reactive({
@@ -347,101 +371,103 @@ async function submit() {
 </script>
 
 <template>
-  <div class="admin-page subs-page">
-    <PageHeader eyebrow="商业与运营" title="会员与权益">
-      <template #description>
-        共 {{ summary.total }} 条订阅记录 · {{ activeCount }} 位会员生效中
-        <template v-if="scopeRealmName">· 范围：{{ scopeRealmName }}</template>
-      </template>
-      <template #actions>
-        <el-radio-group v-model="scope" @change="onScopeChange">
-          <el-radio-button value="realm">当前服</el-radio-button>
-          <el-radio-button value="all">全部服</el-radio-button>
-        </el-radio-group>
-        <el-button :icon="RefreshCw" :loading="loading" @click="load">刷新</el-button>
-      </template>
-    </PageHeader>
-
-    <!-- 四个数字块 = 四个筛选入口：点一下把下面的清单筛成这个状态，再点一下取消 -->
-    <section class="stat-row" aria-label="会员概况（点击筛选）">
-      <button
-        v-for="t in statTiles"
-        :key="t.key || 'all'"
-        type="button"
-        class="tile-btn"
-        :class="{ 'is-active': statusFilter === t.key }"
-        :aria-pressed="statusFilter === t.key"
-        :title="t.title"
-        @click="filterBy(t.key)"
-      >
-        <StatTile :label="t.label" :value="t.value" :icon="t.icon" :tone="t.tone" />
-      </button>
-    </section>
-
-    <!-- 到期提醒：会员到期前自动触达，是续费率最直接的一环；面板要能看出它在跑 -->
-    <SectionCard :icon="BellRing" description="会员到期前按档位自动发站内信；每个档位只提醒一次。">
-      <template #title>
-        到期续费提醒
-        <span class="au-badge" :class="reminders?.enabled ? 'au-badge-green' : 'au-badge-muted'">
-          {{ reminders?.enabled ? '已开启' : '已关闭' }}
-        </span>
-      </template>
-      <template #actions>
-        <el-button size="small" :loading="reminderRunning" @click="runReminderPass(true)">预览</el-button>
-        <el-button
-          size="small"
-          type="primary"
-          :loading="reminderRunning"
-          :disabled="!reminders?.enabled"
-          @click="runReminderPass(false)"
-        >立即检查并发送</el-button>
-      </template>
-
-      <div class="reminder-body">
-        <div class="reminder-field">
-          <label class="field-label" for="reminder-days">提前提醒档位</label>
-          <div class="reminder-input">
-            <el-input id="reminder-days" v-model="reminderDays" size="small" placeholder="7,3,1" class="days-input" />
-            <el-button size="small" :loading="reminderSaving" @click="saveReminderDays">保存</el-button>
-          </div>
-          <p class="field-hint">
-            逗号分隔的天数（当前：{{ reminders?.thresholds?.join(' / ') || '—' }} 天）
+  <div class="bx-split bx-split--wide">
+    <section class="bx-main" aria-label="订阅清单">
+      <div class="bx-pagehead">
+        <div>
+          <h1 class="bx-h1">商业与运营 · 会员与权益</h1>
+          <p class="bx-sub">
+            共 {{ summary.total }} 条订阅记录 · {{ activeCount }} 位会员生效中<template v-if="scopeRealmName"> · 范围：{{ scopeRealmName }}</template>
+            <span class="bx-kbd-hint"><kbd>J</kbd><kbd>K</kbd> 切行 · 点行在右侧延长 / 续订</span>
           </p>
         </div>
-        <dl class="reminder-stats">
-          <div class="reminder-stat">
-            <dt>待发 · 临期</dt>
-            <dd>{{ reminders?.pending_reminders ?? '—' }}</dd>
-          </div>
-          <div class="reminder-stat">
-            <dt>待发 · 已到期</dt>
-            <dd>{{ reminders?.pending_expired ?? '—' }}</dd>
-          </div>
-          <div class="reminder-stat">
-            <dt>累计已发</dt>
-            <dd>{{ reminders?.total_sent ?? '—' }}</dd>
-          </div>
-          <div class="reminder-stat">
-            <dt>检查间隔</dt>
-            <dd>{{ reminders ? Math.round(reminders.interval_seconds / 60) + ' 分钟' : '—' }}</dd>
-          </div>
-        </dl>
+        <div class="bx-head-actions">
+          <el-radio-group v-model="scope" @change="onScopeChange">
+            <el-radio-button value="realm">当前服</el-radio-button>
+            <el-radio-button value="all">全部服</el-radio-button>
+          </el-radio-group>
+          <button type="button" class="bx-btn" :disabled="loading" @click="load"><RefreshCw />刷新</button>
+        </div>
       </div>
 
-      <template #footer>
-        <div v-if="reminders?.recent?.length" class="reminder-recent">
-          <span class="rr-label">最近发送</span>
-          <span v-for="r in reminders.recent.slice(0, 6)" :key="r.id" class="au-badge au-badge-muted">
-            {{ r.username }}<em class="rr-kind">{{ kindText(r.kind) }}</em>
-          </span>
-        </div>
-        <template v-else>还没有发送记录。已有会员临期时，这里会出现「谁 · 哪一档」的明细。</template>
-      </template>
-    </SectionCard>
+      <!-- 四个数字块 = 四个筛选入口：点一下把下面的清单筛成这个状态，再点一下取消 -->
+      <section class="au-stat-row" aria-label="会员概况（点击筛选）">
+        <button
+          v-for="t in statTiles"
+          :key="t.key || 'all'"
+          type="button"
+          class="tile-btn"
+          :class="{ 'is-active': statusFilter === t.key }"
+          :aria-pressed="statusFilter === t.key"
+          :title="t.title"
+          @click="filterBy(t.key)"
+        >
+          <StatTile :label="t.label" :value="t.value" :icon="t.icon" :tone="t.tone" />
+        </button>
+      </section>
 
-    <!-- 订阅清单：筛选在左、清空在右；桌面表格 / 手机卡片 -->
-    <SectionCard title="订阅清单" :icon="ListChecks" :meta="total ? `共 ${total} 条` : ''" flush>
-      <div class="view-toolbar">
+      <!-- 到期提醒：会员到期前自动触达，是续费率最直接的一环；面板要能看出它在跑 -->
+      <SectionCard :icon="BellRing" description="会员到期前按档位自动发站内信；每个档位只提醒一次。">
+        <template #title>
+          到期续费提醒
+          <span class="au-badge" :class="reminders?.enabled ? 'au-badge-green' : 'au-badge-muted'">
+            {{ reminders?.enabled ? '已开启' : '已关闭' }}
+          </span>
+        </template>
+        <template #actions>
+          <el-button size="small" :loading="reminderRunning" @click="runReminderPass(true)">预览</el-button>
+          <el-button
+            size="small"
+            type="primary"
+            :loading="reminderRunning"
+            :disabled="!reminders?.enabled"
+            @click="runReminderPass(false)"
+          >立即检查并发送</el-button>
+        </template>
+
+        <div class="reminder-body">
+          <div class="reminder-field">
+            <label class="field-label" for="reminder-days">提前提醒档位</label>
+            <div class="reminder-input">
+              <el-input id="reminder-days" v-model="reminderDays" size="small" placeholder="7,3,1" class="days-input" />
+              <el-button size="small" :loading="reminderSaving" @click="saveReminderDays">保存</el-button>
+            </div>
+            <p class="field-hint">
+              逗号分隔的天数（当前：{{ reminders?.thresholds?.join(' / ') || '—' }} 天）
+            </p>
+          </div>
+          <dl class="reminder-stats">
+            <div class="reminder-stat">
+              <dt>待发 · 临期</dt>
+              <dd>{{ reminders?.pending_reminders ?? '—' }}</dd>
+            </div>
+            <div class="reminder-stat">
+              <dt>待发 · 已到期</dt>
+              <dd>{{ reminders?.pending_expired ?? '—' }}</dd>
+            </div>
+            <div class="reminder-stat">
+              <dt>累计已发</dt>
+              <dd>{{ reminders?.total_sent ?? '—' }}</dd>
+            </div>
+            <div class="reminder-stat">
+              <dt>检查间隔</dt>
+              <dd>{{ reminders ? Math.round(reminders.interval_seconds / 60) + ' 分钟' : '—' }}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <template #footer>
+          <div v-if="reminders?.recent?.length" class="reminder-recent">
+            <span class="rr-label">最近发送</span>
+            <span v-for="r in reminders.recent.slice(0, 6)" :key="r.id" class="au-badge au-badge-muted">
+              {{ r.username }}<em class="rr-kind">{{ kindText(r.kind) }}</em>
+            </span>
+          </div>
+          <template v-else>还没有发送记录。已有会员临期时，这里会出现「谁 · 哪一档」的明细。</template>
+        </template>
+      </SectionCard>
+
+      <div class="bx-filterbar">
         <FilterBar
           :search="{ value: search, placeholder: '搜索用户名', mode: 'debounced', debounceMs: 350 }"
           :filters="subFilterConfigs"
@@ -456,63 +482,133 @@ async function submit() {
         />
       </div>
 
-      <EmptyState
-        v-if="loadError && !rows.length"
-        :icon="AlertTriangle"
-        title="订阅清单加载失败"
-        description="网络或服务暂时不可用，稍后重试。"
-      >
-        <template #actions><el-button :loading="loading" @click="load">重试</el-button></template>
-      </EmptyState>
+      <div class="bx-tablecard">
+        <EmptyState
+          v-if="loadError && !rows.length"
+          :icon="AlertTriangle"
+          title="订阅清单加载失败"
+          description="网络或服务暂时不可用，稍后重试。"
+        >
+          <template #actions><el-button :loading="loading" @click="load">重试</el-button></template>
+        </EmptyState>
 
-      <DataTable v-else class="flush-table" :rows="rows" :columns="columns" :loading="loading" empty="没有符合条件的订阅记录" :pagination="{ total, page, pageSize: PAGE_SIZE }" @page-change="onPageChange">
-        <template #cell-username="{ row }">
-          <span class="user-name">{{ row.username }}</span>
-        </template>
+        <DataTable
+          v-else
+          class="flush-table"
+          :rows="rows"
+          :columns="columns"
+          :loading="loading"
+          empty="没有符合条件的订阅记录"
+          clickable
+          row-key="id"
+          :active-key="selected?.id ?? null"
+          :pagination="{ total, page, pageSize: PAGE_SIZE }"
+          @page-change="onPageChange"
+          @row-click="pickRow"
+        >
+          <template #cell-username="{ row }">
+            <span class="user-name">{{ row.username }}</span>
+          </template>
 
-        <template #cell-plan_name="{ row }">{{ row.plan_name }}</template>
+          <template #cell-plan_name="{ row }">{{ row.plan_name }}</template>
 
-        <template #cell-realm_name="{ row }">
-          <span class="au-badge au-badge-muted">{{ row.realm_name || '未标注' }}</span>
-        </template>
+          <template #cell-realm_name="{ row }">
+            <span class="au-badge au-badge-muted">{{ row.realm_name || '未标注' }}</span>
+          </template>
 
-        <template #cell-period="{ row }">
-          <span class="period">{{ fmtDay(row.start_date) }} → {{ fmtDay(row.end_date) }}</span>
-        </template>
+          <template #cell-period="{ row }">
+            <span class="period">{{ fmtDay(row.start_date) }} → {{ fmtDay(row.end_date) }}</span>
+          </template>
 
-        <template #cell-days_left="{ row }">
-          <span class="days" :class="`is-${daysTone(row)}`">{{ row.days_left }} 天</span>
-        </template>
+          <template #cell-days_left="{ row }">
+            <span class="days" :class="`is-${daysTone(row)}`">{{ row.days_left }} 天</span>
+          </template>
 
-        <template #cell-status="{ row }">
-          <span class="au-badge" :class="badgeClass(row)">{{ statusText(row) }}</span>
-        </template>
+          <template #cell-status="{ row }">
+            <span class="au-badge" :class="badgeClass(row)">{{ statusText(row) }}</span>
+          </template>
 
-        <template #cell-actions="{ row }">
-          <el-button
-            v-if="row.days_left > 0"
-            size="small"
-            text
-            type="primary"
-            @click="openExtend(row)"
-          >延长</el-button>
-          <el-button v-else size="small" text type="primary" @click="openGrant(row)">续订</el-button>
-        </template>
+          <template #cell-actions="{ row }">
+            <el-button
+              v-if="row.days_left > 0"
+              size="small"
+              text
+              type="primary"
+              @click.stop="openExtend(row)"
+            >延长</el-button>
+            <el-button v-else size="small" text type="primary" @click.stop="openGrant(row)">续订</el-button>
+          </template>
 
-        <template #empty>
-          <EmptyState
-            compact
-            :icon="Crown"
-            :title="hasFilter ? '没有符合条件的订阅记录' : '还没有订阅记录'"
-            :description="hasFilter ? '换个条件，或清空筛选看全部。' : '用户购买套餐或被授予订阅后会出现在这里。'"
-          >
-            <template v-if="hasFilter" #actions>
-              <el-button size="small" @click="resetFilters">清空筛选</el-button>
-            </template>
-          </EmptyState>
-        </template>
-      </DataTable>
-    </SectionCard>
+          <template #empty>
+            <EmptyState
+              compact
+              :icon="Crown"
+              :title="hasFilter ? '没有符合条件的订阅记录' : '还没有订阅记录'"
+              :description="hasFilter ? '换个条件，或清空筛选看全部。' : '用户购买套餐或被授予订阅后会出现在这里。'"
+            >
+              <template v-if="hasFilter" #actions>
+                <el-button size="small" @click="resetFilters">清空筛选</el-button>
+              </template>
+            </EmptyState>
+          </template>
+        </DataTable>
+      </div>
+    </section>
+
+    <!-- 右列：这一条会员的全貌与续期入口（J / K 切行） -->
+    <aside class="bx-deck" aria-label="会员详情">
+      <div class="bx-insp-head">
+        <span class="deck-title">会员详情</span>
+        <span v-if="selected" class="bx-pill" :class="selected.days_left > 0 ? 'is-mint' : 'is-mute'">
+          {{ statusText(selected) }}
+        </span>
+      </div>
+
+      <div v-if="!selected" class="bx-deck-empty">
+        点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这一条会员的档期与续期入口。
+      </div>
+
+      <template v-else>
+        <div class="sub-hero">
+          <div class="sub-hero-top">
+            <span class="sub-plan">{{ selected.plan_name }}</span>
+            <span class="au-badge" :class="badgeClass(selected)">{{ statusText(selected) }}</span>
+          </div>
+          <div class="sub-days">{{ selected.days_left > 0 ? `剩 ${selected.days_left} 天` : '已到期' }}</div>
+          <div class="sub-period">{{ fmtDay(selected.start_date) }} → {{ fmtDay(selected.end_date) }}</div>
+        </div>
+
+        <div class="bx-kv">
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">用户</div>
+            <div class="bx-kv-v">{{ selected.username }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">归属服</div>
+            <div class="bx-kv-v">{{ selected.realm_name || scopeRealmName || '未标注' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">档期</div>
+            <div class="bx-kv-v">{{ selected.start_date ? '已开始' : '待开始' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">会员状态</div>
+            <div class="bx-kv-v">{{ selected.status || statusText(selected) }}</div>
+          </div>
+        </div>
+
+        <div class="deck-acts">
+          <button v-if="selected.days_left > 0" type="button" class="bx-btn bx-btn--primary" @click="openExtend(selected)">延长会员</button>
+          <button v-else type="button" class="bx-btn bx-btn--primary" @click="openGrant(selected)">续订会员</button>
+        </div>
+
+        <div class="bx-deck-sub">这一条的口径</div>
+        <div class="bx-mini-record">
+          <b>{{ daysTone(selected) === 'warn' ? '7 天内到期' : daysTone(selected) === 'off' ? '已过期' : '档期正常' }}</b>
+          <div>到期前会按「{{ reminders?.thresholds?.join(' / ') || '7 / 3 / 1' }} 天」自动发站内信提醒续费。</div>
+        </div>
+      </template>
+    </aside>
 
     <el-dialog
       v-model="dialog.visible"
@@ -553,11 +649,6 @@ async function submit() {
 
 <style scoped>
 /* ---------- 数字块兼作筛选按钮：外层 button 只负责交互，外观交给 StatTile ---------- */
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
 
 .tile-btn {
   display: block;
@@ -572,19 +663,33 @@ async function submit() {
 }
 
 .tile-btn :deep(.au-stat) { height: 100%; transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease); }
-/* 悬停：StatTile 本体是实色平面，这里只提描边（不换底色、不回玻璃） */
+/* 悬停：瓦片自己会抬 1px，这里只提描边 */
 .tile-btn:hover :deep(.au-stat) { border-color: var(--au-border-strong); }
 /* 选中：主色描边＋主色淡底（筛选态提示色，保留淡底不玻璃化，避免与悬停混同） */
 .tile-btn.is-active :deep(.au-stat) { border-color: var(--au-primary-border); background: var(--au-primary-soft); }
 .tile-btn:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
 
-/* ---------- 工具条：筛选一律 FilterBar，容器只管内边距与底线 ---------- */
-.view-toolbar {
-  padding: 4px 20px 14px;
-  border-bottom: 1px solid var(--au-border);
-}
-
 .flush-table :deep(.dt-cards) { padding: 12px 12px 8px; }
+
+/* ---------- 右列面板 ---------- */
+.sub-hero {
+  margin-top: 12px;
+  padding: 15px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
+}
+.sub-hero-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sub-plan { font-size: var(--ax-fs-aux); font-weight: 800; color: var(--bx-text-1); }
+.sub-days {
+  margin-top: 8px;
+  font-size: var(--ax-fs-h3);
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--bx-text-1);
+}
+.sub-period { margin-top: 3px; font-size: var(--ax-fs-micro); color: var(--bx-text-3); font-variant-numeric: tabular-nums; }
 
 /* ---------- 表格单元 ---------- */
 .period { font-variant-numeric: tabular-nums; color: var(--au-text-2); }
@@ -621,8 +726,6 @@ async function submit() {
 .dialog-user em { font-style: normal; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); font-weight: 400; }
 
 @media (max-width: 768px) {
-  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .view-toolbar { padding: 2px 16px 12px; }
   .reminder-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .reminder-field, .reminder-input { width: 100%; }
   .days-input { flex: 1; width: auto; }

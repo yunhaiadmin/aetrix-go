@@ -261,7 +261,7 @@ function riskLevel(row: LoginLogRow): string {
       </template>
     </PageHeader>
 
-    <div class="stat-row">
+    <div class="au-stat-row">
       <StatTile label="日志总数" :value="data?.total ?? 0" :icon="Database" hint="按保留天数自动清理" />
       <StatTile
         label="24h 登录失败"
@@ -363,11 +363,6 @@ function riskLevel(row: LoginLogRow): string {
 </template>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-}
 
 .list-bar {
   display: flex;
@@ -415,7 +410,6 @@ function riskLevel(row: LoginLogRow): string {
 }
 
 @media (max-width: 640px) {
-  .stat-row { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
   .ua { max-width: 100%; }
 }
 </style>

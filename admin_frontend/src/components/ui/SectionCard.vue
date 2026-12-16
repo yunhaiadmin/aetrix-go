@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * 区块卡片（银幕流光口径 · 烟色玻璃）：半透玻璃底 + 1px 镜面顶缘 + 体量影，
- * 顶缘另叠一道从左渐隐的扫光，读起来像被灯打亮的实体玻璃；不位移、不悬停抬升
- * （列表里一排卡片逐张抬会很吵，抬升只留给统计瓦片）。可选标题行。
+ * 区块卡片（Bento 全盘口径 · 2026-12-16）：实心 Bento 卡面（--bx-card）+ 发丝线 +
+ * 22px 圆角 + 顶缘一道内高光，头部下沿一条从中间渐隐的分割线（呼吸感）。
+ * 材质与总览页的 .bx-cardpad 同一套令牌，页面不再出现「玻璃卡 + 实色卡」两种底。
  *
- * - 标题行：icon（lucide 组件）+ 标题 + 灰色 meta（「近 7 天」之类）+ 右侧 actions 插槽
- * - tone="accent"：主色描边，给「需要注意」的块用
+ * - 标题行：图标徽章（柔色方块）+ 标题 + 灰色 meta（「近 7 天」之类）+ 右侧 actions 插槽
+ * - tone="accent"：暖黄油描边，给「需要注意」的块用
  * - flush：内容区不留内边距（里面直接放 el-table / 列表时用，表格自己有单元格内距）
- * 用法见 ./README.md。
+ * 用法见 ./README.md；props / slots 与旧版逐字兼容（title / meta / icon / description /
+ * tone / flush / as / id + title / actions / footer 插槽），46 个页面的调用一行未改。
  */
 withDefaults(
   defineProps<{
@@ -35,7 +36,9 @@ withDefaults(
     <header v-if="title || $slots.title || $slots.actions" class="au-section__head">
       <div class="au-section__heading">
         <h3 class="au-section__title">
-          <component :is="icon" v-if="icon" :size="16" class="au-section__icon" />
+          <span v-if="icon" class="au-section__badge">
+            <component :is="icon" :size="14" />
+          </span>
           <slot name="title">{{ title }}</slot>
           <span v-if="meta" class="au-section__meta">{{ meta }}</span>
         </h3>
@@ -58,18 +61,14 @@ withDefaults(
 .au-section {
   position: relative;
   min-width: 0;
-  background:
-    linear-gradient(168deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.006) 38%, transparent 66%),
-    var(--au-glass);
-  border: 1px solid var(--au-glass-border);
-  border-radius: var(--au-r-lg);
-  box-shadow: var(--au-rim), var(--au-glass-lift);
-  -webkit-backdrop-filter: blur(24px) saturate(1.35);
-  backdrop-filter: blur(24px) saturate(1.35);
-  transition: border-color var(--au-med) var(--au-ease), box-shadow var(--au-med) var(--au-ease);
+  background: var(--bx-card);
+  border: 1px solid var(--bx-line);
+  border-radius: 22px;
+  box-shadow: var(--bx-card-rest);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
-/* 顶缘扫光：只在卡片上半沿的 1px 边里，不遮内容 */
+/* 顶缘内高光：一道 1px 的亮边压在卡面上沿，实体感来自这里而不是重阴影 */
 .au-section::before {
   content: '';
   position: absolute;
@@ -77,25 +76,46 @@ withDefaults(
   height: 1px;
   border-radius: inherit;
   pointer-events: none;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24) 16%, rgba(255, 255, 255, 0.05) 58%, transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14) 22%, rgba(255, 255, 255, 0.03) 62%, transparent);
+}
+
+html[data-theme='light'] .au-section::before {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9) 22%, rgba(255, 255, 255, 0.35) 62%, transparent);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .au-section:hover {
     border-color: var(--au-glass-border-hover);
-    box-shadow: var(--au-rim), 0 18px 40px -16px rgba(0, 0, 0, 0.66);
+    box-shadow: var(--bx-card-rest), var(--bx-card-hover);
   }
 }
 
-.au-section.is-accent { border-color: var(--au-primary-border); }
+.au-section.is-accent {
+  border-color: rgba(251, 191, 36, 0.34);
+}
+
+html[data-theme='light'] .au-section.is-accent { border-color: rgba(180, 122, 5, 0.3); }
 
 .au-section__head {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 16px 18px 0;
+  padding: 15px 20px 13px;
+}
+
+/* 头部下沿分割线：中间实、两端渐隐，卡片因此有「呼吸」而不是一刀切 */
+.au-section__head::after {
+  content: '';
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--bx-line) 0%, var(--bx-line-soft) 55%, transparent 100%);
 }
 
 .au-section__heading { min-width: 0; }
@@ -106,17 +126,34 @@ withDefaults(
   gap: 8px;
   margin: 0;
   font-size: var(--ax-fs-caption);
-  font-weight: 650;
-  letter-spacing: -0.005em;
-  color: var(--au-text);
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  color: var(--bx-text-1);
 }
 
-.au-section__icon { color: var(--au-primary); flex-shrink: 0; }
+/* 标题图标：柔色方块徽章（Bento 里小图标都坐在一块底色上，不与文字平铺） */
+.au-section__badge {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-2);
+}
+
+.au-section.is-accent .au-section__badge {
+  background: var(--bx-amber-soft);
+  color: var(--bx-amber);
+}
+
+html[data-theme='light'] .au-section.is-accent .au-section__badge { color: #a16207; }
 
 .au-section__meta {
   font-size: var(--ax-fs-micro);
-  font-weight: 400;
-  color: var(--au-text-4);
+  font-weight: 500;
+  color: var(--bx-text-3);
   font-variant-numeric: tabular-nums;
 }
 
@@ -124,7 +161,7 @@ withDefaults(
   margin: 5px 0 0;
   font-size: var(--ax-fs-aux-sm);
   line-height: 1.6;
-  color: var(--au-text-3);
+  color: var(--bx-text-3);
 }
 
 .au-section__actions {
@@ -134,19 +171,23 @@ withDefaults(
   flex-wrap: wrap;
 }
 
-.au-section__body { padding: 14px 18px 18px; }
-.au-section.is-flush .au-section__body { padding: 10px 0 4px; }
+.au-section__body { padding: 16px 20px 18px; }
+/* flush：表格 / 贴边列表自己带内距，卡片不再补一层 */
+.au-section.is-flush .au-section__body { padding: 0; }
 
 .au-section__foot {
-  padding: 12px 18px;
-  border-top: 1px solid var(--au-border);
+  padding: 12px 20px;
+  border-top: 1px solid var(--bx-line-soft);
   font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-3);
+  color: var(--bx-text-3);
 }
 
 @media (max-width: 640px) {
-  .au-section__head { padding: 14px 14px 0; }
-  .au-section__body { padding: 12px 14px 14px; }
-  .au-section__foot { padding: 10px 14px; }
+  .au-section { border-radius: 18px; }
+  .au-section__head { padding: 13px 15px 11px; }
+  .au-section__head::after { left: 15px; right: 15px; }
+  .au-section__body { padding: 14px 15px 15px; }
+  .au-section.is-flush .au-section__body { padding: 0; }
+  .au-section__foot { padding: 10px 15px; }
 }
 </style>

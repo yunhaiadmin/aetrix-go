@@ -851,6 +851,12 @@ async function remove(row: RemoteServerRow) {
           </template>
           <template #cell-state="{ row }">
             <div class="state-cell">
+              <!-- 呼吸灯：在线薄荷、异常珊瑚、停用灰（与系统健康页的灯同一套口径） -->
+              <span
+                class="au-live"
+                :class="stateBadge(row) === 'ok' ? '' : stateBadge(row) === 'off' ? 'is-idle' : 'is-bad'"
+                aria-hidden="true"
+              />
               <span class="mini-badge" :class="stateBadge(row)">{{ stateText(row) }}</span>
               <span v-if="row.last_checked_at" class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
             </div>

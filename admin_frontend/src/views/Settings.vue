@@ -2044,8 +2044,11 @@ watch(
             description="下面的表单可能不是当前生效值，请先点右上角「重新载入」再修改。"
           />
 
-          <!-- 分组目录：按三段归类一眼看全，带未保存标记，点击跳转；滚动时吸顶 -->
-          <!-- 吸顶层与横向滚动层分离：sticky 元素自身不再是滚动容器，避免移动端吸顶态滚动原点偏移 -->
+          <!-- 分组目录：按三段归类一眼看全，带未保存标记，点击跳转 -->
+          <!-- 2026-12-16：桌面端改成「左侧粘性分组导轨 + 右侧 Bento 配置区」两栏，
+               手机 / 平板（≤1024px）退回顶部横向胶囊分段导航（同一份标记，只换排布） -->
+          <div class="settings-cols">
+          <aside class="settings-rail" aria-label="运营参数分组导航">
           <div class="group-nav-sticky">
           <!-- 全局保存条：运营参数页签里改了任何一处，只在这里点一次就全存（注册策略/经济分组/防盗链各自独立 endpoint，按顺序逐个存） -->
           <div v-if="anyDirty" class="savebar" role="status">
@@ -2223,7 +2226,9 @@ watch(
             </div>
           </nav>
           </div>
+          </aside>
 
+          <div class="settings-main">
           <template v-for="sec in SECTIONS" :key="sec.id">
           <h2 :id="`section-${sec.id}`" class="au-eyebrow section-title">{{ sec.title }}</h2>
 
@@ -3337,10 +3342,13 @@ watch(
           </SectionCard>
           </template>
 
+          </div>
+
           <p class="foot-note">
             <Coins :size="13" />
             套餐与兑换码的明细请前往「订阅套餐」「兑换码」「邀请管理」页面管理。
           </p>
+          </div>
         </div>
       </el-tab-pane>
 
@@ -3496,21 +3504,99 @@ watch(
 .sk-card { height: 220px; border-radius: var(--au-r-lg); }
 
 /* ==================== 运营参数：分组目录 ==================== */
-/* 吸顶层：只负责吸顶，不再是滚动容器（与横向滚动的 nav 分离，避免移动端吸顶态滚动原点偏移） */
-.group-nav-sticky {
-  position: sticky;
-  top: calc(62px + env(safe-area-inset-top));
-  z-index: 5;
-  background: var(--au-bg);
-  border-bottom: 1px solid var(--au-border);
+/* 2026-12-16 全盘 Bento：桌面端两栏（左粘性导轨 232px + 右配置区），
+   导轨自己滚、配置区自己滚，一杆到底的视觉疲劳到此为止；
+   ≤1024px 退回单栏，导轨变成顶部横向胶囊分段导航（原手机口径保留）。 */
+.settings-cols {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
 }
+
+.settings-rail {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: calc(100dvh - 150px);
+  overflow-y: auto;
+  padding: 13px 12px 14px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
+  box-shadow: var(--bx-card-rest);
+  scrollbar-width: thin;
+}
+
+/* 导轨里的保存条：改了就出现，贴在导轨顶部（右侧内容再长也不用滚回去找） */
+.settings-rail .savebar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.settings-rail .savebar-text { white-space: nowrap; }
+.settings-rail .savebar-actions { justify-content: flex-end; }
+
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* 导轨：竖向排布，每个分组名一行、下面是它的胶囊 */
+.group-nav-sticky {
+  position: static;
+  background: transparent;
+  border-bottom: 0;
+}
+
 .group-nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 18px;
-  padding: 10px 0;
+  flex-direction: column;
+  gap: 14px;
+  padding: 2px 0 0;
 }
-.group-nav-sec { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.group-nav-sec {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 导轨里的分组名：整行小眉题，和其它卡片的 eyebrow 同一口径 */
+.group-nav-label {
+  flex: 0 0 100%;
+  margin: 0 0 2px;
+  color: var(--bx-amber);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+html[data-theme='light'] .group-nav-label { color: #a16207; }
+
+@media (max-width: 1024px) {
+  /* 单栏：导轨回到顶部横向滚动条 */
+  .settings-cols { display: block; }
+  .settings-rail {
+    position: sticky;
+    top: calc(62px + env(safe-area-inset-top));
+    z-index: 5;
+    max-height: none;
+    overflow: visible;
+    margin-bottom: 14px;
+    padding: 8px 0 6px;
+    background: var(--bx-void);
+    border-bottom: 1px solid var(--bx-line);
+  }
+  .group-nav { flex-direction: row; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding: 0; scrollbar-width: none; }
+  .group-nav::-webkit-scrollbar { display: none; }
+  .group-nav-sec { flex-wrap: nowrap; flex: none; }
+  .group-nav-label { flex: none; margin: 0 4px 0 0; color: var(--bx-text-3); font-weight: 600; letter-spacing: 0; }
+  .group-nav-label { display: none; }
+}
 /* 标签永不被压缩：窄屏下 chips 已是 flex: none，标签也要同等待遇，避免被挤到 pill 下面 */
 .group-nav-label { flex-shrink: 0; font-size: var(--ax-fs-micro); color: var(--au-text-3); margin-right: 2px; white-space: nowrap; }
 .section-title { margin: 8px 0 -4px; scroll-margin-top: 140px; }
@@ -3732,7 +3818,7 @@ watch(
   .card-footer :deep(.el-button) { flex: 1 1 auto; margin-left: 0; }
   .purge-input { flex: 1 1 100px; }
   .settings-body { gap: 12px; }
-  .group-nav { flex-wrap: nowrap; overflow-x: auto; padding: 8px 0; scrollbar-width: none; }
+  .group-nav { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; padding: 8px 0; scrollbar-width: none; }
   /* scrollbar-width 只 Firefox 认，WebKit 内核要这一行才真藏得住 */
   .group-nav::-webkit-scrollbar { display: none; }
   .group-nav-sec { flex-wrap: nowrap; flex: none; }

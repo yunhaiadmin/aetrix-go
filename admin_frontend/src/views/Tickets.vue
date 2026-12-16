@@ -275,7 +275,7 @@ function statusBadge(status: string): string {
 
 <template>
   <div class="admin-page">
-    <PageHeader eyebrow="用户与风控" title="工单" description="点任意一行在右侧面板看对话并就地回复；回复会以站内消息通知用户。">
+    <PageHeader eyebrow="用户与风控" title="工单" description="点任意一行在右侧面板看对话并就地回复；回复会直接写入工单对话。">
       <template #actions>
         <el-button :loading="loading" @click="load" :icon="RefreshCw">刷新</el-button>
       </template>
@@ -416,7 +416,7 @@ function statusBadge(status: string): string {
       </div>
 
       <div v-if="current && current.status !== 'closed'" class="reply-box">
-        <el-input v-model="replyText" type="textarea" :rows="3" placeholder="回复会以站内消息送达用户，可与工单关闭同时进行…" />
+        <el-input v-model="replyText" type="textarea" :rows="3" placeholder="回复直接写入工单对话，可与工单关闭同时进行…" />
       </div>
       <div v-else class="closed-hint">工单已关闭，用户不能再回复</div>
 

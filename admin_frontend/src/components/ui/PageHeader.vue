@@ -9,6 +9,10 @@
  * 眉题只在「不在中心工作区里」时画：HubWorkspace 会 provide('auHubShell')，
  * 那时中心名已经由标签条的铭牌交代过（顶栏面包屑也有），页头再写一遍就是
  * 第四遍同名——2026-12-13 精修把这一层去掉，正文因此上提一行。
+ *
+ * Bento 全盘口径（2026-12-16）：标题收紧字距（-0.025em）、副标题与操作钮同一基线，
+ * 操作区里的按钮统一成胶囊（Bento 的按钮都是丸子形），页面头因此不再像传统后台
+ * 的「左标题 + 右方块按钮」模板。
  */
 import { inject } from 'vue'
 
@@ -53,24 +57,37 @@ const inHubShell = inject('auHubShell', false)
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px 18px;
   flex-wrap: wrap;
-  margin-bottom: 24px;
+  margin-bottom: 4px;
 }
 
-/* 在中心工作区里：上面已经有标签条，页头只留「标题 + 说明 + 操作」，
-   间距收一档，表格与正文因此多出一行呼吸的空间 */
-.au-page-header.is-in-hub { margin-bottom: 18px; }
+/* 在中心工作区里：上面已经有标签条，页头只留「标题 + 说明 + 操作」 */
+.au-page-header.is-in-hub { margin-bottom: 2px; }
 
 .au-page-header__text { min-width: 0; flex: 1 1 320px; }
 
-/* 眉题：主色小字 + 字距 .14em（写侧栏分区名，读完标题先知道「这是哪一块」） */
+/* 眉题：琥珀小字 + 字距 .1em（读完标题先知道「这是哪一块」） */
 .au-page-header__eyebrow {
-  margin: 0 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
   font-size: var(--ax-fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: var(--au-primary);
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--bx-amber);
+}
+
+html[data-theme='light'] .au-page-header__eyebrow { color: #a16207; }
+
+.au-page-header__eyebrow::before {
+  content: '';
+  width: 14px;
+  height: 2px;
+  border-radius: 99px;
+  background: currentColor;
+  opacity: 0.72;
 }
 
 .au-page-header__title {
@@ -78,21 +95,21 @@ const inHubShell = inject('auHubShell', false)
   align-items: center;
   gap: 10px;
   margin: 0;
-  font-size: 28px;
-  font-weight: 650;
-  line-height: 1.2;
-  letter-spacing: -0.03em;
-  color: var(--au-text);
+  font-size: 27px;
+  font-weight: 850;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--bx-text-1);
 }
 
-.au-page-header__title :deep(svg) { color: var(--au-primary); flex-shrink: 0; }
+.au-page-header__title :deep(svg) { color: var(--bx-text-3); flex-shrink: 0; }
 
 .au-page-header__desc {
   margin: 7px 0 0;
   max-width: 72ch;
   font-size: var(--ax-fs-aux);
-  line-height: 1.65;
-  color: var(--au-text-3);
+  line-height: 1.6;
+  color: var(--bx-text-3);
 }
 
 .au-page-header__actions {
@@ -102,9 +119,16 @@ const inHubShell = inject('auHubShell', false)
   flex-wrap: wrap;
 }
 
+/* 操作钮：Bento 的按钮是胶囊，页头这一排优先收成丸子形 */
+.au-page-header__actions :deep(.el-button) {
+  border-radius: 999px;
+  margin-left: 0;
+}
+
 @media (max-width: 640px) {
-  .au-page-header { margin-bottom: 18px; }
-  .au-page-header.is-in-hub { margin-bottom: 14px; }
-  .au-page-header__title { font-size: 24px; }
+  .au-page-header { gap: 12px; }
+  .au-page-header.is-in-hub { margin-bottom: 2px; }
+  .au-page-header__title { font-size: 23px; }
+  .au-page-header__desc { font-size: var(--ax-fs-aux-sm); }
 }
 </style>

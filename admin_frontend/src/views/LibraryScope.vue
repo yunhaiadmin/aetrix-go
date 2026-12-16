@@ -327,7 +327,7 @@ async function removeOverride(row: { username: string; user_id: number }) {
     </SectionCard>
 
     <template v-else>
-      <section class="stat-row" aria-label="可见范围概况">
+      <section class="au-stat-row" aria-label="可见范围概况">
         <StatTile label="媒体库" :value="data.counts.libraries" :icon="Eye" :hint="`其中 ${enabledLibraries} 个启用中`" />
         <StatTile
           label="默认范围"
@@ -579,11 +579,6 @@ async function removeOverride(row: { username: string; user_id: number }) {
 </template>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-}
 
 /* 首屏骨架：与真实布局同形 */
 .scope-skeleton { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }

@@ -2,64 +2,39 @@
 /**
  * 用户管理
  *
- * v2.4.0 重构：
- * - 新增「用户 360°」详情抽屉（资料 / 会员 / 订单 / 邀请 / 观看）
- * - 授予会员、重置密码、发送消息改为正规对话框（原先靠输入序号）
- * - 行内操作收敛为「详情 + 更多」下拉，表格不再横向堆 6 个按钮
+ * 2026-12-16 全盘 Bento 化（「用户管理还是用着旧逻辑，全体换成新逻辑」）：
+ * - 旧居中弹窗（授予/延长会员、重置密码）与新抽屉（完整画像）全部退场，
+ *   右侧常驻 bx-deck 改成分页面板：概览 / 会员 / 订单与设备 / 安全，
+ *   一处面板看全貌、就地办完事，不再「弹窗与抽屉打架」；
+ * - 「发送站内消息」整块摘除：用户端「信鸽（站内消息）」页已下线
+ *   （user_frontend/src/views/game/AccountMenuView.vue 已摘除），后台再留
+ *   这个入口只会写进一个没人看的收件箱；
+ * - 保留 J / K 键盘切行、批量禁用、深链 ?user= / ?search= 与全部接口。
  *
- * v2.6.10：手机（≤640px）下表格列收窄并隐藏「注册时间」（详情抽屉里本来就有），
- * 否则 375px 宽的屏幕上列宽合计近 1000px，必须先横向拖很远才能看到操作列。
+ * v2.6.10：手机（≤640px）下列表收窄并隐藏「注册时间」，否则 375px 屏幕上
+ * 列宽合计近 1000px，必须先横向拖很远才能看到操作列。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  Check, CircleCheck, CircleSlash, Crown, Download, Eye, EyeOff, Film, Gift,
-  History, KeyRound, Mail, PlayCircle, RefreshCw,
-  Server, ShieldCheck, Smartphone, UserX, Wallet,
-} from 'lucide-vue-next'
-import { EmptyState, StatTile } from '@/components/ui'
-import { useBreakpoint } from '@/composables/useBreakpoint'
+import { Check, KeyRound, RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import {
   extendSubscription, fetchDevices, fetchOverview, fetchPlans, fetchUserDetail, fetchUsers,
-  fetchUserGrants, grantSubscription, removeDevice, resetUserPassword, sendUserMessage, setDeviceBlocked,
+  fetchUserGrants, grantSubscription, removeDevice, resetUserPassword, setDeviceBlocked,
   updateUser, type PlanRow,
 } from '@/api/admin'
 import { parseServerTime, formatServerTime, formatServerDate, formatLocalDate } from '@/utils/serverTime'
 import type { AdminUserRow, DeviceRow, UserDetail, UserGrantCard, UserGrants } from '@/types'
 import { useAuthStore } from '@/stores/auth'
-import DataTable from '@/components/DataTable.vue'
-import UserTotpPanel from '@/components/UserTotpPanel.vue'
-import UserPasskeyPanel from '@/components/UserPasskeyPanel.vue'
-import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
+import UserTotpPanel from '@/components/UserTotpPanel.vue'
+import UserPasskeyPanel from '@/components/UserPasskeyPanel.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { runBulkOperation, bulkSummaryText, BULK_LIMIT } from '@/utils/runBulkOperation'
 import type { RowKey } from '@/composables/useTableSelection'
 
 const auth = useAuthStore()
-/** 手机上详情抽屉铺满整屏（620px 抽屉在 390px 屏幕上会被裁掉） */
-const { isPhone } = useBreakpoint()
-const drawerSize = computed(() => (isPhone.value ? '100%' : '620px'))
-
-/** 抽屉里的会员记录（抽屉在手机上接近全宽，也用卡片形态） */
-const historyColumns: DataColumn[] = [
-  { key: 'plan_name', label: '套餐', minWidth: 120, mobile: 'title' },
-  { key: 'period', label: '有效期', minWidth: 180 },
-  { key: 'days_left', label: '剩余', width: 80 },
-  { key: 'status', label: '状态', width: 90 },
-]
-
-/** 对照 Jellyfin 的用户详情：把设备审查放进用户上下文，不必跳到全局风控页再搜索用户 */
-const deviceColumns: DataColumn[] = [
-  { key: 'name', label: '设备', minWidth: 150, mobile: 'title' },
-  { key: 'client', label: '客户端', minWidth: 120 },
-  { key: 'ip', label: 'IP', width: 130 },
-  { key: 'last_seen_at', label: '最近活跃', width: 150 },
-  { key: 'is_blocked', label: '状态', width: 90 },
-  { key: 'actions', label: '操作', width: 150, fixed: 'right', align: 'right' },
-]
 
 const users = ref<AdminUserRow[]>([])
 const total = ref(0)
@@ -118,7 +93,7 @@ const bulkBusy = ref(false)
 
 /** 近 7 日活跃用户数（总览接口真实字段）：拿不到就不写，不编数 */
 const activeUsers = ref<number | null>(null)
-/** 当前在右列选中的用户（行点击），与「完整画像」抽屉互相独立 */
+/** 当前在右列选中的用户（行点击 / J·K 切行） */
 const selectedUser = ref<AdminUserRow | null>(null)
 const inspDetail = ref<UserDetail | null>(null)
 const inspDevices = ref<DeviceRow[]>([])
@@ -142,13 +117,14 @@ function toggleRowSelection(row: AdminUserRow) {
     : [...keys, row.id]
 }
 
-/** 点一行 → 右侧画像（资料 + 设备）；失败保留行本身，只有副信息走占位 */
+/** 点一行 → 右侧面板（资料 + 设备 + 授权）；失败保留行本身，只有副信息走占位 */
 async function selectUser(u: AdminUserRow) {
   selectedUser.value = u
   const seq = ++inspSeq
   inspLoading.value = true
   inspDetail.value = null
   inspDevices.value = []
+  void loadGrants(u.id)
   try {
     const [detailRes, deviceRes] = await Promise.all([
       fetchUserDetail(u.id),
@@ -221,7 +197,7 @@ watch(() => route.query.user, () => { void focusUserFromQuery() }, { immediate: 
 //
 // 与工单 / 求片同一套手：J 下一行、K 上一行，选中即刷新右列 360° 画像；
 // 指针在输入框里打字时不抢键；开着的弹框（确认 / 软盘）也不拦。
-// Esc 只用来关「完整画像」抽屉（右列是常驻的，不清空）。
+// Esc 只用来收起就地展开的表单（右列是常驻的，不清空）。
 
 /** 当前高亮的行下标（-1 = 还没用键盘选过） */
 const activeIdx = ref(-1)
@@ -264,8 +240,10 @@ function onRowKey(e: KeyboardEvent) {
   } else if (k === 'k') {
     e.preventDefault()
     moveUser(-1)
-  } else if (e.key === 'Escape' && detailVisible.value) {
-    detailVisible.value = false
+  } else if (e.key === 'Escape') {
+    // Esc 先收起就地展开的表单（不再有抽屉可关）
+    if (subForm.mode) subForm.mode = ''
+    else if (pwdForm.open) pwdForm.open = false
   }
 }
 
@@ -292,6 +270,11 @@ watch(() => route.query.search, () => {
   syncSearchFromQuery()
   void load()
 })
+
+/** 设备数文案：未加载完先占位，不把「还没读到」说成「0 台」 */
+const userDeviceCountText = computed(() =>
+  inspLoading.value ? '读取中…' : inspDevices.value.length ? `${inspDevices.value.length} 台` : '无',
+)
 
 /** 画像里的会员一句话：有生效订阅说套餐与剩余天数，否则直说没有 */
 const inspPlanText = computed(() => {
@@ -536,53 +519,47 @@ async function loadPlans() {
   }
 }
 
-// ==================== 360° 详情 ====================
+// ==================== 360° 详情（右侧常驻面板的分页） ====================
+//
+// 2026-12-16：原来的「完整画像」抽屉与新弹窗全部收进这一块面板。
+// 四个分页：概览 / 会员 / 订单与设备 / 安全。点行只切数据，不弹任何遮罩。
 
-const detailVisible = ref(false)
-const detailLoading = ref(false)
-const detail = ref<UserDetail | null>(null)
-const userDevices = ref<DeviceRow[]>([])
+type DeckTab = 'overview' | 'member' | 'orders' | 'security'
+const DECK_TABS: Array<{ id: DeckTab; label: string }> = [
+  { id: 'overview', label: '概览' },
+  { id: 'member', label: '会员' },
+  { id: 'orders', label: '订单与设备' },
+  { id: 'security', label: '安全' },
+]
+const deckTab = ref<DeckTab>('overview')
+/** 设备操作的 loading（面板里的设备行会各自禁用按钮） */
 const deviceLoading = ref(false)
-const detailTab = ref('overview')
-const detailUser = ref<AdminUserRow | null>(null)
-// 授权资源卡片（Phase 4）：与详情同一次交互取回，但**单独兜底**——
-// 它挂了不能连累 360° 详情（面板与后端分开部署时可能短暂 404）
+// 授权资源卡片（Phase 4）：与详情分开取回、单独兜底——它挂了不能连累整个面板
 const grants = ref<UserGrants | null>(null)
 const grantsLoading = ref(false)
 
-async function openDetail(u: AdminUserRow, tab = 'overview') {
-  detailUser.value = u
-  detailTab.value = tab
-  detail.value = null
-  grants.value = null
-  detailVisible.value = true
-  detailLoading.value = true
-  try {
-    const [userDetail, deviceResult] = await Promise.all([
-      fetchUserDetail(u.id),
-      fetchDevices({ user_id: u.id, limit: 100 }),
-    ])
-    detail.value = userDetail
-    userDevices.value = deviceResult.devices
-  } catch {
-    // 错误提示由 HTTP 拦截器统一弹出，这里只需收尾
-  } finally {
-    detailLoading.value = false
-  }
+async function loadGrants(userId: number) {
   grantsLoading.value = true
-  fetchUserGrants(u.id)
-    .then((res) => { grants.value = res })
-    .catch(() => { grants.value = null })
-    .finally(() => { grantsLoading.value = false })
+  grants.value = null
+  try {
+    grants.value = await fetchUserGrants(userId)
+  } catch {
+    grants.value = null
+  } finally {
+    grantsLoading.value = false
+  }
 }
 
-/** 详情里的快捷操作后刷新两侧数据 */
+/** 面板换人 / 换分页：只是切数据，不弹任何东西 */
+function openDeck(u: AdminUserRow, tab: DeckTab = 'overview') {
+  deckTab.value = tab
+  void selectUser(u)
+}
+
+/** 面板里的快捷操作后刷新两侧数据 */
 async function refreshDetail() {
-  if (detailUser.value) await openDetail(detailUser.value)
-}
-
-function fmtDeviceDate(value: string | null): string {
-  return formatServerTime(value) || '—'
+  if (!selectedUser.value) return
+  await selectUser(selectedUser.value)
 }
 
 async function toggleUserDevice(device: DeviceRow) {
@@ -603,7 +580,7 @@ async function toggleUserDevice(device: DeviceRow) {
     const nextBlocked = !device.is_blocked
     const res = await setDeviceBlocked(device.user_id, device.device_id, nextBlocked)
     ElMessage.success(res.message)
-    userDevices.value = (await fetchDevices({ user_id: device.user_id, limit: 100 })).devices
+    inspDevices.value = (await fetchDevices({ user_id: device.user_id, limit: 100 })).devices
   } catch {
     // 拦截器已提示
   } finally {
@@ -625,7 +602,7 @@ async function removeUserDevice(device: DeviceRow) {
   try {
     const res = await removeDevice(device.user_id, device.device_id)
     ElMessage.success(res.message)
-    userDevices.value = (await fetchDevices({ user_id: device.user_id, limit: 100 })).devices
+    inspDevices.value = (await fetchDevices({ user_id: device.user_id, limit: 100 })).devices
   } catch {
     // 拦截器已提示
   } finally {
@@ -633,67 +610,69 @@ async function removeUserDevice(device: DeviceRow) {
   }
 }
 
-// ==================== 授予 / 延长会员 ====================
+// ==================== 授予 / 延长会员（面板内就地表单，2026-12-16） ====================
+//
+// 原来是一个居中弹窗：选套餐 → 定天数 → 确认。现在它展开在右列「会员」分页里，
+// 选中的用户在左边、表单在右边，不再遮住列表；关掉表单＝点「收起」或换一行。
 
-const subDialog = reactive({
-  visible: false,
-  mode: 'grant' as 'grant' | 'extend',
-  user: null as AdminUserRow | null,
+const subForm = reactive({
+  /** 空 = 收起；grant 授予 / extend 延长 */
+  mode: '' as '' | 'grant' | 'extend',
   planId: undefined as number | undefined,
   days: 30,
 })
 
 const grantPreview = computed(() => {
-  const u = subDialog.user
+  const u = selectedUser.value
   if (!u) return ''
   const base = u.has_subscription && u.subscription_end ? parseServerTime(u.subscription_end) : new Date()
   const from = base.getTime() > Date.now() ? base : new Date()
-  const end = new Date(from.getTime() + subDialog.days * 86400000)
+  const end = new Date(from.getTime() + subForm.days * 86400000)
   return `${formatLocalDate(from)} → ${formatLocalDate(end)}`
 })
 
 function openGrant(u: AdminUserRow) {
-  subDialog.mode = 'grant'
-  subDialog.user = u
-  subDialog.planId = plans.value[0]?.id
-  subDialog.days = plans.value[0]?.duration_days ?? 30
-  subDialog.visible = true
+  if (selectedUser.value?.id !== u.id) openDeck(u, 'member')
+  else deckTab.value = 'member'
+  subForm.mode = 'grant'
+  subForm.planId = plans.value[0]?.id
+  subForm.days = plans.value[0]?.duration_days ?? 30
 }
 
 function openExtend(u: AdminUserRow) {
-  subDialog.mode = 'extend'
-  subDialog.user = u
-  subDialog.days = 30
-  subDialog.visible = true
+  if (selectedUser.value?.id !== u.id) openDeck(u, 'member')
+  else deckTab.value = 'member'
+  subForm.mode = 'extend'
+  subForm.days = 30
 }
 
 function onPlanChange(id: number | undefined) {
   const plan = plans.value.find((p) => p.id === id)
-  if (plan) subDialog.days = plan.duration_days
+  if (plan) subForm.days = plan.duration_days
 }
 
 const subSaving = ref(false)
 
 async function submitSub() {
-  const u = subDialog.user
-  if (!u) return
+  const u = selectedUser.value
+  if (!u || !subForm.mode) return
   subSaving.value = true
   try {
-    if (subDialog.mode === 'grant') {
-      if (!subDialog.planId) {
+    if (subForm.mode === 'grant') {
+      if (!subForm.planId) {
         ElMessage.warning('请选择套餐')
         return
       }
-      await grantSubscription(u.id, { plan_id: subDialog.planId, duration_days: subDialog.days })
+      await grantSubscription(u.id, { plan_id: subForm.planId, duration_days: subForm.days })
       ElMessage.success('会员已授予并通知用户')
     } else {
       if (!u.subscription_id) return
-      await extendSubscription(u.subscription_id, subDialog.days)
+      await extendSubscription(u.subscription_id, subForm.days)
       ElMessage.success('会员已延长并通知用户')
     }
-    subDialog.visible = false
+    subForm.mode = ''
     await load()
-    if (detailVisible.value) await refreshDetail()
+    await refreshDetail()
   } catch {
     // 拦截器已提示
   } finally {
@@ -739,27 +718,29 @@ async function toggleStaff(u: AdminUserRow) {
   }
 }
 
-const pwdDialog = reactive({ visible: false, user: null as AdminUserRow | null, value: '' })
+const pwdForm = reactive({ open: false, value: '' })
 const pwdSaving = ref(false)
 
 function openPwd(u: AdminUserRow) {
-  pwdDialog.user = u
-  pwdDialog.value = ''
-  pwdDialog.visible = true
+  if (selectedUser.value?.id !== u.id) openDeck(u, 'security')
+  else deckTab.value = 'security'
+  pwdForm.value = ''
+  pwdForm.open = true
 }
 
 async function submitPwd() {
-  const u = pwdDialog.user
+  const u = selectedUser.value
   if (!u) return
-  if (pwdDialog.value.length < 6) {
+  if (pwdForm.value.length < 6) {
     ElMessage.warning('密码长度需为 6-64 位')
     return
   }
   pwdSaving.value = true
   try {
-    await resetUserPassword(u.id, pwdDialog.value)
+    await resetUserPassword(u.id, pwdForm.value)
     ElMessage.success('密码已重置')
-    pwdDialog.visible = false
+    pwdForm.open = false
+    pwdForm.value = ''
   } catch {
     // 拦截器已提示
   } finally {
@@ -767,38 +748,9 @@ async function submitPwd() {
   }
 }
 
-const msgDialog = reactive({ visible: false, user: null as AdminUserRow | null, title: '', content: '' })
-const msgSaving = ref(false)
-
-function openMsg(u: AdminUserRow) {
-  msgDialog.user = u
-  msgDialog.title = '管理员消息'
-  msgDialog.content = ''
-  msgDialog.visible = true
-}
-
-async function submitMsg() {
-  const u = msgDialog.user
-  if (!u || !msgDialog.content.trim()) {
-    ElMessage.warning('请输入消息内容')
-    return
-  }
-  msgSaving.value = true
-  try {
-    await sendUserMessage(u.id, { title: msgDialog.title || '管理员消息', content: msgDialog.content })
-    ElMessage.success('消息已发送')
-    msgDialog.visible = false
-  } catch {
-    // 拦截器已提示
-  } finally {
-    msgSaving.value = false
-  }
-}
-
 // ==================== 授权资源卡片（Phase 4） ====================
 
 /** 卡片状态点：生效 / 即将到期 / 未授权（颜色只在点上，卡片本体不染色） */
-const BADGE_BY_STATE: Record<string, string> = { ok: 'au-badge-green', warn: 'au-badge-amber', off: 'au-badge-muted' }
 function grantState(card: UserGrantCard): { cls: string; text: string } {
   if (card.state === 'warn') return { cls: 'warn', text: `${card.subscription?.days_left ?? 0} 天后到期` }
   if (card.state === 'ok') return { cls: 'ok', text: card.grant_label }
@@ -833,8 +785,8 @@ function fmtCount(n: number | null | undefined): string {
         <div>
           <h1 class="bx-h1">用户与风控 · 全部用户</h1>
           <p class="bx-sub">
-            共 {{ total }} 位用户<template v-if="activeUsers != null"> · {{ activeUsers }} 位近 7 日活跃</template> · 点任意行在右侧查看 360° 画像
-            <span class="bx-kbd-hint"><kbd>J</kbd><kbd>K</kbd> 切行 · <kbd>Esc</kbd> 关完整画像</span>
+            共 {{ total }} 位用户<template v-if="activeUsers != null"> · {{ activeUsers }} 位近 7 日活跃</template> · 点任意行在右侧查看资料与会员
+            <span class="bx-kbd-hint"><kbd>J</kbd><kbd>K</kbd> 切行 · <kbd>Esc</kbd> 收起表单</span>
           </p>
         </div>
         <div class="bx-head-actions">
@@ -940,7 +892,7 @@ function fmtCount(n: number | null | undefined): string {
             </div>
             <div class="bx-cell-source">{{ row.register_channel_label || '未记录' }}</div>
             <div class="bx-cell-login bx-num">{{ relAgo(row.last_login_at) }}</div>
-            <div class="bx-cell-act bx-cell-right" @click.stop="openDetail(row, 'overview')">详情 →</div>
+            <div class="bx-cell-act bx-cell-right" @click.stop="openDeck(row, 'overview')">详情 →</div>
           </div>
         </div>
         <div class="bx-tablefoot">
@@ -954,15 +906,15 @@ function fmtCount(n: number | null | undefined): string {
       </div>
     </section>
 
-    <!-- 右列：360° 画像 + 四个即时动作（零弹窗能定的就在这儿定） -->
-    <aside class="bx-deck" aria-label="用户 360° 画像">
+    <!-- 右列：用户面板（概览 / 会员 / 订单与设备 / 安全 —— 一处看全貌、就地办完） -->
+    <aside class="bx-deck users-deck" aria-label="用户面板">
       <div class="bx-insp-head">
-        <span style="font-size: 14px; font-weight: 800">用户 360° 画像</span>
-        <span v-if="selectedUser" class="bx-pill is-indigo">#{{ selectedUser.id }} · 选中</span>
+        <span class="deck-title">用户面板</span>
+        <span v-if="selectedUser" class="bx-pill is-indigo">#{{ selectedUser.id }}</span>
       </div>
 
       <div v-if="!selectedUser" class="bx-deck-empty">
-        点左侧任意一行，这里显示会员、来源、设备与四个即时动作。
+        点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示资料、会员、订单与设备。
       </div>
 
       <template v-else>
@@ -980,6 +932,34 @@ function fmtCount(n: number | null | undefined): string {
             </span>
           </div>
 
+          <div class="bx-insp-actions">
+            <button type="button" class="bx-actbtn" @click="openGrant(selectedUser)">授予订阅</button>
+            <button type="button" class="bx-actbtn" @click="openPwd(selectedUser)">重置密码</button>
+            <button type="button" class="bx-actbtn" @click="deckTab = 'orders'">查看订单</button>
+            <button type="button" class="bx-actbtn is-warn" @click="toggleActive(selectedUser)">
+              {{ selectedUser.is_active ? '停用账号' : '启用账号' }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 面板分页：胶囊标签（与中心标签条同一枚形状） -->
+        <div class="deck-tabs" role="tablist" aria-label="用户面板分页">
+          <button
+            v-for="t in DECK_TABS"
+            :key="t.id"
+            type="button"
+            role="tab"
+            class="deck-tab"
+            :class="{ on: deckTab === t.id }"
+            :aria-selected="deckTab === t.id"
+            @click="deckTab = t.id"
+          >
+            {{ t.label }}
+          </button>
+        </div>
+
+        <!-- ---------- 概览 ---------- -->
+        <div v-if="deckTab === 'overview'" class="deck-pane">
           <div class="bx-kv">
             <div class="bx-kv-box">
               <div class="bx-kv-k">会员权益</div>
@@ -999,567 +979,231 @@ function fmtCount(n: number | null | undefined): string {
               <div class="bx-kv-k">绑定设备</div>
               <div class="bx-kv-v">{{ inspLoading ? '读取中…' : inspDevices.length ? `${inspDevices.length} 台` : '—' }}</div>
             </div>
-          </div>
-        </div>
-
-        <div class="bx-insp-actions">
-          <button type="button" class="bx-actbtn" @click="openGrant(selectedUser)">授予订阅</button>
-          <button type="button" class="bx-actbtn" @click="openPwd(selectedUser)">重置密码</button>
-          <button type="button" class="bx-actbtn" @click="openDetail(selectedUser, 'orders')">查看订单</button>
-          <button type="button" class="bx-actbtn is-warn" @click="toggleActive(selectedUser)">
-            {{ selectedUser.is_active ? '停用账号' : '启用账号' }}
-          </button>
-        </div>
-
-        <div class="bx-deck-sub">最近关联记录</div>
-        <div v-if="latestDevice" class="bx-mini-record">
-          <b>
-            {{ latestDevice.name || latestDevice.device_id }}<template v-if="latestDevice.client"> · {{ latestDevice.client }}</template>
-          </b>
-          <div>{{ relAgo(latestDevice.last_seen_at) }}<template v-if="latestDevice.ip"> · {{ latestDevice.ip }}</template></div>
-        </div>
-        <div v-else class="bx-mini-record">
-          <b>{{ selectedUser.has_subscription ? '会员生效中' : '暂无设备记录' }}</b>
-          <div>
-            {{ inspLoading
-              ? '设备与观看数据读取中…'
-              : inspDetail
-                ? `累计付费 $${(inspDetail.orders?.paid_total ?? 0).toFixed(2)} · 观看 ${inspDetail.watch?.plays ?? 0} 次`
-                : '设备与观看数据暂未拿到' }}
-          </div>
-        </div>
-
-        <div style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap">
-          <button type="button" class="bx-btn" @click="openDetail(selectedUser)">打开完整画像</button>
-          <button type="button" class="bx-btn" @click="openMsg(selectedUser)">发送消息</button>
-        </div>
-
-        <p style="margin-top: 14px; color: var(--bx-text-3); font-size: 11px; line-height: 1.6">
-          会员记录、授权资源、订单与设备处置都在「完整画像」里；这一列只放一眼能定的四个动作。
-        </p>
-      </template>
-    </aside>
-
-    <!-- ==================== 用户 360° 详情 ==================== -->
-    <el-drawer
-      v-model="detailVisible"
-      :size="drawerSize"
-      :title="detailUser ? `用户画像 · ${detailUser.username}` : '用户详情'"
-      class="user-drawer"
-    >
-      <div v-loading="detailLoading" class="detail-body">
-        <EmptyState
-          v-if="!detailLoading && !detail"
-          :icon="UserX"
-          title="用户详情读取失败"
-          description="可能是网络或后端暂时不可用。"
-        >
-          <template #actions><el-button size="small" @click="refreshDetail">重试</el-button></template>
-        </EmptyState>
-
-        <template v-if="detail">
-          <!-- 概览 -->
-          <div class="detail-hero">
-            <div class="hero-avatar" aria-hidden="true">{{ detail.profile.username.charAt(0).toUpperCase() }}</div>
-            <div class="hero-main">
-              <div class="hero-name">
-                <span class="au-serif">{{ detail.profile.username }}</span>
-                <span v-if="detail.profile.is_staff" class="au-badge au-badge-amber">管理员</span>
-                <span v-if="!detail.profile.is_active" class="au-badge au-badge-rose">已禁用</span>
-              </div>
-              <div class="hero-sub">
-                ID {{ detail.profile.id }} · {{ detail.profile.email || '未绑定邮箱' }}
-              </div>
-              <div class="hero-sub">注册 {{ fmtDate(detail.profile.created_at) }} · 最近登录 {{ fmtDate(detail.profile.last_login_at) }}</div>
+            <div class="bx-kv-box">
+              <div class="bx-kv-k">累计付费</div>
+              <div class="bx-kv-v">${{ (inspDetail?.orders?.paid_total ?? 0).toFixed(2) }}</div>
+            </div>
+            <div class="bx-kv-box">
+              <div class="bx-kv-k">观看</div>
+              <div class="bx-kv-v">{{ inspLoading ? '…' : `${inspDetail?.watch?.plays ?? 0} 次` }}</div>
             </div>
           </div>
 
-          <div class="detail-stats">
-            <StatTile
-              label="会员"
-              :icon="Crown"
-              :value="detail.subscription.active ? detail.subscription.active.plan_name : '无会员'"
-              :suffix="detail.subscription.active ? `剩 ${detail.subscription.active.days_left} 天` : ''"
-              class="text-tile"
-            />
-            <StatTile
-              label="邀请"
-              :icon="Gift"
-              :value="detail.invitation.count"
-              :suffix="'人'"
-            />
-            <StatTile label="累计付费" :icon="Wallet" :value="`$${detail.orders.paid_total.toFixed(2)}`" />
-            <StatTile
-              label="观看"
-              :icon="Film"
-              :value="detail.watch.plays"
-              :suffix="`次 · 已看 ${detail.watch.watched_items}`"
-            />
+          <div class="bx-deck-sub">
+            授权资源<template v-if="grants"> ·
+              {{ grants.summary.realms_playable }}/{{ grants.summary.realms_total }} 个服可播放</template>
           </div>
-
-          <div class="detail-actions">
-            <el-button size="small" type="primary" @click="detailUser && openGrant(detailUser)">
-              <Crown :size="13" class="btn-ico" />授予会员
-            </el-button>
-            <el-button v-if="detailUser?.subscription_id" size="small" @click="detailUser && openExtend(detailUser)">延长会员</el-button>
-            <el-button size="small" @click="detailUser && openPwd(detailUser)">
-              <KeyRound :size="13" class="btn-ico" />重置密码
-            </el-button>
-            <el-button size="small" @click="detailUser && openMsg(detailUser)">
-              <Mail :size="13" class="btn-ico" />发送消息
-            </el-button>
-            <el-button size="small" @click="detailUser && toggleStaff(detailUser)">
-              <ShieldCheck :size="13" class="btn-ico" />{{ detailUser?.is_staff ? '移除管理员' : '设为管理员' }}
-            </el-button>
-          </div>
-
-          <el-tabs v-model="detailTab" class="detail-tabs">
-            <!-- 动态验证码（二期 · 项 4）：TOTP 状态查看/强制重置，账号恢复场景 -->
-            <el-tab-pane label="动态验证码" name="totp">
-              <template #label>
-                <span class="tab-label"><ShieldCheck :size="13" />动态验证码</span>
-              </template>
-              <UserTotpPanel
-                v-if="detailTab === 'totp'"
-                :user-id="detail.profile.id"
-                :username="detail.profile.username"
-              />
-            </el-tab-pane>
-
-            <!-- 授权资源：一个服一张卡（Phase 4） -->
-            <el-tab-pane label="授权资源" name="grants">
-              <template #label>
-                <span class="tab-label"><Server :size="13" />授权资源</span>
-              </template>
-              <div v-if="grantsLoading" class="grant-skeleton" aria-busy="true" aria-label="授权卡片读取中">
-                <div class="au-skeleton sk-row" />
-                <div class="au-skeleton sk-card" />
+          <div v-if="grantsLoading" class="bx-mini-record"><b>读取中…</b><div>正在汇总各服的授权</div></div>
+          <div v-else-if="!grants" class="bx-mini-record"><b>授权汇总暂未拿到</b><div>不影响会员授予与资料查看</div></div>
+          <div v-else-if="!grants.cards.length" class="bx-mini-record"><b>还没有配置任何服</b><div>先到「服管理」建一个</div></div>
+          <div v-else class="deck-grants">
+            <div v-for="card in grants.cards" :key="card.realm_id" class="deck-grant">
+              <div class="deck-grant-head">
+                <span class="grant-dot" :class="grantState(card).cls" />
+                <b>{{ card.realm_name }}</b>
+                <span class="bx-pill" :class="card.can_play ? 'is-mint' : 'is-mute'">{{ card.can_play ? '可播放' : '不可播放' }}</span>
               </div>
-              <EmptyState
-                v-else-if="!grants"
-                compact
-                :icon="Server"
-                title="授权卡片读取失败"
-                description="不影响上面的资料与操作；关掉抽屉重开可重试。"
-              />
-              <template v-else>
-                <div class="grant-summary">
-                  <div class="gs-item">
-                    <span class="gs-label">可播放</span>
-                    <span class="gs-value">
-                      {{ grants.summary.realms_playable }} / {{ grants.summary.realms_total }} 个服
-                    </span>
-                  </div>
-                  <div class="gs-item" :class="{ 'is-warn': grants.summary.realms_expiring > 0 }">
-                    <span class="gs-label">即将到期</span>
-                    <span class="gs-value">
-                      {{ grants.summary.realms_expiring }} 个服
-                    </span>
-                  </div>
-                  <div class="gs-item">
-                    <span class="gs-label">已过期</span>
-                    <span class="gs-value">{{ grants.summary.realms_expired }} 个服</span>
-                  </div>
-                  <div class="gs-item">
-                    <span class="gs-label">活跃设备</span>
-                    <span class="gs-value">
-                      {{ grants.summary.devices_used === null ? '—' : `${grants.summary.devices_used} 台` }}
-                      <em v-if="grants.summary.device_limit !== null">
-                        {{ grants.summary.device_limit ? `/ 上限 ${grants.summary.device_limit}` : '（不限）' }}
-                      </em>
-                    </span>
-                  </div>
-                  <div class="gs-item">
-                    <span class="gs-label">播放线路</span>
-                    <span class="gs-value">{{ grants.summary.play_line_label }}</span>
-                  </div>
-                </div>
+              <div class="deck-grant-meta">{{ grantReason(card) }} · 条目 {{ fmtCount(card.resources.items) }}</div>
+            </div>
+          </div>
 
-                <EmptyState
-                  v-if="grants.cards.length === 0"
-                  compact
-                  :icon="Server"
-                  title="还没有配置任何服"
-                  description="先到「服管理」建一个。"
+          <div class="bx-deck-sub">邀请</div>
+          <div v-if="!inspDetail" class="bx-mini-record"><b>读取中…</b><div>邀请记录随后就到</div></div>
+          <div v-else-if="!inspDetail.invitation.invitees.length" class="bx-mini-record">
+            <b>还没有邀请</b><div>共 {{ inspDetail.invitation.count }} 人</div>
+          </div>
+          <template v-else>
+            <div v-for="(i, idx) in inspDetail.invitation.invitees" :key="idx" class="deck-line">
+              <span class="deck-line-main">{{ i.username }}</span>
+              <span class="deck-line-side">{{ fmtDate(i.created_at) }}</span>
+            </div>
+            <p class="deck-note">共邀请 {{ inspDetail.invitation.count }} 人</p>
+          </template>
+
+          <div class="bx-deck-sub">最近关联记录</div>
+          <div v-if="latestDevice" class="bx-mini-record">
+            <b>
+              {{ latestDevice.name || latestDevice.device_id }}<template v-if="latestDevice.client"> · {{ latestDevice.client }}</template>
+            </b>
+            <div>{{ relAgo(latestDevice.last_seen_at) }}<template v-if="latestDevice.ip"> · {{ latestDevice.ip }}</template></div>
+          </div>
+          <div v-else class="bx-mini-record">
+            <b>{{ inspLoading ? '设备读取中…' : '暂无设备记录' }}</b>
+            <div>设备与观看数据都在「订单与设备」分页</div>
+          </div>
+        </div>
+
+        <!-- ---------- 会员 ---------- -->
+        <div v-else-if="deckTab === 'member'" class="deck-pane">
+          <div class="deck-member">
+            <div class="deck-member-top">
+              <span>当前会员</span>
+              <span class="bx-pill" :class="inspDetail?.subscription.active ? 'is-mint' : 'is-mute'">
+                {{ inspDetail?.subscription.active ? '生效中' : '无会员' }}
+              </span>
+            </div>
+            <div class="deck-member-plan">
+              {{ inspDetail?.subscription.active?.plan_name || '未开通' }}
+            </div>
+            <div v-if="inspDetail?.subscription.active" class="deck-member-sub">
+              {{ fmtDay(inspDetail.subscription.active.start_date) }} → {{ fmtDay(inspDetail.subscription.active.end_date) }}
+              · 剩 {{ inspDetail.subscription.active.days_left }} 天
+            </div>
+            <div v-else class="deck-member-sub">到「订阅套餐」授予，或用会员卡码开通</div>
+            <div class="deck-member-acts">
+              <button type="button" class="bx-btn bx-btn--primary" @click="openGrant(selectedUser)">授予会员</button>
+              <button
+                v-if="selectedUser.subscription_id"
+                type="button"
+                class="bx-btn"
+                @click="openExtend(selectedUser)"
+              >延长</button>
+            </div>
+          </div>
+
+          <!-- 授予 / 延长：就地展开的表单卡（不再弹窗） -->
+          <form v-if="subForm.mode" class="deck-form" @submit.prevent="submitSub">
+            <div class="deck-form-head">
+              <b>{{ subForm.mode === 'grant' ? '授予会员' : '延长会员' }}</b>
+              <button type="button" class="deck-form-x" aria-label="收起" @click="subForm.mode = ''">收起</button>
+            </div>
+            <label v-if="subForm.mode === 'grant'" class="deck-field">
+              <span>套餐</span>
+              <el-select :model-value="subForm.planId" class="w-full" @change="onPlanChange">
+                <el-option
+                  v-for="p in plans"
+                  :key="p.id"
+                  :label="`${p.name}（${p.duration_days} 天 / $${p.price}）`"
+                  :value="p.id"
                 />
-                <div v-else class="grant-grid">
-                  <div v-for="card in grants.cards" :key="card.realm_id" class="grant-card">
-                    <div class="grant-head">
-                      <span class="grant-dot" :class="grantState(card).cls" />
-                      <b class="grant-name">{{ card.realm_name }}</b>
-                      <span class="au-badge" :class="BADGE_BY_STATE[grantState(card).cls] || 'au-badge-muted'">{{ grantState(card).text }}</span>
-                      <span v-if="card.is_default" class="au-badge au-badge-muted">默认服</span>
-                      <span v-if="!card.is_active" class="au-badge au-badge-rose">已停用</span>
-                    </div>
+              </el-select>
+            </label>
+            <div v-else class="deck-field">
+              <span>当前到期</span>
+              <div class="deck-field-static">{{ fmtDay(selectedUser.subscription_end) }}</div>
+            </div>
+            <label class="deck-field">
+              <span>天数</span>
+              <el-input-number v-model="subForm.days" :min="1" :max="3650" class="w-full" />
+            </label>
+            <div class="deck-field">
+              <span>预期区间</span>
+              <div class="deck-field-static">{{ grantPreview }}</div>
+            </div>
+            <p v-if="subForm.mode === 'grant' && !plans.length" class="deck-note is-warn">
+              还没有可授予的套餐，先去「订阅套餐」页建一个。
+            </p>
+            <div class="deck-form-acts">
+              <el-button size="small" @click="subForm.mode = ''">取消</el-button>
+              <el-button size="small" type="primary" :loading="subSaving" native-type="submit">确认</el-button>
+            </div>
+          </form>
 
-                    <p class="grant-reason">{{ grantReason(card) }}</p>
+          <div class="bx-deck-sub">订阅记录</div>
+          <div v-if="inspLoading" class="bx-mini-record"><b>读取中…</b><div>订阅记录随后就到</div></div>
+          <div v-else-if="!inspDetail?.subscription.history.length" class="bx-mini-record">
+            <b>暂无订阅记录</b><div>授予或用户自己购买后会出现在这里</div>
+          </div>
+          <template v-else>
+            <div v-for="(h, idx) in inspDetail.subscription.history" :key="idx" class="deck-line">
+              <span class="deck-line-main">
+                {{ h.plan_name }}
+                <span class="deck-line-sub">{{ fmtDay(h.start_date) }} → {{ fmtDay(h.end_date) }}</span>
+              </span>
+              <span class="bx-pill" :class="h.status === 'active' && h.days_left > 0 ? 'is-mint' : 'is-mute'">
+                {{ h.status === 'active' && h.days_left > 0 ? `${h.days_left} 天` : '已结束' }}
+              </span>
+            </div>
+          </template>
+        </div>
 
-                    <div class="grant-caps">
-                      <span class="cap" :class="card.can_play ? 'on' : 'off'">
-                        <PlayCircle :size="12" />{{ card.can_play ? '可播放' : '不可播放' }}
-                      </span>
-                      <span class="cap" :class="card.view_granted ? 'on' : 'off'">
-                        <component :is="card.view_granted ? Eye : EyeOff" :size="12" />
-                        {{ card.view_granted ? '可见账号' : '账号未下发' }}
-                      </span>
-                      <span class="cap" :class="card.download_allowed ? 'on' : 'off'">
-                        <Download :size="12" />{{ card.download_allowed ? '可下载' : '禁下载' }}
-                      </span>
-                      <span v-if="card.subscription?.auto_renew" class="cap on">
-                        <CircleCheck :size="12" />自动续订
-                      </span>
-                    </div>
+        <!-- ---------- 订单与设备 ---------- -->
+        <div v-else-if="deckTab === 'orders'" class="deck-pane">
+          <div class="bx-deck-sub">
+            订单 · 累计 ${{ (inspDetail?.orders?.paid_total ?? 0).toFixed(2) }}
+          </div>
+          <div v-if="inspLoading" class="bx-mini-record"><b>读取中…</b><div>订单与设备随后就到</div></div>
+          <div v-else-if="!inspDetail?.orders.subscription.length" class="bx-mini-record">
+            <b>暂无订单</b><div>用户充值或订阅后出现在这里</div>
+          </div>
+          <template v-else>
+            <div v-for="o in inspDetail.orders.subscription" :key="o.order_id" class="deck-line">
+              <span class="deck-line-main">
+                {{ o.item_name }}
+                <span class="deck-line-sub">{{ o.order_id }} · {{ fmtDate(o.created_at) }}</span>
+              </span>
+              <span class="deck-amount">${{ o.amount }}</span>
+            </div>
+          </template>
 
-                    <div class="grant-metrics">
-                      <div class="grant-metric">
-                        <b>
-                          {{ fmtCount(card.resources.enabled_libraries) }}<em v-if="card.resources.libraries !== null">/{{ card.resources.libraries }}</em>
-                        </b>
-                        <span>媒体库</span>
-                      </div>
-                      <div class="grant-metric">
-                        <b>{{ fmtCount(card.resources.items) }}</b>
-                        <span>条目</span>
-                      </div>
-                      <div class="grant-metric">
-                        <b>
-                          {{ fmtCount(card.resources.nodes_online) }}<em v-if="card.resources.nodes !== null">/{{ card.resources.nodes }}</em>
-                        </b>
-                        <span>出流节点</span>
-                      </div>
-                    </div>
-
-                    <p v-if="!card.can_play" class="grant-note muted">
-                      <CircleSlash :size="12" />到「订阅套餐」授予该服会员，或用该服的会员卡码开通
-                    </p>
-                  </div>
-                </div>
-
-                <p class="grant-scope">{{ grants.summary.scope_note }}</p>
-              </template>
-            </el-tab-pane>
-
-            <el-tab-pane label="订阅记录" name="overview">
-              <EmptyState
-                v-if="detail.subscription.history.length === 0"
-                compact
-                :icon="History"
-                title="暂无订阅记录"
-                description="授予或用户自己购买订阅后会出现在这里。"
-              />
-              <DataTable
-                v-else
-                :rows="detail.subscription.history"
-                :columns="historyColumns"
-                empty="暂无订阅记录"
-              >
-                <template #cell-plan_name="{ row }">{{ row.plan_name }}</template>
-
-                <template #cell-period="{ row }">
-                  {{ fmtDay(row.start_date) }} → {{ fmtDay(row.end_date) }}
-                </template>
-
-                <template #cell-days_left="{ row }">{{ row.days_left }} 天</template>
-
-                <template #cell-status="{ row }">
-                  <span class="au-badge" :class="row.status === 'active' && row.days_left > 0 ? 'au-badge-green' : 'au-badge-muted'">
-                    {{ row.status === 'active' && row.days_left > 0 ? '生效中' : '已结束' }}
-                  </span>
-                </template>
-              </DataTable>
-            </el-tab-pane>
-
-            <el-tab-pane label="订单" name="orders">
-              <EmptyState
-                v-if="!detail.orders.subscription.length"
-                compact
-                :icon="Wallet"
-                title="暂无订单"
-              />
-              <div v-for="o in detail.orders.subscription" :key="o.order_id" class="line-row">
-                <span class="au-badge au-badge-amber line-tag">订阅</span>
-                <span class="line-desc">{{ o.item_name }}</span>
-                <span class="line-amount">${{ o.amount }}</span>
-                <span class="line-date">{{ fmtDate(o.created_at) }}</span>
+          <div class="bx-deck-sub">
+            设备 · {{ userDeviceCountText }}
+            <button type="button" class="deck-refresh" :disabled="deviceLoading" @click="refreshDetail">刷新</button>
+          </div>
+          <div v-if="!inspDevices.length" class="bx-mini-record">
+            <b>该用户还没有登录设备</b><div>客户端第一次登录后会出现在这里</div>
+          </div>
+          <div v-else class="deck-devices">
+            <div v-for="d in inspDevices" :key="d.device_id" class="deck-device">
+              <div class="deck-device-head">
+                <b>{{ d.name || d.device_id }}</b>
+                <span class="bx-pill" :class="d.is_blocked ? 'is-coral' : 'is-mint'">{{ d.is_blocked ? '已禁用' : '正常' }}</span>
               </div>
-            </el-tab-pane>
-
-            <el-tab-pane label="邀请" name="invite">
-              <EmptyState v-if="detail.invitation.invitees.length === 0" compact :icon="Gift" title="暂无邀请记录" />
-              <div v-for="(i, idx) in detail.invitation.invitees" :key="idx" class="line-row">
-                <span class="au-badge au-badge-amber line-tag">邀请</span>
-                <span class="line-desc">{{ i.username }}</span>
-                <span class="line-date">{{ fmtDate(i.created_at) }}</span>
+              <div class="deck-device-meta">
+                {{ d.client || '—' }} · {{ d.ip || '—' }} · {{ relAgo(d.last_seen_at) }}
               </div>
-            </el-tab-pane>
+              <div class="deck-device-acts">
+                <button
+                  type="button"
+                  class="bx-btn"
+                  :disabled="deviceLoading"
+                  @click="toggleUserDevice(d)"
+                >{{ d.is_blocked ? '启用' : '禁用' }}</button>
+                <button type="button" class="bx-btn is-danger" :disabled="deviceLoading" @click="removeUserDevice(d)">踢下线</button>
+              </div>
+            </div>
+          </div>
+        </div>
 
-            <el-tab-pane label="设备" name="devices">
-              <div class="mini-summary">共 {{ userDevices.length }} 台设备 · 可直接禁用异常设备或踢下线</div>
-              <DataTable
-                :rows="userDevices"
-                :columns="deviceColumns"
-                :loading="deviceLoading || detailLoading"
-                row-key="device_id"
-                empty="该用户还没有登录设备"
-              >
-                <template #empty>
-                  <EmptyState compact :icon="Smartphone" title="该用户还没有登录设备" />
-                </template>
-                <template #cell-name="{ row }">{{ row.name || row.device_id }}</template>
-                <template #cell-client="{ row }">{{ row.client || '—' }}</template>
-                <template #cell-ip="{ row }"><span class="mono">{{ row.ip || '—' }}</span></template>
-                <template #cell-last_seen_at="{ row }">{{ fmtDeviceDate(row.last_seen_at) }}</template>
-                <template #cell-is_blocked="{ row }">
-                  <span class="au-badge" :class="row.is_blocked ? 'au-badge-rose' : 'au-badge-green'">{{ row.is_blocked ? '已禁用' : '正常' }}</span>
-                </template>
-                <template #cell-actions="{ row }">
-                  <el-button size="small" text :type="row.is_blocked ? 'success' : 'warning'" @click="toggleUserDevice(row)">
-                    {{ row.is_blocked ? '启用' : '禁用' }}
-                  </el-button>
-                  <el-button size="small" text type="danger" @click="removeUserDevice(row)">踢下线</el-button>
-                </template>
-              </DataTable>
-            </el-tab-pane>
+        <!-- ---------- 安全 ---------- -->
+        <div v-else class="deck-pane">
+          <div class="bx-deck-sub">重置密码</div>
+          <form v-if="pwdForm.open" class="deck-form" @submit.prevent="submitPwd">
+            <label class="deck-field">
+              <span>新密码（6-64 位）</span>
+              <el-input v-model="pwdForm.value" type="password" show-password placeholder="6-64 位" />
+            </label>
+            <div class="deck-form-acts">
+              <el-button size="small" @click="pwdForm.open = false">取消</el-button>
+              <el-button size="small" type="primary" :loading="pwdSaving" native-type="submit">确认重置</el-button>
+            </div>
+          </form>
+          <button v-else type="button" class="bx-btn" @click="pwdForm.open = true">
+            <KeyRound :size="13" />设置新密码
+          </button>
 
-            <!-- 账号安全（二期 · 项 3）：Passkey 凭据查看/吊销，账号恢复场景 -->
-            <el-tab-pane label="账号安全" name="security">
-              <template #label>
-                <span class="tab-label"><KeyRound :size="13" />账号安全</span>
-              </template>
-              <UserPasskeyPanel v-if="detailTab === 'security'" :user-id="detail.profile.id" />
-            </el-tab-pane>
-          </el-tabs>
-        </template>
-      </div>
-    </el-drawer>
+          <div class="bx-deck-sub">管理员权限</div>
+          <button type="button" class="bx-btn" :disabled="selectedUser.id === auth.admin?.id" @click="toggleStaff(selectedUser)">
+            <ShieldCheck :size="13" />{{ selectedUser.is_staff ? '移除管理员' : '设为管理员' }}
+          </button>
+          <p v-if="selectedUser.id === auth.admin?.id" class="deck-note">不能修改自己的权限</p>
 
-    <!-- ==================== 授予 / 延长会员 ==================== -->
-    <el-dialog
-      v-model="subDialog.visible"
-      :title="subDialog.mode === 'grant' ? '授予会员' : '延长会员'"
-      width="min(440px, 92vw)"
-    >
-      <el-form label-width="90px">
-        <el-form-item label="用户">
-          <span class="dialog-user">{{ subDialog.user?.username }}</span>
-        </el-form-item>
-        <el-form-item v-if="subDialog.mode === 'grant'" label="套餐">
-          <el-select v-model="subDialog.planId" class="w-full" @change="onPlanChange">
-            <el-option
-              v-for="p in plans"
-              :key="p.id"
-              :label="`${p.name}（${p.duration_days} 天 / $${p.price}）`"
-              :value="p.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item v-else label="当前到期">
-          <span class="dialog-user">{{ fmtDay(subDialog.user?.subscription_end ?? null) }}</span>
-        </el-form-item>
-        <el-form-item label="天数">
-          <el-input-number v-model="subDialog.days" :min="1" :max="3650" class="w-full" />
-        </el-form-item>
-        <el-form-item label="预期区间">
-          <span class="dialog-hint">{{ grantPreview }}</span>
-        </el-form-item>
-        <el-form-item v-if="plans.length === 0 && subDialog.mode === 'grant'" label=" ">
-          <span class="dialog-hint warn">还没有可授予的套餐，先去「订阅套餐」页创建一个，回来再选</span>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="subDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="subSaving" @click="submitSub">确认</el-button>
+          <div class="bx-deck-sub">动态验证码</div>
+          <UserTotpPanel v-if="deckTab === 'security'" :user-id="selectedUser.id" :username="selectedUser.username" />
+
+          <div class="bx-deck-sub">账号安全凭据</div>
+          <UserPasskeyPanel v-if="deckTab === 'security'" :user-id="selectedUser.id" />
+        </div>
       </template>
-    </el-dialog>
-
-    <!-- ==================== 重置密码 ==================== -->
-    <el-dialog v-model="pwdDialog.visible" title="重置密码" width="min(400px, 92vw)">
-      <el-form label-width="90px">
-        <el-form-item label="用户">
-          <span class="dialog-user">{{ pwdDialog.user?.username }}</span>
-        </el-form-item>
-        <el-form-item label="新密码">
-          <el-input v-model="pwdDialog.value" type="password" show-password placeholder="6-64 位" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="pwdDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="pwdSaving" @click="submitPwd">确认重置</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- ==================== 发送消息 ==================== -->
-    <el-dialog v-model="msgDialog.visible" title="发送站内消息" width="min(460px, 92vw)">
-      <el-form label-width="90px">
-        <el-form-item label="收件人">
-          <span class="dialog-user">{{ msgDialog.user?.username }}</span>
-        </el-form-item>
-        <el-form-item label="标题">
-          <el-input v-model="msgDialog.title" />
-        </el-form-item>
-        <el-form-item label="内容">
-          <el-input v-model="msgDialog.content" type="textarea" :rows="4" placeholder="输入消息内容…" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="msgDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="msgSaving" @click="submitMsg">发送</el-button>
-      </template>
-    </el-dialog>
-
+    </aside>
       </div>
 </template>
 
 <style scoped>
-.users-page { gap: 16px; }
-.btn-ico { margin-right: 4px; }
-.btn-ico-sm { margin-right: 2px; }
 .w-full { width: 100%; }
-
-/* ===== 工具栏：筛选左、操作右 ===== */
-.users-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 4px 20px 14px;
-  border-bottom: 1px solid var(--au-border);
-}
-.users-toolbar .fb-grow { flex: 1 1 auto; min-width: 0; }
-
-/* ===== 列表单元格 ===== */
-.user-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.user-link {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--au-text);
-  font-weight: 600;
-  font-size: var(--ax-fs-caption);
-  cursor: pointer;
-  border-radius: var(--au-r-sm);
-}
-.user-link:hover { color: var(--au-primary); }
-.user-link:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
-.user-sub { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
-
-.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-
-/* ===== 详情抽屉 ===== */
-.detail-body { min-height: 260px; }
-
-.detail-hero { display: flex; gap: 14px; align-items: center; margin-bottom: 16px; }
-
-.hero-avatar {
-  width: 52px;
-  height: 52px;
-  border-radius: var(--au-r-md);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* ax 口径：标题一律无衬线（--au-font-serif 已由 ax-admin.css 重映射为无衬线栈） */
-  font-size: var(--ax-fs-h3);
-  font-weight: 700;
-  color: var(--au-primary);
-  background: var(--au-primary-soft);
-  border: 1px solid var(--au-primary-border);
-  flex-shrink: 0;
-}
-
-.hero-main { min-width: 0; }
-.hero-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--ax-fs-title); font-weight: 600; color: var(--au-text); }
-.hero-sub { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin-top: 3px; word-break: break-all; }
-
-.detail-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-  margin-bottom: 14px;
-}
-/* 会员格的值是套餐名（文字）：字号收一档，避免长名字换三行 */
-.text-tile :deep(.au-stat__value) { font-size: var(--ax-fs-lead); }
-
-.detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.detail-actions .el-button { margin-left: 0; }
-.detail-tabs { margin-top: 6px; }
-
-.mini-summary { font-size: var(--ax-fs-aux-sm); color: var(--au-text-2); margin-bottom: 10px; }
-.ok { color: var(--au-success); }
-.bad { color: var(--au-danger); }
-
-.line-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--au-border);
-  font-size: var(--ax-fs-aux);
-  color: var(--au-text);
-}
-.line-row:last-child { border-bottom: none; }
-.line-tag { flex-shrink: 0; }
-.line-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.line-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
-.line-date { font-size: var(--ax-fs-micro); color: var(--au-text-3); flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); }
 
-.dialog-user { font-weight: 600; color: var(--au-text); }
-.dialog-hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); line-height: 1.6; }
-.dialog-hint.warn { color: var(--au-warning); }
-.range-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; }
-.range-num { width: 120px; }
-.range-sep { color: var(--au-text-3); }
-
-/* ===== 授权资源卡片（Phase 4）===== */
-.tab-label { display: inline-flex; align-items: center; gap: 4px; }
-.grant-skeleton { display: flex; flex-direction: column; gap: 10px; }
-.sk-row { height: 56px; border-radius: var(--au-r-md); }
-.sk-card { height: 160px; border-radius: var(--au-r-md); }
-
-.grant-summary {
-  display: grid;
-  /* 104px 下限：620px 抽屉里一行放得下 5 项，手机上一行 3 项自动换行 */
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.gs-item {
-  /* 设计稿口径 · 实色平面：抽屉内卡片，实色面 + 1px 线 + 13px 圆角 */
-  background: var(--au-surface-2);
-  border: 1px solid var(--au-border);
-  border-radius: var(--au-r-lg);
-  padding: 8px 10px;
-}
-.gs-item.is-warn { border-color: var(--au-warning-border); }
-.gs-item.is-warn .gs-value { color: var(--au-warning); }
-
-.gs-label { display: block; font-size: var(--ax-fs-micro); color: var(--au-text-3); }
-.gs-value { display: block; margin-top: 2px; font-size: var(--ax-fs-caption); font-weight: 600; color: var(--au-text); }
-.gs-value em { font-style: normal; margin-left: 4px; font-size: var(--ax-fs-micro); font-weight: 400; color: var(--au-text-2); }
-
-.grant-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
-}
-
-.grant-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 12px;
-  /* 设计稿口径 · 实色平面：抽屉内卡片，实色面 + 1px 线 + 13px 圆角 */
-  background: var(--au-surface-2);
-  border: 1px solid var(--au-border);
-  border-radius: var(--au-r-lg);
-}
-
-/* 状态色只落在标题行的点上，卡片本体不染色 */
-.grant-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.grant-name { font-size: var(--ax-fs-caption); font-weight: 600; color: var(--au-text); }
-
+/* 授权状态点（只在点上染色，卡片本体不染） */
 .grant-dot {
   width: 7px;
   height: 7px;
@@ -1567,84 +1211,196 @@ function fmtCount(n: number | null | undefined): string {
   flex-shrink: 0;
   background: var(--au-text-4);
 }
-.grant-dot.ok { background: var(--au-success); }
-.grant-dot.warn { background: var(--au-warning); }
+.grant-dot.ok { background: var(--bx-mint); }
+.grant-dot.warn { background: var(--bx-amber); }
 
-.grant-reason {
-  margin: 0;
-  font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* ===== 右列面板（2026-12-16：概览 / 会员 / 订单与设备 / 安全） ===== */
+.deck-title { font-size: var(--ax-fs-caption); font-weight: 800; letter-spacing: -0.01em; }
 
-.grant-caps { display: flex; flex-wrap: wrap; gap: 5px; }
-.cap {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 7px;
-  border-radius: var(--au-r-full);
-  border: 1px solid transparent;
-  font-size: var(--ax-fs-micro);
-  font-weight: 500;
-}
-.cap.on { background: var(--au-success-soft); color: var(--au-success); border-color: var(--au-success-border); }
-.cap.off { background: var(--au-violet-soft); color: var(--au-text-3); border-color: var(--au-border); }
-
-.grant-metrics {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-top: 2px;
-}
-.grant-metric { display: flex; flex-direction: column; gap: 1px; }
-.grant-metric b {
-  font-size: var(--ax-fs-lead);
-  font-weight: 600;
-  color: var(--au-text);
-  font-variant-numeric: tabular-nums;
-}
-.grant-metric b em { font-style: normal; font-size: var(--ax-fs-micro); font-weight: 400; color: var(--au-text-3); }
-.grant-metric span { font-size: var(--ax-fs-micro); color: var(--au-text-3); }
-
-.grant-note {
+/* 分页胶囊：与中心标签条同一枚形状，四个分页一排放下 */
+.deck-tabs {
   display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  margin: 0;
+  gap: 3px;
+  margin-top: 12px;
+  padding: 3px;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: var(--bx-surface);
+}
+.deck-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--bx-text-3);
+  font-family: inherit;
+  font-size: var(--ax-fs-micro);
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+.deck-tab:hover { color: var(--bx-text-1); }
+.deck-tab.on { background: var(--bx-butter); color: var(--bx-butter-ink); }
+.deck-tab:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
+.deck-pane { margin-top: 10px; }
+
+/* 当前会员：一块实心小卡，套餐名与到期日一眼可见 */
+.deck-member {
+  padding: 13px 14px;
+  border: 1px solid var(--bx-line);
+  border-radius: 16px;
+  background: var(--bx-card);
+}
+.deck-member-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--bx-text-3);
+  font-size: var(--ax-fs-micro);
+  font-weight: 700;
+}
+.deck-member-plan {
+  margin-top: 6px;
+  font-size: var(--ax-fs-title);
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  color: var(--bx-text-1);
+}
+.deck-member-sub {
+  margin-top: 3px;
+  color: var(--bx-text-3);
   font-size: var(--ax-fs-micro);
   line-height: 1.5;
-  color: var(--au-text-2);
+  font-variant-numeric: tabular-nums;
 }
-.grant-note svg { margin-top: 2px; flex-shrink: 0; }
-.grant-note.muted { color: var(--au-text-3); }
+.deck-member-acts { display: flex; gap: 8px; margin-top: 11px; }
+.deck-member-acts .bx-btn { flex: 1; justify-content: center; }
 
-.grant-scope {
-  margin: 10px 0 0;
+/* 就地展开的表单卡：面板里长出来的表单，不再弹遮罩 */
+.deck-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--au-primary-border);
+  border-radius: 16px;
+  background: var(--au-primary-soft);
+}
+.deck-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--bx-text-1);
+}
+.deck-form-x {
+  padding: 2px 8px;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: var(--bx-card);
+  color: var(--bx-text-3);
+  font-family: inherit;
   font-size: var(--ax-fs-micro);
-  line-height: 1.6;
-  color: var(--au-text-3);
+  cursor: pointer;
 }
+.deck-form-x:hover { color: var(--bx-text-1); }
+.deck-field { display: flex; flex-direction: column; gap: 5px; }
+.deck-field > span { color: var(--bx-text-3); font-size: var(--ax-fs-micro); font-weight: 650; }
+.deck-field-static {
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: var(--bx-card);
+  font-size: var(--ax-fs-aux-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--bx-text-1);
+}
+.deck-form-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 
-/* flush 卡片里的手机卡片列表：DataTable 本身不留边距，这里补回左右内距 */
-.users-page :deep(.dt-cards) { padding: 0 12px 12px; }
+/* 面板里的一行记录：主线 + 右侧状态 */
+.deck-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--bx-line-soft);
+  font-size: var(--ax-fs-aux-sm);
+  color: var(--bx-text-1);
+}
+.deck-line:last-child { border-bottom: 0; }
+.deck-line-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-weight: 650; }
+.deck-line-sub { color: var(--bx-text-3); font-size: var(--ax-fs-micro); font-weight: 500; font-variant-numeric: tabular-nums; }
+.deck-line-side { color: var(--bx-text-3); font-size: var(--ax-fs-micro); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.deck-amount { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--bx-text-1); flex-shrink: 0; }
+.deck-note { margin: 8px 0 0; color: var(--bx-text-3); font-size: var(--ax-fs-micro); line-height: 1.6; }
+.deck-note.is-warn { color: var(--bx-amber); }
 
-/* 弹窗里的行内提示 */
-.au-hint {
+/* 授权汇总：一个服一行，状态点在左、口径在右 */
+.deck-grants { display: flex; flex-direction: column; gap: 8px; }
+.deck-grant {
+  padding: 9px 11px;
+  border: 1px solid var(--bx-line);
+  border-radius: 13px;
+  background: var(--bx-card);
+}
+.deck-grant-head { display: flex; align-items: center; gap: 7px; font-size: var(--ax-fs-aux-sm); }
+.deck-grant-head b { font-weight: 700; color: var(--bx-text-1); }
+.deck-grant-head .bx-pill { margin-left: auto; }
+.deck-grant-meta { margin-top: 3px; color: var(--bx-text-3); font-size: var(--ax-fs-micro); }
+
+/* 设备行：两块操作按钮在窄列里铺一半 */
+.deck-devices { display: flex; flex-direction: column; gap: 8px; }
+.deck-device {
+  padding: 10px 11px;
+  border: 1px solid var(--bx-line);
+  border-radius: 13px;
+  background: var(--bx-card);
+}
+.deck-device-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--ax-fs-aux-sm); }
+.deck-device-head b { font-weight: 700; color: var(--bx-text-1); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deck-device-meta { margin-top: 3px; color: var(--bx-text-3); font-size: var(--ax-fs-micro); }
+.deck-device-acts { display: flex; gap: 6px; margin-top: 8px; }
+.deck-device-acts .bx-btn { flex: 1; justify-content: center; padding: 5px 10px; }
+
+.deck-refresh {
   margin-left: 8px;
-  color: var(--au-text-2);
+  padding: 1px 8px;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: var(--bx-card);
+  color: var(--bx-text-3);
+  font-family: inherit;
+  font-size: var(--ax-fs-micro);
+  cursor: pointer;
+}
+.deck-refresh:hover { color: var(--bx-text-1); }
+.deck-refresh:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 面板里的按钮补齐两种语气（全局只有 .bx-btn / .bx-btn--primary） */
+.bx-btn.is-danger { border-color: rgba(251, 113, 133, 0.28); color: var(--bx-coral); }
+.bx-btn.is-danger:hover { color: var(--bx-coral); border-color: rgba(251, 113, 133, 0.5); }
+
+.bx-deck-empty kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-2);
+  font-family: inherit;
+  font-size: var(--ax-fs-micro);
+  font-weight: 700;
 }
 
-@media (max-width: 768px) {
-  .users-toolbar { padding: 2px 16px 12px; }
-  .pager { justify-content: center; }
-  .detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .grant-metric b { font-size: var(--ax-fs-caption); }
-  .grant-reason { white-space: normal; }
-  .line-row { flex-wrap: wrap; row-gap: 2px; }
-  .line-desc { flex: 1 1 60%; }
-  .line-date { flex: 1 1 100%; }
+@media (max-width: 1024px) {
+  /* 面板在手机上变成整宽一列：标题、分页、内容都铺满 */
+  .deck-tabs { overflow-x: auto; }
 }
 </style>

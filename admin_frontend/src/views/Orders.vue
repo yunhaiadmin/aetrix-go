@@ -9,30 +9,27 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
-import {
-  RefreshCw, CircleCheck, Wallet, Ban, Undo2, ReceiptText, Clock3,
-  UserPlus, AlertTriangle,
-} from 'lucide-vue-next'
-import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
+import { RefreshCw, Wallet, Clock3, UserPlus, AlertTriangle } from 'lucide-vue-next'
+import { EmptyState, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import { useQueryFilter } from '@/composables/useQueryFilter'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { useRowKeys } from '@/composables/useRowKeys'
 import { runBulkOperation, bulkSummaryText, BULK_LIMIT } from '@/utils/runBulkOperation'
 import type { RowKey } from '@/composables/useTableSelection'
 
 /** 手机卡片：商品名为标题，金额/状态/用户/时间做键值行，订单号收进详情（太长会撑满一行） */
 const columns: DataColumn[] = [
   { key: 'item_name', label: '商品', minWidth: 170, mobile: 'title' },
-  { key: 'order_id', label: '订单号', width: 220, mobile: 'hide' },
-  { key: 'kind', label: '类型', width: 90 },
+  { key: 'order_id', label: '订单号', width: 200, mobile: 'hide' },
+  // 类型 / 支付方式收进右列详情：表格只留一眼要判断的列（2026-12-16 列密度收一档）
   { key: 'amount', label: '金额', width: 110 },
-  { key: 'username', label: '用户', width: 120 },
+  { key: 'username', label: '用户', width: 110 },
   { key: 'status', label: '状态', width: 96 },
-  { key: 'payment_method', label: '支付方式', width: 110, mobile: 'hide' },
-  { key: 'created_at', label: '创建时间', width: 160 },
+  { key: 'created_at', label: '创建时间', width: 150 },
   // 补单 / 关单 / 退款收进订单详情弹窗：行里只留一个入口（状态不同则可用动作不同）
   { key: 'actions', label: '操作', width: 100, fixed: 'right', align: 'right' },
 ]
@@ -352,24 +349,50 @@ async function loadRecords() {
   }
 }
 
-// ==================== 订单详情弹窗（v2.29.0） ====================
-// 以前行尾直接摆着「补单 / 关闭」两个按钮，点下去只有一句确认框；现在一个「详情」入口，
-// 弹窗里先看全订单（订单号 / 用户 / 金额 / 支付方式 / 创建与支付时间），再决定怎么处理。
-const detail = ref({ visible: false, row: null as OrderRow | null })
+// ==================== 订单详情（右列常驻面板，2026-12-16） ====================
+// 椭圆详情弹窗退场：点一行就在右侧面板里看全订单（订单号 / 用户 / 金额 / 支付方式 /
+// 创建与支付时间）并就地处理。J / K 上下切行，Esc 取消选中，与用户页同一套手。
+const selectedOrder = ref<OrderRow | null>(null)
 
-function openDetail(row: OrderRow) {
-  detail.value = { visible: true, row }
+/** 点行 / 按键选中：只切面板，不弹任何遮罩 */
+function pickOrder(row: OrderRow) {
+  selectedOrder.value = row
 }
 
-/** 动作后刷新订单与退款记录，并把弹窗里的订单换成最新快照 */
+/** 选中这一笔的退款 / 关单记录（面板底部只显示与它相关的几条） */
+const selectedOrderRecords = computed(() =>
+  selectedOrder.value ? records.value.filter((r) => r.order_id === selectedOrder.value?.order_id) : [],
+)
+
+/** 状态胶囊的语气：待支付琥珀、已支付薄荷、退款珊瑚、关闭灰 */
+function statusPill(status: string): string {
+  if (status === 'pending') return 'is-butter'
+  if (status === 'paid') return 'is-mint'
+  if (status === 'refunded') return 'is-coral'
+  return 'is-mute'
+}
+
+/** J / K 键盘切行：与用户页 / 工单页同款（打字时不抢键、弹层开着也不拦） */
+useRowKeys({
+  count: () => orders.value.length,
+  pick: (i) => {
+    const row = orders.value[i]
+    if (row) pickOrder(row)
+  },
+  cancel: () => {
+    selectedOrder.value = null
+  },
+})
+
+/** 动作后刷新订单与退款记录，并把面板里的订单换成最新快照 */
 async function afterAction(orderId: string) {
   await Promise.all([load(), loadRecords(), loadStats()])
   const fresh = orders.value.find((o) => o.order_id === orderId)
   if (fresh) {
-    detail.value.row = fresh
+    selectedOrder.value = fresh
   } else {
-    // 当前筛选下已不包含它（例如只看待支付时补了单）：关掉并说明
-    detail.value.visible = false
+    // 当前筛选下已不包含它（例如只看待支付时补了单）：取消选中并说明
+    selectedOrder.value = null
     ElMessage.info('已完成，该订单不再符合当前筛选条件')
   }
 }
@@ -414,12 +437,6 @@ function openRefund(row: OrderRow) {
   refundDialog.value = {
     visible: true, row, reason: '', revoke: true, allowNegative: false, reverseRebate: true,
   }
-}
-
-/** 从详情弹窗进退款：先关详情，避免两个弹窗叠在一起 */
-function refundFromDetail(row: OrderRow) {
-  detail.value.visible = false
-  openRefund(row)
 }
 
 async function submitRefund() {
@@ -485,36 +502,47 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="admin-page orders-page">
-    <PageHeader
-      eyebrow="商业与运营"
-      title="订单"
-      description="充值 / 订阅订单、营收统计与人工补单。点「处理 / 详情」补单、关单或退款。"
-    >
-      <template #actions>
-        <el-button :icon="RefreshCw" :loading="loading" @click="refreshAll">刷新</el-button>
-      </template>
-    </PageHeader>
+  <div class="bx-split bx-split--wide">
+    <section class="bx-main" aria-label="全部订单">
+      <div class="bx-pagehead">
+        <div>
+          <h1 class="bx-h1">商业与运营 · 订单</h1>
+          <p class="bx-sub">
+            共 {{ total }} 笔订单 · 充值 / 订阅订单、营收统计与人工补单
+            <span class="bx-kbd-hint"><kbd>J</kbd><kbd>K</kbd> 切行 · 点行在右侧处理</span>
+          </p>
+        </div>
+        <div class="bx-head-actions">
+          <button type="button" class="bx-btn" :disabled="loading" @click="refreshAll">
+            <RefreshCw />刷新
+          </button>
+          <button
+            type="button"
+            class="bx-btn bx-btn--primary"
+            :disabled="!selection.selectedCount.value || bulkBusy"
+            @click="openBatchRefund"
+          >
+            + 批量退款<template v-if="selection.selectedCount.value"> · {{ selection.selectedCount.value }}</template>
+          </button>
+        </div>
+      </div>
 
-    <!-- 经济总览：数字走正文色，只有「待支付 > 0」染警示；累计营收是全页唯一的主色数字 -->
-    <section v-if="stats" class="stat-row" aria-label="经济总览">
-      <StatTile label="累计营收" :value="stats.orders.revenue.toFixed(2)" suffix="$" :icon="Wallet" tone="accent" />
-      <StatTile
-        label="待支付订单"
-        :value="stats.orders.pending"
-        :icon="Clock3"
-        :tone="stats.orders.pending > 0 ? 'warn' : 'plain'"
-        :to="stats.orders.pending > 0 ? '/orders?status=pending' : undefined"
-        :hint="stats.orders.pending > 0 ? '点开只看待支付' : '没有待处理的'"
-      />
-      <StatTile label="邀请总数" :value="stats.invitations" :icon="UserPlus" to="/invitations" />
-    </section>
+      <!-- 经济总览：累计营收是主 KPI（暖黄油），待支付 > 0 才染警示 -->
+      <section v-if="stats" class="au-stat-row" aria-label="经济总览">
+        <StatTile label="累计营收" :value="stats.orders.revenue.toFixed(2)" suffix="$" :icon="Wallet" tone="accent" />
+        <StatTile
+          label="待支付订单"
+          :value="stats.orders.pending"
+          :icon="Clock3"
+          :tone="stats.orders.pending > 0 ? 'warn' : 'plain'"
+          :to="stats.orders.pending > 0 ? '/orders?status=pending' : undefined"
+          :hint="stats.orders.pending > 0 ? '点开只看待支付' : '没有待处理的'"
+        />
+        <StatTile label="邀请总数" :value="stats.invitations" :icon="UserPlus" to="/invitations" />
+      </section>
 
-    <!-- 订单表：筛选在左、查询在右；桌面表格 / 手机卡片；分页在卡片底栏 -->
-    <SectionCard title="全部订单" :icon="ReceiptText" :meta="total ? `共 ${total} 条` : ''" flush>
-      <div class="view-toolbar">
+      <div class="bx-filterbar">
         <FilterBar
-          class="fb-grow"
           :search="{
             value: search,
             placeholder: '搜索订单号 / 用户名',
@@ -533,89 +561,159 @@ onMounted(() => {
         />
       </div>
 
-      <EmptyState
-        v-if="loadError && !orders.length"
-        :icon="AlertTriangle"
-        title="订单加载失败"
-        :description="loadError"
-      >
-        <template #actions><el-button :loading="loading" @click="load">重试</el-button></template>
-      </EmptyState>
+      <div class="bx-tablecard">
+        <div v-if="selectedKeys.length" class="bx-bulkbar">
+          <span>已选 {{ selectedKeys.length }} 笔</span>
+          <button type="button" class="bx-btn" :disabled="bulkBusy" @click="bulkMarkPaid">批量标记已支付</button>
+          <button type="button" class="bx-btn" :disabled="bulkBusy" @click="openBatchRefund">批量退款</button>
+          <button type="button" class="bx-btn" style="margin-left: auto" @click="selection.clear()">取消选择</button>
+        </div>
 
-      <DataTable
-        v-else
-        class="flush-table"
-        :rows="orders"
-        :columns="columns"
-        :loading="loading"
-        row-key="order_id"
-        selectable
-        v-model:selectedKeys="selectedKeys"
-        empty="暂无订单"
-        empty-description="用户充值或订阅后，订单会出现在这里。"
-        :has-active-filters="hasFilter"
-        :pagination="{ total, page, pageSize }"
-        @page-change="(p: number) => { page = p; load() }"
-        @clear-filters="resetFilters"
-      >
-        <template #bulk-bar>
-          <el-button type="success" plain size="small" :loading="bulkBusy" @click="bulkMarkPaid">批量标记已支付</el-button>
-          <el-button type="danger" plain size="small" :loading="bulkBusy" @click="openBatchRefund">批量退款</el-button>
-        </template>
-        <template #cell-item_name="{ row }">{{ row.item_name }}</template>
+        <EmptyState
+          v-if="loadError && !orders.length"
+          :icon="AlertTriangle"
+          title="订单加载失败"
+          :description="loadError"
+        >
+          <template #actions><el-button :loading="loading" @click="load">重试</el-button></template>
+        </EmptyState>
 
-        <template #cell-order_id="{ row }">
-          <span class="mono">{{ row.order_id }}</span>
-        </template>
+        <DataTable
+          v-else
+          :rows="orders"
+          :columns="columns"
+          :loading="loading"
+          row-key="order_id"
+          selectable
+          v-model:selectedKeys="selectedKeys"
+          clickable
+          :active-key="selectedOrder?.order_id ?? null"
+          empty="暂无订单"
+          empty-description="用户充值或订阅后，订单会出现在这里。"
+          :has-active-filters="hasFilter"
+          :pagination="{ total, page, pageSize }"
+          @page-change="(p: number) => { page = p; load() }"
+          @row-click="pickOrder"
+          @clear-filters="resetFilters"
+        >
+          <template #bulk-bar>
+            <el-button type="success" plain size="small" :loading="bulkBusy" @click="bulkMarkPaid">批量标记已支付</el-button>
+            <el-button type="danger" plain size="small" :loading="bulkBusy" @click="openBatchRefund">批量退款</el-button>
+          </template>
+          <template #cell-item_name="{ row }">{{ row.item_name }}</template>
 
-        <template #cell-kind>
-          <el-tag type="primary" size="small">订阅</el-tag>
-        </template>
+          <template #cell-order_id="{ row }">
+            <span class="mono">{{ row.order_id }}</span>
+          </template>
 
-        <template #cell-amount="{ row }">
-          <span class="amount">$ {{ Number(row.amount).toFixed(2) }}</span>
-        </template>
+          <template #cell-amount="{ row }">
+            <span class="amount">$ {{ Number(row.amount).toFixed(2) }}</span>
+          </template>
 
-        <template #cell-username="{ row }">{{ row.username }}</template>
+          <template #cell-username="{ row }">{{ row.username }}</template>
 
-        <template #cell-status="{ row }">
-          <el-tag :type="statusType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
-        </template>
+          <template #cell-status="{ row }">
+            <el-tag :type="statusType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
+          </template>
 
-        <template #cell-payment_method="{ row }">{{ row.payment_method || '—' }}</template>
+          <template #cell-created_at="{ row }">{{ fmtTime(row.created_at) }}</template>
 
-        <template #cell-created_at="{ row }">{{ fmtTime(row.created_at) }}</template>
+          <template #cell-actions="{ row }">
+            <el-button size="small" :type="row.status === 'pending' ? 'primary' : 'default'" plain @click.stop="pickOrder(row)">
+              {{ row.status === 'pending' ? '处理' : '详情' }}
+            </el-button>
+          </template>
+        </DataTable>
+      </div>
 
-        <template #cell-actions="{ row }">
-          <!-- 一个入口：补单 / 关单 / 退款 都在详情弹窗里（原来这行是两个动作按钮） -->
-          <el-button size="small" :type="row.status === 'pending' ? 'primary' : 'default'" plain @click="openDetail(row)">
-            {{ row.status === 'pending' ? '处理' : '详情' }}
-          </el-button>
-        </template>
+      <!-- 退款 / 关单记录：订单表只有状态标签，说不清「为什么退的」 -->
+      <section v-if="records.length" class="orders-records" aria-label="最近的退款与关单">
+        <div class="orders-records-head">
+          <span>最近的退款 / 关单</span>
+          <em>原因会同时写进操作审计</em>
+        </div>
+        <ul class="records">
+          <li v-for="r in records" :key="r.order_id + r.status" class="record">
+            <span class="mono record-id">{{ r.order_id }}</span>
+            <span class="au-badge" :class="r.status === 'refunded' ? 'au-badge-rose' : 'au-badge-muted'">
+              {{ r.status === 'refunded' ? '已退款' : '已关闭' }}
+            </span>
+            <span class="record-user">{{ r.username }}</span>
+            <span class="record-reason">{{ r.reason || '（未填原因）' }}</span>
+            <span class="record-time">{{ fmtTime(r.at) }}</span>
+          </li>
+        </ul>
+      </section>
+    </section>
 
-      </DataTable>
-    </SectionCard>
+    <!-- 右列：订单详情与就地处理（补单 / 关单 / 退款都在这里发起） -->
+    <aside class="bx-deck" aria-label="订单详情">
+      <div class="bx-insp-head">
+        <span class="deck-title">订单详情</span>
+        <span v-if="selectedOrder" class="bx-pill is-indigo">{{ statusText(selectedOrder.status) }}</span>
+      </div>
 
-    <!-- 退款 / 关单记录：订单表只有状态标签，说不清「为什么退的」 -->
-    <SectionCard
-      v-if="records.length"
-      title="最近的退款 / 关单"
-      :icon="Undo2"
-      meta="原因会同时写进操作审计"
-      flush
-    >
-      <ul class="records">
-        <li v-for="r in records" :key="r.order_id + r.status" class="record">
-          <span class="mono record-id">{{ r.order_id }}</span>
-          <span class="au-badge" :class="r.status === 'refunded' ? 'au-badge-rose' : 'au-badge-muted'">
-            {{ r.status === 'refunded' ? '已退款' : '已关闭' }}
-          </span>
-          <span class="record-user">{{ r.username }}</span>
-          <span class="record-reason">{{ r.reason || '（未填原因）' }}</span>
-          <span class="record-time">{{ fmtTime(r.at) }}</span>
-        </li>
-      </ul>
-    </SectionCard>
+      <div v-if="!selectedOrder" class="bx-deck-empty">
+        点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示订单全貌与可执行的动作。
+      </div>
+
+      <template v-else>
+        <div class="od-card">
+          <div class="od-top">
+            <span class="od-amount">$ {{ Number(selectedOrder.amount).toFixed(2) }}</span>
+            <span class="bx-pill" :class="statusPill(selectedOrder.status)">{{ statusText(selectedOrder.status) }}</span>
+          </div>
+          <div class="od-item">{{ selectedOrder.item_name }}</div>
+          <div class="od-id mono">{{ selectedOrder.order_id }}</div>
+        </div>
+
+        <div class="bx-kv">
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">用户</div>
+            <div class="bx-kv-v">{{ selectedOrder.username }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">支付方式</div>
+            <div class="bx-kv-v">{{ selectedOrder.payment_method || '—' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">创建时间</div>
+            <div class="bx-kv-v">{{ fmtTime(selectedOrder.created_at) }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">支付时间</div>
+            <div class="bx-kv-v">{{ selectedOrder.paid_at ? fmtTime(selectedOrder.paid_at) : '未支付' }}</div>
+          </div>
+        </div>
+
+        <p class="deck-note">
+          <template v-if="selectedOrder.status === 'pending'">
+            补单用于线下收款或支付回调丢失（会按订单内容直接履约）；关闭则作废订单，用户不会收到通知。
+          </template>
+          <template v-else-if="selectedOrder.status === 'paid'">
+            退款会按账本回滚权益（可逐项勾选），原因会写进操作审计与退款记录。
+          </template>
+          <template v-else>该订单已{{ statusText(selectedOrder.status) }}，无可执行的动作。</template>
+        </p>
+
+        <div v-if="selectedOrder.status === 'pending'" class="deck-acts">
+          <button type="button" class="bx-btn bx-btn--primary" @click="handleMarkPaid(selectedOrder)">人工补单</button>
+          <button type="button" class="bx-btn is-danger" @click="handleClose(selectedOrder)">关闭订单</button>
+        </div>
+        <div v-else-if="selectedOrder.status === 'paid'" class="deck-acts">
+          <button type="button" class="bx-btn is-danger" @click="openRefund(selectedOrder)">退这笔款</button>
+        </div>
+
+        <div class="bx-deck-sub">这一笔的退款记录</div>
+        <div v-if="!selectedOrderRecords.length" class="bx-mini-record">
+          <b>没有退款 / 关单记录</b><div>正常完成的订单不会出现在这里</div>
+        </div>
+        <div v-for="r in selectedOrderRecords" :key="r.order_id + r.status" class="bx-mini-record">
+          <b>{{ r.status === 'refunded' ? '已退款' : '已关闭' }}</b>
+          <div>{{ r.reason || '（未填原因）' }} · {{ fmtTime(r.at) }}</div>
+        </div>
+      </template>
+    </aside>
 
     <!-- 退款：默认回滚权益，余额不够时可显式允许扣成负数 -->
     <el-dialog v-model="refundDialog.visible" title="订单退款" width="min(480px, 92vw)">
@@ -690,118 +788,35 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <!--
-      订单详情（弹窗）：订单号 / 用户 / 金额 / 支付方式 / 创建与支付时间全在这里，
-      可用的处理动作随状态变化（待支付：补单或关单；已支付：退款），退款仍走专门的退款弹窗
-      （勾选项多，放在同一层会看不清）。
-    -->
-    <el-dialog v-model="detail.visible" title="订单详情" width="min(520px, 92vw)">
-      <div v-if="detail.row" class="od-body">
-        <div class="od-head">
-          <el-tag :type="statusType(detail.row.status)" size="small">
-            {{ statusText(detail.row.status) }}
-          </el-tag>
-          <span class="od-amount">$ {{ Number(detail.row.amount).toFixed(2) }}</span>
-        </div>
-
-        <div class="kv-list">
-          <div class="kv-row"><span class="kv-key">订单号</span><span class="kv-value mono">{{ detail.row.order_id }}</span></div>
-          <div class="kv-row"><span class="kv-key">商品</span><span class="kv-value">{{ detail.row.item_name }}</span></div>
-          <div class="kv-row"><span class="kv-key">类型</span>
-            <span class="kv-value">订阅</span>
-          </div>
-          <div class="kv-row"><span class="kv-key">用户</span><span class="kv-value">{{ detail.row.username }}</span></div>
-          <div class="kv-row"><span class="kv-key">支付方式</span>
-            <span class="kv-value">{{ detail.row.payment_method || '—' }}</span>
-          </div>
-          <div class="kv-row"><span class="kv-key">创建时间</span><span class="kv-value">{{ fmtTime(detail.row.created_at) }}</span></div>
-          <div class="kv-row"><span class="kv-key">支付时间</span>
-            <span class="kv-value">{{ detail.row.paid_at ? fmtTime(detail.row.paid_at) : '未支付' }}</span>
-          </div>
-        </div>
-
-        <p class="od-hint">
-          <template v-if="detail.row.status === 'pending'">
-            补单用于线下收款或支付回调丢失（会按订单内容直接履约）；关闭则作废订单，用户不会收到通知。
-          </template>
-          <template v-else-if="detail.row.status === 'paid'">
-            退款会按账本回滚权益（可逐项勾选），原因会写进操作审计与下面的退款记录。
-          </template>
-          <template v-else>该订单已{{ statusText(detail.row.status) }}，无可执行的动作。</template>
-        </p>
-      </div>
-
-      <template #footer>
-        <el-button @click="detail.visible = false">关闭</el-button>
-        <template v-if="detail.row?.status === 'pending'">
-          <el-button @click="detail.row && handleClose(detail.row)">
-            <Ban :size="13" style="margin-right: 4px" />关闭订单
-          </el-button>
-          <el-button type="success" plain @click="detail.row && handleMarkPaid(detail.row)">
-            <CircleCheck :size="13" style="margin-right: 4px" />人工补单
-          </el-button>
-        </template>
-        <el-button
-          v-else-if="detail.row?.status === 'paid'"
-          type="danger"
-          plain
-          @click="detail.row && refundFromDetail(detail.row)"
-        >
-          <Undo2 :size="13" style="margin-right: 4px" />退款
-        </el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
 <style scoped>
-/* ---------- 总览瓦片 ---------- */
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
-
-/* ---------- 工具条：筛选在左、动作在右 ---------- */
-.view-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
-  flex-wrap: wrap;
-  padding: 4px 20px 14px;
-  border-bottom: 1px solid var(--au-border);
-}
-
-.view-toolbar .fb-grow { flex: 1 1 auto; min-width: 0; }
-
-/* flush 卡片里的表格 / 手机卡片：表格贴边，手机卡片留出边距 */
-.flush-table :deep(.dt-cards) { padding: 12px 12px 8px; }
-.card-pager { display: flex; justify-content: flex-end; flex-wrap: wrap; row-gap: 8px; }
-
-.amount { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--au-text); }
-.dialog-order { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.dialog-order em { font-style: normal; font-size: var(--ax-fs-aux-sm); }
-.opt-hint { margin: 2px 0 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); line-height: 1.5; }
-
-/* ---------- 订单详情弹窗：详情用全局 .kv-list，只补金额行与说明 ---------- */
-.od-body { display: flex; flex-direction: column; gap: 12px; }
-.od-body .kv-row .kv-value { text-align: left; }
-.od-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.od-amount { font-size: var(--ax-fs-title); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--au-text); }
-.od-hint {
-  margin: 0;
-  padding: 10px 12px;
-  font-size: var(--ax-fs-aux-sm);
-  line-height: 1.7;
-  color: var(--au-text-3);
-  /* 设计稿口径 · 实色平面（弹窗内提示块，弹窗本体仍实色） */
-  background: var(--au-surface-2);
-  border: 1px solid var(--au-border);
-  border-radius: var(--au-r-md);
-}
+.mono { font-family: var(--font-mono); }
 
 /* ---------- 退款 / 关单记录：贴边列表，发丝线分行 ---------- */
+.orders-records {
+  border: 1px solid var(--bx-line);
+  border-radius: 22px;
+  background: var(--bx-card);
+  overflow: hidden;
+}
+.orders-records-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 20px 11px;
+  border-bottom: 1px solid var(--bx-line);
+  font-size: var(--ax-fs-caption);
+  font-weight: 750;
+  color: var(--bx-text-1);
+}
+.orders-records-head em {
+  color: var(--bx-text-3);
+  font-size: var(--ax-fs-micro);
+  font-style: normal;
+  font-weight: 500;
+}
 .records { list-style: none; margin: 0; padding: 0; }
 .record {
   display: flex;
@@ -810,18 +825,56 @@ onMounted(() => {
   flex-wrap: wrap;
   padding: 10px 20px;
   font-size: var(--ax-fs-aux-sm);
-  color: var(--au-text-2);
+  color: var(--bx-text-2);
 }
-.record + .record { border-top: 1px solid var(--au-border); }
-.record-id { color: var(--au-text); }
-.record-user { color: var(--au-text-3); }
+.record + .record { border-top: 1px solid var(--bx-line-soft); }
+.record-id { color: var(--bx-text-1); }
+.record-user { color: var(--bx-text-3); }
 .record-reason { flex: 1 1 160px; min-width: 120px; }
-.record-time { font-variant-numeric: tabular-nums; color: var(--au-text-4); }
-.record-actions { margin-left: auto; display: inline-flex; gap: 2px; }
+.record-time { font-variant-numeric: tabular-nums; color: var(--bx-text-3); }
+
+/* ---------- 右侧订单面板 ---------- */
+
+.od-card {
+  margin-top: 12px;
+  padding: 15px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
+}
+.od-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.od-amount {
+  font-size: var(--ax-fs-h3);
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--bx-text-1);
+}
+.od-item { margin-top: 8px; font-size: var(--ax-fs-aux); font-weight: 700; color: var(--bx-text-1); }
+.od-id { margin-top: 2px; font-size: var(--ax-fs-micro); color: var(--bx-text-3); word-break: break-all; }
+
+
+
+.deck-note {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bx-fill);
+  font-size: var(--ax-fs-micro);
+  line-height: 1.7;
+  color: var(--bx-text-3);
+}
+
+/* 退款 / 批量退款对话框里的行内提示 */
+.dialog-order { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dialog-order em { font-style: normal; font-size: var(--ax-fs-aux-sm); }
+.opt-hint { margin: 2px 0 0; font-size: var(--ax-fs-aux-sm); color: var(--bx-text-3); line-height: 1.5; }
+.muted { color: var(--bx-text-3); }
+
+/* flush 卡片里的手机卡片列表：DataTable 本身不留边距，这里补回左右内距 */
+.orders-page :deep(.dt-cards) { padding: 12px 12px 8px; }
 
 @media (max-width: 768px) {
-  .view-toolbar { padding: 2px 16px 12px; }
-  .card-pager { justify-content: center; }
   .record { padding: 10px 16px; }
 }
 </style>

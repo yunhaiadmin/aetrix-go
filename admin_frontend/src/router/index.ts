@@ -31,13 +31,13 @@ const routes: RouteRecordRaw[] = [
       { path: 'users', name: 'Users', component: () => import('@/views/Users.vue'), meta: { title: '用户', deck: true } },
       // 用户收藏查看（二期缺口项 6）：按用户只读查看作品＋人员收藏
       { path: 'user-favorites', name: 'UserFavorites', component: () => import('@/views/UserFavorites.vue'), meta: { title: '用户收藏' } },
-      { path: 'subscriptions', name: 'Subscriptions', component: () => import('@/views/Subscriptions.vue'), meta: { title: '订阅与权益' } },
+      { path: 'subscriptions', name: 'Subscriptions', component: () => import('@/views/Subscriptions.vue'), meta: { deck: true, title: '订阅与权益' } },
       { path: 'goods', name: 'Goods', component: () => import('@/views/Goods.vue'), meta: { title: '订阅套餐' } },
-      { path: 'orders', name: 'Orders', component: () => import('@/views/Orders.vue'), meta: { title: '订单' } },
+      { path: 'orders', name: 'Orders', component: () => import('@/views/Orders.vue'), meta: { deck: true, title: '订单' } },
       // 优惠券（v2.10.0）：与卡码分工不同——卡码不花钱拿东西，优惠券是付费时抵扣
-      { path: 'coupons', name: 'Coupons', component: () => import('@/views/Coupons.vue'), meta: { title: '优惠券' } },
-      { path: 'invitations', name: 'Invitations', component: () => import('@/views/Invitations.vue'), meta: { title: '邀请管理' } },
-      { path: 'codes', name: 'Codes', component: () => import('@/views/Codes.vue'), meta: { title: '码管理' } },
+      { path: 'coupons', name: 'Coupons', component: () => import('@/views/Coupons.vue'), meta: { deck: true, title: '优惠券' } },
+      { path: 'invitations', name: 'Invitations', component: () => import('@/views/Invitations.vue'), meta: { deck: true, title: '邀请管理' } },
+      { path: 'codes', name: 'Codes', component: () => import('@/views/Codes.vue'), meta: { deck: true, title: '码管理' } },
       { path: 'devices', name: 'Devices', component: () => import('@/views/Devices.vue'), meta: { title: '设备与安全' } },
       { path: 'login-logs', name: 'LoginLogs', component: () => import('@/views/LoginLogs.vue'), meta: { title: '登录日志' } },
       // v2.43.0：防共享（跨城市轨迹 + 同播检测）。默认关闭，「处置」档仅超管可开。

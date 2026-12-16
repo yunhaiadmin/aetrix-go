@@ -48,6 +48,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import { useRowKeys } from '@/composables/useRowKeys'
 import { useTableSelection } from '@/composables/useTableSelection'
 import type { RowKey } from '@/composables/useTableSelection'
 
@@ -183,11 +184,29 @@ const invColumns: DataColumn[] = [
   { key: 'use_count', label: '使用情况', width: 120 },
   { key: 'state_label', label: '状态', width: 90 },
   { key: 'expires_at', label: '有效期', width: 150 },
-  { key: 'whitelist', label: '白名单', minWidth: 150 },
   // 用 actions：DataTable 会把这一列渲染到手机卡片的底部操作区，
   // 用 action 会退化成一行「标签 / 值」，按钮变得不好按
   { key: 'actions', label: '操作', width: 150 },
 ]
+
+// ==================== 右列详情（2026-12-16：邀请码列表 + 面板，J / K 切行） ====================
+
+const selectedCode = ref<InvitationCodeRow | null>(null)
+
+function pickCode(row: InvitationCodeRow) {
+  selectedCode.value = row
+}
+
+useRowKeys({
+  count: () => (activeTab.value === 'codes' ? invCodes.value.length : 0),
+  pick: (i) => {
+    const row = invCodes.value[i]
+    if (row) pickCode(row)
+  },
+  cancel: () => {
+    selectedCode.value = null
+  },
+})
 
 /** 按批筛选：点表里某行的批次名进入（后端 batch_id 精确匹配） */
 const invBatchId = ref('')
@@ -825,7 +844,8 @@ onMounted(reloadAll)
 </script>
 
 <template>
-  <div class="admin-page invite-page">
+  <div class="bx-split bx-split--wide">
+    <section class="bx-main" aria-label="邀请管理">
     <PageHeader
       eyebrow="商业与运营"
       title="邀请管理"
@@ -836,7 +856,7 @@ onMounted(reloadAll)
       </template>
     </PageHeader>
 
-    <section class="stat-row" aria-label="邀请概况">
+    <section class="au-stat-row" aria-label="邀请概况">
       <StatTile label="累计邀请关系" :value="stats?.invitations ?? '—'" :icon="UserPlus" />
       <StatTile label="本页邀请记录" :value="inviteTotal" :icon="Gift" hint="最新 200 条" />
       <StatTile label="已付费好友" :value="conversionText" :icon="TrendingUp" hint="付费转化（人数 · 比例）" />
@@ -900,6 +920,10 @@ onMounted(reloadAll)
         v-model:selectedKeys="selectedKeys"
         :is-row-selectable="(row: InvitationCodeRow) => row.is_active"
         :pagination="{ total: codesTotal, page: codesPage, pageSize: CODES_PAGE_SIZE }"
+        clickable
+        row-key="id"
+        :active-key="selectedCode?.id ?? null"
+        @row-click="pickCode"
         @page-change="onCodesPageChange"
         @clear-filters="clearCodesFilters"
       >
@@ -931,10 +955,6 @@ onMounted(reloadAll)
         <template #cell-expires_at="{ row }">
           <span v-if="!row.expires_at" class="faint">永久</span>
           <span v-else class="num">{{ fmtTime(row.expires_at) }}</span>
-        </template>
-        <template #cell-whitelist="{ row }">
-          <span v-if="!row.whitelist.length" class="faint">不限</span>
-          <span v-else>{{ row.whitelist.join('、') }}</span>
         </template>
         <template #cell-actions="{ row }">
           <div class="row-actions">
@@ -1319,16 +1339,77 @@ onMounted(reloadAll)
       </template>
     </el-dialog>
 
+    </section>
+
+    <!-- 右列：这张邀请码的全貌与就地操作（J / K 切行；其它页签不受影响） -->
+    <aside class="bx-deck" aria-label="邀请码详情">
+      <div class="bx-insp-head">
+        <span class="deck-title">邀请码</span>
+        <span v-if="selectedCode" class="bx-pill" :class="selectedCode.is_active ? 'is-mint' : 'is-mute'">
+          {{ selectedCode.state_label }}
+        </span>
+      </div>
+
+      <div v-if="!selectedCode" class="bx-deck-empty">
+        点「邀请码」页签里的任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这张码的批次、白名单与作废入口。
+      </div>
+
+      <template v-else>
+        <div class="inv-hero">
+          <div class="inv-hero-code mono">{{ selectedCode.code }}</div>
+          <div class="inv-hero-meta">
+            归属 {{ selectedCode.owner_username }} · {{ usesText(selectedCode) }}
+          </div>
+        </div>
+
+        <div class="bx-kv">
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">批次</div>
+            <div class="bx-kv-v">{{ selectedCode.batch_name || (selectedCode.batch_id ? selectedCode.batch_id.slice(0, 8) : '—') }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">有效期</div>
+            <div class="bx-kv-v">{{ selectedCode.expires_at ? fmtTime(selectedCode.expires_at) : '永久' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">白名单</div>
+            <div class="bx-kv-v">{{ selectedCode.whitelist.length ? selectedCode.whitelist.join('、') : '不限' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">状态</div>
+            <div class="bx-kv-v">{{ selectedCode.state_label }}</div>
+          </div>
+        </div>
+
+        <div class="deck-acts is-columns">
+          <button type="button" class="bx-btn" @click="openEdit(selectedCode)">编辑</button>
+          <button
+            v-if="selectedCode.is_active"
+            type="button"
+            class="bx-btn is-danger"
+            @click="handleRevoke([selectedCode])"
+          >作废</button>
+        </div>
+      </template>
+    </aside>
   </div>
 </template>
 
 <style scoped>
-/* 统计格：窄格 200px（改版批 0 · 盘点 4.8） */
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
+/* ---------- 右列详情（2026-12-16） ---------- */
+.inv-hero {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--bx-line);
+  border-radius: 18px;
+  background: var(--bx-card);
 }
+.inv-hero-code { font-size: var(--ax-fs-title); font-weight: 900; letter-spacing: 0.02em; color: var(--bx-text-1); }
+.inv-hero-meta { margin-top: 4px; font-size: var(--ax-fs-micro); color: var(--bx-text-3); }
+.deck-acts.is-columns { display: grid; grid-template-columns: 1fr 1fr; }
+.deck-acts.is-columns .bx-btn { justify-content: center; }
+
+/* 统计格：窄格 200px（改版批 0 · 盘点 4.8） */
 
 /* ---------- 工具条：筛选在左、动作在右 ---------- */
 .view-toolbar {

@@ -210,7 +210,7 @@ function fmtDate(value: string | null): string {
       </template>
     </el-alert>
 
-    <div class="stat-row">
+    <div class="au-stat-row">
       <StatTile label="管理员" :value="admins.length" :icon="UserCog" suffix="名" />
       <StatTile
         label="超级管理员"
@@ -416,11 +416,6 @@ function fmtDate(value: string | null): string {
 </template>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-}
 
 .role-grid {
   display: grid;
@@ -482,7 +477,6 @@ function fmtDate(value: string | null): string {
 .tips-foot { margin: 12px 0 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
 
 @media (max-width: 640px) {
-  .stat-row { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
   .manage-footer { flex-direction: column-reverse; align-items: stretch; }
   .manage-footer-right :deep(.el-button) { flex: 1; margin-left: 0; }
 }

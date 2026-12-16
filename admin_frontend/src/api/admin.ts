@@ -159,8 +159,10 @@ export const updateUser = (id: number, data: { is_active?: boolean; is_staff?: b
 export const resetUserPassword = (id: number, new_password: string) =>
   post<{ success: boolean }>(`/users/${id}/reset-password`, { new_password })
 
-export const sendUserMessage = (id: number, data: { title: string; content: string }) =>
-  post<{ success: boolean }>(`/users/${id}/messages`, data)
+// 2026-12-16：发站内消息的入口整块退场——用户端「信鸽（站内消息）」页已下线
+// （user_frontend AccountMenuview 已摘除该行），后台再留这个接口只会写进一个
+// 没人能打开的收件箱。后端路由 /users/{id}/messages 保留（历史数据与其它调用方
+// 不受影响），前端不再有引用。
 
 // ==================== 会员卡码体系 =============
 /** 注册门禁设置 */
