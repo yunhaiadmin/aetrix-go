@@ -451,12 +451,15 @@ const scanGlobalProgress = ref('')
  * 所以只能逐个库 PUT 同一个值。失败的库逐个点名——一句话盖掉会让人以为全站都改了。
  */
 async function applyGlobalScanFlag(which: 'incremental' | 'fs_watch', on: boolean) {
-  const targets = dirLibraries.value
+  // 只写与目标值不一致的库：混合态统一、部分失败后重试都只补没写上的那几个
+  const targets = dirLibraries.value.filter(
+    (l) => (which === 'incremental' ? l.incremental_scan : l.fs_watch) !== on)
   const label = which === 'incremental' ? '增量扫描' : '本机目录实时监听'
-  if (!targets.length) {
+  if (!dirLibraries.value.length) {
     ElMessage.warning('还没有可扫描的媒体库（虚拟库 / 动态库没有自己的目录）')
     return
   }
+  if (!targets.length) return
   if (scanGlobalSaving.value) return
   scanGlobalSaving.value = which
   const failed: string[] = []
@@ -465,9 +468,10 @@ async function applyGlobalScanFlag(which: 'incremental' | 'fs_watch', on: boolea
     for (const l of targets) {
       scanGlobalProgress.value = `正在写入 ${done + failed.length + 1}/${targets.length}`
       try {
+        // silent：失败逐个点名汇总，不让拦截器每库弹一条红 toast 刷屏
         await updateLibrary(l.id, which === 'incremental'
           ? { incremental_scan: on }
-          : { fs_watch: on })
+          : { fs_watch: on }, { silent: true })
         if (which === 'incremental') l.incremental_scan = on
         else l.fs_watch = on
         done += 1
@@ -479,10 +483,13 @@ async function applyGlobalScanFlag(which: 'incremental' | 'fs_watch', on: boolea
     scanGlobalSaving.value = ''
     scanGlobalProgress.value = ''
   }
+  if (which === 'fs_watch') void loadFsWatchStatus()
   if (failed.length) {
-    ElMessage.warning(`${label}：已写入 ${done}/${targets.length} 个库，失败的 ${failed.length} 个：${failed.join('、')}`)
+    ElMessage.warning(`${label}：已写入 ${done}/${targets.length} 个库，失败的 ${failed.length} 个：${failed.join('、')}（再拨一次开关只重试失败的）`)
   } else {
-    ElMessage.success(`${label}已对全部 ${targets.length} 个库${on ? '开启' : '关闭'}`)
+    // 监听组件按 reconcile 周期（默认 900 秒）跟上配置，落库 ≠ 立即启停
+    const tail = which === 'fs_watch' ? '（监听组件最迟约 15 分钟内跟上）' : ''
+    ElMessage.success(`${label}已对全部 ${dirLibraries.value.length} 个库${on ? '开启' : '关闭'}${tail}`)
   }
 }
 
@@ -578,9 +585,13 @@ function formFingerprint(): string {
     account_115_id: libForm.account_115_id,
     paths: libForm.path_entries.map((e) => `${e.backend}|${e.mount_id ?? ''}|${e.path}`),
     // 封面“自动更新”开关没有单独的保存按钮，是跟着表单存的 —— 不进指纹的话
-    // 只改它时 libFormDirty 为 false，“保存”一直灰着，开关就永远存不进去
+    // 只改它时 libFormDirty 为 false，“保存”一直灰着，开关就永远存不进去。
+    // 封面样式/标题/副标题同理：不进指纹只改标题时保存不亮、取消不拦截
     cover_refresh_mode: coverRefreshMode.value,
     cover_auto_regen: coverRefreshMode.value === 'on_new',
+    cover_template: coverTemplate.value,
+    cover_title: coverTitle.value,
+    cover_subtitle: coverSubtitle.value,
     // 展示合并开关同理要进指纹：只改它时也得让「保存」亮起来
     merge_same: mergeSame.value,
     enable_merge: enableMerge.value,
@@ -643,7 +654,23 @@ const libFormTab = ref<LibFormTab>('basic')
 const TAB_FINGERPRINT_FIELDS: Record<LibFormTab, string[]> = {
   basic: ['name', 'collection_type', 'is_enabled', 'realm_id', 'node_id', 'paths'],
   scrape: ['scrape_policy', 'merge_same', 'enable_merge', 'direct_play', 'metadata_language', 'poster_language', 'poster_textless_first'],
-  cover: ['cover_refresh_mode', 'cover_auto_regen', 'chase_included'],
+  cover: ['cover_refresh_mode', 'cover_auto_regen', 'cover_template', 'cover_title', 'cover_subtitle', 'chase_included'],
+}
+
+/** 标签方向键切换（role=tab 的键盘口径）：左右移动并把焦点带过去 */
+function onLibTabKeydown(ev: KeyboardEvent) {
+  const keys = LIB_FORM_TABS.map((t) => t.key)
+  const cur = keys.indexOf(libFormTab.value)
+  let next = -1
+  if (ev.key === 'ArrowRight') next = (cur + 1) % keys.length
+  else if (ev.key === 'ArrowLeft') next = (cur - 1 + keys.length) % keys.length
+  else if (ev.key === 'Home') next = 0
+  else if (ev.key === 'End') next = keys.length - 1
+  if (next < 0) return
+  ev.preventDefault()
+  libFormTab.value = keys[next]
+  const tabs = (ev.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="tab"]')
+  tabs[next]?.focus()
 }
 
 function tabDirty(key: LibFormTab): boolean {
@@ -748,6 +775,10 @@ function revertForm() {
 
 /** 抽屉里还有没保存的改动时拦一下：关抽屉不等于想丢掉刚才填的 */
 function beforeCloseForm(done: () => void) {
+  if (libFormSaving.value) {
+    ElMessage.info('正在保存，等这一笔写完再关')
+    return
+  }
   if (!libFormDirty.value) {
     done()
     return
@@ -779,14 +810,14 @@ function onChaseSwitch(v: string | number | boolean) {
  * 写成功就把指纹基线对齐这一项 —— 这样主表单万一失败，重试时不会重复写一次。
  * 返回 false 表示写入失败，主表单也不再提交（避免只存了一半却看不出来）。
  */
-async function commitChaseDraft(): Promise<boolean> {
-  if (libForm.id == null || libFormTarget.value?.is_virtual) return true
+async function commitChaseDraft(): Promise<'written' | 'noop' | 'failed'> {
+  if (libForm.id == null || libFormTarget.value?.is_virtual) return 'noop'
   const atOpen = chaseIncludedAtOpen()
-  if (atOpen === null || atOpen === libForm.chase_included) return true
+  if (atOpen === null || atOpen === libForm.chase_included) return 'noop'
   const cfg = chaseNew.value
   if (!cfg) {
     ElMessage.error('自动发现新增文件配置读取失败，本库的监听参与状态没能保存')
-    return false
+    return 'failed'
   }
   const ids = new Set(chaseExcludedIds())
   if (libForm.chase_included) ids.delete(libForm.id)
@@ -798,10 +829,10 @@ async function commitChaseDraft(): Promise<boolean> {
     const before = fingerprintAtOpen()
     before.chase_included = libForm.chase_included
     libFormFingerprintAtOpen.value = JSON.stringify(before)
-    return true
+    return 'written'
   } catch (e) {
     ElMessage.error(toAdminError(e, '本库的监听参与状态保存失败，其它改动未提交'))
-    return false
+    return 'failed'
   } finally {
     chaseLibSaving.value = false
   }
@@ -815,6 +846,7 @@ async function commitChaseDraft(): Promise<boolean> {
  * 只会两处说法打架。后端对省略 = 不修改，所以老库原来挂着的挂载不会被清掉。
  */
 async function saveForm(thenScan = false) {
+  if (libFormSaving.value) return
   const editingId = libForm.id
   const name = libForm.name.trim()
   const pathEntries = libForm.path_entries.map((e) => ({
@@ -832,10 +864,14 @@ async function saveForm(thenScan = false) {
     ElMessage.warning('请至少添加一个媒体路径，否则扫不到任何内容')
     return
   }
-  // 目录监听参与状态也是草稿：保存时先把它写回排除清单（失败就整个不提交）
-  if (!(await commitChaseDraft())) return
+  // 目录监听参与状态也是草稿：保存时先把它写回排除清单（失败就整个不提交）。
+  // loading 提前置位：提交窗口内不许重复点保存、也不许取消后写入照样落库
   libFormSaving.value = true
+  let chaseWritten = false
   try {
+    const chaseResult = await commitChaseDraft()
+    if (chaseResult === 'failed') return
+    chaseWritten = chaseResult === 'written'
     let savedId: number | null = null
     if (editingId == null) {
       const res = await createLibrary({
@@ -854,7 +890,7 @@ async function saveForm(thenScan = false) {
     cover_auto_regen: coverRefreshMode.value === 'on_new',
         // 新库跟随「定时与刮削」里的全站扫描开关；还没有任何有目录的库时不传，让后端默认值生效
         ...(dirLibraries.value.length
-          ? { incremental_scan: incrementalOnCount.value > 0, fs_watch: fsWatchOnCount.value > 0 }
+          ? { incremental_scan: incrementalOnCount.value * 2 > dirLibraries.value.length, fs_watch: fsWatchOnCount.value * 2 > dirLibraries.value.length }
           : {}),
         merge_same: mergeSame.value,
         enable_merge: enableMerge.value,
@@ -911,7 +947,11 @@ async function saveForm(thenScan = false) {
     }
   } catch {
     // 失败提示由全局拦截器给出（带着后端的 detail，如「目录不存在或不可读」）；
-    // 这里不重复弹，表单内容原样留着让管理员改完再存
+    // 表单内容原样留着让管理员改完再存。两接口无真事务：参与状态若已先写成功，
+    // 必须明说存了一半，不能让人以为点取消还能撤回
+    if (chaseWritten) {
+      ElMessage.warning('目录监听参与状态已保存，其它改动未保存——改好后重新点「保存」即可')
+    }
   } finally {
     libFormSaving.value = false
   }
@@ -2271,8 +2311,9 @@ function typeLabel(t: string): string {
               </p>
               <div class="scrape-actions">
                 <el-switch
-                  :model-value="incrementalOnCount > 0"
+                  :model-value="dirLibraries.length > 0 && incrementalOnCount === dirLibraries.length"
                   :loading="scanGlobalSaving === 'incremental'"
+                  :disabled="!!scanGlobalSaving"
                   active-text="开"
                   inactive-text="关"
                   aria-label="全站增量扫描开关"
@@ -2298,8 +2339,9 @@ function typeLabel(t: string): string {
               </p>
               <div class="scrape-actions">
                 <el-switch
-                  :model-value="fsWatchOnCount > 0"
+                  :model-value="dirLibraries.length > 0 && fsWatchOnCount === dirLibraries.length"
                   :loading="scanGlobalSaving === 'fs_watch'"
+                  :disabled="!!scanGlobalSaving"
                   active-text="开"
                   inactive-text="关"
                   aria-label="全站本机目录实时监听开关"
@@ -2347,7 +2389,7 @@ function typeLabel(t: string): string {
               <div v-if="fsWatchDegraded.length" class="chase-alert" role="alert">
                 <div class="chase-alert-title">{{ fsWatchDegraded.length }} 个库的监听降级了（已改用定时扫描）</div>
                 <ul class="chase-alert-list">
-                  <li v-for="d in fsWatchDegraded" :key="d.name">{{ d.name }}：{{ d.reason }}</li>
+                  <li v-for="(d, i) in fsWatchDegraded" :key="`${i}-${d.name}`">{{ d.name }}：{{ d.reason }}</li>
                 </ul>
               </div>
             </div>
@@ -2756,7 +2798,7 @@ function typeLabel(t: string): string {
           现在按「归谁、怎么刮、怎么露脸」分三页，每页都是 Bento 底卡，未保存的页带一个小圆点。
         -->
         <div class="lib-tabs-dock">
-          <div class="lib-tabs" role="tablist" aria-label="媒体库设置分组">
+          <div class="lib-tabs" role="tablist" aria-label="媒体库设置分组" @keydown="onLibTabKeydown">
             <button
               v-for="t in LIB_FORM_TABS"
               :key="t.key"
@@ -3061,6 +3103,13 @@ function typeLabel(t: string): string {
         </div><!-- /刮削与播放 -->
 
         <div v-show="libFormTab === 'cover'" class="lib-tab-panel">
+        <div v-if="!libFormTarget" class="settings-section">
+          <div class="settings-section-title">封面与目录监听</div>
+          <p class="form-hint">
+            新建的库还没有条目：先在「基础与路径」填好并创建，扫出内容后，
+            封面样式与本库是否参与远端定时轮询都在这一段设置。
+          </p>
+        </div>
         <!-- 分组：媒体库封面 -->
         <div v-if="libFormTarget" class="settings-section">
           <div class="settings-section-title">媒体库封面</div>
@@ -3252,6 +3301,7 @@ function typeLabel(t: string): string {
             <el-form-item label="本库是否参与远端定时轮询">
               <el-switch
                 :model-value="libForm.chase_included"
+                :disabled="!chaseNew || libFormSaving"
                 active-text="监听"
                 inactive-text="排除"
                 aria-label="本库是否参与远端定时轮询"
@@ -3298,8 +3348,8 @@ function typeLabel(t: string): string {
               : '' }}
           </span>
           <div class="lib-form-foot-btns">
-            <el-button :disabled="!libFormDirty" @click="revertForm">还原</el-button>
-            <el-button @click="cancelForm">取消</el-button>
+            <el-button :disabled="!libFormDirty || libFormSaving" @click="revertForm">还原</el-button>
+            <el-button :disabled="libFormSaving" @click="cancelForm">取消</el-button>
             <!-- 路径改了就把**主**按钮变成「保存并扫描」：以前两个并列按钮摆一起，
                主按钮还是「保存」，很容易只点它、然后发现扫描没跟着跑 -->
             <el-button
@@ -3674,6 +3724,9 @@ function typeLabel(t: string): string {
   .emby-tabs :deep(.el-tabs__nav-wrap) { overflow-x: auto; }
   /* 三段标签在手机上会挤成两行：缩字号、减内边距，宁可选中小一点也不要折行 */
   .lib-tab { padding: 7px 6px; font-size: var(--ax-fs-micro); gap: 4px; }
+}
+@media (max-width: 640px) {
+  /* 抽屉内边距 ≤640px 才切 14px 16px，吸顶底座负边距跟同一档走 */
   .lib-tabs-dock { margin: -14px -16px 0; padding: 12px 16px 8px; }
 }
 

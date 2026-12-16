@@ -48,6 +48,10 @@ const policy = ref<PlaybackPolicy>({
   drive_relay_enabled: false,
 })
 const runtime = ref<PlaybackRuntime | null>(null)
+/** 主策略还没读到（首屏加载中 / 读取失败）：总览与徽标不许把默认值当现行状态 */
+const policyUnknown = computed(() => !runtime.value || loadError.value)
+/** 下载与设备配置还没读到：同上 */
+const opsUnknown = computed(() => opsError.value || (loading.value && !savedOps.value))
 
 /** 下载与设备风控：这批 SystemConfig 键的唯一写入口（系统设置页只读回显） */
 const ops = ref({ allow_download: 'true', device_limit_per_user: '0', device_limit_auto_evict: 'false', login_log_retention_days: '' })
@@ -272,22 +276,22 @@ function discardAll() {
       <StatTile
         label="下载"
         :icon="Download"
-        :value="opsError ? '—' : ops.allow_download === 'true' ? '允许' : '拦截'"
-        :tone="!opsError && ops.allow_download !== 'true' ? 'warn' : 'plain'"
-        :hint="opsError ? '配置没读到，见下方提示' : '客户端下载（含 /Items/{id}/File），管理员不受限'"
+        :value="opsUnknown ? '—' : ops.allow_download === 'true' ? '允许' : '拦截'"
+        :tone="!opsUnknown && ops.allow_download !== 'true' ? 'warn' : 'plain'"
+        :hint="opsUnknown ? '配置没读到，见下方提示' : '客户端下载（含 /Items/{id}/File），管理员不受限'"
       />
       <StatTile
         label="设备上限（台 / 人）"
         :icon="Smartphone"
-        :value="opsError ? '—' : ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? ops.device_limit_per_user : '不限'"
-        :hint="opsError ? '配置没读到，见下方提示' : ops.device_limit_auto_evict === 'true' ? '超限自动踢最久未用的设备' : '超限直接拒绝新设备'"
+        :value="opsUnknown ? '—' : ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? ops.device_limit_per_user : '不限'"
+        :hint="opsUnknown ? '配置没读到，见下方提示' : ops.device_limit_auto_evict === 'true' ? '超限自动踢最久未用的设备' : '超限直接拒绝新设备'"
       />
       <StatTile
         label="Drive 302 直链"
         :icon="Zap"
-        :value="policy.drive_direct_play_enabled ? '已开启' : '已关闭'"
-        :tone="policy.drive_direct_play_enabled ? 'ok' : 'warn'"
-        :hint="policy.drive_relay_enabled ? '服务器中继同时开启' : '服务器中继未开启'"
+        :value="policyUnknown ? '—' : policy.drive_direct_play_enabled ? '已开启' : '已关闭'"
+        :tone="policyUnknown ? 'plain' : policy.drive_direct_play_enabled ? 'ok' : 'warn'"
+        :hint="policyUnknown ? '策略没读到，点右上角刷新' : policy.drive_relay_enabled ? '服务器中继同时开启' : '服务器中继未开启'"
       />
     </div>
 
@@ -375,8 +379,8 @@ function discardAll() {
         <div class="cp-proto">
           <div class="cp-proto-head">
             <span class="cp-label">Drive 文件 302 直链</span>
-            <span class="au-badge" :class="policy.drive_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
-              {{ policy.drive_direct_play_enabled ? '已开启' : '已关闭' }}
+            <span class="au-badge" :class="!policyUnknown && policy.drive_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
+              {{ policyUnknown ? '未读到' : policy.drive_direct_play_enabled ? '已开启' : '已关闭' }}
             </span>
           </div>
           <p class="cp-hint">
@@ -390,8 +394,8 @@ function discardAll() {
         <div class="cp-proto">
           <div class="cp-proto-head">
             <span class="cp-label">服务器中继（自有盘文件专用）</span>
-            <span class="au-badge" :class="policy.drive_relay_enabled ? 'au-badge-green' : 'au-badge-muted'">
-              {{ policy.drive_relay_enabled ? '已开启' : '已关闭' }}
+            <span class="au-badge" :class="!policyUnknown && policy.drive_relay_enabled ? 'au-badge-green' : 'au-badge-muted'">
+              {{ policyUnknown ? '未读到' : policy.drive_relay_enabled ? '已开启' : '已关闭' }}
             </span>
           </div>
           <p class="cp-hint">

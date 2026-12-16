@@ -82,12 +82,14 @@ const strategyLoading = ref(false)
 const strategySaving = ref(false)
 const strategyEnvOrder = ref<string[] | null>(null)
 const strategyBorrowEnabled = ref(false)
+const strategyLoaded = ref(false)
 
 const overrideRows = ref<ArtworkOverrideRow[]>([])
 const overrideLoading = ref(false)
 const overridePage = ref(1)
 const OVERRIDE_PAGE_SIZE = 20
 const overrideTotal = ref(0)
+const overrideLoaded = ref(false)
 const formItemId = ref<number | null>(null)
 const formKind = ref('Primary')
 const formUrl = ref('')
@@ -99,6 +101,7 @@ async function loadStrategy() {
     const d = await fetchCoverStrategy()
     strategyEnvOrder.value = d.env_order
     strategyBorrowEnabled.value = d.borrow_enabled
+    strategyLoaded.value = true
     // 可编辑顺序：已保存的用保存的，否则用当前生效顺序；已勾选的在前
     const editOrder = d.stored_order ?? d.effective_order
     const included = editOrder.filter((s) => d.known_steps.includes(s))
@@ -164,6 +167,7 @@ async function loadOverrides() {
       overrideRows.value = env.items ?? []
       overrideTotal.value = typeof env.total === 'number' ? env.total : overrideRows.value.length
     }
+    overrideLoaded.value = true
   } catch {
     ElMessage.error('覆盖列表加载失败')
   } finally {
@@ -252,21 +256,21 @@ const sections = computed(() => [
     label: '库封面策略',
     icon: ImageIcon,
     hint: '按顺序尝试出图',
-    note: strategyBorrowEnabled.value ? '借代表已开启' : '借代表文件配置未开',
+    note: !strategyLoaded.value ? '未读到' : strategyBorrowEnabled.value ? '借代表已开启' : '借代表文件配置未开',
   },
   {
     key: 'override' as SectionKey,
     label: '条目图覆盖',
     icon: ImageIcon,
     hint: '人工指定海报 / 背景',
-    note: overrideTotal.value ? `${overrideTotal.value} 条覆盖` : '暂无覆盖',
+    note: !overrideLoaded.value ? '未读到' : overrideTotal.value ? `${overrideTotal.value} 条覆盖` : '暂无覆盖',
   },
   {
     key: 'versions' as SectionKey,
     label: '多版本管理',
     icon: Layers,
     hint: '按 guid 查 / 拆 / 合并',
-    note: mergedCount.value ? `${mergedCount.value} 个已合并` : '暂无合并',
+    note: !versionQueried.value ? '未查询' : mergedCount.value ? `${mergedCount.value} 个已合并` : '暂无合并',
   },
   {
     key: 'segments' as SectionKey,

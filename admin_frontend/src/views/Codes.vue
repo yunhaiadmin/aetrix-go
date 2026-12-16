@@ -46,8 +46,16 @@ const MemberCodes = defineAsyncComponent(() => import('./MemberCodes.vue'))
 </template>
 
 <style scoped>
-/* 外层间距交给 .admin-content（不再自带 padding / max-width，否则手机上左右各多出 16px） */
-.division-box { margin-bottom: 14px; }
+/* deck 页：壳的 .bx-body--deck 不滚动，靠 bx-split 内部两列各自滚。本页在 split
+   上面还压了一条分工说明，必须用 flex 把剩余高度分给 split——否则 split 按
+   100% 高再加说明条的高度，底部整段被壳裁掉（2026-12-16 实测裁 60px） */
+.codes-page { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; }
+.codes-page :deep(.bx-split) { flex: 1; min-height: 0; height: auto; }
+.division-box { flex: none; margin-bottom: 14px; padding: 4px 20px 0; }
+@media (max-width: 900px) {
+  /* 手机档壳改整页滚，说明条不再自带横向内距（壳已给 12px） */
+  .division-box { padding: 0; }
+}
 .division-toggle {
   display: inline-flex;
   align-items: center;

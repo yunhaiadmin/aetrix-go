@@ -173,7 +173,7 @@ onBeforeUnmount(() => {
   font-weight: 800;
   letter-spacing: 0.04em;
 }
-html[data-theme='light'] .bx-panel-eyebrow { color: #b45309; }
+html[data-theme='light'] .bx-panel-eyebrow { color: var(--bx-amber-deep); }
 
 .bx-panel-title {
   margin: 0;
