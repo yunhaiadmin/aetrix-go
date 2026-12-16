@@ -23,15 +23,15 @@ import type { RowKey } from '@/composables/useTableSelection'
 
 /** 手机卡片：商品名为标题，金额/状态/用户/时间做键值行，订单号收进详情（太长会撑满一行） */
 const columns: DataColumn[] = [
-  { key: 'item_name', label: '商品', minWidth: 170, mobile: 'title' },
-  { key: 'order_id', label: '订单号', width: 200, mobile: 'hide' },
+  { key: 'item_name', label: '商品', minWidth: 150, mobile: 'title' },
+  { key: 'order_id', label: '订单号', width: 162, mobile: 'hide' },
   // 类型 / 支付方式收进右列详情：表格只留一眼要判断的列（2026-12-16 列密度收一档）
   { key: 'amount', label: '金额', width: 110 },
   { key: 'username', label: '用户', width: 110 },
   { key: 'status', label: '状态', width: 96 },
   { key: 'created_at', label: '创建时间', width: 150 },
   // 补单 / 关单 / 退款收进订单详情弹窗：行里只留一个入口（状态不同则可用动作不同）
-  { key: 'actions', label: '操作', width: 100, fixed: 'right', align: 'right' },
+  { key: 'actions', label: '操作', width: 96, align: 'right' },
 ]
 import {
   fetchEconomyStats,

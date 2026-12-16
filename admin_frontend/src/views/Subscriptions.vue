@@ -50,7 +50,7 @@ const columns = computed<DataColumn[]>(() => [
   { key: 'period', label: '有效期', minWidth: 200 },
   { key: 'days_left', label: '剩余', width: 110, sortable: true },
   { key: 'status', label: '状态', width: 110 },
-  { key: 'actions', label: '操作', width: 170, fixed: 'right', align: 'right' },
+  { key: 'actions', label: '操作', width: 150, align: 'right' },
 ])
 
 const loading = ref(false)
@@ -283,6 +283,13 @@ async function runReminderPass(dryRun: boolean) {
   }
 }
 
+/** 检查间隔：字段缺失时给「—」，不把 NaN 分钟摆到面板上 */
+const reminderIntervalText = computed(() => {
+  const sec = reminders.value?.interval_seconds
+  if (!sec || !Number.isFinite(sec)) return '—'
+  return `${Math.round(sec / 60)} 分钟`
+})
+
 /** 发送档位的中文说明（面板上不想让运营自己去猜 kind 的含义） */
 function kindText(kind: string): string {
   return kind === 'expired' ? '已到期' : `剩 ${kind.replace('d', '')} 天`
@@ -452,7 +459,7 @@ async function submit() {
             </div>
             <div class="reminder-stat">
               <dt>检查间隔</dt>
-              <dd>{{ reminders ? Math.round(reminders.interval_seconds / 60) + ' 分钟' : '—' }}</dd>
+              <dd>{{ reminderIntervalText }}</dd>
             </div>
           </dl>
         </div>

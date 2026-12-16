@@ -178,15 +178,15 @@ const CODES_PAGE_SIZE = 20
 const codesTotal = ref(0)
 
 const invColumns: DataColumn[] = [
-  { key: 'code', label: '邀请码', width: 130, mobile: 'title' },
+  { key: 'code', label: '邀请码', width: 120, mobile: 'title' },
   { key: 'owner_username', label: '归属', width: 120 },
-  { key: 'batch', label: '批次', width: 150 },
+  { key: 'batch', label: '批次', width: 140 },
   { key: 'use_count', label: '使用情况', width: 120 },
   { key: 'state_label', label: '状态', width: 90 },
-  { key: 'expires_at', label: '有效期', width: 150 },
+  { key: 'expires_at', label: '有效期', width: 138 },
   // 用 actions：DataTable 会把这一列渲染到手机卡片的底部操作区，
   // 用 action 会退化成一行「标签 / 值」，按钮变得不好按
-  { key: 'actions', label: '操作', width: 150 },
+  { key: 'actions', label: '操作', width: 136 },
 ]
 
 // ==================== 右列详情（2026-12-16：邀请码列表 + 面板，J / K 切行） ====================

@@ -765,14 +765,18 @@ async function remove(row: RemoteServerRow) {
     <!-- 服务器面板：v-show 常驻，切标签回来列表与弹窗状态都在 -->
     <div v-show="activeTab === 'servers'">
 
-    <!-- 汇总：一眼看出「接了多少、多少可用、多少要处理」 -->
-    <SectionCard title="概况" :icon="Server" class="ov-card">
-      <div class="ov-grid">
-        <StatTile label="连接正常" :value="totals?.online ?? 0" />
-        <StatTile label="媒体库" :value="totals?.libraries ?? 0" />
-        <StatTile label="需要处理" :value="warnCount" :tone="warnCount > 0 ? 'danger' : 'ok'" />
-      </div>
-    </SectionCard>
+    <!-- 汇总：一眼看出「接了多少、多少可用、多少要处理」（Bento 瓦片条，不再套一层卡片） -->
+    <section class="au-stat-row" aria-label="服务器概况">
+      <StatTile label="连接正常" :value="totals?.online ?? 0" :icon="Wifi" tone="ok" hint="在线且通过体检的服务器" />
+      <StatTile label="媒体库" :value="totals?.libraries ?? 0" :icon="Server" hint="已接的媒体库总数" />
+      <StatTile
+        label="需要处理"
+        :value="warnCount"
+        :icon="AlertTriangle"
+        :tone="warnCount > 0 ? 'danger' : 'ok'"
+        :hint="warnCount > 0 ? '有服务器离线或未通过体检' : '全部正常'"
+      />
+    </section>
 
     <!-- 统计卡：点一下只看那一类（内容自动化与出流入口分开看） -->
     <div class="kind-grid">

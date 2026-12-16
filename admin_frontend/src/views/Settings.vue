@@ -3580,17 +3580,23 @@ html[data-theme='light'] .group-nav-label { color: #a16207; }
 @media (max-width: 1024px) {
   /* 单栏：导轨回到顶部横向滚动条 */
   .settings-cols { display: block; }
+  /* 单栏时导轨退回「顶部横滑胶囊条」：不进卡片外观，整条贴在页面上沿，
+     背景取不透明的舞台面，下面的卡片滚过去时不会透出来 */
   .settings-rail {
     position: sticky;
-    top: calc(62px + env(safe-area-inset-top));
-    z-index: 5;
+    top: 0;
+    z-index: 6;
     max-height: none;
     overflow: visible;
-    margin-bottom: 14px;
-    padding: 8px 0 6px;
-    background: var(--bx-void);
+    margin: 0 0 12px;
+    padding: 8px 0 8px;
+    background: var(--bx-surface);
+    border: 0;
     border-bottom: 1px solid var(--bx-line);
+    border-radius: 0;
+    box-shadow: none;
   }
+  .settings-rail .savebar { margin-bottom: 8px; }
   .group-nav { flex-direction: row; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding: 0; scrollbar-width: none; }
   .group-nav::-webkit-scrollbar { display: none; }
   .group-nav-sec { flex-wrap: nowrap; flex: none; }
