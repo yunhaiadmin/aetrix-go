@@ -311,7 +311,7 @@ async function removeOverride(row: { username: string; user_id: number }) {
     </PageHeader>
 
     <!-- 首屏骨架 / 加载失败 -->
-    <div v-if="!data && loading" class="scope-skeleton" aria-busy="true" aria-label="加载中">
+    <div v-if="!data && loading" class="scope-skeleton au-stat-row" aria-busy="true" aria-label="加载中">
       <div v-for="n in 4" :key="n" class="au-skeleton sk-tile" />
       <div class="au-skeleton sk-wide" />
     </div>
@@ -581,7 +581,7 @@ async function removeOverride(row: { username: string; user_id: number }) {
 <style scoped>
 
 /* 首屏骨架：与真实布局同形 */
-.scope-skeleton { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+/* 骨架栅格走共享 au-stat-row，与真实瓦片同形 */
 .sk-tile { height: 104px; border-radius: var(--au-r-lg); }
 .sk-wide { grid-column: 1 / -1; height: 280px; border-radius: var(--au-r-lg); }
 

@@ -532,7 +532,7 @@ function openManage(row: CouponRow) {
 async function refreshManage(id: number) {
   await load()
   const fresh = coupons.value.find((c) => c.id === id)
-  selectedCoupon.value = fresh ?? selectedCoupon.value
+  if (selectedCoupon.value?.id === id) selectedCoupon.value = fresh ?? null
   if (fresh) {
     manage.value.row = fresh
   } else {

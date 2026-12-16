@@ -201,6 +201,10 @@ const columns = computed<DataColumn[]>(() => [
 ])
 
 /** 出品人展示名：看 created_by */
+const SOURCE_LABEL: Record<string, string> = { admin: '管理员', invite: '邀请' }
+function sourceLabel(row: RegistrationCode): string {
+  return SOURCE_LABEL[row.source] ?? row.source ?? '—'
+}
 function creatorLabel(row: RegistrationCode): string {
   return row.created_by_name || '—'
 }
@@ -1222,6 +1226,14 @@ useRowKeys({
           <div class="bx-kv-box">
             <div class="bx-kv-k">指名</div>
             <div class="bx-kv-v">{{ selectedCode.target_username || '不限' }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">来源</div>
+            <div class="bx-kv-v">{{ sourceLabel(selectedCode) }}</div>
+          </div>
+          <div class="bx-kv-box">
+            <div class="bx-kv-k">每人限领</div>
+            <div class="bx-kv-v">{{ selectedCode.per_user_limit ? selectedCode.per_user_limit + ' 张' : '不限' }}</div>
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">出品人</div>

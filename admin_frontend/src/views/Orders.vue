@@ -599,10 +599,6 @@ onMounted(() => {
           @row-click="pickOrder"
           @clear-filters="resetFilters"
         >
-          <template #bulk-bar>
-            <el-button type="success" plain size="small" :loading="bulkBusy" @click="bulkMarkPaid">批量标记已支付</el-button>
-            <el-button type="danger" plain size="small" :loading="bulkBusy" @click="openBatchRefund">批量退款</el-button>
-          </template>
           <template #cell-item_name="{ row }">{{ row.item_name }}</template>
 
           <template #cell-order_id="{ row }">
