@@ -272,16 +272,16 @@ function discardAll() {
       <StatTile
         label="下载"
         :icon="Download"
-        :value="ops.allow_download === 'true' ? '允许' : '拦截'"
-        :tone="ops.allow_download === 'true' ? 'plain' : 'warn'"
-        hint="客户端下载（含 /Items/{id}/File），管理员不受限"
+        :value="opsError ? '—' : ops.allow_download === 'true' ? '允许' : '拦截'"
+        :tone="!opsError && ops.allow_download !== 'true' ? 'warn' : 'plain'"
+        :hint="opsError ? '配置没读到，见下方提示' : '客户端下载（含 /Items/{id}/File），管理员不受限'"
       />
       <StatTile
         label="设备上限"
         :icon="Smartphone"
-        :value="ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? ops.device_limit_per_user : '不限'"
-        suffix="台 / 人"
-        :hint="ops.device_limit_auto_evict === 'true' ? '超限自动踢最久未用的设备' : '超限直接拒绝新设备'"
+        :value="opsError ? '—' : ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? ops.device_limit_per_user : '不限'"
+        :suffix="!opsError && ops.device_limit_per_user && ops.device_limit_per_user !== '0' ? '台 / 人' : ''"
+        :hint="opsError ? '配置没读到，见下方提示' : ops.device_limit_auto_evict === 'true' ? '超限自动踢最久未用的设备' : '超限直接拒绝新设备'"
       />
       <StatTile
         label="Drive 302 直链"
