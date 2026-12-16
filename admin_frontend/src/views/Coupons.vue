@@ -85,7 +85,7 @@ const columns: DataColumn[] = [
   { key: 'valid', label: '有效期', width: 150 },
   { key: 'is_active', label: '状态', width: 90 },
   // 记录 / 编辑 / 停用 / 删除收进「管理」弹窗：行里只留一个入口
-  { key: 'actions', label: '操作', width: 100, fixed: 'right', align: 'right' },
+  { key: 'actions', label: '操作', width: 96, align: 'right' },
 ]
 
 // 核销记录弹窗里的表格列

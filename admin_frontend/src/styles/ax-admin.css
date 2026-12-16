@@ -3537,6 +3537,16 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
 .bx-app .el-table::before,
 .bx-app .el-table::after { display: none; }
 
+/* 空态 / 表体的底色跟卡片走：EP 默认给 --el-table-bg-color 一块实色，
+   在 Bento 卡里会糊出一块比卡面更深的方块 */
+.bx-app .el-table,
+.bx-app .el-table__empty-block,
+.bx-app .el-table tr,
+.bx-app .el-table td.el-table__cell,
+.bx-app .el-table th.el-table__cell {
+  background-color: transparent;
+}
+
 .bx-app .el-table th.el-table__cell {
   height: 42px;
   padding: 0 10px;
@@ -3563,6 +3573,11 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
 .bx-app .el-table td.el-table__cell:last-child { padding-right: 20px; }
 
 .bx-app .el-table__row:last-child td.el-table__cell { border-bottom: 0; }
+
+/* 固定列（操作列）的分隔阴影去掉：Bento 卡里那道灰阶带看起来像另一块面板 */
+.bx-app .el-table__fixed-right::before,
+.bx-app .el-table__fixed::before { display: none; }
+.bx-app .el-table__fixed-right { box-shadow: none; }
 
 .bx-app .el-table__body tr:hover > td.el-table__cell { background: var(--bx-fill); }
 
