@@ -158,8 +158,8 @@ func TestPlayedDatePlayedHeadEquivalence(t *testing.T) {
 		t.Fatalf("played page: %v total %d hasMore %v", page, tot, hm)
 	}
 
-	// 页恰贴满已播段（start+limit == 已播长度）：回落原分支，
-	// 结果与 live 切片一致、HasMore 按 live（仍有未播段）为 true。
+	// 页恰贴满已播段（start+limit == 已播长度）：段外确有主
+	// 记录时快路径接管，结果与 live 切片一致、HasMore 为 true。
 	page, tot, hm = dpAllTypesQuery(t, s, 1, true, 3, 1, false)
 	if !equalStrs(page, []string{"g2004"}) || tot != 1 || !hm {
 		t.Fatalf("boundary page: %v total %d hasMore %v", page, tot, hm)
@@ -266,16 +266,21 @@ func TestPlayedDatePlayedHeadTakeover(t *testing.T) {
 	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 1, 2, false); playedHeadHitsForTests() != 2 {
 		t.Fatalf("played page did not take fast path: hits=%d", playedHeadHitsForTests())
 	}
-	// 页恰贴满已播段（start+limit == 已播长度）回落。
-	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 3, 1, false); playedHeadHitsForTests() != 2 {
-		t.Fatalf("boundary page took fast path: hits=%d", playedHeadHitsForTests())
+	// 页恰贴满已播段（start+limit == 已播长度）且段外有主
+	// 记录：接管（单已播用户 Limit=1 生产慢形态同格）。
+	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 3, 1, false); playedHeadHitsForTests() != 3 {
+		t.Fatalf("boundary page did not take fast path: hits=%d", playedHeadHitsForTests())
+	}
+	// 单已播用户 Limit=1（恰贴满）：接管。
+	if _, _, _ = dpAllTypesQuery(t, s, 2, true, 0, 1, false); playedHeadHitsForTests() != 4 {
+		t.Fatalf("single-played Limit=1 did not take fast path: hits=%d", playedHeadHitsForTests())
 	}
 	// wantTotal=true 回落（总数须全量现算）。
-	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 0, 1, true); playedHeadHitsForTests() != 2 {
+	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 0, 1, true); playedHeadHitsForTests() != 4 {
 		t.Fatalf("wantTotal query took fast path: hits=%d", playedHeadHitsForTests())
 	}
 	// 无已播用户回落。
-	if _, _, _ = dpAllTypesQuery(t, s, 99, true, 0, 1, false); playedHeadHitsForTests() != 2 {
+	if _, _, _ = dpAllTypesQuery(t, s, 99, true, 0, 1, false); playedHeadHitsForTests() != 4 {
 		t.Fatalf("no-played query took fast path: hits=%d", playedHeadHitsForTests())
 	}
 }
@@ -311,8 +316,14 @@ func TestPlayedDatePlayedHeadDirect(t *testing.T) {
 	if !ok || !equalInt64s(ids, []int64{4001, 2009}) {
 		t.Fatalf("played page: ids %v ok %v", ids, ok)
 	}
-	if _, ok := s.playedDatePlayedHead(ctx, u1, where, nil, 3, 1); ok {
-		t.Fatalf("boundary page should fall back")
+	ids, ok = s.playedDatePlayedHead(ctx, u1, where, nil, 3, 1)
+	if !ok || !equalInt64s(ids, []int64{2004}) {
+		t.Fatalf("boundary page: ids %v ok %v", ids, ok)
+	}
+	// 恰贴满但段外无主记录（where 只剩已播头一行）：回落，
+	// HasMore 不能凭空报 true。
+	if _, ok := s.playedDatePlayedHead(ctx, u1, where+` AND i.id = 2011`, nil, 0, 1); ok {
+		t.Fatalf("exact-fill with nothing beyond should fall back")
 	}
 	if _, ok := s.playedDatePlayedHead(ctx, &User{ID: 99, IsStaff: true}, where, nil, 0, 1); ok {
 		t.Fatalf("no-played user should fall back")

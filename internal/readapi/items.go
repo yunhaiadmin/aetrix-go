@@ -592,7 +592,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		// 索引把候选收窄到 gram 超集，原 ILIKE 原样保留作 recheck，
 		// 结果集与排序不变。与 Python 侧 _apply_search_gram_prefilter
 		// 同口径；函数族由 internal/biz/searchgram.go 维护。
-		if sq, ok := s.searchTSQuery(ctx, variants); ok {
+		if sq, ok := s.searchTSQueryIfNeeded(ctx, variants); ok {
 			conds = append(conds, "aetrix_item_search_vec(i.name, i.original_title, i.sort_name, i.aliases, i.pinyin_full, i.pinyin_initials) @@ CAST("+b.ph(sq)+" AS tsquery)")
 		}
 	}
@@ -880,7 +880,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// （MediaTypes=Video 后端未解析，候选集为全部类型）＋SortBy=
 	// DatePlayed 降序单键＋无搜索/无 id 集/无 facet 与用户态过滤，
 	// 且 EnableTotalRecordCount 关（总数须全量现算，快路径给不出）。
-	// 页严格落在已播段内时由 playedDatePlayedHead 直接取数
+	// 页落在已播段内（含恰贴满）时由 playedDatePlayedHead 直接取数
 	// （UMD 小表驱动；原分支在此形态下生产 130 次调用均值 3.8s）；
 	// 页触及未播段或任一环节不可用时回落下方原分支，结果逐字不变。
 	// 范围用户（allowed 非空）亦可接管：where 原样复用，范围、

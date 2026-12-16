@@ -27,12 +27,11 @@ func resetPlayedHeadHitsForTests()  { playedHeadHits.Store(0) }
 // 再 Go 侧去重（生产指纹 130 次调用均值 3.8s、最大 7.7s；
 // scratch 复现：work_mem 16MB 下外排 1.6–1.8s）。
 //
-// 快路径只接管“请求页严格落在已播段内”的情形：已播段由 UMD 小表
+// 快路径只接管“请求页落在已播段内（含恰贴满且段外确有主记录）”的情形：已播段由 UMD 小表
 // （生产全表 372 行、单用户 ≤72 行）驱动，约 0.3ms；页一旦触及
 // 未播段、或任一环节不可用（查询失败、同组关系无法确定、已播行
 // 过多），一律回落原分支，结果逐字不变。总数口径：
-// EnableTotalRecordCount 关时总数 = 本页条数、HasMore 在页严格
-// 在已播段内时恒 true（已播段外必有其余去重主记录）。
+// EnableTotalRecordCount 关时总数 = 本页条数、HasMore 在接管时恒 true（段内有余、或恰贴满时已证段外有主记录）。
 //
 // 去重等价性：已播段的去重与 live 原分支共用 dedupPrimaryIDs，
 // 同组行（含非主副本）由 playedSiblings 按与 dedupKeepIDs 逐字
@@ -258,8 +257,8 @@ func (s *Server) siblingSeriesIDs(ctx context.Context, libID *int64, tmdb, name 
 
 // playedDatePlayedHead 取全库 DatePlayed 降序形态中已播段去重后的
 // 主记录 id（按 last_played_at DESC, item_id ASC），再按
-// [start, start+limit) 切页。仅当页严格落在已播段内
-// （len(played) > start+limit，此时 HasMore 恒 true）时返回
+// [start, start+limit) 切页。仅当页落在已播段内（len(played) > start+limit，或恰相等且
+// EXISTS 证段外有主记录，此时 HasMore 恒 true）时返回
 // ok=true；其余情形（无已播、页跨段/落未播段、已播行超过上限、
 // 任一查询失败、同组关系无法确定）一律 ok=false，由调用方走原分支。
 func (s *Server) playedDatePlayedHead(ctx context.Context, user *User,
@@ -345,8 +344,29 @@ func (s *Server) playedDatePlayedHead(ctx context.Context, user *User,
 			playedSeq = append(playedSeq, r.ID)
 		}
 	}
-	if len(playedSeq) <= start+limit {
+	if len(playedSeq) < start+limit {
 		return nil, false
+	}
+	if len(playedSeq) == start+limit {
+		// 页恰贴满已播段：HasMore 恒 true 的前提是段外还有主
+		// 记录。旧门控在此一律回落——单已播用户 Limit=1 轮询
+		// （生产用户 63 只有 1 条已播，2026-12-16 晚高峰两条
+		// 2.5–3.0s）正落此格、全库排序。段外任一候选行必属
+		// 已播组之外的组（同组行已全量并入 union），其组主
+		// 记录必在段外，故 EXISTS 一行即证 HasMore；查不到或
+		// 查询失败回落原分支，结果逐字不变。
+		unionIDs := make([]int64, 0, len(union))
+		for _, r := range union {
+			unionIDs = append(unionIDs, r.ID)
+		}
+		ea := &sibArgs{args: append([]any(nil), baseArgs...)}
+		var more bool
+		if err := s.store.pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM emby_items i WHERE `+where+
+				` AND i.id <> ALL(`+ea.ph(unionIDs)+`))`,
+			ea.args...).Scan(&more); err != nil || !more {
+			return nil, false
+		}
 	}
 	return playedSeq[start : start+limit], true
 }
