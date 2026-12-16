@@ -3567,7 +3567,7 @@ watch(
 }
 
 /* 导轨里的分组名：整行小眉题，和其它卡片的 eyebrow 同一口径 */
-.group-nav-label {
+.settings-rail .group-nav-label {
   flex: 0 0 100%;
   margin: 0 0 2px;
   color: var(--bx-amber);
@@ -3596,6 +3596,9 @@ html[data-theme='light'] .group-nav-label { color: #a16207; }
   .group-nav-sec { flex-wrap: nowrap; flex: none; }
   .group-nav-label { flex: none; margin: 0 4px 0 0; color: var(--bx-text-3); font-weight: 600; letter-spacing: 0; }
   .group-nav-label { display: none; }
+  .settings-rail { border: 0; border-radius: 0; box-shadow: none; }
+  .settings-rail .savebar { flex-direction: row; align-items: center; }
+  .settings-rail .savebar-text { white-space: normal; }
 }
 /* 标签永不被压缩：窄屏下 chips 已是 flex: none，标签也要同等待遇，避免被挤到 pill 下面 */
 .group-nav-label { flex-shrink: 0; font-size: var(--ax-fs-micro); color: var(--au-text-3); margin-right: 2px; white-space: nowrap; }
@@ -3704,6 +3707,7 @@ html[data-theme='light'] .group-nav-label { color: #a16207; }
 .capability-note { margin: 0; line-height: 1.7; }
 .capability-note strong { color: var(--au-text); font-weight: 600; }
 
+.settings-cols > .foot-note { grid-column: 2; }
 .foot-note {
   display: flex;
   align-items: center;

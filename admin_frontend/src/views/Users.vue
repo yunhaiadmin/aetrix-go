@@ -236,7 +236,7 @@ function moveUser(step: number) {
 
 function onRowKey(e: KeyboardEvent) {
   if (e.metaKey || e.ctrlKey || e.altKey) return
-  if (document.querySelector('.el-overlay-message-box, .el-message-box, .el-dialog')) return
+  if (document.querySelector('.el-overlay:not([style*="display: none"]) .el-dialog, .el-overlay-message-box:not([style*="display: none"])')) return
   if (e.key === 'Escape') {
     if (subForm.mode) subForm.mode = ''
     else if (pwdForm.open) pwdForm.open = false
@@ -871,7 +871,10 @@ function fmtCount(n: number | null | undefined): string {
             class="bx-trow"
             :class="{ 'is-selected': selectedUser?.id === row.id }"
             :data-row-idx="index"
+            tabindex="0"
+            :aria-label="`查看 ${row.username} 详情`"
             @click="pickUser(row, index)"
+            @keydown.enter="pickUser(row, index)"
           >
             <button
               type="button"
@@ -906,7 +909,7 @@ function fmtCount(n: number | null | undefined): string {
             </div>
             <div class="bx-cell-source">{{ row.register_channel_label || '未记录' }}</div>
             <div class="bx-cell-login bx-num">{{ relAgo(row.last_login_at) }}</div>
-            <div class="bx-cell-act bx-cell-right" @click.stop="openDeck(row, 'overview')">详情 →</div>
+            <button type="button" class="bx-cell-act bx-cell-right" @click.stop="openDeck(row, 'overview')">详情 →</button>
           </div>
         </div>
         <div class="bx-tablefoot">
@@ -971,6 +974,8 @@ function fmtCount(n: number | null | undefined): string {
             class="deck-tab"
             :class="{ on: deckTab === t.id }"
             :aria-selected="deckTab === t.id"
+            :id="`deck-tab-${t.id}`"
+            :aria-controls="`deck-pane-${t.id}`"
             @click="deckTab = t.id"
           >
             {{ t.label }}
@@ -978,7 +983,7 @@ function fmtCount(n: number | null | undefined): string {
         </div>
 
         <!-- ---------- 概览 ---------- -->
-        <div v-if="deckTab === 'overview'" class="deck-pane">
+        <div v-if="deckTab === 'overview'" class="deck-pane" role="tabpanel" id="deck-pane-overview" aria-labelledby="deck-tab-overview">
           <div class="bx-kv">
             <div class="bx-kv-box">
               <div class="bx-kv-k">会员权益</div>
@@ -1064,7 +1069,7 @@ function fmtCount(n: number | null | undefined): string {
         </div>
 
         <!-- ---------- 会员 ---------- -->
-        <div v-else-if="deckTab === 'member'" class="deck-pane">
+        <div v-else-if="deckTab === 'member'" class="deck-pane" role="tabpanel" id="deck-pane-member" aria-labelledby="deck-tab-member">
           <div class="deck-member">
             <div class="deck-member-top">
               <span>当前会员</span>
@@ -1148,7 +1153,7 @@ function fmtCount(n: number | null | undefined): string {
         </div>
 
         <!-- ---------- 订单与设备 ---------- -->
-        <div v-else-if="deckTab === 'orders'" class="deck-pane">
+        <div v-else-if="deckTab === 'orders'" class="deck-pane" role="tabpanel" id="deck-pane-orders" aria-labelledby="deck-tab-orders">
           <div class="bx-deck-sub">
             订单 · 累计 ${{ (inspDetail?.orders?.paid_total ?? 0).toFixed(2) }}
           </div>
@@ -1196,7 +1201,7 @@ function fmtCount(n: number | null | undefined): string {
         </div>
 
         <!-- ---------- 安全 ---------- -->
-        <div v-else class="deck-pane">
+        <div v-else class="deck-pane" role="tabpanel" id="deck-pane-security" aria-labelledby="deck-tab-security">
           <div class="bx-deck-sub">重置密码</div>
           <form v-if="pwdForm.open && pwdForm.userId === selectedUser.id" class="deck-form" @submit.prevent="submitPwd">
             <label class="deck-field">
@@ -1231,7 +1236,6 @@ function fmtCount(n: number | null | undefined): string {
 
 <style scoped>
 .w-full { width: 100%; }
-.mono { font-family: var(--font-mono); }
 
 /* 授权状态点（只在点上染色，卡片本体不染） */
 .grant-dot {
@@ -1245,7 +1249,6 @@ function fmtCount(n: number | null | undefined): string {
 .grant-dot.warn { background: var(--bx-amber); }
 
 /* ===== 右列面板（2026-12-16：概览 / 会员 / 订单与设备 / 安全） ===== */
-.deck-title { font-size: var(--ax-fs-caption); font-weight: 800; letter-spacing: -0.01em; }
 
 /* 分页胶囊：与中心标签条同一枚形状，四个分页一排放下 */
 .deck-tabs {
@@ -1414,20 +1417,7 @@ function fmtCount(n: number | null | undefined): string {
 .deck-refresh:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* 面板里的按钮补齐两种语气（全局只有 .bx-btn / .bx-btn--primary） */
-.bx-btn.is-danger { border-color: rgba(251, 113, 133, 0.28); color: var(--bx-coral); }
-.bx-btn.is-danger:hover { color: var(--bx-coral); border-color: rgba(251, 113, 133, 0.5); }
 
-.bx-deck-empty kbd {
-  display: inline-block;
-  padding: 1px 5px;
-  margin: 0 1px;
-  border-radius: 5px;
-  background: var(--bx-fill-2);
-  color: var(--bx-text-2);
-  font-family: inherit;
-  font-size: var(--ax-fs-micro);
-  font-weight: 700;
-}
 
 @media (max-width: 1024px) {
   /* 面板在手机上变成整宽一列：标题、分页、内容都铺满 */

@@ -42,6 +42,8 @@ check("subForm.userId !== u.id" in users, "Users 授予/延长表单未绑用户
 check("pwdForm.userId !== u.id" in users, "Users 重置密码表单未绑用户，换行会串人")
 check("grantsSeq" in users, "Users 授权卡请求无竞态守卫，J/K 快切会串人")
 check("inspError" in users, "Users 详情读取失败无错误态，会渲染假数据")
+check('el-overlay:not' in keys, "useRowKeys 弹窗守卫只查存在，开过弹窗后 J/K 永久失效")
+check('el-overlay:not' in users, "Users 弹窗守卫只查存在，开过弹窗后 J/K 永久失效")
 
 if fails:
     print("❌ 管理端 Bento 守卫失败：")

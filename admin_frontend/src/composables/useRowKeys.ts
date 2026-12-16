@@ -58,7 +58,8 @@ export function useRowKeys(options: {
 
   function onKey(e: KeyboardEvent) {
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    if (document.querySelector('.el-overlay-message-box, .el-message-box, .el-dialog, .bx-panel-mask')) return
+    // 只认可见弹层：el-dialog 关闭后节点常驻 DOM，只查存在会让 J/K 永久失效
+    if (document.querySelector('.el-overlay:not([style*="display: none"]) .el-dialog, .el-overlay-message-box:not([style*="display: none"]), .bx-panel-mask')) return
     // Esc 在输入框里也要能收表单（页头承诺）；J/K 打字时不抢
     if (e.key === 'Escape') { cancel?.(); return }
     if (isTypingTarget(e.target)) return
