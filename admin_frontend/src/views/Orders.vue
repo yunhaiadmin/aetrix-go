@@ -104,6 +104,8 @@ async function load() {
     }
     orders.value = o.orders
     total.value = o.total
+    // 面板跟列表同步：刷新/筛选后选中行不在了就清掉，不操作旧快照
+    if (selectedOrder.value) selectedOrder.value = o.orders.find((x) => x.order_id === selectedOrder.value?.order_id) ?? null
   } catch (e: unknown) {
     if (seq !== loadSeq) return
     loadError.value = toAdminError(e, '加载失败')
@@ -375,6 +377,7 @@ function statusPill(status: string): string {
 /** J / K 键盘切行：与用户页 / 工单页同款（打字时不抢键、弹层开着也不拦） */
 useRowKeys({
   count: () => orders.value.length,
+  currentIndex: () => orders.value.findIndex((o) => o.order_id === selectedOrder.value?.order_id),
   pick: (i) => {
     const row = orders.value[i]
     if (row) pickOrder(row)
@@ -872,7 +875,7 @@ onMounted(() => {
 .muted { color: var(--bx-text-3); }
 
 /* flush 卡片里的手机卡片列表：DataTable 本身不留边距，这里补回左右内距 */
-.orders-page :deep(.dt-cards) { padding: 12px 12px 8px; }
+.bx-split :deep(.dt-cards) { padding: 12px 12px 8px; }
 
 @media (max-width: 768px) {
   .record { padding: 10px 16px; }

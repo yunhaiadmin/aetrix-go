@@ -98,6 +98,7 @@ const selectedUser = ref<AdminUserRow | null>(null)
 const inspDetail = ref<UserDetail | null>(null)
 const inspDevices = ref<DeviceRow[]>([])
 const inspLoading = ref(false)
+const inspError = ref(false)
 let inspSeq = 0
 
 async function loadActiveUsers() {
@@ -120,24 +121,22 @@ function toggleRowSelection(row: AdminUserRow) {
 /** 点一行 → 右侧面板（资料 + 设备 + 授权）；失败保留行本身，只有副信息走占位 */
 async function selectUser(u: AdminUserRow) {
   selectedUser.value = u
+  activeIdx.value = users.value.findIndex((x) => x.id === u.id)
   const seq = ++inspSeq
   inspLoading.value = true
+  inspError.value = false
   inspDetail.value = null
   inspDevices.value = []
   void loadGrants(u.id)
   try {
-    const [detailRes, deviceRes] = await Promise.all([
+    const [detailRes, deviceRes] = await Promise.allSettled([
       fetchUserDetail(u.id),
       fetchDevices({ user_id: u.id, limit: 100 }),
     ])
     if (seq !== inspSeq) return
-    inspDetail.value = detailRes ?? null
-    inspDevices.value = deviceRes?.devices ?? []
-  } catch {
-    if (seq === inspSeq) {
-      inspDetail.value = null
-      inspDevices.value = []
-    }
+    if (detailRes.status === 'fulfilled') inspDetail.value = detailRes.value ?? null
+    else inspError.value = true
+    if (deviceRes.status === 'fulfilled') inspDevices.value = deviceRes.value?.devices ?? []
   } finally {
     if (seq === inspSeq) inspLoading.value = false
   }
@@ -205,6 +204,10 @@ const activeIdx = ref(-1)
 function pickUser(row: AdminUserRow, index: number) {
   activeIdx.value = index
   void selectUser(row)
+  // 手机单列：面板在列表下方，点行后滚过去，不然像没反应
+  if (window.innerWidth <= 900) {
+    requestAnimationFrame(() => document.querySelector('.users-deck')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -216,9 +219,11 @@ function isTypingTarget(target: EventTarget | null): boolean {
 function moveUser(step: number) {
   const total = users.value.length
   if (!total) return
-  const next = activeIdx.value < 0
+  const cur = users.value.findIndex((x) => x.id === selectedUser.value?.id)
+  const base = cur >= 0 ? cur : activeIdx.value
+  const next = base < 0 || base >= total
     ? (step > 0 ? 0 : total - 1)
-    : (activeIdx.value + step + total) % total
+    : (base + step + total) % total
   const row = users.value[next]
   if (!row) return
   pickUser(row, next)
@@ -231,8 +236,13 @@ function moveUser(step: number) {
 
 function onRowKey(e: KeyboardEvent) {
   if (e.metaKey || e.ctrlKey || e.altKey) return
-  if (isTypingTarget(e.target)) return
   if (document.querySelector('.el-overlay-message-box, .el-message-box, .el-dialog')) return
+  if (e.key === 'Escape') {
+    if (subForm.mode) subForm.mode = ''
+    else if (pwdForm.open) pwdForm.open = false
+    return
+  }
+  if (isTypingTarget(e.target)) return
   const k = e.key.toLowerCase()
   if (k === 'j') {
     e.preventDefault()
@@ -240,10 +250,6 @@ function onRowKey(e: KeyboardEvent) {
   } else if (k === 'k') {
     e.preventDefault()
     moveUser(-1)
-  } else if (e.key === 'Escape') {
-    // Esc 先收起就地展开的表单（不再有抽屉可关）
-    if (subForm.mode) subForm.mode = ''
-    else if (pwdForm.open) pwdForm.open = false
   }
 }
 
@@ -538,15 +544,18 @@ const deviceLoading = ref(false)
 const grants = ref<UserGrants | null>(null)
 const grantsLoading = ref(false)
 
+let grantsSeq = 0
 async function loadGrants(userId: number) {
+  const seq = ++grantsSeq
   grantsLoading.value = true
   grants.value = null
   try {
-    grants.value = await fetchUserGrants(userId)
+    const res = await fetchUserGrants(userId)
+    if (seq === grantsSeq) grants.value = res
   } catch {
-    grants.value = null
+    if (seq === grantsSeq) grants.value = null
   } finally {
-    grantsLoading.value = false
+    if (seq === grantsSeq) grantsLoading.value = false
   }
 }
 
@@ -616,6 +625,7 @@ async function removeUserDevice(device: DeviceRow) {
 // 选中的用户在左边、表单在右边，不再遮住列表；关掉表单＝点「收起」或换一行。
 
 const subForm = reactive({
+  userId: 0,
   /** 空 = 收起；grant 授予 / extend 延长 */
   mode: '' as '' | 'grant' | 'extend',
   planId: undefined as number | undefined,
@@ -634,6 +644,7 @@ const grantPreview = computed(() => {
 function openGrant(u: AdminUserRow) {
   if (selectedUser.value?.id !== u.id) openDeck(u, 'member')
   else deckTab.value = 'member'
+  subForm.userId = u.id
   subForm.mode = 'grant'
   subForm.planId = plans.value[0]?.id
   subForm.days = plans.value[0]?.duration_days ?? 30
@@ -642,11 +653,13 @@ function openGrant(u: AdminUserRow) {
 function openExtend(u: AdminUserRow) {
   if (selectedUser.value?.id !== u.id) openDeck(u, 'member')
   else deckTab.value = 'member'
+  subForm.userId = u.id
   subForm.mode = 'extend'
   subForm.days = 30
 }
 
 function onPlanChange(id: number | undefined) {
+  subForm.planId = id
   const plan = plans.value.find((p) => p.id === id)
   if (plan) subForm.days = plan.duration_days
 }
@@ -655,7 +668,7 @@ const subSaving = ref(false)
 
 async function submitSub() {
   const u = selectedUser.value
-  if (!u || !subForm.mode) return
+  if (!u || !subForm.mode || subForm.userId !== u.id) return
   subSaving.value = true
   try {
     if (subForm.mode === 'grant') {
@@ -664,11 +677,11 @@ async function submitSub() {
         return
       }
       await grantSubscription(u.id, { plan_id: subForm.planId, duration_days: subForm.days })
-      ElMessage.success('会员已授予并通知用户')
+      ElMessage.success('会员已授予')
     } else {
-      if (!u.subscription_id) return
+      if (!u.subscription_id) { ElMessage.warning('该用户当前无生效订阅，无法延长'); return }
       await extendSubscription(u.subscription_id, subForm.days)
-      ElMessage.success('会员已延长并通知用户')
+      ElMessage.success('会员已延长')
     }
     subForm.mode = ''
     await load()
@@ -718,19 +731,20 @@ async function toggleStaff(u: AdminUserRow) {
   }
 }
 
-const pwdForm = reactive({ open: false, value: '' })
+const pwdForm = reactive({ open: false, value: '', userId: 0 })
 const pwdSaving = ref(false)
 
 function openPwd(u: AdminUserRow) {
   if (selectedUser.value?.id !== u.id) openDeck(u, 'security')
   else deckTab.value = 'security'
   pwdForm.value = ''
+  pwdForm.userId = u.id
   pwdForm.open = true
 }
 
 async function submitPwd() {
   const u = selectedUser.value
-  if (!u) return
+  if (!u || pwdForm.userId !== u.id) return
   if (pwdForm.value.length < 6) {
     ElMessage.warning('密码长度需为 6-64 位')
     return
@@ -942,6 +956,11 @@ function fmtCount(n: number | null | undefined): string {
           </div>
         </div>
 
+        <div v-if="inspError" class="bx-mini-record">
+          <b>用户详情读取失败</b>
+          <div>下方付费 / 观看 / 订单可能不完整。<button type="button" class="deck-refresh" @click="refreshDetail">重试</button></div>
+        </div>
+
         <!-- 面板分页：胶囊标签（与中心标签条同一枚形状） -->
         <div class="deck-tabs" role="tablist" aria-label="用户面板分页">
           <button
@@ -981,11 +1000,11 @@ function fmtCount(n: number | null | undefined): string {
             </div>
             <div class="bx-kv-box">
               <div class="bx-kv-k">累计付费</div>
-              <div class="bx-kv-v">${{ (inspDetail?.orders?.paid_total ?? 0).toFixed(2) }}</div>
+              <div class="bx-kv-v">{{ inspDetail?.orders ? `$${inspDetail.orders.paid_total.toFixed(2)}` : '—' }}</div>
             </div>
             <div class="bx-kv-box">
               <div class="bx-kv-k">观看</div>
-              <div class="bx-kv-v">{{ inspLoading ? '…' : `${inspDetail?.watch?.plays ?? 0} 次` }}</div>
+              <div class="bx-kv-v">{{ inspLoading ? '…' : inspDetail?.watch ? `${inspDetail.watch.plays} 次 · 已看 ${inspDetail.watch.watched_items} 部` : '—' }}</div>
             </div>
           </div>
 
@@ -993,6 +1012,12 @@ function fmtCount(n: number | null | undefined): string {
             授权资源<template v-if="grants"> ·
               {{ grants.summary.realms_playable }}/{{ grants.summary.realms_total }} 个服可播放</template>
           </div>
+          <div v-if="grants" class="deck-grant-meta">
+            即将到期 {{ grants.summary.realms_expiring }} 服 · 已过期 {{ grants.summary.realms_expired }} 服 ·
+            设备 {{ grants.summary.devices_used === null ? '—' : grants.summary.devices_used }}<template v-if="grants.summary.device_limit !== null">{{ grants.summary.device_limit ? ` / 上限 ${grants.summary.device_limit}` : '（不限）' }}</template> ·
+            线路 {{ grants.summary.play_line_label }}
+          </div>
+          <p v-if="grants?.summary.scope_note" class="deck-note">{{ grants.summary.scope_note }}</p>
           <div v-if="grantsLoading" class="bx-mini-record"><b>读取中…</b><div>正在汇总各服的授权</div></div>
           <div v-else-if="!grants" class="bx-mini-record"><b>授权汇总暂未拿到</b><div>不影响会员授予与资料查看</div></div>
           <div v-else-if="!grants.cards.length" class="bx-mini-record"><b>还没有配置任何服</b><div>先到「服管理」建一个</div></div>
@@ -1003,12 +1028,17 @@ function fmtCount(n: number | null | undefined): string {
                 <b>{{ card.realm_name }}</b>
                 <span class="bx-pill" :class="card.can_play ? 'is-mint' : 'is-mute'">{{ card.can_play ? '可播放' : '不可播放' }}</span>
               </div>
-              <div class="deck-grant-meta">{{ grantReason(card) }} · 条目 {{ fmtCount(card.resources.items) }}</div>
+              <div class="deck-grant-meta">
+                {{ grantReason(card) }} · 条目 {{ fmtCount(card.resources.items) }} ·
+                库 {{ fmtCount(card.resources.enabled_libraries) }}<template v-if="card.resources.libraries !== null">/{{ card.resources.libraries }}</template> ·
+                节点 {{ fmtCount(card.resources.nodes_online) }}<template v-if="card.resources.nodes !== null">/{{ card.resources.nodes }}</template> ·
+                {{ card.view_granted ? '可见账号' : '账号未下发' }} · {{ card.download_allowed ? '可下载' : '禁下载' }}<template v-if="card.is_default"> · 默认服</template><template v-if="!card.is_active"> · 已停用</template><template v-if="card.subscription?.auto_renew"> · 自动续订</template>
+              </div>
             </div>
           </div>
 
           <div class="bx-deck-sub">邀请</div>
-          <div v-if="!inspDetail" class="bx-mini-record"><b>读取中…</b><div>邀请记录随后就到</div></div>
+          <div v-if="!inspDetail" class="bx-mini-record"><b>{{ inspError ? '邀请记录读取失败' : '读取中…' }}</b><div>{{ inspError ? '点上方重试' : '邀请记录随后就到' }}</div></div>
           <div v-else-if="!inspDetail.invitation.invitees.length" class="bx-mini-record">
             <b>还没有邀请</b><div>共 {{ inspDetail.invitation.count }} 人</div>
           </div>
@@ -1062,7 +1092,7 @@ function fmtCount(n: number | null | undefined): string {
           </div>
 
           <!-- 授予 / 延长：就地展开的表单卡（不再弹窗） -->
-          <form v-if="subForm.mode" class="deck-form" @submit.prevent="submitSub">
+          <form v-if="subForm.mode && subForm.userId === selectedUser.id" class="deck-form" @submit.prevent="submitSub">
             <div class="deck-form-head">
               <b>{{ subForm.mode === 'grant' ? '授予会员' : '延长会员' }}</b>
               <button type="button" class="deck-form-x" aria-label="收起" @click="subForm.mode = ''">收起</button>
@@ -1168,7 +1198,7 @@ function fmtCount(n: number | null | undefined): string {
         <!-- ---------- 安全 ---------- -->
         <div v-else class="deck-pane">
           <div class="bx-deck-sub">重置密码</div>
-          <form v-if="pwdForm.open" class="deck-form" @submit.prevent="submitPwd">
+          <form v-if="pwdForm.open && pwdForm.userId === selectedUser.id" class="deck-form" @submit.prevent="submitPwd">
             <label class="deck-field">
               <span>新密码（6-64 位）</span>
               <el-input v-model="pwdForm.value" type="password" show-password placeholder="6-64 位" />

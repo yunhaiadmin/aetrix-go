@@ -261,6 +261,7 @@ async function load() {
     ])
     codes.value = list.codes
     total.value = list.total
+    if (selectedCode.value) selectedCode.value = list.codes.find((c) => c.id === selectedCode.value?.id) ?? null
     stats.value = stat
     if (list.realms?.length) realmOptions.value = list.realms
   } catch {
@@ -750,6 +751,7 @@ function pickCode(row: RegistrationCode) {
 
 useRowKeys({
   count: () => codes.value.length,
+  currentIndex: () => codes.value.findIndex((c) => c.id === selectedCode.value?.id),
   pick: (i) => {
     const row = codes.value[i]
     if (row) pickCode(row)

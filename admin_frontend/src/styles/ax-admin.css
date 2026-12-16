@@ -3490,54 +3490,54 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
 }
 
 /* ---------- 10.3 按钮：管理端一律胶囊（Bento 的按钮没有方块角） ---------- */
-.admin-layout .el-button {
+.bx-app .el-button {
   border-radius: 999px;
 }
 /* 文字按钮 / 链接按钮保持小圆角（它们在表格行里是「可点的字」不是按钮） */
-.admin-layout .el-button.is-text,
-.admin-layout .el-button.is-link {
+.bx-app .el-button.is-text,
+.bx-app .el-button.is-link {
   border-radius: var(--au-r-sm);
 }
-.admin-layout .el-button + .el-button { margin-left: 8px; }
+.bx-app .el-button + .el-button { margin-left: 8px; }
 
 /* ---------- 10.4 输入 / 下拉：胶囊外廓 + 内沉柔底 ---------- */
-.admin-layout .el-input__wrapper,
-.admin-layout .el-textarea__inner,
-.admin-layout .el-select__wrapper {
+.bx-app .el-input__wrapper,
+.bx-app .el-textarea__inner,
+.bx-app .el-select__wrapper {
   border-radius: 12px;
   box-shadow: 0 0 0 1px var(--bx-line) inset;
   background: var(--bx-fill);
   transition: box-shadow 150ms ease, background 150ms ease;
 }
-.admin-layout .el-input__wrapper:hover,
-.admin-layout .el-select__wrapper:hover {
+.bx-app .el-input__wrapper:hover,
+.bx-app .el-select__wrapper:hover {
   box-shadow: 0 0 0 1px var(--au-glass-border-hover) inset;
 }
-.admin-layout .el-input__wrapper.is-focus,
-.admin-layout .el-select__wrapper.is-focused {
+.bx-app .el-input__wrapper.is-focus,
+.bx-app .el-select__wrapper.is-focused {
   background: var(--bx-card);
   box-shadow: 0 0 0 1px var(--au-primary) inset, 0 0 0 3px var(--au-primary-soft);
 }
 
 /* 筛选条里的搜索框与下拉是胶囊（筛选 = 一枚可以摘掉的标签，形状跟着语义走） */
-.admin-layout .au-filterbar .el-input__wrapper,
-.admin-layout .au-filterbar .el-select__wrapper {
+.bx-app .au-filterbar .el-input__wrapper,
+.bx-app .au-filterbar .el-select__wrapper {
   border-radius: 999px;
   padding-left: 12px;
   padding-right: 12px;
 }
 
 /* ---------- 10.5 表格：更舒服的行高、悬停整行提亮、首末列留白 ---------- */
-.admin-layout .el-table {
+.bx-app .el-table {
   --el-table-border-color: var(--bx-line-soft);
   --el-table-row-hover-bg-color: var(--bx-fill);
   background: transparent;
 }
 
-.admin-layout .el-table::before,
-.admin-layout .el-table::after { display: none; }
+.bx-app .el-table::before,
+.bx-app .el-table::after { display: none; }
 
-.admin-layout .el-table th.el-table__cell {
+.bx-app .el-table th.el-table__cell {
   height: 42px;
   padding: 0 10px;
   font-size: var(--ax-fs-micro);
@@ -3549,39 +3549,39 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
   border-bottom: 1px solid var(--bx-line);
 }
 
-.admin-layout .el-table td.el-table__cell {
+.bx-app .el-table td.el-table__cell {
   padding: 13px 10px;
   border-bottom: 1px solid var(--bx-line-soft);
   color: var(--bx-text-2);
 }
 
 /* 第一列左内距、最后一列右内距：表格贴进卡片后不再顶到卡片边上 */
-.admin-layout .el-table th.el-table__cell:first-child,
-.admin-layout .el-table td.el-table__cell:first-child { padding-left: 20px; }
+.bx-app .el-table th.el-table__cell:first-child,
+.bx-app .el-table td.el-table__cell:first-child { padding-left: 20px; }
 
-.admin-layout .el-table th.el-table__cell:last-child,
-.admin-layout .el-table td.el-table__cell:last-child { padding-right: 20px; }
+.bx-app .el-table th.el-table__cell:last-child,
+.bx-app .el-table td.el-table__cell:last-child { padding-right: 20px; }
 
-.admin-layout .el-table__row:last-child td.el-table__cell { border-bottom: 0; }
+.bx-app .el-table__row:last-child td.el-table__cell { border-bottom: 0; }
 
-.admin-layout .el-table__body tr:hover > td.el-table__cell { background: var(--bx-fill); }
+.bx-app .el-table__body tr:hover > td.el-table__cell { background: var(--bx-fill); }
 
 /* 行内主字段（用户名 / 订单号）：亮一档、加粗一点，一眼能扫 */
-.admin-layout .el-table .cell { line-height: 1.5; }
+.bx-app .el-table .cell { line-height: 1.5; }
 
 /* 数字列（金额 / 计数 / 时间）一律等宽数字，列与列对得齐 */
-.admin-layout .el-table td.el-table__cell { font-variant-numeric: tabular-nums; }
+.bx-app .el-table td.el-table__cell { font-variant-numeric: tabular-nums; }
 
 /* 分页：丸形按钮，居中收在卡片右下 */
-.admin-layout .el-pagination { --el-pagination-button-bg-color: transparent; }
-.admin-layout .el-pagination button,
-.admin-layout .el-pagination .el-pager li {
+.bx-app .el-pagination { --el-pagination-button-bg-color: transparent; }
+.bx-app .el-pagination button,
+.bx-app .el-pagination .el-pager li {
   border-radius: 999px;
   min-width: 30px;
   height: 30px;
   font-variant-numeric: tabular-nums;
 }
-.admin-layout .el-pagination .el-pager li.is-active {
+.bx-app .el-pagination .el-pager li.is-active {
   background: var(--bx-butter);
   color: var(--bx-butter-ink);
   font-weight: 800;

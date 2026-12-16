@@ -28,10 +28,14 @@ export function useRowKeys(options: {
   pick: (index: number) => void
   /** Esc：清掉选中 */
   cancel?: () => void
-  /** 当前高亮下标（可选，传 ref 就按它续着切；不传则从第一行开始） */
+  /** 当前高亮下标（可选，传 ref 就按它续着切） */
   activeIndex?: { value: number }
+  /** 当前选中行下标（鼠标点选后 J/K 从它续切；-1 = 未选中） */
+  currentIndex?: () => number
 }) {
-  const { count, pick, cancel, activeIndex } = options
+  const { count, pick, cancel, activeIndex, currentIndex } = options
+  // 不传 activeIndex 时自己记：否则每次 J 都从 -1 算、永远跳回第一行
+  let internal = -1
 
   function isTypingTarget(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null
@@ -42,18 +46,22 @@ export function useRowKeys(options: {
   function move(step: number) {
     const total = count()
     if (!total) return
-    const current = activeIndex ? activeIndex.value : -1
-    const next = current < 0
+    const synced = currentIndex ? currentIndex() : -1
+    const current = synced >= 0 ? synced : (activeIndex ? activeIndex.value : internal)
+    const next = current < 0 || current >= total
       ? (step > 0 ? 0 : total - 1)
       : (current + step + total) % total
+    internal = next
     if (activeIndex) activeIndex.value = next
     pick(next)
   }
 
   function onKey(e: KeyboardEvent) {
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    if (isTypingTarget(e.target)) return
     if (document.querySelector('.el-overlay-message-box, .el-message-box, .el-dialog, .bx-panel-mask')) return
+    // Esc 在输入框里也要能收表单（页头承诺）；J/K 打字时不抢
+    if (e.key === 'Escape') { cancel?.(); return }
+    if (isTypingTarget(e.target)) return
     const k = e.key.toLowerCase()
     if (k === 'j') {
       e.preventDefault()
@@ -61,8 +69,6 @@ export function useRowKeys(options: {
     } else if (k === 'k') {
       e.preventDefault()
       move(-1)
-    } else if (e.key === 'Escape') {
-      cancel?.()
     }
   }
 

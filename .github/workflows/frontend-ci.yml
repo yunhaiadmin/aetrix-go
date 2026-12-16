@@ -118,6 +118,12 @@ jobs:
       - name: 总览批处理防复发检查（防重/假清空/放映带口径）
         run: python3 scripts/check_dashboard_flow_guards.py
 
+      # 纯文本契约检查：管理端 Bento 全盘升级三处「看着做了实际没生效」
+      # （死规则挂不存在的类名、J/K 永远跳回第一行、授错套餐/表单串人）
+      # 不许复发（2026-12-16 #391 审查实证，见脚本头部）。
+      - name: 管理端 Bento 防复发检查（死规则/JK/授错套餐）
+        run: python3 scripts/check_admin_bento_guards.py
+
       - name: 类型检查（vue-tsc）
         working-directory: ${{ matrix.dir }}
         run: npm run type-check

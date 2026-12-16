@@ -117,6 +117,7 @@ async function loadList() {
     })
     if (seq !== listSeq) return
     coupons.value = list.coupons
+    if (selectedCoupon.value) selectedCoupon.value = list.coupons.find((c) => c.id === selectedCoupon.value?.id) ?? null
     // 设置接口读到时以它为准；没读到才用列表附带的开关
     if (!settingsLoaded) enabled.value = list.enabled
   } catch {
@@ -550,6 +551,7 @@ function pickCoupon(row: CouponRow) {
 
 useRowKeys({
   count: () => coupons.value.length,
+  currentIndex: () => coupons.value.findIndex((c) => c.id === selectedCoupon.value?.id),
   pick: (i) => {
     const row = coupons.value[i]
     if (row) pickCoupon(row)

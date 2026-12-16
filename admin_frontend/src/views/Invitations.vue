@@ -199,6 +199,7 @@ function pickCode(row: InvitationCodeRow) {
 
 useRowKeys({
   count: () => (activeTab.value === 'codes' ? invCodes.value.length : 0),
+  currentIndex: () => invCodes.value.findIndex((c) => c.id === selectedCode.value?.id),
   pick: (i) => {
     const row = invCodes.value[i]
     if (row) pickCode(row)
@@ -224,6 +225,7 @@ async function loadCodes() {
       offset: (codesPage.value - 1) * CODES_PAGE_SIZE,
     })
     invCodes.value = res.codes
+    if (selectedCode.value) selectedCode.value = res.codes.find((c) => c.id === selectedCode.value?.id) ?? null
     codesTotal.value = typeof res.total === 'number' ? res.total : res.codes.length
     invSummary.value = res.summary
     invStates.value = res.states

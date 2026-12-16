@@ -298,6 +298,7 @@ function pickRow(row: SubscriptionOverviewRow) {
 
 useRowKeys({
   count: () => rows.value.length,
+  currentIndex: () => rows.value.findIndex((r) => r.id === selected.value?.id),
   pick: (i) => {
     const row = rows.value[i]
     if (row) pickRow(row)
