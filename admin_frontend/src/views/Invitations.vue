@@ -186,7 +186,7 @@ const invColumns: DataColumn[] = [
   { key: 'expires_at', label: '有效期', width: 138 },
   // 用 actions：DataTable 会把这一列渲染到手机卡片的底部操作区，
   // 用 action 会退化成一行「标签 / 值」，按钮变得不好按
-  { key: 'actions', label: '操作', width: 136 },
+  { key: 'actions', label: '操作', width: 146 },
 ]
 
 // ==================== 右列详情（2026-12-16：邀请码列表 + 面板，J / K 切行） ====================

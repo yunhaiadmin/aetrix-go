@@ -79,7 +79,7 @@ const inHubShell = inject('auHubShell', false)
   color: var(--bx-amber);
 }
 
-html[data-theme='light'] .au-page-header__eyebrow { color: #a16207; }
+html[data-theme='light'] .au-page-header__eyebrow { color: var(--bx-amber-ink); }
 
 .au-page-header__eyebrow::before {
   content: '';

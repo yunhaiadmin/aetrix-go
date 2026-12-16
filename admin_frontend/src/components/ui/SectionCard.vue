@@ -148,7 +148,7 @@ html[data-theme='light'] .au-section.is-accent { border-color: rgba(180, 122, 5,
   color: var(--bx-amber);
 }
 
-html[data-theme='light'] .au-section.is-accent .au-section__badge { color: #a16207; }
+html[data-theme='light'] .au-section.is-accent .au-section__badge { color: var(--bx-amber-ink); }
 
 .au-section__meta {
   font-size: var(--ax-fs-micro);

@@ -1281,8 +1281,9 @@ export const updateLibrary = (
     enable_merge?: boolean
     /** 直出模式（N9-1）；省略则不修改 */
     direct_play?: boolean
-  }
-) => put<{ success: boolean; rescan_required?: boolean }>(`${E}/libraries/${id}`, data)
+  },
+  options?: { silent?: boolean },
+) => put<{ success: boolean; rescan_required?: boolean }>(`${E}/libraries/${id}`, data, undefined, options)
 
 /** 按发行平台自动生成虚拟媒体库（Netflix / Disney+ / Apple TV+ …） */
 export const generateVirtualLibraries = (data: { platforms?: string[]; enabled?: boolean; prune?: boolean } = {}) =>

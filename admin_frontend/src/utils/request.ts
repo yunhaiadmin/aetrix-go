@@ -189,9 +189,10 @@ export function postBlob(url: string, data?: unknown): Promise<Blob> {
 }
 
 export function put<T = any>(
-  url: string, data?: unknown, params?: Record<string, unknown>
+  url: string, data?: unknown, params?: Record<string, unknown>,
+  options?: { silent?: boolean },
 ): Promise<T> {
-  return request.put(url, data, { params } as AdminRequestConfig) as Promise<T>
+  return request.put(url, data, { params, silent: options?.silent } as AdminRequestConfig) as Promise<T>
 }
 
 export function patch<T = any>(url: string, data?: unknown, options?: { silent?: boolean }): Promise<T> {

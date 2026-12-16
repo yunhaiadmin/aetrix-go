@@ -3575,7 +3575,7 @@ watch(
   letter-spacing: 0.08em;
 }
 
-html[data-theme='light'] .group-nav-label { color: #a16207; }
+html[data-theme='light'] .group-nav-label { color: var(--bx-amber-ink); }
 
 @media (max-width: 1024px) {
   /* 单栏：导轨回到顶部横向滚动条 */
@@ -3588,8 +3588,10 @@ html[data-theme='light'] .group-nav-label { color: #a16207; }
     z-index: 6;
     max-height: none;
     overflow: visible;
-    margin: 0 0 12px;
-    padding: 8px 0 8px;
+    /* 负边距撑满滚动容器：不然卡片从导轨左右边沟里透出来。
+       壳内距两档：>900px 是 4px 20px，≤900px 是 2px 12px（见下方 900 段） */
+    margin: -4px -20px 12px;
+    padding: 12px 20px 8px;
     background: var(--bx-surface);
     border: 0;
     border-bottom: 1px solid var(--bx-line);
@@ -3605,6 +3607,9 @@ html[data-theme='light'] .group-nav-label { color: #a16207; }
   .settings-rail { border: 0; border-radius: 0; box-shadow: none; }
   .settings-rail .savebar { flex-direction: row; align-items: center; }
   .settings-rail .savebar-text { white-space: normal; }
+}
+@media (max-width: 900px) {
+  .settings-rail { margin: -2px -12px 12px; padding: 10px 12px 8px; }
 }
 /* 标签永不被压缩：窄屏下 chips 已是 flex: none，标签也要同等待遇，避免被挤到 pill 下面 */
 .group-nav-label { flex-shrink: 0; font-size: var(--ax-fs-micro); color: var(--au-text-3); margin-right: 2px; white-space: nowrap; }

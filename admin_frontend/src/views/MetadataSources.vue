@@ -2322,8 +2322,9 @@ onMounted(() => {
   .ms-card,
   .ms-card-wide { scroll-margin-top: 66px; }
 }
-@media (min-width: 641px) and (max-width: 1100px) {
-  /* 平板档正文区左右内距是 20px：工具条跟着贴到壳的边缘 */
+@media (min-width: 901px) and (max-width: 1100px) {
+  /* 壳内距 >900px 才是 20px（≤900px 是 12px，走上面 -12px 那档）；
+     区间写成 641 起会在 641–900px 每侧多伸 8px 溢出 */
   .ms-rail { margin: 0 -20px; padding: 8px 20px; }
 }
 </style>

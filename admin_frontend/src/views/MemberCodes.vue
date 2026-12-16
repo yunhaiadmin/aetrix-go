@@ -177,12 +177,11 @@ const TYPE_META: Record<number, { label: string; desc: string }> = {
 }
 
 /** 表格列定义：手机端只保留最关键的几列，其余（用量 / 指名 / 备注 / 使用者）收进详情，避免卡片过长。
-    列序说明（2026-11-29）：状态紧跟类型——桌面宽下操作列 fixed right 会盖住
-    表体右侧约 280px，未横滚的默认视图里状态必须可见；码列与批次列收窄后，
-    默认视图可见 码/类型/状态/归属服（跨服时）/批次/授予，其余列横向滚动可见
-    （el-table 走内层 .el-scrollbar__wrap 横滚，已实测 scrollLeft=600 可达）。 */
+    列序说明：状态紧跟类型；操作已收成右列面板的「详情」，不再 fixed。
+    列宽总和（单服，含 52 选择列）940 ≤ 主列可用宽 948，桌面不横滚；跨服多一列归属服，
+    超出部分横向滚动可见。 */
 const columns = computed<DataColumn[]>(() => [
-  { key: 'code', label: '会员卡码', minWidth: 150, mobile: 'title' },
+  { key: 'code', label: '会员卡码', minWidth: 128, mobile: 'title' },
   { key: 'code_type', label: '类型', width: 84 },
   { key: 'state', label: '状态', width: 84 },
   // 会员卡码开哪个服的会员：跨服汇总时才需要这一列
@@ -191,7 +190,8 @@ const columns = computed<DataColumn[]>(() => [
     : []),
   { key: 'batch', label: '批次', minWidth: 100, mobile: 'hide' },
   { key: 'days_text', label: '授予', width: 80 },
-  { key: 'starts_at', label: '生效时间', width: 150, mobile: 'hide' },
+  { key: 'use_count', label: '用量', width: 76, mobile: 'hide' },
+  { key: 'starts_at', label: '生效时间', width: 140, mobile: 'hide' },
   // 每人限领（2026-11-29 参数补全）：DTO 四项展示收口——batch / starts_at / per_user_limit
   // 都在表里可见；0/NULL = 不限（站内一人一批一码是硬规则，实际每人每批最多 1 张）
   { key: 'expires_at', label: '有效期至', width: 120 },

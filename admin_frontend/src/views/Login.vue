@@ -319,7 +319,7 @@ html[data-theme='light'] .brand-title {
   font-weight: 800;
   letter-spacing: 0.14em;
 }
-html[data-theme='light'] .brand-eyebrow { color: #a16207; }
+html[data-theme='light'] .brand-eyebrow { color: var(--bx-amber-ink); }
 
 .brand-subtitle {
   font-size: var(--ax-fs-aux);

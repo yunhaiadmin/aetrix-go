@@ -80,7 +80,7 @@ const WRITE_HINT = '防共享的「处置」档会停用账号、拦下播放会
 const ACTION_OPTIONS = [
   { value: 'off', label: '关闭', hint: '不判定、不写库、不通知' },
   { value: 'record', label: '只记录', hint: '写事件流水，后台可查，不打扰任何人' },
-  { value: 'alert', label: '记录并告警', hint: '记录风控告警日志（后台可查），不影响用户' },
+  { value: 'alert', label: '记录并告警', hint: '额外给管理员发站内信（判定记录后台可查），不影响用户' },
   { value: 'enforce', label: '记录、告警并处置', hint: '停用账号 / 拦下多余会话（会误伤，请先只记录观察几天）' },
 ]
 
