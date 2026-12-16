@@ -12,7 +12,7 @@
  * 按库的东西仍在「媒体库」页：整库重刮、定时扫描、目录变更监听。
  * **TMDB 密钥也只在这里填**（媒体库页的填写框已移除）：一把钥匙只该有一个地方能改。
  */
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
@@ -102,6 +102,100 @@ import './MetadataSources.css'
 // 旧的 ?item_id= 预选已整段删除——它把库编号当条目编号，接收端还会伪造一个
 // 「条目 #N」选中，重则把另一部片误绑上去（2026-10-21 系统清点实锤），不许复活。
 const route = useRoute()
+
+// ==================== 左侧分组导轨（长页导航） ====================
+// 七块配置竖向堆叠时是一杆到底的长滚轮：左导轨把「这一页有哪几块、各自现在什么状态」
+// 一次摊开，点哪块滚到哪块，滚到哪块高亮哪块。窄屏（≤1100px）导轨改成顶部横向胶囊条。
+const pageRef = ref<HTMLElement | null>(null)
+const activeSection = ref('card-multi')
+let scrollRootEl: HTMLElement | Window = window
+let railRaf = 0
+
+const railGroups = computed(() => [
+  {
+    id: 'card-multi',
+    label: '多源补全',
+    icon: Layers,
+    note: meta.value ? (meta.value.enabled ? '已开启' : '已关闭') : '',
+  },
+  {
+    id: 'card-douban',
+    label: '豆瓣兜底',
+    icon: BookOpen,
+    note: doubanCfg.value ? (doubanCfg.value.enabled ? '已开启' : '已关闭') : '',
+  },
+  { id: 'card-altmeta', label: '备用限速', icon: Gauge, note: '两条链路' },
+  {
+    id: 'card-tmdb',
+    label: 'TMDB 密钥池',
+    icon: KeyRound,
+    note: tmdbKeys.value ? `${tmdbKeys.value.count} 把` : '',
+  },
+  {
+    id: 'card-workspace',
+    label: '未识别工作台',
+    icon: Search,
+    note: wsTotal.value ? `${wsTotal.value} 条待识别` : '按库挑',
+  },
+  { id: 'card-bind', label: '手动绑定', icon: Wand2, note: bindCardCollapsed.value ? '已收起' : '已展开' },
+  {
+    id: 'card-progress',
+    label: '补全进度',
+    icon: RefreshCw,
+    note: enrichProgress.value ? `待 ${enrichProgress.value.enrich.pending}` : '',
+  },
+])
+
+/** 找最近的纵向滚动容器（管理端是 .bx-body），找不到就用 window */
+function scrollParentOf(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null
+  while (node) {
+    const style = getComputedStyle(node)
+    if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 4) return node
+    node = node.parentElement
+  }
+  return null
+}
+
+/** 滚动位置 → 当前所在分组：以滚动容器上部 28%（最多 220px）为判定线 */
+function syncActiveFromScroll() {
+  railRaf = 0
+  const rect =
+    scrollRootEl === window
+      ? { top: 0, height: window.innerHeight }
+      : (scrollRootEl as HTMLElement).getBoundingClientRect()
+  const probe = rect.top + Math.min(rect.height * 0.28, 220)
+  let current = ''
+  for (const group of railGroups.value) {
+    const el = document.getElementById(group.id)
+    if (!el) continue
+    if (el.getBoundingClientRect().top - probe <= 0) current = group.id
+  }
+  if (current && current !== activeSection.value) activeSection.value = current
+}
+
+function onPageScroll() {
+  if (railRaf) return
+  railRaf = requestAnimationFrame(syncActiveFromScroll)
+}
+
+function jumpTo(id: string) {
+  const el = document.getElementById(id)
+  if (!el) return
+  activeSection.value = id
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+onMounted(() => {
+  scrollRootEl = scrollParentOf(pageRef.value) ?? window
+  scrollRootEl.addEventListener('scroll', onPageScroll, { passive: true })
+  syncActiveFromScroll()
+})
+
+onUnmounted(() => {
+  scrollRootEl.removeEventListener('scroll', onPageScroll)
+  if (railRaf) cancelAnimationFrame(railRaf)
+})
 
 // --- 手动绑定卡片折叠（默认收起，状态存 localStorage） ---
 const bindCardCollapsed = ref(localStorage.getItem('aetrix_bind_tmdb_collapsed') !== '0')
@@ -1095,7 +1189,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="admin-page">
+  <div ref="pageRef" class="admin-page ms-page">
     <PageHeader
       eyebrow="媒体与内容"
       title="元数据来源"
@@ -1109,9 +1203,33 @@ onMounted(() => {
       </template>
     </PageHeader>
 
+    <div class="ms-shell">
+      <!-- 左导轨：七块配置的目录 + 当前状态，窄屏变顶部横向胶囊条 -->
+      <nav class="ms-rail" aria-label="元数据配置分组导航">
+        <p class="ms-rail__cap">配置分组</p>
+        <div class="ms-rail__strip">
+          <button
+            v-for="group in railGroups"
+            :key="group.id"
+            type="button"
+            class="ms-rail__item"
+            :class="{ 'is-active': activeSection === group.id }"
+            :aria-current="activeSection === group.id ? 'true' : undefined"
+            @click="jumpTo(group.id)"
+          >
+            <component :is="group.icon" :size="15" class="ms-rail__icon" />
+            <span class="ms-rail__text">
+              <span class="ms-rail__label">{{ group.label }}</span>
+              <span v-if="group.note" class="ms-rail__note">{{ group.note }}</span>
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="ms-main">
     <div class="ms-grid">
       <!-- 0. 多源元数据补全（Phase 6b）：总开关 / 中文优先 / 顺序 / 逐源开关与密钥池 -->
-      <SectionCard class="ms-card ms-card-wide" title="多源元数据补全" :icon="Layers">
+      <SectionCard id="card-multi" class="ms-card ms-card-wide" title="多源元数据补全" :icon="Layers">
         <template #actions>
           <div class="ms-facts">
             <span v-if="meta" class="fact" :class="meta.enabled ? 'ok' : 'muted'">
@@ -1794,7 +1912,7 @@ onMounted(() => {
       </SectionCard>
       </div>
       <!-- 1.5 未识别工作台（按库）：媒体库卡片「识别」的落点，逐条带到下方绑定卡识别 -->
-      <SectionCard class="ms-card" title="未识别工作台" :icon="Search">
+      <SectionCard id="card-workspace" class="ms-card" title="未识别工作台" :icon="Search">
         <p class="ms-hint">
           按库列出还没识别上的条目（没有 TMDB ID 的顶层剧 / 电影）。点条目后面的「识别」
           会把它带到下方「手动绑定 TMDB」卡，搜候选、一键绑定；绑定成功后条目自动从本表消失。
@@ -2004,6 +2122,7 @@ onMounted(() => {
 
       <!-- 3. 补全进度 -->
       <SectionCard
+        id="card-progress"
         class="ms-card ms-card-wide"
         title="补全进度"
         :icon="RefreshCw"
@@ -2057,5 +2176,154 @@ onMounted(() => {
         </div>
       </SectionCard>
     </div>
+      </div>
+    </div>
   </div>
 </template>
+
+<style scoped>
+/* ==================== 左导轨 + 右侧 Bento 配置区 ====================
+   七块配置原本一杆到底；现在左侧是粘性分组导轨（含每块当前状态），
+   右侧是两列 Bento 卡片区。导轨只在 ≥1101px 竖排，窄屏改成页面顶部的
+   横向胶囊条（粘在滚动容器顶部），点哪个滚到哪个。 */
+.ms-shell {
+  display: grid;
+  grid-template-columns: 206px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ms-main { min-width: 0; }
+
+.ms-rail {
+  position: sticky;
+  top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+  background: var(--au-surface);
+  box-shadow: var(--au-panel-shadow);
+}
+
+.ms-rail__cap {
+  margin: 0;
+  padding: 2px 8px 8px;
+  font-size: var(--ax-fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--au-text-4);
+}
+
+.ms-rail__strip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ms-rail__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--au-r-md);
+  background: transparent;
+  color: var(--au-text-2);
+  font-family: inherit;
+  font-size: var(--ax-fs-aux);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease),
+    border-color var(--au-fast) var(--au-ease);
+}
+
+.ms-rail__item:hover { background: var(--au-surface-2); color: var(--au-text); }
+
+.ms-rail__item:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 1px; }
+
+/* 当前分组：主色细边 + 浅主色底，字走正文色 */
+.ms-rail__item.is-active {
+  border-color: var(--au-primary-border);
+  background: var(--au-primary-soft);
+  color: var(--au-text);
+}
+
+.ms-rail__icon { flex: none; color: var(--au-text-4); }
+.ms-rail__item.is-active .ms-rail__icon { color: var(--au-primary); }
+
+.ms-rail__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ms-rail__label { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 状态小字：开着/关着、几把钥匙、几条待识别——导轨本身就是一块总览 */
+.ms-rail__note {
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 跳转后的落点：导轨压住的空白补回来 */
+.ms-card,
+.ms-card-wide { scroll-margin-top: 14px; }
+
+@media (max-width: 1100px) {
+  .ms-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  /* 横向胶囊导轨：粘在滚动容器顶部的工具条，实底 + 下边缘发丝线，
+     内容从它下面滚过去不会与胶囊叠字 */
+  .ms-rail {
+    top: 0;
+    z-index: 3;
+    flex-direction: row;
+    padding: 8px 12px;
+    margin: 0 -12px;
+    border: none;
+    border-bottom: 1px solid var(--au-border);
+    border-radius: 0;
+    background: var(--au-bg);
+    box-shadow: none;
+  }
+  .ms-rail__cap { display: none; }
+  /* 横滑区：左缘淡出说明「后面还有」，淡出只作用在胶囊上，不吃掉工具条实底 */
+  .ms-rail__strip {
+    flex: 1;
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+  }
+  .ms-rail__strip::-webkit-scrollbar { display: none; }
+  .ms-rail__item {
+    flex: none;
+    width: auto;
+    padding: 7px 12px;
+    border-radius: var(--au-r-full);
+  }
+  .ms-rail__text { flex-direction: row; align-items: baseline; gap: 6px; }
+  .ms-rail__note { font-size: var(--ax-fs-micro); }
+  .ms-card,
+  .ms-card-wide { scroll-margin-top: 66px; }
+}
+@media (min-width: 641px) and (max-width: 1100px) {
+  /* 平板档正文区左右内距是 20px：工具条跟着贴到壳的边缘 */
+  .ms-rail { margin: 0 -20px; padding: 8px 20px; }
+}
+</style>

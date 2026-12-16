@@ -241,6 +241,42 @@ const mergeResult = ref('')
 
 const mergedCount = computed(() => versionRows.value.filter((v) => v.is_merged).length)
 
+// ==================== 四块分段的切换 ====================
+// 以前四张全宽卡片竖着堆，表格一张接一张看不出边界；现在顶部是四张分段瓦片
+// （各自带一眼可见的状态），下面是当前这一块的卡片，一次只看一块。
+type SectionKey = 'cover' | 'override' | 'versions' | 'segments'
+const section = ref<SectionKey>('cover')
+const sections = computed(() => [
+  {
+    key: 'cover' as SectionKey,
+    label: '库封面策略',
+    icon: ImageIcon,
+    hint: '按顺序尝试出图',
+    note: strategyBorrowEnabled.value ? '借代表已开启' : '借代表文件配置未开',
+  },
+  {
+    key: 'override' as SectionKey,
+    label: '条目图覆盖',
+    icon: ImageIcon,
+    hint: '人工指定海报 / 背景',
+    note: overrideTotal.value ? `${overrideTotal.value} 条覆盖` : '暂无覆盖',
+  },
+  {
+    key: 'versions' as SectionKey,
+    label: '多版本管理',
+    icon: Layers,
+    hint: '按 guid 查 / 拆 / 合并',
+    note: mergedCount.value ? `${mergedCount.value} 个已合并` : '暂无合并',
+  },
+  {
+    key: 'segments' as SectionKey,
+    label: '片头片尾标记',
+    icon: Clapperboard,
+    hint: '片段查看 / 手动添加',
+    note: segQueried.value ? `${segRows.value.length} 条片段` : '未查询',
+  },
+])
+
 function formatSize(bytes: number) {
   if (!bytes) return '—'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -488,7 +524,27 @@ async function toggleSegmentSuppressed(row: MediaSegmentRow) {
   <div class="admin-page">
     <PageHeader title="图片与顺序" description="库封面策略、条目图人工覆盖与多版本合并 / 拆分（媒体库学习 L1 / L4）" />
 
-    <SectionCard title="库封面策略" :icon="ImageIcon">
+    <!-- 分段切换：四块各自一张瓦片，带一眼可见的状态（看哪块、现在什么情况） -->
+    <nav class="ml-sections" aria-label="图片与顺序分区">
+      <button
+        v-for="item in sections"
+        :key="item.key"
+        type="button"
+        class="ml-section"
+        :class="{ 'is-active': section === item.key }"
+        :aria-current="section === item.key ? 'true' : undefined"
+        @click="section = item.key"
+      >
+        <span class="ml-section-head">
+          <component :is="item.icon" :size="15" class="ml-section-icon" />
+          <span class="ml-section-label">{{ item.label }}</span>
+        </span>
+        <span class="ml-section-hint">{{ item.hint }}</span>
+        <span class="ml-section-note">{{ item.note }}</span>
+      </button>
+    </nav>
+
+    <SectionCard v-if="section === 'cover'" title="库封面策略" :icon="ImageIcon">
       <template #actions>
         <el-button type="primary" :loading="strategySaving" @click="saveStrategy">保存策略</el-button>
       </template>
@@ -518,7 +574,7 @@ async function toggleSegmentSuppressed(row: MediaSegmentRow) {
       </DataTable>
     </SectionCard>
 
-    <SectionCard title="条目图覆盖" :icon="ImageIcon">
+    <SectionCard v-if="section === 'override'" title="条目图覆盖" :icon="ImageIcon">
       <p class="ml-note">覆盖只接受 http(s) URL；读侧生效受 ITEM_ARTWORK_OVERRIDE_ENABLED 开关控制，关时配好的覆盖不生效、也不影响现有出图。</p>
       <el-form label-position="top" class="ml-form" @submit.prevent="submitOverride">
         <el-form-item label="条目 id（数字，见条目详情）">
@@ -550,7 +606,7 @@ async function toggleSegmentSuppressed(row: MediaSegmentRow) {
       </DataTable>
     </SectionCard>
 
-    <SectionCard title="多版本管理" :icon="Layers">
+    <SectionCard v-if="section === 'versions'" title="多版本管理" :icon="Layers">
       <template #actions>
         <el-button
           type="warning"
@@ -616,7 +672,7 @@ async function toggleSegmentSuppressed(row: MediaSegmentRow) {
       <p v-if="mergeResult" class="ml-note">上次执行结果：{{ mergeResult }}</p>
     </SectionCard>
 
-    <SectionCard title="片头片尾标记" :icon="Clapperboard">
+    <SectionCard v-if="section === 'segments'" title="片头片尾标记" :icon="Clapperboard">
       <p class="ml-note">按条目 guid 查看全部片段（章节派生 / 手动等来源）：手动片段优先级最高；自动片段不对可禁用，禁用后不再下发、也不会被重新探测复活。时间按秒填，片尾可不填终点（播到文件结束）。</p>
       <el-form label-position="top" class="ml-form" @submit.prevent="loadSegments">
         <el-form-item label="条目 guid（条目详情页地址中的 id）">
@@ -681,4 +737,74 @@ async function toggleSegmentSuppressed(row: MediaSegmentRow) {
 .ml-note { opacity: 0.75; font-size: var(--ax-fs-aux); margin: 0 0 12px; }
 .ml-note-inline { opacity: 0.75; font-size: var(--ax-fs-aux); }
 .ml-form { max-width: 560px; }
+
+/* ==================== 四块分段瓦片 ====================
+   一格一块：标签 + 一行「这块干什么」+ 一行当前状态。选中的那块主色描边，
+   下面只展开它的卡片——表格不再一张接一张堆成一柱。 */
+.ml-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.ml-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 13px 15px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-lg);
+  background: var(--panel);
+  color: var(--au-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--au-panel-shadow);
+  transition: border-color var(--au-fast) var(--au-ease), background var(--au-fast) var(--au-ease);
+}
+
+.ml-section:hover { border-color: var(--au-border-strong); }
+.ml-section:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
+
+.ml-section.is-active {
+  border-color: var(--au-primary-border);
+  background: var(--au-primary-soft);
+}
+
+.ml-section-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--ax-fs-aux);
+  font-weight: 600;
+}
+
+.ml-section-icon { color: var(--au-text-4); flex: none; }
+.ml-section.is-active .ml-section-icon { color: var(--au-primary); }
+.ml-section-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ml-section-hint {
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ml-section-note {
+  font-size: var(--ax-fs-micro);
+  color: var(--au-text-4);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ml-section.is-active .ml-section-note { color: var(--au-text-2); }
+
+@media (max-width: 640px) {
+  .ml-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ml-section { padding: 11px 12px; }
+}
 </style>

@@ -271,12 +271,14 @@ onMounted(() => {
       </DataTable>
     </SectionCard>
 
-    <!-- ==================== 改名 ==================== -->
-    <el-dialog v-model="renameDialog.visible" title="人物改名" width="min(440px, 92vw)">
-      <el-form label-width="76px">
+    <!-- ==================== 改名（右侧滑出面板） ==================== -->
+    <el-drawer v-model="renameDialog.visible" title="人物改名" size="min(440px, 92vw)" :close-on-click-modal="false">
+      <el-form label-position="top">
         <el-form-item label="当前名">
-          <span>{{ renameDialog.row?.name }}</span>
-          <span class="dim key-note">{{ renameDialog.row?.key }}</span>
+          <span>
+            {{ renameDialog.row?.name }}
+            <span class="dim key-note">{{ renameDialog.row?.key }}</span>
+          </span>
         </el-form-item>
         <el-form-item label="新名">
           <el-input
@@ -286,28 +288,31 @@ onMounted(() => {
             @keyup.enter="submitRename"
           />
         </el-form-item>
-        <el-form-item label=" ">
-          <span class="dialog-hint">
-            只改显示名：该人物的 {{ renameDialog.row?.credits_count }} 条条目关联会一起换名，
-            TMDB id 绑定、角色与头像都不动。与另一人物同名会被拒绝——并人请用「合并到…」。
-          </span>
-        </el-form-item>
+        <p class="drawer-hint">
+          只改显示名：该人物的 {{ renameDialog.row?.credits_count }} 条条目关联会一起换名，
+          TMDB id 绑定、角色与头像都不动。与另一人物同名会被拒绝——并人请用「合并到…」。
+        </p>
       </el-form>
       <template #footer>
-        <el-button @click="renameDialog.visible = false">取消</el-button>
-        <el-button
-          type="primary"
-          :loading="renameDialog.saving"
-          :disabled="!renameDialog.newName.trim()"
-          @click="submitRename"
-        >
-          确认改名
-        </el-button>
+        <div class="drawer-foot">
+          <span class="drawer-foot-hint">改名会记入操作日志</span>
+          <div class="drawer-foot-btns">
+            <el-button @click="renameDialog.visible = false">取消</el-button>
+            <el-button
+              type="primary"
+              :loading="renameDialog.saving"
+              :disabled="!renameDialog.newName.trim()"
+              @click="submitRename"
+            >
+              确认改名
+            </el-button>
+          </div>
+        </div>
       </template>
-    </el-dialog>
+    </el-drawer>
 
-    <!-- ==================== 合并（破坏性，二次确认） ==================== -->
-    <el-dialog v-model="mergeDialog.visible" title="合并人物" width="min(560px, 94vw)">
+    <!-- ==================== 合并（右侧滑出面板 + 面板内二次勾选） ==================== -->
+    <el-drawer v-model="mergeDialog.visible" title="合并人物" size="min(600px, 94vw)" :close-on-click-modal="false">
       <div v-if="mergeDialog.source" class="merge-body">
         <p class="merge-line">
           源人物：<strong>{{ mergeDialog.source.name }}</strong>
@@ -365,20 +370,24 @@ onMounted(() => {
         </div>
       </div>
       <template #footer>
-        <el-button @click="mergeDialog.visible = false">取消</el-button>
-        <el-button
-          type="danger"
-          :loading="mergeDialog.merging"
-          :disabled="!mergeDialog.preview || !mergeDialog.confirmed"
-          @click="submitMerge"
-        >
-          确认合并
-        </el-button>
+        <div class="drawer-foot">
+          <span class="drawer-foot-hint">合并不可撤销：源人物会消失</span>
+          <div class="drawer-foot-btns">
+            <el-button @click="mergeDialog.visible = false">取消</el-button>
+            <el-button
+              type="danger"
+              :loading="mergeDialog.merging"
+              :disabled="!mergeDialog.preview || !mergeDialog.confirmed"
+              @click="submitMerge"
+            >
+              确认合并
+            </el-button>
+          </div>
+        </div>
       </template>
-    </el-dialog>
+    </el-drawer>
   </div>
 </template>
-
 <style scoped>
 .people-page { display: flex; flex-direction: column; gap: 16px; }
 
@@ -409,7 +418,28 @@ onMounted(() => {
 .mono { font-family: var(--font-mono); font-size: var(--ax-fs-aux-sm); }
 .dim { color: var(--au-text-3); }
 .key-note { margin-left: 8px; font-size: var(--ax-fs-aux-sm); }
-.dialog-hint { font-size: var(--ax-fs-aux); color: var(--au-text-3); line-height: 1.7; }
+
+/* 右侧滑出面板：说明紧跟字段，底栏左边说后果、右边是动作 */
+.drawer-hint {
+  margin: 4px 0 0;
+  font-size: var(--ax-fs-aux-sm);
+  line-height: 1.7;
+  color: var(--au-text-3);
+}
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.drawer-foot-hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
+.drawer-foot-btns { display: flex; align-items: center; gap: 8px; }
+
+@media (max-width: 520px) {
+  .drawer-foot-btns { flex: 1 1 100%; }
+  .drawer-foot-btns .el-button { flex: 1 1 0; margin-left: 0; }
+}
 
 .merge-body { display: flex; flex-direction: column; gap: 12px; }
 .merge-line { margin: 0; line-height: 1.7; }

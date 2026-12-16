@@ -245,8 +245,8 @@ function fmtDate(s: string): string {
       </DataTable>
     </SectionCard>
 
-    <!-- 公告管理（弹窗）：全文 + 置顶 / 停用 / 删除，每个动作都写清楚影响 -->
-    <el-dialog v-model="manage.visible" title="管理公告" width="min(560px, 92vw)">
+    <!-- 公告管理（右侧滑出面板）：全文 + 置顶 / 停用 / 删除，每个动作都写清楚影响 -->
+    <el-drawer v-model="manage.visible" title="管理公告" size="min(560px, 94vw)">
       <div v-if="manage.row" class="manage-body">
         <div class="kv-list">
           <div class="kv-row"><span class="kv-key">标题</span><span class="kv-value">{{ manage.row.title }}</span></div>
@@ -293,13 +293,19 @@ function fmtDate(s: string): string {
           </div>
         </div>
       </template>
-    </el-dialog>
+    </el-drawer>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑公告' : '发布公告'" width="min(480px, 92vw)">
+    <!-- 发布 / 编辑（右侧滑出面板）：写正文时不被遮罩压住，列表一直在右侧 -->
+    <el-drawer
+      v-model="dialogVisible"
+      :title="editing ? '编辑公告' : '发布公告'"
+      size="min(520px, 94vw)"
+      :close-on-click-modal="false"
+    >
       <el-form label-position="top">
         <el-form-item label="标题"><el-input v-model="form.title" placeholder="公告标题" /></el-form-item>
         <el-form-item label="内容">
-          <el-input v-model="form.content" type="textarea" :rows="6" placeholder="公告内容（支持换行）" />
+          <el-input v-model="form.content" type="textarea" :rows="8" placeholder="公告内容（支持换行）" />
         </el-form-item>
         <el-form-item label="类型">
           <el-select v-model="form.type" class="w-type">
@@ -311,10 +317,15 @@ function fmtDate(s: string): string {
         <el-form-item label="置顶"><el-switch v-model="form.is_pinned" active-text="在首页横幅排在最前" /></el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitBusy" @click="submit">{{ editing ? '保存' : '发布' }}</el-button>
+        <div class="dc-foot">
+          <span class="dc-foot-hint">保存后会同步发一条到 TG 正式群</span>
+          <div class="dc-foot-btns">
+            <el-button @click="dialogVisible = false">取消</el-button>
+            <el-button type="primary" :loading="submitBusy" @click="submit">{{ editing ? '保存' : '发布' }}</el-button>
+          </div>
+        </div>
       </template>
-    </el-dialog>
+    </el-drawer>
   </div>
 </template>
 
@@ -370,6 +381,22 @@ function fmtDate(s: string): string {
 }
 .mg-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .mg-footer-right { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* 发布 / 编辑面板底栏：左边一句「这一步之后会怎样」，右边取消 / 主操作 */
+.dc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dc-foot-hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
+.dc-foot-btns { display: flex; align-items: center; gap: 8px; }
+
+@media (max-width: 520px) {
+  .dc-foot-btns { flex: 1 1 100%; }
+  .dc-foot-btns .el-button { flex: 1 1 0; margin-left: 0; }
+}
 .w-type { width: 160px; }
 
 @media (max-width: 768px) {
