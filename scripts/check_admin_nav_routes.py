@@ -55,10 +55,16 @@ def strip_comments(src: str) -> str:
 
 
 def nav_items(src: str) -> list[dict[str, str | None]]:
-    """解析 ADMIN_HUBS 里的全部入口。每个入口在真源里写成一行对象字面量。"""
-    start = src.find("export const ADMIN_HUBS")
+    """解析导航真源里的全部入口。每个入口在真源里写成一行对象字面量。
+
+    2026-12-16 菜单归并后真源是「中心 → 工作台 → 入口」三层：入口字面量
+    写在 HUB_DEFS 里，ADMIN_HUBS 是摊平派生。解析起点跟字面量走。
+    """
+    start = src.find("const HUB_DEFS")
     if start < 0:
-        failures.append(f"{NAV_FILE.relative_to(ROOT)}: 找不到 ADMIN_HUBS 声明（导航真源结构变了）")
+        start = src.find("export const ADMIN_HUBS")
+    if start < 0:
+        failures.append(f"{NAV_FILE.relative_to(ROOT)}: 找不到 HUB_DEFS / ADMIN_HUBS 声明（导航真源结构变了）")
         return []
     items: list[dict[str, str | None]] = []
     # 入口对象：{ path: '...', label: '...', icon: ..., to?: '...', tab?: '...' }

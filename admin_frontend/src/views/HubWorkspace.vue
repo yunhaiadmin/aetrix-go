@@ -1,21 +1,24 @@
 <script setup lang="ts">
 /**
- * 中心工作区（Bento 悬浮总览版，2026-12-13 定版）
+ * 中心工作区（Bento 悬浮总览版，2026-12-13 定版；2026-12-16 菜单归并两层化）
  *
  * 只做两件事：
- *   1. 顶部一条胶囊标签条 —— 当前中心的全部子页面（真源 composables/adminNav.ts），
- *      当前项是暖黄油实底 + 墨色字（定稿口径），右侧是真实服务状态、⌘K 与外观切换；
+ *   1. 顶部两层胶囊标签条 —— 上层当前中心的工作台（点台落该台默认段，
+ *      当前台墨色实底），下层当前台的段（当前段暖黄油实底 + 墨色字，
+ *      定稿口径），上层右侧是真实服务状态、⌘K 与外观切换；
+ *      真源 composables/adminNav.ts（中心 → 工作台 → 入口）；
  *   2. 下面渲染当前路由的页面。带右列的页面（总览 / 用户）在路由 meta 上标 deck，
  *      这时正文区不滚、由页面自己分栏滚动，右列才能贴住壳的右缘。
  *
- * 路由不变：标签全是各自现有的路由地址（含 /logs?tab=audit 这类宿主页标签入口），
- * 点标签就是普通的路由跳转——深链、收藏、⌘K 与路由契约检查都照旧。
+ * 路由不变：台与段全是各自现有的路由地址（含 /logs?tab=audit 这类宿主页
+ * 标签入口），点标签就是普通的路由跳转——深链、收藏、⌘K 与路由契约检查
+ * 都照旧。工单插件关时客服台只剩求片一段，段条整段只留求片。
  */
 import { computed, inject, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { Search, Sun, Moon, Lock } from 'lucide-vue-next'
 import {
-  canonicalPath, hubItems, hubOf, isHubItemActive,
+  benchHome, benchItems, benchOf, canonicalPath, hubBenches, hubOf, isHubItemActive,
 } from '@/composables/adminNav'
 import { useAuthStore } from '@/stores/auth'
 import { fetchBackendServices, type BackendServiceStatus } from '@/api/admin'
@@ -47,7 +50,10 @@ const path = computed(() => {
 const tab = computed(() => route.query.tab as string | undefined)
 
 const hub = computed(() => hubOf(path.value, tab.value))
-const items = computed(() => hubItems(hub.value))
+/** 上层：当前中心的工作台；下层：当前台的段（插件显隐已在真源折算） */
+const benches = computed(() => hubBenches(hub.value))
+const bench = computed(() => benchOf(hub.value, path.value, tab.value))
+const items = computed(() => benchItems(bench.value))
 
 /** 带常驻右列的页面：正文区交给页面自己分栏滚动 */
 const hasDeck = computed(() => Boolean(route.meta.deck))
@@ -119,16 +125,20 @@ async function loadServices() {
   }
 }
 
-// ==================== 标签条：当前标签滑进视野 ====================
+// ==================== 标签条：当前台与当前段滑进视野 ====================
 
-const tabsRef = ref<HTMLElement | null>(null)
+const stripRef = ref<HTMLElement | null>(null)
 
 function revealActive() {
-  const el = tabsRef.value?.querySelector<HTMLElement>('.bx-seg-pill.active')
-  el?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  // 两层各自横滑：当前台、当前段居中滑进视野（贴边会被右缘淡出遮罩吃掉）
+  for (const sel of ['.bx-bench-pill.active', '.bx-seg-pill.active']) {
+    stripRef.value
+      ?.querySelector<HTMLElement>(sel)
+      ?.scrollIntoView({ inline: 'center', block: 'nearest' })
+  }
 }
 
-watch(() => [path.value, tab.value, items.value.length], async () => {
+watch(() => [path.value, tab.value, bench.value.id, items.value.length], async () => {
   await nextTick()
   revealActive()
 })
@@ -148,8 +158,62 @@ onUnmounted(() => clearTimeout(socketTimer))
 </script>
 
 <template>
-  <div class="bx-strip">
-    <nav ref="tabsRef" class="bx-seg" :aria-label="`${hub.title} 中心子页面`">
+  <div ref="stripRef" class="bx-strip">
+    <div class="bx-strip-top">
+      <!-- 上层：当前中心的工作台，点台落该台默认段（元数据台 → 识别审查） -->
+      <nav class="bx-bench" :aria-label="`${hub.title} 工作台`">
+        <RouterLink
+          v-for="b in benches"
+          :key="b.id"
+          :to="benchHome(b)"
+          class="bx-bench-pill"
+          :class="{ active: b.id === bench.id }"
+          :aria-current="b.id === bench.id ? 'true' : undefined"
+        >
+          {{ b.title }}
+        </RouterLink>
+      </nav>
+
+      <div class="bx-strip-right">
+        <!-- 服务状态：只在总览亮出来（定稿里其它中心顶栏只留 ⌘K）。
+             左边那盏点就是系统健康呼吸灯：全绿时极淡稳态，异常时琥珀脉冲。 -->
+        <span
+          v-if="hub.id === 'pulse'"
+          class="bx-sync"
+          :class="serviceSummary.tone"
+          :title="`${healthHint}${services ? ` · ${services.length} 个服务角色` : ''}`"
+          :aria-label="healthHint"
+        >
+          <i :class="`is-${healthTone}`" aria-hidden="true" />{{ serviceSummary.text }}
+        </span>
+
+        <button
+          type="button"
+          class="bx-cmd"
+          title="命令搜索（⌘K / Ctrl+K）"
+          aria-label="命令搜索"
+          @click="shell?.openPalette()"
+        >
+          <Search />
+          <span>搜索页面或操作</span>
+          <span class="bx-kbd">⌘K</span>
+        </button>
+
+        <button
+          type="button"
+          class="bx-iconbtn"
+          :title="shell?.isDarkTheme?.value ? '切换到浅色外观' : '切换到深色外观'"
+          aria-label="切换外观"
+          @click="shell?.toggleTheme()"
+        >
+          <Sun v-if="shell?.isDarkTheme?.value" />
+          <Moon v-else />
+        </button>
+      </div>
+    </div>
+
+    <!-- 下层：当前台的段，形态与归并前的标签条一致（计数/锁标跟段走） -->
+    <nav class="bx-seg" :aria-label="`${bench.title} 子页面`">
       <RouterLink
         v-for="item in items"
         :key="item.to ?? item.path"
@@ -165,43 +229,6 @@ onUnmounted(() => clearTimeout(socketTimer))
         </span>
       </RouterLink>
     </nav>
-
-    <div class="bx-strip-right">
-      <!-- 服务状态：只在总览亮出来（定稿里其它中心顶栏只留 ⌘K）。
-           左边那盏点就是系统健康呼吸灯：全绿时极淡稳态，异常时琥珀脉冲。 -->
-      <span
-        v-if="hub.id === 'pulse'"
-        class="bx-sync"
-        :class="serviceSummary.tone"
-        :title="`${healthHint}${services ? ` · ${services.length} 个服务角色` : ''}`"
-        :aria-label="healthHint"
-      >
-        <i :class="`is-${healthTone}`" aria-hidden="true" />{{ serviceSummary.text }}
-      </span>
-
-      <button
-        type="button"
-        class="bx-cmd"
-        title="命令搜索（⌘K / Ctrl+K）"
-        aria-label="命令搜索"
-        @click="shell?.openPalette()"
-      >
-        <Search />
-        <span>搜索页面或操作</span>
-        <span class="bx-kbd">⌘K</span>
-      </button>
-
-      <button
-        type="button"
-        class="bx-iconbtn"
-        :title="shell?.isDarkTheme?.value ? '切换到浅色外观' : '切换到深色外观'"
-        aria-label="切换外观"
-        @click="shell?.toggleTheme()"
-      >
-        <Sun v-if="shell?.isDarkTheme?.value" />
-        <Moon v-else />
-      </button>
-    </div>
   </div>
 
   <div class="bx-body" :class="{ 'bx-body--deck': hasDeck }">
