@@ -852,9 +852,10 @@ async function saveForm(thenScan = false) {
         cover_subtitle: coverSubtitle.value || null,
         cover_refresh_mode: coverRefreshMode.value,
     cover_auto_regen: coverRefreshMode.value === 'on_new',
-        // 新库跟随「定时与刮削」里的全站扫描开关，不再在弹窗里逐库选
-        incremental_scan: incrementalOnCount.value > 0,
-        fs_watch: fsWatchOnCount.value > 0,
+        // 新库跟随「定时与刮削」里的全站扫描开关；还没有任何有目录的库时不传，让后端默认值生效
+        ...(dirLibraries.value.length
+          ? { incremental_scan: incrementalOnCount.value > 0, fs_watch: fsWatchOnCount.value > 0 }
+          : {}),
         merge_same: mergeSame.value,
         enable_merge: enableMerge.value,
         direct_play: directPlay.value,
