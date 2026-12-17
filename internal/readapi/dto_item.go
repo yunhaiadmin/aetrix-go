@@ -67,7 +67,7 @@ func (dc *dtoCtx) visibleInSession(it *Item) bool {
 // apiKey/authQs 仅 full 时用（MediaSource 地址组装）。
 func (dc *dtoCtx) itemDTO(it *Item, base string, full bool, apiKey, authQs string) M {
 	s := dc.s
-	downloadOK := s.downloadOK(dc.ctx)
+	downloadOK := dc.downloadOK()
 	dto := M{
 		"Name":                       dc.displayName(it),
 		"SortName":                   firstNonEmpty(strVal(it.SortName), strVal(it.Name)),

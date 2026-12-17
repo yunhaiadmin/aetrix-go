@@ -198,3 +198,85 @@ func TestBridgeS5NoListPrefetch(t *testing.T) {
 		t.Fatal("bridge_s5.go 带回列表预取（PlaybackInfo 往返浪费）")
 	}
 }
+
+// 大剧 Episodes 深翻页尾巴（2026-12-17 高峰：1436 集 Limit=200
+// p50 567ms、与 StartIndex 无关、空页 71ms）：逐集 itemDTO 调
+// s.downloadOK，每集 2 条未缓存 realm 查询（is_active +
+// allow_download），200 集 = 400 次串行往返；且整剧宽行
+// （itemCols 含 overview/chapters_json）全量回取后才分页。
+// 修复口径：downloadOK 在 dtoCtx 内只算一次（同 signAllowed）；
+// Episodes 先窄列去重选页、再按页回取宽行。
+func TestItemDTODownloadOKMemoized(t *testing.T) {
+	raw, err := os.ReadFile("dto_item.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "s.downloadOK(") {
+		t.Fatal("itemDTO 逐条调 s.downloadOK（每条 2 次未缓存 realm 查询）")
+	}
+	if !strings.Contains(string(raw), "dc.downloadOK()") {
+		t.Fatal("itemDTO 应走 dtoCtx 记忆版 dc.downloadOK()")
+	}
+}
+
+func TestEpisodesNarrowCandScan(t *testing.T) {
+	raw, err := os.ReadFile("episodes.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, "id, season_number, episode_number, bitrate, size, duration_ticks") {
+		t.Fatal("Episodes 全集扫描应为窄列（去重输入），宽行只回取整页")
+	}
+	if !strings.Contains(s, "dedupEpisodeWinnerIDs(") {
+		t.Fatal("Episodes 应先窄列去重选页再回取宽行")
+	}
+}
+
+// 窄列去重与旧算法（整行分组 + sortVersionsByBitrate 取首）
+// 逐字等价：含空季/集号归 0 组、码率空走 size/duration 回退、
+// 全空码率取首现、同码率取首现。
+func TestDedupEpisodeWinnerIDsEquivalence(t *testing.T) {
+	mk := func(id int64, season, episode, bitrate, size, ticks *int64) epCandRow {
+		return epCandRow{ID: id, SeasonNumber: season, EpisodeNumber: episode,
+			Bitrate: bitrate, Size: size, DurationTicks: ticks}
+	}
+	cands := []epCandRow{
+		mk(1, intptr(1), intptr(1), intptr(100), nil, nil),
+		mk(2, intptr(1), intptr(1), intptr(300), nil, nil), // 同集高码率胜
+		mk(3, intptr(1), intptr(1), intptr(300), nil, nil), // 同码率不换
+		mk(4, nil, nil, nil, nil, nil),                     // 空号归 (0,0)
+		mk(5, intptr(0), intptr(0), nil, intptr(8000), intptr(10000000)),
+		mk(6, intptr(1), intptr(2), nil, nil, nil), // 全空码率取首现
+		mk(7, intptr(1), intptr(2), nil, nil, nil),
+		mk(8, intptr(2), intptr(1), intptr(0), intptr(16000), intptr(10000000)),
+	}
+	// 旧算法对照。
+	type epKey struct{ season, episode int64 }
+	groups := map[epKey][]*Item{}
+	var order []epKey
+	for _, c := range cands {
+		k := epKey{intVal(c.SeasonNumber), intVal(c.EpisodeNumber)}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], &Item{ID: c.ID, Bitrate: c.Bitrate,
+			Size: c.Size, DurationTicks: c.DurationTicks})
+	}
+	var want []int64
+	for _, k := range order {
+		want = append(want, sortVersionsByBitrate(groups[k])[0].ID)
+	}
+	got := dedupEpisodeWinnerIDs(cands)
+	if len(got) != len(want) {
+		t.Fatalf("dedupEpisodeWinnerIDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("dedupEpisodeWinnerIDs = %v, want %v", got, want)
+		}
+	}
+	if len(dedupEpisodeWinnerIDs(nil)) != 0 {
+		t.Fatal("空输入应回空")
+	}
+}
