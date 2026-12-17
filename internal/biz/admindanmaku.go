@@ -1317,8 +1317,8 @@ func (s *Server) danmuCheckAccess(ctx context.Context, ownerID int64) (bool, str
 
 // ---- 外部弹幕源（LogVar 弹幕 API 聚合） ----
 
-// 外部弹幕源实现收敛在 internal/danmusrc（与 proto 第三方兼容口
-// 共用一套）；这里只做配置读取与条目信息适配。
+// 外部弹幕源实现收敛在 internal/danmusrc；这里只做配置读取
+// 与条目信息适配。proto 第三方兼容口已停服（2026-12-18）。
 
 type danmuItemInfo struct {
 	id            int64
