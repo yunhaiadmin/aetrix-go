@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
@@ -40,9 +41,10 @@ func (rl *Relay) logger() *slog.Logger {
 // Flush/Hijack/Push/Unwrap 透传，不吃掉流面能力。
 type relayCountingWriter struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
-	wrote  bool
+	status      int
+	bytes       int64
+	wrote       bool
+	firstByteAt time.Time
 }
 
 func (w *relayCountingWriter) WriteHeader(code int) {
@@ -59,6 +61,9 @@ func (w *relayCountingWriter) Write(b []byte) (int, error) {
 		w.wrote = true
 	}
 	n, err := w.ResponseWriter.Write(b)
+	if n > 0 && w.firstByteAt.IsZero() {
+		w.firstByteAt = time.Now()
+	}
 	w.bytes += int64(n)
 	return n, err
 }
@@ -91,10 +96,56 @@ func (w *relayCountingWriter) Push(target string, opts *http.PushOptions) error 
 
 func (w *relayCountingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// relayStreamOutcome 是 pumpBody 的收口（写头后流中断的分类用）。
+// relayStreamOutcome 是 pumpBody 的收口（写头后流中断的分类用），
+// 并携带首字节分段计时（起播定位用）：热缓存结果、在途等待、
+// 上游连接（重定向跟随）耗时与跳数。
 type relayStreamOutcome struct {
-	readErr  error
-	writeErr error
+	readErr    error
+	writeErr   error
+	hot        string // hit | cold | miss | none
+	awaitMS    int64
+	upstreamMS int64
+	redirects  int
+}
+
+// isStartRangeHeader 判起播 Range：无 Range 或 bytes=0- 起。
+func isStartRangeHeader(rangeHeader string) bool {
+	if rangeHeader == "" {
+		return true
+	}
+	return strings.HasPrefix(rangeHeader, "bytes=0-")
+}
+
+// logFirstByte 起播请求一条 Info 分段计时：路径查询（调用方）/
+// 在途等待/上游连接/首字节总耗时 + 热缓存结果。只记起播段，
+// 量级可控；不记 URL/身份原文。
+func (rl *Relay) logFirstByte(ctx context.Context, args MountArgs, rangeHeader string,
+	cw *relayCountingWriter, outcome relayStreamOutcome, start time.Time) {
+	if args.suppressOutcomeLog || cw.firstByteAt.IsZero() || !isStartRangeHeader(rangeHeader) {
+		return
+	}
+	leg := "mount"
+	if args.Drive != nil {
+		leg = "drive"
+	}
+	hot := outcome.hot
+	if hot == "" {
+		hot = "none"
+	}
+	logArgs := []any{
+		"leg", leg,
+		"hot", hot,
+		"resolve_ms", args.ResolveMS,
+		"await_ms", outcome.awaitMS,
+		"upstream_ms", outcome.upstreamMS,
+		"redirects", outcome.redirects,
+		"first_byte_ms", cw.firstByteAt.Sub(start).Milliseconds(),
+		"status", cw.status,
+	}
+	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+		logArgs = append(logArgs, "request_id", rid)
+	}
+	rl.logger().Info("relay first byte", logArgs...)
 }
 
 // logServeOutcome 打一条取流 outcome 行。suppress 时不打（Drive

@@ -635,7 +635,8 @@ type s7RelayOutcome struct {
 func (s *Server) serveMountRelayProc(ctx context.Context, w http.ResponseWriter,
 	r *http.Request, tc *s7TrafficCtx, upstreamURL string,
 	headers map[string]string, mediaType, hotIdentity string,
-	driveLeg *relay.DriveLeg, onPickcodeDead func(string)) (s7RelayOutcome, error) {
+	driveLeg *relay.DriveLeg, onPickcodeDead func(string),
+	resolveMS ...int64) (s7RelayOutcome, error) {
 	blocked := tc != nil && tc.UserID != nil && isStartRange(tc.Range) &&
 		s.userTrafficExhausted(ctx, *tc.UserID)
 	hdr := http.Header{}
@@ -644,7 +645,12 @@ func (s *Server) serveMountRelayProc(ctx context.Context, w http.ResponseWriter,
 	}
 	out := s7RelayOutcome{}
 	cw := newRelayCaptureWriter(w, blocked)
+	var resolveVal int64
+	if len(resolveMS) > 0 {
+		resolveVal = resolveMS[0]
+	}
 	err := s.s7.relayInst.ServeMount(ctx, cw, r, relay.MountArgs{
+		ResolveMS:      resolveVal,
 		UpstreamURL:    upstreamURL,
 		Headers:        hdr,
 		MediaType:      mediaType,

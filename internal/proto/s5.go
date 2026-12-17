@@ -43,6 +43,7 @@ type s5Fields struct {
 	trafficCache    map[int64]trafficCacheEntry
 	planMu          sync.Mutex
 	planInflight    map[string]bool
+	warmLast        map[int64]time.Time
 	probeMu         sync.Mutex
 	probeInflight   map[int64]bool
 	mountMu         sync.Mutex
@@ -57,13 +58,14 @@ type s5Fields struct {
 
 func (s *Server) initS5Fields() {
 	f := &s5Fields{
-		gateCache:    &gateCache{},
-		trafficCache: map[int64]trafficCacheEntry{},
-		planInflight: map[string]bool{},
+		gateCache:     &gateCache{},
+		trafficCache:  map[int64]trafficCacheEntry{},
+		planInflight:  map[string]bool{},
+		warmLast:      map[int64]time.Time{},
 		probeInflight: map[int64]bool{},
 		mountCache:    map[int64]mountCacheEntry{},
-		accessLast:   map[string]time.Time{},
-		startedAt:    time.Now(),
+		accessLast:    map[string]time.Time{},
+		startedAt:     time.Now(),
 	}
 	if v := os.Getenv("PLAY_VARIANTS_ENABLED"); v != "" {
 		// play_variants.py import 时读一次：不在 ("0","false","False","") 即开。
@@ -317,6 +319,56 @@ func (s *Server) spawnEnsurePlan(userID, itemID int64) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		s.ensurePlan(ctx, userID, itemID)
+	}()
+}
+
+// spawnWarmupFirstSegment PlaybackInfo 起播预热：后台解析挂载
+// 目标并只预热最小一段（relay WarmupBytes 缺省 1MiB）进热缓存，
+// 客户端随后取流首段命中、不再自付冷开。省额度口径：只一段、
+// 不整文件；同条目 10 分钟冷却去重（PlaybackInfo 会被反复调）；
+// 门禁已在调用点通过才 spawn；失败静默、绝不拖 PlaybackInfo。
+func (s *Server) spawnWarmupFirstSegment(item *readapi.Item) {
+	if s.s7 == nil || s.s7.relayInst == nil || item == nil {
+		return
+	}
+	filePath := derefStr(item.FilePath)
+	fid := strings.TrimSpace(derefStr(item.DriveFileID))
+	if !isMountPath(filePath) || fid == "" {
+		return
+	}
+	f := s.s5
+	if f == nil {
+		return
+	}
+	f.planMu.Lock()
+	if last, ok := f.warmLast[item.ID]; ok && time.Since(last) < 10*time.Minute {
+		f.planMu.Unlock()
+		return
+	}
+	if f.warmLast == nil {
+		f.warmLast = map[int64]time.Time{}
+	}
+	f.warmLast[item.ID] = time.Now()
+	f.planMu.Unlock()
+	var sizeHint int64
+	if item.Size != nil {
+		sizeHint = *item.Size
+	}
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		anchor := s.itemAnchorOf(ctx, item.ID)
+		anchorMount, _ := s.resolveAnchorMount(ctx, item, anchor)
+		target, err := s.resolvePlayTarget(ctx, filePath, anchorMount)
+		if err != nil || target.Kind != "url" {
+			return
+		}
+		headers := http.Header{}
+		for k, v := range target.Headers {
+			headers.Set(k, v)
+		}
+		s.s7.relayInst.ScheduleMountWarmup("mount:"+fid, target.Value, headers, sizeHint)
 	}()
 }
 
@@ -1409,6 +1461,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	// 交付计划 + 起播预热（后台 spawn 点；预热本体属 S7 流面）。
 	s.spawnEnsurePlan(user.ID, item.ID)
+	s.spawnWarmupFirstSegment(item)
 	// body 宽容解析（坏 JSON 按 {}）。
 	payload := map[string]any{}
 	if r.Body != nil {

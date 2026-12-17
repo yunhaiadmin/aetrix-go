@@ -1372,12 +1372,14 @@ func (s *Server) fetchExternalDanmaku(ctx context.Context, item *danmuItemInfo) 
 	if item.seriesID != nil {
 		seriesName = s.usernameOfItem(ctx, *item.seriesID)
 	}
-	return src.Fetch(ctx, danmusrc.Item{
+	// 起播路径有界等待：外部源慢先回站内弹幕，后台填充缓存，
+	// 下一窗口请求即命中（外部源实测 6 秒级，不许拖起播）。
+	return src.FetchBounded(ctx, danmusrc.Item{
 		ID: item.id, Type: item.itemType, Name: item.name,
 		Year: item.year, FilePath: item.filePath, Size: item.size,
 		DurationTicks: item.durationTicks, SeriesName: seriesName,
 		Season: item.season, Episode: item.episode,
-	})
+	}, 1200*time.Millisecond)
 }
 
 func (s *Server) usernameOfItem(ctx context.Context, itemID int64) string {

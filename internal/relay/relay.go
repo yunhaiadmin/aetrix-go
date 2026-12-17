@@ -64,6 +64,9 @@ type MountArgs struct {
 	// suppressOutcomeLog 抑制 ServeMount 的 outcome 行（Drive SA
 	// failover 中间尝试由 ServeDrive 记 retry/final，避免双记）。
 	suppressOutcomeLog bool
+	// ResolveMS 是调用方路径查询（resolvePlayTarget）耗时毫秒，
+	// 只进首字节分段计时日志；0 = 未测/不适用。
+	ResolveMS int64
 }
 
 // TokenSource 是 Drive 凭据读口（get_token_for_drive / drive_auth 的
@@ -367,6 +370,7 @@ func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.
 	start := time.Now()
 	cw := &relayCountingWriter{ResponseWriter: w}
 	outcome, err := rl.serveMount(ctx, cw, r, args)
+	rl.logFirstByte(ctx, args, r.Header.Get("Range"), cw, outcome, start)
 	rl.logServeOutcome(ctx, args, r.Header.Get("Range"), cw, outcome, err, start)
 	return err
 }
@@ -407,6 +411,7 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 	}
 
+	var timing relayStreamOutcome
 	if identity != "" {
 		// 冷启双开流收敛：meta 尚不存在时先由起播流回填 meta 并
 		// 合并等待命中出流，首请求不再自付一次冷开；任一步失败
@@ -416,18 +421,23 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
 			}
 			rl.maybeStartupFetch(identity, startupStream)
-			return relayStreamOutcome{}, nil
+			timing.hot = "cold"
+			return timing, nil
 		}
 		// 起播合并等待：所需分段正在被渐进取数取回途中时有界等待
 		// 落盘，避免并发 Range 各开一条上游流（relay-startup-boost）。
+		awaitStart := time.Now()
 		rl.awaitInflightSegments(ctx, identity, rangeHeader)
+		timing.awaitMS = time.Since(awaitStart).Milliseconds()
 		if rl.tryHotCache(w, identity, rangeHeader, args.MediaType) {
 			if mountPrefetch {
 				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
 			}
 			rl.maybeStartupFetch(identity, startupStream)
-			return relayStreamOutcome{}, nil
+			timing.hot = "hit"
+			return timing, nil
 		}
+		timing.hot = "miss"
 	}
 
 	p := rl.mountPool
@@ -455,7 +465,10 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 	}
 
-	resp, finalURL, _, ferr := rl.followRedirects(ctx, p, startURL, forward, false)
+	upstreamStart := time.Now()
+	resp, finalURL, redirects, ferr := rl.followRedirects(ctx, p, startURL, forward, false)
+	timing.upstreamMS = time.Since(upstreamStart).Milliseconds()
+	timing.redirects = redirects
 	if ferr == nil && args.OnFinalURL != nil {
 		args.OnFinalURL(finalURL)
 	}
@@ -536,6 +549,10 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 	w.WriteHeader(resp.StatusCode)
 
 	outcome := rl.pumpBody(ctx, w, resp, prelude, tee, args.Drive != nil)
+	outcome.hot = timing.hot
+	outcome.awaitMS = timing.awaitMS
+	outcome.upstreamMS = timing.upstreamMS
+	outcome.redirects = timing.redirects
 	teeClaim.Release()
 
 	return outcome, nil

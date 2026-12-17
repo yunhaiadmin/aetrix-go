@@ -61,7 +61,7 @@ const (
 	defaultPrefetchConcurrency = 4
 	prefetchConcurrencyMin     = 1
 	prefetchConcurrencyMax     = 16
-	defaultWarmupBytes         = 32 << 20 // PlaybackInfo 预热 32MB
+	defaultWarmupBytes         = SegmentSize // PlaybackInfo 预热只拉最小一段（1MiB，省下载额度；env 可调大）
 	warmupBytesCeil            = 128 << 20
 	defaultStartupBytes        = 16 << 20 // 起播大窗 16MB（relay-startup-boost）
 	startupBytesCeil           = 128 << 20
