@@ -11,6 +11,7 @@ package proto
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -42,6 +43,14 @@ type s5Fields struct {
 	trafficCache    map[int64]trafficCacheEntry
 	planMu          sync.Mutex
 	planInflight    map[string]bool
+	probeMu         sync.Mutex
+	probeInflight   map[int64]bool
+	mountMu         sync.Mutex
+	mountCache      map[int64]mountCacheEntry
+	realmMu         sync.Mutex
+	realmID         *int64
+	realmSet        bool
+	realmAt         time.Time
 	accessMu        sync.Mutex
 	accessLast      map[string]time.Time
 }
@@ -51,6 +60,8 @@ func (s *Server) initS5Fields() {
 		gateCache:    &gateCache{},
 		trafficCache: map[int64]trafficCacheEntry{},
 		planInflight: map[string]bool{},
+		probeInflight: map[int64]bool{},
+		mountCache:    map[int64]mountCacheEntry{},
 		accessLast:   map[string]time.Time{},
 		startedAt:    time.Now(),
 	}
@@ -127,9 +138,38 @@ func probeMaxAttempts() int64 {
 	return int64(envx.IntPlain(os.Getenv("PROBE_MAX_ATTEMPTS"), 3))
 }
 
-// probeMaybeEnqueue 对齐 probe_worker.maybe_enqueue（吞异常、只写
-// emby_items 的 probe_* 列）。
+// probeMaybeEnqueue 异步版：入队判定（1 查 + 可能 1 写）与
+// PlaybackInfo 响应无关，同步执行纯拖慢起播；同条目在途去重，
+// 后台脱钩 ctx 执行原判定。语义差异仅时序（毫秒级延后）。
 func (s *Server) probeMaybeEnqueue(ctx context.Context, it *s5Item) {
+	if s.s5 == nil {
+		s.probeMaybeEnqueueSync(ctx, it)
+		return
+	}
+	f := s.s5
+	f.probeMu.Lock()
+	if f.probeInflight[it.ID] {
+		f.probeMu.Unlock()
+		return
+	}
+	f.probeInflight[it.ID] = true
+	f.probeMu.Unlock()
+	go func() {
+		defer func() {
+			f.probeMu.Lock()
+			delete(f.probeInflight, it.ID)
+			f.probeMu.Unlock()
+			_ = recover()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.probeMaybeEnqueueSync(ctx, it)
+	}()
+}
+
+// probeMaybeEnqueueSync 对齐 probe_worker.maybe_enqueue（吞异常、
+// 只写 emby_items 的 probe_* 列）。
+func (s *Server) probeMaybeEnqueueSync(ctx context.Context, it *s5Item) {
 	defer func() { _ = recover() }()
 	if !envx.FlagPresentLookup("PROBE_ONDEMAND_ENABLED", true) {
 		return
@@ -1383,7 +1423,11 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	maxBitrate := requestMaxBitrate(payload)
 	baseURL := s.shared.ClientBaseURL(r)
 	// 基础体缓存（只存 _media_source 基础体，字幕尾 ?api_key=）。
-	cacheKey := "pi:" + item.GUID + ":" + strconv.FormatInt(user.ID, 10)
+	// 基础体无用户字段（流/章节/容器），键按 guid+base 跨用户
+	// 共享——旧键含 user 使每人首播必 miss，且不含 base 会把
+	// 首个 host 的字幕地址喂给其它 host，一并修。
+	baseSum := sha256.Sum256([]byte(baseURL))
+	cacheKey := "pi2:" + item.GUID + ":" + hex.EncodeToString(baseSum[:6])
 	var source map[string]any
 	if raw, ok := s.cacheGet(ctx, cacheKey, ""); ok {
 		var cached map[string]any

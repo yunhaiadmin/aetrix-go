@@ -67,7 +67,7 @@ func TestDedupCacheHitMissExpire(t *testing.T) {
 	s := &Server{dedupCache: newDedupCache()}
 	ctx := context.Background()
 	var computes atomic.Int64
-	compute := func() ([]int64, error) {
+	compute := func(ctx context.Context) ([]int64, error) {
 		computes.Add(1)
 		return []int64{1, 2, 3}, nil
 	}
@@ -82,6 +82,7 @@ func TestDedupCacheHitMissExpire(t *testing.T) {
 	// 过期后重算。
 	s.dedupCache.mu.Lock()
 	s.dedupCache.entries["k1"].expires = time.Now().Add(-time.Second)
+	s.dedupCache.entries["k1"].staleUntil = time.Now().Add(-time.Second)
 	s.dedupCache.mu.Unlock()
 	_, hit, err = s.cachedPrimaryIDs(ctx, "k1", compute)
 	if err != nil || hit || computes.Load() != 2 {
@@ -96,7 +97,7 @@ func TestDedupCacheHitMissExpire(t *testing.T) {
 		t.Fatalf("版本变化应失效：hit=%v computes=%d err=%v", hit, computes.Load(), err)
 	}
 	// compute 失败不入缓存。
-	fail := func() ([]int64, error) { return nil, errors.New("boom") }
+	fail := func(ctx context.Context) ([]int64, error) { return nil, errors.New("boom") }
 	if _, _, err := s.cachedPrimaryIDs(ctx, "k2", fail); err == nil {
 		t.Fatal("compute 失败应透出错误")
 	}
@@ -109,7 +110,7 @@ func TestDedupCacheCoalesce(t *testing.T) {
 	s := &Server{dedupCache: newDedupCache()}
 	ctx := context.Background()
 	var computes atomic.Int64
-	compute := func() ([]int64, error) {
+	compute := func(ctx context.Context) ([]int64, error) {
 		computes.Add(1)
 		time.Sleep(50 * time.Millisecond)
 		return []int64{7}, nil
@@ -141,5 +142,59 @@ func TestDedupCacheKeyShape(t *testing.T) {
 	}
 	if a != c {
 		t.Fatal("同形态同参数键应稳定")
+	}
+}
+
+// SWR：新鲜期过、陈旧窗口内先回旧值（hit）并后台刷新，
+// 刷新后拿新值；版本变化不走陈旧供数（上方用例已钉）。
+func TestDedupCacheStaleWhileRevalidate(t *testing.T) {
+	s := &Server{dedupCache: newDedupCache()}
+	ctx := context.Background()
+	var computes atomic.Int64
+	compute := func(ctx context.Context) ([]int64, error) {
+		n := computes.Add(1)
+		return []int64{n}, nil
+	}
+	ids, hit, err := s.cachedPrimaryIDs(ctx, "swr", compute)
+	if err != nil || hit || len(ids) != 1 || ids[0] != 1 {
+		t.Fatalf("首次应 miss 回 1：ids=%v hit=%v err=%v", ids, hit, err)
+	}
+	// 推入陈旧窗口（新鲜期已过、陈旧截止未到）。
+	s.dedupCache.mu.Lock()
+	e := s.dedupCache.entries["swr"]
+	e.expires = time.Now().Add(-time.Second)
+	e.staleUntil = time.Now().Add(time.Minute)
+	s.dedupCache.mu.Unlock()
+	ids, hit, err = s.cachedPrimaryIDs(ctx, "swr", compute)
+	if err != nil || !hit || ids[0] != 1 {
+		t.Fatalf("陈旧窗口应 hit 回旧值 1：ids=%v hit=%v err=%v", ids, hit, err)
+	}
+	// 后台刷新完成后应拿新值 2 且仍 hit。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ids, hit, err = s.cachedPrimaryIDs(ctx, "swr", compute)
+		if err == nil && hit && ids[0] == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("后台刷新未生效：ids=%v hit=%v computes=%d", ids, hit, computes.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if computes.Load() != 2 {
+		t.Fatalf("应只重算一次后台刷新，实际 computes=%d", computes.Load())
+	}
+}
+
+// PlaybackInfo 桥面禁止列表预取：MediaSourceBase/SignedStreamURL/
+// VersionGroupItemsOf 各做一遍五分支预取是 p50 28ms 主因，
+// 单条组装只许单查（streams/segments/relation 懒加载）。
+func TestBridgeS5NoListPrefetch(t *testing.T) {
+	raw, err := os.ReadFile("bridge_s5.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "dc.prefetch(") {
+		t.Fatal("bridge_s5.go 带回列表预取（PlaybackInfo 往返浪费）")
 	}
 }

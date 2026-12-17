@@ -1037,7 +1037,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	candRows := 0
 	primaryIDs, cacheHit, err := s.cachedPrimaryIDs(ctx,
 		s.dedupCacheKey(from, orderCols, b.args),
-		func() ([]int64, error) {
+		func(ctx context.Context) ([]int64, error) {
 			cands, err := s.store.queryCandRows(ctx,
 				"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
 			if err != nil {

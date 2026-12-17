@@ -56,13 +56,9 @@ func (e *gateError) Error() string { return fmt.Sprintf("gate %d: %s", e.Status,
 // 不走 store 热缓存，与 Python 逐调用现读一致） ----
 
 func (s *Server) gateConfigValue(ctx context.Context, key string) (string, bool) {
-	var v *string
-	err := s.pool.QueryRow(ctx,
-		`SELECT value FROM system_configs WHERE key = $1`, key).Scan(&v)
-	if err != nil || v == nil {
-		return "", false
-	}
-	return *v, true
+	// 走 readapi store 热读（60 秒 TTL，与其余配置同口径）：
+	// 原直查使每次门禁冷判定多付 2 次 system_configs 往返。
+	return s.shared.CachedConfigValue(ctx, key)
 }
 
 // subscriptionRequired 对齐 subscriptions.subscription_required：
@@ -92,6 +88,25 @@ func (s *Server) subscriptionGateMessage(ctx context.Context) string {
 // id 的服；无服 → nil 不过滤。Python 在无服时会建默认服——夹具与
 // 生产恒有服，差异见规格 S5 偏差登记）。
 func (s *Server) scopedRealmID(ctx context.Context) *int64 {
+	if s.s5 != nil {
+		s.s5.realmMu.Lock()
+		if s.s5.realmSet && time.Since(s.s5.realmAt) < 60*time.Second {
+			id := s.s5.realmID
+			s.s5.realmMu.Unlock()
+			return id
+		}
+		s.s5.realmMu.Unlock()
+	}
+	id := s.scopedRealmIDFresh(ctx)
+	if s.s5 != nil {
+		s.s5.realmMu.Lock()
+		s.s5.realmID, s.s5.realmSet, s.s5.realmAt = id, true, time.Now()
+		s.s5.realmMu.Unlock()
+	}
+	return id
+}
+
+func (s *Server) scopedRealmIDFresh(ctx context.Context) *int64 {
 	raw, found := s.gateConfigValue(ctx, "active_realm_id")
 	if found {
 		if id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
@@ -251,8 +266,13 @@ func (s *Server) subAccountLimit(ctx context.Context, rootUserID int64) int64 {
 
 // ---- 判定本体（带 §8 缓存） ----
 
-// gateCacheTTL 是门禁判定缓存的短 TTL 上限（秒）。
+// gateCacheTTL 是门禁判定缓存的短 TTL 上限（秒）：拒绝结果
+// 15 秒（开通后尽快可播），放行结果 60 秒（资格到期仍被
+// horizon 钳住；撤销可见延迟上限 60 秒）——PlaybackInfo
+// 按用户低频触发，15 秒 TTL 使判定几乎恒冷、每请求重查
+// 订阅+团队约 8 次往返，是 p50 28ms 的主因之一。
 const gateCacheTTL = 15 * time.Second
+const gateCachePositiveTTL = 60 * time.Second
 
 type gateCacheEntry struct {
 	decision  bool
@@ -289,8 +309,12 @@ func (c *gateCache) put(key string, decision bool, validTill time.Time) {
 
 // gateHorizon 算缓存失效上界：短 TTL 与资格到期时刻取更早者。
 // horizon 为 nil（无资格来源）时只用短 TTL。
-func gateHorizon(now time.Time, horizons ...*time.Time) time.Time {
-	till := now.Add(gateCacheTTL)
+func gateHorizon(now time.Time, decision bool, horizons ...*time.Time) time.Time {
+	ttl := gateCacheTTL
+	if decision {
+		ttl = gateCachePositiveTTL
+	}
+	till := now.Add(ttl)
 	for _, h := range horizons {
 		if h != nil && h.Before(till) {
 			till = *h
@@ -320,7 +344,7 @@ func (s *Server) canPlay(ctx context.Context, user *readapi.User) bool {
 		return v
 	}
 	decision, horizon := s.canPlayUncached(ctx, user)
-	s.s5GateCache.put(key, decision, gateHorizon(now, horizon))
+	s.s5GateCache.put(key, decision, gateHorizon(now, decision, horizon))
 	return decision
 }
 
@@ -384,7 +408,7 @@ func (s *Server) hasPlayGrant(ctx context.Context, user *readapi.User) bool {
 			decision, horizon = s.viewGrant(ctx, eff)
 		}
 	}
-	s.s5GateCache.put(key, decision, gateHorizon(now, horizon))
+	s.s5GateCache.put(key, decision, gateHorizon(now, decision, horizon))
 	return decision
 }
 
