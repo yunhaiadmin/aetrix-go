@@ -82,7 +82,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.MountMaxConns != 32 || cfg.DriveMaxConns != 32 {
 		t.Errorf("pool defaults = %d/%d", cfg.MountMaxConns, cfg.DriveMaxConns)
 	}
-	if cfg.PrefetchBytes != 128<<20 || cfg.PrefetchFetchBytes != 32<<20 || cfg.WarmupBytes != 32<<20 {
+	if cfg.PrefetchBytes != 128<<20 || cfg.PrefetchFetchBytes != 32<<20 || cfg.WarmupBytes != SegmentSize {
 		t.Errorf("prefetch defaults = %d/%d/%d", cfg.PrefetchBytes, cfg.PrefetchFetchBytes, cfg.WarmupBytes)
 	}
 	if cfg.HotCacheMinFreeBytes != 10<<30 {

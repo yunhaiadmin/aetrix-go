@@ -52,6 +52,8 @@ type playTarget struct {
 	Kind    string // "local" | "url"
 	Value   string
 	Headers map[string]string
+	// resolveMS 路径查询耗时（playTargetFor 计时，首字节分段日志用）。
+	resolveMS int64
 }
 
 // ---- playback_security ------------------------------------------------------
@@ -892,6 +894,7 @@ func (s *Server) playTargetFor(ctx context.Context, userID *int64, it *readapi.I
 	s.notePlayStartSafe(it, playStartEvent{
 		UserID: userID, Method: method, Variant: variant, Result: "ok",
 		ResolveMs: msPtr(t0), TotalMs: msPtr(t0)})
+	t.resolveMS = time.Since(t0).Milliseconds()
 	return t, nil
 }
 

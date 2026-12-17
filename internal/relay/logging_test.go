@@ -44,10 +44,20 @@ func TestServeMountOutcomeLogSuccessDebugNoURLLeak(t *testing.T) {
 		t.Fatalf("ServeMount err = %v", err)
 	}
 	lines := relayLogLines(t, &buf)
-	if len(lines) != 1 {
-		t.Fatalf("outcome 行数 = %d, want 1，输出：%s", len(lines), buf.String())
+	if len(lines) != 2 {
+		t.Fatalf("日志行数 = %d, want 2（首字节+outcome），输出：%s", len(lines), buf.String())
 	}
-	m := lines[0]
+	fb := lines[0]
+	if fb["msg"] != "relay first byte" || fb["level"] != "INFO" || fb["hot"] != "none" ||
+		fb["status"] != float64(206) {
+		t.Fatalf("首字节行字段不符：%v", fb)
+	}
+	for _, k := range []string{"resolve_ms", "await_ms", "upstream_ms", "redirects", "first_byte_ms"} {
+		if _, ok := fb[k]; !ok {
+			t.Fatalf("首字节行缺字段 %s：%v", k, fb)
+		}
+	}
+	m := lines[1]
 	if m["level"] != "DEBUG" || m["outcome"] != "served" || m["leg"] != "mount" ||
 		m["status"] != float64(206) || m["bytes"] != float64(100) || m["component"] != "relay" {
 		t.Fatalf("outcome 行字段不符：%v", m)

@@ -104,30 +104,103 @@ type cacheEntry struct {
 }
 
 var (
-	cacheMu sync.Mutex
-	cache   = map[string]cacheEntry{}
+	cacheMu  sync.Mutex
+	cache    = map[string]cacheEntry{}
+	inflight = map[string]chan struct{}{}
 )
 
 func cacheKey(base string, itemID int64) string {
 	return base + "|" + strconv.FormatInt(itemID, 10)
 }
 
+// FetchBounded 是起播路径的取弹幕口径：缓存命中立即回；未命中
+// 只等 wait 这么久，超时先回空（站内弹幕照常下发），外部源的
+// 匹配+取弹幕转后台单飞继续跑、结果进缓存——网页播放器下一片
+// 窗口请求、第三方下一次请求即命中。外部源慢（实测 6 秒级）
+// 绝不许拖住起播。wait<=0 时不等待、只触发后台填充。
+func (s *Source) FetchBounded(ctx context.Context, item Item, wait time.Duration) []Comment {
+	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+	if base == "" || (item.Type != "movie" && item.Type != "episode") {
+		return nil
+	}
+	key := cacheKey(base, item.ID)
+	if comments, hit := cacheGet(key); hit {
+		return comments
+	}
+	done := s.startFetch(base, key, item)
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+		comments, _ := cacheGet(key)
+		return comments
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// startFetch 单飞启动后台填充：同键已有在途直接复用其完成信号。
+// 后台 ctx 与请求解耦、总时长以 Source.Timeout 为界（匹配+取
+// 弹幕合计，不再是每请求各一份）。
+func (s *Source) startFetch(base, key string, item Item) chan struct{} {
+	cacheMu.Lock()
+	if done, flying := inflight[key]; flying {
+		cacheMu.Unlock()
+		return done
+	}
+	done := make(chan struct{})
+	inflight[key] = done
+	cacheMu.Unlock()
+	go func() {
+		defer func() {
+			cacheMu.Lock()
+			delete(inflight, key)
+			cacheMu.Unlock()
+			close(done)
+			_ = recover()
+		}()
+		timeout := s.Timeout
+		if timeout <= 0 {
+			timeout = 15 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		s.fetchAndCache(ctx, base, key, item)
+	}()
+	return done
+}
+
+func cacheGet(key string) ([]Comment, bool) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if entry, hit := cache[key]; hit && time.Since(entry.at) < entry.ttl {
+		return entry.comments, true
+	}
+	return nil, false
+}
+
 // Fetch 取条目的外部弹幕（全集，一次拉完后缓存）。匹配不到、
 // 源挂了、超时一律静默降级为空，不报错打扰播放。缓存 TTL：
 // 成功 10 分钟、无匹配 5 分钟、源故障 1 分钟（同集不重复打源）。
+// 起播路径请用 FetchBounded；Fetch 只留给不怕等的调用方。
 func (s *Source) Fetch(ctx context.Context, item Item) []Comment {
 	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
 	if base == "" || (item.Type != "movie" && item.Type != "episode") {
 		return nil
 	}
 	key := cacheKey(base, item.ID)
-	cacheMu.Lock()
-	if entry, hit := cache[key]; hit && time.Since(entry.at) < entry.ttl {
-		comments := entry.comments
-		cacheMu.Unlock()
+	if comments, hit := cacheGet(key); hit {
 		return comments
 	}
-	cacheMu.Unlock()
+	return s.fetchAndCache(ctx, base, key, item)
+}
+
+func (s *Source) fetchAndCache(ctx context.Context, base, key string, item Item) []Comment {
 	put := func(comments []Comment, ttl time.Duration) {
 		cacheMu.Lock()
 		if len(cache) >= 512 {

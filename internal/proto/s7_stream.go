@@ -443,7 +443,7 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 				hotIdentity = "mount:" + strings.TrimSpace(fid)
 			}
 			out, err := s.serveMountRelayProc(ctx, w, r, tc, target.Value,
-				target.Headers, vs.mediaType, hotIdentity, nil, nil)
+				target.Headers, vs.mediaType, hotIdentity, nil, nil, target.resolveMS)
 			if err != nil {
 				vs.fail(relayErrToS7(err))
 				return

@@ -126,3 +126,46 @@ func TestWindowFilter(t *testing.T) {
 		t.Fatalf("window = %+v", got)
 	}
 }
+
+func TestFetchBoundedSlowSourceDoesNotBlock(t *testing.T) {
+	var matchCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/v2/match"):
+			matchCalls.Add(1)
+			_, _ = w.Write([]byte(`{"success":true,"isMatched":true,"matches":[{"episodeId":2002,"shift":0}]}`))
+		case strings.HasSuffix(r.URL.Path, "/api/v2/comment/2002"):
+			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"1.0,1,16777215,0","m":"慢源弹幕"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	src := &Source{BaseURL: srv.URL + "/tok", Timeout: 5 * time.Second}
+	item := episodeItem()
+	item.ID = 99
+	start := time.Now()
+	got := src.FetchBounded(context.Background(), item, 50*time.Millisecond)
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("有界等待被慢源拖住: %v", elapsed)
+	}
+	if len(got) != 0 {
+		t.Fatalf("超时应先回空，got %+v", got)
+	}
+	// 后台填充完成后下一次命中缓存，且只打源一次（单飞）。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		got = src.FetchBounded(context.Background(), item, 50*time.Millisecond)
+		if len(got) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("后台填充未进缓存")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if matchCalls.Load() != 1 {
+		t.Fatalf("单飞失效，match 调用 %d 次", matchCalls.Load())
+	}
+}
