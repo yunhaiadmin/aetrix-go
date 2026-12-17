@@ -14,8 +14,9 @@
  *   - 打开时锁 body 滚动，关掉恢复原样。
  */
 import { computed, onBeforeUnmount, watch, ref } from 'vue'
-import { X } from 'lucide-vue-next'
+import { ArrowLeft, X } from 'lucide-vue-next'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { lockAdminScroll } from '@/utils/overlayScrollLock'
 
 const props = withDefaults(
   defineProps<{
@@ -67,21 +68,25 @@ function onWindowKey(e: KeyboardEvent) {
   close()
 }
 
-/** 打开时锁滚动（只加不加内边距：面板是覆盖层，不挤压页面布局） */
+/** 打开时锁住壳的滚动容器并记住列表位置（只锁不加内边距：覆盖层不挤压布局） */
+let releaseScroll: (() => void) | null = null
+
+function releaseLock() {
+  releaseScroll?.()
+  releaseScroll = null
+  window.removeEventListener('keydown', onWindowKey)
+}
+
 watch(open, (v) => {
   if (v) {
-    document.body.classList.add('bx-panel-locked')
     window.addEventListener('keydown', onWindowKey)
+    releaseScroll = lockAdminScroll()
   } else {
-    document.body.classList.remove('bx-panel-locked')
-    window.removeEventListener('keydown', onWindowKey)
+    releaseLock()
   }
 })
 
-onBeforeUnmount(() => {
-  document.body.classList.remove('bx-panel-locked')
-  window.removeEventListener('keydown', onWindowKey)
-})
+onBeforeUnmount(releaseLock)
 </script>
 
 <template>
@@ -96,6 +101,10 @@ onBeforeUnmount(() => {
         :style="{ '--bx-panel-w': width }"
       >
         <header class="bx-panel-head">
+          <button type="button" class="bx-panel-back" aria-label="返回列表" @click="close">
+            <ArrowLeft :size="16" />
+            <span>返回</span>
+          </button>
           <div class="bx-panel-heading">
             <span v-if="eyebrow" class="bx-panel-eyebrow">{{ eyebrow }}</span>
             <h2 class="bx-panel-title">
@@ -121,11 +130,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* body 锁滚动：面板是覆盖层，背后页面不再跟着滚 */
-:global(body.bx-panel-locked) {
-  overflow: hidden;
-}
-
 .bx-panel-mask {
   position: fixed;
   inset: 0;
@@ -164,6 +168,26 @@ onBeforeUnmount(() => {
 }
 
 .bx-panel-heading { flex: 1; min-width: 0; }
+
+/* 手机底部抽屉的「返回」按钮：桌面右侧滑出面板沿用右上角 ✕ */
+.bx-panel-back {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--bx-line);
+  border-radius: 999px;
+  background: var(--bx-fill);
+  color: var(--bx-text-1);
+  font-family: inherit;
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+.bx-panel-back:active { transform: scale(0.97); }
+.bx-panel-back:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
 
 .bx-panel-eyebrow {
   display: block;
@@ -218,12 +242,36 @@ html[data-theme='light'] .bx-panel-x:hover { border-color: rgba(15, 23, 42, 0.22
   background: var(--bx-fill);
 }
 
-@media (max-width: 640px) {
+/* 手机 / 窄屏（≤900px）：与 BxDeck 同一套底部抽屉——顶部留一条遮罩可点，
+   标题栏带「返回」，底栏预留 iOS 安全区。 */
+@media (max-width: 900px) {
+  .bx-panel-mask {
+    align-items: flex-end;
+    justify-content: center;
+  }
   .bx-panel {
     width: 100%;
+    height: auto;
+    max-height: calc(100vh - 44px);
+    max-height: calc(100dvh - 44px);
     border-left: 0;
+    border-top: 1px solid var(--bx-line);
+    border-radius: 22px 22px 0 0;
+    box-shadow: 0 -24px 60px -30px rgba(0, 0, 0, 0.85);
+    animation: bx-panel-sheet-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
+  .bx-panel-back { display: inline-flex; }
+  .bx-panel-head {
+    align-items: center;
+    padding-top: calc(14px + env(safe-area-inset-top));
+  }
+  .bx-panel-body { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
   .bx-panel-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+}
+
+@keyframes bx-panel-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
 }
 
 @media (prefers-reduced-motion: reduce) {

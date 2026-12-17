@@ -25,6 +25,7 @@ import {
 import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import BxDeck from '@/components/BxDeck.vue'
 import { useRowKeys } from '@/composables/useRowKeys'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
@@ -1072,15 +1073,15 @@ onMounted(() => {
     </el-dialog>
     </section>
 
-    <!-- 右列：这张券的全貌与就地操作（J / K 切行） -->
-    <aside class="bx-deck" aria-label="优惠券详情">
-      <div class="bx-insp-head">
-        <span class="deck-title">优惠券</span>
-        <span v-if="selectedCoupon" class="bx-pill" :class="selectedCoupon.usable ? 'is-mint' : 'is-mute'">
-          {{ selectedCoupon.usable ? '可用' : selectedCoupon.is_active ? '暂不可用' : '已停用' }}
-        </span>
-      </div>
-
+    <!-- 右列：这张券的全貌与就地操作（J / K 切行；手机端 ≤900px 收成底部抽屉） -->
+    <BxDeck
+      :open="!!selectedCoupon"
+      title="优惠券"
+      label="优惠券详情"
+      :status="selectedCoupon ? (selectedCoupon.usable ? '可用' : selectedCoupon.is_active ? '暂不可用' : '已停用') : ''"
+      :status-class="selectedCoupon?.usable ? 'is-mint' : 'is-mute'"
+      @close="selectedCoupon = null"
+    >
       <div v-if="!selectedCoupon" class="bx-deck-empty">
         点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这张券的额度、适用范围与停用 / 编辑入口。
       </div>
@@ -1144,7 +1145,7 @@ onMounted(() => {
           >删除</button>
         </div>
       </template>
-    </aside>
+    </BxDeck>
   </div>
 </template>
 

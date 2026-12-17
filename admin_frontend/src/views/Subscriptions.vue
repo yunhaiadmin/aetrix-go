@@ -31,6 +31,7 @@ import { useQueryFilter } from '@/composables/useQueryFilter'
 import { useRealmStore } from '@/stores/realm'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import BxDeck from '@/components/BxDeck.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 
@@ -55,7 +56,9 @@ const columns = computed<DataColumn[]>(() => [
 
 const loading = ref(false)
 const rows = ref<SubscriptionOverviewRow[]>([])
-const summary = ref({ total: 0, active: 0, expiring_7d: 0, expired: 0 })
+const summary = ref({ active: 0, expiring_7d: 0, expired: 0 })
+/** 统计与总数是否已拿到：首屏加载完成前显示「—」，不显示 0 或空白 */
+const summaryReady = ref(false)
 const statusFilter = ref<string>('')
 const search = ref('')
 /** 清单加载失败（区别于「没有符合条件的记录」） */
@@ -101,8 +104,21 @@ async function load() {
       const fresh = res.subscriptions.find((r) => r.id === selected.value?.id)
       selected.value = fresh ?? null
     }
-    summary.value = res.summary
-    total.value = typeof res.total === 'number' ? res.total : res.summary?.total ?? res.subscriptions.length
+    const s = res.summary
+    // 后端 /realms/{id}/subscriptions 的 summary 只回 active / expiring_7d / expired，
+    // 总数在顶层 total（带当前筛选口径）——以前直接读 summary.total，线上是 undefined，
+    // 副标题「共 条订阅记录」与第 4 张「记录总数」瓦片就都空白了。
+    const summaryTotal = s && typeof s.total === 'number' && Number.isFinite(s.total) ? s.total : undefined
+    const totalCount = typeof res.total === 'number' && Number.isFinite(res.total)
+      ? res.total
+      : summaryTotal ?? res.subscriptions.length
+    summary.value = {
+      active: Number(s?.active) || 0,
+      expiring_7d: Number(s?.expiring_7d) || 0,
+      expired: Number(s?.expired) || 0,
+    }
+    total.value = totalCount
+    summaryReady.value = true
     scopeRealmName.value = res.realm_name
   } catch {
     if (seq !== loadSeq) return
@@ -197,13 +213,13 @@ function resetFilters() {
 
 /** 顶部数字块（兼作筛选按钮）：数字走正文色，只有「7 天内到期 > 0」染警示 */
 const statTiles = computed(() => [
-  { key: 'active', label: '生效中', value: summary.value.active, icon: Crown, tone: 'plain' as const, title: '只看生效中的会员' },
+  { key: 'active', label: '生效中', value: summaryReady.value ? summary.value.active : '—', icon: Crown, tone: 'plain' as const, title: '只看生效中的会员' },
   {
-    key: 'expiring', label: '7 天内到期', value: summary.value.expiring_7d, icon: CalendarClock,
+    key: 'expiring', label: '7 天内到期', value: summaryReady.value ? summary.value.expiring_7d : '—', icon: CalendarClock,
     tone: summary.value.expiring_7d > 0 ? ('warn' as const) : ('plain' as const), title: '只看 7 天内到期的会员',
   },
-  { key: 'expired', label: '已过期', value: summary.value.expired, icon: TimerOff, tone: 'plain' as const, title: '只看已过期的会员' },
-  { key: '', label: '记录总数', value: summary.value.total, icon: Users, tone: 'plain' as const, title: '取消筛选，看全部记录' },
+  { key: 'expired', label: '已过期', value: summaryReady.value ? summary.value.expired : '—', icon: TimerOff, tone: 'plain' as const, title: '只看已过期的会员' },
+  { key: '', label: '记录总数', value: summaryReady.value ? total.value : '—', icon: Users, tone: 'plain' as const, title: '取消筛选，看全部记录' },
 ])
 
 function daysTone(row: SubscriptionOverviewRow): string {
@@ -231,7 +247,9 @@ function fmtDay(s: string | null): string {
 }
 
 // ==================== 到期续费提醒（v2.8.0） ====================
-// 会员到期前按 7/3/1 天自动发站内信（1 小时检查一次，靠去重表保证不重复打扰）。
+// 会员到期前按 7/3/1 天自动发到期提醒（1 小时检查一次，靠去重表保证不重复打扰）：
+// 后端实际渠道是 Telegram 机器人私聊（tg_notify_expiry 关掉则静默）+ 一条站内记录，
+// 但用户端已摘除站内信入口，用户真正收得到的是 Telegram 私聊。
 // 这里给出「到底有没有在跑」的口径：档位、待发条数、最近发送记录，并可手动跑一轮。
 const reminders = ref<ReminderStatus | null>(null)
 const reminderSaving = ref(false)
@@ -385,7 +403,7 @@ async function submit() {
         <div>
           <h1 class="bx-h1">商业与运营 · 会员与权益</h1>
           <p class="bx-sub">
-            共 {{ summary.total }} 条订阅记录 · {{ activeCount }} 位会员生效中<template v-if="scopeRealmName"> · 范围：{{ scopeRealmName }}</template>
+            共 {{ summaryReady ? total : '—' }} 条订阅记录 · {{ summaryReady ? activeCount : '—' }} 位会员生效中<template v-if="scopeRealmName"> · 范围：{{ scopeRealmName }}</template>
             <span class="bx-kbd-hint"><kbd>J</kbd><kbd>K</kbd> 切行 · 点行在右侧延长 / 续订</span>
           </p>
         </div>
@@ -415,7 +433,7 @@ async function submit() {
       </section>
 
       <!-- 到期提醒：会员到期前自动触达，是续费率最直接的一环；面板要能看出它在跑 -->
-      <SectionCard :icon="BellRing" description="会员到期前按档位自动发站内信；每个档位只提醒一次。">
+      <SectionCard :icon="BellRing" description="会员到期前按档位经 Telegram 机器人私聊提醒（用户绑定 TG 且开着到期提醒才会收到）；每个档位只提醒一次。">
         <template #title>
           到期续费提醒
           <span class="au-badge" :class="reminders?.enabled ? 'au-badge-green' : 'au-badge-muted'">
@@ -563,15 +581,14 @@ async function submit() {
       </div>
     </section>
 
-    <!-- 右列：这一条会员的全貌与续期入口（J / K 切行） -->
-    <aside class="bx-deck" aria-label="会员详情">
-      <div class="bx-insp-head">
-        <span class="deck-title">会员详情</span>
-        <span v-if="selected" class="bx-pill" :class="selected.days_left > 0 ? 'is-mint' : 'is-mute'">
-          {{ statusText(selected) }}
-        </span>
-      </div>
-
+    <!-- 右列：这一条会员的全貌与续期入口（J / K 切行；手机端 ≤900px 收成底部抽屉） -->
+    <BxDeck
+      :open="!!selected"
+      title="会员详情"
+      :status="selected ? statusText(selected) : ''"
+      :status-class="selected && selected.days_left > 0 ? 'is-mint' : 'is-mute'"
+      @close="selected = null"
+    >
       <div v-if="!selected" class="bx-deck-empty">
         点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这一条会员的档期与续期入口。
       </div>
@@ -613,10 +630,10 @@ async function submit() {
         <div class="bx-deck-sub">这一条的口径</div>
         <div class="bx-mini-record">
           <b>{{ daysTone(selected) === 'warn' ? '7 天内到期' : daysTone(selected) === 'off' ? '已过期' : '档期正常' }}</b>
-          <div>到期前会按「{{ reminders?.thresholds?.join(' / ') || '7 / 3 / 1' }} 天」自动发站内信提醒续费。</div>
+          <div>到期前会按「{{ reminders?.thresholds?.join(' / ') || '7 / 3 / 1' }} 天」自动发 Telegram 提醒续费。</div>
         </div>
       </template>
-    </aside>
+    </BxDeck>
 
     <el-dialog
       v-model="dialog.visible"
