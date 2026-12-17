@@ -604,6 +604,12 @@ func main() {
 		return
 	}
 
+	// 进程心跳（2026-12-17 线上巡检修复）：管理端顶栏「aetrix-worker 无心跳」
+	// 与健康页后台线程灯的真源。以前 Go 工人从不写 aetrix:worker:heartbeat，
+	// 顶栏只能报无心跳；零启用驻留时也要发——灯说的是「工人进程在不在」，
+	// 不是「有没有任务在跑」（任务数由心跳里的 runners 名单带出去）。
+	workers.StartHeartbeat(ctx, redis, sup.Names(), time.Now(), log)
+
 	// 零启用驻留：Supervisor.Run 在无 Runner 时会立即返回（WaitGroup
 	// 为空），而零启用落地（部署先行、任务后切）要求进程只驻留不
 	// 退出——否则容器陷入重启循环。此处直接等停机信号。

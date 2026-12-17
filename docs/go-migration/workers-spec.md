@@ -1022,6 +1022,14 @@ missing_episodes 与 refresh_person 共用两个外部源客户端，与 Python 
   登记备查）。
 - D-15-2 负载比读 /proc/loadavg（与 Python os.getloadavg 同源）。
 - D-15-3 worker_registry 心跳由 Supervisor 的 worker_stats 替代。
+  **（2026-12-17 修正）** worker_stats 只进日志，管理端读不到：顶栏
+  `/services/status` 读 Redis 键 `aetrix:worker:heartbeat`（Python
+  worker_registry 契约），Go 工人从不写它 → 顶栏永报「aetrix-worker
+  无心跳」，而系统健康页 workers 探针是硬编码绿灯，两面自相矛盾。
+  现由 `internal/workers.StartHeartbeat`（cmd/worker 启动时拉起，
+  20s 一跳、TTL 60s、零启用驻留也发）写这个键，payload 与 Python
+  契约同构并多带 `runners` 名单；biz 的 obsProbes workers 段读同一个
+  键与同一套 60s 口径。worker_stats 日志保留。
 - D-15-4 状态 JSON 里空 reason/stopped 用 ""（Python emits null）。
 - D-15-5 request_detail/missing_detail JSON 手工拼串、季键数值排序
   （见 15.1）。

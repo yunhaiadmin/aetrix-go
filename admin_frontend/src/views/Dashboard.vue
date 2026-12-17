@@ -356,12 +356,16 @@ const yesterdayPoint = computed(() => {
 const todayRevenue = computed(() => todayPoint.value?.revenue ?? null)
 const todayNewUsers = computed(() => todayPoint.value?.new_users ?? null)
 
-/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null */
-function deltaHint(today: number | null, yesterday: number | null): { text: string; up: boolean } | null {
+/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null。
+ * 持平单独标 flat：模板据此只显「与昨日持平」，不再拼「较昨日 与昨日持平」。 */
+function deltaHint(
+  today: number | null,
+  yesterday: number | null,
+): { text: string; up: boolean; flat: boolean } | null {
   if (today == null || yesterday == null || yesterday <= 0) return null
-  if (today === yesterday) return { text: '与昨日持平', up: true }
+  if (today === yesterday) return { text: '与昨日持平', up: true, flat: true }
   const pct = Math.abs(((today - yesterday) / yesterday) * 100).toFixed(1)
-  return { text: `${today > yesterday ? '↑' : '↓'} ${pct}%`, up: today > yesterday }
+  return { text: `${today > yesterday ? '↑' : '↓'} ${pct}%`, up: today > yesterday, flat: false }
 }
 
 const revenueDelta = computed(() => deltaHint(todayRevenue.value, yesterdayPoint.value?.revenue ?? null))
@@ -700,6 +704,9 @@ const SERVICE_STATES: Record<string, string> = {
   no_heartbeat: '无心跳',
   unknown: '未知',
   error: '异常',
+  // 2026-12-17 巡检补：后端 /services/status 在 Redis 不通时回这个枚举，
+  // 以前没映射会把英文键直接打在舞台副题上。
+  redis_unavailable: 'Redis 不可用',
 }
 
 /** 舞台副题的真实片段：服务名 + 状态（有滞后就带心跳），最后一句告警结论 */
@@ -1737,7 +1744,9 @@ function logTone(log: AdminLogRow): string {
           <div class="bx-watermark" aria-hidden="true">$</div>
           <div class="bx-butter-top">
             <span>今日营收</span>
-            <span v-if="revenueDelta" class="bx-butter-delta">{{ revenueDelta.text }} 较昨日</span>
+            <span v-if="revenueDelta" class="bx-butter-delta">{{
+              revenueDelta.flat ? revenueDelta.text : `${revenueDelta.text} 较昨日`
+            }}</span>
           </div>
           <div>
             <div class="bx-rev">{{ animatedRevenue != null ? fmtMoney(animatedRevenue) : '—' }}</div>
@@ -1884,9 +1893,18 @@ function logTone(log: AdminLogRow): string {
           <div class="bx-usersrow">
             <div>
               <b>{{ animatedNewUsers ?? '—' }}</b>
-              <span v-if="usersDelta" class="bx-user-delta" :class="{ 'is-up': usersDelta.up }">
-                今日新增 · {{ usersDelta.text }}
-              </span>
+              <!-- 2026-12-17 巡检修复：左格大数字此前只有「delta 文案」一个有字标签，
+                   昨日新增为 0/缺数时 delta 为空，数字下面就是空白（线上看到「0」悬空）。
+                   标签改成常驻的「今日新增」，涨跌只做它后面的补充。 -->
+              <small style="display: block; margin-top: 2px">
+                今日新增<template v-if="usersDelta">
+                  <span
+                    class="bx-user-delta"
+                    style="display: inline-block; margin-left: 4px"
+                    :class="{ 'is-up': usersDelta.up }"
+                  >{{ usersDelta.flat ? usersDelta.text : `较昨日 ${usersDelta.text}` }}</span>
+                </template>
+              </small>
               <small style="display: block; margin-top: 2px">
                 总用户 {{ fmtCount(animatedTotalUsers) }} · 活跃 {{ fmtCount(overview?.users.active) }}
               </small>

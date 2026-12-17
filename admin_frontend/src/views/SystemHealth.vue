@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Activity, AlertTriangle, Bell, Bot, Cpu, Database, Film, HardDrive, KeyRound, Radar, RefreshCw, Radio, ScanLine, Sparkles, Users, Zap } from 'lucide-vue-next'
+import { Activity, AlertTriangle, Bell, Bot, Cpu, Database, Film, HardDrive, KeyRound, Layers, Radar, RefreshCw, Radio, ScanLine, Sparkles, Users, Zap } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
@@ -65,6 +65,10 @@ interface LampMeta {
 const LAMPS: LampMeta[] = [
   { key: 'database', name: '数据库', icon: Database },
   { key: 'redis', name: '缓存', icon: Zap },
+  // 2026-12-17 巡检补：后端 obsProbes 一直产出第 10 个子系统 items_cache
+  // （清单缓存命中率），前端 LAMPS 只列了 9 个——页面副标题写「十个子系统」
+  // 却只画 9 张卡。补上这张，文案与卡片数从此对齐。
+  { key: 'items_cache', name: '清单缓存', icon: Layers },
   { key: 'disk', name: '磁盘', icon: HardDrive },
   { key: 'workers', name: '后台线程', icon: Cpu },
   // 三套词汇统一（任务 / 健康灯 / 体检）：与「任务总览」任务卡标题对齐
@@ -103,9 +107,17 @@ function lampKeyMetrics(key: string): Array<{ label: string; field: string; suff
         { label: '磁盘剩余', field: 'disk_free_percent', suffix: '%' },
       ]
     case 'workers':
+      // 2026-12-17 巡检修复：以前是「存活 / 死亡」两格，死亡数来自硬编码空集合，
+      // 恒显 0 是个假指标。现在后端报的是心跳真数（任务数 + 心跳秒数），
+      // 没心跳时两格都显「—」，不再假称「死亡 0」。
       return [
-        { label: '存活', field: 'total', suffix: '' },
-        { label: '死亡', field: 'dead', suffix: '' },
+        { label: '存活任务', field: 'total', suffix: '' },
+        { label: '心跳', field: 'lag_seconds', suffix: ' 秒' },
+      ]
+    case 'items_cache':
+      return [
+        { label: '命中率', field: 'hit_ratio_pct', suffix: '%' },
+        { label: '未命中', field: 'miss', suffix: '' },
       ]
     case 'probe':
       return [
@@ -136,16 +148,24 @@ function lampKeyMetrics(key: string): Array<{ label: string; field: string; suff
 
 /** api 的错误率是小数，转成百分比展示 */
 function lampMetricValue(key: string, field: string, suffix: string): string {
-  if (key === 'api' && field === 'error_ratio_pct') {
-    const m = observability.value?.subsystems?.api?.metrics || {}
-    const v = m['global_error_ratio']
+  // 小数比率转百分比：api 的 global_error_ratio、items_cache 的 hit_ratio
+  // 后端都给 0~1。R40：非数字（如 "N/A"）不显示 NaN%。
+  const ratioField: Record<string, [string, string]> = {
+    api: ['error_ratio_pct', 'global_error_ratio'],
+    items_cache: ['hit_ratio_pct', 'hit_ratio'],
+  }
+  const mapped = ratioField[key]
+  if (mapped && field === mapped[0]) {
+    const m = observability.value?.subsystems?.[key]?.metrics || {}
+    const v = m[mapped[1]]
     if (v === null || v === undefined || v === '') return '—'
-    // R40：后端给非数字（如 "N/A"）时不显示 NaN%
     const pct = Number(v) * 100
     if (!Number.isFinite(pct)) return '—'
-    return `${pct.toFixed(2)}${suffix}`
+    return `${pct.toFixed(key === 'api' ? 2 : 1)}${suffix}`
   }
-  return `${lampMetricOf(key, field)}${suffix}`
+  const value = lampMetricOf(key, field)
+  // 空值显「—」时不带单位（不显「— 秒」/「—%」），与「没心跳两格显 —」对齐。
+  return value === '—' ? value : `${value}${suffix}`
 }
 
 const lampOverallLevel = computed(() => observability.value?.level || 'ok')
@@ -181,7 +201,7 @@ const alertForm = ref({ enabled: false, check_interval_sec: 600, webhook_url: ''
 const alertAdvOpen = ref<string[]>([])
 /** webhook 密钥：只用于提交，后端不回显 */
 const alertWebhookSecret = ref('')
-const alertTestChannel = ref<AlertChannel>('in_app')
+const alertTestChannel = ref<AlertChannel>('telegram')
 const alertTestSending = ref(false)
 
 const alertRules = ref<AlertRule[]>([])
@@ -221,7 +241,16 @@ const alertAckingId = ref<number | null>(null)
 /** 严重度中文 */
 const ALERT_SEVERITY_LABEL: Record<string, string> = { info: '提示', warning: '警告', critical: '严重' }
 /** 渠道中文 */
-const ALERT_CHANNEL_LABEL: Record<string, string> = { in_app: '站内', email: '邮件', telegram: 'Telegram', webhook: 'Webhook' }
+const ALERT_CHANNEL_LABEL: Record<string, string> = {
+  // 2026-12-17 巡检修复：用户端已把「站内信」整页删除（AccountMenuView 注释），
+  // in_app 只能往 station_messages 落一行、没人看得到。后端仍支持这个渠道
+  // （alertAllowedChannels 含 in_app、默认规则也播了 in_app），所以不删选项：
+  // 存量规则里的 in_app 照原样显示并保留（编辑保存不静默丢），但文案说清它已不再送达。
+  in_app: '站内（用户端已下线）',
+  email: '邮件',
+  telegram: 'Telegram',
+  webhook: 'Webhook',
+}
 /** 事件类型中文（后端 event_type 枚举不直接上界面） */
 const ALERT_EVENT_TYPE_LABEL: Record<string, string> = {
   probe_queue_high: '探测队列堆积',
@@ -645,7 +674,8 @@ onUnmounted(() => {
         </div>
         <div class="alert-actions">
           <el-select v-model="alertTestChannel" class="w-channel">
-            <el-option label="站内" value="in_app" />
+            <!-- 站内 channel 不再列在「发测试」里：用户端拿掉站内信后，
+                 发出去只会落一行无人可见的 station_messages，却回「已发送」。 -->
             <el-option label="邮件" value="email" />
             <el-option label="Telegram" value="telegram" />
             <el-option label="Webhook" value="webhook" />
@@ -732,7 +762,14 @@ onUnmounted(() => {
         </el-form-item>
         <el-form-item label="渠道">
           <el-checkbox-group v-model="alertRuleForm.channels">
-            <el-checkbox v-for="c in alertAllowedChannels" :key="c" :label="c">
+            <!-- in_app 只作存量保留：勾着的不动（保存时原样回传），
+                 但禁选，免得新规则再挂一个没人收的渠道。 -->
+            <el-checkbox
+              v-for="c in alertAllowedChannels"
+              :key="c"
+              :label="c"
+              :disabled="c === 'in_app'"
+            >
               {{ ALERT_CHANNEL_LABEL[c] ?? c }}
             </el-checkbox>
           </el-checkbox-group>
@@ -889,6 +926,12 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+/* 补上第 10 张（清单缓存）后，最后一行只剩一张卡：
+   让它铺满整行，否则右下角吊一个孤块，像是漏渲染。 */
+@media (min-width: 1025px) {
+  .lamp-grid > .lamp:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
 }
 
 .lamp {

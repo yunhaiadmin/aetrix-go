@@ -12,6 +12,7 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -1195,6 +1196,18 @@ func diskFreeBytes() (int64, float64) {
 	return free, pct
 }
 
+// lagPhrase 把心跳距今秒数说成人话（与顶栏 serviceLagText 同口径）。
+func lagPhrase(lag float64) string {
+	switch {
+	case lag < 60:
+		return fmt.Sprintf("心跳 %d 秒前", int(lag))
+	case lag < 3600:
+		return fmt.Sprintf("心跳 %d 分钟前", int(lag/60))
+	default:
+		return fmt.Sprintf("心跳 %d 小时前", int(lag/3600))
+	}
+}
+
 func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 	probes := []obsProbe{}
 	// database（走 dbPing1：nil 池也返回错误、不 panic；
@@ -1240,13 +1253,80 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 		}
 		probes = append(probes, p)
 	}
-	// workers（进程内注册表：biz 无 → 空集合同 Python API 进程新启形态）
+	// workers（2026-12-17 线上巡检修复：以前恒报绿灯「0 个 worker 存活」，
+	// 与顶栏「aetrix-worker 无心跳」自相矛盾。真源换成工人进程自己写的
+	// 心跳键 aetrix:worker:heartbeat（internal/workers.StartHeartbeat），
+	// 与 /services/status 的 worker 段同一个键、同一套 60 秒口径：
+	// 60 秒内有心跳 = 存活，超时 = 滞后，没键 = 没在跑。
 	{
+		p := obsProbe{key: "workers"}
 		m := newPyObj()
-		m.Set("total", pyNumInt(0))
-		m.Set("dead", []any{})
-		probes = append(probes, obsProbe{key: "workers", status: "ok",
-			message: "0 个 worker 存活", metrics: m})
+		// 没读到心跳时任务数是「不知道」不是 0：total 与 lag_seconds 都置空，
+		// 健康页两格显「—」；心跳在、零任务启用时下面会写回真 0。
+		m.Set("total", nil)
+		m.Set("runners", []any{})
+		m.Set("lag_seconds", nil)
+		rc := svcRedis()
+		switch {
+		case rc == nil:
+			p.status = "warn"
+			p.message = "Redis 未配置，读不到 worker 心跳"
+		default:
+			raw, err := rc.do("GET", "aetrix:worker:heartbeat")
+			rawStr, isStr := raw.(string)
+			switch {
+			case err != nil && !errors.Is(err, errRedisNil):
+				p.status = "warn"
+				p.message = "worker 心跳读取失败：" + truncateRunesBiz(err.Error(), 80)
+			case !isStr || strings.TrimSpace(rawStr) == "":
+				p.status = "warn"
+				p.message = "worker 没在跑（没有心跳）"
+			default:
+				hb, perr := ParsePyJSON([]byte(rawStr))
+				hbObj, isObj := hb.(*PyObj)
+				var updated float64
+				numOK := false
+				if perr == nil && isObj {
+					if uv, present := hbObj.Get("updated_at"); present {
+						if n, isNum := uv.(PyNum); isNum {
+							if f, ferr := strconv.ParseFloat(n.Raw, 64); ferr == nil {
+								updated, numOK = f, true
+							}
+						}
+					}
+				}
+				if !numOK {
+					p.status = "warn"
+					p.message = "worker 心跳不可解析"
+					break
+				}
+				now := float64(time.Now().UnixNano()) / 1e9
+				lag := now - updated
+				if lag < 0 {
+					lag = 0
+				}
+				runners := []any{}
+				if arr, isArr := hbObj.Vals["runners"].([]any); isArr {
+					runners = arr
+				}
+				m.Set("total", pyNumInt(int64(len(runners))))
+				m.Set("runners", runners)
+				m.Set("lag_seconds", pyNumOfFloat(pyRound1(lag)))
+				if lag < 60 {
+					p.status = "ok"
+					if len(runners) > 0 {
+						p.message = fmt.Sprintf("worker 存活 · %d 个任务启用 · %s", len(runners), lagPhrase(lag))
+					} else {
+						p.message = "worker 存活（零任务启用）· " + lagPhrase(lag)
+					}
+				} else {
+					p.status = "warn"
+					p.message = "worker 心跳滞后 · " + lagPhrase(lag)
+				}
+			}
+		}
+		p.metrics = m
+		probes = append(probes, p)
 	}
 	// probe（nil 池 → warn，与 Python _probe_queue 的异常口径一致；
 	// 注：Python 源码该分支文案有乱码，本实现用正确文案。绝不 panic）
