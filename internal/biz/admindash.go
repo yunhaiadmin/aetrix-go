@@ -1261,7 +1261,9 @@ func (s *Server) obsProbes(ctx context.Context) []obsProbe {
 	{
 		p := obsProbe{key: "workers"}
 		m := newPyObj()
-		m.Set("total", pyNumInt(0))
+		// 没读到心跳时任务数是「不知道」不是 0：total 与 lag_seconds 都置空，
+		// 健康页两格显「—」；心跳在、零任务启用时下面会写回真 0。
+		m.Set("total", nil)
 		m.Set("runners", []any{})
 		m.Set("lag_seconds", nil)
 		rc := svcRedis()

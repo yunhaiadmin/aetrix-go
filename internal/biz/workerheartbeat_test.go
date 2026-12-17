@@ -9,7 +9,9 @@ package biz
 // 本测试用最小假 RESP 服务端钉住三条口径：
 //   1. 有新鲜心跳 → ok，且把任务数与心跳秒数报出去；
 //   2. 心跳过期（>60s）→ warn「滞后」，不再是绿灯；
-//   3. 没有键 / 值不可解析 → warn，不再冒充「0 个 worker 存活」。
+//   3. 没有键 / 值不可解析 → warn，不再冒充「0 个 worker 存活」，
+//      total 与 lag_seconds 都为空（健康页两格显「—」）；
+//      心跳在、零任务启用才是真 0。
 
 import (
 	"bufio"
@@ -123,7 +125,7 @@ func TestWorkersProbeFollowsHeartbeat(t *testing.T) {
 		hb         string
 		wantStatus string
 		wantInMsg  []string
-		wantTotal  int64
+		wantTotal  *int64 // nil = 不知道（没心跳），健康页显「—」
 	}{
 		{
 			name: "新鲜心跳",
@@ -131,7 +133,7 @@ func TestWorkersProbeFollowsHeartbeat(t *testing.T) {
 				`,"pid":35,"runners":["probe","enrich"]}`,
 			wantStatus: "ok",
 			wantInMsg:  []string{"worker 存活", "2 个任务启用", "心跳"},
-			wantTotal:  2,
+			wantTotal:  int64Ptr(2),
 		},
 		{
 			name: "零任务驻留也算存活",
@@ -139,7 +141,7 @@ func TestWorkersProbeFollowsHeartbeat(t *testing.T) {
 				`,"runners":[]}`,
 			wantStatus: "ok",
 			wantInMsg:  []string{"worker 存活", "零任务启用"},
-			wantTotal:  0,
+			wantTotal:  int64Ptr(0),
 		},
 		{
 			name: "心跳滞后",
@@ -147,21 +149,21 @@ func TestWorkersProbeFollowsHeartbeat(t *testing.T) {
 				`,"runners":["probe"]}`,
 			wantStatus: "warn",
 			wantInMsg:  []string{"滞后"},
-			wantTotal:  1,
+			wantTotal:  int64Ptr(1),
 		},
 		{
 			name:       "没有心跳键",
 			hb:         "",
 			wantStatus: "warn",
 			wantInMsg:  []string{"没在跑"},
-			wantTotal:  0,
+			wantTotal:  nil,
 		},
 		{
 			name:       "心跳不可解析",
 			hb:         "not-json",
 			wantStatus: "warn",
 			wantInMsg:  []string{"不可解析"},
-			wantTotal:  0,
+			wantTotal:  nil,
 		},
 	}
 	for _, c := range cases {
@@ -185,13 +187,20 @@ func TestWorkersProbeFollowsHeartbeat(t *testing.T) {
 			if p.metrics == nil {
 				t.Fatalf("%s: metrics 为空", c.name)
 			}
+			if c.wantTotal == nil {
+				if p.metrics.Vals["total"] != nil || p.metrics.Vals["lag_seconds"] != nil {
+					t.Fatalf("%s: 没心跳时 total/lag_seconds 应为空（显「—」），got total=%v lag=%v",
+						c.name, p.metrics.Vals["total"], p.metrics.Vals["lag_seconds"])
+				}
+				return
+			}
 			got, ok := p.metrics.Vals["total"].(PyNum)
 			if !ok {
 				t.Fatalf("%s: metrics.total 类型=%T", c.name, p.metrics.Vals["total"])
 			}
 			n, _ := got.Int64()
-			if n != c.wantTotal {
-				t.Fatalf("%s: metrics.total=%d, want %d", c.name, n, c.wantTotal)
+			if n != *c.wantTotal {
+				t.Fatalf("%s: metrics.total=%d, want %d", c.name, n, *c.wantTotal)
 			}
 		})
 	}

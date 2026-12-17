@@ -356,12 +356,16 @@ const yesterdayPoint = computed(() => {
 const todayRevenue = computed(() => todayPoint.value?.revenue ?? null)
 const todayNewUsers = computed(() => todayPoint.value?.new_users ?? null)
 
-/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null */
-function deltaHint(today: number | null, yesterday: number | null): { text: string; up: boolean } | null {
+/** 涨跌文案：与昨日同口径比，绿涨红跌；昨日为 0 或缺数时返回 null。
+ * 持平单独标 flat：模板据此只显「与昨日持平」，不再拼「较昨日 与昨日持平」。 */
+function deltaHint(
+  today: number | null,
+  yesterday: number | null,
+): { text: string; up: boolean; flat: boolean } | null {
   if (today == null || yesterday == null || yesterday <= 0) return null
-  if (today === yesterday) return { text: '与昨日持平', up: true }
+  if (today === yesterday) return { text: '与昨日持平', up: true, flat: true }
   const pct = Math.abs(((today - yesterday) / yesterday) * 100).toFixed(1)
-  return { text: `${today > yesterday ? '↑' : '↓'} ${pct}%`, up: today > yesterday }
+  return { text: `${today > yesterday ? '↑' : '↓'} ${pct}%`, up: today > yesterday, flat: false }
 }
 
 const revenueDelta = computed(() => deltaHint(todayRevenue.value, yesterdayPoint.value?.revenue ?? null))
@@ -1740,7 +1744,9 @@ function logTone(log: AdminLogRow): string {
           <div class="bx-watermark" aria-hidden="true">$</div>
           <div class="bx-butter-top">
             <span>今日营收</span>
-            <span v-if="revenueDelta" class="bx-butter-delta">{{ revenueDelta.text }} 较昨日</span>
+            <span v-if="revenueDelta" class="bx-butter-delta">{{
+              revenueDelta.flat ? revenueDelta.text : `${revenueDelta.text} 较昨日`
+            }}</span>
           </div>
           <div>
             <div class="bx-rev">{{ animatedRevenue != null ? fmtMoney(animatedRevenue) : '—' }}</div>
@@ -1896,7 +1902,7 @@ function logTone(log: AdminLogRow): string {
                     class="bx-user-delta"
                     style="display: inline-block; margin-left: 4px"
                     :class="{ 'is-up': usersDelta.up }"
-                  >较昨日 {{ usersDelta.text }}</span>
+                  >{{ usersDelta.flat ? usersDelta.text : `较昨日 ${usersDelta.text}` }}</span>
                 </template>
               </small>
               <small style="display: block; margin-top: 2px">

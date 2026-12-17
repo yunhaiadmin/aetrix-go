@@ -163,7 +163,9 @@ function lampMetricValue(key: string, field: string, suffix: string): string {
     if (!Number.isFinite(pct)) return '—'
     return `${pct.toFixed(key === 'api' ? 2 : 1)}${suffix}`
   }
-  return `${lampMetricOf(key, field)}${suffix}`
+  const value = lampMetricOf(key, field)
+  // 空值显「—」时不带单位（不显「— 秒」/「—%」），与「没心跳两格显 —」对齐。
+  return value === '—' ? value : `${value}${suffix}`
 }
 
 const lampOverallLevel = computed(() => observability.value?.level || 'ok')
