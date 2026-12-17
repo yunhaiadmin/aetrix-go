@@ -72,6 +72,10 @@ func main() {
 	defer pool.Close()
 
 	svc := proto.New(pool, cfg)
+	// facet 名单/封面/logo 启动预热（后台串行，不阻断监听）：
+	// /Studios 恒返全量且端点稀有，无预热时部署后首调同步
+	// 冷重建实测 2.9 秒（2026-12-17 晚高峰尖峰）。
+	go svc.PrewarmFacets(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

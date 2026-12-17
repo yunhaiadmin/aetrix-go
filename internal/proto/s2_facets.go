@@ -29,13 +29,17 @@ import (
 
 const facetKindTTL = 600 * time.Second
 
-// cacheFlag 把冷/热布尔值转成分段日志的 cache 字段值。
-func cacheFlag(hot bool) string {
-	if hot {
-		return "hot"
-	}
-	return "cold"
-}
+// facetMenuStaleBound 是名单缓存的陈旧供数上界（SWR，
+// 2026-12-17 /Studios 尖峰治本，与 readapi facetStaleBound
+// 同口径 24 小时）：新鲜期仍为 facetKindTTL 600 秒，过期
+// 先供陈旧名单、后台单飞刷新；从未算过或陈旧超界才同步
+// 回源。端点稀有（/Studios 三晚高峰只出现 1 次）时纯 TTL
+// 必冷，名单回源实测约 100ms 也不许同步压在用户请求上。
+const facetMenuStaleBound = 24 * time.Hour
+
+// facetRefreshBackoff 是名单 SWR 后台刷新的退避（与
+// readapi 侧同口径 10 秒）。
+const facetRefreshBackoff = 10 * time.Second
 
 // studiosSegments 是 H1 /Studios 的四段计时（批 1 观测先行）：
 // 名单段（menuNames）与命名项段（namedItems）各分 Studio /
@@ -117,6 +121,10 @@ type facetCache struct {
 	visible map[string]facetEntry[[]string]
 	filters *facetEntry[readapi.M]
 	cfg     *config.Config
+	// SWR 后台刷新单飞 + 退避（key 为 kinds:/visible: 前缀
+	// + kind），零值懒初始化。
+	refreshing map[string]bool
+	refreshAt  map[string]time.Time
 }
 
 type facetEntry[T any] struct {
@@ -132,43 +140,104 @@ func newFacetCache(cfg *config.Config) *facetCache {
 	}
 }
 
-// kindValues 缓存版 facets.kind_values（TTL 600 秒）。第二返回
-// 值报告是否命中 proto 进程内缓存（批 1 观测先行，供 /Studios
-// 分段计时区分冷/热；未命中时回源 readapi.KindValues，readapi
-// 侧自身的缓存/回源不由本标志表达）。
-func (s *Server) kindValues(ctx context.Context, kind string) ([]string, bool) {
-	c := s.facets
-	c.mu.Lock()
-	if e, ok := c.kinds[kind]; ok && time.Since(e.at) < facetKindTTL {
-		v := e.val
-		c.mu.Unlock()
-		return v, true
-	}
-	c.mu.Unlock()
-	vals := s.shared.KindValues(ctx, kind, false)
-	c.mu.Lock()
-	c.kinds[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
-	c.mu.Unlock()
-	return vals, false
+// kindValues 缓存版 facets.kind_values（新鲜期 600 秒 +
+// SWR 陈旧供数）。第二返回值报告供数状态（批 1 观测先行，
+// 供 /Studios 分段计时）：hit＝新鲜命中，stale＝陈旧供数
+// （后台刷新已触发），miss＝同步回源 readapi.KindValues
+// （readapi 侧自身的缓存/回源不由本标志表达）。
+func (s *Server) kindValues(ctx context.Context, kind string) ([]string, string) {
+	return s.kindValuesSWR(ctx, kind, false)
 }
 
-// kindValuesVisible 缓存版 facets.kind_values_visible（TTL
-// 600 秒；门关时与 kind_values 同源同缓存键空间，Python 侧
-// 两者共用同一 _cache，这里分开存、行为等价）。
+// kindValuesVisible 缓存版 facets.kind_values_visible（新鲜
+// 期 600 秒 + SWR；门关时与 kind_values 同源同缓存键空间，
+// Python 侧两者共用同一 _cache，这里分开存、行为等价）。
 func (s *Server) kindValuesVisible(ctx context.Context, kind string) []string {
+	vals, _ := s.kindValuesSWR(ctx, kind, true)
+	return vals
+}
+
+// kindValuesSWR 名单缓存三档供数：新鲜直供；陈旧窗口内
+// 先供陈旧名单、后台单飞刷新；从未算过或陈旧超界同步
+// 回源。回源结果为 nil（查询失败，readapi 口径）时不写
+// 缓存——旧实现把 nil 也缓存 600 秒，失败会被放大成
+// 10 分钟空名单，SWR 后还会冲掉陈旧好值，故改。
+func (s *Server) kindValuesSWR(ctx context.Context, kind string, visible bool) ([]string, string) {
 	c := s.facets
+	cache := c.kinds
+	prefix := "kinds:"
+	if visible {
+		cache = c.visible
+		prefix = "visible:"
+	}
 	c.mu.Lock()
-	if e, ok := c.visible[kind]; ok && time.Since(e.at) < facetKindTTL {
-		v := e.val
-		c.mu.Unlock()
-		return v
+	if e, ok := cache[kind]; ok {
+		age := time.Since(e.at)
+		if age < facetKindTTL {
+			v := e.val
+			c.mu.Unlock()
+			return v, "hit"
+		}
+		if age < facetKindTTL+facetMenuStaleBound {
+			v := e.val
+			c.mu.Unlock()
+			s.refreshKindValuesAsync(kind, visible, prefix)
+			return v, "stale"
+		}
 	}
 	c.mu.Unlock()
-	vals := s.shared.KindValues(ctx, kind, true)
+	if s.shared == nil {
+		return nil, "miss"
+	}
+	vals := s.shared.KindValues(ctx, kind, visible)
+	if vals != nil {
+		c.mu.Lock()
+		cache[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
+		c.mu.Unlock()
+	}
+	return vals, "miss"
+}
+
+// refreshKindValuesAsync 后台刷新名单缓存（SWR）：单飞 +
+// 退避闸门，脱钩 ctx 60 秒上限；失败（nil）保留陈旧名单。
+func (s *Server) refreshKindValuesAsync(kind string, visible bool, prefix string) {
+	if s.shared == nil {
+		return
+	}
+	c := s.facets
+	key := prefix + kind
 	c.mu.Lock()
-	c.visible[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
+	if c.refreshing == nil {
+		c.refreshing = map[string]bool{}
+		c.refreshAt = map[string]time.Time{}
+	}
+	if c.refreshing[key] || time.Since(c.refreshAt[key]) < facetRefreshBackoff {
+		c.mu.Unlock()
+		return
+	}
+	c.refreshing[key] = true
+	c.refreshAt[key] = time.Now()
 	c.mu.Unlock()
-	return vals
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.refreshing, key)
+			c.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		vals := s.shared.KindValues(ctx, kind, visible)
+		if vals == nil {
+			return
+		}
+		c.mu.Lock()
+		if visible {
+			c.visible[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
+		} else {
+			c.kinds[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
+		}
+		c.mu.Unlock()
+	}()
 }
 
 // filtersPayload 缓存版 _filters_payload（TTL 随
@@ -293,17 +362,15 @@ func (s *Server) namedItems(ctx context.Context, kind string, names []string) na
 // menuNames 对齐 facets._menu_names：分面就绪 → kind_values
 // 排序；未就绪 → 文本列整列切分去重排序（列直查同样带软删
 // 过滤，S2 对拍阶段 B 实证）。第二返回值是名单来源（批 1 观测
-// 先行）：hit＝命中 proto 600 秒缓存，miss＝分面就绪但缓存未
-// 命中（回源 readapi），fallback＝分面未就绪走整表回退扫描。
+// 先行）：hit＝新鲜命中 proto 名单缓存，stale＝陈旧供数
+// （SWR，后台刷新），miss＝同步回源 readapi，fallback＝
+// 分面未就绪走整表回退扫描。
 func (s *Server) menuNames(ctx context.Context, kind, column string) ([]string, string) {
 	if s.shared.FacetsReady(ctx) {
-		vals, hit := s.kindValues(ctx, kind)
+		vals, state := s.kindValues(ctx, kind)
 		out := append([]string(nil), vals...)
 		sort.Strings(out)
-		if hit {
-			return out, "hit"
-		}
-		return out, "miss"
+		return out, state
 	}
 	where := column + " IS NOT NULL AND " + column + " <> ''"
 	if s.shared.SoftDeleteOn() {
@@ -373,13 +440,15 @@ func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[str
 	start := time.Now()
 	// 分段计时（批 1 观测先行）：名单段（menuNames）与命名项段
 	// （namedItems）各两段，分别记耗时、条目数与缓存状态。
-	// 名单段：hit＝proto 600 秒缓存命中，miss＝回源 readapi，
-	// fallback＝分面未就绪走整表回退扫描。命名项段的冷/热由
-	// readapi.FacetCoversHot 在逐名解析前只读 peek 判定：
-	// Studio 看派生封面（逐名 60 秒缓存）＋logo 映射（整 kind
-	// 60 秒缓存），Network 只看 logo 映射（无派生封面），
-	// 冷段耗时为秒级（逐名回源 LIMIT 200 查询＋logo 全表扫），
-	// 热段为毫秒级。
+	// 名单段：hit＝新鲜命中，stale＝SWR 陈旧供数，miss＝同步
+	// 回源 readapi，fallback＝分面未就绪走整表回退扫描。
+	// 命名项段状态由 readapi.FacetCoversState 在逐名解析前
+	// 只读 peek 判定（hot/stale/cold）：Studio 看派生封面
+	// （逐名）＋logo 映射（整 kind），Network 只看 logo
+	// 映射（无派生封面）。cold 段同步冷重建为秒级（封面
+	// 批量窗口查询＋logo 全表扫，2026-12-17 实测尖峰
+	// 2.9 秒），hot/stale 段为毫秒级——SWR 后 cold 只应
+	// 出现在部署后首调预热未完或陈旧超界时。
 	t0 := time.Now()
 	studioNames, studioMenuCache := s.menuNames(ctx, "studio", "studios")
 	studioMenuMs := time.Since(t0).Milliseconds()
@@ -389,15 +458,15 @@ func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[str
 	// 批 2：先一次批量算出全部厂牌的派生封面回填缓存，再逐名
 	// 拼 DTO（逐名取只命中缓存，不再每名跑 DISTINCT + 成员查询）。
 	// Network 无派生封面（facetKindOf 不认），不预热。
-	// 冷/热判定必须在预热前 peek（预热后恒为 hot），预热计入
+	// 状态判定必须在预热前 peek（预热后恒为 hot），预热计入
 	// Studio 命名项段（分段日志仍能闭合 total）。
 	t0 = time.Now()
-	studioItemsCache := cacheFlag(s.shared.FacetCoversHot("Studio", studioNames))
+	studioItemsCache := s.shared.FacetCoversState("Studio", studioNames)
 	s.shared.FacetCoversFor(ctx, "Studio", studioNames)
 	studios := s.namedItems(ctx, "Studio", studioNames)
 	studioItemsMs := time.Since(t0).Milliseconds()
 	t0 = time.Now()
-	networkItemsCache := cacheFlag(s.shared.FacetCoversHot("Network", networkNames))
+	networkItemsCache := s.shared.FacetCoversState("Network", networkNames)
 	networks := s.namedItems(ctx, "Network", networkNames)
 	networkItemsMs := time.Since(t0).Milliseconds()
 	items := append(studios.Items, networks.Items...)
@@ -413,6 +482,43 @@ func (s *Server) handleStudios(w http.ResponseWriter, r *http.Request, _ map[str
 		TotalMs:           time.Since(start).Milliseconds(), TotalCount: len(items),
 	})
 	writeJSON(w, http.StatusOK, namedItemsResult{Items: items, TotalRecordCount: len(items), StartIndex: 0})
+}
+
+// PrewarmFacets 启动预热 facet 名单/封面/logo 缓存
+// （2026-12-17 /Studios 尖峰治本）：SWR 陈旧供数兜长间隔
+// 复访，但部署后首调无陈旧可供、仍会同步冷重建（实测
+// 2.9 秒）——进程启动后后台先算一遍，首调即 hot；预热
+// 未完时用户冷调与预热经 singleflight 合并、不重复算。
+// 同步执行，调用方放后台 goroutine；顺序串行（名单 →
+// 封面 → logo）对 DB 温和，不与启动期其他负载抢。
+// facets 未就绪时跳过（名单走文本列回退、无缓存可预热，
+// 强算只会白扫整表）。失败只记日志，绝不阻断启动。
+func (s *Server) PrewarmFacets(ctx context.Context) {
+	if s.shared == nil || s.facets == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	start := time.Now()
+	if !s.shared.FacetsReady(ctx) {
+		if s.log != nil {
+			s.log.Info("facet prewarm skipped: facets not ready")
+		}
+		return
+	}
+	studioNames, _ := s.menuNames(ctx, "studio", "studios")
+	networkNames, _ := s.menuNames(ctx, "network", "networks")
+	genreNames, _ := s.menuNames(ctx, "genre", "genres")
+	s.shared.FacetCoversFor(ctx, "Studio", studioNames)
+	s.shared.FacetCoversFor(ctx, "Genre", genreNames)
+	s.shared.PrewarmFacetLogos(ctx)
+	if s.log != nil {
+		s.log.Info("facet prewarm done",
+			"studio_count", len(studioNames),
+			"network_count", len(networkNames),
+			"genre_count", len(genreNames),
+			"ms", time.Since(start).Milliseconds())
+	}
 }
 
 // payloadKind 取 _filters_payload 的一段并包成命名项（kind：

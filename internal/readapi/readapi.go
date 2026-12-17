@@ -115,6 +115,10 @@ type Server struct {
 	// 份结果；facetCoverBatchRuns 计实际执行次数（观测用）。
 	facetCoverBatch     singleflight.Group
 	facetCoverBatchRuns atomic.Int64
+	// facetRefresh 是 facet 封面/logo SWR 后台刷新的单飞
+	// + 退避闸门（2026-12-17 /Studios 尖峰治本，见 perf.go
+	// facetStaleBound 注释）。
+	facetRefresh refreshGate
 
 	// ---- 第 5 步 S6 全保真鉴权（auth_full.go） ----
 	// tokenTouchSeconds 是 EMBY_TOKEN_TOUCH_SECONDS（env_float，

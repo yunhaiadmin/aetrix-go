@@ -436,3 +436,23 @@ func TestFacetCoverNameHitsScale(t *testing.T) {
 	}
 	t.Logf("16,064 名 facetCoverNameHits 耗时 %s", elapsed)
 }
+
+// TestFacetCoversForSubsetOnly：批量只算请求缺失集
+// （2026-12-17 /Studios 尖峰治本子集口径）：只请求一个名
+// 时，未请求名的封面不许被顺带算出回填缓存——旧实现恒算
+// kind 全部值（生产 studio 16,092 名），窗口查询成员行
+// 与缓存回填全额付出。子集结果与逐名口径逐字一致由
+// TestFacetCoversForParity 覆盖。
+func TestFacetCoversForSubsetOnly(t *testing.T) {
+	srv, _ := facetBatchServers(t, "999")
+	ctx := context.Background()
+	got := srv.FacetCoversFor(ctx, "Studio", []string{"Paramount"})
+	assertFacetCover(t, "subset Studio/Paramount", got["Paramount"],
+		facetBatchExpected["Paramount"])
+	if _, ok := srv.facetCovers.peek("studio:LonelyCopy"); ok {
+		t.Fatal("未请求的 LonelyCopy 被顺带算出回填（子集口径回归）")
+	}
+	if _, ok := srv.facetCovers.peek("studio:Paramount"); !ok {
+		t.Fatal("请求的 Paramount 应已回填缓存")
+	}
+}

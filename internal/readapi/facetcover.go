@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 合成 facet 项（Genre/Studio）的派生封面。
@@ -96,15 +97,26 @@ func (s *Server) backdropKey(r *facetCoverRow) string {
 // virtualCoverTag("borrow", …) 同形态（vb- 前缀 + md5 前 12
 // 位），派生输入换成借图条目的横图资产（guid|backdropKey）。
 func (s *Server) facetBackdropTag(r *facetCoverRow) string {
-	return "vb-" + md5hex(r.guid+"|"+s.backdropKey(r))[:12]
+	return "vb-" + md5hex(r.guid + "|" + s.backdropKey(r))[:12]
 }
 
-// facetCoverFor 解析并缓存 facet 项的派生封面（TTL 与库派生
-// 封面同口径）。kind 为关联表 kind（genre/studio）。
+// facetCoverFor 解析并缓存 facet 项的派生封面（新鲜期与库
+// 派生封面同口径 + SWR 陈旧供数）。kind 为关联表 kind
+// （genre/studio）。逐名调用方（namedItems 对 16k 名逐个
+// 取 tag、图片端点）同样走陈旧供数：否则 FacetCoversFor
+// 的陈旧供数会被逐名同步回源逐个打穿，退化成 16k 次单名
+// 查询。从未算过或陈旧超界才同步 resolve 并回填。
 func (s *Server) facetCoverFor(ctx context.Context, kind, name string) facetCover {
-	cover, _ := s.facetCovers.get(kind+":"+name, func() (facetCover, error) {
-		return s.resolveFacetCover(ctx, kind, name), nil
-	})
+	if cover, fresh, present := s.facetCovers.peekStale(kind+":"+name, facetStaleBound); present {
+		if !fresh {
+			s.refreshFacetCoversAsync(kind, []string{name})
+		}
+		return cover
+	}
+	cover, ok := s.resolveFacetCover(ctx, kind, name)
+	if ok {
+		s.facetCovers.set(kind+":"+name, cover)
+	}
 	return cover
 }
 
@@ -112,25 +124,39 @@ func (s *Server) facetCoverFor(ctx context.Context, kind, name string) facetCove
 // /Studios 100 倍）。kind 为命名项 kind（Genre/Studio，
 // 与 FacetCoverTag 同口径）。
 //
-// 冷重建只跑两条 SQL（一次 DISTINCT 取 kind 全值、一次窗口
-// 查询取全部名的 top-200 成员），并发冷请求由 singleflight
-// 合并为一次；算出的封面回填逐名缓存，图片端点等单名调用
-// 方同样受益。facets 未就绪时退回逐名 facetCoverFor（文本列
-// ILIKE 口径）；批量查询出错时同样逐名回退，绝不因批量失败
-// 而丢封面。返回 map 对每个请求名都有条目（无封面为零值）。
+// 供数三档（2026-12-17 /Studios 尖峰治本，SWR）：新鲜期
+// （60 秒）内直供；过期但在陈旧窗口（facetStaleBound）内
+// 先供陈旧封面、后台单飞刷新——端点稀有导致每次调用必冷
+// 时，冷重建不再同步压在用户请求上（实测尖峰 2.9 秒）；
+// 从未算过或陈旧超界才同步冷重建。同步冷重建只跑两条
+// SQL（一次 DISTINCT 取 kind 全值、一次窗口查询取缺失名
+// 的 top-200 成员），并发冷请求由 singleflight 合并；
+// 算出的封面回填逐名缓存，图片端点等单名调用方同样
+// 受益。facets 未就绪时退回逐名 facetCoverFor（文本列
+// ILIKE 口径）；批量查询出错时同样逐名回退，绝不因批量
+// 失败而丢封面。返回 map 对每个请求名都有条目（无封面
+// 为零值）。
 func (s *Server) FacetCoversFor(ctx context.Context, kind string, names []string) map[string]facetCover {
 	fk, ok := facetKindOf(kind)
 	out := make(map[string]facetCover, len(names))
 	if !ok {
 		return out
 	}
-	var misses []string
+	var misses, staleNames []string
 	for _, name := range names {
-		if cover, ok := s.facetCovers.peek(fk + ":" + name); ok {
+		cover, fresh, present := s.facetCovers.peekStale(fk+":"+name, facetStaleBound)
+		switch {
+		case present && fresh:
 			out[name] = cover
-		} else {
+		case present:
+			out[name] = cover
+			staleNames = append(staleNames, name)
+		default:
 			misses = append(misses, name)
 		}
+	}
+	if len(staleNames) > 0 {
+		s.refreshFacetCoversAsync(fk, staleNames)
 	}
 	if len(misses) == 0 {
 		return out
@@ -147,29 +173,7 @@ func (s *Server) FacetCoversFor(ctx context.Context, kind string, names []string
 		}
 		return out
 	}
-	v, err, _ := s.facetCoverBatch.Do("facet-covers:"+fk, func() (any, error) {
-		// 在飞行内复核缓存：先 peek 未命中、后进入 Do 的调用方
-		// 可能撞上已完成的上一轮批量——此时直接复用缓存，
-		// 不许再跑一次批量（否则并发冷重建仍会重复算）。
-		stillMiss := false
-		for _, name := range misses {
-			if _, ok := s.facetCovers.peek(fk + ":" + name); !ok {
-				stillMiss = true
-				break
-			}
-		}
-		if !stillMiss {
-			return nil, nil
-		}
-		return s.batchFacetCovers(ctx, fk)
-	})
-	if err != nil {
-		for _, name := range misses {
-			out[name] = s.facetCoverFor(ctx, fk, name)
-		}
-		return out
-	}
-	computed, _ := v.(map[string]facetCover)
+	computed := s.batchCoversSync(ctx, fk, misses)
 	for _, name := range misses {
 		if cover, ok := s.facetCovers.peek(fk + ":" + name); ok {
 			out[name] = cover
@@ -179,11 +183,92 @@ func (s *Server) FacetCoversFor(ctx context.Context, kind string, names []string
 			out[name] = cover
 			continue
 		}
-		// 批量只算关联表值集合里的名；请求名不在其中
-		// （如任意大小写）时逐名回退，口径与单名调用一致。
+		// 批量未算到的名（批量失败或请求名不在关联表值
+		// 集合）逐名回退，口径与单名调用一致。
 		out[name] = s.facetCoverFor(ctx, fk, name)
 	}
 	return out
+}
+
+// batchCoversSync 同步批量算一批名的封面（singleflight
+// 合并并发冷重建）。批量只算请求缺失集（子集口径与全量
+// 逐名等价，见 batchFacetCovers）；若撞上另一份子集批量
+// 在飞、其结果不覆盖本批缺失名，飞行结束后补跑一轮
+// 剩余集——绝不退化为逐名查询风暴。批量出错返回空
+// map，调用方逐名回退。
+func (s *Server) batchCoversSync(ctx context.Context, fk string, misses []string) map[string]facetCover {
+	computed := map[string]facetCover{}
+	remaining := misses
+	for round := 0; round < 2 && len(remaining) > 0; round++ {
+		want := remaining
+		v, err, _ := s.facetCoverBatch.Do("facet-covers:"+fk, func() (any, error) {
+			// 在飞行内复核缓存：先 peek 未命中、后进入 Do 的
+			// 调用方可能撞上已完成的上一轮批量——此时直接
+			// 复用缓存，不许再跑一次批量。
+			stillMiss := false
+			for _, name := range want {
+				if _, ok := s.facetCovers.peek(fk + ":" + name); !ok {
+					stillMiss = true
+					break
+				}
+			}
+			if !stillMiss {
+				return nil, nil
+			}
+			return s.batchFacetCovers(ctx, fk, want)
+		})
+		if err != nil {
+			return computed
+		}
+		if m, ok := v.(map[string]facetCover); ok {
+			for name, cover := range m {
+				computed[name] = cover
+			}
+		}
+		remaining = remaining[:0]
+		for _, name := range want {
+			if _, ok := s.facetCovers.peek(fk + ":" + name); ok {
+				continue
+			}
+			if _, ok := computed[name]; ok {
+				continue
+			}
+			remaining = append(remaining, name)
+		}
+	}
+	return computed
+}
+
+// refreshFacetCoversAsync 后台刷新一批陈旧封面（SWR）：
+// 单飞 + 退避闸门防风暴，脱钩 ctx 60 秒上限；失败保留
+// 陈旧值，下个陈旧命中在退避后重试。facets 未就绪时
+// 逐名 facetCoverFor 回源（其 get 口径对过期条目同步
+// 重算，跑在后台 goroutine 里不压用户请求）。
+func (s *Server) refreshFacetCoversAsync(fk string, names []string) {
+	if s.store == nil || s.store.pool == nil {
+		return
+	}
+	key := "covers:" + fk
+	if !s.facetRefresh.tryStart(key) {
+		return
+	}
+	go func() {
+		defer s.facetRefresh.done(key)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if !s.facetsReady(ctx) {
+			// 未就绪无批量口径：逐名直算回填（不能走
+			// facetCoverFor——它对陈旧条目只供数+触发刷新，
+			// 而刷新闸门正被本 goroutine 持有，会空转）。
+			for _, name := range names {
+				if cover, ok := s.resolveFacetCover(ctx, fk, name); ok {
+					s.facetCovers.set(fk+":"+name, cover)
+				}
+			}
+			return
+		}
+		s.batchCoversSync(ctx, fk, names)
+	}()
 }
 
 // facetCoverNameHits 按 facetCondition 的匹配规则（小写相等
@@ -270,15 +355,21 @@ func facetCoverNameHits(wanted, values []string) map[string][]string {
 	return out
 }
 
-// batchFacetCovers 一次算出 kind 下全部值的派生封面（只在
+// batchFacetCovers 一次算出 wanted 一批名的派生封面（只在
 // facets 就绪时调用；调用方 FacetCoversFor 已 gate）。
 // 两条 SQL：一次 DISTINCT 取 kind 全值（与 kindValues 同查询，
-// 此处自带错误返回以便调用方回退），一次窗口查询取每个值
-// top-200 成员（与逐名 resolveFacetCover 同 WHERE/ORDER 口径，
-// 再按名归并）。成员行按 (name, rn) 有序返回，归并后直接跑
-// pickFacetCoverRows——与逐名路径逐字等价的证明见
-// facetcover_batch_test.go 的对拍用例。
-func (s *Server) batchFacetCovers(ctx context.Context, kind string) (map[string]facetCover, error) {
+// 此处自带错误返回以便调用方回退），一次窗口查询取每个
+// wanted 名 top-200 成员（与逐名 resolveFacetCover 同
+// WHERE/ORDER 口径，再按名归并）。成员行按 (name, rn) 有序
+// 返回，归并后直接跑 pickFacetCoverRows——与逐名路径逐字
+// 等价的证明见 facetcover_batch_test.go 的对拍用例。
+//
+// 子集口径（2026-12-17）：旧实现恒算 kind 全部值（studio
+// 16,092 名），哪怕请求只缺几个名——窗口查询成员行与
+// 回填缓存全额付出。封面按名独立挑选，子集与全量对同一
+// 名结果逐字相同，故只算 wanted；未请求的过期名保持
+// 陈旧、被请求时经 SWR 后台刷新，不再被顺带全量重算。
+func (s *Server) batchFacetCovers(ctx context.Context, kind string, wanted []string) (map[string]facetCover, error) {
 	s.facetCoverBatchRuns.Add(1)
 	rows, err := s.store.pool.Query(ctx,
 		`SELECT DISTINCT value FROM emby_item_facets WHERE kind = $1`, kind)
@@ -300,13 +391,13 @@ func (s *Server) batchFacetCovers(ctx context.Context, kind string) (map[string]
 		return nil, err
 	}
 	rows.Close()
-	out := make(map[string]facetCover, len(values))
+	out := make(map[string]facetCover, len(wanted))
 	if len(values) == 0 {
 		return out, nil
 	}
-	hits := facetCoverNameHits(values, values)
+	hits := facetCoverNameHits(wanted, values)
 	var nameArr, valueArr []string
-	for _, name := range values {
+	for _, name := range wanted {
 		for _, v := range hits[name] {
 			nameArr = append(nameArr, name)
 			valueArr = append(valueArr, v)
@@ -355,7 +446,7 @@ func (s *Server) batchFacetCovers(ctx context.Context, kind string) (map[string]
 	if err := mrows.Err(); err != nil {
 		return nil, err
 	}
-	for _, name := range values {
+	for _, name := range wanted {
 		cover := pickFacetCoverRows(byName[name], func(r *facetCoverRow) string {
 			return s.virtualCoverTag("borrow", &r.coverRow)
 		}, func(r *facetCoverRow) string {
@@ -367,36 +458,60 @@ func (s *Server) batchFacetCovers(ctx context.Context, kind string) (map[string]
 	return out, nil
 }
 
-// FacetCoversHot 报告 namedItems 一段的冷/热（批 1 观测先行，
-// 供 /Studios 分段计时）：全部名字的派生封面与 logo 映射都在
-// 进程内 60 秒缓存里才算 hot；任一缺失即 cold（该段会回源逐名
-// LIMIT 200 查询或 logo 全表扫，耗时秒级；热段为毫秒级）。
-// 规则按 kind 分：Studio 看派生封面（逐名）＋logo 映射（整
-// kind）；Network 无派生封面（facetKindOf 不认 Network），只看
-// logo 映射；Genre 无 logo 映射，只看派生封面。空名单为 hot
-// （无回源工作）。只读 peek，不触 DB、不刷新缓存。
-func (s *Server) FacetCoversHot(kind string, names []string) bool {
-	if fk, ok := facetLogoKindOf(kind); ok {
-		if _, ok := s.facetLogos.peek(fk); !ok {
-			return false
+// FacetCoversState 报告 namedItems 一段的缓存状态（批 1
+// 观测先行，供 /Studios 分段计时；2026-12-17 SWR 后三态）：
+// hot＝全部名字的派生封面与 logo 映射都在新鲜期内；
+// stale＝有过期项但全部在陈旧窗口内可供（本段毫秒级，
+// 后台刷新）；cold＝有项从未算过或陈旧超界（本段同步
+// 冷重建，秒级）。规则按 kind 分：Studio 看派生封面
+// （逐名）＋logo 映射（整 kind）；Network 无派生封面
+// （facetKindOf 不认 Network），只看 logo 映射；Genre
+// 无 logo 映射，只看派生封面。空名单为 hot（无回源
+// 工作）。只读 peek，不触 DB、不刷新缓存。须在逐名解析
+// 前调用（解析后恒为 hot/stale）。
+func (s *Server) FacetCoversState(kind string, names []string) string {
+	state := "hot"
+	mark := func(fresh, present bool) {
+		if !present {
+			state = "cold"
+		} else if !fresh && state == "hot" {
+			state = "stale"
 		}
+	}
+	if fk, ok := facetLogoKindOf(kind); ok {
+		_, fresh, present := s.facetLogos.peekStale(fk, facetStaleBound)
+		mark(fresh, present)
 	}
 	if fk, ok := facetKindOf(kind); ok {
 		for _, name := range names {
-			if _, ok := s.facetCovers.peek(fk + ":" + name); !ok {
-				return false
+			_, fresh, present := s.facetCovers.peekStale(fk+":"+name, facetStaleBound)
+			mark(fresh, present)
+			if state == "cold" {
+				return state
 			}
 		}
 	}
-	return true
+	return state
+}
+
+// FacetCoversHot 是 FacetCoversState 的布尔旧口径（全新鲜
+// 才 hot），保留给既有调用方/测试。
+func (s *Server) FacetCoversHot(kind string, names []string) bool {
+	return s.FacetCoversState(kind, names) == "hot"
 }
 
 // resolveFacetCover 查成员并挑选。成员口径与分区查询一致：
 // facet 条件走 candidate_condition 的包含匹配（facets 未就绪时
 // 退文本列 ILIKE），排序与 StudioIds/GenreIds 分区相同
 // （DateLastContentAdded 倒序链），只取前 200 条——派生封面
-// 只需要排在最前的有图代表，池再深也够用。
-func (s *Server) resolveFacetCover(ctx context.Context, kind, name string) facetCover {
+// 只需要排在最前的有图代表，池再深也够用。第二返回值报告
+// 查询是否成功：失败时调用方不写缓存（SWR 陈旧窗口下零
+// 封面毒化会被放大 24 小时）；无命中/无可用成员是合法零
+// 封面，ok=true。
+func (s *Server) resolveFacetCover(ctx context.Context, kind, name string) (facetCover, bool) {
+	if s.store == nil || s.store.pool == nil {
+		return facetCover{}, false
+	}
 	b := &argBuilder{}
 	where := "is_hidden = false AND item_type IN ('movie','series')"
 	if s.softDelete {
@@ -405,7 +520,7 @@ func (s *Server) resolveFacetCover(ctx context.Context, kind, name string) facet
 	if s.facetsReady(ctx) {
 		frag, present := s.facetCondition(ctx, kind, []string{name}, "", b)
 		if !present {
-			return facetCover{}
+			return facetCover{}, true
 		}
 		where += " AND " + frag
 	} else {
@@ -423,7 +538,7 @@ func (s *Server) resolveFacetCover(ctx context.Context, kind, name string) facet
 			date_added DESC, sort_name DESC, id ASC
 		 LIMIT 200`, b.args...)
 	if err != nil {
-		return facetCover{}
+		return facetCover{}, false
 	}
 	defer rows.Close()
 	var list []*facetCoverRow
@@ -431,18 +546,18 @@ func (s *Server) resolveFacetCover(ctx context.Context, kind, name string) facet
 		r := &facetCoverRow{}
 		if err := rows.Scan(&r.id, &r.guid, &r.mergedIntoID, &r.posterPath,
 			&r.primaryImageURL, &r.backdropPath, &r.backdropImageURL); err != nil {
-			return facetCover{}
+			return facetCover{}, false
 		}
 		list = append(list, r)
 	}
 	if rows.Err() != nil {
-		return facetCover{}
+		return facetCover{}, false
 	}
 	return pickFacetCoverRows(list, func(r *facetCoverRow) string {
 		return s.virtualCoverTag("borrow", &r.coverRow)
 	}, func(r *facetCoverRow) string {
 		return s.facetBackdropTag(r)
-	})
+	}), true
 }
 
 // facetCoverItem 把合成 facet guid 解析成派生封面的借图条目
