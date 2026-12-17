@@ -173,6 +173,24 @@ func (s *store) queryCandRows(ctx context.Context, sql string, args ...any) ([]*
 	return out, rows.Err()
 }
 
+// queryEpCands 执行 Episodes 窄列候选查询（见 epCandRow）。
+func (s *store) queryEpCands(ctx context.Context, sql string, args ...any) ([]epCandRow, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []epCandRow
+	for rows.Next() {
+		r, err := pgx.RowToStructByName[epCandRow](rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *store) queryItem(ctx context.Context, sql string, args ...any) (*Item, error) {
 	items, err := s.queryItems(ctx, sql, args...)
 	if err != nil || len(items) == 0 {

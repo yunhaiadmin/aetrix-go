@@ -137,6 +137,8 @@ type dtoCtx struct {
 	signVal       bool
 	segOnce       sync.Once
 	segVal        bool
+	downloadOnce  sync.Once
+	downloadVal   bool
 }
 
 func (s *Server) newDtoCtx(ctx context.Context, user *User) *dtoCtx {

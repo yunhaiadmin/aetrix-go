@@ -127,32 +127,34 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 		}
 		// season 存在但不属于本剧 → 同样忽略。
 	}
-	episodes, err := s.store.queryItems(ctx,
-		`SELECT `+itemCols+` FROM emby_items WHERE `+where+
+	// 窄列两阶段：先只取去重输入（季/集号 + 有效码率三列）
+	// 全集扫描、去重选页，再按页回取宽行。旧版整剧宽行
+	// （itemCols 含 overview/chapters_json，1436 集约 1.25MB）
+	// 每页全量回取后才分页，空页也付全价。
+	cands, err := s.store.queryEpCands(ctx,
+		`SELECT id, season_number, episode_number, bitrate, size, duration_ticks
+		 FROM emby_items WHERE `+where+
 			` ORDER BY season_number, episode_number`, args...)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	// 集级去重：(season or 0, episode or 0) 分组、码率取首、首现序。
-	type epKey struct{ season, episode int64 }
-	groups := map[epKey][]*Item{}
-	var order []epKey
-	for _, e := range episodes {
-		k := epKey{intVal(e.SeasonNumber), intVal(e.EpisodeNumber)}
-		if _, ok := groups[k]; !ok {
-			order = append(order, k)
-		}
-		groups[k] = append(groups[k], e)
-	}
-	deduped := make([]*Item, 0, len(order))
-	for _, k := range order {
-		deduped = append(deduped, sortVersionsByBitrate(groups[k])[0])
-	}
-	total := len(deduped)
+	winnerIDs := dedupEpisodeWinnerIDs(cands)
+	total := len(winnerIDs)
 	start := qstart(r)
 	limit := qlimit(r, 100, 200)
-	page := pageSlice(deduped, start, limit)
+	pageIDs := pageSlice(winnerIDs, start, limit)
+	byID, err := s.store.itemsByIDs(ctx, pageIDs)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	page := make([]*Item, 0, len(pageIDs))
+	for _, id := range pageIDs {
+		if it := byID[id]; it != nil {
+			page = append(page, it)
+		}
+	}
 	if err := dc.prefetch(page); err != nil {
 		s.fail(w, r, err)
 		return
@@ -184,4 +186,48 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request, params m
 		"TotalRecordCount": total,
 		"StartIndex":       start,
 	})
+}
+
+// epCandRow 是 Episodes 全集扫描的窄行：只带集级去重输入
+// （季/集号分组键 + 有效码率三列），宽行按页回取。
+type epCandRow struct {
+	ID            int64  `db:"id"`
+	SeasonNumber  *int64 `db:"season_number"`
+	EpisodeNumber *int64 `db:"episode_number"`
+	Bitrate       *int64 `db:"bitrate"`
+	Size          *int64 `db:"size"`
+	DurationTicks *int64 `db:"duration_ticks"`
+}
+
+// dedupEpisodeWinnerIDs 集级去重：(season or 0, episode or 0)
+// 分组、有效码率最高者胜（空码率最低、同码率首现胜）、
+// 组序为首现序——与旧版整行分组后 sortVersionsByBitrate
+// 取首逐字等价（等价性由 perf_regression_test 钉住）。
+func dedupEpisodeWinnerIDs(cands []epCandRow) []int64 {
+	type epKey struct{ season, episode int64 }
+	type winner struct {
+		id      int64
+		bitrate *int64
+	}
+	groups := map[epKey]*winner{}
+	var order []epKey
+	for _, c := range cands {
+		k := epKey{intVal(c.SeasonNumber), intVal(c.EpisodeNumber)}
+		br := effectiveBitrateOf(c.Bitrate, c.Size, c.DurationTicks)
+		w, ok := groups[k]
+		if !ok {
+			groups[k] = &winner{id: c.ID, bitrate: br}
+			order = append(order, k)
+			continue
+		}
+		if br != nil && (w.bitrate == nil || *br > *w.bitrate) {
+			w.id = c.ID
+			w.bitrate = br
+		}
+	}
+	out := make([]int64, 0, len(order))
+	for _, k := range order {
+		out = append(out, groups[k].id)
+	}
+	return out
 }

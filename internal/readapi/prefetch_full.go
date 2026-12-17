@@ -248,6 +248,17 @@ func (dc *dtoCtx) signAllowed() bool {
 	return dc.signVal
 }
 
+// downloadOK 本 dtoCtx 内只算一次下载资格（逐条版每条查
+// realm is_active + allow_download 两条未缓存查询，整页
+// 200 集重复 400 遍——大剧 Episodes p50 567ms 主因）。
+// 资格与条目无关（全局开关 + realm 策略），整页同值。
+func (dc *dtoCtx) downloadOK() bool {
+	dc.downloadOnce.Do(func() {
+		dc.downloadVal = dc.s.downloadOK(dc.ctx)
+	})
+	return dc.downloadVal
+}
+
 // segmentsEnabled 本 dtoCtx 内只读一次 media_segments_enabled。
 func (dc *dtoCtx) segmentsEnabled() bool {
 	dc.segOnce.Do(func() {

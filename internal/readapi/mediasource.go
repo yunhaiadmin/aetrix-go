@@ -56,11 +56,16 @@ func directStreamSuffix(container string) string {
 
 // effectiveBitrate 对齐 _effective_bitrate。
 func effectiveBitrate(it *Item) *int64 {
-	if it.Bitrate != nil && *it.Bitrate != 0 {
-		return it.Bitrate
+	return effectiveBitrateOf(it.Bitrate, it.Size, it.DurationTicks)
+}
+
+// effectiveBitrateOf 是 effectiveBitrate 的三列版（窄行去重用）。
+func effectiveBitrateOf(bitrate, sizePtr, ticksPtr *int64) *int64 {
+	if bitrate != nil && *bitrate != 0 {
+		return bitrate
 	}
-	size := intVal(it.Size)
-	ticks := intVal(it.DurationTicks)
+	size := intVal(sizePtr)
+	ticks := intVal(ticksPtr)
 	if size != 0 && ticks != 0 {
 		v := size * 8 * 10000000 / ticks
 		return &v
