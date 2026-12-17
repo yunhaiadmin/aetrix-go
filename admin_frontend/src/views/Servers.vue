@@ -1277,4 +1277,115 @@ async function remove(row: RemoteServerRow) {
   .tab-hint { display: none; }
   .tab-btn { padding: 6px 13px; font-size: var(--ax-fs-caption); }
 }
+/* ==================== 统计卡（类型筛选） ==================== */
+/* 2026-12-17 线上巡检修复：这组类名从建版起就没有任何样式——
+   MoviePilot / qB 两枚瓦片裸成一行小字，没边框没内边距、挤在左上角。
+   按 StatTile 的 Bento 材质补齐（实心卡面 + 发丝线 + 16px 圆角 + 静止微影），
+   悬停抬 1px，选中用暖黄油描边（与段标签的「当前」同一套语义色）。 */
+.kind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin: 12px 0 16px;
+  min-width: 0;
+}
+
+.filter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px 11px;
+  text-align: left;
+  font: inherit;
+  color: var(--bx-text-1);
+  background: var(--bx-card);
+  border: 1px solid var(--bx-line);
+  border-radius: 16px;
+  box-shadow: var(--bx-card-rest);
+  cursor: pointer;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .filter-card:hover {
+    transform: translateY(-1px);
+    border-color: var(--au-glass-border-hover);
+    box-shadow: var(--bx-card-rest), var(--bx-card-hover);
+  }
+}
+
+.filter-card:active { transform: translateY(0) scale(0.995); }
+.filter-card:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
+.filter-card.active {
+  border-color: var(--bx-butter);
+  box-shadow: inset 0 0 0 1px var(--bx-butter), var(--bx-card-rest);
+}
+
+.kind-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kind-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 9px;
+  background: var(--bx-fill-2);
+  color: var(--bx-text-2);
+}
+
+.filter-card.active .kind-icon { background: var(--bx-amber-soft); color: var(--bx-amber-ink); }
+
+.kind-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--bx-text-1);
+}
+
+.kind-count {
+  margin-left: auto;
+  padding-left: 6px;
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--bx-text-1);
+}
+
+.kind-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.kind-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ax-fs-micro);
+  color: var(--bx-text-3);
+}
+
+@media (max-width: 640px) {
+  .kind-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .filter-card { padding: 11px 12px 10px; border-radius: 14px; }
+  .kind-count { font-size: 18px; }
+}
+
 </style>
