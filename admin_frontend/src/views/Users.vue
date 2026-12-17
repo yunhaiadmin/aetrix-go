@@ -30,6 +30,7 @@ import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import UserTotpPanel from '@/components/UserTotpPanel.vue'
 import UserPasskeyPanel from '@/components/UserPasskeyPanel.vue'
+import BxDeck from '@/components/BxDeck.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { runBulkOperation, bulkSummaryText, BULK_LIMIT } from '@/utils/runBulkOperation'
 import type { RowKey } from '@/composables/useTableSelection'
@@ -204,10 +205,15 @@ const activeIdx = ref(-1)
 function pickUser(row: AdminUserRow, index: number) {
   activeIdx.value = index
   void selectUser(row)
-  // 手机单列：面板在列表下方，点行后滚过去，不然像没反应
-  if (window.innerWidth <= 900) {
-    requestAnimationFrame(() => document.querySelector('.users-deck')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
-  }
+}
+
+/** 手机关闭详情抽屉（返回 / ✕ / Esc / 点遮罩）：清掉选中与就地表单状态，
+ *  列表停在原位，再点同一行会重新打开。 */
+function closeUserDeck() {
+  if (subForm.mode) subForm.mode = ''
+  if (pwdForm.open) pwdForm.open = false
+  selectedUser.value = null
+  activeIdx.value = -1
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -923,13 +929,14 @@ function fmtCount(n: number | null | undefined): string {
       </div>
     </section>
 
-    <!-- 右列：用户面板（概览 / 会员 / 订单与设备 / 安全 —— 一处看全貌、就地办完） -->
-    <aside class="bx-deck users-deck" aria-label="用户面板">
-      <div class="bx-insp-head">
-        <span class="deck-title">用户面板</span>
-        <span v-if="selectedUser" class="bx-pill is-indigo">#{{ selectedUser.id }}</span>
-      </div>
-
+    <!-- 右列：用户面板（概览 / 会员 / 订单与设备 / 安全 —— 一处看全貌、就地办完；手机端 ≤900px 收成底部抽屉） -->
+    <BxDeck
+      :open="!!selectedUser"
+      title="用户面板"
+      :status="selectedUser ? `#${selectedUser.id}` : ''"
+      status-class="is-indigo"
+      @close="closeUserDeck"
+    >
       <div v-if="!selectedUser" class="bx-deck-empty">
         点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示资料、会员、订单与设备。
       </div>
@@ -1230,7 +1237,7 @@ function fmtCount(n: number | null | undefined): string {
           <UserPasskeyPanel v-if="deckTab === 'security'" :user-id="selectedUser.id" />
         </div>
       </template>
-    </aside>
+    </BxDeck>
       </div>
 </template>
 

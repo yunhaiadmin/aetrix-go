@@ -13,6 +13,7 @@ import { RefreshCw, Wallet, Clock3, UserPlus, AlertTriangle } from 'lucide-vue-n
 import { EmptyState, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import BxDeck from '@/components/BxDeck.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import { useQueryFilter } from '@/composables/useQueryFilter'
@@ -645,13 +646,14 @@ onMounted(() => {
       </section>
     </section>
 
-    <!-- 右列：订单详情与就地处理（补单 / 关单 / 退款都在这里发起） -->
-    <aside class="bx-deck" aria-label="订单详情">
-      <div class="bx-insp-head">
-        <span class="deck-title">订单详情</span>
-        <span v-if="selectedOrder" class="bx-pill is-indigo">{{ statusText(selectedOrder.status) }}</span>
-      </div>
-
+    <!-- 右列：订单详情与就地处理（补单 / 关单 / 退款都在这里发起；手机端 ≤900px 收成底部抽屉） -->
+    <BxDeck
+      :open="!!selectedOrder"
+      title="订单详情"
+      :status="selectedOrder ? statusText(selectedOrder.status) : ''"
+      status-class="is-indigo"
+      @close="selectedOrder = null"
+    >
       <div v-if="!selectedOrder" class="bx-deck-empty">
         点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示订单全貌与可执行的动作。
       </div>
@@ -712,7 +714,7 @@ onMounted(() => {
           <div>{{ r.reason || '（未填原因）' }} · {{ fmtTime(r.at) }}</div>
         </div>
       </template>
-    </aside>
+    </BxDeck>
 
     <!-- 退款：默认回滚权益，余额不够时可显式允许扣成负数 -->
     <el-dialog v-model="refundDialog.visible" title="订单退款" width="min(480px, 92vw)">

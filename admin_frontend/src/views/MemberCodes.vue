@@ -50,6 +50,7 @@ import type { CodeBatch, CodeStats, RegistrationCode } from '@/types'
 import { useRealmStore } from '@/stores/realm'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import BxDeck from '@/components/BxDeck.vue'
 import { useRowKeys } from '@/composables/useRowKeys'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
@@ -1180,15 +1181,15 @@ useRowKeys({
     </SectionCard>
     </section>
 
-    <!-- 右列：这一张会员卡码的全貌与就地操作（J / K 切行） -->
-    <aside class="bx-deck" aria-label="会员卡码详情">
-      <div class="bx-insp-head">
-        <span class="deck-title">会员卡码</span>
-        <span v-if="selectedCode" class="bx-pill" :class="selectedCode.is_active ? 'is-mint' : 'is-mute'">
-          {{ selectedCode.is_active ? '可用' : '已停用' }}
-        </span>
-      </div>
-
+    <!-- 右列：这一张会员卡码的全貌与就地操作（J / K 切行；手机端 ≤900px 收成底部抽屉） -->
+    <BxDeck
+      :open="!!selectedCode"
+      title="会员卡码"
+      label="会员卡码详情"
+      :status="selectedCode ? (selectedCode.is_active ? '可用' : '已停用') : ''"
+      :status-class="selectedCode && selectedCode.is_active ? 'is-mint' : 'is-mute'"
+      @close="selectedCode = null"
+    >
       <div v-if="!selectedCode" class="bx-deck-empty">
         点左侧任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这张码的类型、用量与核销记录。
       </div>
@@ -1268,7 +1269,7 @@ useRowKeys({
           >删除</button>
         </div>
       </template>
-    </aside>
+    </BxDeck>
   </div>
 </template>
 

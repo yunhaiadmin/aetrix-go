@@ -3439,6 +3439,123 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
   .bx-log-row .bx-log-ip { display: none; }
 }
 
+/* ============================================================
+   手机端右列抽屉（2026-12-17 · ≤900px）
+
+   六个左右分栏页（订单 / 订阅 / 会员卡码 / 邀请码 / 优惠券 / 用户）的 .bx-deck 以前在
+   手机上接在列表最底端，点卡片 /「详情」/「处理」后看起来像没反应。现在由 BxDeck
+   把右列包成抽屉：未选中时整块不占位（display:none），选中后从底部滑出，
+   顶部留一条遮罩可点关闭；标题栏吸顶并有「返回 / ✕」；底部留 iOS 安全区。
+   桌面端（>900px）完全不走这段，保持原来的常驻右列 + J/K。
+   ============================================================ */
+
+/* 浮层打开时锁住壳的滚动容器（BxDeck / BxPanel 共用；scrollTop 由 JS 记录还原） */
+.bx-body.bx-sheet-locked { overflow: hidden !important; }
+body.bx-sheet-locked { overscroll-behavior: none; }
+
+.bx-deck-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: var(--au-scrim);
+  animation: bx-deck-mask-in 200ms ease-out both;
+}
+@keyframes bx-deck-mask-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (max-width: 900px) {
+  /* 未选中：不占底部空白；选中后 .is-sheet-open 才成为底部抽屉。
+     只作用于 BxDeck（.bx-deck--drawer），总览页 Dashboard 的右列不受影响。 */
+  .bx-deck--drawer { display: none; }
+
+  .bx-deck--drawer.is-sheet-open {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: calc(var(--z-modal) + 1);
+    width: auto;
+    height: auto;
+    max-height: calc(100vh - 44px);
+    max-height: calc(100dvh - 44px);
+    margin: 0;
+    padding: 0 16px calc(24px + env(safe-area-inset-bottom, 0px));
+    border: 1px solid var(--bx-line);
+    border-bottom: 0;
+    border-radius: 22px 22px 0 0;
+    background: var(--bx-surface);
+    color: var(--bx-text-1);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    box-shadow: 0 -24px 60px -30px rgba(0, 0, 0, 0.85);
+    animation: bx-deck-sheet-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* 吸顶标题栏：滚长内容（用户面板 / 会员卡码）时返回按钮始终在手边 */
+  .bx-deck--drawer.is-sheet-open .bx-insp-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    gap: 8px;
+    margin: 0 -16px 10px;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 12px;
+    border-bottom: 1px solid var(--bx-line);
+    background: var(--bx-surface);
+  }
+  .bx-deck--drawer.is-sheet-open .deck-title {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .bx-deck-back {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 34px;
+    padding: 0 12px 0 9px;
+    border: 1px solid var(--bx-line);
+    border-radius: 999px;
+    background: var(--bx-fill);
+    color: var(--bx-text-1);
+    font-family: inherit;
+    font-size: var(--ax-fs-aux-sm);
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .bx-deck-back:active { transform: scale(0.97); }
+  .bx-deck-back:focus-visible,
+  .bx-deck-x:focus-visible { outline: 2px solid var(--bx-butter); outline-offset: 2px; }
+
+  .bx-deck-x {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 1px solid var(--bx-line);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--bx-text-3);
+    cursor: pointer;
+  }
+  .bx-deck-x:active { transform: scale(0.94); }
+
+  /* 手机卡片 / 行里点「详情」「处理」后，列表高亮保持可见（抽屉关掉后能看出之前点的哪条） */
+  .bx-deck--drawer .bx-deck-empty { margin-top: 4px; }
+}
+
+@keyframes bx-deck-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
 @media (max-width: 420px) {
   .bx-tiles { grid-template-columns: 1fr; }
   .bx-h1 { font-size: 20px; }
@@ -3484,9 +3601,13 @@ html[data-theme='light'] .bx-watch-x:hover { border-color: rgba(15, 23, 42, 0.22
   .bx-flow-done-tick,
   .bx-watch,
   .bx-watch.is-sheet,
-  .bx-butter.is-fresh::after { animation: none; }
+  .bx-butter.is-fresh::after,
+  .bx-deck--drawer.is-sheet-open,
+  .bx-deck-mask { animation: none; }
   .bx-ticket-tick { opacity: 1; }
   .bx-flow { animation: none; }
+  .bx-deck-back,
+  .bx-deck-x { transition: none; }
   .bx-reel-bar i,
   .bx-watch-bar i { transition: none; }
   .bx-watch-go,

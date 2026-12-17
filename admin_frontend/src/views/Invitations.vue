@@ -48,6 +48,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
+import BxDeck from '@/components/BxDeck.vue'
 import { useRowKeys } from '@/composables/useRowKeys'
 import { useTableSelection } from '@/composables/useTableSelection'
 import type { RowKey } from '@/composables/useTableSelection'
@@ -1343,15 +1344,15 @@ onMounted(reloadAll)
 
     </section>
 
-    <!-- 右列：这张邀请码的全貌与就地操作（J / K 切行；其它页签不受影响） -->
-    <aside class="bx-deck" aria-label="邀请码详情">
-      <div class="bx-insp-head">
-        <span class="deck-title">邀请码</span>
-        <span v-if="selectedCode" class="bx-pill" :class="selectedCode.is_active ? 'is-mint' : 'is-mute'">
-          {{ selectedCode.state_label }}
-        </span>
-      </div>
-
+    <!-- 右列：这张邀请码的全貌与就地操作（J / K 切行；手机端 ≤900px 收成底部抽屉） -->
+    <BxDeck
+      :open="!!selectedCode"
+      title="邀请码"
+      label="邀请码详情"
+      :status="selectedCode?.state_label || ''"
+      :status-class="selectedCode?.is_active ? 'is-mint' : 'is-mute'"
+      @close="selectedCode = null"
+    >
       <div v-if="!selectedCode" class="bx-deck-empty">
         点「邀请码」页签里的任意一行（或按 <kbd>J</kbd> / <kbd>K</kbd> 切行），这里显示这张码的批次、白名单与作废入口。
       </div>
@@ -1393,7 +1394,7 @@ onMounted(reloadAll)
           >作废</button>
         </div>
       </template>
-    </aside>
+    </BxDeck>
   </div>
 </template>
 
