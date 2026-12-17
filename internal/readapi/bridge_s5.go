@@ -135,8 +135,10 @@ func (s *Server) StoreBoolConfig(ctx context.Context, key string, def bool, empt
 // readapi 的 streamDTO 在 apiKey/authQs 皆空时不拼查询串，这里按
 // Python 的 f"?{auth_qs or f'api_key={api_key}'}" 口径补回尾巴。
 func (s *Server) MediaSourceBase(ctx context.Context, user *User, it *Item, base string) M {
+	// 不做列表预取：mediaSource 只需 streamsOf/winningSegments/
+	// relation 三处单查，列表预取的五分支（UMD/关系/计数/未看/
+	// 演员）对单条基础体全是浪费往返（PlaybackInfo p50 主因之一）。
 	dc := s.newDtoCtx(ctx, user)
-	_ = dc.prefetch([]*Item{it})
 	src := dc.mediaSource(it, base, "", "", false)
 	if streams, ok := src["MediaStreams"].([]any); ok {
 		for _, raw := range streams {
@@ -157,8 +159,9 @@ func (s *Server) MediaSourceBase(ctx context.Context, user *User, it *Item, base
 // 返回 (url, exp, sign)；withSign=false 时后两项为 0/""。
 // 签名经 playsign 纯计算签发（TTL 按条目时长，旋钮热读）。
 func (s *Server) SignedStreamURL(ctx context.Context, user *User, it *Item, base, apiKey string, withSign bool) (string, int64, string) {
+	// 只需 runTimeTicks：条目自带时长零查询，episode 回退才懒查
+	// series 关系行；列表预取在此纯浪费。
 	dc := s.newDtoCtx(ctx, user)
-	_ = dc.prefetch([]*Item{it})
 	var sign string
 	var exp int64
 	signedQs := ""
@@ -197,7 +200,6 @@ func (s *Server) IssuePlaySign(userID int64, guid string, runtimeSeconds int64) 
 // RunTimeTicksOf 导出 dtoCtx.runTimeTicks（_run_time_ticks）。
 func (s *Server) RunTimeTicksOf(ctx context.Context, it *Item) int64 {
 	dc := s.newDtoCtx(ctx, nil)
-	_ = dc.prefetch([]*Item{it})
 	return dc.runTimeTicks(it)
 }
 
@@ -207,7 +209,14 @@ func (s *Server) EffectiveBitrateOf(it *Item) *int64 { return effectiveBitrate(i
 // VersionGroupItemsOf 导出 dtoCtx.versionGroupItems
 // （_version_group_items）：同组全部活行（含本体）。
 func (s *Server) VersionGroupItemsOf(ctx context.Context, it *Item) []*Item {
+	// versionGroupItems 自带同组查询，列表预取不喂它任何输入。
 	dc := s.newDtoCtx(ctx, nil)
-	_ = dc.prefetch([]*Item{it})
 	return dc.versionGroupItems(it)
+}
+
+// CachedConfigValue 导出 store 热读（60 秒 TTL）：行存在回
+// (value,true)，不存在回 ("",false)。供 proto 门禁配置读走
+// 同一热缓存，不再每请求直查 system_configs。
+func (s *Server) CachedConfigValue(ctx context.Context, key string) (string, bool) {
+	return s.store.GetValueCtx(ctx, key)
 }

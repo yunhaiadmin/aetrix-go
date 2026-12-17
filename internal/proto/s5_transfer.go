@@ -143,7 +143,36 @@ type s5Mount struct {
 	DriveID   *int64 // drive_mounts 关联（mount path drive:<id> 解析在 driveMountIDForItem）
 }
 
+type mountCacheEntry struct {
+	mount *s5Mount
+	at    time.Time
+}
+
+// mountByID 带 15 秒进程缓存：PlaybackInfo 一次请求内变体信号
+// 三处 + 转存门 itemProvider 重复查同一挂载行（4 次往返）；
+// 挂载配置变更可见延迟上限 15 秒（与门禁缓存同量级）。
 func (s *Server) mountByID(ctx context.Context, id int64) *s5Mount {
+	if s.s5 != nil {
+		s.s5.mountMu.Lock()
+		if e, ok := s.s5.mountCache[id]; ok && time.Since(e.at) < 15*time.Second {
+			s.s5.mountMu.Unlock()
+			return e.mount
+		}
+		s.s5.mountMu.Unlock()
+	}
+	m := s.mountByIDFresh(ctx, id)
+	if s.s5 != nil {
+		s.s5.mountMu.Lock()
+		if len(s.s5.mountCache) > 512 {
+			s.s5.mountCache = map[int64]mountCacheEntry{}
+		}
+		s.s5.mountCache[id] = mountCacheEntry{m, time.Now()}
+		s.s5.mountMu.Unlock()
+	}
+	return m
+}
+
+func (s *Server) mountByIDFresh(ctx context.Context, id int64) *s5Mount {
 	var m s5Mount
 	var cfg *string
 	err := s.pool.QueryRow(ctx, `SELECT id, mount_type, COALESCE(path,''), config, COALESCE(is_enabled,true) FROM storage_mounts WHERE id=$1`, id).
@@ -771,7 +800,13 @@ func isCrossJob(job *transferJob) bool {
 // ensureUserCopyGate 对齐 ensure_user_copy_gate（裁决 + 决策留痕）。
 func (s *Server) ensureUserCopyGate(ctx context.Context, it *s5Item, userID *int64, playSignConsume bool) transferVerdict {
 	result := s.ensureUserCopyGateImpl(ctx, it, userID, playSignConsume)
-	s.noteGateDecision(ctx, result, it, userID)
+	// 决策留痕异步：配置载荷组装 + INSERT 与响应无关，同步
+	// 执行拖慢 PlaybackInfo；失败静默口径不变。
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.noteGateDecision(ctx, result, it, userID)
+	}()
 	return result
 }
 

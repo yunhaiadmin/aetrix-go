@@ -52,15 +52,19 @@ func TestGateCacheIsolationAndExpiry(t *testing.T) {
 func TestGateHorizon(t *testing.T) {
 	now := time.Now()
 	far := now.Add(time.Hour)
-	if h := gateHorizon(now, &far); !h.Equal(now.Add(gateCacheTTL)) {
+	if h := gateHorizon(now, false, &far); !h.Equal(now.Add(gateCacheTTL)) {
 		t.Fatalf("far horizon should clamp to TTL, got %v", h)
 	}
 	near := now.Add(3 * time.Second)
-	if h := gateHorizon(now, &near); !h.Equal(near) {
+	if h := gateHorizon(now, true, &near); !h.Equal(near) {
 		t.Fatalf("near horizon should win, got %v", h)
 	}
-	if h := gateHorizon(now, nil); !h.Equal(now.Add(gateCacheTTL)) {
+	if h := gateHorizon(now, false, nil); !h.Equal(now.Add(gateCacheTTL)) {
 		t.Fatalf("nil horizon should use TTL, got %v", h)
+	}
+	// 放行结果 60 秒、拒绝 15 秒（PlaybackInfo 冷判定往返治理）。
+	if h := gateHorizon(now, true, &far); !h.Equal(now.Add(gateCachePositiveTTL)) {
+		t.Fatalf("positive should use positive TTL, got %v", h)
 	}
 }
 

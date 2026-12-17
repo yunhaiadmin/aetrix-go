@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/text/cases"
@@ -1033,21 +1034,22 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	orderCols = append(orderCols, "i.id ASC")
 	// 去重结果缓存（items_dedup_cache.go）：命中时 candidate/
 	// dedup 段计时自然趋零；未命中走原两段式并入缓存。
-	var candidateMs, dedupMs int64
-	candRows := 0
+	// 计时变量用 atomic：SWR 后台刷新会在响应后继续写，
+	// 与下方分段日志读并发，普通变量是数据竞态。
+	var candidateMs, dedupMs, candRows atomic.Int64
 	primaryIDs, cacheHit, err := s.cachedPrimaryIDs(ctx,
 		s.dedupCacheKey(from, orderCols, b.args),
-		func() ([]int64, error) {
+		func(ctx context.Context) ([]int64, error) {
 			cands, err := s.store.queryCandRows(ctx,
 				"SELECT "+candColsAliased("i")+from+" ORDER BY "+strings.Join(orderCols, ", "), b.args...)
 			if err != nil {
 				return nil, err
 			}
-			candidateMs = time.Since(candT0).Milliseconds()
-			candRows = len(cands)
+			candidateMs.Store(time.Since(candT0).Milliseconds())
+			candRows.Store(int64(len(cands)))
 			dedupT0 := time.Now()
 			ids, err := s.dedupPrimaryIDs(ctx, cands)
-			dedupMs = time.Since(dedupT0).Milliseconds()
+			dedupMs.Store(time.Since(dedupT0).Milliseconds())
 			return ids, err
 		})
 	if err != nil {
@@ -1101,8 +1103,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	})
 	s.logItemsSegments(ctx, itemsSegments{
 		Branch:      "ordinary",
-		CandidateMs: candidateMs, CandidateRows: candRows,
-		DedupMs: dedupMs, DedupIn: candRows, DedupOut: len(primaryIDs),
+		CandidateMs: candidateMs.Load(), CandidateRows: int(candRows.Load()),
+		DedupMs: dedupMs.Load(), DedupIn: int(candRows.Load()), DedupOut: len(primaryIDs),
 		PageMs: time.Since(pageT0).Milliseconds(), PageRows: len(page),
 		TotalMs: time.Since(segStart).Milliseconds(),
 		Shape:   shape, CacheHit: cacheHit,

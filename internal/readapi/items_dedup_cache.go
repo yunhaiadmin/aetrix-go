@@ -31,10 +31,12 @@ import (
 // 淘汰最久未用。并发同键合并重算（coalesced 计数）。
 
 type dedupCacheEntry struct {
-	ids      []int64
-	expires  time.Time
-	versions string
-	lastUse  time.Time
+	ids        []int64
+	expires    time.Time // 新鲜期截止（TTL）
+	staleUntil time.Time // 陈旧供数截止（SWR 窗口，见 cachedPrimaryIDs）
+	versions   string
+	lastUse    time.Time
+	refreshAt  time.Time // 上次后台刷新尝试（失败退避用）
 }
 
 type dedupCacheCall struct {
@@ -48,6 +50,11 @@ type dedupCache struct {
 	entries  map[string]*dedupCacheEntry
 	inflight map[string]*dedupCacheCall
 	totalIDs int
+	// 版本快照短缓存：原实现每请求查一次 system_configs
+	// LIKE 前缀，命中路径也付这笔往返；2 秒缓存把 merge/
+	// dynamic 失效延迟钳在 2 秒内（远小于 TTL 本身）。
+	snap   string
+	snapAt time.Time
 }
 
 func newDedupCache() *dedupCache {
@@ -97,11 +104,31 @@ func (s *Server) dedupCacheConfig(ctx context.Context) (enabled bool, ttl time.D
 	return enabled, time.Duration(ttlSec) * time.Second, maxEntries
 }
 
-// dedupVersionSnapshot 库版本快照串（merge/dynamic bump 后变化）。
+// dedupVersionSnapshot 库版本快照串（merge/dynamic bump 后变化），
+// 2 秒进程内缓存（见 dedupCache.snap 注释）。
 func (s *Server) dedupVersionSnapshot(ctx context.Context) string {
 	if s.store == nil || s.store.pool == nil {
 		return ""
 	}
+	if s.dedupCache != nil {
+		s.dedupCache.mu.Lock()
+		if time.Since(s.dedupCache.snapAt) < 2*time.Second {
+			v := s.dedupCache.snap
+			s.dedupCache.mu.Unlock()
+			return v
+		}
+		s.dedupCache.mu.Unlock()
+	}
+	v := s.dedupVersionSnapshotFresh(ctx)
+	if s.dedupCache != nil {
+		s.dedupCache.mu.Lock()
+		s.dedupCache.snap, s.dedupCache.snapAt = v, time.Now()
+		s.dedupCache.mu.Unlock()
+	}
+	return v
+}
+
+func (s *Server) dedupVersionSnapshotFresh(ctx context.Context) string {
 	rows, err := s.store.pool.Query(ctx,
 		`SELECT key, value FROM system_configs WHERE key LIKE 'items_dedup_version_lib_%' ORDER BY key`)
 	if err != nil {
@@ -128,31 +155,60 @@ func (s *Server) dedupCacheStat(ctx context.Context, field string) {
 	if s.statsRedis == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
-	_, _ = s.statsRedis.Incr(ctx, "items:list:stats:"+field, 0)
+	// 异步计数：RedisMini 每调用新建 TCP 连接，同步计数让命中
+	// 路径也付拨号往返（miss 路径付三次）。计数是观测口，
+	// 最终一致即可，不许给主链路添堵。
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, _ = s.statsRedis.Incr(ctx, "items:list:stats:"+field, 0)
+	}()
 }
 
-// cachedPrimaryIDs 普通分支 primaryIDs 经缓存取：命中回缓存
-// （candidate/dedup 段计时由调用方按实际耗时记，命中自然趋零）；
-// 未命中合并重算后入缓存。compute 失败不入缓存。
+// cachedPrimaryIDs 普通分支 primaryIDs 经缓存取：新鲜期内命中
+// 直接回；陈旧窗口（新鲜期后 4×TTL）内命中先回旧值、后台
+// 单飞刷新（stale-while-revalidate）——生产实测同列表重复
+// 间隔 ≤60s 只占约 21%、≤300s 约 39%，纯 TTL 60s 把命中率
+// 钳在两成；SWR 后活跃列表的新鲜度仍约 TTL 量级（首个陈旧
+// 请求触发刷新、后续拿新值），命中面扩到陈旧窗口。版本
+// bump（merge/dynamic）不走陈旧供数，立即同步重算。
+// 陈旧命中与新鲜命中同记 hit 且同跳 C1 影子采样（live 序列
+// 可滞后，采样会记假差异——口径不变）。
+// compute 接收 ctx：同步重算传请求 ctx，后台刷新传脱钩 ctx。
 func (s *Server) cachedPrimaryIDs(ctx context.Context, key string,
-	compute func() ([]int64, error)) ([]int64, bool, error) {
+	compute func(ctx context.Context) ([]int64, error)) ([]int64, bool, error) {
 	enabled, ttl, maxEntries := s.dedupCacheConfig(ctx)
 	if !enabled || s.dedupCache == nil {
-		ids, err := compute()
+		ids, err := compute(ctx)
 		return ids, false, err
 	}
 	versions := s.dedupVersionSnapshot(ctx)
 	c := s.dedupCache
 	now := time.Now()
 	c.mu.Lock()
-	if e, ok := c.entries[key]; ok && now.Before(e.expires) && e.versions == versions {
-		e.lastUse = now
-		ids := e.ids
-		c.mu.Unlock()
-		s.dedupCacheStat(ctx, "hit")
-		return ids, true, nil
+	if e, ok := c.entries[key]; ok && e.versions == versions {
+		if now.Before(e.expires) {
+			e.lastUse = now
+			ids := e.ids
+			c.mu.Unlock()
+			s.dedupCacheStat(ctx, "hit")
+			return ids, true, nil
+		}
+		if now.Before(e.staleUntil) {
+			e.lastUse = now
+			ids := e.ids
+			// 后台刷新单飞 + 失败退避 10 秒防打爆重算。
+			if _, flying := c.inflight[key]; !flying &&
+				now.Sub(e.refreshAt) >= 10*time.Second {
+				e.refreshAt = now
+				call := &dedupCacheCall{done: make(chan struct{})}
+				c.inflight[key] = call
+				go s.dedupRefresh(key, call, compute, ttl, maxEntries, versions)
+			}
+			c.mu.Unlock()
+			s.dedupCacheStat(ctx, "hit")
+			return ids, true, nil
+		}
 	}
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
@@ -170,37 +226,12 @@ func (s *Server) cachedPrimaryIDs(ctx context.Context, key string,
 	s.dedupCacheStat(ctx, "miss")
 	s.dedupCacheStat(ctx, "recompute")
 
-	ids, err := compute()
+	ids, err := compute(ctx)
 	call.ids, call.err = ids, err
 	c.mu.Lock()
 	delete(c.inflight, key)
-	if err == nil && len(ids) <= dedupCacheMaxTotalIDs {
-		if old, ok := c.entries[key]; ok {
-			c.totalIDs -= len(old.ids)
-		}
-		c.entries[key] = &dedupCacheEntry{
-			ids: ids, expires: time.Now().Add(ttl),
-			versions: versions, lastUse: time.Now(),
-		}
-		c.totalIDs += len(ids)
-		// 双上限淘汰最久未用（条目数/总 id 数）。
-		for len(c.entries) > maxEntries || c.totalIDs > dedupCacheMaxTotalIDs {
-			var oldestKey string
-			var oldest time.Time
-			for k, e := range c.entries {
-				if k == key {
-					continue
-				}
-				if oldestKey == "" || e.lastUse.Before(oldest) {
-					oldestKey, oldest = k, e.lastUse
-				}
-			}
-			if oldestKey == "" {
-				break
-			}
-			c.totalIDs -= len(c.entries[oldestKey].ids)
-			delete(c.entries, oldestKey)
-		}
+	if err == nil {
+		s.dedupStoreLocked(key, ids, ttl, maxEntries, versions)
 	}
 	c.mu.Unlock()
 	close(call.done)
@@ -208,6 +239,64 @@ func (s *Server) cachedPrimaryIDs(ctx context.Context, key string,
 		s.dedupCacheStat(ctx, "put")
 	}
 	return ids, false, err
+}
+
+// dedupRefresh SWR 后台刷新：脱钩 ctx、30 秒上限；失败保留
+// 陈旧条目（refreshAt 退避由调用方记），成功换新条目。
+func (s *Server) dedupRefresh(key string, call *dedupCacheCall,
+	compute func(ctx context.Context) ([]int64, error),
+	ttl time.Duration, maxEntries int, versions string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ids, err := compute(ctx)
+	call.ids, call.err = ids, err
+	c := s.dedupCache
+	c.mu.Lock()
+	delete(c.inflight, key)
+	if err == nil {
+		s.dedupStoreLocked(key, ids, ttl, maxEntries, versions)
+	}
+	c.mu.Unlock()
+	close(call.done)
+	if err == nil {
+		s.dedupCacheStat(ctx, "put")
+	}
+}
+
+// dedupStoreLocked 入缓存 + 双上限淘汰（调用方持 c.mu）。
+func (s *Server) dedupStoreLocked(key string, ids []int64,
+	ttl time.Duration, maxEntries int, versions string) {
+	if len(ids) > dedupCacheMaxTotalIDs {
+		return
+	}
+	c := s.dedupCache
+	if old, ok := c.entries[key]; ok {
+		c.totalIDs -= len(old.ids)
+	}
+	now := time.Now()
+	c.entries[key] = &dedupCacheEntry{
+		ids: ids, expires: now.Add(ttl),
+		staleUntil: now.Add(5 * ttl),
+		versions:   versions, lastUse: now,
+	}
+	c.totalIDs += len(ids)
+	for len(c.entries) > maxEntries || c.totalIDs > dedupCacheMaxTotalIDs {
+		var oldestKey string
+		var oldest time.Time
+		for k, e := range c.entries {
+			if k == key {
+				continue
+			}
+			if oldestKey == "" || e.lastUse.Before(oldest) {
+				oldestKey, oldest = k, e.lastUse
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		c.totalIDs -= len(c.entries[oldestKey].ids)
+		delete(c.entries, oldestKey)
+	}
 }
 
 // dedupCacheKey 候选形态键：from/orderCols 原文 + 参数值 +
