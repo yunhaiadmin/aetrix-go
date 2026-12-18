@@ -25,10 +25,11 @@
 #   的键（四个 *_GO_ADDR 各读各的、 BIZ_START_TASKS /
 #   ITEM_CURSOR_PAGINATION_ENABLED / AETRIX_APP_VERSION /
 #   AETRIX_TG_* 只 biz 读）。
-#   多读者须分值的键由 conductor 角色表注入（EMBY_IMAGE_DIR 只
-#   给 readapi/worker；RELAY_HOT_CACHE_DIR proto 与 relay 两份；
-#   ENRICH_WORKER 只给 biz）——见 cmd/conductor/main.go 的
-#   roleSpecs 与其测试，值与旧各 compose 的 environment 逐字一致。
+#   多读者须分值的键由 conductor 角色表注入（EMBY_IMAGE_DIR 给
+#   biz/readapi/worker 三角色同值 /data/images；RELAY_HOT_CACHE_DIR
+#   proto 与 relay 各一份；ENRICH_WORKER 只给 biz）——见
+#   cmd/conductor/main.go 的 roleSpecs 与其测试，值与旧各 compose
+#   的 environment 逐字一致。
 # - extra_hosts：host.docker.internal 与旧形态一致（rcd 在宿主机，
 #   relay/proto/worker 的上游 URL 要用）；另把五个旧服务名钉到
 #   127.0.0.1——worker 的 PREFETCH_PROTO_URL 默认值

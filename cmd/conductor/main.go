@@ -91,16 +91,22 @@ func roleSpecs() []roleSpec {
 			// 口径），旧 biz compose 单独覆盖为 1（共享 .env 里的
 			// 0 是 Python worker 的闸）；放进程环境并集会让口径
 			// 来源含糊，钉在角色 env 里与旧注入逐字一致。
+			// EMBY_IMAGE_DIR：biz 及其内嵌的封面/图片/刮削读写模块
+			// （imageDirBiz、census_libs、admincover、usermedialib、
+			// scan/tmdbapply、seeksvc、enrich/imagestore）必须与
+			// readapi/worker 共用 /data/images 卷——缺此键时 biz 回退
+			// /tmp/aetrix_cache/images，后台媒体库封面与 Emby/用户侧
+			// 读写路径分裂（封面全 404）。
 			name:  "biz",
 			argv:  []string{"/usr/local/bin/aetrix-biz"},
-			env:   []string{"ENRICH_WORKER=1"},
+			env:   []string{"ENRICH_WORKER=1", "EMBY_IMAGE_DIR=/data/images"},
 			probe: "http://127.0.0.1:18084/api/health",
 		},
 		{
 			// EMBY_IMAGE_DIR：旧 readapi/worker compose 写死
-			// /data/images；biz 的 artwork 代码也读本键 os.Getenv，
-			// 旧 biz 容器没注入（只随共享 .env 有无）——放并集会
-			// 改变 biz 行为，故只给 readapi/worker 两角色。
+			// /data/images；三个读者（biz/readapi/worker）同值，故
+			// 逐角色钉住而不放并集（并集会让 web/proto/relay 也带上
+			// 该键，口径含糊；biz 侧同值注入见其上注释）。
 			name:  "readapi",
 			argv:  []string{"/usr/local/bin/aetrix-readapi"},
 			env:   []string{"EMBY_IMAGE_DIR=/data/images"},
