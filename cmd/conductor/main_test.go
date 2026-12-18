@@ -75,14 +75,16 @@ func TestRoleEnvIsolation(t *testing.T) {
 	if got := envOf("relay")["RELAY_HOT_CACHE_DIR"]; got != "/data/relay-hot-cache-go" {
 		t.Errorf("relay RELAY_HOT_CACHE_DIR = %q", got)
 	}
-	// EMBY_IMAGE_DIR：只给 readapi/worker；biz/web/proto/relay 不许有
-	// （biz 的 artwork 读 os.Getenv，放并集会改变其行为）。
-	for _, name := range []string{"readapi", "worker"} {
+	// EMBY_IMAGE_DIR：readapi/worker/biz 三读者同值（biz 内嵌的
+	// 封面/图片/刮削模块与另两角色共读写 /data/images，缺此键会
+	// 回退 /tmp/aetrix_cache/images 导致封面路径分裂）；web/proto/
+	// relay 不许有。
+	for _, name := range []string{"readapi", "worker", "biz"} {
 		if got := envOf(name)["EMBY_IMAGE_DIR"]; got != "/data/images" {
 			t.Errorf("%s EMBY_IMAGE_DIR = %q, want /data/images", name, got)
 		}
 	}
-	for _, name := range []string{"web", "biz", "proto", "relay"} {
+	for _, name := range []string{"web", "proto", "relay"} {
 		if _, ok := envOf(name)["EMBY_IMAGE_DIR"]; ok {
 			t.Errorf("%s must not carry EMBY_IMAGE_DIR in role env", name)
 		}
