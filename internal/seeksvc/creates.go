@@ -206,8 +206,7 @@ func (s *Service) CreateSeek(ctx context.Context, user *UserRef, in SeekCreateIn
 		return nil, Errf(500, "%s", err.Error())
 	}
 	committed = true
-	s.notifyNewRequest(ctx, user, in.Name, newID,
-		"📥 新的求片请求", fmt.Sprintf("%s 请求《%s》", user.Username, in.Name))
+	s.notifyNewRequest(ctx, user, in.Name, newID)
 	return &CreateOutcome{RequestID: newID, Created: true, TitleOnly: tmdbText == "", Name: in.Name}, nil
 }
 
@@ -348,8 +347,7 @@ func (s *Service) CreateMissing(ctx context.Context, user *UserRef, tmdbRaw stri
 		return nil, Errf(500, "%s", err.Error())
 	}
 	committed = true
-	s.notifyNewRequest(ctx, user, name, newID,
-		"📥 新的补缺集请求", fmt.Sprintf("%s 求补《%s》缺的集", user.Username, name))
+	s.notifyNewRequest(ctx, user, name, newID)
 	return &CreateOutcome{RequestID: newID, Created: true, Name: name}, nil
 }
 
@@ -476,8 +474,7 @@ func (s *Service) CreateChase(ctx context.Context, user *UserRef, tmdbRaw string
 		return nil, Errf(500, "%s", err.Error())
 	}
 	committed = true
-	s.notifyNewRequest(ctx, user, name, newID,
-		"📥 新的追新请求", fmt.Sprintf("%s 追新《%s》", user.Username, name))
+	s.notifyNewRequest(ctx, user, name, newID)
 	return &CreateOutcome{RequestID: newID, Created: true, Name: name}, nil
 }
 

@@ -40,17 +40,11 @@ func (s *Server) seekHandlers() *seeksvc.Handlers {
 				}
 				return s.host.PublishEvent(ctx, eventType, payload, pq)
 			},
-			NotifyStaff: func(ctx context.Context, title, content, messageType string, relatedID *int64) {
-				_, _ = s.core.Notify.Staff(ctx, title, content, messageType, relatedID)
-			},
 			NotifyUserEvent: func(ctx context.Context, userID int64, eventType, title, content string, channels []string, relatedID, fromAdminID *int64) {
-				// bizcore Notify.UserEvent 只落 in_app（TG 通道在 Go 侧
-				// 由主动通知链承担，与 S2 口径一致）。
-				s.core.Notify.UserEvent(ctx, eventType, userID, title, content, relatedID, fromAdminID)
-				// 第二批：求片状态变化（media_seek.*）且 channels 含 telegram 时，
-				// 发求片状态卡（caption 沿用通知原文；卡路未接手时只剩站内信，
-				// 符合 bot 维护期无 TG DM 的口径）。best-effort，不阻塞通知主链路。
-				// 覆盖设计稿 §8.1「求片状态变化不带图」原口径。
+				// 站内信 in_app 通道已退役（2026-12-19）：用户求片状态变化
+				// 只经实际在用的 Telegram 渠道触达——channels 含 telegram 时
+				// 发求片状态卡（caption 沿用通知原文）。best-effort，不阻塞
+				// 通知主链路。覆盖设计稿 §8.1「求片状态变化不带图」原口径。
 				if s.bot == nil || relatedID == nil || *relatedID <= 0 {
 					return
 				}

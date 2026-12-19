@@ -70,11 +70,18 @@ func (m *seekCenterModule) handlers() *seeksvc.Handlers {
 				}
 				return m.ctx.Publish(ctx, eventType, payload, pq)
 			},
-			NotifyStaff: func(ctx context.Context, title, content, messageType string, relatedID *int64) {
-				_, _ = core.Notify.Staff(ctx, title, content, messageType, relatedID)
-			},
+			// 站内信 in_app 通道已退役（2026-12-19）：用户求片状态变化只经
+			// 实际在用的 Telegram 渠道（channels 含 telegram 时发状态卡）。
 			NotifyUserEvent: func(ctx context.Context, userID int64, eventType, title, content string, channels []string, relatedID, fromAdminID *int64) {
-				core.Notify.UserEvent(ctx, eventType, userID, title, content, relatedID, fromAdminID)
+				if m.deps.Bot == nil || relatedID == nil || *relatedID <= 0 || !strings.HasPrefix(eventType, "media_seek.") {
+					return
+				}
+				for _, ch := range channels {
+					if ch == "telegram" {
+						_, _ = m.deps.Bot.SendSeekStatusCard(ctx, userID, *relatedID, title, content)
+						return
+					}
+				}
 			},
 			Audit: func(ctx context.Context, q seeksvc.Querier, adminID int64, action, targetType string, targetID *int64, details map[string]any, ip string) error {
 				bq, ok := q.(bizcore.Querier)

@@ -483,6 +483,7 @@ Go 约 7.8×（mean）。RSS 未测（夹具进程短命，留灰度期补）。
 - E5 tg_bot 本体：`internal/tgbot` 全量——poller（getUpdates 长轮询、offset 水位、4 worker 有界队列、心跳/错误键、命令域注册）、router 分发全序、handlers/callbacks/inline/features 插件状态门、rankpush（海报/文本双路＋pin）、playrank、updatedigest（水位＋已播表＋分片发送）、login_token（Redis 优先＋内存兜底、一次性消费、限流）、proactive（S1 既有）、海报绘制（posterkit/poster_rank/poster_play）。**DV-44 就此消项**：builtin 的 tg_rankpush/tg_updatedigest tick 已接 Bot 真本体（同 tick 内 rankpush→playrank 串行、异常只记日志不外抛，镜像 cedar 插件适配层）。
 - E6 邮件：见 E1 两邮件渠道；验证码/找回/订阅提醒共用此面（biz/mail.go 是 S2 既有面，本片不动）。
 - E7 站内信：按 R-10 保留 InAppChannel 与 station_messages 表，不恢复页面。
+  **2026-12-19 退役（与 Python 侧的有意分歧）**：用户拍板清理站内信/in_app 死通道——用户端早已移除站内消息入口，该通道只剩后台空跑。Go 侧删除 InAppChannel、四条 /api/user/messages HTTP 面、admin POST /users/{id}/messages、未读/已读/列表查询与 station WS 推送；一切 in_app 写入（共享守卫、bizcore Notify.Staff/UserEvent、工单 TG 追问、到期提醒等）改走实际在用的渠道（Telegram 私聊/状态卡、email、webhook）或移除；通知缺省渠道与告警规则里的存量 in_app 收敛为 telegram。**数据库表 station_messages 与 schema 不动**，历史行原样保留。
 - 横切件：`internal/pathalias`（path_alias 规则构建＋文本改写，notify 与 tgbot 共用）、`internal/bizcfg`（Reader 直读/批量读/写后失效＋摘面板开关 env 表）。接线：biz.New 组装 Bot（PluginFaceEnabled/SeekEnabled/SeekCreate/LocalizeImage 四注入面，其中 SeekCreate 直连 seeksvc）与 notify.Service（Push＝WS 推送面）；Bootstrap 在 startTasks 时才拉 poller（API 角色不拉，防双进程双拉 getUpdates）。
 
 ### 16.2 对拍结果（tools/biz-parity-s4）

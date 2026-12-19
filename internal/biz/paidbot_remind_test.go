@@ -6,8 +6,8 @@ package biz
 // 不带图：capture 上 0 张 sendPhoto）。
 // DB 测试走 MB_TEST_DATABASE_URL 门控；TG 出站（tgbot Sender 与
 // notify TelegramChannel）一律走本地桩，不碰真 Telegram、不碰生产。
-// 每用例重建最小 schema；station_messages 缺表时 in_app 失败，
-// 用于演练「全渠道失败 → 撤回提醒记录、下轮重试」。
+// 每用例重建最小 schema。站内信 in_app 通道已于 2026-12-19 退役：
+// 到期提醒只走 Telegram（状态卡或 notify 文字），不再写 station_messages。
 
 import (
 	"bytes"
@@ -40,7 +40,6 @@ const paidRemindBizSchema = `
 	DROP TABLE IF EXISTS user_wallet_balances;
 	DROP TABLE IF EXISTS wallet_topup_orders;
 	DROP TABLE IF EXISTS server_realms;
-	DROP TABLE IF EXISTS station_messages;
 	DROP TABLE IF EXISTS notification_history;
 	DROP TABLE IF EXISTS system_configs;
 	DROP TABLE IF EXISTS web_users;
@@ -63,10 +62,6 @@ const paidRemindBizSchema = `
 		realm_id bigint, kind text NOT NULL, sent_at timestamp,
 		UNIQUE (subscription_id, kind));
 	CREATE TABLE server_realms (id bigint PRIMARY KEY, name text);
-	CREATE TABLE station_messages (
-		id bigserial PRIMARY KEY, from_user_id bigint, to_user_id bigint,
-		title text, content text, message_type text, related_id bigint,
-		is_read boolean NOT NULL DEFAULT false, created_at timestamp);
 	CREATE TABLE notification_history (
 		id bigserial PRIMARY KEY, notification_type text, target text,
 		title text, content text, status text, error_message text,
@@ -212,7 +207,7 @@ func paidRemindServer(t *testing.T, pool *pgxpool.Pool, cap *paidRemindCapture) 
 	return s
 }
 
-func paidRemindPool(t *testing.T, withStationMessages bool) *pgxpool.Pool {
+func paidRemindPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("MB_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -224,15 +219,8 @@ func paidRemindPool(t *testing.T, withStationMessages bool) *pgxpool.Pool {
 		t.Fatalf("pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	schema := paidRemindBizSchema
-	if _, err := pool.Exec(ctx, schema); err != nil {
+	if _, err := pool.Exec(ctx, paidRemindBizSchema); err != nil {
 		t.Fatalf("setup schema: %v", err)
-	}
-	if !withStationMessages {
-		// 无站内表：in_app 渠道失败，用于演练全渠道失败撤回。
-		if _, err := pool.Exec(ctx, `DROP TABLE station_messages`); err != nil {
-			t.Fatalf("drop station_messages: %v", err)
-		}
 	}
 	return pool
 }
@@ -293,7 +281,7 @@ func paidRemindCount(t *testing.T, pool *pgxpool.Pool, q string) int64 {
 // ---- 7/3/1/expired 四种提醒各带图、每种只发一次 ----
 
 func TestPaidRemindRunSendsPhotosForAllKinds(t *testing.T) {
-	pool := paidRemindPool(t, true)
+	pool := paidRemindPool(t)
 	ctx := context.Background()
 	cap := &paidRemindCapture{}
 	s := paidRemindServer(t, pool, cap)
@@ -326,9 +314,6 @@ func TestPaidRemindRunSendsPhotosForAllKinds(t *testing.T) {
 	}
 	if texts := cap.messageTexts(); len(texts) != 0 {
 		t.Errorf("发图成功不应再经 TG 发文字版：%v", texts)
-	}
-	if got := paidRemindCount(t, pool, `SELECT count(*) FROM station_messages`); got != 4 {
-		t.Errorf("站内消息 = %d, want 4（站内渠道不受影响）", got)
 	}
 	// 每张图 caption 含提醒文案＋续费入口，按钮含 /wallet。
 	cap.mu.Lock()
@@ -372,7 +357,7 @@ func TestPaidRemindRunSendsPhotosForAllKinds(t *testing.T) {
 // ---- 发图失败回落文字版，提醒仍发出（去重记录保留） ----
 
 func TestPaidRemindRunPhotoFailureFallsBack(t *testing.T) {
-	pool := paidRemindPool(t, true)
+	pool := paidRemindPool(t)
 	ctx := context.Background()
 	cap := &paidRemindCapture{failMethods: map[string]bool{"sendPhoto": true}}
 	s := paidRemindServer(t, pool, cap)
@@ -402,7 +387,7 @@ func TestPaidRemindRunPhotoFailureFallsBack(t *testing.T) {
 // ---- 全渠道失败 → 撤回提醒记录，下轮可重试 ----
 
 func TestPaidRemindRunAllFailRetractsAndRetries(t *testing.T) {
-	pool := paidRemindPool(t, false) // 无 station_messages：in_app 失败
+	pool := paidRemindPool(t)
 	ctx := context.Background()
 	cap := &paidRemindCapture{failMethods: map[string]bool{"sendPhoto": true, "sendMessage": true}}
 	s := paidRemindServer(t, pool, cap)
@@ -417,14 +402,7 @@ func TestPaidRemindRunAllFailRetractsAndRetries(t *testing.T) {
 	if got := paidRemindCount(t, pool, `SELECT count(*) FROM subscription_reminders`); got != 0 {
 		t.Errorf("全渠道失败后 subscription_reminders = %d, want 0（已撤回）", got)
 	}
-	// 修好两路再跑：下轮可重试并发出。
-	if _, err := pool.Exec(ctx, `
-		CREATE TABLE station_messages (
-			id bigserial PRIMARY KEY, from_user_id bigint, to_user_id bigint,
-			title text, content text, message_type text, related_id bigint,
-			is_read boolean NOT NULL DEFAULT false, created_at timestamp)`); err != nil {
-		t.Fatalf("create station_messages: %v", err)
-	}
+	// 修好 Telegram 再跑：下轮可重试并发出。
 	cap.failMethods = nil
 	_, reminded, _ = s.runExpiryReminders(ctx, false)
 	if reminded != 1 {
@@ -441,7 +419,7 @@ func TestPaidRemindRunAllFailRetractsAndRetries(t *testing.T) {
 // ---- 卡开关关 → 纯文字（走原有 notify TG 路径，不带图） ----
 
 func TestPaidRemindRunCardDisabledSendsPlainText(t *testing.T) {
-	pool := paidRemindPool(t, true)
+	pool := paidRemindPool(t)
 	ctx := context.Background()
 	cap := &paidRemindCapture{}
 	s := paidRemindServer(t, pool, cap)
@@ -467,10 +445,10 @@ func TestPaidRemindRunCardDisabledSendsPlainText(t *testing.T) {
 	}
 }
 
-// ---- tg_notify_expiry 关 → TG 静默，站内照发 ----
+// ---- tg_notify_expiry 关 → 无可用渠道，跳过（不再写站内信） ----
 
-func TestPaidRemindRunExpiryOptOutSilencesTG(t *testing.T) {
-	pool := paidRemindPool(t, true)
+func TestPaidRemindRunExpiryOptOutSkips(t *testing.T) {
+	pool := paidRemindPool(t)
 	ctx := context.Background()
 	cap := &paidRemindCapture{}
 	s := paidRemindServer(t, pool, cap)
@@ -480,21 +458,21 @@ func TestPaidRemindRunExpiryOptOutSilencesTG(t *testing.T) {
 	paidRemindSeedUser(t, pool, 1, 930501, "夏夜", &off)
 	paidRemindSeedSub(t, pool, 1, 1, time.Now().AddDate(0, 0, 3))
 	_, reminded, _ := s.runExpiryReminders(ctx, false)
-	if reminded != 1 {
-		t.Fatalf("开关关时 reminded = %d, want 1（站内渠道仍算发出）", reminded)
+	if reminded != 0 {
+		t.Fatalf("tg_notify_expiry 关时 reminded = %d, want 0（站内信通道已退役，无可用渠道）", reminded)
 	}
 	if got := len(cap.methods()); got != 0 {
 		t.Errorf("tg_notify_expiry 关时 TG 调用 = %d, want 0；methods=%v", got, cap.methods())
 	}
-	if got := paidRemindCount(t, pool, `SELECT count(*) FROM station_messages`); got != 1 {
-		t.Errorf("站内消息 = %d, want 1", got)
+	if got := paidRemindCount(t, pool, `SELECT count(*) FROM subscription_reminders`); got != 0 {
+		t.Errorf("跳过不应占去重记录：subscription_reminders = %d, want 0", got)
 	}
 }
 
 // ---- 总开关关 → 不带图，走原有 notify 文字路径 ----
 
 func TestPaidRemindRunBotDisabledFallsBackToNotifyText(t *testing.T) {
-	pool := paidRemindPool(t, true)
+	pool := paidRemindPool(t)
 	ctx := context.Background()
 	cap := &paidRemindCapture{}
 	s := paidRemindServer(t, pool, cap)

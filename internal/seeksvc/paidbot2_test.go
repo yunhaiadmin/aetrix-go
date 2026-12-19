@@ -4,6 +4,7 @@ package seeksvc
 //
 // 先红后绿：旧实现只传 ["in_app"]，本测试断言 tg_notify_seek
 // 为真的用户应收到 "telegram" 通道（biz 接线据此发求片状态卡）。
+// 2026-12-19：in_app 退役后，偏好关的用户 channels 为空（不再含 in_app）。
 // DB 测试走 MB_TEST_DATABASE_URL 门控。
 
 import (

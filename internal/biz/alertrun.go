@@ -240,8 +240,16 @@ func (s *Server) dispatchAlert(ctx context.Context, rule *alertRuleRow, title, m
 			}
 		}
 	}
+	// 剔除已退役的 in_app（站内信已下线），只派发实际在用的渠道。
+	kept := channels[:0]
+	for _, c := range channels {
+		if !notify.RetiredChannel(c) {
+			kept = append(kept, c)
+		}
+	}
+	channels = kept
 	if len(channels) == 0 {
-		channels = []string{"in_app"}
+		channels = []string{"telegram"}
 	}
 	recipients := s.alertRecipients(ctx, rule)
 	if len(recipients) == 0 {

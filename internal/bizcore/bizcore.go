@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -74,9 +73,13 @@ func New(pool *pgxpool.Pool, log *slog.Logger, pluginID string) *Facade {
 	return f
 }
 
-// ForPlugin 派生按插件绑定的门面（能力转调无状态，共享连接池）。
+// ForPlugin 派生按插件绑定的门面（能力转调无状态，共享连接池；
+// 宿主注入的回调一并带过去，否则插件侧拿不到真实通知渠道）。
 func (f *Facade) ForPlugin(pluginID string) *Facade {
-	return New(f.pool, f.log, pluginID)
+	out := New(f.pool, f.log, pluginID)
+	out.Notify.StaffFn = f.Notify.StaffFn
+	out.Governance.Notify = f.Governance.Notify
+	return out
 }
 
 // Pool 暴露连接池（宿主装配用；插件代码不许直接取——只许走门面
@@ -137,80 +140,26 @@ func (c *UsersCap) Brief(ctx context.Context, q Querier, userIDs []int64) (map[i
 
 // ---------------- notify ----------------
 
-// NotifyCap notify 子门面。
-type NotifyCap struct{ f *Facade }
+// StaffFn 是组合根注入的管理员通知实现（实际在用的渠道，如 Telegram
+// 私聊）；in_app 站内信通道已于 2026-12-19 退役，不再直接写
+// station_messages。未注入时只记日志跳过。
+type StaffFn func(ctx context.Context, title, content, messageType string, relatedID *int64) int
 
-// Staff 通知全部启用中的管理员（站内消息落库 + 提交），返回人数
-// （对齐 notifications.notify_staff_users 的落库部分；WebSocket
-// 实时推送不在 DB 可见面内，Go 侧无对应通道时仅落库）。
-func (c *NotifyCap) Staff(ctx context.Context, title, content, messageType string, relatedID *int64) (int, error) {
-	tx, err := c.f.pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx,
-		`SELECT id FROM web_users WHERE is_staff = true AND is_active = true`)
-	if err != nil {
-		return 0, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	now := nowWall()
-	for _, id := range ids {
-		_, err = tx.Exec(ctx,
-			`INSERT INTO station_messages (from_user_id, to_user_id, title, content, message_type, related_id, is_read, created_at)
-			 VALUES (NULL, $1, $2, $3, $4, $5, false, $6)`,
-			id, title, content, messageType, relatedID, now)
-		if err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	return len(ids), nil
+// NotifyCap notify 子门面。
+type NotifyCap struct {
+	f       *Facade
+	StaffFn StaffFn
 }
 
-// UserEvent 管理事件通知用户（对齐 notify_admin_event_quiet 的落库
-// 部分：message_type = event_type 首段；in_app 通道落一条站内信）。
-// 通知是 best-effort：失败只记日志回 false，永不抛。
-func (c *NotifyCap) UserEvent(ctx context.Context, eventType string, userID int64, title, content string, relatedID, fromAdminID *int64) bool {
-	messageType := eventType
-	if i := strings.Index(eventType, "."); i >= 0 {
-		messageType = eventType[:i]
+// Staff 通知全部启用中的管理员，返回成功送达人数。best-effort：
+// 渠道未配置/未接线时记日志跳过，不返回错误（调用方多按「失败只记
+// 日志」口径处理）。
+func (c *NotifyCap) Staff(ctx context.Context, title, content, messageType string, relatedID *int64) (int, error) {
+	if c.StaffFn == nil {
+		c.f.log.Warn("管理员通知未接线，跳过", "title", title)
+		return 0, nil
 	}
-	err := func() error {
-		tx, err := c.f.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		_, err = tx.Exec(ctx,
-			`INSERT INTO station_messages (from_user_id, to_user_id, title, content, message_type, related_id, is_read, created_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, false, $7)`,
-			fromAdminID, userID, title, content, messageType, relatedID, nowWall())
-		if err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}()
-	if err != nil {
-		c.f.log.Warn("管理事件通知发送失败", "event", eventType, "error", err)
-		return false
-	}
-	return true
+	return c.StaffFn(ctx, title, content, messageType, relatedID), nil
 }
 
 // ---------------- mp_manual ----------------
