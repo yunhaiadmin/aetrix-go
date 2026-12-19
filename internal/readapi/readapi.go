@@ -84,6 +84,9 @@ type Server struct {
 	// msShadowStatsReady 标记对拍聚合表已建（懒建一次，
 	// 发版重建不抹样本，见 items_projection_shadow.go）。
 	msShadowStatsReady atomic.Bool
+	// msShadowPureNext 是合成 pure 对拍下一次允许时刻
+	// （UnixNano，见 items_projection_shadow.go 定向采样）。
+	msShadowPureNext atomic.Int64
 	// 繁简转换（OpenCC 口径，internal/zhconv 内嵌映射表；
 	// 原 gocc 装配/失败恒等的退化路径已随依赖剥离删除）。
 	toSimplified  func(string) string
