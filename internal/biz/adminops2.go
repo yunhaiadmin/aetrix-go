@@ -505,7 +505,7 @@ func (s *Server) hAdminLoginLogsPurge(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "days", kind: kindInt, optional: true},
+		{Name: "days", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return
@@ -848,7 +848,7 @@ func (s *Server) hAdminShareGuardPurge(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "days", kind: kindInt, optional: true},
+		{Name: "days", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return

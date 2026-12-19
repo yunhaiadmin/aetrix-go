@@ -635,7 +635,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
 		reqStrField("kind"),
-		{name: "item_id", kind: kindInt, optional: true},
+		{Name: "item_id", Kind: KindInt, Optional: true},
 		defStrField("payment_method", "alipay", 0, -1),
 		defStrField("coupon_code", "", 0, -1),
 		intField("months", 0, true),

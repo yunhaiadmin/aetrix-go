@@ -708,7 +708,7 @@ func (s *Server) hTransferVariantTransfer(w http.ResponseWriter, r *http.Request
 			return
 		}
 		fields, ok := validateFields(w, obj, []fieldSpec{
-			{name: "force", kind: kindBool, optional: true, hasDef: true, def: false},
+			{Name: "force", Kind: KindBool, Optional: true, HasDef: true, Def: false},
 		})
 		if !ok {
 			return

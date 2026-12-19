@@ -90,7 +90,7 @@ func (s *Server) hUserGovReportCreate(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "target_id", kind: kindInt},
+		{Name: "target_id", Kind: KindInt},
 		reqStrField("reason"), optStrField("detail", -1),
 	})
 	if !ok2 {
@@ -374,7 +374,7 @@ func (s *Server) hAdminGovSuspensionCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "user_id", kind: kindInt},
+		{Name: "user_id", Kind: KindInt},
 		intField("days", 30, true),
 		optStrField("note", -1),
 	})
@@ -609,9 +609,9 @@ func (s *Server) hAdminGovFreeze(w http.ResponseWriter, r *http.Request, _ map[s
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "user_id", kind: kindInt},
+		{Name: "user_id", Kind: KindInt},
 		reqStrField("reason"),
-		{name: "days", kind: kindInt, optional: true, hasDef: true, def: nil},
+		{Name: "days", Kind: KindInt, Optional: true, HasDef: true, Def: nil},
 	})
 	if !ok2 {
 		return
@@ -688,7 +688,7 @@ func (s *Server) hAdminGovFreezeRelease(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "user_id", kind: kindInt},
+		{Name: "user_id", Kind: KindInt},
 	})
 	if !ok2 {
 		return

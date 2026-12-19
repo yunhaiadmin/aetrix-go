@@ -1396,7 +1396,7 @@ func (s *Server) hUserEmbyUnlockView(w http.ResponseWriter, r *http.Request, _ m
 		return
 	}
 	vals, ok := validateFields(w, body, []fieldSpec{
-		{name: "realm_id", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
+		{Name: "realm_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
 	})
 	if !ok {
 		return

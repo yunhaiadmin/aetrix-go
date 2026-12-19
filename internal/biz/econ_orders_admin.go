@@ -171,7 +171,7 @@ func (s *Server) hAdminWalletAdjust(w http.ResponseWriter, r *http.Request, _ ma
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "user_id", kind: kindInt},
+		{Name: "user_id", Kind: KindInt},
 		strField("amount", 1, 32),
 		strField("reason", 1, 255),
 	})
@@ -886,14 +886,14 @@ func parsePlanUpsert(w http.ResponseWriter, r *http.Request) (*planUpsertInput, 
 	fields, ok := validateFields(w, body, []fieldSpec{
 		strField("name", 1, 100),
 		optStrField("description", -1),
-		{name: "price", kind: kindAny},
-		{name: "duration_days", kind: kindInt},
-		{name: "features", kind: kindAny, optional: true},
+		{Name: "price", Kind: KindAny},
+		{Name: "duration_days", Kind: KindInt},
+		{Name: "features", Kind: KindAny, Optional: true},
 		boolField("is_active", true),
 		boolField("is_popular", false),
 		intField("sort_order", 0, true),
-		{name: "realm_id", kind: kindInt, optional: true},
-		{name: "entitlements", kind: kindAny, optional: true},
+		{Name: "realm_id", Kind: KindInt, Optional: true},
+		{Name: "entitlements", Kind: KindAny, Optional: true},
 	})
 	if !ok {
 		return nil, false
@@ -1157,9 +1157,9 @@ func (s *Server) hAdminGrantSubscription(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "plan_id", kind: kindInt},
-		{name: "duration_days", kind: kindInt},
-		{name: "realm_id", kind: kindInt, optional: true},
+		{Name: "plan_id", Kind: KindInt},
+		{Name: "duration_days", Kind: KindInt},
+		{Name: "realm_id", Kind: KindInt, Optional: true},
 	})
 	if !ok {
 		return
@@ -1242,7 +1242,7 @@ func (s *Server) hAdminExtendSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "days", kind: kindInt},
+		{Name: "days", Kind: KindInt},
 	})
 	if !ok {
 		return

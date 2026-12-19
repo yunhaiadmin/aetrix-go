@@ -538,7 +538,7 @@ func (s *Server) hAdminCouponSettingsPut(w http.ResponseWriter, r *http.Request,
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
 		optBoolField("enabled"),
-		{name: "reserve_hours", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
+		{Name: "reserve_hours", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
 	})
 	if !ok {
 		return

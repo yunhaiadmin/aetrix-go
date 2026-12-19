@@ -577,11 +577,11 @@ func (s *Server) hFillConfigGet(w http.ResponseWriter, r *http.Request, _ map[st
 // fillConfigSpecs MpFillConfigRequest 的字段表（声明序即 values 序）。
 func fillConfigSpecs() []fieldSpec {
 	return []fieldSpec{
-		{name: "mp_download_base", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "mp_download_token", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "mp_episode_fill_enabled", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "mp_episode_fill_daily_cap", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "mp_episode_fill_cooldown_hours", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
+		{Name: "mp_download_base", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "mp_download_token", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "mp_episode_fill_enabled", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "mp_episode_fill_daily_cap", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "mp_episode_fill_cooldown_hours", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
 	}
 }
 
@@ -601,8 +601,8 @@ func (s *Server) hFillConfigPut(w http.ResponseWriter, r *http.Request, _ map[st
 	}
 	values := seeksvc.NewObj()
 	for _, spec := range specs {
-		if _, present := body.Vals[spec.name]; present {
-			values.Set(spec.name, vals[spec.name])
+		if _, present := body.Vals[spec.Name]; present {
+			values.Set(spec.Name, vals[spec.Name])
 		}
 	}
 	out, herr := s.seekHandlers().FillConfigPut(r.Context(), seekAdminRef(admin), values, clientIP(r))

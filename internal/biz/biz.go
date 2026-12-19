@@ -12,15 +12,21 @@
 // 调用点经同义类型别名与薄封装过渡（别名是同一个类型，不存在两套
 // 实现），新代码直接 import 子包。
 //
-//	internal/biz/pyjson    Python 形状的 JSON：保序对象、数字字面保真、
-//	                       CPython 兼容解析（叶子包）
-//	internal/biz/errlex    错误文本 → 人话解释（error_lexicon 全表）
-//	internal/biz/webauthn  WebAuthn 凭据校验（py_webauthn 3.0.1 移植）
-//	internal/biz/geoip     IP 归属地（geoip.py 移植，Config 接口注入）
+//	internal/biz/pyjson       Python 形状的 JSON：保序对象、数字字面保真、
+//	                          CPython 兼容解析（叶子包）
+//	internal/biz/errlex       错误文本 → 人话解释（error_lexicon 全表）
+//	internal/biz/webauthn     WebAuthn 凭据校验（py_webauthn 3.0.1 移植）
+//	internal/biz/geoip        IP 归属地（geoip.py 移植，Config 接口注入）
+//	internal/biz/pyvalidate   pydantic v2 / FastAPI 请求校验器（422 形状唯一实现）
+//	internal/biz/watchtogether 一起看房间引擎（房间状态 / 存储 / 同步协议）
+//	internal/biz/acctsec      账号安全域（TOTP / Passkey / 平台 API Key / 重验证令牌）
+//	internal/biz/ledgershadow 账本影子比对管线（差分与脱敏）
 //
-// 待办：census_*/econ*/accessguard 等端点簇仍是 Server 方法集，拆出
-// 需要先把 Server 收敛成一个显式接口（config/DB/日志/响应写入），属
-// 后续独立改造，不在本次范围。
+// 领域子包对宿主（连接池 / 日志 / 密钥 / 当前用户等）一律用显式
+// Deps 结构 + 回调注入（见 watchtogether.Deps / acctsec.Deps），子包
+// 不 import biz；biz 侧只留路由挂载、历史方法名的薄转发与兼容别名。
+// 待办：census_*/econ*/accessguard 等端点簇仍是 Server 方法集，按同
+// 一模式逐个收编。
 package biz
 
 import (
@@ -36,6 +42,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/acctsec"
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/watchtogether"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
@@ -93,11 +101,14 @@ type Server struct {
 	// 单例，与 Python 模块级单例同形态）。
 	wsOnce sync.Once
 	wsMgr  *connManager
-	wtHub  *watchTogetherHub
+	wtHub  *watchtogether.Hub
 
 	// topupOrderFlight 合并充值下单的同键并发创建（批 10 第 6 项）：
 	// 同一用户同一 idempotency_key 的两次并发请求只执行一次创建，
 	// 后到的共享首个结果。零值可用。
+	// acctsec 是账号安全域（TOTP / Passkey / 平台 API Key / 重验证令牌）。
+	acctsec *acctsec.Service
+
 	topupOrderFlight singleflight.Group
 
 	// topupBonusColsOK/Mu：赠金快照列懒建状态（ensureTopupBonusColumns）。
@@ -132,6 +143,27 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 		RevokedJTI: s.revokedJTI,
 		RevokedFam: s.revokedFam,
 	}
+	s.acctsec = acctsec.New(acctsec.Deps{
+		Pool:    pool,
+		Log:     log,
+		Secret:  s.secret,
+		Limiter: s.limiter,
+		CurrentUser: func(ctx context.Context, r *http.Request) (*acctsec.User, *httpx.HTTPError) {
+			u, herr := s.currentFullUser(ctx, r)
+			if herr != nil {
+				return nil, herr
+			}
+			return toAcctsecUser(u), nil
+		},
+		UserByID: func(ctx context.Context, id int64) (*acctsec.User, error) {
+			u, err := s.fullUserByID(ctx, s.pool, id)
+			if err != nil || u == nil {
+				return nil, err
+			}
+			return toAcctsecUser(u), nil
+		},
+		JWTDecode: s.jwtDecode,
+	})
 	s.cfg = bizcfg.New(pool)
 	s.core = bizcore.New(pool, log, "")
 	s.registry = plugins.NewRegistry(pool, builtin.Entries)
@@ -339,23 +371,23 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"POST"}, "/api/auth/password-reset/confirm", s.hPasswordResetConfirm)
 
 	// A3 账号安全面 + platform API key 自验面。
-	r.Handle([]string{"GET"}, "/api/user/security/overview", s.hSecurityOverview)
-	r.Handle([]string{"POST"}, "/api/user/security/totp/setup", s.hTOTPSetup)
-	r.Handle([]string{"POST"}, "/api/user/security/totp/enable", s.hTOTPEnable)
-	r.Handle([]string{"POST"}, "/api/user/security/totp/disable", s.hTOTPDisable)
-	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/options", s.hPasskeyRegisterOptions)
-	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/verify", s.hPasskeyRegisterVerify)
-	r.Handle([]string{"POST"}, "/api/user/security/reauth/passkey/options", s.hReauthPasskeyOptions)
-	r.Handle([]string{"POST"}, "/api/user/security/reauth/passkey/verify", s.hReauthPasskeyVerify)
-	r.Handle([]string{"DELETE"}, "/api/user/security/passkeys/{passkey_id}", s.hPasskeyDelete)
-	r.Handle([]string{"POST"}, "/api/user/security/api-keys", s.hAPIKeyCreate)
-	r.Handle([]string{"GET"}, "/api/user/security/api-keys", s.hAPIKeyList)
-	r.Handle([]string{"DELETE"}, "/api/user/security/api-keys/{key_row_id}", s.hAPIKeyRevoke)
+	r.Handle([]string{"GET"}, "/api/user/security/overview", s.acctsec.HandleSecurityOverview)
+	r.Handle([]string{"POST"}, "/api/user/security/totp/setup", s.acctsec.HandleTOTPSetup)
+	r.Handle([]string{"POST"}, "/api/user/security/totp/enable", s.acctsec.HandleTOTPEnable)
+	r.Handle([]string{"POST"}, "/api/user/security/totp/disable", s.acctsec.HandleTOTPDisable)
+	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/options", s.acctsec.HandlePasskeyRegisterOptions)
+	r.Handle([]string{"POST"}, "/api/user/security/passkeys/register/verify", s.acctsec.HandlePasskeyRegisterVerify)
+	r.Handle([]string{"POST"}, "/api/user/security/reauth/passkey/options", s.acctsec.HandleReauthPasskeyOptions)
+	r.Handle([]string{"POST"}, "/api/user/security/reauth/passkey/verify", s.acctsec.HandleReauthPasskeyVerify)
+	r.Handle([]string{"DELETE"}, "/api/user/security/passkeys/{passkey_id}", s.acctsec.HandlePasskeyDelete)
+	r.Handle([]string{"POST"}, "/api/user/security/api-keys", s.acctsec.HandleAPIKeyCreate)
+	r.Handle([]string{"GET"}, "/api/user/security/api-keys", s.acctsec.HandleAPIKeyList)
+	r.Handle([]string{"DELETE"}, "/api/user/security/api-keys/{key_row_id}", s.acctsec.HandleAPIKeyRevoke)
 	r.Handle([]string{"GET"}, "/api/user/security/sessions", s.hSessionsList)
 	r.Handle([]string{"POST"}, "/api/user/security/sessions/{session_id}/lock", s.hSessionLock)
 	r.Handle([]string{"PATCH"}, "/api/user/security/sessions/{session_id}", s.hSessionRename)
 	r.Handle([]string{"DELETE"}, "/api/user/security/sessions/{session_id}", s.hSessionRevoke)
-	r.Handle([]string{"GET"}, "/api/platform/me", s.hPlatformMe)
+	r.Handle([]string{"GET"}, "/api/platform/me", s.acctsec.HandlePlatformMe)
 
 	// A8 子账号 + A7 TG 绑定 + G2 设备/网络 + G10 偏好。
 	r.Handle([]string{"GET"}, "/api/user/sub-accounts", s.handleGetSubAccounts)

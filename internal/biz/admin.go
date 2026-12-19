@@ -117,16 +117,6 @@ var errPluginNotFound = errors.New("插件不存在")
 
 // ---- 422 校验错误（FastAPI Body 口径） ----
 
-// validationError 是单字段的 writeFieldErrors（批 13b 合一，
-// 字节形状不变：ctx 单键 {"error": ...}）。
-func validationError(w http.ResponseWriter, typ string, loc []any, msg string, input any, ctxErr string) {
-	fe := fieldError{typ: typ, loc: loc, msg: msg, input: input}
-	if ctxErr != "" {
-		fe.ctx = map[string]any{"error": ctxErr}
-	}
-	writeFieldErrors(w, []fieldError{fe})
-}
-
 // parseDictBody 解析 dict 型 Body 端点请求体（config / purge-data）：
 // 空体 missing、坏 JSON json_invalid、非 dict dict_type，均回 422
 // 并返回 ok=false（响应已写）。成功回保序键值对（值转 plugins 域

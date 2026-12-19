@@ -318,7 +318,7 @@ func (s *Server) hTrafficBuyBalance(w http.ResponseWriter, r *http.Request, _ ma
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "gb", kind: kindInt},
+		{Name: "gb", Kind: KindInt},
 		strField("idempotency_key", 1, 64),
 	})
 	if !ok {
