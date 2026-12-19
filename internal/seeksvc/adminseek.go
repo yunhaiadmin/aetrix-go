@@ -316,9 +316,10 @@ func (s *Service) NotifySeekReviewed(ctx context.Context, adminID int64, info *r
 	if note != "" {
 		content += fmt.Sprintf("\n备注：%s", note)
 	}
-	channels := []string{"in_app"}
+	// 站内信 in_app 已退役：channels 只用来判断是否走 Telegram 状态卡。
+	channels := []string{}
 	if s.tgAllowed(ctx, s.deps.Pool, info.UserID) {
-		channels = []string{"in_app", "telegram"}
+		channels = []string{"telegram"}
 	}
 	s.deps.NotifyUserEvent(ctx, info.UserID, eventType, title, content, channels, &info.ID, &adminID)
 }
@@ -564,7 +565,7 @@ func (s *Service) MarkInLibrary(ctx context.Context, admin *UserRef, requestID i
 }
 
 // NotifySeekCompleted 对齐 mark 端点的到货通知（请求人 + 附议人，
-// 只 in_app 通道）。
+// 站内信已退役，按各人 tg_notify_seek 走 Telegram 状态卡）。
 func (s *Service) NotifySeekCompleted(ctx context.Context, adminID int64, out *markOutcome) {
 	if s.deps.NotifyUserEvent == nil || out == nil {
 		return
@@ -589,10 +590,10 @@ func (s *Service) NotifySeekCompleted(ctx context.Context, adminID int64, out *m
 	}
 }
 
-// seekChannels 返回某用户的求片通知通道：in_app 恒有，
-// tg_notify_seek 为真时加 telegram。
+// seekChannels 返回某用户的求片通知通道：站内信 in_app 已退役
+// （2026-12-19），只剩 tg_notify_seek 为真时的 telegram。
 func (s *Service) seekChannels(ctx context.Context, userID int64) []string {
-	channels := []string{"in_app"}
+	channels := []string{}
 	if s.tgAllowed(ctx, s.deps.Pool, userID) {
 		channels = append(channels, "telegram")
 	}

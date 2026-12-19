@@ -1,9 +1,13 @@
 // Package notify 是 cedar backend/notifications.py 的 Go 形态
-// （第 6 步 S4）：多渠道通知中枢——站内信 / 邮件（SMTP 与
-// seek.li 二选一）/ Telegram / Webhook 四类渠道 + 聚合发送面 +
-// 管理事件与广播。渠道与发送口径逐字对齐 Python 现行实现；
-// 收件人扇出走有界 goroutine 池（见 fanout.go），单次 Send 内的
-// 渠道顺序与 Python 一致（历史行落库顺序可比）。
+// （第 6 步 S4）：多渠道通知中枢——邮件（SMTP 与 seek.li 二选一）/
+// Telegram / Webhook 三类渠道 + 聚合发送面 + 管理事件。渠道与
+// 发送口径对齐 Python 现行实现。
+//
+// 2026-12-19：站内信 in_app 通道整体退役（用户端站内消息入口早已
+// 下线，station_messages 只有写入没有读取）。本包不再保留 in_app
+// 渠道、未读数/已读/列表查询与 WS 推送；表结构不动，历史行保留。
+// 缺省渠道收敛为 telegram；历史配置里残留的 in_app 视为已退役
+// 渠道直接忽略，不再记 warning。
 package notify
 
 import (
@@ -21,15 +25,6 @@ import (
 
 // Querier 是 dbx.Querier 的别名（批 13a 合一）。
 type Querier = dbx.Querier
-
-// Pusher 是 WebSocket 实时推送面（websocket.manager 的 Go 形态由
-// 组合根注入；nil 时只落库不推送，与 Python 无连接时同结果）。
-type Pusher interface {
-	// SendNotification 对齐 websocket.send_notification。
-	SendNotification(ctx context.Context, userID int64, notificationType, title, message string, data map[string]any)
-	// OnlineUsers 对齐 manager.get_online_users。
-	OnlineUsers(ctx context.Context) []int64
-}
 
 // nowWall 本地墙钟 naive 值（与 Python datetime.now() 同形态：
 // 取进程本地时间的年月日时分秒，存入无时区列）。
@@ -53,7 +48,6 @@ type Service struct {
 	Pool *pgxpool.Pool
 	Cfg  *bizcfg.Reader
 	Log  *slog.Logger
-	Push Pusher
 
 	// SeekLiBase / TGBase 是出站 API 根（对拍可覆盖到本地桩；
 	// 缺省为 Python 常量原值）。
@@ -63,7 +57,6 @@ type Service struct {
 	mu       sync.Mutex
 	channels map[string]channel
 	loaded   bool
-	fanout   *fanoutPool
 }
 
 // NewService 构造服务（渠道按 Python 口径在首次使用时从
@@ -78,7 +71,6 @@ func NewService(pool *pgxpool.Pool, cfg *bizcfg.Reader, log *slog.Logger) *Servi
 		Log:        log,
 		SeekLiBase: "https://seek.li/openapi/v1",
 		TGBase:     "https://api.telegram.org",
-		fanout:     newFanoutPool(8),
 	}
 }
 
@@ -103,12 +95,12 @@ type sendOpts struct {
 	data        map[string]any
 }
 
-// ReloadChannels 对齐 reload_channels：站内信保留，其余按最新
-// 配置重建。
+// ReloadChannels 对齐 reload_channels：按最新配置重建渠道表
+// （in_app 已退役，不在此登记）。
 func (s *Service) ReloadChannels(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.channels = map[string]channel{"in_app": inAppChannel{}}
+	s.channels = map[string]channel{}
 	s.loadChannelsLocked(ctx)
 	s.loaded = true
 }
@@ -117,12 +109,17 @@ func (s *Service) channelsNow(ctx context.Context) map[string]channel {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.loaded {
-		s.channels = map[string]channel{"in_app": inAppChannel{}}
+		s.channels = map[string]channel{}
 		s.loadChannelsLocked(ctx)
 		s.loaded = true
 	}
 	return s.channels
 }
+
+// RetiredChannel 报告渠道名是否为已退役渠道。in_app（站内信）随
+// 用户端收件箱下线于 2026-12-19 退役：存量配置/规则里的这个名字
+// 由调用方剔除，Send 也不为它记 warning。
+func RetiredChannel(name string) bool { return name == "in_app" }
 
 // ChannelNames 当前已加载渠道名（new_media_notify 的渠道有效性
 // 过滤用）。
@@ -318,7 +315,8 @@ type SendOptions struct {
 }
 
 // Send 对齐 NotificationService.send：channels 为 nil 时默认
-// ["in_app"]；未知渠道记 warning 并回 false；返回 {渠道: 成功}。
+// ["telegram"]（实际在用的用户触达渠道）；已退役的 in_app 直接
+// 忽略；未知渠道记 warning 并回 false；返回 {渠道: 成功}。
 // SendRichToChat 直调 TelegramChannel.send_rich（chat_id 形态，
 // 与 Python 渠道级方法同面）：渠道未配置回
 // (false, "Telegram 通知未配置")。
@@ -353,7 +351,7 @@ func (s *Service) DeliverEmail(ctx context.Context, to, title, content string) (
 func (s *Service) Send(ctx context.Context, userID int64, title, content string, o SendOptions) map[string]bool {
 	channels := o.Channels
 	if channels == nil {
-		channels = []string{"in_app"}
+		channels = []string{"telegram"}
 	}
 	messageType := o.MessageType
 	if messageType == "" {
@@ -362,6 +360,9 @@ func (s *Service) Send(ctx context.Context, userID int64, title, content string,
 	loaded := s.channelsNow(ctx)
 	results := map[string]bool{}
 	for _, name := range channels {
+		if RetiredChannel(name) {
+			continue
+		}
 		ch, ok := loaded[name]
 		if !ok {
 			s.log().Warn("通知渠道不存在", "channel", name)
@@ -379,109 +380,19 @@ func (s *Service) Send(ctx context.Context, userID int64, title, content string,
 	return results
 }
 
-// GetUnreadCount 对齐 get_unread_count。
-func (s *Service) GetUnreadCount(ctx context.Context, userID int64) int64 {
-	var n int64
-	err := s.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM station_messages
-		 WHERE to_user_id = $1 AND is_read = false`, userID).Scan(&n)
-	if err != nil {
-		return 0
-	}
-	return n
-}
-
-// MarkAsRead 对齐 mark_as_read：置已读 + 回推未读数。
-func (s *Service) MarkAsRead(ctx context.Context, messageID, userID int64) bool {
-	now := nowWall()
-	tag, err := s.Pool.Exec(ctx,
-		`UPDATE station_messages SET is_read = true, read_at = $3
-		 WHERE id = $1 AND to_user_id = $2`, messageID, userID, now)
-	if err != nil || tag.RowsAffected() == 0 {
-		return false
-	}
-	if s.Push != nil {
-		unread := s.GetUnreadCount(ctx, userID)
-		s.Push.SendNotification(ctx, userID, "station.unread_count", "", "",
-			map[string]any{"unread_count": unread})
-	}
-	return true
-}
-
-// MarkAllAsRead 对齐 user.py mark_all_read 的批量 UPDATE：
-// 该用户全部未读置已读（read_at 同批时刻）+ 回推未读数 0。
-// Python 侧 UPDATE 出错即 500、无静默吞错的本意；此处保持
-// 「执行后无条件回推」的形态，错误只记日志（与本服务其余
-// 写路径的 best-effort 口径一致）。
-func (s *Service) MarkAllAsRead(ctx context.Context, userID int64) {
-	now := nowWall()
-	if _, err := s.Pool.Exec(ctx,
-		`UPDATE station_messages SET is_read = true, read_at = $2
-		 WHERE to_user_id = $1 AND is_read = false`, userID, now); err != nil {
-		s.log().Warn("mark all as read failed", "user_id", userID, "error", err)
-	}
-	if s.Push != nil {
-		s.Push.SendNotification(ctx, userID, "station.unread_count", "", "",
-			map[string]any{"unread_count": int64(0)})
-	}
-}
-
-// StationMessage 是 station_messages 行（get_messages 返回形态）。
-type StationMessage struct {
-	ID          int64
-	FromUserID  *int64
-	ToUserID    int64
-	Title       string
-	Content     string
-	MessageType string
-	RelatedID   *int64
-	IsRead      bool
-	ReadAt      *time.Time
-	CreatedAt   time.Time
-}
-
-// GetMessages 对齐 get_messages（created_at desc，limit 缺省 50）。
-func (s *Service) GetMessages(ctx context.Context, userID int64, limit int, unreadOnly bool) []StationMessage {
-	if limit <= 0 {
-		limit = 50
-	}
-	sql := `SELECT id, from_user_id, to_user_id, title, content,
-		message_type, related_id, is_read, read_at, created_at
-		FROM station_messages WHERE to_user_id = $1`
-	if unreadOnly {
-		sql += ` AND is_read = false`
-	}
-	sql += ` ORDER BY created_at DESC LIMIT $2`
-	rows, err := s.Pool.Query(ctx, sql, userID, limit)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []StationMessage
-	for rows.Next() {
-		var m StationMessage
-		// message_type/is_read/created_at 可空口径：指针中转扫，
-		// NULL 分别按空串/false/零值时间落值（R7 硬化）。
-		var msgType *string
-		var isRead *bool
-		var createdAt *time.Time
-		if err := rows.Scan(&m.ID, &m.FromUserID, &m.ToUserID, &m.Title,
-			&m.Content, &msgType, &m.RelatedID, &isRead,
-			&m.ReadAt, &createdAt); err != nil {
-			continue
-		}
-		if msgType != nil {
-			m.MessageType = *msgType
-		}
-		if isRead != nil {
-			m.IsRead = *isRead
-		}
-		if createdAt != nil {
-			m.CreatedAt = *createdAt
-		}
-		out = append(out, m)
-	}
-	return out
+// GoAsync 以脱离请求取消的上下文后台派发一次 Send（best-effort）。
+// 用于把原本同步落站内信、现改走外部 HTTP 渠道（Telegram 等）的通知
+// 移出请求关键路径，避免外部接口超时拖慢登录/支付回调等前台请求。
+func (s *Service) GoAsync(ctx context.Context, userID int64, title, content string, o SendOptions) {
+	bctx := context.WithoutCancel(ctx)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.log().Warn("异步通知发送异常", "user_id", userID, "panic", r)
+			}
+		}()
+		s.Send(bctx, userID, title, content, o)
+	}()
 }
 
 // recordHistory 写一条 notification_history（各渠道共用；

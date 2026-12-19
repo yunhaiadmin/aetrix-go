@@ -73,13 +73,9 @@ type AuditFunc func(ctx context.Context, q Querier, adminID int64, action, targe
 // session 透传、失败不抛）。
 type PublishFunc func(ctx context.Context, q Querier, eventType string, payload map[string]any) int
 
-// NotifyStaffFunc 站内信通知全部启用中的管理员（对齐
-// notifications.notify_staff_users 的落库部分；best-effort）。
-type NotifyStaffFunc func(ctx context.Context, title, content, messageType string, relatedID *int64)
-
-// NotifyUserEventFunc 定向通知单个用户（对齐
-// notifications.notify_admin_event 的落库部分；channels 只影响 TG
-// 通道，落库恒为 in_app 一条；best-effort）。
+// NotifyUserEventFunc 定向通知单个用户（best-effort）。站内信 in_app
+// 通道已退役（2026-12-19）：channels 只用来判断是否走 Telegram 渠道
+// （含 "telegram" 时由接线方发送求片状态卡）。
 type NotifyUserEventFunc func(ctx context.Context, userID int64, eventType, title, content string, channels []string, relatedID, fromAdminID *int64)
 
 // Deps 是 seeksvc 的组合根依赖。
@@ -91,7 +87,6 @@ type Deps struct {
 	Secret string // SECRET_KEY（节点签名派生用）
 
 	Publish         PublishFunc
-	NotifyStaff     NotifyStaffFunc
 	NotifyUserEvent NotifyUserEventFunc
 	Audit           AuditFunc
 	TGSender        TGSender

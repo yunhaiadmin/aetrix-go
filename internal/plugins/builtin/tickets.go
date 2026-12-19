@@ -720,7 +720,6 @@ func (m *ticketsModule) hAdminUpdate(ctx context.Context, req *plugins.Request) 
 			return 0, nil, err
 		}
 		var ownerID int64
-		var title, newStatus string
 		err = func() error {
 			tx, err := m.deps.Pool.Begin(ctx)
 			if err != nil {
@@ -731,14 +730,12 @@ func (m *ticketsModule) hAdminUpdate(ctx context.Context, req *plugins.Request) 
 			if err != nil {
 				return err
 			}
-			ownerID, title = t.UserID, t.Title
-			newStatus = t.Status
+			ownerID = t.UserID
 			sets := []string{"updated_at = $2"}
 			args := []any{ticketID, plugins.NowWall()}
 			if statusVal != nil {
 				args = append(args, *statusVal)
 				sets = append(sets, fmt.Sprintf("status = $%d", len(args)))
-				newStatus = *statusVal
 			}
 			if priorityVal != nil {
 				args = append(args, *priorityVal)
@@ -758,12 +755,9 @@ func (m *ticketsModule) hAdminUpdate(ctx context.Context, req *plugins.Request) 
 		if err := m.audit(ctx, adminID, "update_ticket", ticketID, updateData); err != nil {
 			return 0, nil, err
 		}
-		m.ctx.Core.Notify.UserEvent(ctx, "ticket.replied", ownerID,
-			"工单状态已更新",
-			fmt.Sprintf("您的工单「%s」状态已变更为：%s", title, newStatus),
-			&ticketID, &adminID)
-		// 第二批：状态变更后发工单状态卡（覆盖设计稿 §8.1 工单回复「不带图」原口径）。
-		// 工单卡按默认开发送（库里无 tg_notify_ticket 列）；Bot 未接线时跳过。
+		// 站内信 in_app 已退役（2026-12-19）：用户通知只走工单状态卡
+		// （覆盖设计稿 §8.1 工单回复「不带图」原口径）。工单卡按默认开
+		// 发送（库里无 tg_notify_ticket 列）；Bot 未接线时跳过。
 		if m.deps.Bot != nil {
 			_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
 		}
@@ -855,15 +849,8 @@ func (m *ticketsModule) hAdminReply(ctx context.Context, req *plugins.Request) (
 		}
 		req.Host.PublishEvent(ctx, "ticket.replied",
 			map[string]any{"ticket_id": ticketID, "user_id": ownerID, "actor": "admin"}, nil)
-		eventType := "ticket.replied"
-		title := "工单有新回复"
-		if closeTicket {
-			eventType = "ticket.closed"
-			title = "工单已关闭"
-		}
-		m.ctx.Core.Notify.UserEvent(ctx, eventType, ownerID, title, message,
-			&ticketID, &adminID)
-		// 第二批：客服回复／关闭后发工单状态卡（覆盖设计稿 §8.1 原口径）。
+		// 站内信 in_app 已退役（2026-12-19）：客服回复／关闭后只发工单
+		// 状态卡（覆盖设计稿 §8.1 原口径），不再落站内消息。
 		if m.deps.Bot != nil {
 			_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
 		}
@@ -879,7 +866,6 @@ func (m *ticketsModule) hAdminClose(ctx context.Context, req *plugins.Request) (
 			return 0, nil, err
 		}
 		var ownerID int64
-		var title string
 		var closedNow bool
 		err = func() error {
 			tx, err := m.deps.Pool.Begin(ctx)
@@ -888,7 +874,7 @@ func (m *ticketsModule) hAdminClose(ctx context.Context, req *plugins.Request) (
 			}
 			defer tx.Rollback(ctx)
 			var cerr error
-			ownerID, title, closedNow, cerr = m.closeTicketOnce(ctx, tx, ticketID, nil)
+			ownerID, _, closedNow, cerr = m.closeTicketOnce(ctx, tx, ticketID, nil)
 			if cerr != nil {
 				return cerr
 			}
@@ -903,12 +889,8 @@ func (m *ticketsModule) hAdminClose(ctx context.Context, req *plugins.Request) (
 		}
 		// 重复关单只记审计、不再通知用户（状态已是 closed，
 		// 再发「已被管理员关闭」是骚扰且与事实不符）。
+		// 站内信 in_app 已退役（2026-12-19）：关闭后只发工单已关闭卡。
 		if closedNow {
-			m.ctx.Core.Notify.UserEvent(ctx, "ticket.closed", ownerID,
-				"工单已关闭",
-				fmt.Sprintf("您的工单「%s」已被管理员关闭", title),
-				&ticketID, &adminID)
-			// 第二批：关闭后发工单已关闭卡（覆盖设计稿 §8.1 原口径）。
 			if m.deps.Bot != nil {
 				_, _ = m.deps.Bot.SendTicketStatusCard(ctx, ownerID, ticketID)
 			}

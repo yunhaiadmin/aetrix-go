@@ -94,10 +94,10 @@
       </div>
     </section>
 
-    <!-- 通知：TG 私聊偏好（站内信不受影响） -->
+    <!-- 通知：TG 私聊偏好 -->
     <section class="set-group">
       <h2 class="set-gtitle">通知</h2>
-      <p class="set-gsub">只管机器人私聊这一份，站内消息照常发</p>
+      <p class="set-gsub">只管机器人私聊这一份通知</p>
       <div class="set-rows">
         <div class="set-row">
           <span class="set-row-ic" aria-hidden="true"><Bell :size="22" /></span>
@@ -128,7 +128,7 @@
           ></button>
         </div>
       </div>
-      <p class="set-note">求片到货、会员到期、抽奖中奖这三类机器人私聊，可以分别关掉；关掉后站内消息仍会发。</p>
+      <p class="set-note">求片到货、会员到期、抽奖中奖这三类机器人私聊，可以分别关掉；关掉后这类提醒就不再发送。</p>
       <p v-if="notifyError" class="set-errline">
         <span>{{ notifyError }}</span>
         <button type="button" class="set-retry" @click="loadNotifyPrefs">重试</button>
@@ -234,7 +234,7 @@ function onFollowSummary(payload: { visible: boolean }) {
   followGroupVisible.value = payload.visible
 }
 
-// ── TG 私聊通知偏好（只管机器人私聊，站内信不受影响） ──
+// ── TG 私聊通知偏好（只管机器人私聊） ──
 type NotifyPrefKey = 'seek' | 'expiry'
 const notifyPrefs = ref<Record<NotifyPrefKey, boolean>>({
   seek: true, expiry: true,

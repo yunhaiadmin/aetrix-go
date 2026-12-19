@@ -149,35 +149,11 @@ func strOrEmpty(p *string) string {
 	return *p
 }
 
-// notifyStaff 对齐 share_guard._notify_staff：给每位启用中的
-// 管理员写一条站内信（同步落库），返回条数。
+// notifyStaff 对齐 share_guard._notify_staff：告警启用中的管理员。
+// 站内信 in_app 通道已退役（2026-12-19），收敛到实际在用的 Telegram
+// 私聊（notifyStaffTelegram）；标题仍按原口径截到 200 码点。
 func (s *Server) notifyStaff(ctx context.Context, title, content string) int {
-	rows, err := s.pool.Query(ctx,
-		`SELECT id FROM web_users WHERE is_staff IS TRUE AND is_active IS TRUE`)
-	if err != nil {
-		s.log.Warn("share guard staff query failed", "error", err)
-		return 0
-	}
-	defer rows.Close()
-	var staffIDs []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err == nil {
-			staffIDs = append(staffIDs, id)
-		}
-	}
-	rows.Close()
-	title = truncRunes(title, 200)
-	for _, id := range staffIDs {
-		if _, err := s.pool.Exec(ctx,
-			`INSERT INTO station_messages
-				(from_user_id, to_user_id, title, content, message_type, related_id, is_read, created_at)
-			 VALUES (NULL, $1, $2, $3, 'share_guard', NULL, false, $4)`,
-			id, title, content, webauth.NowWall()); err != nil {
-			s.log.Warn("share guard notify insert failed", "staff", id, "error", err)
-		}
-	}
-	return len(staffIDs)
+	return s.notifyStaffTelegram(ctx, truncRunes(title, 200), content, "share_guard", nil)
 }
 
 // disableUserForShareGuard 对齐 share_guard._disable_user：

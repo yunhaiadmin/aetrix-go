@@ -21,36 +21,6 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
 
-// ---------------- InAppChannel（E7 站内信） ----------------
-
-type inAppChannel struct{}
-
-func (inAppChannel) Name() string { return "in_app" }
-
-// Send 对齐 InAppChannel.send：落 station_messages + WS 推送。
-func (inAppChannel) Send(ctx context.Context, s *Service, userID int64, title, content string, o sendOpts) bool {
-	var id int64
-	err := s.Pool.QueryRow(ctx,
-		`INSERT INTO station_messages
-			(from_user_id, to_user_id, title, content, message_type, related_id, is_read, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, false, $7) RETURNING id`,
-		o.fromUserID, userID, title, content, o.messageType, o.relatedID, nowWall()).Scan(&id)
-	if err != nil {
-		s.log().Error("发送站内消息失败", "error", err)
-		return false
-	}
-	if s.Push != nil {
-		s.Push.SendNotification(ctx, userID, "station."+o.messageType, title, content,
-			map[string]any{
-				"message_id":   id,
-				"message_type": o.messageType,
-				"related_id":   o.relatedID,
-			})
-	}
-	s.log().Info("站内消息已发送", "user_id", userID, "title", title)
-	return true
-}
-
 // ---------------- EmailChannel（SMTP） ----------------
 
 // EmailChannel 对齐 notifications.EmailChannel。

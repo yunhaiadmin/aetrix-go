@@ -269,20 +269,39 @@ func (b *Bot) consumeTicketFollowup(ctx context.Context, tgID int64, text string
 		b.log().Warn("工单追问落库失败", "ticket", st.ticketID, "error", err)
 		return true
 	}
-	// 通知管理员（站内信，照 hUserReply 的 Staff() 同款 SQL）。
+	// 通知管理员：站内信 in_app 已退役（2026-12-19），收敛到管理员
+	// 绑定的 Telegram 私聊（与 HTTP 端 Staff() 同口径）。
 	var username string
 	_ = b.Pool.QueryRow(ctx, `SELECT username FROM web_users WHERE id = $1`, st.userID).Scan(&username)
 	detail := text
 	if r := []rune(detail); len(r) > 100 {
 		detail = string(r[:100]) + "…"
 	}
-	_, _ = b.Pool.Exec(ctx,
-		`INSERT INTO station_messages (from_user_id, to_user_id, title, content,
-		      message_type, related_id, is_read, created_at)
-		   SELECT $1, id, '工单有新追问', $2, 'ticket', $3, false, $4
-		     FROM web_users WHERE is_staff = true AND is_active = true`,
-		st.userID, fmt.Sprintf("用户 %s 在工单 #%d 追问：%s", username, st.ticketID, detail),
-		st.ticketID, now)
+	if b.Sender != nil {
+		staffText := fmt.Sprintf("🎫 工单有新追问\n用户 %s 在工单 #%d 追问：%s", username, st.ticketID, detail)
+		if rows, err := b.Pool.Query(ctx,
+			`SELECT telegram_id FROM web_users
+			  WHERE is_staff = true AND is_active = true AND telegram_id IS NOT NULL`); err == nil {
+			var staffChats []int64
+			for rows.Next() {
+				var cid int64
+				if err := rows.Scan(&cid); err == nil {
+					staffChats = append(staffChats, cid)
+				}
+			}
+			rows.Close()
+			// 后台派发，不把 Telegram 外呼超时压进 bot 更新处理循环。
+			if len(staffChats) > 0 {
+				sender := b.Sender
+				bctx := context.WithoutCancel(ctx)
+				go func() {
+					for _, cid := range staffChats {
+						sender.SendMessage(bctx, cid, staffText, nil, nil)
+					}
+				}()
+			}
+		}
+	}
 	// 发更新后的工单卡当作确认。
 	b.SendTicketStatusCard(ctx, st.userID, st.ticketID)
 	return true

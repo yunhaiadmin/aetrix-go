@@ -27,7 +27,10 @@ var alertAllEvents = []string{
 	"sa_quota_low", "scan_failed", "api_error_high",
 }
 
-var alertAllowedChannels = []string{"in_app", "email", "telegram", "webhook"}
+// 2026-12-19：站内信 in_app 已退役（用户端收件箱已删除），告警渠道
+// 只保留实际在用的 email / telegram / webhook；存量规则里的 in_app
+// 在展示与派发时剔除，剔空则收敛到 telegram。
+var alertAllowedChannels = []string{"email", "telegram", "webhook"}
 var alertAllowedSeverities = []string{"info", "warning", "critical"}
 
 func alertIsTruthy(v string) bool {
@@ -107,7 +110,7 @@ func (s *Server) ensureDefaultAlertRules(ctx context.Context) {
 		if err != nil || exists {
 			continue
 		}
-		channels := []any{"in_app", "telegram"}
+		channels := []any{"telegram"}
 		_, ierr := s.pool.Exec(ctx, `
 			INSERT INTO alert_rules
 			  (name, metric_name, condition, threshold, severity,
@@ -137,14 +140,28 @@ type alertRuleRow struct {
 	createdAt   *time.Time
 }
 
+// activeAlertChannels 剔除已退役渠道（in_app），只留实际在用的渠道。
+func activeAlertChannels(in []any) []any {
+	out := []any{}
+	for _, c := range in {
+		if cs, ok := c.(string); ok && !notify.RetiredChannel(cs) {
+			out = append(out, cs)
+		}
+	}
+	return out
+}
+
 func (rule *alertRuleRow) toPyObj() *PyObj {
 	channels := []any{}
 	if len(rule.channelsRaw) > 0 {
 		if v, err := ParsePyJSON(rule.channelsRaw); err == nil {
 			if arr, isArr := v.([]any); isArr {
-				channels = arr
+				channels = activeAlertChannels(arr)
 			}
 		}
+	}
+	if len(channels) == 0 {
+		channels = []any{"telegram"}
 	}
 	recipients := newPyObj()
 	recipients.Set("staff", true)
@@ -246,7 +263,7 @@ func sanitizeAlertRuleInput(severity string, channels []any, recipients *PyObj, 
 		}
 	}
 	if len(filtered) == 0 {
-		filtered = []any{"in_app"}
+		filtered = []any{"telegram"}
 	}
 	recipientsOK := false
 	if recipients != nil {
@@ -645,7 +662,7 @@ func (s *Server) hAdminAlertTest(w http.ResponseWriter, r *http.Request, _ map[s
 		writeDetail(w, herr.Status, herr.Detail)
 		return
 	}
-	channel := "in_app"
+	channel := "telegram"
 	if body, ok := parseOptionalBody(r); ok && body != nil {
 		if v, has := body.Get("channel"); has && v != nil {
 			if sv, isStr := v.(string); isStr && sv != "" {
@@ -660,7 +677,7 @@ func (s *Server) hAdminAlertTest(w http.ResponseWriter, r *http.Request, _ map[s
 		}
 	}
 	if !allowed {
-		channel = "in_app"
+		channel = "telegram"
 	}
 	ctx := r.Context()
 	title := "系统告警测试"

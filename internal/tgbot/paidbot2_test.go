@@ -51,10 +51,6 @@ const paidbot2Schema = `
 		amount_usd_fen bigint NOT NULL DEFAULT 0, amount_cny_fen bigint,
 		credit_usd_fen bigint, status text, payment_method text,
 		created_at timestamp);
-	CREATE TABLE IF NOT EXISTS station_messages (
-		id bigserial PRIMARY KEY, from_user_id bigint, to_user_id bigint,
-		title text, content text, message_type text, related_id bigint,
-		is_read boolean NOT NULL DEFAULT false, created_at timestamp);
 	CREATE TABLE IF NOT EXISTS tg_proactive_notices (
 		id bigserial PRIMARY KEY, kind text NOT NULL, subject_id bigint NOT NULL,
 		user_id bigint NOT NULL, title text, detail text, status text NOT NULL,
@@ -72,7 +68,7 @@ func paidbot2Setup(t *testing.T, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(context.Background(), `TRUNCATE
 		movie_requests, emby_missing_episode_records, emby_items,
 		tickets, ticket_messages, wallet_topup_orders,
-		station_messages, tg_proactive_notices RESTART IDENTITY`); err != nil {
+		tg_proactive_notices RESTART IDENTITY`); err != nil {
 		t.Fatalf("paidbot2 truncate: %v", err)
 	}
 }
@@ -331,7 +327,8 @@ func TestPaidBot2TicketViewAndFollowup(t *testing.T) {
 	paidbotSeedUser(t, pool, 1, "夏夜", &tg, true, nil)
 	paidbotSeedUser(t, pool, 2, "客服", nil, true, nil)
 	if _, err := pool.Exec(context.Background(),
-		`INSERT INTO web_users (id, username, is_active, is_staff) VALUES (3, '管理员', true, true)`); err != nil {
+		`INSERT INTO web_users (id, username, telegram_id, is_active, is_staff)
+		 VALUES (3, '管理员', 930099, true, true)`); err != nil {
 		t.Fatalf("seed staff: %v", err)
 	}
 	paidbot2SeedTicket(t, pool, 55, 1, "充值后余额没到账", "open")
@@ -343,7 +340,7 @@ func TestPaidBot2TicketViewAndFollowup(t *testing.T) {
 	if len(caps) != 1 || !strings.Contains(caps[0], "已收到，等客服回复") {
 		t.Fatalf("详情卡不对：%v", caps)
 	}
-	// 发文字追问：应写进 ticket_messages、状态回 open、管理员收到站内信。
+	// 发文字追问：应写进 ticket_messages、状态回 open、管理员收到 TG 私聊。
 	if !b.consumeTicketFollowup(ctx, tg, "补充：订单号是 20261210001") {
 		t.Fatalf("追问未被消费（pending 态未挂起）")
 	}
@@ -356,10 +353,23 @@ func TestPaidBot2TicketViewAndFollowup(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT status FROM tickets WHERE id = 55`).Scan(&status); err != nil || status != "open" {
 		t.Errorf("追问后状态 = %q, want open", status)
 	}
-	var staff int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM station_messages WHERE message_type = 'ticket' AND related_id = 55`).Scan(&staff); err != nil || staff < 1 {
-		t.Errorf("追问应通知管理员（站内信），staff=%d err=%v", staff, err)
+	// 站内信 in_app 已退役：管理员通知收敛到绑定的 TG 私聊（后台异步派发，
+	// 这里轮询等它落地）。
+	staffNotified := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, txt := range capSrv.messageTexts() {
+			if strings.Contains(txt, "工单有新追问") && strings.Contains(txt, "工单 #55") {
+				staffNotified = true
+			}
+		}
+		if staffNotified {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !staffNotified {
+		t.Errorf("追问应 TG 私聊通知管理员，messageTexts=%v", capSrv.messageTexts())
 	}
 	// 追问确认应再发一张更新后的工单卡。
 	if len(capSrv.photoCaptions()) != 2 {

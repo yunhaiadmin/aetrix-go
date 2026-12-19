@@ -161,8 +161,8 @@ export const resetUserPassword = (id: number, new_password: string) =>
 
 // 2026-12-16：发站内消息的入口整块退场——用户端「信鸽（站内消息）」页已下线
 // （user_frontend AccountMenuview 已摘除该行），后台再留这个接口只会写进一个
-// 没人能打开的收件箱。后端路由 /users/{id}/messages 保留（历史数据与其它调用方
-// 不受影响），前端不再有引用。
+// 没人能打开的收件箱。后端路由 /users/{id}/messages 已于 2026-12-19 随
+// in_app 站内信通道一并删除，前端不再有引用。
 
 // ==================== 会员卡码体系 =============
 /** 注册门禁设置 */
@@ -2478,8 +2478,8 @@ export const rotateGDriveSa = () =>
 // ==================== 系统告警（后端 /api/admin/alerts/*） =============
 /** 告警严重度 */
 export type AlertSeverity = 'info' | 'warning' | 'critical'
-/** 告警渠道 */
-export type AlertChannel = 'in_app' | 'email' | 'telegram' | 'webhook'
+/** 告警渠道（2026-12-19：站内信 in_app 已退役） */
+export type AlertChannel = 'email' | 'telegram' | 'webhook'
 /** 告警记录状态 */
 export type AlertStatus = 'open' | 'acknowledged' | 'resolved'
 

@@ -2,7 +2,8 @@ package biz
 
 // S5b · F2 用户与账号（管理端用户面后半）＋ 公告（DV-61）＋
 // 操作日志 ＋ 注册设置：
-//   - api/admin.py 的 GET/PUT /users、reset-password、messages、
+//   - api/admin.py 的 GET/PUT /users、reset-password（站内消息
+//     POST /users/{id}/messages 随 in_app 通道退役于 2026-12-19 删除）、
 //     GET /logs、announcements 四端点、settings/registration；
 //   - api/admin_passkeys.py / admin_totp.py / admin_user_favorites.py；
 //   - api/admin_people.py（人物聚合/改名/合并）。
@@ -25,7 +26,6 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
-	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -598,59 +598,6 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("message", "密码已重置")
-	writeJSON(w, http.StatusOK, out)
-}
-
-// ---- POST /api/admin/users/{user_id}/messages ----
-
-func (s *Server) hAdminUserMessage(w http.ResponseWriter, r *http.Request, params map[string]string) {
-	admin, herr := s.currentAdmin(r.Context(), r)
-	if herr != nil {
-		writeDetail(w, herr.Status, herr.Detail)
-		return
-	}
-	userID, ok := intParam(params, "user_id")
-	if !ok {
-		writeDetail(w, http.StatusUnprocessableEntity, "user_id 不合法")
-		return
-	}
-	body, ok2 := parseModelBody(w, r)
-	if !ok2 {
-		return
-	}
-	fields, ok3 := validateFields(w, body, []fieldSpec{
-		{name: "user_id", kind: kindInt, optional: true, hasDef: true, def: nil},
-		reqStrField("title"), reqStrField("content"),
-		defStrField("message_type", "system", -1, -1),
-	})
-	if !ok3 {
-		return
-	}
-	title, _ := fields["title"].(string)
-	content, _ := fields["content"].(string)
-	msgType, _ := fields["message_type"].(string)
-	ctx := r.Context()
-	var exists bool
-	if err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM web_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
-		writeCodedError(w, http.StatusInternalServerError, "admin_user_message_exists_user_failed", "消息发送失败")
-		return
-	}
-	if !exists {
-		writeDetail(w, http.StatusNotFound, "用户不存在")
-		return
-	}
-	s.auditSync(ctx, admin.ID, "send_user_message", "user", &userID,
-		map[string]any{"title": title}, "")
-	results := s.notify.NotifyAdminEvent(ctx, "station."+msgType, userID,
-		title, content, notify.AdminEventOptions{FromAdminID: &admin.ID})
-	if !results["in_app"] {
-		writeCodedError(w, http.StatusInternalServerError, "admin_user_message_notify_admin_event_failed", "消息发送失败")
-		return
-	}
-	out := newPyObj()
-	out.Set("success", true)
-	out.Set("message", "消息发送成功")
 	writeJSON(w, http.StatusOK, out)
 }
 

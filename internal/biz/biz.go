@@ -178,20 +178,24 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 	s.bot.LocalizeImage = func(ctx context.Context, url string) string {
 		return enrich.Localize(ctx, url, true, 1)
 	}
-	// S4：通知中枢（E1/E6/E7）。WS 推送经 connManager 适配。
+	// S4：通知中枢（E1/E6）。站内信 in_app 通道已退役，WS 实时连接
+	// 不再由通知中枢代推（长连本体与 /api/notifications/* 保持原样）。
 	s.notify = &notify.Service{
-		Pool: pool, Cfg: s.cfg, Log: log, Push: wsPusher{s: s},
+		Pool: pool, Cfg: s.cfg, Log: log,
 		TGBase:     os.Getenv("TG_API_BASE"),
 		SeekLiBase: os.Getenv("SEEKLI_API_BASE"),
 	}
+	// 管理员通知（插件工单、防共享告警等）收敛到实际在用的 Telegram
+	// 私聊；站内信已下线，不再落 station_messages。
+	s.core.Notify.StaffFn = s.notifyStaffTelegram
 	// S5b（DV-63）：治理终审/复核结果通知注入 bizcore 单点实现
 	// （对齐 governance_report._notify_report_result 的 quiet 口径，
-	// event_type=governance.report_decided、channels 恒两路）。
+	// event_type=governance.report_decided；in_app 退役后只走 telegram）。
 	s.core.Governance.Notify = func(ctx context.Context, userID int64, title, content string, relatedID, fromAdminID *int64) {
 		s.notify.NotifyAdminEventQuiet(ctx, notify.EventReportDecided,
 			"report_result", userID, title, content, notify.AdminEventOptions{
 				RelatedID: relatedID, FromAdminID: fromAdminID,
-				Channels: []string{"in_app", "telegram"},
+				Channels: []string{"telegram"},
 			})
 	}
 
@@ -633,7 +637,6 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/admin/users", s.hAdminUsersList)
 	r.Handle([]string{"PUT"}, "/api/admin/users/{user_id}", s.hAdminUserUpdate)
 	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/reset-password", s.hAdminUserResetPassword)
-	r.Handle([]string{"POST"}, "/api/admin/users/{user_id}/messages", s.hAdminUserMessage)
 	r.Handle([]string{"GET"}, "/api/admin/users/{user_id}/passkeys", s.hAdminUserPasskeys)
 	r.Handle([]string{"DELETE"}, "/api/admin/users/{user_id}/passkeys/{passkey_id}", s.hAdminUserPasskeyRevoke)
 	r.Handle([]string{"GET"}, "/api/admin/users/{user_id}/totp", s.hAdminUserTOTP)
@@ -805,13 +808,9 @@ func (s *Server) Handler() http.Handler {
 	// F1 仪表盘聚合。
 	r.Handle([]string{"GET"}, "/api/admin/dashboard/overview", s.hDashboardOverview)
 
-	// DV-87 补迁：站内信 HTTP 面（api/user.py）与 panel 通知
-	// 偏好（api/panel.py）——S4 只有 notify 服务层，HTTP 面
-	// 在此补齐（usermessages.go）。
-	r.Handle([]string{"GET"}, "/api/user/messages", s.hUserMessages)
-	r.Handle([]string{"GET"}, "/api/user/messages/unread-count", s.hUserMessagesUnreadCount)
-	r.Handle([]string{"POST"}, "/api/user/messages/{message_id}/read", s.hUserMessageRead)
-	r.Handle([]string{"POST"}, "/api/user/messages/read-all", s.hUserMessagesReadAll)
+	// DV-87 补迁：panel 通知偏好（api/panel.py；TG 私聊开关）。
+	// 站内信 in_app 通道已于 2026-12-19 退役，原 /api/user/messages
+	// 四条 HTTP 面一并删除。
 	r.Handle([]string{"GET"}, "/api/panel/notify-prefs", s.hPanelNotifyPrefsGet)
 	r.Handle([]string{"PUT"}, "/api/panel/notify-prefs", s.hPanelNotifyPrefsPut)
 

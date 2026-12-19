@@ -184,7 +184,7 @@ function fmtDate(s: string): string {
       type="info"
       :closable="false"
       show-icon
-      title="公告以首页横幅形式展示，并同步发送到 TG 正式群；不会进入用户的站内信收件箱。"
+      title="公告以首页横幅形式展示，并同步发送到 TG 正式群。"
     />
 
     <SectionCard

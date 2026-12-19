@@ -97,10 +97,6 @@ const paidbotTestSchema = `
 		amount_usd_fen bigint NOT NULL DEFAULT 0, amount_cny_fen bigint,
 		credit_usd_fen bigint, status text, payment_method text,
 		created_at timestamp);
-	CREATE TABLE IF NOT EXISTS station_messages (
-		id bigserial PRIMARY KEY, from_user_id bigint, to_user_id bigint,
-		title text, content text, message_type text, related_id bigint,
-		is_read boolean NOT NULL DEFAULT false, created_at timestamp);
 	CREATE TABLE IF NOT EXISTS tg_proactive_notices (
 		id bigserial PRIMARY KEY, kind text NOT NULL, subject_id bigint NOT NULL,
 		user_id bigint NOT NULL, title text, detail text, status text NOT NULL,

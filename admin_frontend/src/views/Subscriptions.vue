@@ -248,8 +248,8 @@ function fmtDay(s: string | null): string {
 
 // ==================== 到期续费提醒（v2.8.0） ====================
 // 会员到期前按 7/3/1 天自动发到期提醒（1 小时检查一次，靠去重表保证不重复打扰）：
-// 后端实际渠道是 Telegram 机器人私聊（tg_notify_expiry 关掉则静默）+ 一条站内记录，
-// 但用户端已摘除站内信入口，用户真正收得到的是 Telegram 私聊。
+// 后端实际渠道是 Telegram 机器人私聊（tg_notify_expiry 关掉则静默）；
+// 站内信通道已退役，用户真正收得到的就是 Telegram 私聊。
 // 这里给出「到底有没有在跑」的口径：档位、待发条数、最近发送记录，并可手动跑一轮。
 const reminders = ref<ReminderStatus | null>(null)
 const reminderSaving = ref(false)

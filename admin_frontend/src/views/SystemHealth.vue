@@ -240,13 +240,8 @@ const alertAckingId = ref<number | null>(null)
 
 /** 严重度中文 */
 const ALERT_SEVERITY_LABEL: Record<string, string> = { info: '提示', warning: '警告', critical: '严重' }
-/** 渠道中文 */
+/** 渠道中文（2026-12-19：站内信 in_app 通道已退役，后端口径同步剔除） */
 const ALERT_CHANNEL_LABEL: Record<string, string> = {
-  // 2026-12-17 巡检修复：用户端已把「站内信」整页删除（AccountMenuView 注释），
-  // in_app 只能往 station_messages 落一行、没人看得到。后端仍支持这个渠道
-  // （alertAllowedChannels 含 in_app、默认规则也播了 in_app），所以不删选项：
-  // 存量规则里的 in_app 照原样显示并保留（编辑保存不静默丢），但文案说清它已不再送达。
-  in_app: '站内（用户端已下线）',
   email: '邮件',
   telegram: 'Telegram',
   webhook: 'Webhook',
@@ -674,8 +669,7 @@ onUnmounted(() => {
         </div>
         <div class="alert-actions">
           <el-select v-model="alertTestChannel" class="w-channel">
-            <!-- 站内 channel 不再列在「发测试」里：用户端拿掉站内信后，
-                 发出去只会落一行无人可见的 station_messages，却回「已发送」。 -->
+            <!-- 站内 channel 已整体退役，测试发送只列实际在用的三种渠道。 -->
             <el-option label="邮件" value="email" />
             <el-option label="Telegram" value="telegram" />
             <el-option label="Webhook" value="webhook" />
@@ -762,13 +756,10 @@ onUnmounted(() => {
         </el-form-item>
         <el-form-item label="渠道">
           <el-checkbox-group v-model="alertRuleForm.channels">
-            <!-- in_app 只作存量保留：勾着的不动（保存时原样回传），
-                 但禁选，免得新规则再挂一个没人收的渠道。 -->
             <el-checkbox
               v-for="c in alertAllowedChannels"
               :key="c"
               :label="c"
-              :disabled="c === 'in_app'"
             >
               {{ ALERT_CHANNEL_LABEL[c] ?? c }}
             </el-checkbox>

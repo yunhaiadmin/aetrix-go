@@ -498,19 +498,6 @@ func (s *Server) guardSettings(ctx context.Context) guardSettings {
 	}
 }
 
-// guardActionLabel 对齐 share_guard.ACTION_LABELS。
-func guardActionLabel(action string) string {
-	switch action {
-	case "record":
-		return "只记录"
-	case "alert":
-		return "记录并告警"
-	case "enforce":
-		return "记录、告警并处置"
-	}
-	return "只记录"
-}
-
 // guardNotifier 是 _should_notify 的进程内 10 分钟节流
 // （key=(user_id, kind)；超 1024 项时清掉过期项）。
 type guardNotifier struct {
@@ -565,20 +552,6 @@ func (s *Server) addGuardEvent(ctx context.Context, tx pgx.Tx, user *readapi.Use
 		user.ID, trunc(user.Username, 64), kind, action, isBaseline,
 		trunc(ip, 64), trunc(region, 100), trunc(prevRegion, 100),
 		sessions, trunc(detail, 255), now)
-	return err
-}
-
-// notifyStaff 对齐 share_guard._notify_staff：给全部启用中 staff 写
-// station_messages（message_type=share_guard，is_read=False；不提交）。
-func (s *Server) notifyStaff(ctx context.Context, tx pgx.Tx, user *readapi.User,
-	title, content string, now time.Time) error {
-	_, err := tx.Exec(ctx,
-		`INSERT INTO station_messages
-			(from_user_id, to_user_id, title, content, message_type,
-			 related_id, is_read, created_at)
-		 SELECT NULL, id, $1, $2, 'share_guard', NULL, false, $3
-		 FROM web_users WHERE is_active = true AND is_staff = true`,
-		title, content, now)
 	return err
 }
 
@@ -720,12 +693,12 @@ func (s *Server) noteSession(ctx context.Context, tx pgx.Tx, user *readapi.User,
 	}
 	if (gs.concAction == "alert" || gs.concAction == "enforce") &&
 		s.s4Notify.shouldNotify(user.ID, "concurrent", now) {
-		title := "防共享：账号「" + user.Username + "」疑似同时多人观看"
-		content := detail + "。处置档位：" + guardActionLabel(gs.concAction) +
-			"。可在后台「用户与账号 → 防共享」调整。"
-		if err := s.notifyStaff(ctx, tx, user, title, content, now); err != nil {
-			return false, err
-		}
+		// 站内信 in_app 通道已退役（2026-12-19）：不再写 station_messages，
+		// 判定记录仍在 share_guard_events（后台「防共享」可查），这里留一条
+		// 节流告警日志供运维检索。
+		s.log.Warn("防共享告警（站内信通道已退役，仅记事件）",
+			"kind", "concurrent", "user_id", user.ID,
+			"detail", detail, "action", gs.concAction)
 	}
 	return gs.concAction == "enforce", nil
 }
@@ -781,12 +754,10 @@ func (s *Server) noteActivity(ctx context.Context, tx pgx.Tx, user *readapi.User
 	}
 	if (gs.travelAction == "alert" || gs.travelAction == "enforce") &&
 		s.s4Notify.shouldNotify(user.ID, "travel", now) {
-		title := "防共享：账号「" + user.Username + "」疑似跨城市使用"
-		content := detail + "。处置档位：" + guardActionLabel(gs.travelAction) +
-			"。可在后台「用户与账号 → 防共享」调整。"
-		if err := s.notifyStaff(ctx, tx, user, title, content, now); err != nil {
-			return false, err
-		}
+		// 站内信 in_app 通道已退役（2026-12-19）：同上，只记事件与日志。
+		s.log.Warn("防共享告警（站内信通道已退役，仅记事件）",
+			"kind", "travel", "user_id", user.ID,
+			"detail", detail, "action", gs.travelAction)
 	}
 	if gs.travelAction == "enforce" {
 		if err := s.disableUser(ctx, tx, user, detail, now); err != nil {

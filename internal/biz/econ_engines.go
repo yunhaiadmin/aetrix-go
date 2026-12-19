@@ -36,12 +36,19 @@ func (s *Server) remindersEnabled(ctx context.Context) bool {
 	return strings.ToLower(strings.TrimSpace(raw)) == "true"
 }
 
+// tgAllowedExpiry 判断到期提醒能否走 Telegram：tg_notify_expiry 未关
+// （缺省/NULL 视为开）且用户已绑定 telegram_id。站内信 in_app 通道已
+// 退役（2026-12-19），没有绑定 Telegram 就没有可用触达渠道。
 func (s *Server) tgAllowedExpiry(ctx context.Context, userID int64) bool {
 	var allowed *bool
+	var tgID *int64
 	err := s.pool.QueryRow(ctx,
-		`SELECT tg_notify_expiry FROM web_users WHERE id = $1`,
-		userID).Scan(&allowed)
-	if err != nil || allowed == nil {
+		`SELECT tg_notify_expiry, telegram_id FROM web_users WHERE id = $1`,
+		userID).Scan(&allowed, &tgID)
+	if err != nil || tgID == nil {
+		return false
+	}
+	if allowed == nil {
 		return true
 	}
 	return *allowed
@@ -326,37 +333,40 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 	var reminded, expiredNotified, skipped, failed int64
 	for _, item := range all {
 		isExpired := item.kind == "expired"
+		// 站内信 in_app 通道已退役（2026-12-19）：tg_notify_expiry 关时
+		// 已无可用触达渠道，直接跳过（不占去重记录、不计 failed）。
+		if !s.tgAllowedExpiry(ctx, item.userID) {
+			skipped++
+			continue
+		}
 		if !s.recordReminder(ctx, item) {
 			skipped++
 			continue
 		}
 		title, content := s.reminderText(ctx, item)
 		// Slice C：TG 渠道先走状态卡图（paidBot.SendExpiryReminderCard）。
-		// 接手时 TG 只走该路（发图成功，或发图失败后文字回落），
-		// 站内仍走 notify；未接手（总开关/卡开关关、未绑定/封禁、
-		// Bot 未注入）时 TG 走原有 notify 文字路径，行为一字不动。
-		// tg_notify_expiry 关时 TG 静默（站内不受影响）。
+		// 接手时 TG 只走该路（发图成功，或发图失败后文字回落）；未接手
+		// （总开关/卡开关关、未绑定/封禁、Bot 未注入）时走原有 notify
+		// Telegram 文字路径。
 		tgHandled, tgOK := false, false
-		if s.tgAllowedExpiry(ctx, item.userID) && s.bot != nil {
+		if s.bot != nil {
 			tgHandled, tgOK = s.bot.SendExpiryReminderCard(ctx, item.userID, title, content)
 		}
-		channels := []string{"in_app"}
-		if s.tgAllowedExpiry(ctx, item.userID) && !tgHandled {
-			channels = []string{"in_app", "telegram"}
-		}
-		eventType := notify.EventSubscriptionReminder
-		if isExpired {
-			eventType = notify.EventSubscriptionExpired
-		}
-		subID := item.subscriptionID
-		result := s.notify.NotifyAdminEvent(ctx, eventType, item.userID,
-			title, content, notify.AdminEventOptions{
-				RelatedID: &subID, Channels: channels})
 		anyOK := tgOK
-		for _, v := range result {
-			if v {
-				anyOK = true
-				break
+		if !tgHandled {
+			eventType := notify.EventSubscriptionReminder
+			if isExpired {
+				eventType = notify.EventSubscriptionExpired
+			}
+			subID := item.subscriptionID
+			result := s.notify.NotifyAdminEvent(ctx, eventType, item.userID,
+				title, content, notify.AdminEventOptions{
+					RelatedID: &subID, Channels: []string{"telegram"}})
+			for _, v := range result {
+				if v {
+					anyOK = true
+					break
+				}
 			}
 		}
 		if !anyOK {

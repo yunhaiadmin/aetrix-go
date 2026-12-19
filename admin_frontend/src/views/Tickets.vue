@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 工单管理：列表筛选/回复/关闭，回复联动站内通知 */
+/** 工单管理：列表筛选/回复/关闭，回复联动用户 TG 工单状态卡（站内信已退役） */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'

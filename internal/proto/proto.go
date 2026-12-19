@@ -96,7 +96,7 @@ type Server struct {
 	// s4SeekTicks 是拖动判定阈值 ticks
 	//（EMBY_PROGRESS_SEEK_TICKS，默认 300000000 = 30 秒）。
 	s4SeekTicks int64
-	// s4Notify 是防共享站内信的进程内 10 分钟节流。
+	// s4Notify 是防共享告警日志的进程内 10 分钟节流（站内信已退役）。
 	s4Notify *guardNotifier
 	// s4Coalescer 是 Progress in-flight 有界合并器（规格 §8 强化）。
 	s4Coalescer *progressCoalescer

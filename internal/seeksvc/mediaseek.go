@@ -733,12 +733,10 @@ func (s *Service) SyncSeekLibraryRow(ctx context.Context, q Querier, row *Reques
 
 // ---------------- 通知 ----------------
 
-// notifyNewRequest 对齐端点落单后的双路通知（站内信 + TG 管理员）。
-func (s *Service) notifyNewRequest(ctx context.Context, user *UserRef, name string, requestID int64, staffTitle, staffContent string) {
-	if s.deps.NotifyStaff != nil {
-		rid := requestID
-		s.deps.NotifyStaff(ctx, staffTitle, staffContent, "media_seek", &rid)
-	}
+// notifyNewRequest 对齐端点落单后的管理员通知。站内信 in_app 通道
+// 已退役（2026-12-19），管理员提醒收敛到实际在用的 Telegram 私聊
+// （notifyStaffTG）。
+func (s *Service) notifyNewRequest(ctx context.Context, user *UserRef, name string, requestID int64) {
 	s.notifyStaffTG(ctx, user, name, requestID)
 }
 
