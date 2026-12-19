@@ -430,7 +430,7 @@ func (s *Server) hSeriesFollowsSubscribe(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "series_item_id", kind: kindInt},
+		{Name: "series_item_id", Kind: KindInt},
 	})
 	if !ok {
 		return

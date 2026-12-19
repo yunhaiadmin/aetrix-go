@@ -37,6 +37,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/acctsec"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -289,7 +290,7 @@ func acctsecSeedEmailCode(t *testing.T, pool *pgxpool.Pool, uid int64, purpose, 
 
 func acctsecSeedTOTP(t *testing.T, pool *pgxpool.Pool, uid int64, secret string) {
 	t.Helper()
-	sealed, err := sealSecret(secret, acctsecBatch1Secret)
+	sealed, err := acctsec.SealSecret(secret, acctsecBatch1Secret)
 	if err != nil {
 		t.Fatalf("seal totp secret: %v", err)
 	}
@@ -316,7 +317,7 @@ func acctsecTOTPCodeAt(t *testing.T, secret string, delta int64) string {
 	if err != nil {
 		t.Fatalf("decode totp secret: %v", err)
 	}
-	return hotpCode(raw, uint64(time.Now().Unix()/30+delta))
+	return acctsec.HotpCode(raw, uint64(time.Now().Unix()/30+delta))
 }
 
 // ---- 密码长度收敛 8–64 字节 ----

@@ -290,7 +290,7 @@ func (s *Server) hTeamsPurchase(w http.ResponseWriter, r *http.Request, _ map[st
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
 		reqStrField("line"),
-		{name: "traffic_gb", kind: kindInt},
+		{Name: "traffic_gb", Kind: KindInt},
 		intField("months", 1, true),
 		intField("streams", 0, true),
 		optStrField("name", -1),

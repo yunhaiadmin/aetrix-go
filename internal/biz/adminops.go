@@ -929,21 +929,21 @@ func (s *Server) hAdminCodesGenerate(w http.ResponseWriter, r *http.Request, _ m
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		intField("code_type", 2, true),
 		intField("count", 1, true),
-		{name: "days", kind: kindInt, optional: true},
+		{Name: "days", Kind: KindInt, Optional: true},
 		intField("max_uses", 1, true),
 		intField("expires_days", 30, true),
 		defStrField("algorithm", "base32-20", 0, -1),
 		boolField("is_decoy", false),
 		defStrField("target_username", "", 0, -1),
 		defStrField("note", "", 0, -1),
-		{name: "realm_id", kind: kindInt, optional: true},
+		{Name: "realm_id", Kind: KindInt, Optional: true},
 		defStrField("reward_type", "subscription", 0, -1),
 		intField("points_value", 0, true),
 		defStrField("balance_value", "0", 0, 32),
 		intField("discount_pct", 0, true),
-		{name: "starts_at", kind: kindStr, optional: true},
+		{Name: "starts_at", Kind: KindStr, Optional: true},
 		defStrField("batch_name", "", 0, 100),
-		{name: "per_user_limit", kind: kindInt, optional: true},
+		{Name: "per_user_limit", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return
@@ -1256,7 +1256,7 @@ func (s *Server) hAdminCodeUpdate(w http.ResponseWriter, r *http.Request, params
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		optBoolField("is_active"),
 		optStrField("note", -1),
-		{name: "realm_id", kind: kindInt, optional: true},
+		{Name: "realm_id", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return

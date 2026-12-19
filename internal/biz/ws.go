@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/watchtogether"
 	"github.com/yunhaiadmin/aetrix-go/internal/wsproto"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -34,6 +35,23 @@ func (wc *wsConn) sendJSON(v any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return wc.c.Write(ctx, wsproto.MessageText, b)
+}
+
+// SendJSON 是 watchtogether.Conn 的导出契约实现（转调 sendJSON，
+// 指针身份不变——hub 以连接为键）。
+func (wc *wsConn) SendJSON(v any) error { return wc.sendJSON(v) }
+
+// wtRedisAdapter 把 biz 的 redisClient 适配成 watchtogether.Redis。
+type wtRedisAdapter struct{ c *redisClient }
+
+func (a wtRedisAdapter) Do(args ...string) (any, error) { return a.c.do(args...) }
+
+// wtRedisFromEnv 按进程 REDIS_ENABLED/REDIS_URL 配置构造房间存储客户端。
+func wtRedisFromEnv() watchtogether.Redis {
+	if c := redisFromEnv(); c != nil {
+		return wtRedisAdapter{c: c}
+	}
+	return nil
 }
 
 func (wc *wsConn) close(code wsproto.StatusCode) {
@@ -73,7 +91,11 @@ func newConnManager() *connManager {
 func (s *Server) wsManager() *connManager {
 	s.wsOnce.Do(func() {
 		s.wsMgr = newConnManager()
-		s.wtHub = newWatchTogetherHub(s)
+		s.wtHub = watchtogether.NewHub(watchtogether.Deps{
+			Log:         s.log,
+			Redis:       wtRedisFromEnv,
+			AccessCheck: s.wtAccessCheck,
+		})
 	})
 	return s.wsMgr
 }
@@ -375,7 +397,7 @@ func (s *Server) hWS(w http.ResponseWriter, r *http.Request, params map[string]s
 	mgr.connect(wc, uid, snap)
 	defer func() {
 		mgr.disconnect(wc, uid)
-		hub.handleDisconnect(ctx, wc, uid)
+		hub.HandleDisconnect(ctx, wc, uid)
 		_ = c.CloseNow()
 	}()
 
@@ -406,7 +428,7 @@ func (s *Server) hWS(w http.ResponseWriter, r *http.Request, params map[string]s
 		action, _ := actionVal.(string)
 		switch {
 		case strings.HasPrefix(action, "wt."):
-			hub.handleMessage(ctx, wc, uid, obj)
+			hub.HandleMessage(ctx, wc, uid, obj)
 		case action == "subscribe" || action == "unsubscribe":
 			channels, ok := channelsOf(obj)
 			if !ok {

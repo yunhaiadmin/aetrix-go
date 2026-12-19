@@ -907,28 +907,6 @@ func (s *Server) applyPasswordChangeTx(ctx context.Context, q webauth.Querier, u
 	return nil
 }
 
-// maskEmail 对齐 emby_portal.mask_email（码点切片）。
-func maskEmail(email string) string {
-	raw := strings.TrimSpace(email)
-	at := strings.Index(raw, "@")
-	if at < 0 {
-		return ""
-	}
-	local := []rune(raw[:at])
-	domain := raw[at+1:]
-	var masked string
-	if len(local) <= 2 {
-		if len(local) == 0 {
-			masked = "***"
-		} else {
-			masked = string(local[:1]) + "***"
-		}
-	} else {
-		masked = string(local[:1]) + "***" + string(local[len(local)-1:])
-	}
-	return masked + "@" + domain
-}
-
 func emailCodeHash(userID int64, purpose, code string) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", userID, purpose, code)))
 	return hex.EncodeToString(sum[:])

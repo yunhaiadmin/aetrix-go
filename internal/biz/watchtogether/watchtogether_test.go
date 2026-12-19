@@ -1,4 +1,4 @@
-package biz
+package watchtogether
 
 import (
 	"regexp"

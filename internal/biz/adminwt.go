@@ -377,7 +377,7 @@ func (s *Server) hWTAdminList(w http.ResponseWriter, r *http.Request, _ map[stri
 		return
 	}
 	s.wsManager()
-	views := s.wtHub.listRoomsAdmin()
+	views := s.wtHub.ListRoomsAdmin()
 	if !s.wtDecorate(w, r, views) {
 		return
 	}
@@ -396,7 +396,7 @@ func (s *Server) hWTAdminGet(w http.ResponseWriter, r *http.Request, params map[
 		return
 	}
 	s.wsManager()
-	view := s.wtHub.getRoomAdmin(params["code"])
+	view := s.wtHub.GetRoomAdmin(params["code"])
 	if view == nil {
 		writeDetail(w, 404, "房间不存在或已结束")
 		return
@@ -413,7 +413,7 @@ func (s *Server) hWTAdminClose(w http.ResponseWriter, r *http.Request, params ma
 		return
 	}
 	s.wsManager()
-	view := s.wtHub.forceCloseRoom(params["code"])
+	view := s.wtHub.ForceCloseRoom(params["code"])
 	if view == nil {
 		writeDetail(w, 404, "房间不存在或已结束")
 		return
