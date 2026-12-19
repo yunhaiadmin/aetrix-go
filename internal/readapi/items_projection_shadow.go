@@ -13,6 +13,9 @@ import (
 // 普通分支命中 C 家族形态（纯 C / 带 provider 过滤 / 带用户态
 // 过滤）时，异步按投影表
 // emby_movie_series_sort_projection 复算一遍代表 id 全序列，
+// 纯 C 真实流量不发（2026-12-19 生产实证 pure 样本为 0），
+// 另有搭便车的限频定向合成采样补 pure 全序列对拍
+// （见 maybeSyntheticPureShadow），
 // 与 live 序列逐字比对，只记结构化日志（"items projection
 // shadow"），响应恒为 live 结果。C2 读路径切换以对拍数据
 // （采样量、差异数、门控原因分布）为据。
@@ -403,30 +406,137 @@ func (s *Server) maybeShadowMovieSeries(ctx context.Context, shape msShadowShape
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		res := s.shadowMovieSeries(cctx, p)
-		args := []any{
-			"variant", p.variant,
-			"match", res.Match,
-			"gate", res.Gate,
-			"live_n", res.LiveN,
-			"proj_n", res.ProjN,
-			"ms", res.Ms,
-		}
-		if res.FirstDiff >= 0 {
-			args = append(args,
-				"first_diff", res.FirstDiff,
-				"live_id", strconv.FormatInt(res.LiveID, 10),
-				"proj_id", strconv.FormatInt(res.ProjID, 10))
-		}
-		if rid != "" {
-			args = append(args, "request_id", rid)
-		}
-		if res.Gate == "" && !res.Match {
-			s.log.Warn("items projection shadow", args...)
-		} else {
-			s.log.Info("items projection shadow", args...)
-		}
-		s.recordShadowStats(cctx, p.variant, res)
+		s.logShadowResult(cctx, rid, p.variant, res, false)
 	}()
+	// pure 定向合成采样：真实流量无 pure 形态（见
+	// maybeSyntheticPureShadow），搭本次 C 家族到达的便车
+	// 限频补一条。pure 本身到达时已是真实样本，不合成。
+	if variant != "pure" {
+		s.maybeSyntheticPureShadow()
+	}
+}
+
+// logShadowResult 记一条对拍结论日志并聚合落库。synthetic
+// 标记定向合成样本（日志可分、聚合表同 variant 计数——
+// 合成的是请求形态，live 与投影序列都是真实目录复算）。
+func (s *Server) logShadowResult(ctx context.Context, rid, variant string, res msShadowResult, synthetic bool) {
+	args := []any{
+		"variant", variant,
+		"match", res.Match,
+		"gate", res.Gate,
+		"live_n", res.LiveN,
+		"proj_n", res.ProjN,
+		"ms", res.Ms,
+	}
+	if synthetic {
+		args = append(args, "synthetic", true)
+	}
+	if res.FirstDiff >= 0 {
+		args = append(args,
+			"first_diff", res.FirstDiff,
+			"live_id", strconv.FormatInt(res.LiveID, 10),
+			"proj_id", strconv.FormatInt(res.ProjID, 10))
+	}
+	if rid != "" {
+		args = append(args, "request_id", rid)
+	}
+	if res.Gate == "" && !res.Match {
+		s.log.Warn("items projection shadow", args...)
+	} else {
+		s.log.Info("items projection shadow", args...)
+	}
+	s.recordShadowStats(ctx, variant, res)
+}
+
+// msShadowPureInterval 是合成 pure 对拍的最小间隔。生产
+// 实证（2026-12-19）：影子账本 440 条 pure=0、聚合表
+// pure 无行、普通分支形态日志 pure=0——客户端浏览走
+// ParentId 单库、首页行带用户态过滤、人物页带 provider
+// 过滤，纯 C 形态（无 ParentId 的 movie+series SortName
+// 全库列表）真实流量不发。C2 要翻的恰是 pure 读法，只靠
+// 真实到达永远攒不到 pure 样本，且已有样本规模极小
+// （provider live_n≤2、userfilter 198/199 为空），从未
+// 比对过全序列。故定向合成：限频 5 分钟一条，单条成本
+// 约一次 pure 普通分支重算（候选约 2.6 万窄行）＋投影
+// 复算，异步有界信号量内跑，不给主链路添堵。
+const msShadowPureInterval = 5 * time.Minute
+
+// claimSyntheticPure 限频认领一次合成 pure 采样：间隔内
+// 只许一条，并发到达只有一个认领成功。
+func (s *Server) claimSyntheticPure(now time.Time) bool {
+	for {
+		next := s.msShadowPureNext.Load()
+		if now.UnixNano() < next {
+			return false
+		}
+		if s.msShadowPureNext.CompareAndSwap(next, now.Add(msShadowPureInterval).UnixNano()) {
+			return true
+		}
+	}
+}
+
+// maybeSyntheticPureShadow 认领成功且信号量有空位时异步跑
+// 一条合成 pure 对拍；信号量满即丢弃并把下次认领提前到
+// 30 秒后重试（不占满整个间隔）。
+func (s *Server) maybeSyntheticPureShadow() {
+	if !s.claimSyntheticPure(time.Now()) {
+		return
+	}
+	select {
+	case s.msShadowSem <- struct{}{}:
+	default:
+		s.msShadowPureNext.Store(time.Now().Add(30 * time.Second).UnixNano())
+		return
+	}
+	go func() {
+		defer func() { <-s.msShadowSem }()
+		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := s.syntheticPureShadow(cctx)
+		if err != nil {
+			s.log.Warn("items projection shadow synthetic", "err", err.Error())
+			return
+		}
+		s.logShadowResult(cctx, "", "pure", res, true)
+	}()
+}
+
+// syntheticPureShadow 同步跑一条合成 pure 对拍：live 序列
+// 现场新鲜复算（绕去重缓存——缓存命中样本会因 live 滞后
+// 记假差异，真实采样同理跳过命中），投影侧走同一
+// shadowMovieSeries 门控与复算。
+func (s *Server) syntheticPureShadow(ctx context.Context) (msShadowResult, error) {
+	liveIDs, err := s.livePureMovieSeriesIDs(ctx)
+	if err != nil {
+		return msShadowResult{}, err
+	}
+	return s.shadowMovieSeries(ctx, msShadowParams{
+		variant:        "pure",
+		shelfEffective: s.gateShelf,
+		liveIDs:        liveIDs,
+	}), nil
+}
+
+// livePureMovieSeriesIDs 复算 pure 形态 live 代表 id 全序列，
+// 条件与 queryItems 普通分支 pure 路径逐字一致：未隐藏/
+// 未软删/非占位、merged 行不单独成卡、类型恰 movie+series、
+// 货架门开时 identity 子句；排序 sort_name ASC, id ASC 后
+// 同一 dedupPrimaryIDs 去重。口径漂移由
+// TestSyntheticPureShadowEquivalence 与普通分支全序列钉死。
+func (s *Server) livePureMovieSeriesIDs(ctx context.Context) ([]int64, error) {
+	where := "i.is_hidden = false AND i.deleted_at IS NULL" +
+		" AND i.is_announced IS NOT TRUE AND i.merged_into_id IS NULL" +
+		" AND i.item_type IN ('movie','series')"
+	if s.gateShelf {
+		where += " AND " + identityClauseSQL
+	}
+	cands, err := s.store.queryCandRows(ctx,
+		"SELECT "+candColsAliased("i")+" FROM emby_items i WHERE "+where+
+			" ORDER BY i.sort_name ASC, i.id ASC")
+	if err != nil {
+		return nil, err
+	}
+	return s.dedupPrimaryIDs(ctx, cands)
 }
 
 // recordShadowStats 把对拍结论聚合落库（variant×gate×match

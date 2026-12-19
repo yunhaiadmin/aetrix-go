@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -357,5 +358,60 @@ func TestMovieSeriesShadowEquivalence(t *testing.T) {
 		variant: "pure", userID: 1, shelfEffective: true, liveIDs: live})
 	if res.Gate != "outside" {
 		t.Fatalf("outside gate = %q, want outside (%+v)", res.Gate, res)
+	}
+}
+
+// TestSyntheticPureShadowClaim 钉合成 pure 采样的限频认领：
+// 真实流量无 pure 形态（2026-12-19 生产实证：账本 440 条
+// pure=0、普通分支形态日志 pure=0），靠搭 C 家族流量便车
+// 定向合成；认领必须限频，绝不给主链路添堵。
+func TestSyntheticPureShadowClaim(t *testing.T) {
+	s := &Server{}
+	t0 := time.Unix(1700000000, 0)
+	if !s.claimSyntheticPure(t0) {
+		t.Fatal("first claim must succeed")
+	}
+	if s.claimSyntheticPure(t0.Add(time.Second)) {
+		t.Fatal("second claim inside interval must fail")
+	}
+	if s.claimSyntheticPure(t0.Add(msShadowPureInterval - time.Second)) {
+		t.Fatal("claim just before interval must fail")
+	}
+	if !s.claimSyntheticPure(t0.Add(msShadowPureInterval)) {
+		t.Fatal("claim at interval boundary must succeed")
+	}
+}
+
+// TestSyntheticPureShadowEquivalence 真库：合成 pure 的 live
+// 序列必须与普通分支 pure 请求全序列逐字相等，且对拍结论
+// 为 match（合成口径漂移即红）。
+func TestSyntheticPureShadowEquivalence(t *testing.T) {
+	pool := projTestPool(t)
+	msFixture(t, pool)
+	ctx := context.Background()
+	if _, err := itemproj.NewPgStore(pool).Rebuild(ctx, true); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	s := projServer(t, pool, "2,3", "1")
+
+	live, _ := msLiveSequence(t, s, "Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName")
+	synth, err := s.livePureMovieSeriesIDs(ctx)
+	if err != nil {
+		t.Fatalf("livePureMovieSeriesIDs: %v", err)
+	}
+	if len(synth) != len(live) {
+		t.Fatalf("synthetic live len %d != live len %d (%v vs %v)", len(synth), len(live), synth, live)
+	}
+	for i := range live {
+		if synth[i] != live[i] {
+			t.Fatalf("synthetic live[%d]=%d != live %d (%v vs %v)", i, synth[i], live[i], synth, live)
+		}
+	}
+	res, err := s.syntheticPureShadow(ctx)
+	if err != nil {
+		t.Fatalf("syntheticPureShadow: %v", err)
+	}
+	if res.Gate != "" || !res.Match || res.LiveN != len(live) || res.ProjN != len(live) {
+		t.Fatalf("synthetic shadow = %+v, want match live_n=%d", res, len(live))
 	}
 }
