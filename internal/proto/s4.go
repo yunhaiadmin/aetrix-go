@@ -468,6 +468,19 @@ func guardAction(raw string) string {
 	return "off"
 }
 
+// guardActionLabel 对齐 biz 侧 shareGuardActionLabels（告警文案用）。
+func guardActionLabel(action string) string {
+	switch action {
+	case "record":
+		return "只记录"
+	case "alert":
+		return "记录并告警"
+	case "enforce":
+		return "记录、告警并处置"
+	}
+	return "关闭"
+}
+
 // guardInt 对齐 share_guard._int：空串回默认值；float 解析失败回
 // 默认值；向零截断后钳制到 [low, high]。
 func guardInt(raw string, def, low, high int) int {
@@ -693,12 +706,10 @@ func (s *Server) noteSession(ctx context.Context, tx pgx.Tx, user *readapi.User,
 	}
 	if (gs.concAction == "alert" || gs.concAction == "enforce") &&
 		s.s4Notify.shouldNotify(user.ID, "concurrent", now) {
-		// 站内信 in_app 通道已退役（2026-12-19）：不再写 station_messages，
-		// 判定记录仍在 share_guard_events（后台「防共享」可查），这里留一条
-		// 节流告警日志供运维检索。
-		s.log.Warn("防共享告警（站内信通道已退役，仅记事件）",
-			"kind", "concurrent", "user_id", user.ID,
-			"detail", detail, "action", gs.concAction)
+		s.notifySvc.NotifyStaffTelegram(ctx,
+			"防共享：账号「"+user.Username+"」疑似同时多路播放",
+			detail+"。处置档位："+guardActionLabel(gs.concAction)+"。可在后台「用户与账号 → 防共享」调整。",
+			"share_guard", nil)
 	}
 	return gs.concAction == "enforce", nil
 }
@@ -754,10 +765,10 @@ func (s *Server) noteActivity(ctx context.Context, tx pgx.Tx, user *readapi.User
 	}
 	if (gs.travelAction == "alert" || gs.travelAction == "enforce") &&
 		s.s4Notify.shouldNotify(user.ID, "travel", now) {
-		// 站内信 in_app 通道已退役（2026-12-19）：同上，只记事件与日志。
-		s.log.Warn("防共享告警（站内信通道已退役，仅记事件）",
-			"kind", "travel", "user_id", user.ID,
-			"detail", detail, "action", gs.travelAction)
+		s.notifySvc.NotifyStaffTelegram(ctx,
+			"防共享：账号「"+user.Username+"」疑似跨城市使用",
+			detail+"。处置档位："+guardActionLabel(gs.travelAction)+"。可在后台「用户与账号 → 防共享」调整。",
+			"share_guard", nil)
 	}
 	if gs.travelAction == "enforce" {
 		if err := s.disableUser(ctx, tx, user, detail, now); err != nil {

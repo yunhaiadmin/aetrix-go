@@ -31,7 +31,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
+	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
@@ -98,6 +100,8 @@ type Server struct {
 	s4SeekTicks int64
 	// s4Notify 是防共享告警日志的进程内 10 分钟节流（站内信已退役）。
 	s4Notify *guardNotifier
+	// notifySvc 是防共享告警发管理员 TG 私聊的通知中枢（与 biz 同一套）。
+	notifySvc *notify.Service
 	// s4Coalescer 是 Progress in-flight 有界合并器（规格 §8 强化）。
 	s4Coalescer *progressCoalescer
 
@@ -131,6 +135,10 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		tmdb:       wtmdb.New(cfg, workers.NewSysConfig(pool), nil),
 		facets:     newFacetCache(cfg),
 		scanBridge: drivechanges.NewRedisBridge(redisMini),
+	}
+	srv.notifySvc = notify.NewService(pool, bizcfg.New(pool), log)
+	if base := os.Getenv("TG_API_BASE"); base != "" {
+		srv.notifySvc.TGBase = base
 	}
 	srv.initS4Fields()
 	srv.initS5Fields()
