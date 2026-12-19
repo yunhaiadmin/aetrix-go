@@ -1,11 +1,16 @@
-package biz
+package watchtogether
 
 import (
 	"context"
+	"crypto/rand"
+	"log/slog"
+	"math/big"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/pyjson"
 )
 
 // 本文件是 watch_together.py 的移植（G1）：一起看房间 hub。
@@ -13,14 +18,38 @@ import (
 // 地址与令牌；房主独控由服务端执法（成员 event 直接回
 // not_host、不改态不广播）。
 
+// 本包是一起看房间引擎（watch_together.py 移植）：房间状态、成员表、
+// 房间存储（Redis 优先 / 进程内 TTL 降级）、邀请码与同步协议全部在
+// 本包内；与 biz 进程的耦合收敛成 Deps 三个显式依赖（日志 / Redis /
+// 访问检查回调），HTTP 端点与 *Server 方法留在 biz 薄挂载。
+
+// Conn 是一起看广播的最小连接契约（biz 的 *wsConn 实现）。
+type Conn interface {
+	SendJSON(v any) error
+}
+
+// Redis 是房间存储用到的 Redis 命令面（biz 的 redisClient 适配）。
+type Redis interface {
+	Do(args ...string) (any, error)
+}
+
+// Deps 是 Hub 的显式依赖。
+type Deps struct {
+	Log *slog.Logger
+	// Redis 返回 nil 表示未启用/不可用（与 REDIS_ENABLED!=true 同口径）。
+	Redis func() Redis
+	// AccessCheck 对齐 db_access_checker：返回（用户名，片存在，可播）。
+	AccessCheck func(ctx context.Context, userID int64, itemGUID string) (string, bool, bool)
+}
+
 const (
 	wtRoomTTLSeconds = 21600
 	wtMaxMembers     = 8
 	// 邀请码 8 位纯数字（2026-12-12 口径对齐批 A）。存量 6 位
 	// 混合码房间不受影响：joinRoom 按码查房、不校验格式，旧码在
 	// 房间 TTL（6 小时）内仍可加入；新房一律发 8 位数字码。
-	wtCodeAlphabet   = "0123456789"
-	wtCodeLength     = 8
+	wtCodeAlphabet = "0123456789"
+	wtCodeLength   = 8
 )
 
 const (
@@ -58,22 +87,22 @@ type wtRoom struct {
 	State     wtState
 }
 
-func (r *wtRoom) toObj() *PyObj {
-	out := newPyObj()
+func (r *wtRoom) toObj() *pyjson.Obj {
+	out := pyjson.New()
 	out.Set("code", r.Code)
 	out.Set("item_id", r.ItemID)
-	out.Set("host_id", PyNum{Raw: strconv.FormatInt(r.HostID, 10)})
-	out.Set("created_at", PyNum{Raw: pyFloatStr(r.CreatedAt)})
-	st := newPyObj()
+	out.Set("host_id", pyjson.Num{Raw: strconv.FormatInt(r.HostID, 10)})
+	out.Set("created_at", pyjson.Num{Raw: pyjson.FloatStr(r.CreatedAt)})
+	st := pyjson.New()
 	st.Set("playing", r.State.Playing)
-	st.Set("position", PyNum{Raw: pyFloatStr(r.State.Position)})
-	st.Set("rate", PyNum{Raw: pyFloatStr(r.State.Rate)})
-	st.Set("ts", PyNum{Raw: pyFloatStr(r.State.Ts)})
+	st.Set("position", pyjson.Num{Raw: pyjson.FloatStr(r.State.Position)})
+	st.Set("rate", pyjson.Num{Raw: pyjson.FloatStr(r.State.Rate)})
+	st.Set("ts", pyjson.Num{Raw: pyjson.FloatStr(r.State.Ts)})
 	out.Set("state", st)
 	return out
 }
 
-func wtRoomFromObj(obj *PyObj) *wtRoom {
+func wtRoomFromObj(obj *pyjson.Obj) *wtRoom {
 	r := &wtRoom{}
 	if v, ok := obj.Get("code"); ok {
 		r.Code, _ = v.(string)
@@ -82,7 +111,7 @@ func wtRoomFromObj(obj *PyObj) *wtRoom {
 		r.ItemID, _ = v.(string)
 	}
 	if v, ok := obj.Get("host_id"); ok {
-		if n, isNum := v.(PyNum); isNum {
+		if n, isNum := v.(pyjson.Num); isNum {
 			r.HostID, _ = n.Int64()
 		}
 	}
@@ -90,7 +119,7 @@ func wtRoomFromObj(obj *PyObj) *wtRoom {
 		r.CreatedAt = pyNumFloat(v)
 	}
 	if v, ok := obj.Get("state"); ok {
-		if st, isObj := v.(*PyObj); isObj {
+		if st, isObj := v.(*pyjson.Obj); isObj {
 			if pv, ok := st.Get("playing"); ok {
 				r.State.Playing, _ = pv.(bool)
 			}
@@ -109,7 +138,7 @@ func wtRoomFromObj(obj *PyObj) *wtRoom {
 }
 
 func pyNumFloat(v any) float64 {
-	if n, ok := v.(PyNum); ok {
+	if n, ok := v.(pyjson.Num); ok {
 		f, err := strconv.ParseFloat(n.Raw, 64)
 		if err == nil {
 			return f
@@ -154,15 +183,15 @@ type wtMemEntry struct {
 }
 
 type wtRoomStore struct {
-	s       *Server
+	deps    Deps
 	mu      sync.Mutex
 	decided bool
-	redis   *redisClient
+	redis   Redis
 	mem     map[string]wtMemEntry
 }
 
-func newWtRoomStore(s *Server) *wtRoomStore {
-	return &wtRoomStore{s: s, mem: map[string]wtMemEntry{}}
+func newWtRoomStore(deps Deps) *wtRoomStore {
+	return &wtRoomStore{deps: deps, mem: map[string]wtMemEntry{}}
 }
 
 func (st *wtRoomStore) ensureRedis() {
@@ -172,12 +201,12 @@ func (st *wtRoomStore) ensureRedis() {
 		return
 	}
 	st.decided = true
-	c := redisFromEnv()
+	c := st.deps.Redis()
 	if c == nil {
 		return
 	}
-	if _, err := c.do("PING"); err != nil {
-		st.s.log.Warn("一起看房间存储连不上 Redis，降级进程内存储", "err", err)
+	if _, err := c.Do("PING"); err != nil {
+		st.deps.Log.Warn("一起看房间存储连不上 Redis，降级进程内存储", "err", err)
 		return
 	}
 	st.redis = c
@@ -187,7 +216,7 @@ func (st *wtRoomStore) dropRedis(err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.redis != nil {
-		st.s.log.Warn("一起看房间存储 Redis 故障，降级进程内存储", "err", err)
+		st.deps.Log.Warn("一起看房间存储 Redis 故障，降级进程内存储", "err", err)
 		st.redis = nil
 	}
 }
@@ -198,16 +227,16 @@ func (st *wtRoomStore) get(code string) *wtRoom {
 	rc := st.redis
 	st.mu.Unlock()
 	if rc != nil {
-		raw, err := rc.do("GET", "wt:room:"+code)
+		raw, err := rc.Do("GET", "wt:room:"+code)
 		if err != nil {
 			st.dropRedis(err)
 		} else if raw == nil {
 			return nil
 		} else if text, ok := raw.(string); ok && text != "" {
-			v, jerr := ParsePyJSON([]byte(text))
+			v, jerr := pyjson.Parse([]byte(text))
 			if jerr != nil {
 				st.dropRedis(errJSONDecode)
-			} else if obj, isObj := v.(*PyObj); isObj {
+			} else if obj, isObj := v.(*pyjson.Obj); isObj {
 				return wtRoomFromObj(obj)
 			} else {
 				st.dropRedis(errJSONDecode)
@@ -237,9 +266,9 @@ func (st *wtRoomStore) set(code string, room *wtRoom) {
 	rc := st.redis
 	st.mu.Unlock()
 	if rc != nil {
-		b, err := marshalJSONValue(room.toObj())
+		b, err := pyjson.MarshalValue(room.toObj())
 		if err == nil {
-			_, err = rc.do("SET", "wt:room:"+code, string(b), "EX",
+			_, err = rc.Do("SET", "wt:room:"+code, string(b), "EX",
 				strconv.Itoa(wtRoomTTLSeconds))
 		}
 		if err != nil {
@@ -259,7 +288,7 @@ func (st *wtRoomStore) delete(code string) {
 	rc := st.redis
 	st.mu.Unlock()
 	if rc != nil {
-		if _, err := rc.do("DEL", "wt:room:"+code); err != nil {
+		if _, err := rc.Do("DEL", "wt:room:"+code); err != nil {
 			st.dropRedis(err)
 		}
 	}
@@ -295,11 +324,11 @@ func (st *wtRoomStore) list() []*wtRoom {
 	return out
 }
 
-func (st *wtRoomStore) listRedis(rc *redisClient) ([]*wtRoom, error) {
+func (st *wtRoomStore) listRedis(rc Redis) ([]*wtRoom, error) {
 	rooms := []*wtRoom{}
 	cursor := "0"
 	for {
-		res, err := rc.do("SCAN", cursor, "MATCH", "wt:room:*", "COUNT", "100")
+		res, err := rc.Do("SCAN", cursor, "MATCH", "wt:room:*", "COUNT", "100")
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +339,7 @@ func (st *wtRoomStore) listRedis(rc *redisClient) ([]*wtRoom, error) {
 		keys, _ := parts[1].([]any)
 		for _, k := range keys {
 			keyStr, _ := k.(string)
-			raw, err := rc.do("GET", keyStr)
+			raw, err := rc.Do("GET", keyStr)
 			if err != nil {
 				return nil, err
 			}
@@ -318,11 +347,11 @@ func (st *wtRoomStore) listRedis(rc *redisClient) ([]*wtRoom, error) {
 			if text == "" {
 				continue
 			}
-			v, jerr := ParsePyJSON([]byte(text))
+			v, jerr := pyjson.Parse([]byte(text))
 			if jerr != nil {
 				continue
 			}
-			if obj, isObj := v.(*PyObj); isObj {
+			if obj, isObj := v.(*pyjson.Obj); isObj {
 				rooms = append(rooms, wtRoomFromObj(obj))
 			}
 		}
@@ -347,30 +376,36 @@ type wtMember struct {
 	username string
 }
 
-type watchTogetherHub struct {
-	s     *Server
+type Hub struct {
+	deps  Deps
 	store *wtRoomStore
 
 	mu     sync.Mutex
-	order  map[string][]*wsConn
-	conns  map[string]map[*wsConn]wtMember
-	wsRoom map[*wsConn]string
+	order  map[string][]Conn
+	conns  map[string]map[Conn]wtMember
+	wsRoom map[Conn]string
 }
 
-func newWatchTogetherHub(s *Server) *watchTogetherHub {
-	return &watchTogetherHub{
-		s:      s,
-		store:  newWtRoomStore(s),
-		order:  map[string][]*wsConn{},
-		conns:  map[string]map[*wsConn]wtMember{},
-		wsRoom: map[*wsConn]string{},
+func NewHub(deps Deps) *Hub {
+	if deps.Log == nil {
+		deps.Log = slog.Default()
+	}
+	if deps.Redis == nil {
+		deps.Redis = func() Redis { return nil }
+	}
+	return &Hub{
+		deps:   deps,
+		store:  newWtRoomStore(deps),
+		order:  map[string][]Conn{},
+		conns:  map[string]map[Conn]wtMember{},
+		wsRoom: map[Conn]string{},
 	}
 }
 
-func (h *watchTogetherHub) attach(code string, wc *wsConn, userID int64, username string) {
+func (h *Hub) attach(code string, wc Conn, userID int64, username string) {
 	set := h.conns[code]
 	if set == nil {
-		set = map[*wsConn]wtMember{}
+		set = map[Conn]wtMember{}
 		h.conns[code] = set
 	}
 	if _, ok := set[wc]; !ok {
@@ -381,7 +416,7 @@ func (h *watchTogetherHub) attach(code string, wc *wsConn, userID int64, usernam
 }
 
 // detach 返回摘除前的房间 code（不在房回 ""）。
-func (h *watchTogetherHub) detach(wc *wsConn) string {
+func (h *Hub) detach(wc Conn) string {
 	code, ok := h.wsRoom[wc]
 	if !ok {
 		return ""
@@ -404,7 +439,7 @@ func (h *watchTogetherHub) detach(wc *wsConn) string {
 	return code
 }
 
-func (h *watchTogetherHub) userStillIn(code string, userID int64) bool {
+func (h *Hub) userStillIn(code string, userID int64) bool {
 	for _, m := range h.conns[code] {
 		if m.userID == userID {
 			return true
@@ -413,7 +448,7 @@ func (h *watchTogetherHub) userStillIn(code string, userID int64) bool {
 	return false
 }
 
-func (h *watchTogetherHub) uniqueUserCount(code string) int {
+func (h *Hub) uniqueUserCount(code string) int {
 	seen := map[int64]bool{}
 	for _, m := range h.conns[code] {
 		seen[m.userID] = true
@@ -421,7 +456,7 @@ func (h *watchTogetherHub) uniqueUserCount(code string) int {
 	return len(seen)
 }
 
-func (h *watchTogetherHub) membersPayload(code string, room *wtRoom) []any {
+func (h *Hub) membersPayload(code string, room *wtRoom) []any {
 	seen := map[int64]bool{}
 	out := []any{}
 	for _, wc := range h.order[code] {
@@ -430,8 +465,8 @@ func (h *watchTogetherHub) membersPayload(code string, room *wtRoom) []any {
 			continue
 		}
 		seen[m.userID] = true
-		item := newPyObj()
-		item.Set("user_id", PyNum{Raw: strconv.FormatInt(m.userID, 10)})
+		item := pyjson.New()
+		item.Set("user_id", pyjson.Num{Raw: strconv.FormatInt(m.userID, 10)})
 		item.Set("username", m.username)
 		item.Set("is_host", m.userID == room.HostID)
 		out = append(out, item)
@@ -439,31 +474,31 @@ func (h *watchTogetherHub) membersPayload(code string, room *wtRoom) []any {
 	return out
 }
 
-func (h *watchTogetherHub) snapshot(code string, room *wtRoom) *PyObj {
-	out := newPyObj()
+func (h *Hub) snapshot(code string, room *wtRoom) *pyjson.Obj {
+	out := pyjson.New()
 	out.Set("code", code)
 	out.Set("item_id", room.ItemID)
-	out.Set("host_id", PyNum{Raw: strconv.FormatInt(room.HostID, 10)})
+	out.Set("host_id", pyjson.Num{Raw: strconv.FormatInt(room.HostID, 10)})
 	out.Set("members", h.membersPayload(code, room))
-	st := newPyObj()
+	st := pyjson.New()
 	st.Set("playing", room.State.Playing)
-	st.Set("position", PyNum{Raw: pyFloatStr(currentPosition(room.State, nowFloat()))})
+	st.Set("position", pyjson.Num{Raw: pyjson.FloatStr(currentPosition(room.State, nowFloat()))})
 	rate := room.State.Rate
 	if rate == 0 {
 		rate = 1
 	}
-	st.Set("rate", PyNum{Raw: pyFloatStr(rate)})
-	st.Set("ts", PyNum{Raw: pyFloatStr(nowFloat())})
+	st.Set("rate", pyjson.Num{Raw: pyjson.FloatStr(rate)})
+	st.Set("ts", pyjson.Num{Raw: pyjson.FloatStr(nowFloat())})
 	out.Set("state", st)
 	return out
 }
 
-func (h *watchTogetherHub) send(wc *wsConn, payload any) {
-	_ = wc.sendJSON(payload)
+func (h *Hub) send(wc Conn, payload any) {
+	_ = wc.SendJSON(payload)
 }
 
-func (h *watchTogetherHub) broadcast(code string, payload any, exclude *wsConn) {
-	for _, wc := range append([]*wsConn{}, h.order[code]...) {
+func (h *Hub) broadcast(code string, payload any, exclude Conn) {
+	for _, wc := range append([]Conn{}, h.order[code]...) {
 		if wc == exclude {
 			continue
 		}
@@ -479,48 +514,14 @@ func wtNewCode() string {
 	return b.String()
 }
 
-// wtAccessCheck 对齐 db_access_checker。
-func (s *Server) wtAccessCheck(ctx context.Context, userID int64, itemGUID string) (string, bool, bool) {
-	user := s.fullUserByIDOpt(ctx, userID)
-	if user == nil {
-		return "", false, false
-	}
-	var exists bool
-	err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM emby_items WHERE guid = $1)`,
-		itemGUID).Scan(&exists)
-	if err != nil || !exists {
-		return user.Username, false, false
-	}
-	return user.Username, true, s.hasPlayGrantBiz(ctx, user)
-}
-
-// hasPlayGrantBiz 对齐 playback_gate.has_play_grant：本人
-// view_grant，未命中经有效主账号再判。
-func (s *Server) hasPlayGrantBiz(ctx context.Context, user *fullUser) bool {
-	if ok, err := s.viewGrant(ctx, s.pool, user.ID, 0); err == nil && ok {
-		return true
-	}
-	eff := s.effectiveUserID(ctx, s.pool, user)
-	if eff == user.ID {
-		return false
-	}
-	main := s.fullUserByIDOpt(ctx, eff)
-	if main == nil {
-		return false
-	}
-	ok, err := s.viewGrant(ctx, s.pool, main.ID, 0)
-	return err == nil && ok
-}
-
-func (h *watchTogetherHub) createRoom(ctx context.Context, wc *wsConn, userID int64, itemGUID string) (*PyObj, error) {
+func (h *Hub) createRoom(ctx context.Context, wc Conn, userID int64, itemGUID string) (*pyjson.Obj, error) {
 	h.mu.Lock()
 	_, inRoom := h.wsRoom[wc]
 	h.mu.Unlock()
 	if inRoom {
 		return nil, &watchError{"already_in_room", wtMsgAlreadyInRoom}
 	}
-	username, found, allowed := h.s.wtAccessCheck(ctx, userID, itemGUID)
+	username, found, allowed := h.deps.AccessCheck(ctx, userID, itemGUID)
 	if !found {
 		return nil, &watchError{"item_not_found", wtMsgItemNotFound}
 	}
@@ -549,7 +550,7 @@ func (h *watchTogetherHub) createRoom(ctx context.Context, wc *wsConn, userID in
 	return h.snapshot(code, room), nil
 }
 
-func (h *watchTogetherHub) joinRoom(ctx context.Context, wc *wsConn, userID int64, rawCode string) (*PyObj, error) {
+func (h *Hub) joinRoom(ctx context.Context, wc Conn, userID int64, rawCode string) (*pyjson.Obj, error) {
 	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	room := h.store.get(code)
 	if room == nil {
@@ -570,7 +571,7 @@ func (h *watchTogetherHub) joinRoom(ctx context.Context, wc *wsConn, userID int6
 			return nil, &watchError{"room_not_found", wtMsgRoomNotFound}
 		}
 	}
-	username, found, allowed := h.s.wtAccessCheck(ctx, userID, room.ItemID)
+	username, found, allowed := h.deps.AccessCheck(ctx, userID, room.ItemID)
 	if !found {
 		return nil, &watchError{"item_not_found", wtMsgItemNotFound}
 	}
@@ -588,9 +589,9 @@ func (h *watchTogetherHub) joinRoom(ctx context.Context, wc *wsConn, userID int6
 	if members, ok := snap.Get("members"); ok {
 		if arr, isArr := members.([]any); isArr {
 			for _, m := range arr {
-				if mo, isObj := m.(*PyObj); isObj {
+				if mo, isObj := m.(*pyjson.Obj); isObj {
 					if uv, ok := mo.Get("user_id"); ok {
-						if n, isNum := uv.(PyNum); isNum {
+						if n, isNum := uv.(pyjson.Num); isNum {
 							if id, ok := n.Int64(); ok && id == userID {
 								member = mo
 							}
@@ -600,7 +601,7 @@ func (h *watchTogetherHub) joinRoom(ctx context.Context, wc *wsConn, userID int6
 			}
 		}
 	}
-	joined := newPyObj()
+	joined := pyjson.New()
 	joined.Set("type", "wt.member_joined")
 	joined.Set("member", member)
 	members, _ := snap.Get("members")
@@ -611,7 +612,7 @@ func (h *watchTogetherHub) joinRoom(ctx context.Context, wc *wsConn, userID int6
 
 // leaveRoom 对齐 _leave_room：摘除 → 空房删记录 → 房主转让
 // （host_changed 先于 member_left）。
-func (h *watchTogetherHub) leaveRoom(wc *wsConn, userID int64) {
+func (h *Hub) leaveRoom(wc Conn, userID int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	code := h.detach(wc)
@@ -626,15 +627,15 @@ func (h *watchTogetherHub) leaveRoom(wc *wsConn, userID int64) {
 		h.store.delete(code)
 		return
 	}
-	payloads := []*PyObj{}
+	payloads := []*pyjson.Obj{}
 	if room.HostID == userID && !h.userStillIn(code, userID) {
 		members := h.membersPayload(code, room)
 		if len(members) > 0 {
-			first, _ := members[0].(*PyObj)
+			first, _ := members[0].(*pyjson.Obj)
 			var newHost int64
 			if first != nil {
 				if uv, ok := first.Get("user_id"); ok {
-					if n, isNum := uv.(PyNum); isNum {
+					if n, isNum := uv.(pyjson.Num); isNum {
 						newHost, _ = n.Int64()
 					}
 				}
@@ -642,17 +643,17 @@ func (h *watchTogetherHub) leaveRoom(wc *wsConn, userID int64) {
 			if newHost != 0 {
 				room.HostID = newHost
 				h.store.set(code, room)
-				p := newPyObj()
+				p := pyjson.New()
 				p.Set("type", "wt.host_changed")
-				p.Set("host_id", PyNum{Raw: strconv.FormatInt(newHost, 10)})
+				p.Set("host_id", pyjson.Num{Raw: strconv.FormatInt(newHost, 10)})
 				p.Set("members", h.membersPayload(code, room))
 				payloads = append(payloads, p)
 			}
 		}
 	}
-	left := newPyObj()
+	left := pyjson.New()
 	left.Set("type", "wt.member_left")
-	left.Set("user_id", PyNum{Raw: strconv.FormatInt(userID, 10)})
+	left.Set("user_id", pyjson.Num{Raw: strconv.FormatInt(userID, 10)})
 	left.Set("members", h.membersPayload(code, room))
 	payloads = append(payloads, left)
 	for _, p := range payloads {
@@ -660,7 +661,7 @@ func (h *watchTogetherHub) leaveRoom(wc *wsConn, userID int64) {
 	}
 }
 
-func (h *watchTogetherHub) dissolveRoom(wc *wsConn, userID int64) error {
+func (h *Hub) dissolveRoom(wc Conn, userID int64) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	code, ok := h.wsRoom[wc]
@@ -675,11 +676,11 @@ func (h *watchTogetherHub) dissolveRoom(wc *wsConn, userID int64) error {
 	if room.HostID != userID {
 		return &watchError{"not_host", wtMsgNotHostEnd}
 	}
-	ended := newPyObj()
+	ended := pyjson.New()
 	ended.Set("type", "wt.ended")
 	ended.Set("reason", "dissolved")
 	h.broadcast(code, ended, nil)
-	for _, memberWC := range append([]*wsConn{}, h.order[code]...) {
+	for _, memberWC := range append([]Conn{}, h.order[code]...) {
 		h.detach(memberWC)
 	}
 	h.store.delete(code)
@@ -687,7 +688,7 @@ func (h *watchTogetherHub) dissolveRoom(wc *wsConn, userID int64) error {
 }
 
 // pyMsgStr 对齐 str(data.get(k) or "")。
-func pyMsgStr(obj *PyObj, key string) string {
+func pyMsgStr(obj *pyjson.Obj, key string) string {
 	v, present := obj.Get(key)
 	if !present || v == nil {
 		return ""
@@ -700,12 +701,12 @@ func pyMsgStr(obj *PyObj, key string) string {
 			return "True"
 		}
 		return "False"
-	case PyNum:
+	case pyjson.Num:
 		if iv, ok := t.Int64(); ok {
 			return strconv.FormatInt(iv, 10)
 		}
 		if f, err := strconv.ParseFloat(t.Raw, 64); err == nil {
-			return pyFloatStr(f)
+			return pyjson.FloatStr(f)
 		}
 		return t.Raw
 	}
@@ -714,13 +715,13 @@ func pyMsgStr(obj *PyObj, key string) string {
 
 // pyMsgFloat 对齐 float(data.get(k) or 0) 的 try/except 口径：
 // 转换失败回 ok=false。
-func pyMsgFloat(obj *PyObj, key string) (float64, bool) {
+func pyMsgFloat(obj *pyjson.Obj, key string) (float64, bool) {
 	v, present := obj.Get(key)
 	if !present || v == nil {
 		return 0, true
 	}
 	switch t := v.(type) {
-	case PyNum:
+	case pyjson.Num:
 		f, err := strconv.ParseFloat(t.Raw, 64)
 		if err != nil {
 			return 0, false
@@ -741,7 +742,7 @@ func pyMsgFloat(obj *PyObj, key string) (float64, bool) {
 	return 0, false
 }
 
-func pyMsgBool(obj *PyObj, key string) (bool, bool) {
+func pyMsgBool(obj *pyjson.Obj, key string) (bool, bool) {
 	v, present := obj.Get(key)
 	if !present {
 		return false, false
@@ -751,20 +752,20 @@ func pyMsgBool(obj *PyObj, key string) (bool, bool) {
 		return t, true
 	case nil:
 		return false, true
-	case PyNum:
+	case pyjson.Num:
 		f, _ := strconv.ParseFloat(t.Raw, 64)
 		return f != 0, true
 	case string:
 		return t != "", true
 	case []any:
 		return len(t) > 0, true
-	case *PyObj:
+	case *pyjson.Obj:
 		return len(t.Keys) > 0, true
 	}
 	return false, true
 }
 
-func (h *watchTogetherHub) handleEvent(wc *wsConn, userID int64, data *PyObj) error {
+func (h *Hub) handleEvent(wc Conn, userID int64, data *pyjson.Obj) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	code, ok := h.wsRoom[wc]
@@ -810,20 +811,20 @@ func (h *watchTogetherHub) handleEvent(wc *wsConn, userID int64, data *PyObj) er
 	if rate == 0 {
 		rate = 1
 	}
-	out := newPyObj()
+	out := pyjson.New()
 	out.Set("type", "wt.event")
 	out.Set("event", event)
-	out.Set("position", PyNum{Raw: pyFloatStr(position)})
+	out.Set("position", pyjson.Num{Raw: pyjson.FloatStr(position)})
 	out.Set("playing", state.Playing)
-	out.Set("rate", PyNum{Raw: pyFloatStr(rate)})
-	out.Set("from_user_id", PyNum{Raw: strconv.FormatInt(userID, 10)})
+	out.Set("rate", pyjson.Num{Raw: pyjson.FloatStr(rate)})
+	out.Set("from_user_id", pyjson.Num{Raw: strconv.FormatInt(userID, 10)})
 	out.Set("from_username", username)
-	out.Set("ts", PyNum{Raw: pyFloatStr(state.Ts)})
+	out.Set("ts", pyjson.Num{Raw: pyjson.FloatStr(state.Ts)})
 	h.broadcast(code, out, wc)
 	return nil
 }
 
-func (h *watchTogetherHub) handleState(wc *wsConn, userID int64, data *PyObj) {
+func (h *Hub) handleState(wc Conn, userID int64, data *pyjson.Obj) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	code, ok := h.wsRoom[wc]
@@ -849,27 +850,27 @@ func (h *watchTogetherHub) handleState(wc *wsConn, userID int64, data *PyObj) {
 	state := wtState{Playing: playing, Position: position, Rate: rate, Ts: nowFloat()}
 	room.State = state
 	h.store.set(code, room)
-	out := newPyObj()
+	out := pyjson.New()
 	out.Set("type", "wt.sync")
-	out.Set("position", PyNum{Raw: pyFloatStr(currentPosition(state, nowFloat()))})
+	out.Set("position", pyjson.Num{Raw: pyjson.FloatStr(currentPosition(state, nowFloat()))})
 	out.Set("playing", state.Playing)
-	out.Set("rate", PyNum{Raw: pyFloatStr(state.Rate)})
-	out.Set("ts", PyNum{Raw: pyFloatStr(state.Ts)})
+	out.Set("rate", pyjson.Num{Raw: pyjson.FloatStr(state.Rate)})
+	out.Set("ts", pyjson.Num{Raw: pyjson.FloatStr(state.Ts)})
 	h.broadcast(code, out, wc)
 }
 
-func (h *watchTogetherHub) handleMessage(ctx context.Context, wc *wsConn, userID int64, data *PyObj) {
+func (h *Hub) HandleMessage(ctx context.Context, wc Conn, userID int64, data *pyjson.Obj) {
 	action := pyMsgStr(data, "action")
 	sendErr := func(err error) {
 		if we, ok := err.(*watchError); ok {
-			out := newPyObj()
+			out := pyjson.New()
 			out.Set("type", "wt.error")
 			out.Set("error", we.code)
 			out.Set("message", we.msg)
 			h.send(wc, out)
 			return
 		}
-		out := newPyObj()
+		out := pyjson.New()
 		out.Set("type", "wt.error")
 		out.Set("error", "internal")
 		out.Set("message", wtMsgInternal)
@@ -882,7 +883,7 @@ func (h *watchTogetherHub) handleMessage(ctx context.Context, wc *wsConn, userID
 			sendErr(err)
 			return
 		}
-		out := newPyObj()
+		out := pyjson.New()
 		out.Set("type", "wt.created")
 		mergeObj(out, snap)
 		h.send(wc, out)
@@ -892,7 +893,7 @@ func (h *watchTogetherHub) handleMessage(ctx context.Context, wc *wsConn, userID
 			sendErr(err)
 			return
 		}
-		out := newPyObj()
+		out := pyjson.New()
 		out.Set("type", "wt.joined")
 		mergeObj(out, snap)
 		h.send(wc, out)
@@ -911,37 +912,37 @@ func (h *watchTogetherHub) handleMessage(ctx context.Context, wc *wsConn, userID
 	}
 }
 
-func (h *watchTogetherHub) handleDisconnect(ctx context.Context, wc *wsConn, userID int64) {
+func (h *Hub) HandleDisconnect(ctx context.Context, wc Conn, userID int64) {
 	defer func() { _ = recover() }()
 	h.leaveRoom(wc, userID)
 }
 
 // ---- 管理面（端点归 S5，hub 本体在本片） ----
 
-func (h *watchTogetherHub) adminRoomView(room *wtRoom) *PyObj {
+func (h *Hub) adminRoomView(room *wtRoom) *pyjson.Obj {
 	snap := h.snapshot(room.Code, room)
-	out := newPyObj()
+	out := pyjson.New()
 	out.Set("code", room.Code)
 	out.Set("item_id", room.ItemID)
-	out.Set("host_id", PyNum{Raw: strconv.FormatInt(room.HostID, 10)})
-	out.Set("created_at", PyNum{Raw: pyFloatStr(room.CreatedAt)})
+	out.Set("host_id", pyjson.Num{Raw: strconv.FormatInt(room.HostID, 10)})
+	out.Set("created_at", pyjson.Num{Raw: pyjson.FloatStr(room.CreatedAt)})
 	members, _ := snap.Get("members")
 	out.Set("members", members)
 	count := 0
 	if arr, isArr := members.([]any); isArr {
 		count = len(arr)
 	}
-	out.Set("member_count", PyNum{Raw: strconv.Itoa(count)})
+	out.Set("member_count", pyjson.Num{Raw: strconv.Itoa(count)})
 	state, _ := snap.Get("state")
 	out.Set("state", state)
-	out.Set("max_members", PyNum{Raw: strconv.Itoa(wtMaxMembers)})
-	out.Set("ttl_seconds", PyNum{Raw: strconv.Itoa(wtRoomTTLSeconds)})
+	out.Set("max_members", pyjson.Num{Raw: strconv.Itoa(wtMaxMembers)})
+	out.Set("ttl_seconds", pyjson.Num{Raw: strconv.Itoa(wtRoomTTLSeconds)})
 	return out
 }
 
-func (h *watchTogetherHub) listRoomsAdmin() []*PyObj {
+func (h *Hub) ListRoomsAdmin() []*pyjson.Obj {
 	rooms := h.store.list()
-	views := []*PyObj{}
+	views := []*pyjson.Obj{}
 	h.mu.Lock()
 	for _, room := range rooms {
 		views = append(views, h.adminRoomView(room))
@@ -962,14 +963,14 @@ func (h *watchTogetherHub) listRoomsAdmin() []*PyObj {
 	return views
 }
 
-func viewCreatedAt(v *PyObj) float64 {
+func viewCreatedAt(v *pyjson.Obj) float64 {
 	if raw, ok := v.Get("created_at"); ok {
 		return pyNumFloat(raw)
 	}
 	return 0
 }
 
-func (h *watchTogetherHub) getRoomAdmin(rawCode string) *PyObj {
+func (h *Hub) GetRoomAdmin(rawCode string) *pyjson.Obj {
 	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	room := h.store.get(code)
 	if room == nil {
@@ -980,7 +981,7 @@ func (h *watchTogetherHub) getRoomAdmin(rawCode string) *PyObj {
 	return h.adminRoomView(room)
 }
 
-func (h *watchTogetherHub) forceCloseRoom(rawCode string) *PyObj {
+func (h *Hub) ForceCloseRoom(rawCode string) *pyjson.Obj {
 	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	room := h.store.get(code)
 	if room == nil {
@@ -989,13 +990,30 @@ func (h *watchTogetherHub) forceCloseRoom(rawCode string) *PyObj {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	view := h.adminRoomView(room)
-	ended := newPyObj()
+	ended := pyjson.New()
 	ended.Set("type", "wt.ended")
 	ended.Set("reason", "admin_closed")
 	h.broadcast(code, ended, nil)
-	for _, wc := range append([]*wsConn{}, h.order[code]...) {
+	for _, wc := range append([]Conn{}, h.order[code]...) {
 		h.detach(wc)
 	}
 	h.store.delete(code)
 	return view
+}
+
+// mergeObj 把 src 的键按序写入 dst（biz playstatus.go 同实现）。
+func mergeObj(dst, src *pyjson.Obj) {
+	for _, k := range src.Keys {
+		v, _ := src.Get(k)
+		dst.Set(k, v)
+	}
+}
+
+// randBelow 取 [0,n) 均匀随机数（crypto/rand，与 biz tg.go 同实现）。
+func randBelow(n int64) int64 {
+	v, err := rand.Int(rand.Reader, big.NewInt(n))
+	if err != nil {
+		return 0
+	}
+	return v.Int64()
 }

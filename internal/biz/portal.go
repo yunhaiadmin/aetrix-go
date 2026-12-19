@@ -715,7 +715,7 @@ func (s *Server) hPasskeyLoginVerify(w http.ResponseWriter, r *http.Request, _ m
 		})
 		var ae *acctSecError
 		if errors.As(err, &ae) {
-			writeDetail(w, 401, ae.msg)
+			writeDetail(w, 401, ae.Msg)
 			return
 		}
 		s.acctSecDetail(w, err)

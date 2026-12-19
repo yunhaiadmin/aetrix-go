@@ -347,7 +347,7 @@ func (s *Server) hMySubscriptionAutoRenew(w http.ResponseWriter, r *http.Request
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "enabled", kind: kindBool},
+		{Name: "enabled", Kind: KindBool},
 	})
 	if !ok {
 		return

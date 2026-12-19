@@ -115,7 +115,7 @@ func writeSeek(w http.ResponseWriter, body any, herr *seeksvc.Error) {
 }
 
 func optIntSpec(name string) fieldSpec {
-	return fieldSpec{name: name, kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1}
+	return fieldSpec{Name: name, Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1}
 }
 
 func strPtrOf(v any) *string {

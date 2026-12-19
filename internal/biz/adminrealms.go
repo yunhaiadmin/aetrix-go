@@ -1221,8 +1221,8 @@ func (s *Server) hAdminRealmLineCreate(w http.ResponseWriter, r *http.Request, p
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		defStrField("name", "", 0, 80), reqStrField("url"),
 		optStrField("category", 80),
-		{name: "quota_bytes", kind: kindInt, optional: true, hasDef: false},
-		{name: "sort_order", kind: kindInt, optional: true},
+		{Name: "quota_bytes", Kind: KindInt, Optional: true, HasDef: false},
+		{Name: "sort_order", Kind: KindInt, Optional: true},
 		boolField("is_active", true),
 	})
 	if !ok2 {
@@ -1333,10 +1333,10 @@ func (s *Server) hAdminRealmLineUpdate(w http.ResponseWriter, r *http.Request, p
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		optStrField("name", 80), optStrField("url", 500),
 		optStrField("category", 80),
-		{name: "quota_bytes", kind: kindInt, optional: true},
-		{name: "sort_order", kind: kindInt, optional: true},
-		{name: "is_active", kind: kindBool, optional: true},
-		{name: "realm_id", kind: kindInt, optional: true},
+		{Name: "quota_bytes", Kind: KindInt, Optional: true},
+		{Name: "sort_order", Kind: KindInt, Optional: true},
+		{Name: "is_active", Kind: KindBool, Optional: true},
+		{Name: "realm_id", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return

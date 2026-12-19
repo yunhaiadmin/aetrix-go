@@ -91,18 +91,18 @@ func validatePresent(w http.ResponseWriter, obj *PyObj, specs []fieldSpec) (map[
 	present := map[string]bool{}
 	sub := newPyObj()
 	for _, sp := range specs {
-		if v, ok := obj.Vals[sp.name]; ok {
-			present[sp.name] = true
-			sub.Set(sp.name, v)
+		if v, ok := obj.Vals[sp.Name]; ok {
+			present[sp.Name] = true
+			sub.Set(sp.Name, v)
 		}
 	}
 	// 只校验出现过的字段：给未出现字段补 hasDef 占位避免 missing。
 	full := make([]fieldSpec, 0, len(specs))
 	for _, sp := range specs {
-		if !present[sp.name] {
-			sp.hasDef = true
-			sp.def = nil
-			sp.optional = true
+		if !present[sp.Name] {
+			sp.HasDef = true
+			sp.Def = nil
+			sp.Optional = true
 		}
 		full = append(full, sp)
 	}
@@ -367,7 +367,7 @@ func parsePathEntries(w http.ResponseWriter, obj *PyObj) ([]pathEntry, bool, boo
 		vals, vok := validateFields(w, eo, []fieldSpec{
 			reqStrField("path"),
 			defStrField("backend", "local", -1, -1),
-			{name: "mount_id", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
+			{Name: "mount_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
 			defStrField("mount_name", "", -1, -1),
 			defStrField("backend_label", "", -1, -1),
 			defStrField("display_name", "", -1, -1),
@@ -876,26 +876,26 @@ func parseLibraryWrite(w http.ResponseWriter, obj *PyObj, create bool) (*library
 	in := &libraryWriteInput{}
 	// 标量字段用 validatePresent 逐个校验（fields_set 由 present 决定）。
 	specs := []fieldSpec{
-		{name: "name", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "collection_type", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "is_enabled", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "scrape_policy", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "account_115_id", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "realm_id", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "node_id", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "cover_template", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "cover_title", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "cover_subtitle", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "cover_auto_regen", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "cover_refresh_mode", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "incremental_scan", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "fs_watch", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "merge_same", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "enable_merge", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "direct_play", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "metadata_language", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "poster_language", kind: kindStr, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
-		{name: "poster_textless_first", kind: kindBool, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
+		{Name: "name", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "collection_type", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "is_enabled", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "scrape_policy", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "account_115_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "realm_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "node_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "cover_template", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "cover_title", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "cover_subtitle", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "cover_auto_regen", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "cover_refresh_mode", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "incremental_scan", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "fs_watch", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "merge_same", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "enable_merge", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "direct_play", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "metadata_language", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "poster_language", Kind: KindStr, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
+		{Name: "poster_textless_first", Kind: KindBool, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
 	}
 	vals, present, ok := validatePresent(w, obj, specs)
 	if !ok {
@@ -2444,14 +2444,14 @@ func (s *Server) parseRuleBody(w http.ResponseWriter, r *http.Request, needName 
 	if needName {
 		if _, ok := validateFields(w, body, []fieldSpec{
 			reqStrField("name"),
-			{name: "rule", kind: kindDict, minLen: -1, maxLen: -1},
+			{Name: "rule", Kind: KindDict, MinLen: -1, MaxLen: -1},
 			boolField("is_enabled", true),
 		}); !ok {
 			return nil, nil, false
 		}
 	} else {
 		if _, ok := validateFields(w, body, []fieldSpec{
-			{name: "rule", kind: kindDict, minLen: -1, maxLen: -1},
+			{Name: "rule", Kind: KindDict, MinLen: -1, MaxLen: -1},
 		}); !ok {
 			return nil, nil, false
 		}
@@ -2959,7 +2959,7 @@ func (s *Server) hGenerateVirtualLibraries(w http.ResponseWriter, r *http.Reques
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
 		boolField("enabled", true),
-		{name: "source_library_id", kind: kindInt, optional: true, hasDef: true, def: nil, minLen: -1, maxLen: -1},
+		{Name: "source_library_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil, MinLen: -1, MaxLen: -1},
 		boolField("prune", false),
 	})
 	if !ok {

@@ -237,8 +237,8 @@ func (s *Server) hSegmentsCreate(w http.ResponseWriter, r *http.Request, params 
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
 		reqStrField("segment_type"),
-		{name: "start_ticks", kind: kindInt},
-		{name: "end_ticks", kind: kindInt, optional: true, hasDef: true, def: nil},
+		{Name: "start_ticks", Kind: KindInt},
+		{Name: "end_ticks", Kind: KindInt, Optional: true, HasDef: true, Def: nil},
 	})
 	if !ok {
 		return
@@ -391,7 +391,7 @@ func (s *Server) hSegmentsSuppress(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "is_suppressed", kind: kindBool, optional: true, hasDef: true, def: true},
+		{Name: "is_suppressed", Kind: KindBool, Optional: true, HasDef: true, Def: true},
 	})
 	if !ok {
 		return

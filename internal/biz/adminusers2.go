@@ -618,7 +618,7 @@ func (s *Server) hAdminUserMessage(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 	fields, ok3 := validateFields(w, body, []fieldSpec{
-		{name: "user_id", kind: kindInt, optional: true, hasDef: true, def: nil},
+		{Name: "user_id", Kind: KindInt, Optional: true, HasDef: true, Def: nil},
 		reqStrField("title"), reqStrField("content"),
 		defStrField("message_type", "system", -1, -1),
 	})
@@ -2264,8 +2264,8 @@ func (s *Server) hAdminRegistrationPut(w http.ResponseWriter, r *http.Request, _
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		reqStrField("mode"), defStrField("message", "", -1, -1),
 		optBoolField("ratelimit_enabled"),
-		{name: "ratelimit_max", kind: kindInt, optional: true, hasDef: true, def: nil},
-		{name: "ratelimit_window", kind: kindInt, optional: true, hasDef: true, def: nil},
+		{Name: "ratelimit_max", Kind: KindInt, Optional: true, HasDef: true, Def: nil},
+		{Name: "ratelimit_window", Kind: KindInt, Optional: true, HasDef: true, Def: nil},
 	})
 	if !ok2 {
 		return

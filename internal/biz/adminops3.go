@@ -489,7 +489,7 @@ func (s *Server) hAdminLibraryScopePut(w http.ResponseWriter, r *http.Request, _
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		boolField("enabled", false),
-		{name: "library_ids", kind: kindAny, optional: true},
+		{Name: "library_ids", Kind: KindAny, Optional: true},
 	})
 	if !ok2 {
 		return
@@ -542,7 +542,7 @@ func (s *Server) hAdminLibraryScopeUserPut(w http.ResponseWriter, r *http.Reques
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		boolField("enabled", false),
-		{name: "library_ids", kind: kindAny, optional: true},
+		{Name: "library_ids", Kind: KindAny, Optional: true},
 	})
 	if !ok2 {
 		return
@@ -756,7 +756,7 @@ func (s *Server) hAdminInvitationCreate(w http.ResponseWriter, r *http.Request, 
 		intField("expires_days", 0, true),
 		defStrField("whitelist", "", 0, -1),
 		defStrField("batch_name", "", 0, 100),
-		{name: "reward_points", kind: kindInt, optional: true},
+		{Name: "reward_points", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return
@@ -931,11 +931,11 @@ func (s *Server) hAdminInvitationUpdate(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	fields, ok2 := validateFields(w, body, []fieldSpec{
-		{name: "max_uses", kind: kindInt, optional: true},
-		{name: "expires_days", kind: kindInt, optional: true},
+		{Name: "max_uses", Kind: KindInt, Optional: true},
+		{Name: "expires_days", Kind: KindInt, Optional: true},
 		optStrField("whitelist", -1),
 		optBoolField("is_active"),
-		{name: "reward_points", kind: kindInt, optional: true},
+		{Name: "reward_points", Kind: KindInt, Optional: true},
 	})
 	if !ok2 {
 		return

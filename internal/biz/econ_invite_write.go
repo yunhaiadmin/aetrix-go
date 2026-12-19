@@ -344,7 +344,7 @@ func (s *Server) hAdminPromoterUpdate(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "rebate_percent_override", kind: kindInt, optional: true},
+		{Name: "rebate_percent_override", Kind: KindInt, Optional: true},
 		boolField("is_disabled", false),
 		defStrField("note", "", 0, -1),
 	})

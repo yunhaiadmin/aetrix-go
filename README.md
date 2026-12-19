@@ -46,7 +46,7 @@ SIGTERM 转发与孤儿回收、六角色聚合健康检查。服务代码不再
 | 路径 | 内容 |
 |---|---|
 | `cmd/` | 各服务与工具的 `main` 包 |
-| `internal/biz/` | 业务面 HTTP 框架与装配：路由表（`router.go`）、管理端、经济/订阅/充值（`econ*.go`）、普查补迁端点（`census_*.go`）、账号安全（`acctsec.go`）、访问拦截（`accessguard*.go`）等 |
+| `internal/biz/` | 业务面 HTTP 框架与装配：路由表（`router.go`）、管理端、经济/订阅/充值（`econ*.go`）、普查补迁端点（`census_*.go`）、访问拦截（`accessguard*.go`）等；领域子包 `internal/biz/{pyjson,errlex,webauthn,geoip,pyvalidate,watchtogether,acctsec,ledgershadow}` |
 | `internal/proto/` | Emby 协议面与播放门禁 |
 | `internal/readapi/` | 图片与只读接口 |
 | `internal/relay/` | 中继/网关 |

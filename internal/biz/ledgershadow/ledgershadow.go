@@ -1,4 +1,4 @@
-package biz
+package ledgershadow
 
 import (
 	"context"
@@ -350,4 +350,13 @@ func DiffLedgerTables(ctx context.Context, a, b *pgxpool.Pool,
 		results = append(results, d)
 	}
 	return results, nil
+}
+
+// truncateRunes 按码点截断到 n 个字符（原 econ_codes.go 助手同名同实现）。
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }

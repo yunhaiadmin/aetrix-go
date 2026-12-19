@@ -1061,7 +1061,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		return
 	}
 	fields, ok := validateFields(w, body, []fieldSpec{
-		{name: "plan_id", kind: kindInt},
+		{Name: "plan_id", Kind: KindInt},
 		intField("months", 0, true),
 		defStrField("coupon_code", "", 0, 64),
 		strField("idempotency_key", 1, 60),

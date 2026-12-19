@@ -524,7 +524,7 @@ func (s *Server) hAdminDanmakuMuteCreate(w http.ResponseWriter, r *http.Request,
 	fields, ok2 := validateFields(w, body, []fieldSpec{
 		intField("user_id", 0, false),
 		boolField("permanent", false),
-		{name: "duration_hours", kind: kindInt, optional: true},
+		{Name: "duration_hours", Kind: KindInt, Optional: true},
 		defStrField("reason", "", 0, -1),
 	})
 	if !ok2 {
