@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -2993,18 +2994,22 @@ func (s *Server) resolveCalendarLibrary(ctx context.Context, raw string) (int64,
 // 扫描需索引，与旧 idx_item_added (date_added, item_type) 同形）。
 // CREATE INDEX CONCURRENTLY 不能在事务里跑，pool.Exec 直连自动
 // 提交；失败只记日志不挡启动（与 ensureSearchGramFunctions 同口径）。
+// 索引已存在时由 dbx.EnsureIndex 预检跳过 DDL（最快启动路径不取表锁）。
 // 存档见 deploy/migrations/20261209_calendar_premiere_index.sql，
 // 两处须同步。
 func (s *Server) ensureCalendarPremiereIndex(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_premiere ON emby_items (premiere_date, item_type)`)
+	_, err := dbx.EnsureIndex(ctx, s.pool, "idx_item_premiere",
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_premiere ON emby_items (premiere_date, item_type)`)
 	return err
 }
 
 // ensureAnnouncedColumn 幂等建未播出集占位行标记列（2026-12-09
 // 日历数据落地 W5）。存档见 deploy/migrations/
 // 20261209_announced_is_announced.sql，两处须同步。
+// 列已存在时 dbx.EnsureColumns 预检跳过 ALTER TABLE（不取表锁）。
 func (s *Server) ensureAnnouncedColumn(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`)
+	_, err := dbx.EnsureColumns(ctx, s.pool, "emby_items", []string{"is_announced"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`)
 	return err
 }
 
@@ -3016,11 +3021,15 @@ func (s *Server) ensureAnnouncedColumn(ctx context.Context) error {
 // 20261211_tvdb_id.sql，两处须同步。readapi（cmd/readapi/main.go）
 // 与 worker（enrich Runner.startup）另有同列的列级 ensure——
 // 本列被三处 SQL 引用，各二进制启动时各自建回。
+// 列与索引均已存在时经 dbx 预检跳过 DDL（启动时不再对 emby_items
+// 取 ACCESS EXCLUSIVE 锁 —— 生产重启曾耗时 ~5.2s 慢查询）。
 func (s *Server) ensureTvdbIDColumn(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
+	if _, err := dbx.EnsureColumns(ctx, s.pool, "emby_items", []string{"tvdb_id"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_emby_items_tvdb_id ON emby_items (tvdb_id)`)
+	_, err := dbx.EnsureIndex(ctx, s.pool, "ix_emby_items_tvdb_id",
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_emby_items_tvdb_id ON emby_items (tvdb_id)`)
 	return err
 }
 
@@ -3029,9 +3038,14 @@ func (s *Server) ensureTvdbIDColumn(ctx context.Context) error {
 // readapi 另有同列 ensure，各二进制启动时各自建回；失败只记
 // 日志不挡启动）。存档见 deploy/migrations/
 // 20261212_stream_dolby_columns.sql，DDL 与 probe 包
-// StreamMetaColumnsDDL 逐字一致，三处须同步。
+// StreamMetaColumnsDDL 逐字一致，三处须同步。列已存在时预检跳过 DDL。
 func (s *Server) ensureStreamDolbyColumns(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `ALTER TABLE emby_media_streams
+	_, err := dbx.EnsureColumns(ctx, s.pool, "emby_media_streams", []string{
+		"codec_tag", "color_primaries", "color_space", "color_transfer",
+		"dv_version_major", "dv_version_minor", "dv_profile", "dv_level",
+		"dv_rpu_present", "dv_el_present", "dv_bl_present", "dv_bl_compat_id", "hdr10plus",
+	},
+		`ALTER TABLE emby_media_streams
 	ADD COLUMN IF NOT EXISTS codec_tag text,
 	ADD COLUMN IF NOT EXISTS color_primaries text,
 	ADD COLUMN IF NOT EXISTS color_space text,

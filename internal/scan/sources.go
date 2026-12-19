@@ -190,7 +190,17 @@ func mountSource(ctx context.Context, mounts map[int64]*StorageMount, mountID in
 		}
 	}
 	if isSub {
-		if _, err := prov.ListDir(ctx, strings.Trim(subpath, "/")); err != nil {
+		rel := strings.Trim(subpath, "/")
+		// rclone 提供者走 /operations/stat 轻量校验（不枚举目录内容）：
+		// 旧实现对子目录来源预检调 ListDir，大目录（「影库」9,389 条）
+		// 整表列举超时即判来源不可用。无此能力的提供者保持原 ListDir 口径。
+		if chk, ok := prov.(interface {
+			DirReadable(ctx context.Context, rel string) error
+		}); ok {
+			if err := chk.DirReadable(ctx, rel); err != nil {
+				return fail(err.Error())
+			}
+		} else if _, err := prov.ListDir(ctx, rel); err != nil {
 			return fail(err.Error())
 		}
 	}

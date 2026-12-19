@@ -15,6 +15,7 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -316,26 +317,59 @@ type RcloneProvider struct {
 	http  *http.Client
 	lists atomic.Int64
 
+	// 列举超时策略（2026-12-19 大目录超时修复）：NewRcloneProvider
+	// 从环境读默认值，测试可直改字段。首次尝试 listBase（
+	// SCAN_LIST_TIMEOUT_SEC，缺省 60s），超时后分级重试 listRetries
+	// 次（SCAN_LIST_RETRIES，缺省 2）且单次预算翻倍，封顶
+	// listMaxTimeout（SCAN_LIST_TIMEOUT_MAX_SEC，缺省 300s）。
+	listBase       time.Duration
+	listRetries    int
+	listMaxTimeout time.Duration
+
 	// OnList 单次列举成功回调（rel 为挂载根相对路径、已 trim）。
 	// 扫描主流程在 walk 期间挂上它，把已列目录回填 ScanContext 的
 	// 目录缓存，免 prepare 阶段对同一目录二次列举；可空。
 	OnList func(rel string, entries []MountEntry)
 }
 
-// ListTimeout 单次列目录调用的超时（SCAN_LIST_TIMEOUT_SEC，
-// 默认 60 秒，钳 5–600）。生产实测 rcd 列举大目录 3–5 秒，60 秒是
-// 12 倍以上的余量；单个目录卡死时靠它把「无限拖住整轮」变成
-// 「一条子目录错误」，不再重演 run 1598 式僵死。
+// ListTimeout 单次列目录调用的基础超时（SCAN_LIST_TIMEOUT_SEC，
+// 默认 60 秒，钳 5–600）。生产实测 rcd 列举普通目录 3–5 秒；
+// 单个目录卡死时靠它把「无限拖住整轮」变成「有限的子目录错误」，
+// 不再重演 run 1598 式僵死。
+// 2026-12-19 起它只是首次尝试的预算：大目录（如「影库」9,389 条
+// 扁平目录，rcd/Drive 分页加序列化超 60 秒）由 ListDir 按
+// 「预算翻倍 + 分级重试」兜底，不再一次超时就判来源不可用。
 func ListTimeout() time.Duration {
 	return time.Duration(envx.Int(os.Getenv("SCAN_LIST_TIMEOUT_SEC"), 60, 5, 600)) * time.Second
 }
 
-// NewRcloneProvider 构造。
+// listRetryCount 超时后的重试次数（SCAN_LIST_RETRIES，默认 2，钳 0–4）。
+func listRetryCount() int {
+	return envx.Int(os.Getenv("SCAN_LIST_RETRIES"), 2, 0, 4)
+}
+
+// listTimeoutCap 单次尝试超时的上限（SCAN_LIST_TIMEOUT_MAX_SEC，
+// 默认 300 秒，钳 5–1800）；实际取值不低于基础超时。
+func listTimeoutCap() time.Duration {
+	return time.Duration(envx.Int(os.Getenv("SCAN_LIST_TIMEOUT_MAX_SEC"), 300, 5, 1800)) * time.Second
+}
+
+// NewRcloneProvider 构造。HTTP 客户端不设全局 Timeout：每次请求都
+// 有 ctx 截止时间（ListDir 分级预算、ReadText 有界），全局 120 秒
+// 会把重试预算（>120 秒）提前切断。
 func NewRcloneProvider(m *StorageMount) *RcloneProvider {
+	base := ListTimeout()
+	maxT := listTimeoutCap()
+	if maxT < base {
+		maxT = base
+	}
 	return &RcloneProvider{
-		Mount: m,
-		cfg:   parseRcloneCfg(m),
-		http:  &http.Client{Timeout: 120 * time.Second},
+		Mount:          m,
+		cfg:            parseRcloneCfg(m),
+		http:           &http.Client{},
+		listBase:       base,
+		listRetries:    listRetryCount(),
+		listMaxTimeout: maxT,
 	}
 }
 
@@ -357,6 +391,22 @@ type rcListEntry struct {
 	ID       string            `json:"ID"`
 }
 
+type rcListResp struct {
+	List []rcListEntry `json:"list"`
+}
+
+// rcStatusError 是 rclone RC 非 200 响应（带状态码，供区分
+// 「旧版 rclone 无此接口」的 404 回退）。
+type rcStatusError struct {
+	Endpoint string
+	Status   int
+	Body     string
+}
+
+func (e *rcStatusError) Error() string {
+	return fmt.Sprintf("rclone rc %s 返回 %d: %s", e.Endpoint, e.Status, e.Body)
+}
+
 func (p *RcloneProvider) rcPost(ctx context.Context, endpoint string, body any, out any) error {
 	if p.cfg.RCURL == "" {
 		return fmt.Errorf("rclone rc 地址未配置")
@@ -376,13 +426,18 @@ func (p *RcloneProvider) rcPost(ctx context.Context, endpoint string, body any, 
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(data))
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return fmt.Errorf("rclone rc %s 返回 %d: %s", endpoint, resp.StatusCode, msg)
+		return &rcStatusError{Endpoint: endpoint, Status: resp.StatusCode, Body: msg}
+	}
+	if rerr != nil {
+		// 读响应体阶段撞到 ctx 截止/取消时把底层错误原样抛出（保留
+		// errors.Is(context.DeadlineExceeded)），不能当成截断 JSON 误报。
+		return fmt.Errorf("rclone rc %s 读取响应失败: %w", endpoint, rerr)
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -390,11 +445,9 @@ func (p *RcloneProvider) rcPost(ctx context.Context, endpoint string, body any, 
 	return nil
 }
 
-// ListDir 列一层远程目录。rel 相对挂载根（"" 或 "/" = 根）。
-// 每次调用套 ListTimeout 的派生 ctx：调用方取消或单次超时都会
-// 让本次 RC 请求有界收束（旧实现用 context.Background + 仅 HTTP
-// 层 120 秒兜底，扫描取消传不进来）。
-func (p *RcloneProvider) ListDir(ctx context.Context, rel string) ([]MountEntry, error) {
+// remoteFor 把挂载根相对 rel 换算成发给 rclone 的 remote 参数
+// （与旧 ListDir 口径逐字一致：config.Remote 是 FS 子根时拼在 rel 前）。
+func (p *RcloneProvider) remoteFor(rel string) string {
 	rel = strings.Trim(rel, "/")
 	remote := rel
 	if p.cfg.Remote != "" && p.cfg.FS != "" && p.cfg.Remote != p.cfg.FS {
@@ -403,17 +456,201 @@ func (p *RcloneProvider) ListDir(ctx context.Context, rel string) ([]MountEntry,
 			remote += "/" + rel
 		}
 	}
-	var resp struct {
-		List []rcListEntry `json:"list"`
+	return remote
+}
+
+func (p *RcloneProvider) baseListTimeout() time.Duration {
+	if p.listBase > 0 {
+		return p.listBase
 	}
-	p.lists.Add(1)
-	lctx, cancel := context.WithTimeout(ctx, ListTimeout())
+	return ListTimeout()
+}
+
+func (p *RcloneProvider) maxListTimeout(base time.Duration) time.Duration {
+	if p.listMaxTimeout > base {
+		return p.listMaxTimeout
+	}
+	return base
+}
+
+// listBudgetCache 记住慢/大目录上次成功列举折算出的起始超时预算：
+// 常驻 worker 同目录下一轮扫描直接按学到的预算起步，不再每次白等
+// 一轮基础超时（如「影库」9,389 条目录首轮 60s 超时后 120s 成功，
+// 次轮直接以 ~2×耗时起步）。容量有界，满时逐出任意一项。
+const listBudgetCacheMax = 512
+
+var listBudgets = struct {
+	mu sync.Mutex
+	m  map[string]time.Duration
+}{m: make(map[string]time.Duration)}
+
+func listBudgetKey(p *RcloneProvider, remote string) string {
+	return p.cfg.RCURL + "\x00" + p.cfg.FS + "\x00" + remote
+}
+
+func listBudgetLookup(key string) time.Duration {
+	listBudgets.mu.Lock()
+	defer listBudgets.mu.Unlock()
+	return listBudgets.m[key]
+}
+
+func listBudgetRemember(key string, d time.Duration) {
+	listBudgets.mu.Lock()
+	defer listBudgets.mu.Unlock()
+	if _, ok := listBudgets.m[key]; !ok && len(listBudgets.m) >= listBudgetCacheMax {
+		for k := range listBudgets.m {
+			delete(listBudgets.m, k)
+			break
+		}
+	}
+	listBudgets.m[key] = d
+}
+
+func clearListBudgets() {
+	listBudgets.mu.Lock()
+	defer listBudgets.mu.Unlock()
+	listBudgets.m = make(map[string]time.Duration)
+}
+
+// listRetryBackoff 重试前的短退避：与当次预算同量级缩放（上限 500ms），
+// 给 rcd/上游一个瞬时喘息，又不在单目录上叠加可观延迟。
+func listRetryBackoff(attemptTimeout time.Duration) time.Duration {
+	d := attemptTimeout / 10
+	if d > 500*time.Millisecond {
+		d = 500 * time.Millisecond
+	}
+	if d < 20*time.Millisecond {
+		d = 20 * time.Millisecond
+	}
+	return d
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// DirReadable 轻量校验远程目录可读（存在且为目录）：走 /operations/stat
+// 单条 stat（一次 API 调用、不枚举目录内容），供来源预检用——旧实现
+// 对子目录来源预检调 ListDir，对「影库」9,389 条大目录整表列举 60 秒
+// 超时即判来源不可用（来源不完整）。
+// 旧版 rclone 无 operations/stat（404）时回落 ListDir，行为与旧实现等价。
+func (p *RcloneProvider) DirReadable(ctx context.Context, rel string) error {
+	if p.cfg.RCURL == "" {
+		return fmt.Errorf("rclone rc 地址未配置")
+	}
+	lctx, cancel := context.WithTimeout(ctx, p.baseListTimeout())
 	defer cancel()
-	if err := p.rcPost(lctx, "/operations/list", map[string]any{
-		"fs": p.cfg.FS, "remote": remote,
-	}, &resp); err != nil {
-		return nil, err
+	var resp struct {
+		Item *rcListEntry `json:"item"`
 	}
+	err := p.rcPost(lctx, "/operations/stat", map[string]any{
+		"fs":     p.cfg.FS,
+		"remote": p.remoteFor(rel),
+		"opt":    map[string]any{"noModTime": true, "noMimeType": true},
+	}, &resp)
+	if err != nil {
+		var se *rcStatusError
+		if errors.As(err, &se) && se.Status == http.StatusNotFound {
+			_, lerr := p.ListDir(ctx, rel)
+			return lerr
+		}
+		return err
+	}
+	if resp.Item == nil {
+		return fmt.Errorf("目录不存在")
+	}
+	if !resp.Item.IsDir {
+		return fmt.Errorf("不是目录")
+	}
+	return nil
+}
+
+// ListDir 列一层远程目录。rel 相对挂载根（"" 或 "/" = 根）。
+// 每次尝试套一个带预算的派生 ctx（调用方取消或单次超时都会让本次
+// RC 请求有界收束）。超时（仅父 ctx 仍有效时）按分级重试：单次预算
+// 翻倍（封顶 listMaxTimeout），最多 listRetries 次；成功时若目录较慢
+// 就把 2×实际耗时记入 listBudgetCache 供后续起始预算用。
+func (p *RcloneProvider) ListDir(ctx context.Context, rel string) ([]MountEntry, error) {
+	rel = strings.Trim(rel, "/")
+	remote := p.remoteFor(rel)
+	base := p.baseListTimeout()
+	maxTimeout := p.maxListTimeout(base)
+	key := listBudgetKey(p, remote)
+	timeout := base
+	if hint := listBudgetLookup(key); hint > timeout {
+		timeout = hint
+		if timeout > maxTimeout {
+			timeout = maxTimeout
+		}
+	}
+	var lastErr error
+	lastTimeout := false
+	attempts := 0
+	for attempt := 0; attempt <= p.listRetries; attempt++ {
+		attempts = attempt + 1
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		attemptStart := time.Now()
+		lctx, cancel := context.WithTimeout(ctx, timeout)
+		var resp rcListResp
+		p.lists.Add(1)
+		err := p.rcPost(lctx, "/operations/list", map[string]any{
+			"fs": p.cfg.FS, "remote": remote,
+		}, &resp)
+		timedOut := lctx.Err() == context.DeadlineExceeded
+		cancel()
+		if err == nil {
+			took := time.Since(attemptStart)
+			if took >= base/2 || attempt > 0 || timeout > base {
+				next := took * 2
+				if next < base {
+					next = base
+				}
+				if next > maxTimeout {
+					next = maxTimeout
+				}
+				listBudgetRemember(key, next)
+			}
+			return p.buildEntries(rel, &resp), nil
+		}
+		lastErr = err
+		lastTimeout = timedOut
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !timedOut || attempt >= p.listRetries {
+			break
+		}
+		// 分级重试：预算翻倍封顶；重试前短退避（可被 ctx 取消）。
+		next := timeout * 2
+		if next > maxTimeout {
+			next = maxTimeout
+		}
+		backoff := listRetryBackoff(timeout)
+		timeout = next
+		if err := sleepCtx(ctx, backoff); err != nil {
+			return nil, err
+		}
+	}
+	if lastErr != nil && lastTimeout && attempts > 1 {
+		return nil, fmt.Errorf("rclone 列举 %s 超时（尝试 %d 次，单次上限 %s）: %w",
+			rel, attempts, timeout, lastErr)
+	}
+	return nil, lastErr
+}
+
+func (p *RcloneProvider) buildEntries(rel string, resp *rcListResp) []MountEntry {
 	out := make([]MountEntry, 0, len(resp.List))
 	for _, e := range resp.List {
 		name := e.Name
@@ -436,7 +673,7 @@ func (p *RcloneProvider) ListDir(ctx context.Context, rel string) ([]MountEntry,
 	if p.OnList != nil {
 		p.OnList(rel, out)
 	}
-	return out, nil
+	return out
 }
 
 func pickHash(hashes map[string]string) (string, string) {
@@ -619,8 +856,11 @@ func (p *RcloneProvider) ResolveFinal(rel string) (PlayTarget, error) {
 // ReadText 读远程文本（NFO）：优先 serve 直链 GET，回落 operations/cat。
 func (p *RcloneProvider) ReadText(rel string) (string, error) {
 	rel = strings.Trim(rel, "/")
+	// 全局 HTTP 不再设 Timeout，这里补上逐请求有界截止（ListTimeout 口径）。
+	ctx, cancel := context.WithTimeout(context.Background(), ListTimeout())
+	defer cancel()
 	if p.cfg.ServeURL != "" {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			strings.TrimSuffix(p.cfg.ServeURL, "/")+"/"+rel, nil)
 		if err == nil {
 			if p.cfg.RCUser != "" {
@@ -642,7 +882,7 @@ func (p *RcloneProvider) ReadText(rel string) (string, error) {
 		return "", fmt.Errorf("rclone rc 地址未配置")
 	}
 	b, _ := json.Marshal(map[string]any{"fs": p.cfg.FS, "remote": rel})
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimSuffix(p.cfg.RCURL, "/")+"/operations/cat", strings.NewReader(string(b)))
 	if err != nil {
 		return "", err

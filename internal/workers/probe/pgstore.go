@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // PgStore 是 Store 的 pgx 实现。
@@ -53,9 +55,14 @@ const StreamMetaColumnsDDL = `ALTER TABLE emby_media_streams
 // EnsureStreamMetaColumns 幂等建杜比/色彩元数据列。本列被
 // worker（probe/scan 写）、readapi（DTO 读）、biz（scan 写）三处
 // SQL 引用，各二进制启动时各自建回；失败由调用方记日志不挡启动
-// （与 ensureTvdbIDColumn 同口径）。
+// （与 ensureTvdbIDColumn 同口径）。列已全部存在时经 dbx 预检跳过
+// ALTER TABLE（不取表锁）。
 func EnsureStreamMetaColumns(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, StreamMetaColumnsDDL)
+	_, err := dbx.EnsureColumns(ctx, pool, "emby_media_streams", []string{
+		"codec_tag", "color_primaries", "color_space", "color_transfer",
+		"dv_version_major", "dv_version_minor", "dv_profile", "dv_level",
+		"dv_rpu_present", "dv_el_present", "dv_bl_present", "dv_bl_compat_id", "hdr10plus",
+	}, StreamMetaColumnsDDL)
 	return err
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 )
 
@@ -150,7 +151,8 @@ func (s *Server) ensureTopupBonusColumns(ctx context.Context) error {
 	if !tableExists {
 		return nil
 	}
-	if _, err := s.pool.Exec(ctx,
+	if _, err := dbx.EnsureColumns(ctx, s.pool, "wallet_topup_orders",
+		[]string{"bonus_pct_snapshot", "bonus_usd_fen"},
 		`ALTER TABLE wallet_topup_orders
 		 ADD COLUMN IF NOT EXISTS bonus_pct_snapshot bigint NOT NULL DEFAULT 0,
 		 ADD COLUMN IF NOT EXISTS bonus_usd_fen bigint NOT NULL DEFAULT 0`); err != nil {

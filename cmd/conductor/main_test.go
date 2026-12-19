@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,5 +205,102 @@ func TestNginxSingleContainerForm(t *testing.T) {
 	}
 	if n := strings.Count(conf, `add_header Cache-Control "no-cache";`); n != 2 {
 		t.Errorf("no-cache add_header count = %d, want 2 (both SPA shells)", n)
+	}
+}
+
+// ---- web 启动门控（2026-12-19） ----
+
+// TestWebUpstreamAddrs 钉住门控等待的三个上游就是 nginx.conf 的三个
+// upstream（biz/readapi/proto 回环端口），不许漏掉或改错。
+func TestWebUpstreamAddrs(t *testing.T) {
+	addrs := webUpstreamAddrs()
+	want := []string{"127.0.0.1:18084", "127.0.0.1:18082", "127.0.0.1:18083"}
+	if strings.Join(addrs, ",") != strings.Join(want, ",") {
+		t.Fatalf("webUpstreamAddrs = %v, want %v", addrs, want)
+	}
+}
+
+// TestWaitForTCPAddrsWaitsUntilReady：端口未监听时必须等到端口起来
+// 才放行（而不是立即返回或提前放行）。
+func TestWaitForTCPAddrsWaitsUntilReady(t *testing.T) {
+	// 先占一个空闲端口再释放，稍后用同端口起监听模拟 biz 晚启动。
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		ln2, lerr := net.Listen("tcp", addr)
+		if lerr != nil {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		_ = ln2.Close()
+	}()
+
+	start := time.Now()
+	if !waitForTCPAddrs(context.Background(), []string{addr}, 20*time.Millisecond, 2*time.Second) {
+		t.Fatal("端口起来后应返回 true")
+	}
+	if elapsed := time.Since(start); elapsed < 80*time.Millisecond {
+		t.Fatalf("端口未就绪就提前放行: %v", elapsed)
+	}
+}
+
+// TestWaitForTCPAddrsImmediateWhenReady：已监听的端口立即放行。
+func TestWaitForTCPAddrsImmediateWhenReady(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	start := time.Now()
+	if !waitForTCPAddrs(context.Background(), []string{ln.Addr().String()}, 20*time.Millisecond, time.Second) {
+		t.Fatal("已监听端口应返回 true")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("已就绪端口不应再等待: %v", elapsed)
+	}
+}
+
+// TestWaitForTCPAddrsTimeout：端口始终不可达时按上限超时返回 false，
+// 不能无限挂死。
+func TestWaitForTCPAddrsTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	start := time.Now()
+	if waitForTCPAddrs(context.Background(), []string{addr}, 20*time.Millisecond, 150*time.Millisecond) {
+		t.Fatal("端口不可达应返回 false")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("超时远超上限: %v", elapsed)
+	}
+}
+
+// TestWaitForTCPAddrsCancel：停机 ctx 取消后立即收束，不拖停机。
+func TestWaitForTCPAddrsCancel(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if waitForTCPAddrs(ctx, []string{addr}, 20*time.Millisecond, 5*time.Second) {
+		t.Fatal("ctx 已取消应返回 false")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("ctx 取消后未立即收束: %v", elapsed)
 	}
 }

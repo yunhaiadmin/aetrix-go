@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
 )
@@ -198,7 +199,9 @@ func (e *Env) ensureAnnouncedColumn(ctx context.Context) {
 	if e.Pool == nil {
 		return
 	}
-	if _, err := e.Pool.Exec(ctx, `
+	// 列已存在时预检跳过 ALTER TABLE（此函数在 janitor 周期路径上
+	// 也会被调，旧实现对 emby_items 每轮取一次表锁）。
+	if _, err := dbx.EnsureColumns(ctx, e.Pool, "emby_items", []string{"is_announced"}, `
 		ALTER TABLE emby_items
 		ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`); err != nil {
 		e.Log.Error("announced ensure 列失败", "error", err)
