@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbtrace"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpserver"
 	"github.com/yunhaiadmin/aetrix-go/internal/logging"
@@ -69,37 +71,42 @@ func main() {
 	// 2026-12-09 日历数据落地 W5：未播出集占位行标记列幂等建回
 	// （本列被 readapi 多处 SQL 引用，须在服务流量前存在；失败
 	// 只记日志不挡启动，与 biz 侧 ensure 同口径）。
-	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`); err != nil {
-		log.Warn("readapi announced column ensure failed", "error", err)
-	}
+	ensureColumnDDL(log, pool, "emby_items", []string{"is_announced"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS is_announced boolean NOT NULL DEFAULT false`,
+		"readapi announced column ensure failed")
 
 	// 2026-12-09 播出平台 PR-2：TMDB 播出网络列幂等建回
 	// （/Studios 文本列回退与 facet 同步读本列，须在服务流量前
 	// 存在；失败只记日志不挡启动，与 announced 列同口径）。
-	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS networks text`); err != nil {
-		log.Warn("readapi networks column ensure failed", "error", err)
-	}
+	ensureColumnDDL(log, pool, "emby_items", []string{"networks"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS networks text`,
+		"readapi networks column ensure failed")
 
 	// 2026-12-09 播出平台 PR-3：厂牌 logo 列幂等建回
 	// （/Studios 的 logo 映射读本列，须在服务流量前存在；
 	// 失败只记日志不挡启动，与 networks 列同口径）。
-	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS studios_logos text, ADD COLUMN IF NOT EXISTS networks_logos text`); err != nil {
-		log.Warn("readapi logos columns ensure failed", "error", err)
-	}
+	ensureColumnDDL(log, pool, "emby_items", []string{"studios_logos", "networks_logos"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS studios_logos text, ADD COLUMN IF NOT EXISTS networks_logos text`,
+		"readapi logos columns ensure failed")
 
 	// 2026-12-11 TVDB 真查到：tvdb_id 列幂等建回
 	// （items.go 的 AnyProviderIdEquals=Tvdb.<id> 生成 i.tvdb_id
 	// 等值条件，须在服务流量前存在；失败只记日志不挡启动，
 	// 与 networks 列同口径；索引由 biz 侧 ensure 建回）。
-	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
-		log.Warn("readapi tvdb_id column ensure failed", "error", err)
-	}
+	ensureColumnDDL(log, pool, "emby_items", []string{"tvdb_id"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`,
+		"readapi tvdb_id column ensure failed")
 
 	// 2026-12-12 杜比参数全链：流表杜比/色彩列幂等建回
 	// （streamDTO 读这些列，须在服务流量前存在；失败只记日志
 	// 不挡启动，与 tvdb_id 列同口径；DDL 与 probe 包
 	// StreamMetaColumnsDDL 逐字一致，两处须同步）。
-	if _, err := pool.Exec(context.Background(), `ALTER TABLE emby_media_streams
+	ensureColumnDDL(log, pool, "emby_media_streams", []string{
+		"codec_tag", "color_primaries", "color_space", "color_transfer",
+		"dv_version_major", "dv_version_minor", "dv_profile", "dv_level",
+		"dv_rpu_present", "dv_el_present", "dv_bl_present", "dv_bl_compat_id", "hdr10plus",
+	},
+		`ALTER TABLE emby_media_streams
 	ADD COLUMN IF NOT EXISTS codec_tag text,
 	ADD COLUMN IF NOT EXISTS color_primaries text,
 	ADD COLUMN IF NOT EXISTS color_space text,
@@ -112,9 +119,8 @@ func main() {
 	ADD COLUMN IF NOT EXISTS dv_el_present integer,
 	ADD COLUMN IF NOT EXISTS dv_bl_present integer,
 	ADD COLUMN IF NOT EXISTS dv_bl_compat_id integer,
-	ADD COLUMN IF NOT EXISTS hdr10plus boolean`); err != nil {
-		log.Warn("readapi stream dolby columns ensure failed", "error", err)
-	}
+	ADD COLUMN IF NOT EXISTS hdr10plus boolean`,
+		"readapi stream dolby columns ensure failed")
 
 	svc := readapi.New(pool, cfg)
 	mux := http.NewServeMux()
@@ -146,5 +152,19 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("serve", "error", err)
 		os.Exit(1)
+	}
+}
+
+// ensureColumnDDL 启动期幂等建列：先查 pg_attribute 预检，列已存在
+// 时跳过 ALTER TABLE（不取表锁、不触发启动慢查询），缺失才执行原
+// 幂等 DDL；失败只记日志不挡启动（与既有 ensure 口径一致）。
+func ensureColumnDDL(log *slog.Logger, pool *pgxpool.Pool, table string, cols []string, ddl, failLabel string) {
+	ran, err := dbx.EnsureColumns(context.Background(), pool, table, cols, ddl)
+	if err != nil {
+		log.Warn(failLabel, "error", err)
+		return
+	}
+	if ran {
+		log.Info("readapi columns ensured", "table", table, "columns", cols)
 	}
 }

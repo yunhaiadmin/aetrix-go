@@ -229,6 +229,10 @@ func TestWalkStreamSerialEqualsConcurrent(t *testing.T) {
 
 func TestWalkStreamHungDirTimeoutIsolation(t *testing.T) {
 	t.Setenv("SCAN_LIST_TIMEOUT_SEC", "1")
+	// 关掉分级重试（默认 2 次，会把单目录超时上限从 5s 拉长到 35s）；
+	// 本用例钉的是「单目录卡死只隔离成一条子目录错误、不拖住整轮」，
+	// 重试预算由 provider_timeout_test.go 单独覆盖。
+	t.Setenv("SCAN_LIST_RETRIES", "0")
 	tree := standardTree(0)
 	tree["root/hang"] = &fakeDir{hang: true}
 	tree["root"] = &fakeDir{entries: []rcListEntry{dirEntry("fast"), dirEntry("slow"), dirEntry("nest"), dirEntry("hang")}}

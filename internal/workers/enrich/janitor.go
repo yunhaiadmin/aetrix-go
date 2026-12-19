@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
@@ -907,7 +908,8 @@ func (e *Env) ensureNetworksColumn(ctx context.Context) {
 	if e.Pool == nil {
 		return
 	}
-	if _, err := e.Pool.Exec(ctx, `
+	// 列已存在时预检跳过 ALTER TABLE（不取表锁、不触发慢查询）。
+	if _, err := dbx.EnsureColumns(ctx, e.Pool, "emby_items", []string{"networks"}, `
 		ALTER TABLE emby_items
 		ADD COLUMN IF NOT EXISTS networks text`); err != nil {
 		e.Log.Error("networks ensure 列失败", "error", err)
@@ -1010,7 +1012,8 @@ func (e *Env) ensureLogosColumns(ctx context.Context) {
 	if e.Pool == nil {
 		return
 	}
-	if _, err := e.Pool.Exec(ctx, `
+	if _, err := dbx.EnsureColumns(ctx, e.Pool, "emby_items",
+		[]string{"studios_logos", "networks_logos"}, `
 		ALTER TABLE emby_items
 		ADD COLUMN IF NOT EXISTS studios_logos text,
 		ADD COLUMN IF NOT EXISTS networks_logos text`); err != nil {
@@ -1027,7 +1030,7 @@ func (e *Env) ensureTvdbIDColumn(ctx context.Context) {
 	if e.Pool == nil {
 		return
 	}
-	if _, err := e.Pool.Exec(ctx, `
+	if _, err := dbx.EnsureColumns(ctx, e.Pool, "emby_items", []string{"tvdb_id"}, `
 		ALTER TABLE emby_items
 		ADD COLUMN IF NOT EXISTS tvdb_id text`); err != nil {
 		e.Log.Error("tvdb_id ensure 列失败", "error", err)

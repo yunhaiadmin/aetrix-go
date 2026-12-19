@@ -24,6 +24,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/biz/errlex"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcore"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/tgbot"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
@@ -1351,16 +1352,17 @@ func (s *Server) adminPeoplePage(ctx context.Context, q string, limit, offset in
 //   - idx_emby_people_namekey：管理端 name 路表达式分组
 //     部分覆盖索引（仅 person_tmdb_id 空的行）。
 func (s *Server) ensurePeopleIndexes(ctx context.Context) error {
-	for _, ddl := range []string{
-		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_name
-		   ON emby_people (name, id, image)`,
-		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_tmdb
-		   ON emby_people (person_tmdb_id, id, item_id, name, image)`,
-		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_namekey
+	for _, idx := range []struct{ name, ddl string }{
+		{"idx_emby_people_name", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_name
+		   ON emby_people (name, id, image)`},
+		{"idx_emby_people_tmdb", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_tmdb
+		   ON emby_people (person_tmdb_id, id, item_id, name, image)`},
+		{"idx_emby_people_namekey", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_emby_people_namekey
 		   ON emby_people ((replace(lower(trim(name)), ' ', '')), id, item_id, name, image)
-		  WHERE (person_tmdb_id IS NULL OR person_tmdb_id = '')`,
+		  WHERE (person_tmdb_id IS NULL OR person_tmdb_id = '')`},
 	} {
-		if _, err := s.pool.Exec(ctx, ddl); err != nil {
+		// 索引已存在时预检跳过（不取表锁），缺失才建。
+		if _, err := dbx.EnsureIndex(ctx, s.pool, idx.name, idx.ddl); err != nil {
 			return err
 		}
 	}

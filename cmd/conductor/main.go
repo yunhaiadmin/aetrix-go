@@ -38,11 +38,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -65,7 +68,21 @@ const (
 	shutdownWait = 25 * time.Second
 	statusStale  = 15 * time.Second
 	probeTimeout = 2 * time.Second
+
+	// web 启动门控（2026-12-19 启动竞态修复）：nginx 反代的本机上游
+	// （biz/readapi/proto）端口未监听前不拉起 web，避免容器启动瞬间
+	// 部署就绪轮询打到 /api/* 时 nginx error log 刷一条「connect()
+	// failed ... 127.0.0.1:18084」的 ERROR 假告警。轮询在后台进行，
+	// 其余角色照常立即启动；20s 上限兜底（上游迟迟起不来也不让静态
+	// 页面永远不上，nginx 会先服务静态资源并对代理路径回 502）。
+	webGatePoll    = 100 * time.Millisecond
+	webGateTimeout = 20 * time.Second
+	webProbeDial   = 300 * time.Millisecond
 )
+
+// webUpstreamRoles 是 docker/nginx.conf 三个 upstream 块对应的角色
+// （端口从各自 probe 地址派生，改端口自动跟随，两边不另存副本）。
+var webUpstreamRoles = []string{"biz", "readapi", "proto"}
 
 // roleSpec 是一个角色的看护定义。env 只放「多读者须不同值/有无
 // 语义」的键（逐项注明旧 compose 出处）；其余键（监听地址族、
@@ -495,7 +512,7 @@ func (s *supervisor) shutdown() {
 		if rt.timer != nil {
 			rt.timer.Stop()
 		}
-		if rt.state == "backoff" {
+		if rt.state == "backoff" || rt.state == "starting" {
 			rt.state = "stopped"
 		}
 		if rt.pid > 0 {
@@ -544,8 +561,18 @@ func runSupervise() int {
 	// 先落一版全 stopped 状态：health 在 compose start_period 内
 	// 靠状态新鲜度＋探针判定，不会因文件缺失误报看护已死。
 	s.writeStatus()
+	// web 等三上游端口就绪后再拉起（后台等待，不阻塞其他角色）：
+	// 消除 nginx 早于 biz 监听导致的启动瞬间 connection refused 告警。
+	gateCtx, cancelGate := context.WithCancel(context.Background())
+	defer cancelGate()
 	for _, rt := range s.order {
+		if rt.spec.name == "web" {
+			continue
+		}
 		s.launch(rt)
+	}
+	if web := s.roles["web"]; web != nil {
+		go s.launchWebWhenReady(gateCtx, web)
 	}
 	go s.reapLoop()
 	go s.dispatchLoop()
@@ -555,6 +582,7 @@ func runSupervise() int {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	<-sigCh
 	slog.Info("conductor: shutting down")
+	cancelGate()
 	// 第二次信号＝立即强杀收尾，不再走优雅窗口。
 	go func() {
 		<-sigCh
@@ -570,6 +598,91 @@ func runSupervise() int {
 	s.shutdown()
 	slog.Info("conductor: all roles stopped")
 	return 0
+}
+
+// webUpstreamAddrs 返回 nginx 需要反代的三个本机上游 host:port
+// （由 roleSpecs 的 probe 地址派生，与 docker/nginx.conf 的
+// upstream 块一一对应）。
+func webUpstreamAddrs() []string {
+	specs := roleSpecs()
+	out := make([]string, 0, len(webUpstreamRoles))
+	for _, role := range webUpstreamRoles {
+		for _, spec := range specs {
+			if spec.name != role {
+				continue
+			}
+			if u, err := url.Parse(spec.probe); err == nil && u.Host != "" {
+				out = append(out, u.Host)
+			}
+		}
+	}
+	return out
+}
+
+// waitForTCPAddrs 轮询拨号 addrs，直到全部可连（返回 true）或超过
+// timeout / ctx 取消（返回 false）。只做本机回环 TCP 连接探活
+// （连上即关，不发 HTTP 请求），轮询间隔 poll，单次拨号有界。
+func waitForTCPAddrs(ctx context.Context, addrs []string, poll, timeout time.Duration) bool {
+	if len(addrs) == 0 {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	dialer := &net.Dialer{Timeout: webProbeDial}
+	for {
+		allReady := true
+		for _, addr := range addrs {
+			dctx, cancel := context.WithTimeout(ctx, webProbeDial)
+			conn, err := dialer.DialContext(dctx, "tcp", addr)
+			cancel()
+			if err != nil {
+				allReady = false
+				continue
+			}
+			_ = conn.Close()
+		}
+		if allReady {
+			return true
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return false
+		}
+		t := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return false
+		case <-t.C:
+		}
+	}
+}
+
+// launchWebWhenReady 先在状态里把 web 标为 starting，等三上游端口就绪
+// 后调用 launch；超时仍拉起 web（静态页面可用，代理路径待上游恢复）；
+// ctx 取消（停机）则不拉起。
+func (s *supervisor) launchWebWhenReady(ctx context.Context, web *roleRuntime) {
+	s.mu.Lock()
+	if s.stopping.Load() {
+		s.mu.Unlock()
+		return
+	}
+	web.state = "starting"
+	s.mu.Unlock()
+	s.writeStatus()
+	ready := waitForTCPAddrs(ctx, webUpstreamAddrs(), webGatePoll, webGateTimeout)
+	if !ready {
+		if ctx.Err() != nil {
+			s.mu.Lock()
+			if web.pid == 0 && web.state == "starting" {
+				web.state = "stopped"
+			}
+			s.mu.Unlock()
+			s.writeStatus()
+			return
+		}
+		slog.Warn("conductor: web upstream gate timed out, launching web anyway",
+			"timeout", webGateTimeout, "upstreams", strings.Join(webUpstreamAddrs(), ","))
+	}
+	s.launch(web)
 }
 
 // ---- health / status 子命令 ----
