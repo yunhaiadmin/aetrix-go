@@ -857,9 +857,10 @@ func (p *RcloneProvider) ResolveFinal(rel string) (PlayTarget, error) {
 func (p *RcloneProvider) ReadText(rel string) (string, error) {
 	rel = strings.Trim(rel, "/")
 	// 全局 HTTP 不再设 Timeout，这里补上逐请求有界截止（ListTimeout 口径）。
-	ctx, cancel := context.WithTimeout(context.Background(), ListTimeout())
-	defer cancel()
+	// serve 与 cat 回落各一份独立预算：serve 挂满不能饿死回落（#418 审查 P3）。
 	if p.cfg.ServeURL != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), ListTimeout())
+		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			strings.TrimSuffix(p.cfg.ServeURL, "/")+"/"+rel, nil)
 		if err == nil {
@@ -881,6 +882,8 @@ func (p *RcloneProvider) ReadText(rel string) (string, error) {
 	if p.cfg.RCURL == "" {
 		return "", fmt.Errorf("rclone rc 地址未配置")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), ListTimeout())
+	defer cancel()
 	b, _ := json.Marshal(map[string]any{"fs": p.cfg.FS, "remote": rel})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimSuffix(p.cfg.RCURL, "/")+"/operations/cat", strings.NewReader(string(b)))
