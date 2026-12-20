@@ -1994,12 +1994,16 @@ func pushScanRequestFull(libID int64, trigger string, forceFull bool) (bool, *Py
 		task.Set("via", "redis")
 		return false, task, nil
 	}
+	// library_id 必须是 JSON 整数（scanqueue worker 按 int64 反序列化）；
+	// dumpPyJSON 只把 PyNum 渲染为数字，直接塞 int64 会变成字符串 "14"。
 	payload := newPyObj()
-	payload.Set("library_id", libID)
+	payload.Set("library_id", PyNum{Raw: itoa64(libID)})
 	payload.Set("trigger", trigger)
 	payload.Set("force_full", forceFull)
 	payload.Set("enqueued_at", pyNumOfFloat(float64(time.Now().UnixNano())/1e9))
 	if _, err := rc.do("RPUSH", scanQueueKey, dumpPyJSON(payload)); err != nil {
+		// 入队失败时清掉刚打的 dedup 标记，避免该库被锁 1 小时。
+		_, _ = rc.do("SREM", scanDedupKey, itoa64(libID))
 		return false, nil, err
 	}
 	_, _ = rc.do("EXPIRE", scanDedupKey, "3600")
