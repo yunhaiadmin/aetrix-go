@@ -1252,8 +1252,10 @@ export interface SoftPlayerHandle {
   /** 软解字幕延时（毫秒，正值=字幕延后，与原生 shiftVtt 同号） */
   setSubtitleDelayMs(ms: number): void
   /**
-   * 音频解锁：在用户手势里调用——让 libmedia 的 AudioContext
-   * 建好并 resume，返回解锁后的上下文状态（见 unlockAudioContextOf）。
+   * 音频解锁：在用户手势里调用——wasm 管线让 libmedia 的 AudioContext
+   * 建好并 resume（见 unlockAudioContextOf）；MSE 管线直接调实例
+   * resume() 复位 <video>.muted，返回 'running'（已出声）/ 'suspended'
+   * （仍静音）。
    */
   unlockAudio(): Promise<string | null>
   /** 当前 AudioContext 状态（running/suspended/…；未建时 null） */
@@ -1603,6 +1605,27 @@ export function softAudioContextState(): string | null {
   return softAVPlayerClass?.audioContext?.state ?? null
 }
 
+/**
+ * 读容器内 libmedia 在 MSE 管线建的 <video> 的 muted 状态（MSE 模式
+ * 没有 AudioContext，音频随 fMP4 由该元素播；被自动播放策略拦住的形态
+ * 就是它 muted=true）。找不到/读不到回 null（状态未知，不编造）。
+ * 容器只要求「有 querySelector」的最小面，单测可注入假容器。
+ */
+export function softMseVideoMuted(
+  container:
+    | { querySelector?: (selector: string) => unknown }
+    | null
+    | undefined,
+): boolean | null {
+  try {
+    const el = container?.querySelector?.('video') as { muted?: unknown } | null | undefined
+    if (el && typeof el.muted === 'boolean') return el.muted
+  } catch {
+    /* 容器不可查：按状态未知处理 */
+  }
+  return null
+}
+
 /** 用已加载的 AVPlayer 类做一次音频解锁（见 unlockAudioContextOf） */
 export async function unlockSoftAudioContext(): Promise<string | null> {
   return unlockAudioContextOf(softAVPlayerClass)
@@ -1700,6 +1723,9 @@ export async function createSoftPlayer(
   // 取流地址先过软解口径：直链（302 跳跨源）换中继，fetch 才读得到
   const playUrl = await resolveSoftDecodeUrl(url)
   let errorReported = false
+  // 实例已销毁标志：销毁后任何播放器事件都不许再往调用方回调（含下面的
+  // 'resume' 音频被拦上报）。提前到事件接线之前声明，事件回调可见。
+  let playerDestroyed = false
   // 首帧 deadline 计时（load 后首帧无兜底缺口，见
   // SOFT_FIRST_FRAME_TIMEOUT_MS）：起播 race 落定后才武装；首帧
   // 一到、任何失败、实例销毁时撤防。noteFirstVideo 是首帧信号的
@@ -1964,6 +1990,19 @@ export async function createSoftPlayer(
     failOnce(msg)
   })
   player.on('timeout', () => failOnce('soft decode timeout'))
+  // 音频被浏览器自动播放策略拦住（libmedia 1.3.1 产物实证）：
+  // - MSE 模式（4K HEVC/MKV 走 checkUseMSE 改判）：play() 里 <video> 音频
+  //   起播被拒 → fire(RESUME)，把 video.muted 置 true 静音起播——画面
+  //   照走、声音全无，之后只能靠用户手势里 player.resume() 复位 muted
+  //   （该链路没有 AudioContext，下方 wasm 的 unlockSoftAudioContext
+  //   路径对它无效）；
+  // - wasm 模式：playUseDecoder 里音频起播被拒同样 fire(RESUME)。
+  // 两种管线都经这一处把「被拦住」告诉调用方，由它亮常驻提示钮、
+  // 在手势里调 handle.unlockAudio() 解锁。实例销毁/已失败后不再回调。
+  player.on('resume', () => {
+    if (playerDestroyed || errorReported) return
+    hooks.onAudioBlocked?.()
+  })
 
   // 已接收字节口径：getStats().bufferReceiveBytes（libmedia IO 层每读
   // 一段就累加的实读字节，软解/MSE 两条管线都过这个 IO 层）。构造完
@@ -2040,7 +2079,6 @@ export async function createSoftPlayer(
   )
   let desiredSubtitleDelayMs = options.subtitleDelayMs ?? 0
   let subtitleDestroyed = false
-  let playerDestroyed = false
   const subtitleLoads = new Map<number, Promise<number | null>>()
   // 字幕渲染层未建的响亮上报：起播后核查与选轨 -1 分支共用一次门，
   // 同一实例只记一次（console.error + onSubtitleMissing 钩子同发）。
@@ -2291,6 +2329,26 @@ export async function createSoftPlayer(
     hasAudio: () => player.hasAudio(),
     receivedBytes: () => readReceivedBytes() ?? lastReceivedBytes,
     unlockAudio: async () => {
+      // MSE 管线（2026-12-20，4K 软解自动起播被静音后点画面解不开）：
+      // 音频走 <video> 元素、根本没有 AudioContext（softAudioContextState()
+      // 恒 null），wasm 那套 unlockSoftAudioContext 对它无效。libmedia
+      // 1.3.1 产物实证：play() 被自动播放策略拦住时把 video.muted 置 true
+      // 静音起播并 fire('resume')；实例 resume() 会把 video.muted 复位
+      // false（暂停中则顺手 play()）。这里直接调它，同样套 0.1 秒竞速
+      // 防挂起拖死解锁链；随后以容器里 <video> 真实的 muted 为准回状态：
+      // 未静音回 'running'（调用方撤常驻钮），仍静音（或读不到）回
+      // 'suspended'（钮继续守着，下次手势再试）。
+      // 已经未静音时不调 resume()：实例 resume() 在暂停态会顺手 play()，
+      // 用户暂停后点画面显隐控制层不能被它带着续播。
+      if (options.mse === true) {
+        if (softMseVideoMuted(container) === false) return 'running'
+        try {
+          await raceResume(() => player.resume())
+        } catch {
+          /* resume 被拒：以 <video> 实际 muted 状态为准，不编成功 */
+        }
+        return softMseVideoMuted(container) === false ? 'running' : 'suspended'
+      }
       const state = await unlockSoftAudioContext()
       // 解锁成功后补调一次实例级 resume()：实例 resume 直接对共享
       // AudioContext 做 0.1 秒竞速 resume（1.3.1 产物实证），是
