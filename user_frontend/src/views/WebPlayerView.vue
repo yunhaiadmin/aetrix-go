@@ -2398,7 +2398,13 @@ async function startSoftPlayerInstance(
             issuePendingResume()
           }
           saveResumeProgress()
-          if (audioBlocked.value && softAudioContextState() === 'running') {
+          // 严禁仅凭 softAudioContextState() === 'running' 就撤钮：
+          // startNoAudioWatch 在 wasm「上下文 running 但渲染 0 帧」时也会
+          // 点亮常驻钮，那个状态恰是上下文 running——旧条件会让 onTime
+          // 在 200ms 内把钮误熄。只有 wasm 管线真出声（noAudioHeard，
+          // onFirstAudio 置位）才在这里撤钮；MSE 的撤钮只认 unlockAudio
+          // 返回 'running'（手势里 player.resume() 真的解了静音）。
+          if (audioBlocked.value && softPipeline.value === 'wasm' && noAudioHeard) {
             audioBlocked.value = false
           }
           const h = softHandle.value
@@ -3063,6 +3069,9 @@ function onVideoTap(): void {
     点按本身是用户手势，顺手补一次音频解锁（上下文被 iOS 拦住时
     只有手势内的 resume 能解开） */
 function onSoftTap(): void {
+  // 手势入口先同步把 iOS audioSession 置 playback（MSE 管线同样适用）：
+  // 静音开关开着时也走媒体声道出声。
+  ensurePlaybackAudioSession()
   const h = softHandle.value
   if (h) {
     void h
@@ -3081,6 +3090,8 @@ function onSoftTap(): void {
  * 软解路径且上下文未 running 时试，1 秒节流；原生路径不走
  * AudioContext，不碰。 */
 function onPlayerPointerDown(): void {
+  // 任意点按都是用户手势：先同步把 audioSession 置 playback。
+  ensurePlaybackAudioSession()
   if (!softActive.value) return
   if (softAudioContextState() === 'running') return
   const now = Date.now()
@@ -3098,6 +3109,8 @@ function onPlayerPointerDown(): void {
 
 /** 常驻“没声音”提示钮点按：手势内解锁，解开即撤钮。 */
 function onAudioBlockedTap(): void {
+  // 手势入口先同步把 audioSession 置 playback（MSE 管线同样适用）。
+  ensurePlaybackAudioSession()
   const h = softHandle.value
   if (!h) return
   void h

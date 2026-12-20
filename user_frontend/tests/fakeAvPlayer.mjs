@@ -38,6 +38,13 @@ export default class FakeAVPlayer {
   // 实例级 resume() 挂起回归用（一次）：模拟 resume() 永不返回，
   // 测 handle.unlockAudio 是否被拖住（2026-12-11 无声修复）。
   static nextResumeHangs = undefined
+  // MSE 静音恢复回归用（均为一次有效，用后清空）：
+  //   nextPlayBlocksAudio：play() 模拟自动播放被拦——把 MSE <video>
+  //     置 muted=true 并 fire('resume')（libmedia 1.3.1 产物实证）；
+  //   nextResumeKeepsMuted：resume() 后 <video> 仍保持 muted（模拟
+  //     解锁没成功）。
+  static nextPlayBlocksAudio = undefined
+  static nextResumeKeepsMuted = undefined
   // 字幕注册注入（均为一次有效，用后清空）：
   //   nextLoadExternalSubtitleDelayMs：loadExternalSubtitle 耗时（毫秒）；
   //   nextLoadExternalSubtitleError：loadExternalSubtitle 抛的错
@@ -76,9 +83,21 @@ export default class FakeAVPlayer {
   static resetAudio() {
     FakeAVPlayer.audioContext = undefined
     FakeAVPlayer.startAudioContextCalls = 0
+    FakeAVPlayer.nextResumeHangs = undefined
+    FakeAVPlayer.nextResumeKeepsMuted = undefined
   }
   constructor(options) {
     this.options = options
+    // MSE 管线 <video> 建模：容器能查到含 boolean muted 的 <video> 就
+    // 当作 libmedia 在 MSE 模式下建立的媒体元素（真产物把它挂进容器、
+    // 音频随 fMP4 由它播）。没有容器（{}）时为 undefined。
+    this.mediaVideo = undefined
+    try {
+      const v = options?.container?.querySelector?.('video')
+      if (v && typeof v.muted === 'boolean') this.mediaVideo = v
+    } catch {
+      /* 容器不可查：没有建模的 <video> */
+    }
     this.handlers = new Map()
     this.currentTime = 0n
     this.durationMs = 5757000n
@@ -227,6 +246,14 @@ export default class FakeAVPlayer {
     const silent = FakeAVPlayer.nextPlaySilent
     FakeAVPlayer.nextPlaySilent = undefined
     if (!silent) this.emit('playing')
+    // MSE 自动播放被拦模拟（libmedia 1.3.1 实证）：<video> 静音起播并
+    // fire('resume')，随后画面照走、声音全无。
+    const blocksAudio = FakeAVPlayer.nextPlayBlocksAudio
+    FakeAVPlayer.nextPlayBlocksAudio = undefined
+    if (blocksAudio) {
+      if (this.mediaVideo) this.mediaVideo.muted = true
+      this.emit('resume')
+    }
   }
 
   async pause() {
@@ -240,6 +267,11 @@ export default class FakeAVPlayer {
       await new Promise(() => {
         /* 永不返回：模拟挂起的实例级 resume */
       })
+    }
+    // MSE 管线：真产物 resume() 把 this.video.muted 复位 false（暂停中
+    // 顺手 play()）。这里建模 muted 复位；nextResumeKeepsMuted 模拟没解开。
+    if (this.mediaVideo && !FakeAVPlayer.nextResumeKeepsMuted) {
+      this.mediaVideo.muted = false
     }
     const ctx = FakeAVPlayer.audioContext
     if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
