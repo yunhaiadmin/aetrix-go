@@ -280,3 +280,23 @@ func TestDedupEpisodeWinnerIDsEquivalence(t *testing.T) {
 		t.Fatal("空输入应回空")
 	}
 }
+
+// TestVersionGroupEpisodeQueryScansSeriesOnce 钉住 versionGroup
+// 批量查询形态：series_id 只进 ANY、(season, episode) 元组集
+// semi join，整剧扫一遍。三列元组 IN 会让规划器对每个元组
+// 各扫一遍整剧（1436 集剧 200 集页单查询约 300ms，2026-12-19
+// 周六高峰 Episodes 435–566ms 根因）。
+func TestVersionGroupEpisodeQueryScansSeriesOnce(t *testing.T) {
+	raw, err := os.ReadFile("prefetch_full.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if strings.Contains(s, "(series_id, season_number, episode_number) IN") {
+		t.Fatal("prefetch_full.go 带回三列元组 IN（逐元组扫整剧）")
+	}
+	if !strings.Contains(s, "series_id = ANY($1)") ||
+		!strings.Contains(s, "(season_number, episode_number) IN") {
+		t.Fatal("versionGroup episode 查询应为 series_id ANY + (season, episode) 元组集")
+	}
+}
