@@ -335,13 +335,15 @@ func (r *Runner) consumeLoop(ctx context.Context) {
 		}
 		t, err := r.taskFromPayload(ctx, raw)
 		if err != nil {
-			// 库不存在/载荷坏：ACK 跳过（Python 口径）。
-			r.log.Warn("scanqueue: 载荷跳过并 ACK", "err", err)
-			r.ack(ctx, []string{raw}, 0)
+			// 库不存在/载荷坏：ACK 跳过（Python 口径）。同时尽量带出
+			// 载荷里的 library_id 做 SREM：否则 dedup 标记会残留到
+			// EXPIRE（1 小时），期间该库的手动/自动扫描全被当成
+			// 「已在队列」而静默跳过。
+			r.skipBadPayload(ctx, raw, err)
 			continue
 		}
 		if t == nil {
-			r.ack(ctx, []string{raw}, 0)
+			r.skipBadPayload(ctx, raw, nil)
 			continue
 		}
 		select {
@@ -350,6 +352,44 @@ func (r *Runner) consumeLoop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// skipBadPayload 处理坏载荷/库缺失：记日志、ACK 丢弃，并把载荷里
+// 能解析出的 library_id 一并 SREM 清掉 dedup 标记（防止锁 1 小时）。
+func (r *Runner) skipBadPayload(ctx context.Context, raw string, cause error) {
+	libID := payloadLibraryID(raw)
+	if cause != nil {
+		r.log.Warn("scanqueue: 载荷跳过并 ACK", "err", cause, "library_id", libID)
+	}
+	r.ack(ctx, []string{raw}, libID)
+}
+
+// payloadLibraryID 从原始载荷里尽力取出 library_id，供坏载荷 ACK
+// 时清理 dedup 标记。兼容 JSON 整数与历史上被序列化成数字串的
+// {"library_id": "14"} 形态；取不到/非法回 0（ack 不碰 dedup）。
+func payloadLibraryID(raw string) int64 {
+	var probe struct {
+		LibraryID json.RawMessage `json:"library_id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &probe); err != nil || len(probe.LibraryID) == 0 {
+		return 0
+	}
+	text := strings.TrimSpace(string(probe.LibraryID))
+	if text == "" || text == "null" {
+		return 0
+	}
+	if text[0] == '"' {
+		var s string
+		if err := json.Unmarshal(probe.LibraryID, &s); err != nil {
+			return 0
+		}
+		text = strings.TrimSpace(s)
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // taskFromPayload 载荷 → 任务（入队时刻拍快照，enqueue_local 口径）。

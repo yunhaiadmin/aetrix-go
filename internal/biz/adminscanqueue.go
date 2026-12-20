@@ -519,8 +519,9 @@ func pushScanRequest(libID int64, trigger, scrapePolicy string) (bool, error) {
 	if redisInt(added) == 0 {
 		return false, nil
 	}
+	// library_id 用 PyNum 输出 JSON 整数（scanqueue worker 按 int64 解析）。
 	payload := newPyObj().
-		WithKV("library_id", libID).
+		WithKV("library_id", PyNum{Raw: itoa64(libID)}).
 		WithKV("trigger", trigger).
 		WithKV("force_full", false).
 		WithKV("enqueued_at", pyNumOfFloat(float64(time.Now().UnixNano())/1e9))
@@ -529,6 +530,8 @@ func pushScanRequest(libID int64, trigger, scrapePolicy string) (bool, error) {
 	}
 	raw := dumpPyJSON(payload)
 	if _, err := rc.do("RPUSH", scanQueueKey, raw); err != nil {
+		// 入队失败时清掉刚打的 dedup 标记，避免该库被锁 1 小时。
+		_, _ = rc.do("SREM", scanDedupKey, itoa64(libID))
 		return false, err
 	}
 	_, _ = rc.do("EXPIRE", scanDedupKey, "3600")
