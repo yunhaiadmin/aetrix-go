@@ -134,19 +134,31 @@ func (dc *dtoCtx) prefetchVersionGroups(items []*Item) error {
 	// 同组行：episode 元组集 + movie tmdb 集，两条查询。
 	epRows := map[epTuple][]*Item{}
 	if len(epTuples) > 0 {
-		seriesArr := make([]int64, 0, len(epTuples))
+		// series_id 只进 ANY 一次、(season, episode) 元组集做
+		// hash semi join：整剧只扫一遍。旧版三列元组 IN 让
+		// 规划器对每个元组各走一遍 idx_item_series 扫整剧
+		// 过滤季/集号——1436 集剧 Limit=200 页即 200 遍
+		// （生产实测单查询约 300ms，Episodes 整页约 500ms）。
+		// 跨剧同 (season, episode) 误带的行按自身三元组入
+		// epRows，未被请求的元组永不被读，组装结果不变。
+		seriesSet := map[int64]bool{}
 		seasonArr := make([]int64, 0, len(epTuples))
 		episodeArr := make([]int64, 0, len(epTuples))
 		for t := range epTuples {
-			seriesArr = append(seriesArr, t.series)
+			seriesSet[t.series] = true
 			seasonArr = append(seasonArr, t.season)
 			episodeArr = append(episodeArr, t.episode)
+		}
+		seriesArr := make([]int64, 0, len(seriesSet))
+		for id := range seriesSet {
+			seriesArr = append(seriesArr, id)
 		}
 		rows, err := dc.s.store.queryItems(dc.ctx,
 			`SELECT `+itemCols+` FROM emby_items
 			 WHERE item_type = 'episode' AND deleted_at IS NULL
-			   AND (series_id, season_number, episode_number) IN
-			       (SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]))`,
+			   AND series_id = ANY($1)
+			   AND (season_number, episode_number) IN
+			       (SELECT * FROM unnest($2::bigint[], $3::bigint[]))`,
 			seriesArr, seasonArr, episodeArr)
 		if err != nil {
 			return err
