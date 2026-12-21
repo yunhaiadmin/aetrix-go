@@ -160,10 +160,11 @@ fakeAnswer = (mime) => (mime.includes('ec-3') ? '' : 'maybe')
   check('H264+AC3 可转码', isVideoTranscodeable(src('mkv', 'h264', 'ac3')), true)
   // 无视频轨不可转码。
   check('无视频轨不可转码', isVideoTranscodeable(src('mkv', null, 'eac3')), false)
-  // 其他可转码编码：HEVC/AV1/VP9/VP8。
+  // 其他视频编码：HEVC 仍可转码；AV1/VP9 已被移出转码资格
+  // （Safari HLS 无解，改走软解/MSE，见 decodeSupport.ts 现行口径）。
   check('MKV+HEVC 可转码', isVideoTranscodeable(src('mkv', 'hevc', 'eac3')), true)
-  check('MKV+AV1 可转码', isVideoTranscodeable(src('mkv', 'av1', 'eac3')), true)
-  check('MKV+VP9 可转码', isVideoTranscodeable(src('mkv', 'vp9', 'eac3')), true)
+  check('MKV+AV1 不可转码', isVideoTranscodeable(src('mkv', 'av1', 'eac3')), false)
+  check('MKV+VP9 不可转码', isVideoTranscodeable(src('mkv', 'vp9', 'eac3')), false)
 }
 
 console.log(`\n共 ${passed} 项全过`)

@@ -371,9 +371,13 @@ func TestProjectionDatePlayedAllEquivalence(t *testing.T) {
 	// 库外活剧集：停用库 4 的 4001 入 live 未播段（item_id 升序末尾），
 	// 门必须回落 live、4001 在位；若误接管并集会静默丢掉它。
 	dpAllFixture(t, pool)
+	// live 的去重结果缓存 TTL 60s（items_dedup_cache_enabled 缺省开），
+	// 新插库外行后旧 server 会回缓存里的旧 id 集；重建 live server
+	// 验证新库行可见（生产靠 TTL / 库版本 bump 失效，不靠测试自证）。
+	liveOutside := projServer(t, pool, "", "")
 	wantU1Outside := append(append([]string{}, wantU1...), "g4001")
 	gotOut, totOut := dpAllSequence(t, proj, 1, 2)
-	gotOutLive, totOutLive := dpAllSequence(t, live, 1, 2)
+	gotOutLive, totOutLive := dpAllSequence(t, liveOutside, 1, 2)
 	if !equalStrs(gotOut, gotOutLive) || !equalStrs(gotOut, wantU1Outside) {
 		t.Fatalf("outside lib proj %v live %v want %v", gotOut, gotOutLive, wantU1Outside)
 	}

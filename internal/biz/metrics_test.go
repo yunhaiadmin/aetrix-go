@@ -24,7 +24,8 @@ func TestRenderMetricsShape(t *testing.T) {
 			t.Fatalf("metrics 缺 %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "password") || strings.Contains(out, "token=") {
+	if strings.Contains(out, "password=") || strings.Contains(out, "token=") ||
+		strings.Contains(out, "Bearer ") || strings.Contains(out, "secret=") {
 		t.Fatalf("metrics 不应含敏感字段:\n%s", out)
 	}
 }

@@ -152,7 +152,7 @@ func (s *Server) fillWinnerInputs(ctx context.Context, groups map[string][]*cand
 		`SELECT id,
 		   ((poster_path IS NOT NULL AND poster_path <> '') OR
 		    (primary_image_url IS NOT NULL AND primary_image_url <> '')) AS has_poster,
-		   (overview IS NOT NULL AND overview ~ '\\S') AS has_overview
+		   (overview IS NOT NULL AND overview ~ '\S') AS has_overview
 		 FROM emby_items WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return err

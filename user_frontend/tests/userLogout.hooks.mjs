@@ -1,10 +1,12 @@
-// node 模块定制钩子：把 stores/user.ts 的四个导入重定向到 tests/stubs 下的桩，
+// node 模块定制钩子：把 stores/user.ts 的导入重定向到 tests/stubs 下的桩，
 // 其余模块走默认解析。由 userLogout.test.mjs 在动态 import user.ts 之前注册。
 const REDIRECTS = {
   pinia: './stubs/pinia.mjs',
   vue: './stubs/vue.mjs',
   '@/api': './stubs/api.mjs',
   '@/api/emby': './stubs/emby.mjs',
+  '@/api/security': './stubs/security.mjs',
+  '@/utils/webauthn': './stubs/webauthn.mjs',
 }
 
 export async function resolve(specifier, context, nextResolve) {

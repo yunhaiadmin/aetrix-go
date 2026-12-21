@@ -592,27 +592,31 @@ check(
 )
 check('first frame deadline default', SOFT_FIRST_FRAME_TIMEOUT_MS, 45000)
 
-// --- 弹幕软解门控恢复契约（回退 #258 的软解放行，恢复 cb93c074 口径）---
-// #258 给软解路径放行了弹幕层，与 4K 崩溃同批上线；先回退到软解下
-// 无弹幕的旧口径排除叠加因素：弹幕层不渲染、tick 不冒弹幕、发送后
-// 不当场冒出、点弹幕钮只给「软解模式暂不支持弹幕」提示。
+// --- 弹幕软解不设门（2026-12-14 起软解路径也渲染弹幕层）---
+// 现行 WebPlayerView：弹幕层只受站点开关与用户弹幕开关控制（软解画布
+// 在下层，弹幕层叠其上）；danmakuTick 不再因 softActive 跳过；发送弹幕
+// 已无播放器内入口（postDanmaku 仅留 API），点弹幕钮仍保留旧软解提示。
 const wpvSrc = readFileSync(
   new URL('../src/views/WebPlayerView.vue', import.meta.url),
   'utf8',
 )
 check(
-  'danmaku layer gated off during soft decode',
-  wpvSrc.includes('v-if="danmakuSiteOn && danmaku.enabled && !softActive"'),
+  'danmaku layer renders during soft decode too',
+  wpvSrc.includes('v-if="danmakuSiteOn && danmaku.enabled"') &&
+    !wpvSrc.includes('danmakuSiteOn && danmaku.enabled && !softActive'),
   true,
 )
 check(
-  'danmaku tick skips during soft decode',
-  wpvSrc.includes('!danmaku.value.enabled ||\n    softActive.value ||\n    phase.value'),
+  'danmaku tick does not skip during soft decode',
+  wpvSrc.includes(`!danmakuSiteOn.value ||
+    !danmaku.value.enabled ||
+    phase.value !== 'playing'`),
   true,
 )
 check(
-  'danmaku send does not spawn during soft decode',
-  wpvSrc.includes('if (danmaku.value.enabled && !softActive.value) spawnDanmaku(res.item)'),
+  'danmaku spawn driven by danmakuTick without soft gate',
+  wpvSrc.includes('spawnDanmaku(entry)') &&
+    !wpvSrc.includes('spawnDanmaku(res.item)'),
   true,
 )
 check(
