@@ -23,7 +23,10 @@ func (r *Runner) needsProbeItem(item *ItemRow) bool {
 	if strings.TrimSpace(item.FilePath) == "" {
 		return false
 	}
-	if item.DeletedAt != nil || item.MergedIntoID != nil {
+	// 合并副本（merged_into_id 非空且未软删）有自己的 file_path，
+	// 是 PlaybackInfo 版本组里的独立 MediaSource，仍需探测写回
+	// width/height/bitrate 与内部流；只有软删行不在探测形态内。
+	if item.DeletedAt != nil {
 		return false
 	}
 	if item.VideoCodec == "" {
