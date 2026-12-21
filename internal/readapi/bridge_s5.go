@@ -94,15 +94,43 @@ func (s *Server) HotlinkEnabledExact(ctx context.Context) bool {
 }
 
 // DriveDirectPlayEnabled 对齐 playback_strategy.drive_direct_play_
-// enabled：store 热读（含 env 接管），默认开；读到的值不在
-// {0,false,no,off} 即开（空串视为开，与 Python `raw not in (...)`
-// 对空串的判定一致：get_value 缺省回 "true"）。
+// enabled：env 接管优先，否则直查 system_configs（不走 60 秒热读
+// 缓存——管理端保存后出流节点立即生效），默认开；读到的值不在
+// {0,false,no,off} 即开（空串视为开，与缺省回 "true" 一致）。
 func (s *Server) DriveDirectPlayEnabled(ctx context.Context) bool {
-	raw := strings.ToLower(strings.TrimSpace(
-		s.ExactConfigValue(ctx, "drive_direct_play_enabled", "true")))
+	raw := ""
+	if v := os.Getenv("DRIVE_DIRECT_PLAY_ENABLED"); strings.TrimSpace(v) != "" {
+		raw = v
+	} else if v, found := s.store.GetValueDirect(ctx, "drive_direct_play_enabled"); found {
+		raw = v
+	} else {
+		raw = "true"
+	}
+	raw = strings.ToLower(strings.TrimSpace(raw))
 	switch raw {
 	case "0", "false", "no", "off":
 		return false
+	}
+	return true
+}
+
+// DirectBoolConfig 直查 system_configs 的布尔开关读法（不走 60 秒热读
+// 缓存）：用于管理端可热切换的播放策略键（drive_relay_enabled /
+// mount_direct_play_enabled），保证管理员保存后出流节点立即生效。
+// def / emptyIsFalse 语义与 StoreBoolConfig 相同。
+func (s *Server) DirectBoolConfig(ctx context.Context, key string, def bool, emptyIsFalse bool) bool {
+	raw, found := s.store.GetValueDirect(ctx, key)
+	if !found {
+		if def {
+			raw = "true"
+		}
+	}
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	switch raw {
+	case "0", "false", "no", "off":
+		return false
+	case "":
+		return !emptyIsFalse && def
 	}
 	return true
 }

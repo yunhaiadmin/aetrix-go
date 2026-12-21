@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -173,6 +174,37 @@ func (s *Server) tryFastpathRelay(w http.ResponseWriter, r *http.Request,
 		ResolveMs: msPtr(segStart), TotalMs: msPtr(start),
 	})
 	s.noteWatchActivity(r, user, it, out.Status)
+	return true
+}
+
+// mountTargetDirectEligible 判断挂载源解析出的 target 能否让客户端
+// 直接 302 跳过去：必须是公网可达的 http(s) 地址，且不依赖只有服务端
+// 才拿得到的请求头（Authorization/Cookie/Referer 等私有头）。rclone rc
+// 模式返回的 host.docker.internal:5574 这类内网地址、带鉴权头的目标
+// 均不满足，交回服务器中继出字节（serveMountRelayProc）。
+func mountTargetDirectEligible(t playTarget) bool {
+	if t.Kind != "url" {
+		return false
+	}
+	for k := range t.Headers {
+		if !strings.EqualFold(k, "User-Agent") {
+			return false
+		}
+	}
+	u, err := url.Parse(strings.TrimSpace(t.Value))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || host == "host.docker.internal" ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".localhost") || !strings.Contains(host, ".") {
+		return false
+	}
+	if isPrivateHost(host) {
+		return false
+	}
 	return true
 }
 
@@ -417,12 +449,17 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if vs.requestedVariant != "" && vs.requestedVariant != variantMountRelay &&
+		vs.requestedVariant != variantMountDirect &&
 		vs.requestedVariant != variantLocalFile {
 		vs.fail(s7Err(409, "播放变体当前不可用"))
 		return
 	}
 	if vs.requestedVariant == variantMountRelay && target.Kind != "url" {
 		vs.fail(s7Err(409, "播放变体当前不可用：mount_relay"))
+		return
+	}
+	if vs.requestedVariant == variantMountDirect && target.Kind != "url" {
+		vs.fail(s7Err(409, "播放变体当前不可用：mount_direct"))
 		return
 	}
 	if vs.requestedVariant == variantLocalFile && target.Kind == "url" {
@@ -438,6 +475,19 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 		// maybe_direct_url：现行 get_strategy 恒 relay → 恒空（见
 		// s7_target 注释），此处不设分支。
 		if isMountPath(derefStr(it.FilePath)) {
+			// 挂载直链（mount_direct）：开关开启时，显式 mount_direct 或
+			// 无变体默认主线都先试 302；目标公网可直连且无需私有请求头
+			// 才 302，否则（如线上 rclone rc 的 host.docker.internal
+			// 内网地址）回落挂载中继出字节。115/yun139 活 API 换链未
+			// 移植（s7_target_115.go / s7_target_139.go），在 resolve 阶段
+			// 即报错，不会走到这里。
+			wantDirect := s.mountDirectPlayEnabled(ctx) &&
+				(vs.requestedVariant == variantMountDirect || vs.requestedVariant == "")
+			if wantDirect && mountTargetDirectEligible(target) {
+				s.noteDirectPlay302(tc)
+				directRedirect(w, target.Value)
+				return
+			}
 			hotIdentity := ""
 			if fid := derefStr(it.DriveFileID); strings.TrimSpace(fid) != "" {
 				hotIdentity = "mount:" + strings.TrimSpace(fid)

@@ -555,8 +555,8 @@ func (s *Server) hasActiveBindingAny(ctx context.Context, user *readapi.User) bo
 // ---- 变体可用性换线（variant_switch） ----------------------------------------------
 
 func variantKeyFor(name string, mountID *int64) string {
-	if name == "mount_relay" && mountID != nil {
-		return fmt.Sprintf("mount_relay:%d", *mountID)
+	if (name == "mount_relay" || name == "mount_direct") && mountID != nil {
+		return fmt.Sprintf("%s:%d", name, *mountID)
 	}
 	return name
 }

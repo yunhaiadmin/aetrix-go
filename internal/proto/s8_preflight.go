@@ -22,14 +22,14 @@ import (
 
 // preflightKnownVariants 对齐 play_preflight.KNOWN_VARIANTS。
 var preflightKnownVariants = map[string]bool{
-	"drive_relay": true, "drive_direct": true, "mount_relay": true,
+	"drive_relay": true, "drive_direct": true, "mount_direct": true, "mount_relay": true,
 	"local_file": true, "byos115_direct": true, "byos_drive_relay": true,
 	"byos_drive_direct": true,
 }
 
-// preflightDirectVariants 对齐 play_preflight.DIRECT_VARIANTS。
+// preflightDirectVariants 对齐 play_preflight.DIRECT_VARIANTS（含挂载直链）。
 var preflightDirectVariants = map[string]bool{
-	"drive_direct": true, "byos115_direct": true, "byos_drive_direct": true,
+	"drive_direct": true, "mount_direct": true, "byos115_direct": true, "byos_drive_direct": true,
 }
 
 // preflightContainerAliases 对齐 play_preflight._CONTAINER_ALIASES。
@@ -350,6 +350,7 @@ func (s *Server) handlePlayPreflight(w http.ResponseWriter, r *http.Request, par
 	variants := s.listVariants(ctx, s5it, variantSignals{
 		DriveMountLocatable:        driveMountOK,
 		MountCanGeneratePlayTarget: s.mountCanGeneratePlayTarget(ctx, s5it),
+		MountDirectCandidate:       s.mountDirectCandidate(ctx, s5it),
 		User115DirectAvailable:     s.user115DirectAvailable(ctx, s5it, user.ID),
 		UserDriveByosAvailable:     s.userDriveByosAvailable(ctx, s5it, user.ID),
 	})

@@ -19,6 +19,7 @@ type variantDef struct {
 var variantTable = map[string]variantDef{
 	"drive_relay":       {"drive_relay", "Drive 中继", "Http", false, true},
 	"drive_direct":      {"drive_direct", "Drive 直链", "Http", true, false},
+	"mount_direct":      {"mount_direct", "挂载直链", "Http", true, false},
 	"mount_relay":       {"mount_relay", "挂载中继", "Http", false, true},
 	"local_file":        {"local_file", "本地文件", "File", false, false},
 	"byos115_direct":    {"byos115_direct", "我的 115 直链", "Http", true, false},
@@ -31,6 +32,7 @@ var variantTable = map[string]variantDef{
 type variantSignals struct {
 	DriveMountLocatable        bool
 	MountCanGeneratePlayTarget *bool // nil = 未提供信号
+	MountDirectCandidate       bool  // 挂载类型可能产出客户端可直连的直链（非 local）
 	User115DirectAvailable     bool
 	UserDriveByosAvailable     bool
 	ByosQuotaKnown             bool
@@ -48,9 +50,9 @@ func (s *Server) listVariants(ctx context.Context, it *s5Item, sig variantSignal
 			names = append(names, "drive_direct")
 		}
 	} else if isMountPath(it.FilePath) {
-		if sig.MountCanGeneratePlayTarget == nil || *sig.MountCanGeneratePlayTarget {
-			names = append(names, "mount_relay")
-		}
+		names = append(names, mountVariantNames(
+			s.mountDirectPlayEnabled(ctx), sig.MountDirectCandidate,
+			sig.MountCanGeneratePlayTarget)...)
 	} else {
 		names = append(names, "local_file")
 	}
@@ -71,6 +73,21 @@ func (s *Server) listVariants(ctx context.Context, it *s5Item, sig variantSignal
 		out = append(out, variantTable[n])
 	}
 	return out
+}
+
+// mountVariantNames 给出挂载条目的变体名（主线在前）：
+//   - 挂载直链（mount_direct）开关开且挂载类型可能产出客户端可直连
+//     直链（非 local）→ mount_direct 主线 + mount_relay 中继兜底；
+//   - 否则保持原口径，仅 mount_relay。
+//   - canGenerate 显式为 false 时无可用变体。
+func mountVariantNames(mountDirectEnabled, mountDirectCandidate bool, canGenerate *bool) []string {
+	if canGenerate != nil && !*canGenerate {
+		return nil
+	}
+	if mountDirectEnabled && mountDirectCandidate {
+		return []string{"mount_direct", "mount_relay"}
+	}
+	return []string{"mount_relay"}
 }
 
 // variantizeURL 对齐 play_variants.variantize_url。

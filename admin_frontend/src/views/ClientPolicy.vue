@@ -46,6 +46,7 @@ const savingAll = ref(false)
 const policy = ref<PlaybackPolicy>({
   drive_direct_play_enabled: true,
   drive_relay_enabled: false,
+  mount_direct_play_enabled: true,
 })
 const runtime = ref<PlaybackRuntime | null>(null)
 /** 主策略还没读到（首屏加载中 / 读取失败）：总览与徽标不许把默认值当现行状态 */
@@ -166,7 +167,13 @@ async function savePolicyGroup(): Promise<boolean> {
     const res = await updatePlaybackPolicy(policy.value)
     policy.value = res.policy
     savedPolicy.value = { ...policy.value }
-    ElMessage.success('播放策略已保存（出流的节点下次判定即生效）')
+    // 播放路径卡的文案/口径随策略变化，顺手刷新只读观测卡。
+    try {
+      playLines.value = await fetchPlayLines()
+    } catch {
+      /* 观测卡刷新失败不挡保存结果 */
+    }
+    ElMessage.success('播放策略已保存')
     return true
   } catch (e) {
     ElMessage.error(toAdminError(e, '保存失败'))
@@ -293,6 +300,13 @@ function discardAll() {
         :tone="policyUnknown ? 'plain' : policy.drive_direct_play_enabled ? 'ok' : 'warn'"
         :hint="policyUnknown ? '策略没读到，点右上角刷新' : policy.drive_relay_enabled ? '服务器中继同时开启' : '服务器中继未开启'"
       />
+      <StatTile
+        label="挂载源 302 直链"
+        :icon="Zap"
+        :value="policyUnknown ? '—' : policy.mount_direct_play_enabled ? '已开启' : '已关闭'"
+        :tone="policyUnknown ? 'plain' : policy.mount_direct_play_enabled ? 'ok' : 'warn'"
+        :hint="policyUnknown ? '策略没读到，点右上角刷新' : '不可直连时自动回落挂载中继'"
+      />
     </div>
 
     <div class="cp-bento">
@@ -369,41 +383,72 @@ function discardAll() {
         </template>
       </SectionCard>
 
-    <!-- 协议通道：302 直链与服务器中继并成一张卡，各自带状态徽标（开关走服务端配置） -->
+    <!-- 协议通道：302 直链与服务器中继并成一张卡，三个开关可交互切换并跟统一保存条提交 -->
       <SectionCard
         title="协议通道"
         :icon="Zap"
-        meta="服务端配置控制"
-        description="两条出流通道都由服务端配置决定，面板只读；出问题先看「播放风控」的计数。"
+        meta="可在此页切换"
+        description="三条出流通道按这里的开关实时生效；出问题先看「播放风控」的计数。"
       >
         <div class="cp-proto">
           <div class="cp-proto-head">
             <span class="cp-label">Drive 文件 302 直链</span>
-            <span class="au-badge" :class="!policyUnknown && policy.drive_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
-              {{ policyUnknown ? '未读到' : policy.drive_direct_play_enabled ? '已开启' : '已关闭' }}
+            <span class="cp-proto-side">
+              <span class="au-badge" :class="!policyUnknown && policy.drive_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
+                {{ policyUnknown ? '未读到' : policy.drive_direct_play_enabled ? '已开启' : '已关闭' }}
+              </span>
+              <el-switch
+                :model-value="policy.drive_direct_play_enabled"
+                :disabled="!isSuper || policyUnknown"
+                @update:model-value="(v: string | number | boolean) => (policy.drive_direct_play_enabled = Boolean(v))"
+              />
             </span>
           </div>
           <p class="cp-hint">
             开启（默认）：Drive 文件直接 302 到谷歌直链，播放器自拉，字节不经服务器。
-            关闭时纯 Drive 文件播放返回 410；挂载条目不受影响，改走服务器中继（现行口径）。
-            当前状态由服务端配置控制（面板不再提供开关）；如大量用户报播放 403
-            （分享权限还没开完），改服务端配置关闭止血。
+            关闭后纯 Drive 文件不再 302（开启下方服务器中继时走中继，否则不可播）；挂载条目不受影响。
+          </p>
+        </div>
+
+        <div class="cp-proto">
+          <div class="cp-proto-head">
+            <span class="cp-label">挂载源 302 直链</span>
+            <span class="cp-proto-side">
+              <span class="au-badge" :class="!policyUnknown && policy.mount_direct_play_enabled ? 'au-badge-green' : 'au-badge-muted'">
+                {{ policyUnknown ? '未读到' : policy.mount_direct_play_enabled ? '已开启' : '已关闭' }}
+              </span>
+              <el-switch
+                :model-value="policy.mount_direct_play_enabled"
+                :disabled="!isSuper || policyUnknown"
+                @update:model-value="(v: string | number | boolean) => (policy.mount_direct_play_enabled = Boolean(v))"
+              />
+            </span>
+          </div>
+          <p class="cp-hint">
+            开启（默认）：mount:// 挂载条目优先 302 到挂载源直链（目标公网可直连且无需私有请求头）；
+            rclone rc 内网地址、115 / 139 等不可直连的来源自动回落服务器中继，网页软解也会确定性换回挂载中继取字节。
+            关闭后挂载条目只提供挂载中继。
           </p>
         </div>
 
         <div class="cp-proto">
           <div class="cp-proto-head">
             <span class="cp-label">服务器中继（自有盘文件专用）</span>
-            <span class="au-badge" :class="!policyUnknown && policy.drive_relay_enabled ? 'au-badge-green' : 'au-badge-muted'">
-              {{ policyUnknown ? '未读到' : policy.drive_relay_enabled ? '已开启' : '已关闭' }}
+            <span class="cp-proto-side">
+              <span class="au-badge" :class="!policyUnknown && policy.drive_relay_enabled ? 'au-badge-green' : 'au-badge-muted'">
+                {{ policyUnknown ? '未读到' : policy.drive_relay_enabled ? '已开启' : '已关闭' }}
+              </span>
+              <el-switch
+                :model-value="policy.drive_relay_enabled"
+                :disabled="!isSuper || policyUnknown"
+                @update:model-value="(v: string | number | boolean) => (policy.drive_relay_enabled = Boolean(v))"
+              />
             </span>
           </div>
           <p class="cp-hint">
-            挂载中继：运行中（现行主线）——现行片库条目均为挂载来源，播放一律走
-            挂载中继，不受本块开关影响、常开。本块开关只影响带 drive_file_id 的
-            纯 Drive 文件条目（绑盘 / BYOS 那条腿）：开启时服务器用子账号身份取流、
-            走自有带宽发给用户，不碰全网共用的公开下载池。当前状态由服务端配置控制
-            （面板不提供开关）；中继出问题先看「播放风控」里的 Drive 403 / 429 计数。
+            开启后服务器用子账号身份取流、走自有带宽发给用户，用于带 drive_file_id 的
+            纯 Drive 文件条目（绑盘 / BYOS）：共享 Drive 中继、BYOS 中继与本人副本中继。
+            挂载中继常开、不受本开关影响；中继出问题先看「播放风控」里的 Drive 403 / 429 计数。
           </p>
         </div>
       </SectionCard>
@@ -555,6 +600,12 @@ function discardAll() {
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 4px;
+}
+.cp-proto-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
 }
 
 /* 播放风控的次级计数：一行小字，不再各占一张瓦片 */

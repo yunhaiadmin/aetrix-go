@@ -248,6 +248,11 @@ check(
   `${EA}?MediaSourceId=g1&variant=local_file`,
 )
 check('unmarked stays', relayVariantUrl(`${EA}?MediaSourceId=g1`), `${EA}?MediaSourceId=g1`)
+check(
+  'mount_direct -> mount_relay (param+suffix)',
+  relayVariantUrl(`${EA}?MediaSourceId=g1:mount_direct&variant=mount_direct`),
+  `${EA}?MediaSourceId=g1%3Amount_relay&variant=mount_relay`,
+)
 
 // --- 取流地址裁决：假探测驱动，不碰真网络 ---
 const probeReturning = (table) => async (url, redirect) => {
@@ -417,6 +422,17 @@ check(
     probe: probeReturning2({ orig: 'redirect', byos: 'fail', usercopy: 'bytes' }),
   }),
   `${EA}?MediaSourceId=g1&variant=usercopy_relay`,
+)
+check(
+  'unmarked redirect => mount relay as last probe fallback',
+  await resolveSoftDecodeUrl(`${EA}?MediaSourceId=g1`, {
+    probe: async (url) => {
+      if (url.includes('variant=mount_relay')) return 'bytes'
+      if (url.includes('variant=')) return 'fail'
+      return 'redirect'
+    },
+  }),
+  `${EA}?MediaSourceId=g1&variant=mount_relay`,
 )
 
 // --- 失败人话：分类命中 + libmedia 噪声前缀剥离 ---
