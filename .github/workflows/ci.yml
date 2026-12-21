@@ -6,9 +6,17 @@ on:
     branches: [main]
   pull_request:
 
+# PR 新推送取消同 PR 旧轮，避免唯一自托管 runner 队列被过期轮次占死；
+# main push 不取消（group 按 ref 区分，cancel 只对 PR 生效）。
+concurrency:
+  group: go-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-test:
     runs-on: [self-hosted, aws]
+    # 真库用例死锁挂起时有界失败，不占死唯一 runner（默认 360 分钟）。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
