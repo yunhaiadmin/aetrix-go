@@ -139,3 +139,23 @@ func TestDrainImageQueueTimesOut(t *testing.T) {
 		t.Fatal("DrainImageQueue after completion = false")
 	}
 }
+
+// Stop 后再次入队应重建队列并被消费（Runner 重启/RunOnce 二次
+// 调用回归：旧实现 imgStarted 不复位，入队永久丢弃）。
+func TestImageQueueRestartsAfterStop(t *testing.T) {
+	t.Setenv("EMBY_LOCALIZE_IMAGES", "1")
+	env := quietEnv()
+	env.ensureImageQueue()
+	env.StopImageQueue()
+	env.EnqueueItemImages(context.Background(), freshImageItem())
+	if !env.DrainImageQueue(2 * time.Second) {
+		t.Fatal("enqueue after stop+restart not consumed")
+	}
+	env.imgMu.Lock()
+	qctx := env.imgQCtx
+	env.imgMu.Unlock()
+	if qctx == nil || qctx.Err() != nil {
+		t.Fatal("queue not restarted after stop")
+	}
+	env.StopImageQueue()
+}

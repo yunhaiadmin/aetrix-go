@@ -355,7 +355,8 @@ func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (
 	enumDone := make(chan struct{})
 	safego.Go(nil, "scan-enumerate", func() {
 		defer close(enumDone)
-		var enumErr error
+		// 预置 panic 错误：enumerate panic 不得被当枚举完成。
+		enumErr := fmt.Errorf("enumerate panic")
 		defer func() {
 			close(filesCh)
 			errCh <- enumErr

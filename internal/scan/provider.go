@@ -771,7 +771,9 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 				mu.Unlock()
 
 				var entries []MountEntry
-				var err error
+				// 预置 panic 错误：safego recover 后 err 保持非 nil，
+				// 列举 panic 不得被当空目录静默跳过（扫描洗成成功）。
+				err := fmt.Errorf("列举 panic: %s", rel)
 				safego.Run(nil, "scan-mount-walk-listdir", func() {
 					entries, err = p.ListDir(ctx, rel)
 				})
@@ -808,7 +810,7 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 					if rel != "" {
 						entryRel = rel + "/" + e.Name
 					}
-					var ferr error
+					ferr := fmt.Errorf("emit panic: %s", entryRel)
 					safego.Run(nil, "scan-mount-walk-emit", func() {
 						ferr = emit(MountFile{Rel: entryRel, Name: e.Name, Entry: e})
 					})

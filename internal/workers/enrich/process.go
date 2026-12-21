@@ -485,14 +485,19 @@ const (
 	imageQueueStopTimeout  = 5 * time.Second
 )
 
-func (e *Env) ensureImageQueue() {
+// ensureImageQueue 返回当前代队列与其生命周期 ctx。Stop 后
+// imgStarted 复位，下一次调用重建新一代（新 channel/ctx/worker），
+// Runner panic 重启或 RunOnce 二次调用后封面入队可恢复。
+func (e *Env) ensureImageQueue() (chan int64, context.Context) {
 	e.imgMu.Lock()
 	if e.imgStarted {
+		q, qctx := e.imgQ, e.imgQCtx
 		e.imgMu.Unlock()
-		return
+		return q, qctx
 	}
 	e.imgStarted = true
-	e.imgQ = make(chan int64, imageQueueSize)
+	q := make(chan int64, imageQueueSize)
+	e.imgQ = q
 	ctx, cancel := context.WithCancel(context.Background())
 	e.imgQCtx, e.imgQCancel = ctx, cancel
 	e.imgWorkerWg.Add(imageQueueWorkers)
@@ -500,26 +505,27 @@ func (e *Env) ensureImageQueue() {
 	for i := 0; i < imageQueueWorkers; i++ {
 		safego.Go(e.Log, "enrich-image-queue", func() {
 			defer e.imgWorkerWg.Done()
-			e.imageQueueWorker(ctx)
+			e.imageQueueWorker(ctx, q)
 		})
 	}
+	return q, ctx
 }
 
 // imageQueueWorker 接收队列生命周期 ctx：取消（或 channel 关闭）时把
 // 已排队未处理的任务计数归还后安全退出，避免 WaitGroup 悬空。
-func (e *Env) imageQueueWorker(ctx context.Context) {
+func (e *Env) imageQueueWorker(ctx context.Context, q chan int64) {
 	for {
 		select {
 		case <-ctx.Done():
 			for {
 				select {
-				case <-e.imgQ:
+				case <-q:
 					e.imgWg.Done()
 				default:
 					return
 				}
 			}
-		case id, ok := <-e.imgQ:
+		case id, ok := <-q:
 			if !ok {
 				return
 			}
@@ -577,17 +583,14 @@ func (e *Env) EnqueueItemImages(ctx context.Context, fresh *Item) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.ensureImageQueue()
-	e.imgMu.Lock()
-	qctx := e.imgQCtx
-	e.imgMu.Unlock()
+	q, qctx := e.ensureImageQueue()
 	if qctx.Err() != nil {
 		e.Log.Warn("enrich 图片队列已停止，丢弃本次入队", "id", fresh.ID())
 		return
 	}
 	e.imgWg.Add(1)
 	select {
-	case e.imgQ <- fresh.ID():
+	case q <- fresh.ID():
 	case <-ctx.Done():
 		e.imgWg.Done()
 		e.Log.Warn("enrich 图片队列背压等待被取消，丢弃本次入队",
@@ -627,6 +630,10 @@ func (e *Env) DrainImageQueue(timeout time.Duration) bool {
 func (e *Env) StopImageQueue() {
 	e.imgMu.Lock()
 	cancel := e.imgQCancel
+	// 复位启动状态：本代停止后允许 ensureImageQueue 重建新一代；
+	// 在途入队持有旧代 q/qctx，靠 qctx.Done 降级丢弃，不串代。
+	e.imgStarted = false
+	e.imgQCancel = nil
 	e.imgMu.Unlock()
 	if cancel == nil {
 		return
