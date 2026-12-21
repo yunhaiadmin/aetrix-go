@@ -218,9 +218,14 @@ func (s *Sender) SendMessageEx(ctx context.Context, chatID any, text string, rep
 
 // ---- sendPhoto 家族（file_id 缓存与整图上传回退） ----
 
+// photoFileIDCacheMaxEntries 是 photo file_id 缓存的容量上限（审计
+// M-2）：超过后按插入顺序淘汰最早条目，防长期运行无限增长。
+const photoFileIDCacheMaxEntries = 2048
+
 var (
 	photoFileIDMu    sync.Mutex
 	photoFileIDCache = map[string]string{}
+	photoFileIDOrder []string
 )
 
 func photoUploadMeta(path string) (string, string) {
@@ -259,6 +264,14 @@ func cachedPhotoFileID(path string) string {
 func rememberPhotoFileID(path string, result map[string]any) {
 	if fid := photoFileIDOf(result); fid != "" {
 		photoFileIDMu.Lock()
+		if _, exists := photoFileIDCache[path]; !exists {
+			for len(photoFileIDCache) >= photoFileIDCacheMaxEntries && len(photoFileIDOrder) > 0 {
+				oldest := photoFileIDOrder[0]
+				photoFileIDOrder = photoFileIDOrder[1:]
+				delete(photoFileIDCache, oldest)
+			}
+			photoFileIDOrder = append(photoFileIDOrder, path)
+		}
 		photoFileIDCache[path] = fid
 		photoFileIDMu.Unlock()
 	}
@@ -267,6 +280,12 @@ func rememberPhotoFileID(path string, result map[string]any) {
 func forgetPhotoFileID(path string) {
 	photoFileIDMu.Lock()
 	delete(photoFileIDCache, path)
+	for i, p := range photoFileIDOrder {
+		if p == path {
+			photoFileIDOrder = append(photoFileIDOrder[:i], photoFileIDOrder[i+1:]...)
+			break
+		}
+	}
 	photoFileIDMu.Unlock()
 }
 

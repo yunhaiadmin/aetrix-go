@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,8 +22,31 @@ import (
 // （list cache / dedup cache）是性能层：普通分支按 _dedup_primary_ids
 // 全量基准直算，结果等价（见规格 §7）。
 
+// newSyntheticMapMemo 在单次请求内 memoize syntheticMap（审计 M-6）：
+// 一次列表查询可能依次为 GenreIds/StudioIds/Years/ParentId 各调一次，
+// 重复扫库；请求内只回源一次（错误也一并 memoize，避免重复查询）。
+func newSyntheticMapMemo(ctx context.Context, load func(context.Context) (map[string][2]string, error)) func() (map[string][2]string, error) {
+	var once sync.Once
+	var val map[string][2]string
+	var err error
+	return func() (map[string][2]string, error) {
+		once.Do(func() { val, err = load(ctx) })
+		return val, err
+	}
+}
+
 // syntheticMap 对齐 _synthetic_map：{md5("Kind:name"): (kind, name)}。
+// 结果短 TTL 缓存（30s，并发安全）；回源失败不写缓存、错误原样返回。
 func (s *Server) syntheticMap(ctx context.Context) (map[string][2]string, error) {
+	if c := s.facetMetaCache(); c != nil {
+		return c.synthetic.get(func() (map[string][2]string, error) {
+			return s.loadSyntheticMap(ctx)
+		})
+	}
+	return s.loadSyntheticMap(ctx)
+}
+
+func (s *Server) loadSyntheticMap(ctx context.Context) (map[string][2]string, error) {
 	buckets := map[string]map[string]bool{"Genre": {}, "Studio": {}, "Year": {}}
 	if s.facetsReady(ctx) {
 		for _, v := range s.kindValues(ctx, "genre") {
@@ -347,6 +371,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			}
 		}
 	}
+	getSynthetic := newSyntheticMapMemo(ctx, s.syntheticMap)
 	syntheticNames := func(kind, param string) []string {
 		var raw []string
 		for _, v := range q[param] {
@@ -359,7 +384,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		if len(raw) == 0 {
 			return nil
 		}
-		lookup, err := s.syntheticMap(ctx)
+		lookup, err := getSynthetic()
 		if err != nil {
 			return nil
 		}
@@ -515,7 +540,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 					conds = append(conds, "i.item_type IN ('movie','series')")
 				}
 			} else {
-				lookup, err := s.syntheticMap(ctx)
+				lookup, err := getSynthetic()
 				if err != nil {
 					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 				}

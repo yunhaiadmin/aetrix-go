@@ -173,6 +173,72 @@ type memTokenEntry struct {
 	expires time.Time
 }
 
+// 内存兜底缓存的容量上限（审计 M-2）：过期条目先清，仍满则淘汰最
+// 早过期的条目/最久无新请求的限流键。
+const (
+	memTokensMaxEntries = 10000
+	memRateMaxKeys      = 10000
+)
+
+// pruneMemTokensLocked 清理过期一次性 token 并封顶；调用方持 memTokensMu。
+func pruneMemTokensLocked(now time.Time) {
+	for tok, e := range memTokens {
+		if now.After(e.expires) {
+			delete(memTokens, tok)
+		}
+	}
+	for len(memTokens) >= memTokensMaxEntries {
+		var oldestTok string
+		var oldest time.Time
+		first := true
+		for tok, e := range memTokens {
+			if first || e.expires.Before(oldest) {
+				oldestTok, oldest, first = tok, e.expires, false
+			}
+		}
+		if oldestTok == "" {
+			break
+		}
+		delete(memTokens, oldestTok)
+	}
+}
+
+// pruneMemRateLocked 清理一小时前陈旧的限流时间戳/用户键并封顶；
+// 调用方持 memTokensMu。
+func pruneMemRateLocked(now time.Time) {
+	for uid, stamps := range memRate {
+		kept := stamps[:0]
+		for _, ts := range stamps {
+			if now.Sub(ts) < time.Hour {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(memRate, uid)
+		} else {
+			memRate[uid] = kept
+		}
+	}
+	for len(memRate) >= memRateMaxKeys {
+		var oldestUID int64
+		var oldest time.Time
+		first := true
+		for uid, stamps := range memRate {
+			var last time.Time
+			if len(stamps) > 0 {
+				last = stamps[len(stamps)-1]
+			}
+			if first || last.Before(oldest) {
+				oldestUID, oldest, first = uid, last, false
+			}
+		}
+		if first {
+			break
+		}
+		delete(memRate, oldestUID)
+	}
+}
+
 func (s *Server) loginTokenAllowCreate(userID int64) bool {
 	if client := redisFromEnv(); client != nil {
 		key := fmt.Sprintf("tg_login_token_rate:%d", userID)
@@ -189,6 +255,7 @@ func (s *Server) loginTokenAllowCreate(userID int64) bool {
 	now := time.Now()
 	memTokensMu.Lock()
 	defer memTokensMu.Unlock()
+	pruneMemRateLocked(now)
 	window := memRate[userID][:0]
 	kept := window[:0]
 	for _, ts := range memRate[userID] {
@@ -232,6 +299,7 @@ func (s *Server) createLoginToken(userID, telegramID int64) string {
 		}
 	}
 	memTokensMu.Lock()
+	pruneMemTokensLocked(time.Now())
 	memTokens[token] = memTokenEntry{payload: payload, expires: time.Now().Add(loginTokenTTL * time.Second)}
 	memTokensMu.Unlock()
 	return token

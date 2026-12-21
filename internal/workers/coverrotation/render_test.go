@@ -187,8 +187,8 @@ func TestWriteCoverFileAndCleanupSemantics(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
 		t.Fatalf("written file missing: %v", err)
 	}
-	// 旧图清理口径：相对路径经 local_path 内容寻址后指向不存在的
-	// 哈希路径，旧文件应保留（与 Python 现行行为一致）。
+	// 旧图清理（审计 M-4 修复）：生成封面的相对路径须直接定位到
+	// imageDir/library-covers/... 并真删，不能再被哈希成不存在路径。
 	oldRel := "library-covers/guid-abc.oldver00.webp"
 	oldAbs := filepath.Join(dir, oldRel)
 	if err := os.MkdirAll(filepath.Dir(oldAbs), 0o755); err != nil {
@@ -198,10 +198,31 @@ func TestWriteCoverFileAndCleanupSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanupOldCover(dir, oldRel)
-	if _, err := os.Stat(oldAbs); err != nil {
-		t.Error("old cover file must survive cleanup (Python local_path semantics)")
+	if _, err := os.Stat(oldAbs); !os.IsNotExist(err) {
+		t.Errorf("old generated cover should be deleted, stat err=%v", err)
 	}
-	// 若旧值算出的哈希路径上真有文件，则会被删（口径本身照走）。
+	// 路径穿越 / 绝对路径 / 非 library-covers 相对路径一律拒绝，
+	// 不得删到 imageDir 之外的文件。
+	outside := filepath.Join(filepath.Dir(dir), "outside-secret.webp")
+	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(outside)
+	for _, evil := range []string{
+		"../" + filepath.Base(outside),
+		"library-covers/../../" + filepath.Base(outside),
+		"library-covers/../" + filepath.Base(outside),
+		outside,
+	} {
+		if got := localPathForCleanup(dir, evil); got != "" && got == outside {
+			t.Errorf("unsafe path %q resolved to %q", evil, got)
+		}
+		cleanupOldCover(dir, evil)
+		if _, err := os.Stat(outside); err != nil {
+			t.Fatalf("unsafe cleanup %q deleted file outside imageDir: %v", evil, err)
+		}
+	}
+	// 若旧值算出的哈希路径上真有文件，则会被删（历史 URL 口径照走）。
 	victim := localPathForCleanup(dir, "https://example.com/x.jpg")
 	if err := os.MkdirAll(filepath.Dir(victim), 0o755); err != nil {
 		t.Fatal(err)

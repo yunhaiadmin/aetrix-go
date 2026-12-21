@@ -23,10 +23,11 @@
 //     队列 worker 的二次判据同口径）；
 //   - 渲染失败（无可用海报/拼不出图）不动旧封面、不写库，只计数；
 //   - 落盘：library-covers/<guid>.<8 位随机十六进制>.webp 版本化
-//     文件，tmp＋fsync＋rename 原子发布；DB 提交后按 Python
-//     image_store.local_path 口径计算旧图路径尝试删除（见
-//     render.go 的 cleanupOldCover 注释——该口径对相对路径实际
-//     删不到文件，与 Python 现行行为逐字一致）。
+//     文件，tmp＋fsync＋rename 原子发布；DB 提交后清理旧图：生成
+//     封面的相对路径直接按 imageDir 定位并真删（审计 M-4 修复，
+//     旧实现照 Python local_path 哈希成不存在路径导致旧图永久
+//     泄漏；路径经穿越校验），其余历史值仍按 image_store.local_path
+//     口径（见 render.go 的 cleanupOldCover 注释）。
 //
 // 与 Python 的明示差异见规格 §21.5（渲染像素不逐字一致、首检时点、
 // 跨进程互斥、队列状态字典不复刻等）。

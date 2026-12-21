@@ -414,9 +414,45 @@ var (
 	audioTranscodeJobs   = map[string]*audioTranscodeJob{}
 	// audioTranscodeNoted 记最近一次转码播放打点（userID|guid → 时间），
 	// 播放列表在播放中会周期性重取，打点 60 秒内只记一次。
+	// 审计 M-2：插入时清理 1 分钟前过期键并封顶条目数，防长期增长。
 	audioTranscodeNotedMu sync.Mutex
 	audioTranscodeNoted   = map[string]time.Time{}
 )
+
+const (
+	audioTranscodeNotedWindow     = time.Minute
+	audioTranscodeNotedMaxEntries = 4096
+)
+
+// audioTranscodeNotedShouldRecord 在打点窗口内判重、顺带清理过期键并
+// 维持条目上限；需要记入时写入当前时间并返回 true。
+func audioTranscodeNotedShouldRecord(key string, now time.Time) bool {
+	audioTranscodeNotedMu.Lock()
+	defer audioTranscodeNotedMu.Unlock()
+	if last, ok := audioTranscodeNoted[key]; ok && now.Sub(last) < audioTranscodeNotedWindow {
+		return false
+	}
+	for k, ts := range audioTranscodeNoted {
+		if now.Sub(ts) >= audioTranscodeNotedWindow {
+			delete(audioTranscodeNoted, k)
+		}
+	}
+	if _, exists := audioTranscodeNoted[key]; !exists && len(audioTranscodeNoted) >= audioTranscodeNotedMaxEntries {
+		var oldestKey string
+		var oldest time.Time
+		first := true
+		for k, ts := range audioTranscodeNoted {
+			if first || ts.Before(oldest) {
+				oldestKey, oldest, first = k, ts, false
+			}
+		}
+		if oldestKey != "" {
+			delete(audioTranscodeNoted, oldestKey)
+		}
+	}
+	audioTranscodeNoted[key] = now
+	return true
+}
 
 func audioTranscodeJobDir(fingerprint string) string {
 	return filepath.Join(audioTranscodeCacheDir(), fingerprint)
@@ -1088,15 +1124,9 @@ func (s *Server) noteAudioTranscodePlay(it *readapi.Item, user *readapi.User) {
 		return
 	}
 	key := strconv.FormatInt(user.ID, 10) + "|" + it.GUID
-	now := time.Now()
-	audioTranscodeNotedMu.Lock()
-	last, ok := audioTranscodeNoted[key]
-	if ok && now.Sub(last) < time.Minute {
-		audioTranscodeNotedMu.Unlock()
+	if !audioTranscodeNotedShouldRecord(key, time.Now()) {
 		return
 	}
-	audioTranscodeNoted[key] = now
-	audioTranscodeNotedMu.Unlock()
 	uid := user.ID
 	s.notePlayStartSafe(it, playStartEvent{
 		UserID: &uid, Method: "audio_transcode", Variant: audioTranscodeVariant,

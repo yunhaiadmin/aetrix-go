@@ -34,10 +34,10 @@ const (
 	ConfigTime    = "auto_scan_time"
 	ConfigLastRun = "auto_scan_last_run"
 
-	DefaultTime    = "03:00"
-	CheckInterval  = 60 * time.Second
-	lastRunDesc    = "定时扫描上次执行日期（防重复）"
-	triggerAuto    = "auto"
+	DefaultTime   = "03:00"
+	CheckInterval = 60 * time.Second
+	lastRunDesc   = "定时扫描上次执行日期（防重复）"
+	triggerAuto   = "auto"
 )
 
 // Enqueuer 是整库入队桥的最小接口（*drivechanges.RedisBridge 实现）。
@@ -54,16 +54,25 @@ type Config struct {
 	Getenv func(string) string
 }
 
+// sysConfigStore 是 system_configs 读写的最小接口（*workers.SysConfig
+// 实现；单测可注入内存实现）。
+type sysConfigStore interface {
+	Get(ctx context.Context, key, def string) (string, error)
+	Set(ctx context.Context, key, value, description string) error
+}
+
 // Runner 是 auto_scan 工人。
 type Runner struct {
 	pool     *pgxpool.Pool
-	sys      *workers.SysConfig
+	sys      sysConfigStore
 	enq      Enqueuer
 	redis    *workers.RedisMini
 	cfg      Config
 	log      *slog.Logger
 	counters *workers.Counters
 	now      func() time.Time
+	// enqueueAllFn 仅单测替换整轮入队（nil 时走 EnqueueAll）。
+	enqueueAllFn func(ctx context.Context) (EnqueueSummary, error)
 }
 
 // New 建工人。enq 为 nil 时入队恒失败（如实记日志，与 Python
@@ -183,8 +192,12 @@ func ShouldRunToday(now time.Time, timeStr, lastRun string) bool {
 	return !now.Before(target)
 }
 
-// Tick 对应 _tick：到点先写 last_run 占位，再整轮入队；忙时占位
-// 不回滚（Python 注释说「让出占位」但代码未回滚，按代码复刻）。
+// Tick 对应 _tick：到点整轮入队；审计 M-8 修复：旧实现先写
+// last_run 占位再入队，入队瞬时失败（Redis 抖动/DB 超时）也会把当天
+// 标为已跑，当天永久跳过。现改为：EnqueueAll 成功（含忙跳过/无需
+// 入队）或已至少成功入队一个库后再写 last_run；失败不写日期，下
+// 一分钟 tick 可重试。忙时仍写日期（保持 Python「忙时占位不回滚」
+// 不让出占位的口径）。
 func (r *Runner) Tick(ctx context.Context) error {
 	cfg, err := r.GetConfig(ctx)
 	if err != nil {
@@ -197,10 +210,18 @@ func (r *Runner) Tick(ctx context.Context) error {
 	if !ShouldRunToday(now, cfg.timeStr, cfg.lastRun) {
 		return nil
 	}
-	if err := r.sys.Set(ctx, ConfigLastRun, now.Format("2006-01-02"), lastRunDesc); err != nil {
+	var summary EnqueueSummary
+	if r.enqueueAllFn != nil {
+		summary, err = r.enqueueAllFn(ctx)
+	} else {
+		summary, err = r.EnqueueAll(ctx)
+	}
+	if err != nil && summary.Enqueued == 0 {
 		return err
 	}
-	summary, err := r.EnqueueAll(ctx)
+	if serr := r.sys.Set(ctx, ConfigLastRun, now.Format("2006-01-02"), lastRunDesc); serr != nil {
+		return serr
+	}
 	if err != nil {
 		return err
 	}

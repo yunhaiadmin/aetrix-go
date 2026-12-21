@@ -17,6 +17,7 @@ import (
 	mathrand "math/rand"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -1027,15 +1028,49 @@ func writeCoverFile(imageDir, guid string, data []byte) (string, error) {
 	return rel, nil
 }
 
-// localPathForCleanup 复刻 image_store.local_path：把入参当 URL 做
-// 内容寻址（sha1 前 24 位＋扩展名，两位分片）。注意：旧封面的相对
-// 路径（library-covers/<guid>.<ver>.webp）喂进来会被哈希成一个
-// 并不存在的路径——Python 的 _cleanup_old_cover_by_path 因此对
-// 生成封面实际删不到文件（旧文件保留）。本函数逐字复刻该口径，
-// 保证两边的文件集合终态一致；这是现行行为而非新决定，若将来要
-// 真删旧图，须 Python/Go 两边一起改口径。
+// safeLibraryCoverRel 校验生成封面的相对路径（形如
+// library-covers/<guid>.<ver>.webp）：必须是 library-covers/ 下的
+// 纯相对路径，不含 NUL、反斜杠、.. 或多余分隔符，防目录穿越。
+// 命中返回规范化后的平台路径，否则 ("", false)。
+func safeLibraryCoverRel(rel string) (string, bool) {
+	if rel == "" || strings.ContainsRune(rel, 0) || strings.Contains(rel, ":") {
+		return "", false
+	}
+	slashed := strings.ReplaceAll(rel, `\`, "/")
+	if strings.HasPrefix(slashed, "/") {
+		return "", false
+	}
+	clean := path.Clean(slashed)
+	if clean != slashed || !strings.HasPrefix(clean, "library-covers/") {
+		return "", false
+	}
+	if clean == "library-covers" || strings.Contains(clean, "..") {
+		return "", false
+	}
+	return filepath.FromSlash(clean), true
+}
+
+// localPathForCleanup 定位旧封面文件：
+//   - 生成封面的相对路径 library-covers/<guid>.<ver>.webp（审计 M-4：
+//     每日轮换写出新版本后，旧版本按相对路径用 filepath.Join(imageDir,
+//     rel) 定位并真删；旧实现把它当 URL 哈希成不存在的路径，导致旧
+//     封面永久堆积占盘）。路径经 safeLibraryCoverRel 校验并在
+//     imageDir 内复核，防穿越。
+//   - 其余入参（历史外部 URL 等）保持 image_store.local_path 的
+//     内容寻址口径（sha1 前 24 位＋扩展名，两位分片）。
 func localPathForCleanup(imageDir, s string) string {
 	noQuery := strings.SplitN(s, "?", 2)[0]
+	if rel, ok := safeLibraryCoverRel(noQuery); ok {
+		if absDir, err := filepath.Abs(imageDir); err == nil {
+			p := filepath.Join(absDir, rel)
+			if within, rerr := filepath.Rel(absDir, p); rerr == nil &&
+				within != ".." && !strings.HasPrefix(within, ".."+string(filepath.Separator)) &&
+				!filepath.IsAbs(within) {
+				return p
+			}
+		}
+		return ""
+	}
 	ext := strings.ToLower(filepath.Ext(noQuery))
 	switch ext {
 	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
@@ -1054,6 +1089,9 @@ func cleanupOldCover(imageDir, old string) {
 		return
 	}
 	p := localPathForCleanup(imageDir, old)
+	if p == "" {
+		return
+	}
 	if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
 		_ = os.Remove(p)
 	}
