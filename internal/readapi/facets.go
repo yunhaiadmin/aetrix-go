@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // 本文件对齐 backend/emby_server/facets.py 中只读面用到的部分：
@@ -11,9 +13,52 @@ import (
 // match_values、count_virtual_items。ensure_ready 的回填写是写
 // 副作用，Go 不做（未就绪时调用方走文本列回退，结果等价）。
 
+// readapiFacetMetaTTL 是 facetsReady / syntheticMap 的短 TTL（审计
+// M-6）：这两个元信息只随扫描/回填变化，旧实现每次列表查询都重复
+// SELECT MAX(id) 与全表 DISTINCT，大库下每请求多打数次全表扫。
+// 30 秒陈旧上界与库列表快照 / 库计数缓存同口径。
+const readapiFacetMetaTTL = 30 * time.Second
+
+// facetMetaCache 是按 store 实例归属的两项元信息缓存。Server 结构体
+// 定义在 readapi.go（本轮不改该文件），故用按 *store 索引的注册表
+// 存放；同一实例的 syntheticMap / facetsReady 复用同一份缓存。
+type facetMetaCache struct {
+	synthetic   *ttlValue[map[string][2]string]
+	facetsReady *ttlValue[bool]
+}
+
+var facetMetaCaches sync.Map // *store -> *facetMetaCache
+
+func (s *Server) facetMetaCache() *facetMetaCache {
+	if s.store == nil {
+		return nil
+	}
+	if v, ok := facetMetaCaches.Load(s.store); ok {
+		return v.(*facetMetaCache)
+	}
+	c := &facetMetaCache{
+		synthetic:   newTTLValue[map[string][2]string](readapiFacetMetaTTL),
+		facetsReady: newTTLValue[bool](readapiFacetMetaTTL),
+	}
+	actual, _ := facetMetaCaches.LoadOrStore(s.store, c)
+	return actual.(*facetMetaCache)
+}
+
 // facetsReady 对齐 facets.ready：水位（缺失/非法按 0）≥ MAX(id)
-// （空表按 0）。
+// （空表按 0）。结果短 TTL 缓存（并发安全、单个加载者回源）。
 func (s *Server) facetsReady(ctx context.Context) bool {
+	if c := s.facetMetaCache(); c != nil {
+		v, err := c.facetsReady.get(func() (bool, error) {
+			return s.loadFacetsReady(ctx), nil
+		})
+		if err == nil {
+			return v
+		}
+	}
+	return s.loadFacetsReady(ctx)
+}
+
+func (s *Server) loadFacetsReady(ctx context.Context) bool {
 	var wm int64
 	if raw, found := s.store.GetValueCtx(ctx, "item_facets_backfill_max_id"); found {
 		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {

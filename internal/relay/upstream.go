@@ -308,17 +308,35 @@ func hostOf(rawurl string) string {
 	return strings.ToLower(u.Hostname())
 }
 
+// driveRedirectHeaderAllowlist 是跨主机跳转到 Drive 域名白名单时
+// 允许保留的请求头（白名单而非黑名单：Cookie/Proxy-Authorization/
+// X-Custom 等其他头一律不带过去）。
+//
+// 审计 M-1：302 到 Drive/usercontent 时旧实现只保留 Authorization，
+// 把客户端 Range 丢掉，Drive 侧只能回 200 整文件，拖动进度条 /
+// 分段起播被迫整段下载。Range/If-Range 必须随跳转保留；
+// User-Agent/Accept-Encoding 是普通传输头，一并放行。
+var driveRedirectHeaderAllowlist = []string{
+	"Authorization",
+	"Range",
+	"If-Range",
+	"User-Agent",
+	"Accept-Encoding",
+}
+
 // redirectHeaders 对齐 _redirect_headers：同主机全保留；跨主机剥
 // authorization/cookie/proxy-authorization；目标在 Drive 域名白名单
-// 时只保留 authorization。
+// 时只保留白名单头（授权 + 传输/断点续传相关头）。
 func redirectHeaders(h http.Header, current, target string) http.Header {
 	if hostOf(current) == hostOf(target) {
 		return h
 	}
 	out := http.Header{}
 	if driveHosts[hostOf(target)] {
-		if v, ok := h[textprotoCanonical("Authorization")]; ok {
-			out[textprotoCanonical("Authorization")] = v
+		for _, name := range driveRedirectHeaderAllowlist {
+			if vs := h.Values(name); len(vs) > 0 {
+				out[name] = append([]string(nil), vs...)
+			}
 		}
 		return out
 	}
@@ -330,10 +348,6 @@ func redirectHeaders(h http.Header, current, target string) http.Header {
 		out[k] = vs
 	}
 	return out
-}
-
-func textprotoCanonical(s string) string {
-	return http.CanonicalHeaderKey(s)
 }
 
 var redirectStatuses = map[int]bool{301: true, 302: true, 303: true, 307: true, 308: true}
@@ -460,10 +474,17 @@ type FinalURLCache interface {
 	Delete(scope string)
 }
 
+// finalURLCacheMaxEntries 是进程内最终 URL 缓存的条目上限（审计 M-2）：
+// 旧实现只写不删过期键，按 scope 无限增长。满时先清过期键，仍满则
+// 淘汰最早过期的条目。
+const finalURLCacheMaxEntries = 10000
+
 type memoryFinalURLCache struct {
 	mu  sync.Mutex
 	ttl time.Duration
 	m   map[string]finalURLEntry
+	// max 缺省 finalURLCacheMaxEntries；留字段供单测压小上限。
+	max int
 }
 
 type finalURLEntry struct {
@@ -472,7 +493,7 @@ type finalURLEntry struct {
 }
 
 func newMemoryFinalURLCache(ttl time.Duration) *memoryFinalURLCache {
-	return &memoryFinalURLCache{ttl: ttl, m: make(map[string]finalURLEntry)}
+	return &memoryFinalURLCache{ttl: ttl, m: make(map[string]finalURLEntry), max: finalURLCacheMaxEntries}
 }
 
 func (c *memoryFinalURLCache) Get(scope string) (string, bool) {
@@ -482,7 +503,11 @@ func (c *memoryFinalURLCache) Get(scope string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[scope]
-	if !ok || time.Now().After(e.exp) {
+	if !ok {
+		return "", false
+	}
+	if time.Now().After(e.exp) {
+		delete(c.m, scope)
 		return "", false
 	}
 	if !strings.HasPrefix(e.url, "http://") && !strings.HasPrefix(e.url, "https://") {
@@ -491,12 +516,46 @@ func (c *memoryFinalURLCache) Get(scope string) (string, bool) {
 	return e.url, true
 }
 
+// evictLocked 清理过期条目；仍达上限则淘汰最早过期的条目。调用方持锁。
+func (c *memoryFinalURLCache) evictLocked(now time.Time) {
+	max := c.max
+	if max <= 0 {
+		max = finalURLCacheMaxEntries
+	}
+	if len(c.m) < max {
+		return
+	}
+	for k, e := range c.m {
+		if now.After(e.exp) {
+			delete(c.m, k)
+		}
+	}
+	for len(c.m) >= max {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
+		for k, e := range c.m {
+			if first || e.exp.Before(oldestExp) {
+				oldestKey, oldestExp, first = k, e.exp, false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(c.m, oldestKey)
+	}
+}
+
 func (c *memoryFinalURLCache) Put(scope, rawurl string) {
 	if scope == "" || rawurl == "" || c.ttl <= 0 {
 		return
 	}
+	now := time.Now()
 	c.mu.Lock()
-	c.m[scope] = finalURLEntry{url: rawurl, exp: time.Now().Add(c.ttl)}
+	if _, exists := c.m[scope]; !exists {
+		c.evictLocked(now)
+	}
+	c.m[scope] = finalURLEntry{url: rawurl, exp: now.Add(c.ttl)}
 	c.mu.Unlock()
 }
 
