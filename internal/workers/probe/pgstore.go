@@ -160,8 +160,13 @@ func likeEscape(prefix string) string {
 	return r.Replace(prefix) + "%"
 }
 
+// shapeClause 是探测候选形态：目标类型、有路径、未软删。合并副本
+// （merged_into_id 非空、deleted_at 仍空）同样是独立文件与独立
+// MediaSource（PlaybackInfo 的副本源按版本组逐条返回），必须各自
+// 探测写入 width/height/bitrate 与 emby_media_streams；只有软删行
+// （含 announced 占位合并行，合并时同时写 deleted_at）排除在外。
 const shapeClause = `(item_type = ANY($TYPES) AND file_path IS NOT NULL AND file_path <> ''
-	AND deleted_at IS NULL AND merged_into_id IS NULL)`
+	AND deleted_at IS NULL)`
 
 const missingClause = `((video_codec IS NULL OR video_codec = '')
 	OR ((duration_ticks IS NULL OR duration_ticks <= 0) AND last_probed_at IS NULL))`
@@ -172,7 +177,7 @@ const hasInternalStreamsClause = `EXISTS (SELECT 1 FROM emby_media_streams ms
 	WHERE ms.item_id = emby_items.id AND ms.is_external IS NOT TRUE)`
 
 // ClaimRows 对应 _claim_rows（PG 路径：SKIP LOCKED 选行＋同事务标
-// probing；排序 priority DESC, id DESC）。
+// probing；排序 priority DESC，同优先级主条目优先于合并副本，再 id DESC）。
 // 第二分支（有 codec、无内部流、重探补流）允许 last_probed_at
 // IS NULL：codec+duration 可由 NFO/扫描带入而从未探过，这类行
 // missingClause 不命中、旧门又要求探过，永不认领（2026-12-12
@@ -203,7 +208,7 @@ func (s *PgStore) ClaimRows(ctx context.Context, limit int, excludePrefixes []st
 	}
 	args = append(args, limit)
 	fmt.Fprintf(&sb, `
-			ORDER BY probe_priority DESC, id DESC
+			ORDER BY probe_priority DESC, (merged_into_id IS NULL) DESC, id DESC
 			LIMIT $%d
 			FOR UPDATE SKIP LOCKED
 		)
@@ -342,14 +347,19 @@ func (s *PgStore) Triage(ctx context.Context, chunk int, pause time.Duration) (T
 			// 不再标 done 后，这类行若不入队会永困 NULL/skipped，
 			// ClaimRows 只取 pending（missing 的已由前一分支覆盖，
 			// 本分支实际新增 codec+duration 齐全的补流目标）。
+			// 合并副本（merged_into_id 非空）同样被收编，但给低优先级
+			// MergedPreprobePriority：线上存量 5 万级，不能让回补把新
+			// 入库主条目的探测饿死；主条目仍用 PreprobePriority。
 			tag, err = tx.Exec(ctx, `
 				UPDATE emby_items
-				SET probe_status = 'pending', probe_priority = $4, probe_next_retry_at = NULL
+				SET probe_status = 'pending',
+				    probe_priority = CASE WHEN merged_into_id IS NULL THEN $4 ELSE $5 END,
+				    probe_next_retry_at = NULL
 				WHERE id >= $2 AND id < $3
 				  AND (probe_status IS NULL OR probe_status = 'skipped')
 				  AND `+shape+`
 				  AND (`+missingClause+`
-				    OR (last_probed_at IS NULL AND NOT `+hasInternalStreamsClause+`))`, types, lo, hi, PreprobePriority)
+				    OR (last_probed_at IS NULL AND NOT `+hasInternalStreamsClause+`))`, types, lo, hi, PreprobePriority, MergedPreprobePriority)
 		}
 		if err == nil {
 			stats.Queued += tag.RowsAffected()

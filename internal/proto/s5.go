@@ -238,7 +238,9 @@ func (s *Server) probeNeedsItem(it *s5Item, pr *probeRow) bool {
 	if strings.TrimSpace(it.FilePath) == "" {
 		return false
 	}
-	if pr.DeletedAt != nil || pr.MergedIntoID != nil {
+	// 合并副本（merged_into_id 非空但未软删）也有自己的文件与独立
+	// MediaSource，播放它时照常按需入队探测。
+	if pr.DeletedAt != nil {
 		return false
 	}
 	if pr.VideoCodec == "" {
@@ -248,7 +250,12 @@ func (s *Server) probeNeedsItem(it *s5Item, pr *probeRow) bool {
 }
 
 func (s *Server) probeNeedsStreamBackfill(ctx context.Context, it *s5Item, pr *probeRow) bool {
-	if pr.Status != "done" {
+	// 与 ClaimRows 第二分支同口径：done 之外，被 Triage 标 skipped
+	// 或已在 pending 但尚未探过的行（含合并副本）播放时也可提权补流。
+	if pr.Status != "done" && pr.Status != "skipped" && pr.Status != "pending" {
+		return false
+	}
+	if pr.DeletedAt != nil {
 		return false
 	}
 	if !probeItemTypes()[it.Type] {

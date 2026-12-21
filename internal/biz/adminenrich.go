@@ -953,9 +953,11 @@ func isFalsyFlag(v string) bool {
 
 // ---- probe reset / pause / resume ----
 
+// probeShapeWhere 与 probe 工人的 shapeClause 同口径：合并副本
+// （merged_into_id 非空、未软删）现在也纳入探测，failed 重置同样覆盖。
 const probeShapeWhere = `
 item_type = ANY($1) AND COALESCE(file_path, '') <> ''
-AND deleted_at IS NULL AND merged_into_id IS NULL`
+AND deleted_at IS NULL`
 
 const probeMissingWhere = `
 (COALESCE(video_codec, '') = ''

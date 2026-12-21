@@ -92,6 +92,12 @@ const (
 	PauseCacheAge         = 10 * time.Second
 	StatusRedisKey        = "aetrix:probe:status" // CacheManager 实际键再加 rb: 前缀
 	PauseConfigKey        = "probe_worker_paused"
+
+	// MergedPreprobePriority 是 Triage 收编存量合并副本（merged_into_id
+	// 非空）的优先级：低于主条目默认入队（enrich 100）与 PreprobePriority
+	// （500），存量 5 万级副本回补不会抢占新入库主条目的实时探测；
+	// 最近播放（800）与按需播放（1000）仍可随时提权。
+	MergedPreprobePriority = 50
 )
 
 // ConfigFromEnv 按 Python 口径从配置层组装 Config。
