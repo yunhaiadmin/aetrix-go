@@ -746,6 +746,8 @@ func (s *Server) noteDirectPlay302(tc *s7TrafficCtx) {
 }
 
 // directRedirect 对齐 RedirectResponse(302) + DIRECT_REDIRECT_HEADERS。
+// 注意：video_stream 的所有 302 出口一律经 vsCtx.redirect302 调用（先过
+// 302 风控限流再下发，见 s7_stream_ratelimit.go），不要绕过它直接调。
 func directRedirect(w http.ResponseWriter, url string) {
 	h := w.Header()
 	h.Set("Location", url)

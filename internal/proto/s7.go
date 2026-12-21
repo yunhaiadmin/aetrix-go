@@ -54,6 +54,11 @@ type s7Fields struct {
 	statCache    *mountServingStatCache
 	rangeLimiter *rangeLimiter
 
+	// stream302 是取流 302 下发的默认风控限流器（按用户 / 用户+条目 /
+	// IP 滑窗，默认开启，Redis 不可用时回落内存滑窗；见
+	// s7_stream_ratelimit.go）。中继 Range 分片不经过它。
+	stream302 *stream302Limiter
+
 	streamPol struct {
 		mu   sync.Mutex
 		at   time.Time
@@ -96,6 +101,17 @@ func (s *Server) initS7Fields() {
 	f.playEventsOn = envx.FlagPresentLookup("PLAY_START_EVENTS_ENABLED", true)
 	f.watchEventsOn = envx.FlagPresentLookup("WATCH_ACTIVITY_ENABLED", true)
 	f.trafficOn = envx.FlagPresentLookup("TRAFFIC_METER_ENABLED", true)
+	// 302 下发风控限流（默认开）：s5Redis 已由 initS5Fields 装配；为 nil
+	// 时走进程内滑窗，仍生效。
+	var stream302Redis stream302Eval
+	if s.s5Redis != nil {
+		stream302Redis = s.s5Redis
+	}
+	getenv := os.Getenv
+	if s.cfg != nil {
+		getenv = func(k string) string { return s.cfg.Get(k, "") }
+	}
+	f.stream302 = newStream302Limiter(stream302ConfigFrom(getenv), stream302Redis)
 	// 中继进程内实例（与 cmd/relay 同口径装配：LoadConfig +
 	// 热缓存上限走 SystemConfig 热读）。
 	relayCfg := relay.LoadConfig(s.cfg)

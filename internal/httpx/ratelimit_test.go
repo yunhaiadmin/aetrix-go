@@ -14,10 +14,10 @@ import (
 )
 
 type fakeIncr struct {
-	mu    sync.Mutex
+	mu     sync.Mutex
 	counts map[string]int64
-	keys  []string
-	err   error
+	keys   []string
+	err    error
 }
 
 func (f *fakeIncr) Incr(_ context.Context, key string, _ int) (int64, error) {
@@ -247,6 +247,59 @@ func TestCanonicalRateLimitPath(t *testing.T) {
 		if got := CanonicalRateLimitPath(in); got != want {
 			t.Errorf("CanonicalRateLimitPath(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// /emby/Videos/ 是 Go 侧默认兜底（用户拍板「以后默认开」）：600 次/分钟/IP，
+// 既要对网页软解中继的 Range 分片足够宽裕（4MiB 分片约 30 次/分钟），
+// 又要在极端刷取流时封顶回 429。
+func TestRateLimitEmbyVideosGenerousFallback(t *testing.T) {
+	incr := &fakeIncr{}
+	store := NewRateLimitStore(true, incr)
+	h := RateLimit(store, rlOpts(), okHandler())
+	// 模拟同 IP 同分钟 300 次中继 Range 分片请求：全部放行，不误伤。
+	for i := 0; i < 300; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rlRequest("/emby/Videos/guid123/stream.mkv", "7.7.7.7"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("relay-scale req %d: got %d, want 200", i+1, rec.Code)
+		}
+	}
+	// 补齐到 600 次上限，之后第 601 次 429。
+	for i := 300; i < 600; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rlRequest("/emby/Videos/guid123/stream", "7.7.7.7"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("req %d: got %d, want 200", i+1, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/emby/Videos/guid123/stream", "7.7.7.7"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("601st: got %d, want 429", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q, want 60", got)
+	}
+	want := `{"error":"请求太频繁，请稍后再试","reason":"每分钟最多 600 次"}`
+	if rec.Body.String() != want {
+		t.Fatalf("body = %s, want %s", rec.Body.String(), want)
+	}
+	wantKey := "ratelimit:7.7.7.7:/emby/Videos/:anon:28333333"
+	if len(incr.keys) == 0 || incr.keys[0] != wantKey {
+		t.Fatalf("first key = %v, want %s", incr.keys, wantKey)
+	}
+	// 别的 IP 不受牵连。
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/emby/Videos/guid123/stream", "8.8.8.8"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("other ip: got %d, want 200", rec.Code)
+	}
+	// 同 IP 的非 /emby/Videos/ 路径（无规则命中）不受影响。
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/emby/Items", "7.7.7.7"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unmatched emby path: got %d, want 200", rec.Code)
 	}
 }
 
