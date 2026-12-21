@@ -208,6 +208,22 @@ func mountTargetDirectEligible(t playTarget) bool {
 	return true
 }
 
+// mountDirectRedirectURL 给出 mount_direct 的 302 目标：挂载解析出的
+// 目标本身公网可直连就用它；否则（如线上两个 rclone 挂载的 rc_url
+// 都是 host.docker.internal:5574 内网地址，第三方在外网够不着）
+// 条目有 Drive fid 时改跳 Drive usercontent 公网直链——全库 mount
+// 条目均带 drive_file_id，这是第三方真走 302 的路径。两者皆无回
+// 空串，调用方回落挂载中继出字节（网页软解的 mount_relay 不受影响）。
+func mountDirectRedirectURL(t playTarget, fid string) string {
+	if mountTargetDirectEligible(t) {
+		return t.Value
+	}
+	if fid = strings.TrimSpace(fid); fid != "" {
+		return driveUsercontentDownloadURL(fid)
+	}
+	return ""
+}
+
 // isByosPath 对齐 byos_scan.is_byos_path。
 func isByosPath(p string) bool {
 	return strings.HasPrefix(strings.TrimSpace(p), "byos://")
@@ -476,17 +492,20 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 		// s7_target 注释），此处不设分支。
 		if isMountPath(derefStr(it.FilePath)) {
 			// 挂载直链（mount_direct）：开关开启时，显式 mount_direct 或
-			// 无变体默认主线都先试 302；目标公网可直连且无需私有请求头
-			// 才 302，否则（如线上 rclone rc 的 host.docker.internal
-			// 内网地址）回落挂载中继出字节。115/yun139 活 API 换链未
-			// 移植（s7_target_115.go / s7_target_139.go），在 resolve 阶段
-			// 即报错，不会走到这里。
+			// 无变体默认主线都先试 302。目标公网可直连就跳目标本身；
+			// 线上 rclone rc 目标是 host.docker.internal 内网地址、第三方
+			// 够不着，改跳 Drive usercontent 公网直链（见
+			// mountDirectRedirectURL）；无 fid 才回落挂载中继出字节。
+			// 115/yun139 活 API 换链未移植（s7_target_115.go /
+			// s7_target_139.go），在 resolve 阶段即报错，不会走到这里。
 			wantDirect := s.mountDirectPlayEnabled(ctx) &&
 				(vs.requestedVariant == variantMountDirect || vs.requestedVariant == "")
-			if wantDirect && mountTargetDirectEligible(target) {
-				s.noteDirectPlay302(tc)
-				directRedirect(w, target.Value)
-				return
+			if wantDirect {
+				if redirectURL := mountDirectRedirectURL(target, vs.fid); redirectURL != "" {
+					s.noteDirectPlay302(tc)
+					directRedirect(w, redirectURL)
+					return
+				}
 			}
 			hotIdentity := ""
 			if fid := derefStr(it.DriveFileID); strings.TrimSpace(fid) != "" {
