@@ -256,4 +256,11 @@ html:not([data-theme='light']) .ax-member__note,
 .ov-dark .ax-member__note {
   color: rgba(255, 255, 255, 0.55);
 }
+/* 状态小胶囊在深色卡面上走半透琥珀（照友站「已到期」胶囊：暖棕底＋浅金胶字），
+   避免浅色 token (#fef3c7) 在棱镜卡上过亮 */
+html:not([data-theme='light']) .ax-member__brand :deep(.ax-chip--member),
+.ov-dark .ax-member__brand :deep(.ax-chip--member) {
+  background: rgba(240, 196, 110, 0.22);
+  color: #f0cd8a;
+}
 </style>
