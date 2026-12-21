@@ -128,3 +128,19 @@ func TestMountVariantNames(t *testing.T) {
 		})
 	}
 }
+
+func TestMountDirectRedirectURL(t *testing.T) {
+	rcInternal := playTarget{Kind: "url", Value: "http://host.docker.internal:5574/[paul_emby:]/a.mkv", Headers: map[string]string{"User-Agent": "x"}}
+	// rc 内网目标不可下发时，有 Drive fid 就 302 到 usercontent 公网直链，
+	// 第三方客户端才能真走 302（rc_url 拼的内网地址外网够不着）。
+	if got := mountDirectRedirectURL(rcInternal, "fid123"); got != "https://drive.usercontent.google.com/download?id=fid123&export=download&confirm=t" {
+		t.Fatalf("internal rc + fid: got %q", got)
+	}
+	if got := mountDirectRedirectURL(rcInternal, ""); got != "" {
+		t.Fatalf("internal rc without fid should fall back to relay, got %q", got)
+	}
+	public := playTarget{Kind: "url", Value: "https://cdn.example.com/a.mkv"}
+	if got := mountDirectRedirectURL(public, "fid123"); got != public.Value {
+		t.Fatalf("public target should win, got %q", got)
+	}
+}
