@@ -25,5 +25,57 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
+      # 真 Postgres 16（仓库 DB 回归走 MB_TEST_DATABASE_URL 门控）。
+      # 本 job 跑在自托管 runner 上，GitHub 的 services: 容器不支持自托管，
+      # 这里直接用 docker 起临时 postgres:16，端口取随机空闲端口，
+      # pg_isready 轮询就绪，finally 步骤删除容器。
+      - name: Start Postgres 16
+        id: pg
+        run: |
+          set -euo pipefail
+          NAME="aetrix-ci-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          docker rm -f "$NAME" >/dev/null 2>&1 || true
+          docker run -d --rm --name "$NAME" \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=postgres \
+            -p 127.0.0.1::5432 \
+            postgres:16
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec "$NAME" pg_isready -U postgres -d postgres -q; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then
+            docker logs "$NAME" || true
+            exit 1
+          fi
+          PORT="$(docker port "$NAME" 5432/tcp | head -n1 | sed 's/.*://')"
+          test -n "$PORT"
+          echo "port=$PORT" >> "$GITHUB_OUTPUT"
+          # DB 测试按生产库口径可能需要 pg_trgm（官方 postgres 镜像自带 contrib）。
+          docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
       - name: Test
-        run: go test ./...
+        env:
+          AETRIX_TG_FONT_DIR: ${{ github.workspace }}/assets/fonts
+          TZ: UTC
+        run: |
+          set -euo pipefail
+          NAME="${{ steps.pg.outputs.name }}"
+          PORT="${{ steps.pg.outputs.port }}"
+          # 逐包独立库：DB 测试大多对 public schema 固定表名 DROP/CREATE，
+          # 多个包共用一库会互相拆表/撞外键；每包一个干净库，互不污染。
+          for pkg in $(go list ./...); do
+            db="aetrix_$(printf '%s' "$pkg" | md5sum | cut -c1-16)"
+            docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+              -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" \
+              -c "CREATE DATABASE \"$db\""
+            echo "=== $pkg ($db)"
+            MB_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${PORT}/${db}?sslmode=disable" \
+              go test "$pkg"
+          done
+      - name: Stop Postgres 16
+        if: always()
+        run: docker rm -f "aetrix-ci-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >/dev/null 2>&1 || true
