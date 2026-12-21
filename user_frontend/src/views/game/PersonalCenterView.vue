@@ -13,6 +13,13 @@
            会员卡/按钮行/徽章一律等数据到位再一起出现，不许先渲染
            「未开通」等结论 -->
       <template v-if="subsLoaded">
+      <!-- 已到期提醒横幅（2026-12-21，照友站概览）：仅非白名单、无生效中订阅、
+           有已过期记录且非子账号时显示；暖琥珀玻璃卡＋彩虹描边「立即续费」胶囊 -->
+      <section v-if="isExpired && !isSubAccount" class="ov-expired" aria-label="会员已到期">
+        <p class="ov-expired__title">{{ expiredBannerTitle }}</p>
+        <RouterLink class="ov-expired__btn" to="/game/account/subscribe">立即续费</RouterLink>
+      </section>
+
       <!-- 页头大标题已删（2026-11-15 照友站 t90 帧）：友站概览顶栏下直接是
            会员卡、没有「概览」大标题，本页 H1 一并摘除（仅本页） -->
       <!-- 桌面端概览新布局（2026-12-08 批 B 第 9 项，照参考站桌面账户页）：
@@ -38,11 +45,13 @@
             <h2 class="ov-plan__name">
               {{ memberPlanName }}
               <span v-if="activeSub" class="ov-plan__badge">当前套餐</span>
+              <span v-else-if="isExpired" class="ov-plan__badge ov-plan__badge--expired">已到期</span>
             </h2>
             <p v-if="resetDayText" class="ov-plan__line">每月到期日 {{ resetDayText }} 日</p>
             <p v-if="expiryDateDash" class="ov-plan__line">
               将在 {{ expiryDateDash }}<template v-if="expiryTimeText"> {{ expiryTimeText }}</template> 到期
             </p>
+            <p v-if="isExpired" class="ov-plan__line ov-plan__line--expired">已于 {{ expiredDateText }} 到期</p>
             <div class="ov-plan__actions">
               <RouterLink class="ov-btn ov-btn--light" :to="{ name: 'home' }">前往流媒体</RouterLink>
               <span v-if="activeSub && !isSubAccount" class="ov-plan__renew">
@@ -116,6 +125,7 @@
             <p v-if="expiryDateDash" class="ov-panel__line">
               将在 {{ expiryDateDash }}<template v-if="expiryTimeText"> {{ expiryTimeText }}</template> 到期
             </p>
+            <p v-if="isExpired" class="ov-panel__line">已于 {{ expiredDateText }} 到期</p>
             <RouterLink class="ov-btn ov-btn--ghost ov-panel__btn" to="/game/account/subscribe">查看订阅详情</RouterLink>
           </div>
           <div class="ov-panel">
@@ -154,6 +164,7 @@
         :brand="branding.site_name"
         :plan-name="memberPlanName"
         :user-line="memberUserLine"
+        :status-text="isExpired ? '已到期' : ''"
         :family-text="isSubAccount ? `家庭子账号 · 来自主账号 @${parentUsername}` : ''"
       />
 
@@ -161,7 +172,8 @@
            「本月剩余流量」——徽章行（创世元老 · No.1）与扣款说明行已于
            2026-11-15 摘除（仅摘概览展示；身份数据与「我的」页不动） -->
       <div class="ov-expiry">
-        <span v-if="expiryText">有效期至 {{ expiryText }}</span>
+        <span v-if="isExpired">已于 {{ expiredDateText }} 到期</span>
+        <span v-else-if="expiryText">有效期至 {{ expiryText }}</span>
         <span v-else>{{ memberStatusText }}</span>
         <!-- 子账号不显示自动续费开关：续费设置归主账号（后端亦按本人过滤） -->
         <span v-if="activeSub && !isSubAccount" class="ov-expiry__renew">
@@ -421,11 +433,18 @@ const parentUsername = computed(() => userStore.user?.parent_username ?? '')
 const subStore = useSubscriptionStore()
 const subsLoaded = computed(() => subStore.loaded)
 const activeSub = computed(() => subStore.activeSub)
+const expiredSub = computed(() => subStore.expiredSub)
+/** 「已到期」态：非白名单、无生效中订阅、且存在已过期订阅（2026-12-21 照友站） */
+const isExpired = computed(
+  () => !whitelistIdentity.value && !activeSub.value && expiredSub.value !== null,
+)
 const accountCard = ref<AccountCard | null>(null)
 /** 会员卡文案：套餐名 / 用户名·公开 ID / 状态（全部真实数据；
  * 公开 ID 缺失时只剩用户名，不许拿数字 id 兜底） */
 const memberPlanName = computed(() => {
-  return activeSub.value?.plan_name ?? '未开通'
+  if (activeSub.value) return activeSub.value.plan_name
+  if (isExpired.value && expiredSub.value) return expiredSub.value.plan_name
+  return '未开通'
 })
 const memberUserLine = computed(() => {
   const pid = userStore.user?.public_id
@@ -433,11 +452,22 @@ const memberUserLine = computed(() => {
 })
 const memberStatusText = computed(() => {
   if (whitelistIdentity.value) return '白名单'
-  return activeSub.value ? '生效中' : '未开通'
+  if (activeSub.value) return '生效中'
+  return isExpired.value ? '已到期' : '未开通'
 })
 /** 有效期文案（YYYY.MM.DD）：取订阅到期 */
 const expiryText = computed(() => {
   return activeSub.value ? activeSub.value.end_date.slice(0, 10).replace(/-/g, '.') : ''
+})
+/** 已到期文案（YYYY.MM.DD）与横幅标题「会员已于 M 月 D 日到期」 */
+const expiredDateText = computed(() => {
+  if (!isExpired.value || !expiredSub.value) return ''
+  return expiredSub.value.end_date.slice(0, 10).replace(/-/g, '.')
+})
+const expiredBannerTitle = computed(() => {
+  if (!isExpired.value || !expiredSub.value) return ''
+  const d = expiredSub.value.end_date.slice(0, 10)
+  return `会员已于 ${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日到期`
 })
 
 /** 使用说明外链（后台可配，未配不渲染；与「我的」页同源） */
@@ -733,6 +763,78 @@ onMounted(() => {
   padding: 14px 20px 150px;
   box-sizing: border-box;
 }
+/* 已到期提醒横幅（2026-12-21，照友站概览）：暖琥珀玻璃卡＋通栏彩虹描边胶囊 */
+.ov-expired {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+  padding: 18px 14px 14px;
+  border-radius: 26px;
+  border: 1px solid rgba(232, 190, 120, 0.16);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(224, 168, 82, 0.22) 0%, rgba(224, 168, 82, 0) 58%),
+    linear-gradient(150deg, rgba(52, 44, 32, 0.92) 0%, rgba(30, 28, 24, 0.92) 55%, rgba(24, 24, 26, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-soft);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+.ov-expired__title {
+  margin: 0 4px;
+  font-size: 19px;
+  font-weight: var(--ax-fw-bold);
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: #e9c386;
+}
+.ov-expired__btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  min-height: 46px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background: linear-gradient(rgba(46, 40, 30, 0.72), rgba(30, 28, 24, 0.72));
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: var(--ax-fw-bold);
+  text-decoration: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+/* 彩虹渐变描边（沿用主钮的 mask 环切口径，环宽走 1.5px 令牌） */
+.ov-expired__btn::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--ax-rainbow-border-w);
+  background: var(--ax-rainbow);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.ov-expired__btn:active { opacity: 0.82; }
+@media (min-width: 769px) {
+  .ov-expired {
+    gap: 16px;
+    padding: 22px 20px 18px;
+    border-radius: 28px;
+  }
+  .ov-expired__title {
+    margin: 0 6px;
+    font-size: 22px;
+  }
+  .ov-expired__btn {
+    height: 48px;
+    min-height: 48px;
+  }
+}
 .ov-hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1000,6 +1102,12 @@ html[data-theme='light'] .ov-greet__sub { color: #55575c; }
   font-weight: var(--ax-fw-semibold);
   vertical-align: middle;
 }
+.ov-plan__badge--expired {
+  background: rgba(240, 196, 110, 0.22);
+  border-color: rgba(240, 196, 110, 0.28);
+  color: #f0cd8a;
+}
+.ov-plan__line.ov-plan__line--expired { color: #e9c386; }
 .ov-plan__line {
   margin: 10px 0 0;
   font-size: 15px;
@@ -1571,6 +1679,19 @@ html[data-theme='light'] .ov-page {
   --paper-warning: #d97706;
 }
 html[data-theme='light'] .ov-expiry { color: #55575c; }
+html[data-theme='light'] .ov-expired {
+  border-color: rgba(196, 145, 60, 0.22);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(236, 180, 84, 0.26) 0%, rgba(236, 180, 84, 0) 58%),
+    linear-gradient(150deg, rgba(255, 246, 230, 0.96) 0%, rgba(252, 240, 220, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), var(--ax-shadow-card-l);
+}
+html[data-theme='light'] .ov-expired__title { color: #9a6520; }
+html[data-theme='light'] .ov-expired__btn {
+  background: linear-gradient(rgba(255, 255, 255, 0.72), rgba(255, 250, 240, 0.72));
+  color: #5c3c10;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), var(--ax-shadow-card-l);
+}
 html[data-theme='light'] .ov-quota__label { color: #111111; }
 html[data-theme='light'] .ov-quota__big { color: #111111; }
 html[data-theme='light'] .ov-quota__unit { color: #55575c; }
@@ -1650,6 +1771,19 @@ html[data-theme='light'] .ov-page.ov-dark :deep(.uad-pill) { background: rgba(30
 html[data-theme='light'] .ov-page.ov-dark :deep(.uad-tab) { color: rgba(255, 255, 255, 0.55); }
 html[data-theme='light'] .ov-page.ov-dark :deep(.uad-tab--on) { background: rgba(255, 255, 255, 0.13); color: #ffffff; }
 html[data-theme='light'] .ov-page.ov-dark .ov-expiry { color: rgba(255, 255, 255, 0.62); }
+html[data-theme='light'] .ov-page.ov-dark .ov-expired {
+  border-color: rgba(232, 190, 120, 0.16);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(224, 168, 82, 0.22) 0%, rgba(224, 168, 82, 0) 58%),
+    linear-gradient(150deg, rgba(52, 44, 32, 0.92) 0%, rgba(30, 28, 24, 0.92) 55%, rgba(24, 24, 26, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-soft);
+}
+html[data-theme='light'] .ov-page.ov-dark .ov-expired__title { color: #e9c386; }
+html[data-theme='light'] .ov-page.ov-dark .ov-expired__btn {
+  background: linear-gradient(rgba(46, 40, 30, 0.72), rgba(30, 28, 24, 0.72));
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
 html[data-theme='light'] .ov-page.ov-dark .ov-irow { border-bottom-color: #26262a; color: #ffffff; }
 html[data-theme='light'] .ov-page.ov-dark .ov-drow { border-bottom-color: #26262a; }
 html[data-theme='light'] .ov-page.ov-dark .ov-trow { border-bottom-color: #26262a; color: #ffffff; }
