@@ -12,6 +12,8 @@ package probe
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -193,5 +195,20 @@ func TestMergedNeedsProbeAndBackfillCandidate(t *testing.T) {
 	mergedWithStreams := &ItemRow{ID: 2, ItemType: "episode", FilePath: "mount://1/剧A/S01E02-4k.mkv", VideoCodec: "h264", DurationTicks: 2520000000, MergedIntoID: &merged}
 	if r.streamBackfillCandidate(ctx, mergedWithStreams) {
 		t.Errorf("streamBackfillCandidate(合并副本已有内部流) = true，want false")
+	}
+}
+
+// 回归守卫（2026-12-21 step136 生产实证）：Triage 第三步
+// probe_priority = CASE ... THEN $4 ELSE $5 END 无显式类型时，PG 把
+// 参数推成 text，赋值 integer 列报 42804，整轮 Triage 失败、存量
+// 合并副本一条都收编不了。真库测试在 CI 无 PG 时 Skip，靠源码守卫
+// 钉住 ::int 转型不许删。
+func TestTriagePriorityCaseCastGuard(t *testing.T) {
+	src, err := os.ReadFile("pgstore.go")
+	if err != nil {
+		t.Fatalf("读 pgstore.go 失败: %v", err)
+	}
+	if !strings.Contains(string(src), "CASE WHEN merged_into_id IS NULL THEN $4::int ELSE $5::int END") {
+		t.Errorf("Triage 第三步 CASE 优先级参数缺 ::int 转型，PG 会推成 text 报 42804")
 	}
 }
