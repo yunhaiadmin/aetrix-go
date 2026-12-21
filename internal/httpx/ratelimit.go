@@ -33,7 +33,7 @@ import (
 // 独立运行、互不替代——限流放行的请求仍可能被失败锁定拦下，
 // 被限流拦下的请求不进失败计数。
 //
-// 适用面（两 app 一致）：路径以 /api/、/emby/、/Users/ 开头才进
+// 适用面（两 app 一致）：路径以 /api/、/emby/、/Users/、/Videos/ 开头才进
 // 检查；命中规则表第一条匹配前缀定档，限额 0 ＝不限流直接放行。
 
 // RateLimitRule 是一条限流规则（路径前缀, 未认证/分钟, 认证/分钟）。
@@ -74,10 +74,16 @@ const EmbyLoginRateLimitPrefix = "/emby/Users/AuthenticateByName"
 // CanonicalRateLimitPath 对齐 ratelimit.canonical_rate_limit_path：
 // 只认登录路径本身的全等（大小写不敏感），其它路径原样返回；
 // 尾巴带额外段的路径不归一（路由上本就 404，不进登录桶）。
+// Go 侧另加一条：裸 /Videos/ 取流路由（proto both 注册）归一到
+// /emby/Videos/，与带前缀形态共用同一 600 次/分钟兜底桶，不许靠
+// 换前缀把限额翻倍。
 func CanonicalRateLimitPath(path string) string {
 	switch strings.ToLower(path) {
 	case "/emby/users/authenticatebyname", "/users/authenticatebyname":
 		return EmbyLoginRateLimitPrefix
+	}
+	if strings.HasPrefix(path, "/Videos/") {
+		return "/emby" + path
 	}
 	return path
 }
@@ -229,7 +235,7 @@ func RateLimit(store *RateLimitStore, opts RateLimitOptions, next http.Handler) 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/emby/") &&
-			!strings.HasPrefix(path, "/Users/") {
+			!strings.HasPrefix(path, "/Users/") && !strings.HasPrefix(path, "/Videos/") {
 			next.ServeHTTP(w, r)
 			return
 		}

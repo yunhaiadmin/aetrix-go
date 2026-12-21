@@ -242,6 +242,8 @@ func TestCanonicalRateLimitPath(t *testing.T) {
 		"/emby/Users/AuthenticateByName/": "/emby/Users/AuthenticateByName/",
 		"/emby/Items":                     "/emby/Items",
 		"/api/user/auth/login":            "/api/user/auth/login",
+		// 裸 /Videos/ 取流路由与 /emby/Videos/ 共用同一兜底桶。
+		"/Videos/guid123/stream": "/emby/Videos/guid123/stream",
 	}
 	for in, want := range cases {
 		if got := CanonicalRateLimitPath(in); got != want {
@@ -300,6 +302,13 @@ func TestRateLimitEmbyVideosGenerousFallback(t *testing.T) {
 	h.ServeHTTP(rec, rlRequest("/emby/Items", "7.7.7.7"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unmatched emby path: got %d, want 200", rec.Code)
+	}
+	// 裸 /Videos/ 取流路由与 /emby/Videos/ 共用同一兜底桶：同 IP 已达
+	// 上限时裸路径同样 429，不许靠换前缀绕过兜底。
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/Videos/guid123/stream", "7.7.7.7"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("bare /Videos/ over shared cap: got %d, want 429", rec.Code)
 	}
 }
 
