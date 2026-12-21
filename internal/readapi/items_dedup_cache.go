@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -158,11 +159,11 @@ func (s *Server) dedupCacheStat(ctx context.Context, field string) {
 	// 异步计数：RedisMini 每调用新建 TCP 连接，同步计数让命中
 	// 路径也付拨号往返（miss 路径付三次）。计数是观测口，
 	// 最终一致即可，不许给主链路添堵。
-	go func() {
+	safego.Go(s.log, "readapi-dedup-cache-stat", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 		_, _ = s.statsRedis.Incr(ctx, "items:list:stats:"+field, 0)
-	}()
+	})
 }
 
 // cachedPrimaryIDs 普通分支 primaryIDs 经缓存取：新鲜期内命中

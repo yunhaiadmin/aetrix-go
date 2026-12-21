@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // ---- 基础口径 ----------------------------------------------------------
@@ -802,11 +803,11 @@ func (s *Server) ensureUserCopyGate(ctx context.Context, it *s5Item, userID *int
 	result := s.ensureUserCopyGateImpl(ctx, it, userID, playSignConsume)
 	// 决策留痕异步：配置载荷组装 + INSERT 与响应无关，同步
 	// 执行拖慢 PlaybackInfo；失败静默口径不变。
-	go func() {
+	safego.Go(s.log, "proto-transfer-gate-decision", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		s.noteGateDecision(ctx, result, it, userID)
-	}()
+	})
 	return result
 }
 

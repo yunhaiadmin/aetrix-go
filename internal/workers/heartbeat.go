@@ -22,6 +22,8 @@ import (
 	"log/slog"
 	"os"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // HeartbeatKey 是管理端读的工人心跳键（沿用 Python worker_registry 契约）。
@@ -66,7 +68,7 @@ func StartHeartbeat(ctx context.Context, redis *RedisMini, runners []string, sta
 		}
 	}
 	publish()
-	go func() {
+	safego.Go(log, "worker-heartbeat", func() {
 		t := time.NewTicker(HeartbeatInterval)
 		defer t.Stop()
 		for {
@@ -74,10 +76,10 @@ func StartHeartbeat(ctx context.Context, redis *RedisMini, runners []string, sta
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				publish()
+				safego.Run(log, "worker-heartbeat-publish", publish)
 			}
 		}
-	}()
+	})
 	if log != nil {
 		log.Info("工人心跳已开始发布", "key", HeartbeatKey,
 			"interval_sec", int(HeartbeatInterval.Seconds()), "runners", len(names))

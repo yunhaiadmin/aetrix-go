@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 本文件是投影程序 C1 的影子对拍（只观测、不切读路径）：
@@ -401,13 +402,13 @@ func (s *Server) maybeShadowMovieSeries(ctx context.Context, shape msShadowShape
 	default:
 		return
 	}
-	go func() {
+	safego.Go(s.log, "readapi-shadow-movie-series", func() {
 		defer func() { <-s.msShadowSem }()
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		res := s.shadowMovieSeries(cctx, p)
 		s.logShadowResult(cctx, rid, p.variant, res, false)
-	}()
+	})
 	// pure 定向合成采样：真实流量无 pure 形态（见
 	// maybeSyntheticPureShadow），搭本次 C 家族到达的便车
 	// 限频补一条。pure 本身到达时已是真实样本，不合成。
@@ -488,7 +489,7 @@ func (s *Server) maybeSyntheticPureShadow() {
 		s.msShadowPureNext.Store(time.Now().Add(30 * time.Second).UnixNano())
 		return
 	}
-	go func() {
+	safego.Go(s.log, "readapi-shadow-synthetic-pure", func() {
 		defer func() { <-s.msShadowSem }()
 		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -498,7 +499,7 @@ func (s *Server) maybeSyntheticPureShadow() {
 			return
 		}
 		s.logShadowResult(cctx, "", "pure", res, true)
-	}()
+	})
 }
 
 // syntheticPureShadow 同步跑一条合成 pure 对拍：live 序列

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // VideoExts 是 scanner.VIDEO_EXTS（媒体扩展名集合，小写带点）。
@@ -753,7 +754,7 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
-		go func() {
+		safego.Go(nil, "scan-mount-walk", func() {
 			defer wg.Done()
 			for {
 				mu.Lock()
@@ -769,7 +770,11 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 				inFlight++
 				mu.Unlock()
 
-				entries, err := p.ListDir(ctx, rel)
+				var entries []MountEntry
+				var err error
+				safego.Run(nil, "scan-mount-walk-listdir", func() {
+					entries, err = p.ListDir(ctx, rel)
+				})
 
 				mu.Lock()
 				inFlight--
@@ -803,13 +808,17 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 					if rel != "" {
 						entryRel = rel + "/" + e.Name
 					}
-					if ferr := emit(MountFile{Rel: entryRel, Name: e.Name, Entry: e}); ferr != nil {
+					var ferr error
+					safego.Run(nil, "scan-mount-walk-emit", func() {
+						ferr = emit(MountFile{Rel: entryRel, Name: e.Name, Entry: e})
+					})
+					if ferr != nil {
 						stop(ferr)
 						return
 					}
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if emitErr != nil {

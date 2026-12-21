@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 本文件是 D2 常驻分发路由（移植 cedar backend/api/plugin_dispatch.py）：
@@ -81,10 +83,10 @@ func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, params ma
 		}
 		ip := clientIP(r)
 		adminID := admin.ID
-		go func() {
+		safego.Go(s.log, "biz-plugin-admin-audit", func() {
 			s.auditSync(context.WithoutCancel(ctx), adminID,
 				"plugin_admin_dispatch", "plugin", nil, details, ip)
-		}()
+		})
 	}
 	writeJSON(w, status, payload)
 }

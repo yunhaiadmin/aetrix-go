@@ -7,6 +7,7 @@ package proto
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/period"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // ---- CacheManager 口径（database.py） -----------------------------------
@@ -192,10 +194,14 @@ func (s *Server) probeUserCopyQuota(ctx context.Context, userID int64, fid strin
 		err    error
 	}
 	getCh := make(chan legResult, 1)
-	go func() {
+	safego.Go(s.log, "proto-usercopy-quota-get-leg", func() {
+		// panic 也把结果（带错）发回，避免读方阻塞在 ->getCh。
+		res := legResult{err: errors.New("usercopy quota probe leg panicked")}
+		defer func() { getCh <- res }()
+		defer safego.Recover(s.log, "proto-usercopy-quota-get-leg")
 		st, ct, head, err := probeLeg(ctx, url, false)
-		getCh <- legResult{st, ct, head, err}
-	}()
+		res = legResult{st, ct, head, err}
+	})
 	status, ctype, head, err := probeLeg(ctx, url, true)
 	if err != nil {
 		return "error"

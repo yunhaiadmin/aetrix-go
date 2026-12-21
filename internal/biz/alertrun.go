@@ -22,6 +22,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -72,8 +73,10 @@ func apiErrorRatioDelta(prevTotal, prevErr, curTotal, curErr int64) (float64, in
 }
 
 // startAlertEngine 启动求值循环（任务角色）。ctx 取消即停。
+// 常驻循环每轮单独 recover：单轮 panic 记日志并继续，不带崩进程、
+// 也不让告警引擎静默停摆。
 func (s *Server) startAlertEngine(ctx context.Context) {
-	go func() {
+	safego.Go(s.log, "alert-engine", func() {
 		// 启动后先等 30 秒再首轮，避免与启动期 ensure/播种抢跑。
 		select {
 		case <-ctx.Done():
@@ -81,15 +84,21 @@ func (s *Server) startAlertEngine(ctx context.Context) {
 		case <-time.After(30 * time.Second):
 		}
 		for {
-			s.runAlertEvalOnce(ctx)
-			interval := time.Duration(s.alertCurrentInterval(ctx)) * time.Second
+			var interval time.Duration
+			safego.Run(s.log, "alert-engine-eval", func() {
+				s.runAlertEvalOnce(ctx)
+				interval = time.Duration(s.alertCurrentInterval(ctx)) * time.Second
+			})
+			if interval <= 0 {
+				interval = 600 * time.Second
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(interval):
 			}
 		}
-	}()
+	})
 	s.log.Info("system alert engine started")
 }
 

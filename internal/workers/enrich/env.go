@@ -42,15 +42,21 @@ type Env struct {
 	parentWaits    map[int64]int
 	parityDone     map[[2]int64]bool
 	noneEmptyUntil time.Time
-	imageTried     map[int64]time.Time
 	feedLast       time.Time
 	claims         *claimState
-	imgQOnce       sync.Once
-	imgQ           chan int64
-	imgWg          sync.WaitGroup
-	stageMu        sync.Mutex
-	stageStart     time.Time
-	stageCounts    map[string]int64
+
+	// 图片队列（图文解耦）：懒启动，imgMu 保护启动状态与生命周期 ctx。
+	imgMu       sync.Mutex
+	imgStarted  bool
+	imgQ        chan int64
+	imgQCtx     context.Context
+	imgQCancel  context.CancelFunc
+	imgWg       sync.WaitGroup // 已入队未完成的任务数（排队中 + 处理中）
+	imgWorkerWg sync.WaitGroup // worker 退出计数
+
+	stageMu     sync.Mutex
+	stageStart  time.Time
+	stageCounts map[string]int64
 }
 
 type sysCacheEntry struct {
@@ -90,7 +96,6 @@ func NewEnv(pool *pgxpool.Pool, tmdbClient *tmdb.Client, doubanClient *douban.Cl
 		sysCache:    map[string]sysCacheEntry{},
 		parentWaits: map[int64]int{},
 		parityDone:  map[[2]int64]bool{},
-		imageTried:  map[int64]time.Time{},
 		stageCounts: map[string]int64{},
 	}
 }

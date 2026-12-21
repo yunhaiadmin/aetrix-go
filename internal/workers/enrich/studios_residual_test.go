@@ -110,7 +110,6 @@ func residualEnv(t *testing.T, pool *pgxpool.Pool, stub *residualStubTMDB) *Env 
 	env.sysCache = map[string]sysCacheEntry{}
 	env.parentWaits = map[int64]int{}
 	env.parityDone = map[[2]int64]bool{}
-	env.imageTried = map[int64]time.Time{}
 	env.stageCounts = map[string]int64{}
 	return env
 }

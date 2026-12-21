@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/episodestill"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/webpbackfill"
 )
@@ -377,16 +378,17 @@ func Prewarm(ctx context.Context, urls []string) int {
 	ok := 0
 	for _, u := range uniq {
 		wg.Add(1)
-		go func(url string) {
+		u := u
+		safego.Go(nil, "enrich-prewarm", func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if Localize(ctx, url, true, downloadAttempts()) != "" {
+			if Localize(ctx, u, true, downloadAttempts()) != "" {
 				mu.Lock()
 				ok++
 				mu.Unlock()
 			}
-		}(u)
+		})
 	}
 	wg.Wait()
 	return ok

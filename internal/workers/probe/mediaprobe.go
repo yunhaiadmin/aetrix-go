@@ -17,7 +17,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
+
+// errProbeFetchPanicked 是探测扇出协程 panic 时的结果：宁可把本次探测
+// 当作失败（返回空结果），也不让进程崩溃或读方永久阻塞。
+var errProbeFetchPanicked = errors.New("probe range fetch panicked")
 
 // Chapter 是 ffprobe 章节原文一项（media_segments.parse_ffprobe_chapters）。
 type Chapter struct {
@@ -608,14 +614,18 @@ func (c Config) headtailSparseTemp(ctx context.Context, target string, headers m
 		}
 		headCh := make(chan fetchRes, 1)
 		tailCh := make(chan fetchRes, 1)
-		go func() {
-			d, err := fetchRange(ctx, c, target, headers, 0, headEnd)
-			headCh <- fetchRes{d, err}
-		}()
-		go func() {
-			d, err := fetchRange(ctx, c, target, headers, tailStart, total-1)
-			tailCh <- fetchRes{d, err}
-		}()
+		safego.Go(nil, "probe-headtail-head", func() {
+			res := fetchRes{err: errProbeFetchPanicked}
+			defer func() { headCh <- res }()
+			defer safego.Recover(nil, "probe-headtail-head")
+			res.data, res.err = fetchRange(ctx, c, target, headers, 0, headEnd)
+		})
+		safego.Go(nil, "probe-headtail-tail", func() {
+			res := fetchRes{err: errProbeFetchPanicked}
+			defer func() { tailCh <- res }()
+			defer safego.Recover(nil, "probe-headtail-tail")
+			res.data, res.err = fetchRange(ctx, c, target, headers, tailStart, total-1)
+		})
 		timeout := time.Duration(c.HTTPTimeoutSec * float64(time.Second))
 		var hr, tr fetchRes
 		gotH, gotT := false, false
@@ -860,14 +870,18 @@ func (c Config) dualRangeTempFile(ctx context.Context, target string, headers ma
 	}
 	headCh := make(chan fetchRes, 1)
 	tailCh := make(chan fetchRes, 1)
-	go func() {
-		d, err := c.httpFetchRange(ctx, target, headers, 0, headEnd)
-		headCh <- fetchRes{d, err}
-	}()
-	go func() {
-		d, err := c.httpFetchRange(ctx, target, headers, tailStart, total-1)
-		tailCh <- fetchRes{d, err}
-	}()
+	safego.Go(nil, "probe-dual-range-head", func() {
+		res := fetchRes{err: errProbeFetchPanicked}
+		defer func() { headCh <- res }()
+		defer safego.Recover(nil, "probe-dual-range-head")
+		res.data, res.err = c.httpFetchRange(ctx, target, headers, 0, headEnd)
+	})
+	safego.Go(nil, "probe-dual-range-tail", func() {
+		res := fetchRes{err: errProbeFetchPanicked}
+		defer func() { tailCh <- res }()
+		defer safego.Recover(nil, "probe-dual-range-tail")
+		res.data, res.err = c.httpFetchRange(ctx, target, headers, tailStart, total-1)
+	})
 	hr, tr := <-headCh, <-tailCh
 	if hr.err != nil || tr.err != nil || hr.data == nil || tr.data == nil {
 		return ""

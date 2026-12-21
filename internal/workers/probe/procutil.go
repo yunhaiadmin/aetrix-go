@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // KillGraceSec 是子进程组被 SIGKILL 后等待收尸的宽限（proc_util.KILL_GRACE_SEC）。
@@ -82,10 +84,12 @@ func callWithTimeout[T any](ctx context.Context, timeout time.Duration, fn func(
 		err error
 	}
 	done := make(chan res, 1)
-	go func() {
-		v, err := fn(cctx)
-		done <- res{v, err}
-	}()
+	safego.Go(nil, "probe-call-with-timeout", func() {
+		r := res{err: errors.New("probe: call panicked")}
+		defer func() { done <- r }()
+		defer safego.Recover(nil, "probe-call-with-timeout")
+		r.v, r.err = fn(cctx)
+	})
 	select {
 	case r := <-done:
 		return r.v, r.err
@@ -135,7 +139,12 @@ func BoundedRun(ctx context.Context, b *Budget, argv []string, timeout float64) 
 		return cmdResult{ReturnErr: err}
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	safego.Go(nil, "probe-cmd-wait", func() {
+		var werr error
+		defer func() { done <- werr }()
+		defer safego.Recover(nil, "probe-cmd-wait")
+		werr = cmd.Wait()
+	})
 
 	select {
 	case err := <-done:
