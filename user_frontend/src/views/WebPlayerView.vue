@@ -271,11 +271,12 @@
           </div>
           <span class="wp-time">{{ formatClock(duration) }}</span>
         </div>
-        <!-- 控制行（2026-12-14 对齐友站）：
-             主组居中：后退 10 秒 / 播放(空格) / 前进 10 秒；
-             工具组靠右：选集 / 弹幕(D) / 字幕(C) / 静音(M) /
-             播放设置 / 全屏(F)。桌面同一行左右分列；手机两行
-             上下排列（主组居中、工具组均分），保证 44×44 热区。 -->
+        <!-- 控制行（2026-12-14 对齐友站；2026-12-21 手机端收拢为单排）：
+             主组：后退 10 秒 / 播放(空格) / 前进 10 秒；
+             工具组：选集 / 弹幕(D) / 字幕(C) / 静音(M) /
+             播放设置 / 全屏(F)。桌面同一行左右分列、9 钮齐全；手机
+             （≤767px）同一行均分 7 个核心钮，选集与静音（wp-bar-hide-m）
+             收起——选集在设置面板内，静音移到设置面板「播放」段的开关。 -->
         <div class="wp-bar-row">
           <div class="wp-bar-group wp-bar-group--transport">
             <button
@@ -320,7 +321,7 @@
             <button
               v-if="episodes.length > 1"
               type="button"
-              class="wp-icon"
+              class="wp-icon wp-bar-hide-m"
               :class="{ on: settingsOpen && settingsView === 'episodes' }"
               aria-label="选集"
               data-tip="选集"
@@ -351,7 +352,7 @@
             </button>
             <button
               type="button"
-              class="wp-icon"
+              class="wp-icon wp-bar-hide-m"
               :aria-label="muted ? '取消静音' : '静音'"
               :data-tip="muted ? '取消静音（M）' : '静音（M）'"
               @click="toggleMute"
@@ -498,6 +499,7 @@
       :auto-play-next="autoPlayNext"
       :micro-rate-match="microRateMatch"
       :pip-supported="pipSupported"
+      :muted="muted"
       @update:open="settingsOpen = $event"
       @update:view="settingsView = $event"
       @update:rate="onRate"
@@ -508,6 +510,7 @@
       @select-episode="onSelectEpisode"
       @screenshot="onScreenshot"
       @pip="onPip"
+      @toggle-mute="toggleMute"
     />
   </div>
 </template>
@@ -4822,7 +4825,8 @@ onUnmounted(() => {
   /* 条高推导（边框各 1px）：上 padding 11 ＋ 进度行 24（触摸热区高）＋
      行距 9 ＋ 钮行 38 ＋ 下 padding 11 ＋ 边框 2 ＝ 95，对上研究 §3 的约 95；
      轨中心到钮行中心 ＝ 12（进度行半高）＋ 9 ＋ 19（钮行半高）＝ 40，
-     对上研究 §4.1 的约 40 CSS px。 */
+     对上研究 §4.1 的约 40 CSS px。手机（≤767px）单排行距改 3px，
+     钮行 44（触屏热区）＝ 总高仍约 95，见文末媒体查询。 */
   padding: 11px 16px 11px;
   box-shadow: var(--ax-glass-slab-shadow);
 }
@@ -4948,8 +4952,9 @@ onUnmounted(() => {
   gap: 4px;
 }
 /* 主组（后退 10 / 播放 / 前进 10）与工具组（选集/弹幕/字幕/静音/设置/全屏）：
-   桌面同一行左右分列；手机上下两行（主组居中、工具组均分撑满），
-   保证 44×44 热区不拥挤不歪斜 */
+   桌面同一行左右分列、9 钮齐全；手机（≤767px）两组拆平为同一排 7 钮
+   （选集/静音收起，见 wp-bar-hide-m），space-between 均分，条高对齐
+   友站约 95px（上 11 ＋ 进度行 24 ＋ 行距 3 ＋ 钮行 44 ＋ 下 11 ＋ 边框 2） */
 .wp-bar-group--transport {
   gap: 10px;
 }
@@ -4958,17 +4963,23 @@ onUnmounted(() => {
 }
 @media (max-width: 767px) {
   .wp-bar-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-  }
-  .wp-bar-group--transport {
-    justify-content: center;
-    gap: 12px;
-  }
-  .wp-bar-group--tools {
+    flex-direction: row;
+    align-items: center;
     justify-content: space-between;
+    /* 行距 3px：44px 触屏热区下条高保持 95（桌面 9px 行距配 38px 钮） */
+    margin-top: 3px;
     gap: 0;
+  }
+  /* 两组拆平：7 个钮都成为 .wp-bar-row 的直接 flex 项，由父级 space-between
+     均分；内宽 332 时 7×44＝308，余 24 由 6 个间隙各 4px 吸收，不溢出 */
+  .wp-bar-group {
+    display: contents;
+  }
+  /* 手机单排收起的两钮（选集在设置面板内；静音在设置面板「播放」段）。
+     选择器带上 .wp-bar .wp-icon：后面的 .wp-icon{display:inline-flex}
+     同权重且靠后，裸类会被它顶回来（实测 9 钮挤成 0 间隙） */
+  .wp-bar .wp-icon.wp-bar-hide-m {
+    display: none;
   }
 }
 /* 10 秒快进退：图标里叠一个 10 字（与常见播放器口径一致） */
