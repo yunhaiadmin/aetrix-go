@@ -177,7 +177,11 @@ const hasInternalStreamsClause = `EXISTS (SELECT 1 FROM emby_media_streams ms
 	WHERE ms.item_id = emby_items.id AND ms.is_external IS NOT TRUE)`
 
 // ClaimRows 对应 _claim_rows（PG 路径：SKIP LOCKED 选行＋同事务标
-// probing；排序 priority DESC，同优先级主条目优先于合并副本，再 id DESC）。
+// probing；排序 priority DESC, id DESC，与 idx_item_probe 索引序一致，
+// 认领只扫到 LIMIT 即停。主条目优先靠优先级分层保证：存量合并副本
+// 回补 MergedPreprobePriority=50，低于主条目入队 100/预探 500；不加
+// (merged_into_id IS NULL) tiebreak——那会让增量排序把同优先级整组
+// （存量回补 5 万级）全组消费排序后才吐首行，每次认领白扫全组）。
 // 第二分支（有 codec、无内部流、重探补流）允许 last_probed_at
 // IS NULL：codec+duration 可由 NFO/扫描带入而从未探过，这类行
 // missingClause 不命中、旧门又要求探过，永不认领（2026-12-12
@@ -208,7 +212,7 @@ func (s *PgStore) ClaimRows(ctx context.Context, limit int, excludePrefixes []st
 	}
 	args = append(args, limit)
 	fmt.Fprintf(&sb, `
-			ORDER BY probe_priority DESC, (merged_into_id IS NULL) DESC, id DESC
+			ORDER BY probe_priority DESC, id DESC
 			LIMIT $%d
 			FOR UPDATE SKIP LOCKED
 		)

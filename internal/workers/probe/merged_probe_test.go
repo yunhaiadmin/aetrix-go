@@ -120,8 +120,10 @@ func TestClaimRowsPriorityPrimaryBeforeMergedBacklog(t *testing.T) {
 	// 优先级顺序应为：
 	// 104 合并副本按需播放 1000 >
 	// 103 主条目预探 500 >
-	// 101 主条目新入库 100（与 105 同优先级，主条目优先）>
-	// 105 合并副本 100 >
+	// 105 合并副本 100（与 101 同优先级，按 id DESC；主条目优先靠
+	// 优先级分层——回补 50 低于入队 100/预探 500——不靠 tiebreak，
+	// tiebreak 会让认领全组排序 5 万级回补行）>
+	// 101 主条目新入库 100 >
 	// 102 合并副本存量回补 50。
 	_, err := pool.Exec(ctx, `
 		INSERT INTO emby_items (id, library_id, item_type, name, file_path, probe_status, probe_priority, merged_into_id) VALUES
@@ -135,7 +137,7 @@ func TestClaimRowsPriorityPrimaryBeforeMergedBacklog(t *testing.T) {
 	}
 
 	st := NewPgStore(pool, Config{ItemTypesSorted: []string{"episode", "movie"}}, nil)
-	want := []int64{104, 103, 101, 105, 102}
+	want := []int64{104, 103, 105, 101, 102}
 	for i, w := range want {
 		claimed, err := st.ClaimRows(ctx, 1, nil, time.Now())
 		if err != nil {
