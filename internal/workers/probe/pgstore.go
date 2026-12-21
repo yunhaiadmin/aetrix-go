@@ -354,10 +354,13 @@ func (s *PgStore) Triage(ctx context.Context, chunk int, pause time.Duration) (T
 			// 合并副本（merged_into_id 非空）同样被收编，但给低优先级
 			// MergedPreprobePriority：线上存量 5 万级，不能让回补把新
 			// 入库主条目的探测饿死；主条目仍用 PreprobePriority。
+			// CASE 分支参数必须显式 ::int：无上下文时 PG 把 $4/$5 推成
+			// text，赋值给 integer 列直接 42804，整轮 Triage 失败
+			// （2026-12-21 step136 生产实证）。
 			tag, err = tx.Exec(ctx, `
 				UPDATE emby_items
 				SET probe_status = 'pending',
-				    probe_priority = CASE WHEN merged_into_id IS NULL THEN $4 ELSE $5 END,
+				    probe_priority = CASE WHEN merged_into_id IS NULL THEN $4::int ELSE $5::int END,
 				    probe_next_retry_at = NULL
 				WHERE id >= $2 AND id < $3
 				  AND (probe_status IS NULL OR probe_status = 'skipped')
