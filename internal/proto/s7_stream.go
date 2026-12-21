@@ -448,9 +448,11 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if vs.fast302OK {
-		vs.noteStart("direct_302", variantDriveDirect, "ok", "", vs.fast302SegStart)
-		s.noteDirectPlay302(tc)
-		directRedirect(w, driveUsercontentDownloadURL(vs.playFID))
+		if vs.redirect302(driveUsercontentDownloadURL(vs.playFID)) {
+			vs.noteStart("direct_302", variantDriveDirect, "ok", "", vs.fast302SegStart)
+		} else {
+			vs.noteStart("direct_302", variantDriveDirect, "error", stream302ErrorCode, time.Time{})
+		}
 		return
 	}
 
@@ -484,8 +486,7 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 	}
 	if target.Kind == "url" {
 		if vs.driveSwitchOn {
-			s.noteDirectPlay302(tc)
-			directRedirect(w, driveUsercontentDownloadURL(vs.playFID))
+			vs.redirect302(driveUsercontentDownloadURL(vs.playFID))
 			return
 		}
 		// maybe_direct_url：现行 get_strategy 恒 relay → 恒空（见
@@ -502,8 +503,7 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 				(vs.requestedVariant == variantMountDirect || vs.requestedVariant == "")
 			if wantDirect {
 				if redirectURL := mountDirectRedirectURL(target, vs.fid); redirectURL != "" {
-					s.noteDirectPlay302(tc)
-					directRedirect(w, redirectURL)
+					vs.redirect302(redirectURL)
 					return
 				}
 			}
@@ -697,9 +697,11 @@ func (vs *vsCtx) byosDriveDirect() {
 		vs.fail(s7Err(503, "BYOS Drive 直链准备失败：文件公开授权未完成，请改选「我的 Drive 中继」或稍后重试"))
 		return
 	}
+	if !vs.redirect302(driveUsercontentDownloadURL(vs.fid)) {
+		vs.noteStart("direct_302", variantByosDriveDirect, "error", stream302ErrorCode, segStart)
+		return
+	}
 	vs.noteStart("direct_302", variantByosDriveDirect, "ok", "", segStart)
-	s.noteDirectPlay302(vs.tc)
-	directRedirect(vs.w, driveUsercontentDownloadURL(vs.fid))
 }
 
 // byosTokenOrFail 取绑定令牌并按 BYOS 口径加工错误：成功回

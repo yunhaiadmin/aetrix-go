@@ -33,7 +33,7 @@ import (
 // 独立运行、互不替代——限流放行的请求仍可能被失败锁定拦下，
 // 被限流拦下的请求不进失败计数。
 //
-// 适用面（两 app 一致）：路径以 /api/、/emby/、/Users/ 开头才进
+// 适用面（两 app 一致）：路径以 /api/、/emby/、/Users/、/Videos/ 开头才进
 // 检查；命中规则表第一条匹配前缀定档，限额 0 ＝不限流直接放行。
 
 // RateLimitRule 是一条限流规则（路径前缀, 未认证/分钟, 认证/分钟）。
@@ -43,19 +43,28 @@ type RateLimitRule struct {
 	AuthPerMin int64
 }
 
-// APIRateLimits 对齐 ratelimit.API_RATE_LIMITS 原表（含其注释要点）：
+// APIRateLimits 对齐 ratelimit.API_RATE_LIMITS 原表（含其注释要点），并
+// 额外加入一条 Go 侧默认兜底 /emby/Videos/（用户 2026-12-21 拍板「以后
+// 默认开」，Python 原表尚未列，见该行注释）：
 // 登录专档必须是真实路由；公开/认证前置路径拆独立桶，避免注册链路
 // 被通用桶连坐；Emby 登录四条路径先经 CanonicalRateLimitPath 归一
 // 共用同一桶，不为小写别名单开条目（另开＝另建桶、限额翻倍）。
 var APIRateLimits = []RateLimitRule{
-	{"/api/health", 0, 0},                    // 健康检查：不限流
+	{"/api/health", 0, 0},                      // 健康检查：不限流
 	{"/emby/Users/AuthenticateByName", 15, 15}, // Emby 客户端登录：15 次/IP/分钟
-	{"/api/user/auth/login", 10, 10},         // 用户登录：10 次/IP/分钟
-	{"/api/admin/auth/login", 10, 10},        // 管理员登录：10 次/IP/分钟
-	{"/api/user/auth/", 60, 300},             // 认证前置：注册配置/注册/刷新令牌
-	{"/api/site/", 120, 600},                 // 站点公开信息
-	{"/api/admin/", 60, 300},                 // 管理接口
-	{"/api/", 120, 600},                      // 普通 API
+	// Go 侧取流默认兜底（用户 2026-12-21 拍板「以后默认开」，Python 原表
+	// 尚未列此项）：/emby/Videos/ 下全部请求按 IP 600 次/分钟兜底。取
+	// 宽裕值不误伤网页软解中继的 4MiB Range 分片（约 30 次/分钟，多路
+	// 并发与拖拽也远低于 600）；302 下发的严格窄桶（只数 302、不数中继
+	// 分片）在 proto 的 s7_stream_ratelimit.go。Emby 客户端带
+	// X-Emby-Token/api_key 不是 Bearer JWT，会落本表 anon 档，故两档同值。
+	{"/emby/Videos/", 600, 600},
+	{"/api/user/auth/login", 10, 10},  // 用户登录：10 次/IP/分钟
+	{"/api/admin/auth/login", 10, 10}, // 管理员登录：10 次/IP/分钟
+	{"/api/user/auth/", 60, 300},      // 认证前置：注册配置/注册/刷新令牌
+	{"/api/site/", 120, 600},          // 站点公开信息
+	{"/api/admin/", 60, 300},          // 管理接口
+	{"/api/", 120, 600},               // 普通 API
 }
 
 // EmbyLoginRateLimitPrefix 是 Emby 登录的规范限流键前缀（四条路由
@@ -65,10 +74,16 @@ const EmbyLoginRateLimitPrefix = "/emby/Users/AuthenticateByName"
 // CanonicalRateLimitPath 对齐 ratelimit.canonical_rate_limit_path：
 // 只认登录路径本身的全等（大小写不敏感），其它路径原样返回；
 // 尾巴带额外段的路径不归一（路由上本就 404，不进登录桶）。
+// Go 侧另加一条：裸 /Videos/ 取流路由（proto both 注册）归一到
+// /emby/Videos/，与带前缀形态共用同一 600 次/分钟兜底桶，不许靠
+// 换前缀把限额翻倍。
 func CanonicalRateLimitPath(path string) string {
 	switch strings.ToLower(path) {
 	case "/emby/users/authenticatebyname", "/users/authenticatebyname":
 		return EmbyLoginRateLimitPrefix
+	}
+	if strings.HasPrefix(path, "/Videos/") {
+		return "/emby" + path
 	}
 	return path
 }
@@ -220,7 +235,7 @@ func RateLimit(store *RateLimitStore, opts RateLimitOptions, next http.Handler) 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/emby/") &&
-			!strings.HasPrefix(path, "/Users/") {
+			!strings.HasPrefix(path, "/Users/") && !strings.HasPrefix(path, "/Videos/") {
 			next.ServeHTTP(w, r)
 			return
 		}
