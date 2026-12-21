@@ -99,4 +99,24 @@ check('C5 准备卡内边距 20px（总高 137.6，对研究约 137）',
 check('C5 版本卡内边距上下 15px（总高 102.6，对研究约 103）',
   /\.psp-ver \{[^}]*padding: 15px 14px/.test(scheme))
 
+//  D) 手机底栏单排（2026-12-21 对齐友站约 95px 条高）：
+//     手机不再两排堆叠，7 个核心钮同排均分；选集/静音收起，静音进设置面板。
+const playerSettings = readFileSync(join(ROOT, 'src/components/player/PlayerSettingsSheet.vue'), 'utf8')
+check('C6 手机媒体查询把控制条两组拆平成单排（.wp-bar-group display: contents）',
+  /@media \(max-width: 767px\) \{[\s\S]*?\.wp-bar-group \{\s*display: contents;/.test(wpvStyle))
+check('C7 手机单排行距 3px（配 44px 触屏钮总高约 95）',
+  /@media \(max-width: 767px\) \{[\s\S]*?\.wp-bar-row \{[^}]*margin-top: 3px/.test(wpvStyle))
+check('C8 选集/静音钮挂 wp-bar-hide-m，手机隐藏规则权重压过 .wp-icon',
+  (wpv.match(/class="wp-icon wp-bar-hide-m"/g) || []).length === 2 &&
+    /\.wp-bar \.wp-icon\.wp-bar-hide-m \{\s*display: none;/.test(wpvStyle))
+check('C9 设置面板补静音开关（muted prop、toggle-mute 事件，仅 ≤767px 显示）',
+  playerSettings.includes('muted: boolean') &&
+    playerSettings.includes("'toggle-mute': []") &&
+    playerSettings.includes("emit('toggle-mute')") &&
+    playerSettings.includes(':aria-checked="muted"') &&
+    /\.wp-row\.wp-mute-row \{\s*display: none;/.test(playerSettings) &&
+    /@media \(max-width: 767px\) \{\s*\.wp-row\.wp-mute-row \{\s*display: flex;/.test(playerSettings))
+check('C10 播放页把 muted 与 toggleMute 接到设置面板',
+  wpv.includes(':muted="muted"') && wpv.includes('@toggle-mute="toggleMute"'))
+
 console.log(`\n${passed} passed`)

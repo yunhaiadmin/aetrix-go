@@ -79,6 +79,24 @@
           <span class="wp-row-main"><Gauge :size="17" class="wp-dim" /><span>倍速</span></span>
           <span class="wp-row-val">{{ rate }}× <ChevronRight :size="15" class="wp-dim-i" /></span>
         </button>
+        <!-- 静音开关（2026-12-21 手机单排）：手机控制栏收起静音钮，
+             从这里开关；桌面控制栏仍有静音钮，此行为 ≤767px 才显示 -->
+        <div class="wp-row wp-row-toggle wp-mute-row">
+          <span class="wp-row-main">
+            <VolumeX v-if="muted" :size="17" class="wp-dim" />
+            <Volume2 v-else :size="17" class="wp-dim" />
+            <span>静音</span>
+          </span>
+          <button
+            type="button"
+            class="wp-switch"
+            :class="{ 'is-on': muted }"
+            role="switch"
+            :aria-checked="muted"
+            aria-label="静音"
+            @click="emit('toggle-mute')"
+          ></button>
+        </div>
       </template>
       <template v-else>
         <button type="button" class="wp-row wp-back-row" @click="view = 'main'">
@@ -170,7 +188,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Activity, Camera, Check, ChevronLeft, ChevronRight, Gauge, Layers, ListVideo, PictureInPicture2 } from 'lucide-vue-next'
+import { Activity, Camera, Check, ChevronLeft, ChevronRight, Gauge, Layers, ListVideo, PictureInPicture2, Volume2, VolumeX } from 'lucide-vue-next'
 import PlayerSheet from './PlayerSheet.vue'
 
 export interface SourceOption {
@@ -202,6 +220,8 @@ const props = defineProps<{
   microRateMatch: boolean
   /** 浏览器支持标准 PiP（requestPictureInPicture）时才渲染小窗行，不支持不许留假钮 */
   pipSupported: boolean
+  /** 原生 <video> 静音状态镜像（手机单排时控制栏无静音钮，由本面板开关） */
+  muted: boolean
   /** 打开时直接进的子页（控制栏「选集」钮 → episodes；默认 main） */
   initialView?: 'main' | 'versions' | 'episodes' | 'speed'
 }>()
@@ -216,6 +236,7 @@ const emit = defineEmits<{
   'select-episode': [string]
   'screenshot': []
   'pip': []
+  'toggle-mute': []
 }>()
 
 const view = ref<'main' | 'versions' | 'episodes' | 'speed'>('main')
@@ -282,6 +303,15 @@ button.wp-row:hover {
 }
 .wp-row-toggle {
   cursor: default;
+}
+/* 静音行默认隐藏（桌面控制栏有静音钮），只在手机窄屏显示 */
+.wp-row.wp-mute-row {
+  display: none;
+}
+@media (max-width: 767px) {
+  .wp-row.wp-mute-row {
+    display: flex;
+  }
 }
 .wp-list-mb {
   margin-bottom: 14px;
