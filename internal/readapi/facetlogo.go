@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 厂牌 logo（2026-12-09 播出平台 PR-3）。
@@ -93,12 +95,12 @@ func (s *Server) refreshFacetLogosAsync(kind string) {
 	if !s.facetRefresh.tryStart(key) {
 		return
 	}
-	go func() {
+	safego.Go(s.log, "readapi-facet-logo-refresh", func() {
 		defer s.facetRefresh.done(key)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		s.loadFacetLogos(ctx, kind)
-	}()
+	})
 }
 
 // PrewarmFacetLogos 同步预热 studio/network 两 kind 的

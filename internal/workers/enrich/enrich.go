@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -108,7 +109,8 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 			break
 		}
 	}
-	r.env.DrainImageQueue()
+	r.env.DrainImageQueue(imageQueueDrainTimeout)
+	r.env.StopImageQueue()
 	r.env.JanitorRound(ctx, 1440)
 	return nil
 }
@@ -116,7 +118,8 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 // Run 常驻模式：worker 主循环 + janitor goroutine。
 func (r *Runner) Run(ctx context.Context) error {
 	r.startup(ctx)
-	go func() {
+	defer r.env.StopImageQueue()
+	safego.Go(r.log, "enrich-janitor", func() {
 		interval := time.Duration(envx.IntPlain(os.Getenv("ENRICH_JANITOR_INTERVAL_SEC"), 60)) * time.Second
 		if interval <= 0 {
 			interval = 60 * time.Second
@@ -127,10 +130,12 @@ func (r *Runner) Run(ctx context.Context) error {
 				return
 			case <-time.After(interval):
 				r.round++
-				r.env.JanitorRound(ctx, r.round)
+				safego.Run(r.log, "enrich-janitor-round", func() {
+					r.env.JanitorRound(ctx, r.round)
+				})
 			}
 		}
-	}()
+	})
 	idle := workers.NewBackoff(500*time.Millisecond, 5*time.Second)
 	for {
 		if ctx.Err() != nil {

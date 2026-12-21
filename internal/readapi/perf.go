@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 本文件是第 2 步「强化」小阶段的性能层设施（规格 §20）：并发扇出
@@ -70,11 +71,12 @@ func parallelFor(n, limit int, fn func(i int)) {
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i int) {
+		i := i
+		safego.Go(nil, "readapi-parallel-for", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 			fn(i)
-		}(i)
+		})
 	}
 	wg.Wait()
 }

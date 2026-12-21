@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 合成 facet 项（Genre/Studio）的派生封面。
@@ -252,7 +254,7 @@ func (s *Server) refreshFacetCoversAsync(fk string, names []string) {
 	if !s.facetRefresh.tryStart(key) {
 		return
 	}
-	go func() {
+	safego.Go(s.log, "readapi-facet-cover-refresh", func() {
 		defer s.facetRefresh.done(key)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -268,7 +270,7 @@ func (s *Server) refreshFacetCoversAsync(fk string, names []string) {
 			return
 		}
 		s.batchCoversSync(ctx, fk, names)
-	}()
+	})
 }
 
 // facetCoverNameHits 按 facetCondition 的匹配规则（小写相等

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // VideoExts 是 scanner.VIDEO_EXTS（媒体扩展名集合，小写带点）。
@@ -753,7 +754,7 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
-		go func() {
+		safego.Go(nil, "scan-mount-walk", func() {
 			defer wg.Done()
 			for {
 				mu.Lock()
@@ -769,7 +770,13 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 				inFlight++
 				mu.Unlock()
 
-				entries, err := p.ListDir(ctx, rel)
+				var entries []MountEntry
+				// 预置 panic 错误：safego recover 后 err 保持非 nil，
+				// 列举 panic 不得被当空目录静默跳过（扫描洗成成功）。
+				err := fmt.Errorf("列举 panic: %s", rel)
+				safego.Run(nil, "scan-mount-walk-listdir", func() {
+					entries, err = p.ListDir(ctx, rel)
+				})
 
 				mu.Lock()
 				inFlight--
@@ -803,13 +810,17 @@ func (p *RcloneProvider) WalkMediaStream(ctx context.Context, subpath string, em
 					if rel != "" {
 						entryRel = rel + "/" + e.Name
 					}
-					if ferr := emit(MountFile{Rel: entryRel, Name: e.Name, Entry: e}); ferr != nil {
+					ferr := fmt.Errorf("emit panic: %s", entryRel)
+					safego.Run(nil, "scan-mount-walk-emit", func() {
+						ferr = emit(MountFile{Rel: entryRel, Name: e.Name, Entry: e})
+					})
+					if ferr != nil {
 						stop(ferr)
 						return
 					}
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if emitErr != nil {

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // timing.go 是 backend/request_timing.py 的 Go 移植（请求耗时打点，
@@ -263,7 +265,7 @@ func RequestTiming(next http.Handler) http.Handler {
 		var inflightFinished atomic.Bool
 		if !isWebSocketUpgrade(r) {
 			inflightDone = make(chan struct{})
-			go func() {
+			safego.Go(nil, "httpx-inflight-slow", func() {
 				t := time.NewTimer(inflightSlowThreshold)
 				defer t.Stop()
 				select {
@@ -280,7 +282,7 @@ func RequestTiming(next http.Handler) http.Handler {
 				case <-inflightDone:
 					return
 				}
-			}()
+			})
 		}
 
 		defer func() {

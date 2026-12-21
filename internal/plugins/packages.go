@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,15 @@ const (
 	MaxPackageBytes = 20 * 1024 * 1024
 	MaxFileBytes    = 10 * 1024 * 1024
 	MaxFiles        = 500
+
+	// MaxMetaFileBytes 是验签前允许读取的单个元文件上限（manifest.json /
+	// files.sha256 / signature.sig）。验签通过前业务文件一个字节都不解压，
+	// 元文件又各自受 io.LimitReader 硬顶约束，压缩炸弹撑不爆内存。
+	MaxMetaFileBytes = 1 * 1024 * 1024
+
+	// MaxUnpackedBytes 是全部业务文件累计解压上限：验签通过后仍受此
+	// 硬顶约束，且不信任 zip header 声称的 UncompressedSize64。
+	MaxUnpackedBytes = 64 * 1024 * 1024
 )
 
 var metaFiles = map[string]bool{
@@ -132,7 +142,34 @@ type VerifiedPackage struct {
 	Meta         map[string][]byte // files.sha256 / signature.sig 原文
 }
 
+// openLimitedZipEntry 流式读取一个 zip 条目，最多 limit 字节：
+// 不信任 zip header 的 UncompressedSize64（可伪造），用 io.LimitReader
+// 硬截断（多读 1 字节判别超限）；超限时返回 tooBig 指定文案的错误。
+func openLimitedZipEntry(f *zip.File, limit int64, tooBig string) ([]byte, error) {
+	if f.UncompressedSize64 > uint64(limit) {
+		return nil, &PackageError{Msg: tooBig}
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, &PackageError{Msg: "不是合法的 zip 插件包"}
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, &PackageError{Msg: "不是合法的 zip 插件包"}
+	}
+	if int64(len(data)) > limit {
+		return nil, &PackageError{Msg: tooBig}
+	}
+	return data, nil
+}
+
 // VerifyPackage 验包（对齐 verify_package）。pubkeyB64 为 nil 时取 env。
+//
+// 防压缩炸弹：先只读三个小元文件（各自 io.LimitReader 限制在
+// MaxMetaFileBytes 内）并完成签名校验，业务文件此时一个字节都不
+// 解压；验签通过后才按单文件上限 + 累计上限流式解压业务文件，逐个
+// 核对 files.sha256 哈希。任何阶段超限立即拒绝。
 func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 	if len(data) == 0 || len(data) > MaxPackageBytes {
 		return nil, &PackageError{Msg: "包为空或超过大小上限"}
@@ -151,7 +188,10 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 	if len(zr.File) > MaxFiles {
 		return nil, &PackageError{Msg: "包内文件过多"}
 	}
-	raw := map[string][]byte{}
+
+	// 第一阶段：只定位条目（不读内容），拒绝重复名。
+	metaEntries := map[string]*zip.File{}
+	payloadEntries := map[string]*zip.File{}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -160,32 +200,37 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if f.UncompressedSize64 > MaxFileBytes {
-			return nil, &PackageError{Msg: fmt.Sprintf("单个文件过大：%s", name)}
+		bucket := payloadEntries
+		if metaFiles[name] {
+			bucket = metaEntries
 		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, &PackageError{Msg: "不是合法的 zip 插件包"}
+		if _, dup := bucket[name]; dup {
+			return nil, &PackageError{Msg: fmt.Sprintf("包内存在重复文件：%s", name)}
 		}
-		var buf bytes.Buffer
-		if _, err := buf.ReadFrom(rc); err != nil {
-			rc.Close()
-			return nil, &PackageError{Msg: "不是合法的 zip 插件包"}
-		}
-		rc.Close()
-		raw[name] = buf.Bytes()
+		bucket[name] = f
 	}
 	for meta := range metaFiles {
-		if _, ok := raw[meta]; !ok {
+		if _, ok := metaEntries[meta]; !ok {
 			return nil, &PackageError{Msg: fmt.Sprintf("包内缺少 %s", meta)}
 		}
 	}
-	manifestValue := ParseJSONValue(string(raw["manifest.json"]))
+
+	// 第二阶段：只读小体积元文件并验签（业务文件一个字节都不解压）。
+	metaRaw := map[string][]byte{}
+	for meta := range metaFiles {
+		blob, err := openLimitedZipEntry(metaEntries[meta],
+			MaxMetaFileBytes, fmt.Sprintf("单个文件过大：%s", meta))
+		if err != nil {
+			return nil, err
+		}
+		metaRaw[meta] = blob
+	}
+	manifestValue := ParseJSONValue(string(metaRaw["manifest.json"]))
 	if manifestValue == nil {
 		// Python 先 decode utf-8 再 json.loads，两类失败同文案
 		// （JSON 文本为 null 时 loads 得 None，parse_manifest 报
 		// 「必须是 JSON 对象」——与解析失败区分）。
-		if strings.TrimSpace(string(raw["manifest.json"])) != "null" {
+		if strings.TrimSpace(string(metaRaw["manifest.json"])) != "null" {
 			return nil, &PackageError{Msg: "manifest.json 不是合法 JSON"}
 		}
 	}
@@ -195,7 +240,7 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 		return nil, err
 	}
 	listed := map[string]string{}
-	for _, line := range strings.Split(string(raw["files.sha256"]), "\n") {
+	for _, line := range strings.Split(string(metaRaw["files.sha256"]), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -209,27 +254,15 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 		}
 		listed[strings.TrimSpace(fname)] = strings.TrimSpace(digest)
 	}
-	payloadFiles := map[string][]byte{}
-	for n, b := range raw {
-		if !metaFiles[n] {
-			payloadFiles[n] = b
-		}
-	}
-	if len(listed) != len(payloadFiles) {
+	if len(listed) != len(payloadEntries) {
 		return nil, &PackageError{Msg: "files.sha256 与包内文件集合不一致"}
 	}
-	for n := range payloadFiles {
+	for n := range payloadEntries {
 		if _, ok := listed[n]; !ok {
 			return nil, &PackageError{Msg: "files.sha256 与包内文件集合不一致"}
 		}
 	}
-	for fname, blob := range payloadFiles {
-		sum := sha256.Sum256(blob)
-		if hex.EncodeToString(sum[:]) != listed[fname] {
-			return nil, &PackageError{Msg: fmt.Sprintf("文件哈希不符（包被篡改）：%s", fname)}
-		}
-	}
-	if _, ok := payloadFiles["plugin/__init__.py"]; !ok {
+	if _, ok := payloadEntries["plugin/__init__.py"]; !ok {
 		return nil, &PackageError{Msg: "包内缺少 plugin/__init__.py"}
 	}
 	signature := strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -237,24 +270,84 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 			return -1
 		}
 		return r
-	}, string(raw["signature.sig"])))
+	}, string(metaRaw["signature.sig"])))
 	if signature == "" {
 		return nil, &PackageError{Msg: "包未签名（一期只放行官方签名包）"}
 	}
-	digest := SigningDigest(manifestDict, raw["files.sha256"])
+	digest := SigningDigest(manifestDict, metaRaw["files.sha256"])
 	if !VerifySignature(digest, signature, pubkey) {
 		return nil, &PackageError{Msg: "签名验签失败（非官方签名或包被篡改）"}
+	}
+
+	// 第三阶段：签名通过后才解压业务文件；单文件与累计大小都用
+	// LimitReader 硬截断，并按 files.sha256 逐个核对哈希。
+	names := make([]string, 0, len(payloadEntries))
+	for n := range payloadEntries {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	payloadFiles := make(map[string][]byte, len(payloadEntries))
+	var total int64
+	for _, name := range names {
+		remaining := int64(MaxUnpackedBytes) - total
+		if remaining <= 0 {
+			return nil, &PackageError{Msg: fmt.Sprintf("解压总大小超过上限（>%d 字节）", MaxUnpackedBytes)}
+		}
+		limit := int64(MaxFileBytes)
+		tooBig := fmt.Sprintf("单个文件过大：%s", name)
+		if remaining < limit {
+			limit = remaining
+			tooBig = fmt.Sprintf("解压总大小超过上限（>%d 字节）", MaxUnpackedBytes)
+		}
+		blob, err := openLimitedZipEntry(payloadEntries[name], limit, tooBig)
+		if err != nil {
+			return nil, err
+		}
+		total += int64(len(blob))
+		if total > MaxUnpackedBytes {
+			return nil, &PackageError{Msg: fmt.Sprintf("解压总大小超过上限（>%d 字节）", MaxUnpackedBytes)}
+		}
+		sum := sha256.Sum256(blob)
+		if hex.EncodeToString(sum[:]) != listed[name] {
+			return nil, &PackageError{Msg: fmt.Sprintf("文件哈希不符（包被篡改）：%s", name)}
+		}
+		payloadFiles[name] = blob
 	}
 	meta := map[string][]byte{}
 	for name := range metaFiles {
 		if name != "manifest.json" {
-			meta[name] = raw[name]
+			meta[name] = metaRaw[name]
 		}
 	}
 	return &VerifiedPackage{
 		Manifest: manifest, ManifestDict: manifestDict,
 		Files: payloadFiles, Meta: meta,
 	}, nil
+}
+
+// writePackageFiles 把验包产物落盘到 target 目录（InstallPackage 的
+// 文件写入段；拆出来便于单测直接覆盖安装落盘路径）。
+func writePackageFiles(target string, verified *VerifiedPackage) error {
+	for name, blob := range verified.Files {
+		dest := filepath.Join(target, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, blob, 0o644); err != nil {
+			return err
+		}
+	}
+	// 清单原文与签名材料一并落盘，供启用时复验。
+	if err := os.WriteFile(filepath.Join(target, "manifest.json"),
+		[]byte(dumpIndent2(verified.ManifestDict)), 0o644); err != nil {
+		return err
+	}
+	for metaName, metaBlob := range verified.Meta {
+		if err := os.WriteFile(filepath.Join(target, metaName), metaBlob, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // BuildPackage 组一个已签名的插件包（测试/商店打包用，对齐
@@ -390,24 +483,8 @@ func (r *Registry) InstallPackage(ctx context.Context, data []byte, source strin
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return nil, err
 	}
-	for name, blob := range verified.Files {
-		dest := filepath.Join(target, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(dest, blob, 0o644); err != nil {
-			return nil, err
-		}
-	}
-	// 清单原文与签名材料一并落盘，供启用时复验。
-	if err := os.WriteFile(filepath.Join(target, "manifest.json"),
-		[]byte(dumpIndent2(verified.ManifestDict)), 0o644); err != nil {
+	if err := writePackageFiles(target, verified); err != nil {
 		return nil, err
-	}
-	for metaName, metaBlob := range verified.Meta {
-		if err := os.WriteFile(filepath.Join(target, metaName), metaBlob, 0o644); err != nil {
-			return nil, err
-		}
 	}
 
 	tx, err := r.pool.Begin(ctx)

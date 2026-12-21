@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 type paidTicketFollowupState struct {
@@ -294,11 +296,11 @@ func (b *Bot) consumeTicketFollowup(ctx context.Context, tgID int64, text string
 			if len(staffChats) > 0 {
 				sender := b.Sender
 				bctx := context.WithoutCancel(ctx)
-				go func() {
+				safego.Go(b.log(), "tgbot-ticket-followup-notify", func() {
 					for _, cid := range staffChats {
 						sender.SendMessage(bctx, cid, staffText, nil, nil)
 					}
-				}()
+				})
 			}
 		}
 	}

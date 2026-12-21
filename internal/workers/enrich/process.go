@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -67,7 +68,7 @@ func (e *Env) disposeFetched(ctx context.Context, snap *Item, f *Fetched, queue 
 	}
 	outcome, parentNewly, fresh := e.writePhase(ctx, snap, f, queue)
 	if fresh != nil {
-		e.EnqueueItemImages(fresh)
+		e.EnqueueItemImages(ctx, fresh)
 	}
 	if parentNewly != 0 {
 		e.MaybeFlipInheritChildren(ctx, parentNewly)
@@ -472,30 +473,77 @@ func (e *Env) processSegment(ctx context.Context, seg []*Item, queue string,
 
 // ---------- 图文解耦（D-S2-11） ----------
 
-// 图片队列对应 Python image_queue（进程内队列 + 工作线程）：无界
-// 排队、任务不丢弃。Go 侧以大缓冲 channel + 溢出转投实现无界语义，
-// 4 个工作 goroutine 消费（下载并发另有全局信号量约束）。
-// 早先版本用非阻塞信号量、满员即丢任务，与 Python 口径不符
-// （对拍 item 26 剧照落盘丢失实证），已改。
-func (e *Env) ensureImageQueue() {
-	e.imgQOnce.Do(func() {
-		e.imgQ = make(chan int64, 1024)
-		for i := 0; i < 4; i++ {
-			go e.imageQueueWorker()
-		}
-	})
+// 图片队列对应 Python image_queue（进程内队列 + 工作线程）：固定 4 个
+// worker 消费有界缓冲 channel；队列满时 EnqueueItemImages 阻塞等空位
+// （背压，入队方 ctx 取消或队列停止则降级丢弃并记日志），不再为满队列
+// 派生无界 goroutine（旧实现满队列时 go func(){ imgQ <- id }() 会随积压
+// 无限起 goroutine）。
+const (
+	imageQueueSize         = 1024
+	imageQueueWorkers      = 4
+	imageQueueDrainTimeout = 30 * time.Second
+	imageQueueStopTimeout  = 5 * time.Second
+)
+
+// ensureImageQueue 返回当前代队列与其生命周期 ctx。Stop 后
+// imgStarted 复位，下一次调用重建新一代（新 channel/ctx/worker），
+// Runner panic 重启或 RunOnce 二次调用后封面入队可恢复。
+func (e *Env) ensureImageQueue() (chan int64, context.Context) {
+	e.imgMu.Lock()
+	if e.imgStarted {
+		q, qctx := e.imgQ, e.imgQCtx
+		e.imgMu.Unlock()
+		return q, qctx
+	}
+	e.imgStarted = true
+	q := make(chan int64, imageQueueSize)
+	e.imgQ = q
+	ctx, cancel := context.WithCancel(context.Background())
+	e.imgQCtx, e.imgQCancel = ctx, cancel
+	e.imgWorkerWg.Add(imageQueueWorkers)
+	e.imgMu.Unlock()
+	for i := 0; i < imageQueueWorkers; i++ {
+		safego.Go(e.Log, "enrich-image-queue", func() {
+			defer e.imgWorkerWg.Done()
+			e.imageQueueWorker(ctx, q)
+		})
+	}
+	return q, ctx
 }
 
-func (e *Env) imageQueueWorker() {
-	for id := range e.imgQ {
-		e.processItemImage(id)
-		e.imgWg.Done()
+// imageQueueWorker 接收队列生命周期 ctx：取消（或 channel 关闭）时把
+// 已排队未处理的任务计数归还后安全退出，避免 WaitGroup 悬空。
+func (e *Env) imageQueueWorker(ctx context.Context, q chan int64) {
+	for {
+		select {
+		case <-ctx.Done():
+			for {
+				select {
+				case <-q:
+					e.imgWg.Done()
+				default:
+					return
+				}
+			}
+		case id, ok := <-q:
+			if !ok {
+				return
+			}
+			if ctx.Err() != nil {
+				e.imgWg.Done()
+				continue
+			}
+			safego.Run(e.Log, "enrich-image-item", func() {
+				defer e.imgWg.Done()
+				e.processItemImage(ctx, id)
+			})
+		}
 	}
 }
 
-func (e *Env) processItemImage(id int64) {
+func (e *Env) processItemImage(parent context.Context, id int64) {
 	defer func() { _ = recover() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	it, err := LoadItem(ctx, e.Pool, id)
 	if err != nil || it == nil {
@@ -521,7 +569,9 @@ func (e *Env) processItemImage(id int64) {
 
 // EnqueueItemImages 对应 _enqueue_item_images_after_commit：写库提交后
 // 把封面下载交给图片队列后台落盘（失败不影响刮削结果）。
-func (e *Env) EnqueueItemImages(fresh *Item) {
+// 队列满时阻塞等待空位（背压）；入队方 ctx 取消或队列已停止则放弃
+// 本次派发（有界降级并记日志），不派生无界 goroutine。
+func (e *Env) EnqueueItemImages(ctx context.Context, fresh *Item) {
 	if fresh == nil || !LocalizeEnabled() {
 		return
 	}
@@ -530,19 +580,78 @@ func (e *Env) EnqueueItemImages(fresh *Item) {
 	if !needPoster && !needBackdrop {
 		return
 	}
-	e.ensureImageQueue()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	q, qctx := e.ensureImageQueue()
+	if qctx.Err() != nil {
+		e.Log.Warn("enrich 图片队列已停止，丢弃本次入队", "id", fresh.ID())
+		return
+	}
 	e.imgWg.Add(1)
 	select {
-	case e.imgQ <- fresh.ID():
-	default:
-		id := fresh.ID()
-		go func() { e.imgQ <- id }()
+	case q <- fresh.ID():
+	case <-ctx.Done():
+		e.imgWg.Done()
+		e.Log.Warn("enrich 图片队列背压等待被取消，丢弃本次入队",
+			"id", fresh.ID(), "err", ctx.Err())
+	case <-qctx.Done():
+		e.imgWg.Done()
+		e.Log.Warn("enrich 图片队列已停止，丢弃本次入队", "id", fresh.ID())
 	}
 }
 
-// DrainImageQueue 等图片队列排空（ONCE 模式收尾用；常驻模式下
-// 队列持续消费、不排空）。
-func (e *Env) DrainImageQueue() { e.imgWg.Wait() }
+// DrainImageQueue 等图片队列排空（ONCE 模式收尾用；常驻模式下队列持续
+// 消费、不排空）。最多等待 timeout（<=0 用默认 30 秒），超时记日志并
+// 返回 false，不阻塞收尾。
+func (e *Env) DrainImageQueue(timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = imageQueueDrainTimeout
+	}
+	done := make(chan struct{})
+	safego.Go(nil, "enrich-image-drain", func() {
+		e.imgWg.Wait()
+		close(done)
+	})
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		e.Log.Warn("enrich 图片队列排空超时，放弃等待剩余任务",
+			"timeout", timeout.String())
+		return false
+	}
+}
+
+// StopImageQueue 停止图片队列：取消生命周期 ctx，唤醒被背压阻塞的
+// 入队方，worker 归还未处理任务计数后退出；最多等 imageQueueStopTimeout。
+func (e *Env) StopImageQueue() {
+	e.imgMu.Lock()
+	cancel := e.imgQCancel
+	// 复位启动状态：本代停止后允许 ensureImageQueue 重建新一代；
+	// 在途入队持有旧代 q/qctx，靠 qctx.Done 降级丢弃，不串代。
+	e.imgStarted = false
+	e.imgQCancel = nil
+	e.imgMu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	done := make(chan struct{})
+	safego.Go(nil, "enrich-image-stop", func() {
+		e.imgWorkerWg.Wait()
+		close(done)
+	})
+	timer := time.NewTimer(imageQueueStopTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		e.Log.Warn("enrich 图片队列 worker 退出超时")
+	}
+}
 
 // ---------- 纯继承联动 ----------
 

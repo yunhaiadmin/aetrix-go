@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // Querier 是 pgx 池/事务的公共面（吊销写入既要独立提交、也要能
@@ -249,8 +250,8 @@ func (v *Validator) StartRevocationSync(ctx context.Context) {
 	if v.Pool == nil {
 		return
 	}
-	go func() {
-		v.syncOnce(ctx)
+	safego.Go(v.Log, "webauth-revocation-sync", func() {
+		safego.Run(v.Log, "webauth-revocation-sync-initial", func() { v.syncOnce(ctx) })
 		tick := time.NewTicker(200 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -258,10 +259,10 @@ func (v *Validator) StartRevocationSync(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				v.syncOnce(ctx)
+				safego.Run(v.Log, "webauth-revocation-sync", func() { v.syncOnce(ctx) })
 			}
 		}
-	}()
+	})
 }
 
 func (v *Validator) syncOnce(ctx context.Context) {

@@ -13,6 +13,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 本文件对齐 gate-shell-repo/backend/emby_server 的 facets.py
@@ -218,7 +219,7 @@ func (s *Server) refreshKindValuesAsync(kind string, visible bool, prefix string
 	c.refreshing[key] = true
 	c.refreshAt[key] = time.Now()
 	c.mu.Unlock()
-	go func() {
+	safego.Go(s.log, "proto-facet-kind-refresh", func() {
 		defer func() {
 			c.mu.Lock()
 			delete(c.refreshing, key)
@@ -237,7 +238,7 @@ func (s *Server) refreshKindValuesAsync(kind string, visible bool, prefix string
 			c.kinds[kind] = facetEntry[[]string]{at: time.Now(), val: vals}
 		}
 		c.mu.Unlock()
-	}()
+	})
 }
 
 // filtersPayload 缓存版 _filters_payload（TTL 随

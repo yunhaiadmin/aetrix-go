@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/libsrc"
 )
@@ -700,19 +701,19 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.running = r.inot != nil
 	r.mu.Unlock()
 	if r.inot != nil {
-		go r.inot.readLoop(r)
+		safego.Go(r.log, "fs-watcher-inotify", func() { r.inot.readLoop(r) })
 	}
 	r.mu.Lock()
 	r.syncRunning = true
 	r.mu.Unlock()
-	go func() {
+	safego.Go(r.log, "fs-watcher-initial-sync", func() {
 		status := r.SyncFromDB(ctx)
 		r.mu.Lock()
 		r.syncRunning = false
 		r.mu.Unlock()
 		r.log.Info("fs-watch: 初始同步完成",
 			"watched", status.Watched, "dirs", status.Dirs, "degraded", status.Degraded)
-	}()
+	})
 	// 对账起点（_drain_loop 的 last_reconcile 初值 = 循环开始时刻）
 	r.mu.Lock()
 	r.lastReconcileAt = r.now()

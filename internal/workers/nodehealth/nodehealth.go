@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
 
@@ -128,15 +129,16 @@ func (r *Runner) ProbeOnce(ctx context.Context) {
 	sem := make(chan struct{}, maxProbeConcurrency)
 	for _, u := range urls {
 		wg.Add(1)
-		go func(u string) {
+		u := u
+		safego.Go(r.log, "nodehealth-probe", func() {
 			defer wg.Done()
 			sem <- struct{}{}
+			defer func() { <-sem }()
 			ok := r.probe(ctx, u)
-			<-sem
 			mu.Lock()
 			results[u] = ok
 			mu.Unlock()
-		}(u)
+		})
 	}
 	wg.Wait()
 

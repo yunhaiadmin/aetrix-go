@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
 
@@ -352,11 +353,18 @@ func (s *Scanner) scanSource(ctx context.Context, sc *ScanContext, src Source) (
 	// 转储实证；回归锁 walkstall_test.go）。
 	ectx, ecancel := context.WithCancel(ctx)
 	enumDone := make(chan struct{})
-	go func() {
+	safego.Go(nil, "scan-enumerate", func() {
 		defer close(enumDone)
-		errCh <- s.enumerate(ectx, sc, src, filesCh)
-		close(filesCh)
-	}()
+		// 预置 panic 错误：enumerate panic 不得被当枚举完成。
+		enumErr := fmt.Errorf("enumerate panic")
+		defer func() {
+			close(filesCh)
+			errCh <- enumErr
+		}()
+		safego.Run(nil, "scan-enumerate", func() {
+			enumErr = s.enumerate(ectx, sc, src, filesCh)
+		})
+	})
 	defer func() {
 		ecancel()
 		// 有界 join：enumerate 的阻塞点（ListDir、回调发送）都

@@ -411,3 +411,14 @@ func TestDirJitterDeterministicBoundedSpread(t *testing.T) {
 		t.Fatalf("窗口封顶失效: %v", j)
 	}
 }
+
+// emit panic 不得被 safego recover 洗成成功：WalkMediaStream 必须报错。
+func TestWalkStreamEmitPanicIsError(t *testing.T) {
+	p := newFakeProvider(t, &fakeRCD{dirs: standardTree(0)})
+	err := p.WalkMediaStream(context.Background(), "root", func(MountFile) error {
+		panic("emit boom")
+	})
+	if err == nil {
+		t.Fatal("emit panic swallowed: WalkMediaStream returned nil")
+	}
+}
