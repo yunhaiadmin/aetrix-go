@@ -78,7 +78,7 @@ checkEq('S7 platforms 非数组 → 空数组',
 /* ---------- 模板接线：地址凭归一化结果渲染 ---------- */
 check('C6 页面有 serverAddress 计算属性', view.includes('const serverAddress = computed'))
 check('C7 地址区凭 serverAddress 分支渲染', view.includes('v-if="serverAddress"'))
-check('C8 复制逻辑走 serverAddress', view.includes('serverAddress.value'))
+check('C8 复制逻辑走 serverAddress（AxCopyButton :text）', view.includes(`AxCopyButton`) && view.includes(`:text="serverAddress ?? ''"`))
 const template = view.slice(0, view.indexOf('<script'))
 check('C9 模板不再直读 payload.server_address（只许经 serverAddress 计算属性）', !template.includes('payload?.server_address'))
 

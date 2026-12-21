@@ -60,6 +60,18 @@ func TestCandRowsScanGated(t *testing.T) {
 		t.Fatalf("pool: %v", err)
 	}
 	defer pool.Close()
+	// 自建最小表，不依赖前序用例遗留的 emby_items schema（id 须有默认
+	// 序列，才能走 TEST 里的无 id 插入；旧库可能残留 id 无默认的表）。
+	if _, err := pool.Exec(ctx, `
+		DROP TABLE IF EXISTS emby_items CASCADE;
+		CREATE TABLE emby_items (
+			id bigserial PRIMARY KEY, guid text, library_id bigint,
+			item_type text, name text, overview text, production_year bigint,
+			tmdb_id text, series_id bigint, season_number bigint, episode_number bigint,
+			poster_path text, primary_image_url text);
+		INSERT INTO emby_items (guid, library_id, item_type, name) VALUES ('candrow-base', 1, 'movie', 'base');`); err != nil {
+		t.Fatalf("setup schema: %v", err)
+	}
 	st := &store{pool: pool}
 	var libID int64
 	if err := pool.QueryRow(ctx,

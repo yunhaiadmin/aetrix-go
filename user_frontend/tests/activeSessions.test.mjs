@@ -9,6 +9,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseUserAgent, formatSessionTime, sessionFilterCounts } from '../src/utils/userAgent.ts'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+// PA-047 口径固定按东八区验证（无时区 ISO 按 UTC 解析再转本地），
+// 不让断言结果随跑测试机器/CI 的时区变化。
+process.env.TZ = 'Asia/Shanghai'
 let passed = 0
 function check(name, cond) {
   assert.ok(cond, name)
@@ -38,8 +41,10 @@ checkEq('Android Chrome',
   JSON.stringify(parseUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36')),
   JSON.stringify({ os: 'Android', browser: 'Chrome', kind: 'mobile' }))
 
-/* ---------- 时间绝对格式 YYYY-MM-DD HH:mm ---------- */
-checkEq('会话时间绝对格式', formatSessionTime('2026-11-18T10:05:00'), '2026-11-18 10:05')
+/* ---------- 时间绝对格式 YYYY-MM-DD HH:mm（PA-047：naive ISO 按 UTC 转本地） ---------- */
+checkEq('会话时间绝对格式（无时区 ISO 按 UTC +8）', formatSessionTime('2026-11-18T10:05:00'), '2026-11-18 18:05')
+checkEq('会话时间带 Z 后缀（UTC +8）', formatSessionTime('2026-11-18T10:05:00Z'), '2026-11-18 18:05')
+checkEq('会话时间带 +08:00 后缀原样转本地', formatSessionTime('2026-11-18T10:05:00+08:00'), '2026-11-18 10:05')
 checkEq('空时间不渲染', formatSessionTime(null), '—')
 checkEq('无到期不渲染', formatSessionTime(undefined), '—')
 

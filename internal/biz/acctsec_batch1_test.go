@@ -689,7 +689,9 @@ func TestTgBindSendCodeNoEmailLeak(t *testing.T) {
 	if code != 500 {
 		t.Fatalf("no channel send-code: got %d %s, want 500", code, resp)
 	}
-	if strings.Contains(resp, "send-a@example.com") || strings.Contains(resp, "email_masked") || strings.Contains(resp, "email") {
+	// 只断言响应体里没有邮箱地址/掩码字段/email 键（错误码字段本身含
+	// "email" 字样属正常机器码，不算泄漏）。
+	if strings.Contains(resp, "send-a@example.com") || strings.Contains(resp, "email_masked") || strings.Contains(resp, `"email"`) {
 		t.Errorf("500 resp leaks email: %s", resp)
 	}
 }
@@ -729,7 +731,7 @@ func TestTgBindSendCodeStubSMTP(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("stub smtp send-code: got %d %s", code, resp)
 	}
-	if strings.Contains(resp, "send-b@example.com") || strings.Contains(resp, "email_masked") || strings.Contains(resp, "email") {
+	if strings.Contains(resp, "send-b@example.com") || strings.Contains(resp, "email_masked") || strings.Contains(resp, `"email"`) {
 		t.Errorf("success resp leaks email: %s", resp)
 	}
 	var sout struct {

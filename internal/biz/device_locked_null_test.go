@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/biz/acctsec"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
@@ -105,6 +106,7 @@ func TestListActiveSessionsNullLocked(t *testing.T) {
 	// validator 须就绪（缺表时 IsFamilyRevoked 回错、会话按
 	// 未吊销处理，不影响 locked 断言）。
 	s := &Server{pool: pool,
+		acctsec: acctsec.New(acctsec.Deps{Pool: pool, Secret: []byte("test-secret")}),
 		validator: &webauth.Validator{Secret: []byte("test-secret"), Pool: pool,
 			Log: slog.Default(), RevokedJTI: webauth.NewRevokedSet(),
 			RevokedFam: webauth.NewRevokedSet()}}
