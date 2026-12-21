@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 )
 
 // ---- lines（line_health.snapshot + line_stats 进程内计数） ----
@@ -26,21 +28,48 @@ import (
 // 「本进程」口径一致地如实报告本进程数字。
 var lineStatsStartedAt = time.Now()
 
+// playbackLinesCopy 生成播放路径卡的只读文案：按三个策略开关的
+// 实际生效值组合出 302 直链 / 服务器中继口径。
+func playbackLinesCopy(driveDirect, mountDirect, relay bool) (label, summary, scopeNote string) {
+	if driveDirect || mountDirect {
+		label = "302 直链"
+		var parts []string
+		if driveDirect {
+			parts = append(parts, "Drive 文件 302 到谷歌直链（播放器自拉，字节不经本机）")
+		}
+		if mountDirect {
+			parts = append(parts, "挂载源优先 302 直链（公网可直连且无需私有请求头，否则自动回落服务器中继）")
+		}
+		if relay {
+			parts = append(parts, "服务器中继（自有盘/BYOS）已开启")
+		} else {
+			parts = append(parts, "服务器中继（自有盘/BYOS）已关闭")
+		}
+		summary = strings.Join(parts, "；") + "。"
+		scopeNote = "流量计数只统计本进程（302 直链时代播放字节不经本机，出流量恒接近 0）。"
+		return
+	}
+	label = "服务器中继"
+	summary = "Drive 与挂载源的 302 直链均已关闭：挂载条目走挂载中继，字节经本机转发"
+	if relay {
+		summary += "；服务器中继（自有盘/BYOS）已开启。"
+	} else {
+		summary += "；服务器中继（自有盘/BYOS）已关闭。"
+	}
+	scopeNote = "流量计数只统计本进程（中继模式播放字节经本机，出流量即中继实测）。"
+	return
+}
+
 func (s *Server) hPlaybackLines(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, ok := s.adminGuard(w, r); !ok {
 		return
 	}
 	ctx := r.Context()
-	var label, summary, scopeNote string
-	if s.driveDirectPlayEnabled(ctx) {
-		label = "302 直链"
-		summary = "Drive 文件 302 到谷歌直链（播放器自拉，字节不经本机）；115 等挂载源暂不支持。"
-		scopeNote = "流量计数只统计本进程（302 直链时代播放字节不经本机，出流量恒接近 0）。"
-	} else {
-		label = "服务器中继"
-		summary = "Drive 直链已关，播放走服务器中继（字节经本机转发）；计数为本进程中继实测。"
-		scopeNote = "流量计数只统计本进程（中继模式播放字节经本机，出流量即中继实测）。"
-	}
+	label, summary, scopeNote := playbackLinesCopy(
+		s.policyConfigBool(ctx, "drive_direct_play_enabled", true),
+		s.policyConfigBool(ctx, "mount_direct_play_enabled", true),
+		s.policyConfigBool(ctx, "drive_relay_enabled", false),
+	)
 	uptime := int64(time.Since(lineStatsStartedAt).Seconds())
 	if uptime < 0 {
 		uptime = 0
@@ -350,11 +379,37 @@ func (s *Server) policyConfigBool(ctx context.Context, key string, def bool) boo
 	return strings.ToLower(strings.TrimSpace(raw)) == "true"
 }
 
+// playbackPolicySpecs 是管理端可读写的播放策略键及缺省值（缺省与
+// 消费方一致：直链默认开、中继默认关）。
+var playbackPolicySpecs = []struct {
+	Key string
+	Def bool
+}{
+	{"drive_direct_play_enabled", true},
+	{"drive_relay_enabled", false},
+	{"mount_direct_play_enabled", true},
+}
+
 func (s *Server) policyPayload(ctx context.Context) *PyObj {
 	p := newPyObj()
-	p.Set("drive_direct_play_enabled", s.policyConfigBool(ctx, "drive_direct_play_enabled", true))
-	p.Set("drive_relay_enabled", s.policyConfigBool(ctx, "drive_relay_enabled", false))
+	for _, spec := range playbackPolicySpecs {
+		p.Set(spec.Key, s.policyConfigBool(ctx, spec.Key, spec.Def))
+	}
 	return p
+}
+
+// collectPlaybackPolicyValues 从 PUT 的 policy 字典里按固定键表收集
+// 已知策略键；未知键忽略（向前兼容），显式 null 跳过（不删行）。
+func collectPlaybackPolicyValues(policy *PyObj) []bizcfg.KeyValue {
+	values := make([]bizcfg.KeyValue, 0, len(playbackPolicySpecs))
+	for _, spec := range playbackPolicySpecs {
+		v, has := policy.Get(spec.Key)
+		if !has || v == nil {
+			continue
+		}
+		values = append(values, bizcfg.KeyValue{Key: spec.Key, Value: v})
+	}
+	return values
 }
 
 func (s *Server) hPlaybackPolicyGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
@@ -392,22 +447,48 @@ func (s *Server) hPlaybackPolicyPut(w http.ResponseWriter, r *http.Request, _ ma
 		}})
 		return
 	}
-	if _, isObj := policyVal.(*PyObj); !isObj {
+	policyObj, isObj := policyVal.(*PyObj)
+	if !isObj {
 		writeFieldErrors(w, []fieldError{{
 			typ: "dict_type", loc: []any{"body", "policy"},
 			msg: "Input should be a valid dictionary", input: policyVal,
 		}})
 		return
 	}
-	// POLICY_KEYS 为空表：write_policy 恒回空 applied（只失效缓存）。
+	ctx := r.Context()
+	values := collectPlaybackPolicyValues(policyObj)
+	rawByKey := make(map[string]any, len(values))
+	for _, kv := range values {
+		rawByKey[kv.Key] = kv.Value
+	}
+	applied := newPyObj()
+	appliedPlain := map[string]string{}
+	if len(values) > 0 {
+		descriptions := make(map[string]string, len(playbackPolicySpecs))
+		for _, spec := range playbackPolicySpecs {
+			descriptions[spec.Key] = "播放策略：" + spec.Key
+		}
+		saved, err := s.saveConfigTx(ctx, "playback", values, descriptions)
+		if err != nil {
+			writeConfigErr(w, err)
+			return
+		}
+		for _, key := range saved {
+			if norm := normalizedOf("playback", key, rawByKey[key]); norm != nil {
+				applied.Set(key, *norm)
+				appliedPlain[key] = *norm
+			}
+		}
+	}
+	// 失效本进程配置热读缓存（新值另由 SaveConfig 逐键失效）。
 	s.cfg.Invalidate()
-	details := map[string]any{"applied": map[string]any{}}
-	s.auditSync(r.Context(), admin.ID, "playback_policy_update",
+	details := map[string]any{"applied": appliedPlain}
+	s.auditSync(ctx, admin.ID, "playback_policy_update",
 		"system", nil, details, s.authlogClientIP(r))
 	out := newPyObj()
 	out.Set("success", true)
-	out.Set("applied", newPyObj())
-	out.Set("policy", s.policyPayload(r.Context()))
+	out.Set("applied", applied)
+	out.Set("policy", s.policyPayload(ctx))
 	writeJSON(w, 200, out)
 }
 

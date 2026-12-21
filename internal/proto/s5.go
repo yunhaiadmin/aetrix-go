@@ -770,7 +770,32 @@ func (s *Server) driveDirectEnabled(ctx context.Context) bool {
 }
 
 func (s *Server) driveRelayEnabled(ctx context.Context) bool {
-	return s.shared.StoreBoolConfig(ctx, "drive_relay_enabled", false, true)
+	return s.shared.DirectBoolConfig(ctx, "drive_relay_enabled", false, true)
+}
+
+// mountDirectPlayEnabled 是挂载源 mount:// 的 302 直链开关（默认开：
+// 挂载条目优先下发直链，不能直连时自动回落挂载中继）。直查库不进
+// 60 秒热读缓存，管理员在后台切换后出流节点立即生效。
+func (s *Server) mountDirectPlayEnabled(ctx context.Context) bool {
+	return s.shared.DirectBoolConfig(ctx, "mount_direct_play_enabled", true, false)
+}
+
+// mountDirectCandidate 判断条目的挂载类型是否可能产出可下发直链
+// （local 本机目录只能服务端直读，不下发 mount_direct 变体）。
+func (s *Server) mountDirectCandidate(ctx context.Context, it *s5Item) bool {
+	mountID, _, ok := parseMountPath(it.FilePath)
+	if !ok {
+		return false
+	}
+	m := s.mountByID(ctx, mountID)
+	if m == nil {
+		return false
+	}
+	switch m.MountType {
+	case "rclone", "drive", "115", "yun139":
+		return true
+	}
+	return false
 }
 
 func (s *Server) byosDirectGrayEnabled(ctx context.Context) bool {
@@ -1527,6 +1552,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 		signals := variantSignals{
 			DriveMountLocatable:        s.driveMountIDForItem(ctx, s5it) != "",
 			MountCanGeneratePlayTarget: s.mountCanGeneratePlayTarget(ctx, s5it),
+			MountDirectCandidate:       s.mountDirectCandidate(ctx, s5it),
 			User115DirectAvailable:     s.user115DirectAvailable(ctx, s5it, user.ID),
 			UserDriveByosAvailable:     s.userDriveByosAvailable(ctx, s5it, user.ID),
 			ByosQuotaKnown:             s.userDriveByosQuotaKnown(ctx, s5it, user.ID),

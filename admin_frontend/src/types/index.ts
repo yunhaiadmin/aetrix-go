@@ -45,10 +45,12 @@ export interface AdminListResponse {
 export interface PlaybackPolicy {
   /** 客户端 UA 黑名单（子串，逗号分隔） */
   /** 客户端 UA 白名单（填了就只放列表内的客户端） */
-  /** Drive 302 直链总开关（#957 的回滚闸；关掉后 Drive 文件播放返回 410） */
+  /** Drive 302 直链开关（缺省开；关掉后 Drive 文件不再 302 直链） */
   drive_direct_play_enabled: boolean
-  /** Drive 服务器中继总开关（播放主线；缺省关；面板只读展示，改走服务端配置） */
+  /** Drive 服务器中继开关（自有盘 / BYOS / 本人副本中继；缺省关） */
   drive_relay_enabled: boolean
+  /** 挂载源（mount://）302 直链开关（缺省开；不可直连时自动回落挂载中继） */
+  mount_direct_play_enabled: boolean
 }
 
 /** 策略的运行态：只反映**本进程**（转码删除后不再有转码运行态） */

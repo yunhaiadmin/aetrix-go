@@ -70,10 +70,11 @@ func (o Outcome) IsFailure() bool {
 	return o == OutcomeCredentialError || o == OutcomeRemoteUnavailable
 }
 
-// VariantKey 对应 variant_availability.variant_key。
+// VariantKey 对应 variant_availability.variant_key（挂载类变体按挂载
+// 分键；mount_direct 与 mount_relay 同源目标，分键可各自记账）。
 func VariantKey(variant string, mountID *int64) string {
-	if variant == "mount_relay" && mountID != nil {
-		return "mount_relay:" + strconv.FormatInt(*mountID, 10)
+	if (variant == "mount_relay" || variant == "mount_direct") && mountID != nil {
+		return variant + ":" + strconv.FormatInt(*mountID, 10)
 	}
 	return variant
 }
@@ -185,7 +186,7 @@ func (r *Runner) httpRangeProbe(ctx context.Context, rawurl string, headers map[
 // fetchOne 对应 build_fetch_fn 造出的单目标探活函数。
 func (r *Runner) fetchOne(ctx context.Context, t Target) Outcome {
 	switch t.Variant {
-	case "mount_relay":
+	case "mount_relay", "mount_direct":
 		target, err := r.resolver.ResolvePlayTarget(ctx, t.FilePath)
 		if err != nil {
 			if errors.Is(err, probe.ErrProviderDeferred) {

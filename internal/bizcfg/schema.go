@@ -672,6 +672,13 @@ var Schemas = map[string]map[string]Spec{
 		"series_merge_interval_sec":           IntSpec(3600, 604800),
 		"series_merge_batch_limit":            IntSpec(10, 100000),
 	},
+	// 播放策略开关（playback_policy.py 写面）：管理员在「客户端策略」页
+	// 可热切换，Default 与消费方缺省一致（直链默认开、中继默认关）。
+	"playback": {
+		"drive_direct_play_enabled": BoolSpec(),
+		"drive_relay_enabled":       BoolSpec(),
+		"mount_direct_play_enabled": BoolSpec(),
+	},
 	"hotlink": {
 		"play_sign_ttl_seconds": IntSpec(60, 86400),
 		"play_allowed_referers": RawSpec(),

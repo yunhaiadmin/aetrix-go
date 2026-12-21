@@ -2299,7 +2299,7 @@ export const updateAdmin = (userId: number, data: { role?: AdminRole; is_active?
 export const revokeAdmin = (userId: number) =>
   del<{ success: boolean }>(`/admins/${userId}`)
 
-// ==================== 播放与客户端策略（v2.26.0，/api/admin/playback） =============// 转码开关 / 并发上限 / 码率上限均已删除（2026-10-24 转码删除），现只剩只读的 Drive 直链状态。
+// ==================== 播放与客户端策略（v2.26.0，/api/admin/playback） =============// 转码开关 / 并发上限 / 码率上限均已删除（2026-10-24 转码删除），现存三项可写的播放策略开关：drive_direct_play_enabled / drive_relay_enabled / mount_direct_play_enabled。
 
 export const fetchPlaybackPolicy = () =>
   get<{ policy: PlaybackPolicy; keys: Record<string, string>; runtime: PlaybackRuntime }>(

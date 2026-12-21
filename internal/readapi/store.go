@@ -112,6 +112,24 @@ func (s *store) invalidateConfig(key string) {
 	s.mu.Unlock()
 }
 
+// GetValueDirect 直查 system_configs（不走 60 秒热读缓存）：供管理端
+// 可热切换、要求「保存后出流节点立即生效」的播放策略开关使用（与
+// bizcfg.ReadValue 口径一致）。行不存在或读失败回 ("", false)。
+func (s *store) GetValueDirect(ctx context.Context, key string) (string, bool) {
+	var v *string
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := s.pool.QueryRow(qctx,
+		`SELECT value FROM system_configs WHERE key = $1`, key).Scan(&v)
+	if err != nil {
+		return "", false
+	}
+	if v == nil {
+		return "", true
+	}
+	return *v, true
+}
+
 // configString 是 store.get_value(db, key, default) 的等价物。
 func (s *store) configString(ctx context.Context, key, def string) string {
 	if v, found := s.GetValueCtx(ctx, key); found {

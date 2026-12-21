@@ -27,6 +27,7 @@ import (
 const (
 	variantDriveRelay      = "drive_relay"
 	variantDriveDirect     = "drive_direct"
+	variantMountDirect     = "mount_direct"
 	variantMountRelay      = "mount_relay"
 	variantLocalFile       = "local_file"
 	variantByos115Direct   = "byos115_direct"

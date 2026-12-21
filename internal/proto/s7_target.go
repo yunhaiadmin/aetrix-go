@@ -888,7 +888,7 @@ func (s *Server) playTargetFor(ctx context.Context, userID *int64, it *readapi.I
 		return playTarget{}, ge
 	}
 	method := "resolve"
-	if variant == variantMountRelay || variant == variantLocalFile {
+	if variant == variantMountDirect || variant == variantMountRelay || variant == variantLocalFile {
 		method = variant
 	}
 	s.notePlayStartSafe(it, playStartEvent{
@@ -1187,7 +1187,7 @@ func parseRequestedVariant(query map[string]string) (name string, mismatch bool)
 }
 
 var variantEnum = map[string]bool{
-	"drive_relay": true, "drive_direct": true, "mount_relay": true,
+	"drive_relay": true, "drive_direct": true, "mount_direct": true, "mount_relay": true,
 	"local_file": true, "byos115_direct": true, "byos_drive_relay": true,
 	"byos_drive_direct": true, "byos_quark_relay": true,
 	"usercopy_relay": true,
@@ -1221,6 +1221,7 @@ func (s *Server) availableVariantNames(ctx context.Context, it *readapi.Item, us
 	defs := s.listVariants(ctx, s5it, variantSignals{
 		DriveMountLocatable:        locatable,
 		MountCanGeneratePlayTarget: s.mountCanGeneratePlayTarget(ctx, s5it),
+		MountDirectCandidate:       s.mountDirectCandidate(ctx, s5it),
 		User115DirectAvailable:     s.user115DirectAvailable(ctx, s5it, user.ID),
 		UserDriveByosAvailable:     s.userDriveByosAvailable(ctx, s5it, user.ID),
 		ByosQuotaKnown:             s.userDriveByosQuotaKnown(ctx, s5it, user.ID),

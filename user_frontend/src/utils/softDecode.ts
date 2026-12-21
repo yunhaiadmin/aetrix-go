@@ -515,12 +515,13 @@ export function __resetSoftDecodeEnabledCache(): void {
  */
 export const DIRECT_TO_RELAY_VARIANT: Record<string, string> = {
   drive_direct: 'drive_relay',
+  mount_direct: 'mount_relay',
   byos_drive_direct: 'byos_drive_relay',
   byos115_direct: 'mount_relay',
 }
 
-/** 无变体标记时探测中继变体的顺序：本人盘中继是灰度直链的设计兜底，先探它；转存副本中继次之（挂载原件+本人副本条目只有它能出字节） */
-const RELAY_PROBE_ORDER = ['byos_drive_relay', 'usercopy_relay', 'drive_relay']
+/** 无变体标记时探测中继变体的顺序：本人盘中继是灰度直链的设计兜底，先探它；转存副本中继、共享 Drive 中继次之；挂载中继最后兜底 */
+const RELAY_PROBE_ORDER = ['byos_drive_relay', 'usercopy_relay', 'drive_relay', 'mount_relay']
 
 /**
  * 从播放地址里读变体名：variant 参数优先，其次 MediaSourceId 的
