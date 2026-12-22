@@ -31,11 +31,68 @@ func (dc *dtoCtx) prefetchFull(items []*Item) error {
 		dc.streams[id] = nil
 		dc.segments[id] = nil
 	}
-	return fanout(dc.ctx, 0,
+	if err := fanout(dc.ctx, 0,
 		func(ctx context.Context) error { return dc.prefetchStreams(ids) },
 		func(ctx context.Context) error { return dc.prefetchSegments(ids) },
 		func(ctx context.Context) error { return dc.prefetchVersionGroups(items) },
+	); err != nil {
+		return err
+	}
+	// 多版本组：同组其他有效副本的流与片段也整页批量预取。
+	// fillFullDTO 为每条副本组装 MediaSource 时会读副本自己的流与片段，
+	// 不预取则逐副本单查（N+1）。仅在页内真有多版本时多一轮批查；
+	// 单版本页与旧版往返数一致。
+	extra := dc.versionGroupExtraIDs(items)
+	if len(extra) == 0 {
+		return nil
+	}
+	for _, id := range extra {
+		if _, ok := dc.streams[id]; !ok {
+			dc.streams[id] = nil
+		}
+		if _, ok := dc.segments[id]; !ok {
+			dc.segments[id] = nil
+		}
+	}
+	return fanout(dc.ctx, 0,
+		func(ctx context.Context) error { return dc.prefetchStreams(extra) },
+		func(ctx context.Context) error { return dc.prefetchSegments(extra) },
 	)
+}
+
+// versionGroupExtraIDs 返回整页版本组中除页内条目本身以外的有效副本 id
+// （去重、保持首次出现序）。过滤口径与 fillFullDTO 追加副本一致：
+// 跳过空 FilePath 与用户不可见库的副本。
+func (dc *dtoCtx) versionGroupExtraIDs(items []*Item) []int64 {
+	page := make(map[int64]bool, len(items))
+	for _, it := range items {
+		page[it.ID] = true
+	}
+	seen := map[int64]bool{}
+	var out []int64
+	var allowed idSet
+	allowedReady := false
+	for _, it := range items {
+		group := dc.versionGroups[it.ID]
+		if len(group) <= 1 {
+			continue
+		}
+		if !allowedReady {
+			allowed = dc.allowedLibraries()
+			allowedReady = true
+		}
+		for _, v := range group {
+			if v == nil || page[v.ID] || seen[v.ID] {
+				continue
+			}
+			if !dc.versionSourceEligible(v, allowed) {
+				continue
+			}
+			seen[v.ID] = true
+			out = append(out, v.ID)
+		}
+	}
+	return out
 }
 
 // prefetchStreams 批量取整页流（ORDER BY id 与 streamsOf 同序）。

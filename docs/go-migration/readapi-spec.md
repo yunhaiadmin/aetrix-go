@@ -210,12 +210,17 @@ series 的 UserData.UnplayedItemCount 恒发（含 0）：episode、merged 空�
 episode 追加 SeriesId/SeriesName/SeasonId/SeasonName（取 series/parent 行 guid/name，**缺失时键在、值为 null**）、
 ParentIndexNumber=season_number、IndexNumber=episode_number（均可 null）；season 追加
 SeriesId/SeriesName/IndexNumber=有效季号（§12）。
-full 时：MediaSources＝[_media_source]（§8.5）＋MediaSourceCount；托管行（movie/episode 无 file_path）→
-MediaSources []、count 0；可播条目给 MediaSources[0] 补 DirectPlayUrl/DirectStreamUrl
-（§8.6，with_sign 由 §8.3 的 sign_allowed 判定）；Chapters（§8.7，取 MediaSources[0].Chapters、空则 []）；
+full 时：MediaSources＝主源 [_media_source]（§8.5，恒在 [0]）＋同组其他有效版本依次追加＋MediaSourceCount
+（= len(MediaSources)）；托管行（movie/episode 无 file_path）→ MediaSources []、count 0；可播条目的源都补
+DirectPlayUrl/DirectStreamUrl（§8.6，with_sign 由 §8.3 的 sign_allowed 判定）；Chapters（§8.7，取 MediaSources[0].Chapters、空则 []）；
 movie/episode 的 Versions（三来源合并去重按 id、按码率降序稳定排序，>1 才发否则 []；来源：
 同库同目录同主文件名的 _version_siblings（库 merge_same 关则空）、物理合并 alternate versions、
 跨库 _version_group_items；条目本身被合并时先定位主记录）。
+**2026-12-22 Go 侧偏差（修正 Emby 原生客户端多版本丢失）**：Python 原先只发 1 条主源、其他版本仅进
+非标准字段 Versions，Forward/Rex/Infuse 在详情页与 `Fields=MediaSources` 列表里永远只看到 1 个版本。
+现 Go 侧将同组其他有效版本（跳过自身、空 FilePath、用户无权限库；Versions 同口径过滤不泄露）追加为
+额外 MediaSource：Id=副本 GUID、Name=`名称 · 版本标签`、流/章节取副本自身、字幕与直链凭据按副本 GUID
+签发，口径与 PlaybackInfo 的 copyVersionSources 一致；列表预取 prefetchFull 同步批量预取副本的流与片段（无 N+1）。
 
 ### 8.1 People（_people_dto）
 `emby_people` 按 (sort_order, id)：`{Name, Id: str(行 id), Role, Type: "Actor"}`，有 image 才加

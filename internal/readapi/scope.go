@@ -183,6 +183,16 @@ func (s *Server) effectiveIDsSafe(ctx context.Context, user *User) idSet {
 	return set
 }
 
+// allowedLibraries 本 dtoCtx 内只解析一次可见库范围（effectiveIDsSafe）：
+// 多版本 MediaSources 逐副本过滤复用同一结果，避免整页重复读配置/库表。
+// nil = 不过滤（staff 或未开启库范围限制）；空集 = 全部不可见。
+func (dc *dtoCtx) allowedLibraries() idSet {
+	dc.allowedOnce.Do(func() {
+		dc.allowedIDs = dc.s.effectiveIDsSafe(dc.ctx, dc.user)
+	})
+	return dc.allowedIDs
+}
+
 // scopeFilterSQL 生成可见范围 SQL 片段（allowed 非 nil 时）。
 func scopeFilterSQL(allowed idSet, alias string, b *argBuilder) string {
 	if allowed == nil {
