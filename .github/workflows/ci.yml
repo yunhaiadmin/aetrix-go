@@ -37,14 +37,20 @@ jobs:
       # 本 job 跑在自托管 runner 上，GitHub 的 services: 容器不支持自托管，
       # 这里直接用 docker 起临时 postgres:16，端口取随机空闲端口，
       # pg_isready 轮询就绪，finally 步骤删除容器。
+      # 数据目录走 tmpfs：postgres 镜像声明了 VOLUME，不挂 tmpfs 就会建
+      # 匿名卷，而收尾步 docker rm -f 强删不带 -v 时不删卷、绕过 --rm
+      # 的自动清理，每轮漏约 1.5G 卷、两次塞满构建机磁盘。tmpfs 不建卷，
+      # 容器死即释放；size 只是上限、按实际写入占内存（构建机 7.6G，
+      # 逐包独立库累计约 1.5G，给 2g 余量）。收尾步再带 -v 双保险。
       - name: Start Postgres 16
         id: pg
         run: |
           set -euo pipefail
           NAME="aetrix-ci-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          docker rm -f "$NAME" >/dev/null 2>&1 || true
+          docker rm -fv "$NAME" >/dev/null 2>&1 || true
           docker run -d --rm --name "$NAME" \
+            --tmpfs /var/lib/postgresql/data:rw,size=2048m \
             -e POSTGRES_USER=postgres \
             -e POSTGRES_PASSWORD=postgres \
             -e POSTGRES_DB=postgres \
@@ -86,4 +92,4 @@ jobs:
           done
       - name: Stop Postgres 16
         if: always()
-        run: docker rm -f "aetrix-ci-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >/dev/null 2>&1 || true
+        run: docker rm -fv "aetrix-ci-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >/dev/null 2>&1 || true
