@@ -139,6 +139,10 @@ type dtoCtx struct {
 	segVal        bool
 	downloadOnce  sync.Once
 	downloadVal   bool
+	// allowedOnce/allowedIDs 本 dtoCtx 内只解析一次可见库范围
+	// （多版本 MediaSources 过滤用；nil = 不过滤）。
+	allowedOnce sync.Once
+	allowedIDs  idSet
 }
 
 func (s *Server) newDtoCtx(ctx context.Context, user *User) *dtoCtx {

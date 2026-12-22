@@ -126,20 +126,72 @@ func (s *Server) signedLocalStreamURL(dc *dtoCtx, it *Item, base, apiKey string,
 }
 
 // fillFullDTO 对齐 _item_dto 的 full 分支。
+//
+// MediaSources 含整组有效版本（2026-12-22 修）：主条目 it 的源恒在
+// [0]（Chapters 复用与旧客户端行为不变），同组其他版本（movie 为
+// 三来源合并后的 all；episode 为按码率排序后的 versions）按同序追加，
+// 口径与 PlaybackInfo 的 copyVersionSources 对齐。此前只发 1 条主源、
+// 其他版本只塞进非标准字段 Versions，Emby 原生客户端（Forward/Rex/
+// Infuse）在详情页与 Fields=MediaSources 列表里永远只看到 1 个版本。
+// MediaSourceCount 与 MediaSources 等长；Versions 契约不变。
 func (dc *dtoCtx) fillFullDTO(dto M, it *Item, base, apiKey, authQs string) {
 	s := dc.s
 	hostedRow := (it.ItemType == "movie" || it.ItemType == "episode") && strVal(it.FilePath) == ""
+
+	// 版本组：与 Versions 契约同一份来源，先算好供 MediaSources 复用。
+	var versions []*Item
+	if it.ItemType == "movie" || it.ItemType == "episode" {
+		primaryID := it.ID
+		if it.MergedIntoID != nil {
+			primaryID = *it.MergedIntoID
+		}
+		switch it.ItemType {
+		case "movie":
+			var all []*Item
+			seen := map[int64]bool{}
+			add := func(list []*Item) {
+				for _, v := range list {
+					if !seen[v.ID] {
+						seen[v.ID] = true
+						all = append(all, v)
+					}
+				}
+			}
+			// 三来源互相独立（各自只查库、不写 dc 状态），并发扇出
+			// 后仍按串行版顺序汇合（规格 §20.1）。
+			var sibs, alts, group []*Item
+			_ = fanout(dc.ctx, 3,
+				func(ctx context.Context) error { sibs = dc.versionSiblings(it); return nil },
+				func(ctx context.Context) error { alts = dc.alternateVersions(primaryID); return nil },
+				func(ctx context.Context) error { group = dc.versionGroupItems(it); return nil },
+			)
+			add(sibs)
+			add(alts)
+			add(group)
+			sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+			versions = sortVersionsByBitrate(all)
+		case "episode":
+			versions = sortVersionsByBitrate(dc.versionGroupItems(it))
+		}
+		// 先滤掉无权限库的版本，Versions 与 MediaSources 同口径不泄露；
+		// 单版本时免解析可见库范围（绝大多数条目）。
+		if len(versions) > 1 {
+			versions = dc.filterVisibleVersions(it, versions)
+		}
+		dto["Versions"] = versionEntries(versions, primaryID)
+	}
+
+	var sources []any
 	if hostedRow {
-		dto["MediaSources"] = []any{}
-		dto["MediaSourceCount"] = 0
+		sources = []any{}
 	} else {
 		ms := dc.mediaSource(it, base, apiKey, authQs, true)
-		dto["MediaSources"] = []any{ms}
-		dto["MediaSourceCount"] = 1
+		sources = []any{ms}
+		withSign := false
+		var uid int64
 		if it.ItemType == "movie" || it.ItemType == "episode" {
 			if strVal(it.FilePath) != "" {
-				withSign := dc.signAllowed()
-				var uid int64
+				withSign = dc.signAllowed()
 				if dc.user != nil {
 					uid = dc.user.ID
 				}
@@ -148,7 +200,21 @@ func (dc *dtoCtx) fillFullDTO(dto M, it *Item, base, apiKey, authQs string) {
 				ms["DirectStreamUrl"] = u
 			}
 		}
+		if len(versions) > 1 {
+			allowed := dc.allowedLibraries()
+			for _, v := range versions {
+				if v == nil || v.ID == it.ID {
+					continue
+				}
+				if !dc.versionSourceEligible(v, allowed) {
+					continue
+				}
+				sources = append(sources, dc.versionMediaSource(v, base, apiKey, authQs, withSign, uid))
+			}
+		}
 	}
+	dto["MediaSources"] = sources
+	dto["MediaSourceCount"] = len(sources)
 	// Chapters：复用 MediaSources[0] 已算好的。
 	chapters := []any{}
 	if list, ok := dto["MediaSources"].([]any); ok && len(list) > 0 {
@@ -157,61 +223,83 @@ func (dc *dtoCtx) fillFullDTO(dto M, it *Item, base, apiKey, authQs string) {
 		}
 	}
 	dto["Chapters"] = chapters
+}
 
-	switch it.ItemType {
-	case "movie":
-		primaryID := it.ID
-		if it.MergedIntoID != nil {
-			primaryID = *it.MergedIntoID
-		}
-		var all []*Item
-		seen := map[int64]bool{}
-		add := func(list []*Item) {
-			for _, v := range list {
-				if !seen[v.ID] {
-					seen[v.ID] = true
-					all = append(all, v)
-				}
-			}
-		}
-		// 三来源互相独立（各自只查库、不写 dc 状态），并发扇出
-		// 后仍按串行版顺序汇合（规格 §20.1）。
-		var sibs, alts, group []*Item
-		_ = fanout(dc.ctx, 3,
-			func(ctx context.Context) error { sibs = dc.versionSiblings(it); return nil },
-			func(ctx context.Context) error { alts = dc.alternateVersions(primaryID); return nil },
-			func(ctx context.Context) error { group = dc.versionGroupItems(it); return nil },
-		)
-		add(sibs)
-		add(alts)
-		add(group)
-		sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
-		all = sortVersionsByBitrate(all)
-		if len(all) > 1 {
-			entries := []any{}
-			for _, v := range all {
-				entries = append(entries, versionDTOEntry(v, primaryID))
-			}
-			dto["Versions"] = entries
-		} else {
-			dto["Versions"] = []any{}
-		}
-	case "episode":
-		primaryID := it.ID
-		if it.MergedIntoID != nil {
-			primaryID = *it.MergedIntoID
-		}
-		versions := sortVersionsByBitrate(dc.versionGroupItems(it))
-		if len(versions) > 1 {
-			entries := []any{}
-			for _, v := range versions {
-				entries = append(entries, versionDTOEntry(v, primaryID))
-			}
-			dto["Versions"] = entries
-		} else {
-			dto["Versions"] = []any{}
+// versionEntries 组装 Versions 字段（>1 个版本才发条目，否则空数组）。
+func versionEntries(versions []*Item, primaryID int64) []any {
+	entries := []any{}
+	if len(versions) > 1 {
+		for _, v := range versions {
+			entries = append(entries, versionDTOEntry(v, primaryID))
 		}
 	}
+	return entries
+}
+
+// filterVisibleVersions 去掉用户无权限库的版本（只保留 it 自身与可见
+// 库的条目）。单版本或无库范围限制（allowed == nil）时原样返回。
+func (dc *dtoCtx) filterVisibleVersions(it *Item, versions []*Item) []*Item {
+	if len(versions) <= 1 {
+		return versions
+	}
+	allowed := dc.allowedLibraries()
+	if allowed == nil {
+		return versions
+	}
+	out := make([]*Item, 0, len(versions))
+	for _, v := range versions {
+		if v == nil {
+			continue
+		}
+		if v.ID == it.ID || itemVisible(allowed, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// versionSourceEligible 判断同组副本能否作为额外 MediaSource 暴露：
+// 必须有实体文件（空 FilePath 的宿主/占位行跳过）且在用户可见库内。
+func (dc *dtoCtx) versionSourceEligible(v *Item, allowed idSet) bool {
+	if v == nil || strings.TrimSpace(strVal(v.FilePath)) == "" {
+		return false
+	}
+	return itemVisible(allowed, v)
+}
+
+// versionMediaSource 为同组副本版本组装一条额外 MediaSource。与
+// PlaybackInfo 的 copyVersionSources 口径一致：Id 用副本自己的 GUID，
+// Name 带版本标签（主源 Name 不变），DirectPlayUrl/DirectStreamUrl 用
+// 副本自己的 GUID 签名；MediaStreams 由副本自身流表组装（HDR10 副本
+// 的 VideoRange/VideoRangeType/ColorTransfer 等随流字段原样发出）。
+func (dc *dtoCtx) versionMediaSource(v *Item, base, apiKey, primaryAuthQs string, withSign bool, userID int64) M {
+	src := dc.mediaSource(v, base, apiKey, dc.versionAuthQs(v, apiKey, primaryAuthQs), true)
+	u := dc.s.signedLocalStreamURL(dc, v, base, apiKey, withSign, userID)
+	src["DirectPlayUrl"] = u
+	src["DirectStreamUrl"] = u
+	label := versionLabel(v)
+	if name := strVal(v.Name); name != "" {
+		src["Name"] = name + " · " + label
+	} else {
+		src["Name"] = label
+	}
+	return src
+}
+
+// versionAuthQs 给副本源内的带凭据地址（字幕 DeliveryUrl 等）配本版本
+// 的查询凭据：有 api_key 与主源同用；否则主源带了签名时按副本自己的
+// GUID 现签——防盗链验签按路径里的条目 GUID 校验，沿用主源签名会被拒。
+func (dc *dtoCtx) versionAuthQs(v *Item, apiKey, primaryAuthQs string) string {
+	if apiKey != "" {
+		return "api_key=" + apiKey
+	}
+	if primaryAuthQs == "" || dc.user == nil {
+		return ""
+	}
+	ttl := playsign.TTLForRuntime(dc.runTimeTicks(v)/10000000, playsign.RuntimeKnobs(dc.s.store))
+	sign, exp := playsign.Issue(dc.s.secret, dc.user.ID, v.GUID, ttl, time.Now().Unix())
+	return "uid=" + strconv.FormatInt(dc.user.ID, 10) +
+		"&exp=" + strconv.FormatInt(exp, 10) + "&sign=" + sign
 }
 
 // sortVersionsByBitrate 对齐 _sort_versions_by_bitrate（稳定排序）。
