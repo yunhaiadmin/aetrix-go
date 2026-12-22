@@ -20,8 +20,8 @@ import (
 // 与 live 序列逐字比对，只记结构化日志（"items projection
 // shadow"），响应恒为 live 结果。C2 读路径切换以对拍数据
 // 为据，判据（2026-12-22 用户亲批）：累计 ≥1000 条、跨度
-// ≥24 小时、true_diff=0、same_key_flip 占比 ≤1%（分类见
-// msShadowResult.DiffClass）。
+// ≥24 小时、true_diff=0、滞后类（same_key_flip/lag_new/
+// lag_gone）合计占比 ≤1%（分类见 msShadowResult.DiffClass）。
 //
 // 投影存全部成员行（见 itemproj/movieseries.go）：近 C 变体
 // 先过滤后去重，复算 SQL 与 live 同序——先按形态过滤成员行
@@ -128,35 +128,186 @@ type msShadowResult struct {
 	LiveID    int64
 	ProjID    int64
 	// DiffClass 是 match=false 时的差异分类（2026-12-22
-	// 用户亲批口径）：same_key_flip = 条数相同且每个差异位
-	// 两侧都是同一 dedup_key 的不同代表（投影快照滞后窗口
-	// 内选主标记翻转、重建后自愈，C2 判据设容忍占比）；
-	// true_diff = 其余一切（缺片/多片/顺序错/异组/键缺失，
-	// 零容忍）。Match 或 Gate 非空时为空。
+	// 用户亲批口径）：滞后自愈类三型——same_key_flip =
+	// 条数相同且每个差异位两侧都是同一 dedup_key 的不同
+	// 代表（选主标记翻转）；lag_new = live 多出的条目资格
+	// 生效晚于投影构建（新绑定上架、下一轮重建收进）；
+	// lag_gone = 投影多出的条目删除/解绑晚于投影构建。
+	// 三型合计设容忍占比。true_diff = 其余一切（缺片/多片/
+	// 顺序错/异组/键缺失/证据不足/跨重建仍差异，零容忍）。
+	// Match 或 Gate 非空时为空。
 	DiffClass string
-	Ms        int64
+	// ProjComputedAt 是投影状态表最晚一库的构建时刻
+	// （naive 墙钟，与库内 timestamp 同口径）；Gate 非空
+	// 且未读到状态表时为零值。滞后判定以它为界：资格/
+	// 删除时刻严格晚于它才算滞后。
+	ProjComputedAt time.Time
+	// DiffLiveIDs/DiffProjIDs 是差集前 8 条 id（live 独有 /
+	// 投影独有；无差集但位置差异时为差异位两侧 id），
+	// 只在 match=false 时填，供离线定位。
+	DiffLiveIDs []int64
+	DiffProjIDs []int64
+	Ms          int64
+}
+
+// shadowLagEvidence 是单条差集 id 的滞后证据判定（纯函数，
+// 时刻为 unix 秒、0 = 无证据）：eligible 是条目当刻是否仍具
+// 货架资格，eligAt 是资格相关时刻（last_scraped_at 与
+// date_modified 取晚者），deletedAt 是软删时刻，projWinner
+// 是投影快照里该行已是货架赢家（has_identity 且 is_winner），
+// computedAt 是投影构建时刻。保守口径：时刻必须严格晚于
+// 构建才算滞后——等于/早于说明跨重建差异仍在，是真差异；
+// 投影已是赢家却在复算序列缺席是查询侧问题，不洗滞后。
+func shadowLagEvidence(eligible bool, eligAt, deletedAt int64, projWinner bool, computedAt int64) (lagNew, lagGone bool) {
+	if computedAt <= 0 {
+		return false, false
+	}
+	if eligible {
+		return eligAt > computedAt && !projWinner, false
+	}
+	goneAt := deletedAt
+	if eligAt > goneAt {
+		goneAt = eligAt
+	}
+	return false, goneAt > computedAt
 }
 
 // classifyShadowDiff 给一条已确认的序列差异分类。keys 是
-// 差异位两侧 id 的 dedup_key（查投影表成员行）。保守口径：
-// 条数不同、任一差异位两侧键不同/缺失/为空，一律
-// true_diff——只有每个差异位都实证同组才算 same_key_flip，
-// 不让一处翻转掩盖后面的真差异。
-func classifyShadowDiff(liveIDs, projIDs []int64, keys map[int64]string) string {
-	if len(liveIDs) != len(projIDs) {
+// 差异位两侧 id 的 dedup_key（查投影表成员行），lagNew/
+// lagGone 是证据层（shadowLagEvidence）对差集 id 的判定。
+// 保守口径：只有单一滞后形态且每条差异都有实证才归滞后
+// 类——同组翻转须每个差异位实证同组，滞后新增/消失须差集
+// 剔除后两序列逐字一致且差集每条有证据；混合形态、顺序
+// 错、证据缺一条，一律 true_diff，不让滞后掩盖真差异。
+func classifyShadowDiff(liveIDs, projIDs []int64, keys map[int64]string, lagNew, lagGone map[int64]bool) string {
+	liveOnly, projOnly, ok := shadowSetDiff(liveIDs, projIDs)
+	if !ok {
 		return "true_diff"
 	}
-	for i := range liveIDs {
-		if liveIDs[i] == projIDs[i] {
-			continue
+	if len(liveIDs) == len(projIDs) {
+		// 等长先判同组代表翻转：每个差异位两侧实证同组。
+		flip := true
+		for i := range liveIDs {
+			if liveIDs[i] == projIDs[i] {
+				continue
+			}
+			lk, lok := keys[liveIDs[i]]
+			pk, pok := keys[projIDs[i]]
+			if !lok || !pok || lk == "" || lk != pk {
+				flip = false
+				break
+			}
 		}
-		lk, lok := keys[liveIDs[i]]
-		pk, pok := keys[projIDs[i]]
-		if !lok || !pok || lk == "" || lk != pk {
-			return "true_diff"
+		if flip {
+			return "same_key_flip"
 		}
 	}
-	return "same_key_flip"
+	switch {
+	case len(projOnly) == 0:
+		if !shadowSeqEqual(shadowWithout(liveIDs, liveOnly), projIDs) {
+			return "true_diff"
+		}
+		for _, id := range liveOnly {
+			if !lagNew[id] {
+				return "true_diff"
+			}
+		}
+		return "lag_new"
+	case len(liveOnly) == 0:
+		if !shadowSeqEqual(liveIDs, shadowWithout(projIDs, projOnly)) {
+			return "true_diff"
+		}
+		for _, id := range projOnly {
+			if !lagGone[id] {
+				return "true_diff"
+			}
+		}
+		return "lag_gone"
+	default:
+		return "true_diff"
+	}
+}
+
+// shadowSetDiff 求两序列的差集（保序）。任一序列有重复 id
+// 时 ok=false（代表序列本应无重复，重复即形态异常）。
+func shadowSetDiff(liveIDs, projIDs []int64) (liveOnly, projOnly []int64, ok bool) {
+	liveSet := make(map[int64]bool, len(liveIDs))
+	for _, id := range liveIDs {
+		if liveSet[id] {
+			return nil, nil, false
+		}
+		liveSet[id] = true
+	}
+	projSet := make(map[int64]bool, len(projIDs))
+	for _, id := range projIDs {
+		if projSet[id] {
+			return nil, nil, false
+		}
+		projSet[id] = true
+	}
+	for _, id := range liveIDs {
+		if !projSet[id] {
+			liveOnly = append(liveOnly, id)
+		}
+	}
+	for _, id := range projIDs {
+		if !liveSet[id] {
+			projOnly = append(projOnly, id)
+		}
+	}
+	return liveOnly, projOnly, true
+}
+
+func shadowWithout(ids, drop []int64) []int64 {
+	dropSet := make(map[int64]bool, len(drop))
+	for _, id := range drop {
+		dropSet[id] = true
+	}
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !dropSet[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func shadowSeqEqual(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// shadowDiffIDSample 取差集前 n 条 id 供日志定位；无差集
+// （纯位置差异）时取差异位两侧 id。
+func shadowDiffIDSample(liveIDs, projIDs []int64, n int) (liveSample, projSample []int64) {
+	liveOnly, projOnly, ok := shadowSetDiff(liveIDs, projIDs)
+	if ok && (len(liveOnly) > 0 || len(projOnly) > 0) {
+		if len(liveOnly) > n {
+			liveOnly = liveOnly[:n]
+		}
+		if len(projOnly) > n {
+			projOnly = projOnly[:n]
+		}
+		return liveOnly, projOnly
+	}
+	m := len(liveIDs)
+	if len(projIDs) < m {
+		m = len(projIDs)
+	}
+	for i := 0; i < m && len(liveSample) < n; i++ {
+		if liveIDs[i] != projIDs[i] {
+			liveSample = append(liveSample, liveIDs[i])
+			projSample = append(projSample, projIDs[i])
+		}
+	}
+	return liveSample, projSample
 }
 
 // shadowMovieSeries 同步跑一次对拍（门控＋复算＋比对）。
@@ -228,6 +379,9 @@ func (s *Server) shadowMovieSeries(ctx context.Context, p msShadowParams) msShad
 		return res
 	}
 	for libID, st := range states {
+		if st.computedAt.After(res.ProjComputedAt) {
+			res.ProjComputedAt = st.computedAt
+		}
 		if !s.projLibs[libID] {
 			res.Gate = "whitelist"
 			return res
@@ -340,49 +494,106 @@ func (s *Server) shadowMovieSeries(ctx context.Context, p msShadowParams) msShad
 		}
 	}
 	if !res.Match {
-		res.DiffClass = s.shadowDiffClass(ctx, p.liveIDs, projIDs)
+		res.DiffLiveIDs, res.DiffProjIDs = shadowDiffIDSample(p.liveIDs, projIDs, 8)
+		res.DiffClass = s.shadowDiffClass(ctx, p, projIDs, res.ProjComputedAt)
 	}
 	return res
 }
 
-// shadowDiffClass 只在已差异时多查一次差异位两侧 id 的
-// dedup_key 做分类，正常路径零开销。条数不同直接
-// true_diff 不查库；差异位过多（>512）同样直接 true_diff
-// （大面积错位不可能是滞后翻转，也免得一条病态样本把
-// 查询撑大）；查键失败保守记 true_diff。
-func (s *Server) shadowDiffClass(ctx context.Context, liveIDs, projIDs []int64) string {
-	if len(liveIDs) != len(projIDs) {
+// shadowDiffClass 只在已差异时查分类证据（投影成员行键与
+// 赢家标记、差集条目的资格/删除时刻），正常路径零开销。
+// 差异规模过大（差集+差异位 >512）直接 true_diff（大面积
+// 错位不可能是快照滞后，也免得病态样本撑大查询）；任一
+// 证据查询失败保守记 true_diff。时刻列均为 naive 墙钟，
+// pgx 解码为 UTC 位置、墙钟数字不变，直接取 Unix 秒比对
+// 与 nowWall 同口径。
+func (s *Server) shadowDiffClass(ctx context.Context, p msShadowParams, projIDs []int64, computedAt time.Time) string {
+	liveIDs := p.liveIDs
+	liveOnly, projOnly, ok := shadowSetDiff(liveIDs, projIDs)
+	if !ok {
 		return "true_diff"
 	}
 	var diffIDs []int64
-	for i := range liveIDs {
-		if liveIDs[i] != projIDs[i] {
-			diffIDs = append(diffIDs, liveIDs[i], projIDs[i])
-			if len(diffIDs) > 1024 {
-				return "true_diff"
+	if len(liveOnly) == 0 && len(projOnly) == 0 {
+		for i := range liveIDs {
+			if liveIDs[i] != projIDs[i] {
+				diffIDs = append(diffIDs, liveIDs[i], projIDs[i])
 			}
 		}
+	} else {
+		diffIDs = append(diffIDs, liveOnly...)
+		diffIDs = append(diffIDs, projOnly...)
 	}
+	if len(diffIDs) > 1024 {
+		return "true_diff"
+	}
+	keys := map[int64]string{}
+	projWinner := map[int64]bool{}
 	rows, err := s.store.pool.Query(ctx,
-		`SELECT item_id, dedup_key FROM emby_movie_series_sort_projection
-		 WHERE item_id = ANY($1)`, diffIDs)
+		`SELECT item_id, dedup_key, has_identity, is_winner
+		 FROM emby_movie_series_sort_projection WHERE item_id = ANY($1)`, diffIDs)
 	if err != nil {
 		return "true_diff"
 	}
-	defer rows.Close()
-	keys := map[int64]string{}
 	for rows.Next() {
 		var id int64
 		var key string
-		if err := rows.Scan(&id, &key); err != nil {
+		var hasIdentity, isWinner bool
+		if err := rows.Scan(&id, &key, &hasIdentity, &isWinner); err != nil {
+			rows.Close()
 			return "true_diff"
 		}
 		keys[id] = key
+		projWinner[id] = hasIdentity && isWinner
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return "true_diff"
 	}
-	return classifyShadowDiff(liveIDs, projIDs, keys)
+	lagNew := map[int64]bool{}
+	lagGone := map[int64]bool{}
+	if len(liveOnly)+len(projOnly) > 0 {
+		// 差集条目当刻资格与时刻证据。条目行已不存在（硬删）
+		// 无时刻可证，不入判定表，分类层保守归 true_diff。
+		irows, err := s.store.pool.Query(ctx,
+			`SELECT id, COALESCE(has_identity, false), is_hidden,
+			        merged_into_id, deleted_at, last_scraped_at, date_modified
+			 FROM emby_items WHERE id = ANY($1)`, diffIDs)
+		if err != nil {
+			return "true_diff"
+		}
+		for irows.Next() {
+			var id int64
+			var hasIdentity, isHidden bool
+			var mergedInto *int64
+			var deletedAt, lastScrapedAt, dateModified *time.Time
+			if err := irows.Scan(&id, &hasIdentity, &isHidden,
+				&mergedInto, &deletedAt, &lastScrapedAt, &dateModified); err != nil {
+				irows.Close()
+				return "true_diff"
+			}
+			eligible := deletedAt == nil && !isHidden && mergedInto == nil &&
+				(hasIdentity || !p.shelfEffective)
+			var eligAt, goneAt int64
+			for _, ts := range []*time.Time{lastScrapedAt, dateModified} {
+				if ts != nil && ts.Unix() > eligAt {
+					eligAt = ts.Unix()
+				}
+			}
+			if deletedAt != nil {
+				goneAt = deletedAt.Unix()
+			}
+			newOK, goneOK := shadowLagEvidence(eligible, eligAt, goneAt,
+				projWinner[id], computedAt.Unix())
+			lagNew[id] = newOK
+			lagGone[id] = goneOK
+		}
+		irows.Close()
+		if err := irows.Err(); err != nil {
+			return "true_diff"
+		}
+	}
+	return classifyShadowDiff(liveIDs, projIDs, keys, lagNew, lagGone)
 }
 
 // movieSeriesProjectionIDs 按投影表复算 C 家族代表 id 全序列：
@@ -515,6 +726,16 @@ func (s *Server) logShadowResult(ctx context.Context, rid, variant string, res m
 	if res.DiffClass != "" {
 		args = append(args, "diff_class", res.DiffClass)
 	}
+	if !res.ProjComputedAt.IsZero() {
+		args = append(args, "proj_computed_at",
+			res.ProjComputedAt.Format("2006-01-02T15:04:05"))
+	}
+	if len(res.DiffLiveIDs) > 0 {
+		args = append(args, "diff_live_ids", shadowJoinIDs(res.DiffLiveIDs))
+	}
+	if len(res.DiffProjIDs) > 0 {
+		args = append(args, "diff_proj_ids", shadowJoinIDs(res.DiffProjIDs))
+	}
 	if rid != "" {
 		args = append(args, "request_id", rid)
 	}
@@ -524,6 +745,14 @@ func (s *Server) logShadowResult(ctx context.Context, rid, variant string, res m
 		s.log.Info("items projection shadow", args...)
 	}
 	s.recordShadowStats(ctx, variant, res)
+}
+
+func shadowJoinIDs(ids []int64) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(parts, ",")
 }
 
 // msShadowPureInterval 是合成 pure 对拍的最小间隔。生产
@@ -619,7 +848,7 @@ func (s *Server) livePureMovieSeriesIDs(ctx context.Context) ([]int64, error) {
 
 // recordShadowStats 把对拍结论聚合落库（variant×gate×match
 // 一行计数＋首末时刻＋最近一次规模/首差下标）。容器日志随
-// 发版重建清空，C2 判据（24h＋≥1000 采样＋0 差异）不能只
+// 发版重建清空，C2 判据（24h＋≥1000 采样＋true_diff=0＋滞后类占比 ≤1%）不能只
 // 靠日志攒——2026-12-15 查数时 step98→110 多次重建把 27
 // 小时样本抹到只剩当前容器 15 分钟 10 条，故落库持久化。
 // 失败只记日志，绝不影响主链路（本函数本就在异步 goroutine）。
