@@ -19,7 +19,9 @@ import (
 // （见 maybeSyntheticPureShadow），
 // 与 live 序列逐字比对，只记结构化日志（"items projection
 // shadow"），响应恒为 live 结果。C2 读路径切换以对拍数据
-// （采样量、差异数、门控原因分布）为据。
+// 为据，判据（2026-12-22 用户亲批）：累计 ≥1000 条、跨度
+// ≥24 小时、true_diff=0、same_key_flip 占比 ≤1%（分类见
+// msShadowResult.DiffClass）。
 //
 // 投影存全部成员行（见 itemproj/movieseries.go）：近 C 变体
 // 先过滤后去重，复算 SQL 与 live 同序——先按形态过滤成员行
@@ -125,7 +127,36 @@ type msShadowResult struct {
 	FirstDiff int
 	LiveID    int64
 	ProjID    int64
+	// DiffClass 是 match=false 时的差异分类（2026-12-22
+	// 用户亲批口径）：same_key_flip = 条数相同且每个差异位
+	// 两侧都是同一 dedup_key 的不同代表（投影快照滞后窗口
+	// 内选主标记翻转、重建后自愈，C2 判据设容忍占比）；
+	// true_diff = 其余一切（缺片/多片/顺序错/异组/键缺失，
+	// 零容忍）。Match 或 Gate 非空时为空。
+	DiffClass string
 	Ms        int64
+}
+
+// classifyShadowDiff 给一条已确认的序列差异分类。keys 是
+// 差异位两侧 id 的 dedup_key（查投影表成员行）。保守口径：
+// 条数不同、任一差异位两侧键不同/缺失/为空，一律
+// true_diff——只有每个差异位都实证同组才算 same_key_flip，
+// 不让一处翻转掩盖后面的真差异。
+func classifyShadowDiff(liveIDs, projIDs []int64, keys map[int64]string) string {
+	if len(liveIDs) != len(projIDs) {
+		return "true_diff"
+	}
+	for i := range liveIDs {
+		if liveIDs[i] == projIDs[i] {
+			continue
+		}
+		lk, lok := keys[liveIDs[i]]
+		pk, pok := keys[projIDs[i]]
+		if !lok || !pok || lk == "" || lk != pk {
+			return "true_diff"
+		}
+	}
+	return "same_key_flip"
 }
 
 // shadowMovieSeries 同步跑一次对拍（门控＋复算＋比对）。
@@ -295,10 +326,10 @@ func (s *Server) shadowMovieSeries(ctx context.Context, p msShadowParams) msShad
 			res.FirstDiff = i
 			res.LiveID = p.liveIDs[i]
 			res.ProjID = projIDs[i]
-			return res
+			break
 		}
 	}
-	if len(p.liveIDs) != len(projIDs) {
+	if res.Match && len(p.liveIDs) != len(projIDs) {
 		res.Match = false
 		res.FirstDiff = n
 		if n < len(p.liveIDs) {
@@ -308,7 +339,50 @@ func (s *Server) shadowMovieSeries(ctx context.Context, p msShadowParams) msShad
 			res.ProjID = projIDs[n]
 		}
 	}
+	if !res.Match {
+		res.DiffClass = s.shadowDiffClass(ctx, p.liveIDs, projIDs)
+	}
 	return res
+}
+
+// shadowDiffClass 只在已差异时多查一次差异位两侧 id 的
+// dedup_key 做分类，正常路径零开销。条数不同直接
+// true_diff 不查库；差异位过多（>512）同样直接 true_diff
+// （大面积错位不可能是滞后翻转，也免得一条病态样本把
+// 查询撑大）；查键失败保守记 true_diff。
+func (s *Server) shadowDiffClass(ctx context.Context, liveIDs, projIDs []int64) string {
+	if len(liveIDs) != len(projIDs) {
+		return "true_diff"
+	}
+	var diffIDs []int64
+	for i := range liveIDs {
+		if liveIDs[i] != projIDs[i] {
+			diffIDs = append(diffIDs, liveIDs[i], projIDs[i])
+			if len(diffIDs) > 1024 {
+				return "true_diff"
+			}
+		}
+	}
+	rows, err := s.store.pool.Query(ctx,
+		`SELECT item_id, dedup_key FROM emby_movie_series_sort_projection
+		 WHERE item_id = ANY($1)`, diffIDs)
+	if err != nil {
+		return "true_diff"
+	}
+	defer rows.Close()
+	keys := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return "true_diff"
+		}
+		keys[id] = key
+	}
+	if err := rows.Err(); err != nil {
+		return "true_diff"
+	}
+	return classifyShadowDiff(liveIDs, projIDs, keys)
 }
 
 // movieSeriesProjectionIDs 按投影表复算 C 家族代表 id 全序列：
@@ -437,6 +511,9 @@ func (s *Server) logShadowResult(ctx context.Context, rid, variant string, res m
 			"first_diff", res.FirstDiff,
 			"live_id", strconv.FormatInt(res.LiveID, 10),
 			"proj_id", strconv.FormatInt(res.ProjID, 10))
+	}
+	if res.DiffClass != "" {
+		args = append(args, "diff_class", res.DiffClass)
 	}
 	if rid != "" {
 		args = append(args, "request_id", rid)
