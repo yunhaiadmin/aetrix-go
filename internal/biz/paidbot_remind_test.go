@@ -384,7 +384,7 @@ func TestPaidRemindRunPhotoFailureFallsBack(t *testing.T) {
 	}
 }
 
-// ---- 全渠道失败 → 撤回提醒记录，下轮可重试 ----
+// ---- 全渠道失败 → 撤回正式记录＋留退避标记，退避过后可重试 ----
 
 func TestPaidRemindRunAllFailRetractsAndRetries(t *testing.T) {
 	pool := paidRemindPool(t)
@@ -399,17 +399,28 @@ func TestPaidRemindRunAllFailRetractsAndRetries(t *testing.T) {
 	if reminded != 0 {
 		t.Errorf("全渠道失败 reminded = %d, want 0 (out=%v)", reminded, out)
 	}
-	if got := paidRemindCount(t, pool, `SELECT count(*) FROM subscription_reminders`); got != 0 {
-		t.Errorf("全渠道失败后 subscription_reminders = %d, want 0（已撤回）", got)
+	if got := paidRemindCount(t, pool,
+		`SELECT count(*) FROM subscription_reminders WHERE kind NOT LIKE '%\_failed'`); got != 0 {
+		t.Errorf("全渠道失败后正式提醒记录 = %d, want 0（已撤回）", got)
 	}
-	// 修好 Telegram 再跑：下轮可重试并发出。
+	// 退避窗内修好 Telegram 也不立即重试（防拉黑用户每小时打扰）。
 	cap.failMethods = nil
+	_, reminded, _ = s.runExpiryReminders(ctx, false)
+	if reminded != 0 {
+		t.Fatalf("退避窗内 reminded = %d, want 0", reminded)
+	}
+	// 退避标记老化过 24h 后重试并发出。
+	if _, err := pool.Exec(ctx,
+		`UPDATE subscription_reminders SET sent_at = sent_at - interval '25 hours'
+		 WHERE kind LIKE '%\_failed'`); err != nil {
+		t.Fatalf("age marker: %v", err)
+	}
 	_, reminded, _ = s.runExpiryReminders(ctx, false)
 	if reminded != 1 {
 		t.Fatalf("重试轮 reminded = %d, want 1", reminded)
 	}
 	if got := paidRemindCount(t, pool, `SELECT count(*) FROM subscription_reminders`); got != 1 {
-		t.Errorf("重试轮 subscription_reminders = %d, want 1", got)
+		t.Errorf("重试轮 subscription_reminders = %d, want 1（标记已清）", got)
 	}
 	if got := cap.photoCount(); got != 2 {
 		t.Errorf("sendPhoto 尝试 = %d, want 2（失败轮 1 次＋重试轮 1 次）", got)
@@ -491,5 +502,95 @@ func TestPaidRemindRunBotDisabledFallsBackToNotifyText(t *testing.T) {
 	texts := cap.messageTexts()
 	if len(texts) != 1 || !strings.HasPrefix(texts[0], "*⏳ 会员还有 2 天到期*") {
 		t.Errorf("总开关关时应走原有 notify 文字路径，methods=%v texts=%v", cap.methods(), texts)
+	}
+}
+
+// ---- 全渠道失败（bot 被拉黑 403）→ 24h 退避，不许每小时重试 ----
+// 现场 2026-12-23：1 名已绑 TG 用户拉黑 bot，expired 提醒每小时
+// 失败重试（图+文两次 API 调用）、失败计数从不进日志，无限循环。
+
+func TestPaidRemindRunAllFailBacksOff24h(t *testing.T) {
+	pool := paidRemindPool(t)
+	ctx := context.Background()
+	cap := &paidRemindCapture{failMethods: map[string]bool{"sendPhoto": true, "sendMessage": true}}
+	s := paidRemindServer(t, pool, cap)
+	paidRemindSetCfg(t, pool, "telegram_bot_token", "TESTTOKEN_SENTINEL_123")
+	paidRemindSetCfg(t, pool, "site_url", "https://www.aetrix.love")
+	paidRemindSeedUser(t, pool, 1, 930701, "夏夜", nil)
+	paidRemindSeedSub(t, pool, 1, 1, time.Now().AddDate(0, 0, -1)) // expired
+	out, _, expiredNotified := s.runExpiryReminders(ctx, false)
+	if expiredNotified != 0 {
+		t.Fatalf("全渠道失败 expiredNotified = %d, want 0", expiredNotified)
+	}
+	if v, _ := out.Get("failed"); v != int64(1) {
+		t.Errorf("summary failed = %v, want 1", v)
+	}
+	// 失败不占正式去重记录，但要留退避标记。
+	if got := paidRemindCount(t, pool,
+		`SELECT count(*) FROM subscription_reminders WHERE kind = 'expired'`); got != 0 {
+		t.Errorf("失败后 expired 记录 = %d, want 0", got)
+	}
+	if got := paidRemindCount(t, pool,
+		`SELECT count(*) FROM subscription_reminders WHERE kind = 'expired_failed'`); got != 1 {
+		t.Errorf("失败后 expired_failed 退避标记 = %d, want 1", got)
+	}
+	// 退避窗内再跑：零 TG 调用，计入 skipped_backoff。
+	before := len(cap.methods())
+	out2, _, _ := s.runExpiryReminders(ctx, false)
+	if got := len(cap.methods()); got != before {
+		t.Errorf("退避窗内新增 TG 调用 %d 次，methods=%v（不许每小时重试）",
+			got-before, cap.methods())
+	}
+	if v, _ := out2.Get("skipped_backoff"); v != int64(1) {
+		t.Errorf("summary skipped_backoff = %v, want 1", v)
+	}
+	// 退避标记老化过 24h 且 TG 恢复：重试并发出，标记清掉。
+	if _, err := pool.Exec(ctx,
+		`UPDATE subscription_reminders SET sent_at = sent_at - interval '25 hours'
+		 WHERE kind = 'expired_failed'`); err != nil {
+		t.Fatalf("age marker: %v", err)
+	}
+	cap.failMethods = nil
+	_, _, expiredNotified = s.runExpiryReminders(ctx, false)
+	if expiredNotified != 1 {
+		t.Fatalf("退避过期后 expiredNotified = %d, want 1", expiredNotified)
+	}
+	if got := paidRemindCount(t, pool,
+		`SELECT count(*) FROM subscription_reminders WHERE kind = 'expired'`); got != 1 {
+		t.Errorf("重试成功后 expired 记录 = %d, want 1", got)
+	}
+	if got := paidRemindCount(t, pool,
+		`SELECT count(*) FROM subscription_reminders WHERE kind LIKE '%\_failed'`); got != 0 {
+		t.Errorf("重试成功后退避标记残留 = %d, want 0", got)
+	}
+}
+
+// ---- 未绑 TG → 跳过必须带原因计数（不许静默漏发） ----
+// 现场 2026-12-23：3 名未绑 TG 用户 1d/expired 被静默跳过，
+// summary 只有笼统 skipped，事后无法区分按设计不发与真漏发。
+
+func TestPaidRemindRunUnboundCountsSkipReason(t *testing.T) {
+	pool := paidRemindPool(t)
+	ctx := context.Background()
+	cap := &paidRemindCapture{}
+	s := paidRemindServer(t, pool, cap)
+	paidRemindSetCfg(t, pool, "telegram_bot_token", "TESTTOKEN_SENTINEL_123")
+	paidRemindSetCfg(t, pool, "site_url", "https://www.aetrix.love")
+	// telegram_id = 0 在种子里写 0；改成 NULL 模拟未绑定。
+	paidRemindSeedUser(t, pool, 1, 0, "夏夜", nil)
+	if _, err := pool.Exec(ctx,
+		`UPDATE web_users SET telegram_id = NULL WHERE id = 1`); err != nil {
+		t.Fatalf("unbind: %v", err)
+	}
+	paidRemindSeedSub(t, pool, 1, 1, time.Now().AddDate(0, 0, -1)) // expired
+	out, _, expiredNotified := s.runExpiryReminders(ctx, false)
+	if expiredNotified != 0 {
+		t.Fatalf("未绑 TG expiredNotified = %d, want 0", expiredNotified)
+	}
+	if v, _ := out.Get("skipped_no_channel"); v != int64(1) {
+		t.Errorf("summary skipped_no_channel = %v, want 1（跳过须带原因）", v)
+	}
+	if got := len(cap.methods()); got != 0 {
+		t.Errorf("未绑 TG 时 TG 调用 = %d, want 0", got)
 	}
 }
