@@ -850,17 +850,30 @@ func (s *Server) collectDueCounts(ctx context.Context, now time.Time, thresholds
 		return 0, 0, err
 	}
 	sent := map[int64]map[string]bool{}
+	failedAt := map[int64]map[string]time.Time{}
 	sentRows, err := s.pool.Query(ctx,
-		`SELECT subscription_id, kind FROM subscription_reminders`)
+		`SELECT subscription_id, kind, sent_at FROM subscription_reminders`)
 	if err != nil {
 		return 0, 0, err
 	}
 	for sentRows.Next() {
 		var sid int64
 		var kind string
-		if err := sentRows.Scan(&sid, &kind); err != nil {
+		var sentAt *time.Time
+		if err := sentRows.Scan(&sid, &kind, &sentAt); err != nil {
 			sentRows.Close()
 			return 0, 0, err
+		}
+		// 失败退避标记（kind+"_failed"）不是已发记录，与
+		// collectDueItems 同口径：窗内不计 pending。
+		if base, ok := strings.CutSuffix(kind, "_failed"); ok {
+			if sentAt != nil {
+				if failedAt[sid] == nil {
+					failedAt[sid] = map[string]time.Time{}
+				}
+				failedAt[sid][base] = *sentAt
+			}
+			continue
 		}
 		if sent[sid] == nil {
 			sent[sid] = map[string]bool{}
@@ -870,6 +883,10 @@ func (s *Server) collectDueCounts(ctx context.Context, now time.Time, thresholds
 	sentRows.Close()
 	if err := sentRows.Err(); err != nil {
 		return 0, 0, err
+	}
+	inBackoff := func(sid int64, kind string) bool {
+		at, ok := failedAt[sid][kind]
+		return ok && now.Sub(at) < reminderFailBackoff
 	}
 	asc := append([]int64{}, thresholds...)
 	sort.Slice(asc, func(i, j int) bool { return asc[i] < asc[j] })
@@ -888,7 +905,7 @@ func (s *Server) collectDueCounts(ctx context.Context, now time.Time, thresholds
 		secondsLeft := sb.end.Sub(now).Seconds()
 		kinds := sent[sb.id]
 		if secondsLeft <= 0 {
-			if !kinds["expired"] {
+			if !kinds["expired"] && !inBackoff(sb.id, "expired") {
 				nExpired++
 			}
 			continue
@@ -905,8 +922,11 @@ func (s *Server) collectDueCounts(ctx context.Context, now time.Time, thresholds
 				break
 			}
 		}
-		if tightest != nil && !kinds[strconv.FormatInt(*tightest, 10)+"d"] {
-			nRemind++
+		if tightest != nil {
+			kind := strconv.FormatInt(*tightest, 10) + "d"
+			if !kinds[kind] && !inBackoff(sb.id, kind) {
+				nRemind++
+			}
 		}
 	}
 	return nRemind, nExpired, nil
@@ -926,7 +946,7 @@ func (s *Server) hAdminExpiryReminders(w http.ResponseWriter, r *http.Request, _
 	thresholds := s.reminderThresholds(ctx)
 	var pendingReminders, pendingExpired int64
 	if enabled {
-		nr, ne, err := s.collectDueCounts(ctx, time.Now(), thresholds)
+		nr, ne, err := s.collectDueCounts(ctx, shanghaiNowNaive(), thresholds)
 		if err != nil {
 			writeInternalError(w, "admin_expiry_reminders_collect_due_counts_failed")
 			return
@@ -935,12 +955,14 @@ func (s *Server) hAdminExpiryReminders(w http.ResponseWriter, r *http.Request, _
 	}
 	var totalSent int64
 	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM subscription_reminders`).Scan(&totalSent); err != nil {
+		`SELECT count(*) FROM subscription_reminders
+		 WHERE kind NOT LIKE '%\_failed'`).Scan(&totalSent); err != nil {
 		writeInternalError(w, "admin_expiry_reminders_count_subscription_reminders_failed")
 		return
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, user_id, kind, sent_at FROM subscription_reminders
+		 WHERE kind NOT LIKE '%\_failed'
 		 ORDER BY sent_at DESC LIMIT 10`)
 	if err != nil {
 		writeInternalError(w, "admin_expiry_reminders_query_subscription_reminders_failed")

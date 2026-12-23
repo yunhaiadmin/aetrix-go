@@ -65,43 +65,64 @@ type dueItem struct {
 	daysLeft       int64
 }
 
+// reminderFailBackoff 是发送全渠道失败后的重试退避窗。现场
+// 2026-12-23：用户拉黑 bot 后 expired 提醒每小时失败重试（图+文
+// 两次 API 调用）无限循环。失败留 kind+"_failed" 退避标记
+// （subscription_reminders，sent_at 记失败时刻），窗内不再 due；
+// 过窗重试，成功清标记；续费清全部提醒记录时一并清掉。
+const reminderFailBackoff = 24 * time.Hour
+
+func reminderFailedKind(kind string) string { return kind + "_failed" }
+
 // collectDueItems 对齐 reminders.collect_due（全量扫描版，
-// 结果与键集分页版一致）。
+// 结果与键集分页版一致）。suppressedBackoff 是本轮被失败退避
+// 压住的 due 数（供 summary 带原因计数，不静默）。
 func (s *Server) collectDueItems(ctx context.Context, now time.Time,
-	thresholds []int64) (reminders, expired []dueItem, err error) {
+	thresholds []int64) (reminders, expired []dueItem, suppressedBackoff int64, err error) {
 	realmNames := s.realmNamesAll(ctx)
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+subCols+` FROM user_subscriptions
 		 WHERE status = 'active' AND end_date IS NOT NULL
 		 ORDER BY id ASC`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	subs := []*subRow{}
 	for rows.Next() {
 		sb, err := scanSub(rows)
 		if err != nil {
 			rows.Close()
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		subs = append(subs, sb)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	sent := map[int64]map[string]bool{}
+	failedAt := map[int64]map[string]time.Time{}
 	sentRows, err := s.pool.Query(ctx,
-		`SELECT subscription_id, kind FROM subscription_reminders`)
+		`SELECT subscription_id, kind, sent_at FROM subscription_reminders`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	for sentRows.Next() {
 		var sid int64
 		var kind string
-		if err := sentRows.Scan(&sid, &kind); err != nil {
+		var sentAt *time.Time
+		if err := sentRows.Scan(&sid, &kind, &sentAt); err != nil {
 			sentRows.Close()
-			return nil, nil, err
+			return nil, nil, 0, err
+		}
+		if base, ok := strings.CutSuffix(kind, "_failed"); ok {
+			if sentAt != nil {
+				if failedAt[sid] == nil {
+					failedAt[sid] = map[string]time.Time{}
+				}
+				failedAt[sid][base] = *sentAt
+			}
+			continue
 		}
 		if sent[sid] == nil {
 			sent[sid] = map[string]bool{}
@@ -110,7 +131,11 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 	}
 	sentRows.Close()
 	if err := sentRows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
+	}
+	inBackoff := func(sid int64, kind string) bool {
+		at, ok := failedAt[sid][kind]
+		return ok && now.Sub(at) < reminderFailBackoff
 	}
 	live := map[string]map[int64]bool{}
 	keyOf := func(uid int64, realm *int64) string {
@@ -123,14 +148,14 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 		`SELECT id, user_id, realm_id FROM user_subscriptions
 		 WHERE status = 'active' AND end_date > $1`, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	for liveRows.Next() {
 		var id, uid int64
 		var realm *int64
 		if err := liveRows.Scan(&id, &uid, &realm); err != nil {
 			liveRows.Close()
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		k := keyOf(uid, realm)
 		if live[k] == nil {
@@ -140,7 +165,7 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 	}
 	liveRows.Close()
 	if err := liveRows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	planIDs := []int64{}
 	seenPlan := map[int64]bool{}
@@ -156,14 +181,14 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 			`SELECT id, name FROM subscription_plans WHERE id = ANY($1)`,
 			planIDs)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		for prows.Next() {
 			var id int64
 			var name *string
 			if err := prows.Scan(&id, &name); err != nil {
 				prows.Close()
-				return nil, nil, err
+				return nil, nil, 0, err
 			}
 			if name != nil {
 				planNames[id] = *name
@@ -171,7 +196,7 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 		}
 		prows.Close()
 		if err := prows.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	var maxThreshold int64
@@ -215,6 +240,10 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 		kinds := sent[sb.ID]
 		if secondsLeft <= 0 {
 			if !kinds["expired"] {
+				if inBackoff(sb.ID, "expired") {
+					suppressedBackoff++
+					continue
+				}
 				info.kind = "expired"
 				info.daysLeft = 0
 				expired = append(expired, info)
@@ -234,12 +263,17 @@ func (s *Server) collectDueItems(ctx context.Context, now time.Time,
 			}
 		}
 		if tightest != nil && !kinds[strconv.FormatInt(*tightest, 10)+"d"] {
-			info.kind = strconv.FormatInt(*tightest, 10) + "d"
+			kind := strconv.FormatInt(*tightest, 10) + "d"
+			if inBackoff(sb.ID, kind) {
+				suppressedBackoff++
+				continue
+			}
+			info.kind = kind
 			info.daysLeft = daysLeft
 			reminders = append(reminders, info)
 		}
 	}
-	return reminders, expired, nil
+	return reminders, expired, suppressedBackoff, nil
 }
 
 func (s *Server) reminderText(ctx context.Context, item dueItem) (string, string) {
@@ -288,6 +322,20 @@ func (s *Server) retractReminder(ctx context.Context, subscriptionID int64, kind
 		 WHERE subscription_id = $1 AND kind = $2`, subscriptionID, kind)
 }
 
+// markReminderFailed 全渠道发送失败后留退避标记（upsert 刷新
+// 失败时刻）；正式去重记录已由 retractReminder 撤回，提醒本身
+// 不算发出。标记不进管理端已发计数/最近列表（查询侧过滤）。
+func (s *Server) markReminderFailed(ctx context.Context, item dueItem) {
+	_, _ = s.pool.Exec(ctx,
+		`INSERT INTO subscription_reminders
+		 (subscription_id, user_id, realm_id, kind, sent_at)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (subscription_id, kind)
+		 DO UPDATE SET sent_at = EXCLUDED.sent_at`,
+		item.subscriptionID, item.userID, item.realmID,
+		reminderFailedKind(item.kind), shanghaiNowNaive())
+}
+
 // runExpiryReminders 对齐 reminders.run_expiry_reminders。
 // 返回 summary 对象与 (reminded, expiredNotified) 供审计判定。
 func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, int64, int64) {
@@ -300,17 +348,20 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 	out.Set("reminded", int64(0))
 	out.Set("expired_notified", int64(0))
 	out.Set("skipped", int64(0))
+	out.Set("skipped_no_channel", int64(0))
+	out.Set("skipped_backoff", int64(0))
 	out.Set("failed", int64(0))
 	out.Set("due", []any{})
 	if !enabled {
 		return out, 0, 0
 	}
 	thresholds := s.reminderThresholds(ctx)
-	reminders, expired, err := s.collectDueItems(ctx, now, thresholds)
+	reminders, expired, suppressedBackoff, err := s.collectDueItems(ctx, now, thresholds)
 	if err != nil {
 		s.log.Warn("到期提醒收集失败", "error", err)
 		return out, 0, 0
 	}
+	out.Set("skipped_backoff", suppressedBackoff)
 	th := []any{}
 	for _, t := range thresholds {
 		th = append(th, t)
@@ -330,13 +381,14 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 	if dryRun {
 		return out, 0, 0
 	}
-	var reminded, expiredNotified, skipped, failed int64
+	var reminded, expiredNotified, skipped, skippedNoChannel, failed int64
 	for _, item := range all {
 		isExpired := item.kind == "expired"
 		// 站内信 in_app 通道已退役（2026-12-19）：tg_notify_expiry 关时
 		// 已无可用触达渠道，直接跳过（不占去重记录、不计 failed）。
 		if !s.tgAllowedExpiry(ctx, item.userID) {
 			skipped++
+			skippedNoChannel++
 			continue
 		}
 		if !s.recordReminder(ctx, item) {
@@ -371,9 +423,11 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 		}
 		if !anyOK {
 			s.retractReminder(ctx, item.subscriptionID, item.kind)
+			s.markReminderFailed(ctx, item)
 			failed++
 			continue
 		}
+		s.retractReminder(ctx, item.subscriptionID, reminderFailedKind(item.kind))
 		if isExpired {
 			expiredNotified++
 		} else {
@@ -383,7 +437,17 @@ func (s *Server) runExpiryReminders(ctx context.Context, dryRun bool) (*PyObj, i
 	out.Set("reminded", reminded)
 	out.Set("expired_notified", expiredNotified)
 	out.Set("skipped", skipped)
+	out.Set("skipped_no_channel", skippedNoChannel)
 	out.Set("failed", failed)
+	if skipped > 0 || failed > 0 || suppressedBackoff > 0 {
+		// 跳过/失败必须可见：2026-12-23 现场 3 人未绑 TG 静默跳过、
+		// 1 人拉黑 bot 每小时失败重试，summary 计数从不进日志，
+		// 事后无法区分按设计不发与真漏发。只记计数不记人。
+		s.log.Info("到期提醒跳过/失败汇总",
+			"skipped_no_channel", skippedNoChannel,
+			"skipped_backoff", suppressedBackoff,
+			"failed", failed)
+	}
 	return out, reminded, expiredNotified
 }
 
@@ -395,7 +459,7 @@ func (s *Server) reminderStatusObj(ctx context.Context) (*PyObj, error) {
 	thresholds := s.reminderThresholds(ctx)
 	var pendingReminders, pendingExpired int64
 	if enabled {
-		reminders, expired, err := s.collectDueItems(ctx, now, thresholds)
+		reminders, expired, _, err := s.collectDueItems(ctx, now, thresholds)
 		if err != nil {
 			return nil, err
 		}
@@ -404,11 +468,13 @@ func (s *Server) reminderStatusObj(ctx context.Context) (*PyObj, error) {
 	}
 	var totalSent int64
 	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM subscription_reminders`).Scan(&totalSent); err != nil {
+		`SELECT count(*) FROM subscription_reminders
+		 WHERE kind NOT LIKE '%\_failed'`).Scan(&totalSent); err != nil {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, user_id, kind, sent_at FROM subscription_reminders
+		 WHERE kind NOT LIKE '%\_failed'
 		 ORDER BY sent_at DESC LIMIT 10`)
 	if err != nil {
 		return nil, err
