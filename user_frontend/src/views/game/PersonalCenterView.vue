@@ -20,6 +20,10 @@
         <RouterLink class="ov-expired__btn" to="/game/account/subscribe">立即续费</RouterLink>
       </section>
 
+      <!-- 跨年活动中心入口胶囊（2026-12-25）：只读后端真实 promo 态（活动开启且窗口内才渲染），
+           不塞顶栏、不抢主 CTA；组件自身丢空时页面不占位 -->
+      <EventsEntryCapsule class="ov-ev-entry" />
+
       <!-- 页头大标题已删（2026-11-15 照友站 t90 帧）：友站概览顶栏下直接是
            会员卡、没有「概览」大标题，本页 H1 一并摘除（仅本页） -->
       <!-- 桌面端概览新布局（2026-12-08 批 B 第 9 项，照参考站桌面账户页）：
@@ -403,9 +407,12 @@ import { imageAuthUrl, ticksToSeconds } from '@/api/emby'
 import { subAccountsApi, type SubAccountManagement } from '@/api/subAccounts'
 import { walletApi, type WalletInfo } from '@/api/wallet'
 import {
-  deviceApi, inviteApi, paymentApi,
+  deviceApi, inviteApi,
   type MyDevice, type MyDevicesResponse,
 } from '@/api/economy'
+import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
+import { useEventsPromo } from '@/composables/useEventsPromo'
+import { resolvePromo } from '@/utils/eventsPromo'
 import { useUserStore } from '@/stores/user'
 import { useSubscriptionStore } from '@/stores/subscription'
 import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLinks'
@@ -465,6 +472,7 @@ const expiredDateText = computed(() => {
   return expiredSub.value.end_date.slice(0, 10).replace(/-/g, '.')
 })
 const promoReturnDays = ref(0)
+const eventsPromo = useEventsPromo()
 const expiredBannerTitle = computed(() => {
   if (!isExpired.value || !expiredSub.value) return ''
   const d = expiredSub.value.end_date.slice(0, 10)
@@ -731,8 +739,10 @@ async function loadOverview() {
     accountCard.value = await embyApi.getAccountCard()
   } catch { /* 账号卡失败不阻断页面 */ }
   try {
-    const pls = await paymentApi.plans(0)
-    if (pls.promo?.active) promoReturnDays.value = pls.promo.return_bonus_days
+    // 与活动中心 / 入口胶囊共享同一份 promo 态（同一次请求，不重复打接口）
+    await eventsPromo.load()
+    const st = resolvePromo(eventsPromo.promo.value, Date.now())
+    promoReturnDays.value = st.active ? st.returnDays : 0
   } catch { /* 活动态拉不到不显示活动文案 */ }
 }
 
@@ -773,6 +783,16 @@ onMounted(() => {
   /* 顶部安全区已由统一顶栏（App.vue AxTopBar）垫付，这里只留常规间距 */
   padding: 14px 20px 150px;
   box-sizing: border-box;
+}
+/* 跨年活动入口胶囊（EventsEntryCapsule）：只占自己那行，活动未开启时根节点不渲染、不留白 */
+.ov-inner > .ov-ev-entry {
+  display: inline-flex;
+  margin: 0 0 14px;
+}
+@media (max-width: 768px) {
+  .ov-inner > .ov-ev-entry {
+    margin-bottom: 12px;
+  }
 }
 /* 已到期提醒横幅（2026-12-21，照友站概览）：暖琥珀玻璃卡＋通栏彩虹描边胶囊 */
 .ov-expired {
