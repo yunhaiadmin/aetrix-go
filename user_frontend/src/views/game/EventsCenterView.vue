@@ -296,7 +296,7 @@
                   <dl class="ev-ticket__rows">
                     <div class="ev-ticket__row">
                       <dt>邀请好友</dt>
-                      <dd>好友充值按规则返利，可生成试用邀请码</dd>
+                      <dd>{{ inviteRuleShort }}</dd>
                     </div>
                     <div class="ev-ticket__row">
                       <dt>兑换码 / 充值</dt>
@@ -321,10 +321,11 @@
                 <h3 class="ev-card__title">邀请好友</h3>
                 <p class="ev-card__value">{{ invitedCount > 0 ? `已邀请 ${invitedCount} 位好友` : '邀好友，享返利' }}</p>
                 <p class="ev-card__desc">
-                  <template v-if="inviteInfo?.welfare?.enabled && inviteInfo.welfare.days > 0">
-                    好友通过你的邀请链接注册并充值后，返利自动计入余额；也可以生成试用邀请码，送好友 {{ inviteInfo.welfare.days }} 天试用。
+                  <template v-if="rebatePercent > 0">
+                    好友通过你的邀请链接注册并充值后，返利自动计入余额。<template v-if="welfareDays > 0">也可以生成试用邀请码，送好友 {{ welfareDays }} 天试用。</template>
                   </template>
-                  <template v-else>好友通过你的邀请链接注册并充值后，返利自动计入余额。</template>
+                  <template v-else-if="welfareDays > 0">可以生成试用邀请码，送好友 {{ welfareDays }} 天试用。</template>
+                  <template v-else>邀请返利当前未开启，去邀请页查看最新规则。</template>
                 </p>
                 <p v-if="inviteCode" class="ev-card__meta">
                   邀请码 <b class="ev-mono">{{ inviteCode }}</b>
@@ -634,6 +635,21 @@ const inviteLink = computed(() =>
   inviteCode.value ? `${window.location.origin}/login?invite=${inviteCode.value}` : '',
 )
 const invitedCount = computed(() => inviteInfo.value?.invited_count ?? 0)
+/** 真实返利比例 / 福利试用天数（常驻态文案按真实配置决定，不写死） */
+const rebatePercent = computed(() => {
+  const p = inviteInfo.value?.config?.rebate?.percent
+  return typeof p === 'number' && p > 0 ? p : 0
+})
+const welfareDays = computed(() => {
+  const w = inviteInfo.value?.welfare
+  return w?.enabled && typeof w.days === 'number' && w.days > 0 ? w.days : 0
+})
+const inviteRuleShort = computed(() => {
+  const parts: string[] = []
+  if (rebatePercent.value > 0) parts.push('好友充值按规则返利至余额')
+  if (welfareDays.value > 0) parts.push('可生成试用邀请码')
+  return parts.length ? parts.join('，') : '前往邀请页查看当前规则'
+})
 const totalRebate = computed(
   () =>
     Number(inviteInfo.value?.rebate_totals?.credited || 0) +
