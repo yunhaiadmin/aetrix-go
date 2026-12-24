@@ -403,7 +403,7 @@ import { imageAuthUrl, ticksToSeconds } from '@/api/emby'
 import { subAccountsApi, type SubAccountManagement } from '@/api/subAccounts'
 import { walletApi, type WalletInfo } from '@/api/wallet'
 import {
-  deviceApi, inviteApi,
+  deviceApi, inviteApi, paymentApi,
   type MyDevice, type MyDevicesResponse,
 } from '@/api/economy'
 import { useUserStore } from '@/stores/user'
@@ -464,10 +464,17 @@ const expiredDateText = computed(() => {
   if (!isExpired.value || !expiredSub.value) return ''
   return expiredSub.value.end_date.slice(0, 10).replace(/-/g, '.')
 })
+const promoReturnDays = ref(0)
 const expiredBannerTitle = computed(() => {
   if (!isExpired.value || !expiredSub.value) return ''
   const d = expiredSub.value.end_date.slice(0, 10)
-  return `会员已于 ${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日到期`
+  const base = `会员已于 ${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日到期`
+  // 跨年活动：到期 30 天内续费送天（后端 promo 态驱动，期外不显示）
+  const endMs = new Date(expiredSub.value.end_date.replace(' ', 'T')).getTime()
+  if (promoReturnDays.value > 0 && Date.now() - endMs <= 30 * 86400_000) {
+    return `${base} · 跨年活动续费送 ${promoReturnDays.value} 天`
+  }
+  return base
 })
 
 /** 使用说明外链（后台可配，未配不渲染；与「我的」页同源） */
@@ -723,6 +730,10 @@ async function loadOverview() {
   try {
     accountCard.value = await embyApi.getAccountCard()
   } catch { /* 账号卡失败不阻断页面 */ }
+  try {
+    const pls = await paymentApi.plans(0)
+    if (pls.promo?.active) promoReturnDays.value = pls.promo.return_bonus_days
+  } catch { /* 活动态拉不到不显示活动文案 */ }
 }
 
 onMounted(() => {

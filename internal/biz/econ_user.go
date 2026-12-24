@@ -374,6 +374,15 @@ func (s *Server) hEconPaymentPlans(w http.ResponseWriter, r *http.Request, _ map
 	}
 	out.Set("enabled", purchaseEnabled)
 	out.Set("wallet_purchase_enabled", walletEnabled)
+	// 跨年年卡季活动态（购买页/概览横幅文案数据源）。
+	pcfg := s.promoConfig(ctx, s.pool)
+	promoObj := newPyObj()
+	promoObj.Set("active", promoActive(pcfg, shanghaiNowNaive()))
+	promoObj.Set("annual_bonus_days", pcfg.Annual)
+	promoObj.Set("return_bonus_days", pcfg.Return)
+	promoObj.Set("invite_bonus_days", pcfg.Invite)
+	promoObj.Set("end", pcfg.End)
+	out.Set("promo", promoObj)
 	out.Set("realm_id", intPtrOrNil(scopeID))
 	out.Set("device_limit", s.deviceLimit(ctx, s.pool))
 	var scopeVal int64

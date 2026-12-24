@@ -115,6 +115,10 @@ type Server struct {
 	topupBonusColsMu sync.Mutex
 	topupBonusColsOK bool
 
+	// promoColsOK/Mu：跨年活动列与发放表懒建状态（ensurePromoColumns）。
+	promoColsMu sync.Mutex
+	promoColsOK bool
+
 	// 批 12b 可观测性：慢查询 tracer（cmd 装配注入，metrics
 	// 读计数）与告警求值引擎进程内状态。
 	dbTracer   *dbtrace.Tracer
@@ -276,6 +280,10 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	// 2026-12-11 充值赠金：订单赠金快照列幂等建回（同上尽力口径）。
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
 		s.log.Warn("biz topup bonus columns ensure failed", "error", err)
+	}
+	// 2026-12-24 跨年年卡季：活动列与发放记录表幂等建回。
+	if err := s.ensurePromoColumns(ctx); err != nil {
+		s.log.Warn("biz promo columns ensure failed", "error", err)
 	}
 	// 2026-12-12 杜比参数全链：流表杜比/色彩列幂等建回
 	// （biz 侧 scan 写这些列；同上尽力口径）。

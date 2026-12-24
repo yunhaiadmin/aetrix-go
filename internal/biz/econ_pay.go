@@ -381,16 +381,42 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 			return nil, err
 		}
 	}
-	sub, err := s.grantSubscription(ctx, tx, order.UserID, plan, grantDays, plan.RealmID)
+	// 跨年年卡季：年卡 +60 / 回归 +15 不叠加取高，赠送天数
+	// 并入本次发放并落订单标记。列未建回（ensure 未成功）时
+	// 整段跳过，履约口径与活动前一致。
+	promoCfgNow := s.promoConfig(ctx, tx)
+	promoBonus, promoSource := int64(0), ""
+	if s.promoColsOK && promoActive(promoCfgNow, now) {
+		elig, used, perr := s.promoReturnState(ctx, tx, order.UserID, now, promoCfgNow)
+		if perr != nil {
+			s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+				"order_id", order.OrderID, "user_id", order.UserID,
+				"stage", "promo_return_state", "error", perr)
+			return nil, perr
+		}
+		promoBonus, promoSource = promoBonusDecision(promoCfgNow, now, grantDays, elig, used)
+	}
+	sub, err := s.grantSubscription(ctx, tx, order.UserID, plan, grantDays+promoBonus, plan.RealmID)
 	if err != nil {
 		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
 			"order_id", order.OrderID, "user_id", order.UserID,
 			"stage", "grant_subscription", "error", err)
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE subscription_orders SET subscription_id = $2, days_granted = $3 WHERE id = $1`,
-		order.ID, sub.ID, grantDays); err != nil {
+	linkSQL := `UPDATE subscription_orders SET subscription_id = $2, days_granted = $3 WHERE id = $1`
+	linkArgs := []any{order.ID, sub.ID, grantDays}
+	if s.promoColsOK {
+		linkSQL = `UPDATE subscription_orders
+			SET subscription_id = $2, days_granted = $3,
+			    promo_bonus_days = $4, promo_source = $5
+			WHERE id = $1`
+		var srcPtr *string
+		if promoSource != "" {
+			srcPtr = &promoSource
+		}
+		linkArgs = append(linkArgs, promoBonus, srcPtr)
+	}
+	if _, err := tx.Exec(ctx, linkSQL, linkArgs...); err != nil {
 		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
 			"order_id", order.OrderID, "user_id", order.UserID,
 			"stage", "link_subscription", "error", err)
@@ -403,11 +429,16 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 	if sub.EndDate != nil {
 		endText = sub.EndDate.Format("2006-01-02")
 	}
+	successText := fmt.Sprintf("「%s」已开通，到期时间 %s。", plan.Name, endText)
+	if promoBonus > 0 {
+		successText = fmt.Sprintf("「%s」已开通，跨年活动赠送 %d 天已包含在内，到期时间 %s。",
+			plan.Name, promoBonus, endText)
+	}
 	pending = append(pending, pendingNotify{
 		EventType: notify.EventSubscriptionSuccess,
 		UserID:    order.UserID,
 		Title:     "🎉 订阅购买成功",
-		Content:   fmt.Sprintf("「%s」已开通，到期时间 %s。", plan.Name, endText),
+		Content:   successText,
 		RelatedID: &sub.ID,
 	})
 	// 邀请返利：保存点隔离，失败给付款人 partial 通知。
@@ -441,6 +472,21 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 				Content: fmt.Sprintf("好友付费 $%s，返利 $%s 已存入你的钱包余额。",
 					decMoney2(order.Amount), decMoney2(accrual.RebateAmount)),
 			})
+		}
+	}
+	// 跨年活动邀请奖励：保存点隔离，失败不拖垮履约。
+	if s.promoColsOK && promoActive(promoCfgNow, now) {
+		if _, err := tx.Exec(ctx, `SAVEPOINT sp_fulfill_promo_invite`); err != nil {
+			return nil, err
+		}
+		invitePending, ierr := s.promoInviteBonus(ctx, tx, order, sub, promoCfgNow, now)
+		if ierr != nil {
+			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_fulfill_promo_invite`)
+			s.paymentLog(ctx, slog.LevelError, "跨年活动邀请奖励失败",
+				"order_id", order.OrderID, "user_id", order.UserID, "error", ierr)
+		} else {
+			_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT sp_fulfill_promo_invite`)
+			pending = append(pending, invitePending...)
 		}
 	}
 	if err := s.couponConsume(ctx, tx, order.CouponUsageID); err != nil {
