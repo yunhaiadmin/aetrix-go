@@ -170,7 +170,7 @@
               @click="months = cap.months"
             >{{ cap.label }}</button>
           </div>
-          <p class="sub-dur__hint">年付按 11 个月计价，等于送 1 个月</p>
+          <p class="sub-dur__hint">年付按 11 个月计价，等于送 1 个月<template v-if="promo?.active">；跨年活动期年卡再送 {{ promo.annual_bonus_days }} 天</template></p>
         </section>
 
         <!-- 优惠码（照友站 f036 页内形态）：接现有 coupon 试算口，与下单同一套口径 -->
@@ -383,7 +383,7 @@ import {
   couponApi,
   paymentApi,
   type CouponQuote,
-  type SubscriptionPlan,
+  type SubscriptionPlan, type PromoInfo,
 } from '@/api/economy'
 import { formatBytes } from '@/api/traffic'
 import { walletApi, newWalletKey, type WalletTopupInfo } from '@/api/wallet'
@@ -398,6 +398,7 @@ const { resolved: themeResolved } = useTheme()
 const loading = ref(true)
 const loadError = ref(false)
 const plans = ref<SubscriptionPlan[]>([])
+const promo = ref<PromoInfo | null>(null)
 const plansEnabled = ref(true)
 const walletEnabled = ref(false)
 const deviceLimit = ref(0)
@@ -768,6 +769,7 @@ async function loadAll() {
   ])
   if (pls.status === 'fulfilled') {
     plans.value = pls.value.plans || []
+    promo.value = pls.value.promo ?? null
     plansEnabled.value = pls.value.enabled !== false
     walletEnabled.value = pls.value.wallet_purchase_enabled === true
     deviceLimit.value = pls.value.device_limit ?? 0

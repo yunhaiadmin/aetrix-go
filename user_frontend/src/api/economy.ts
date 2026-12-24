@@ -319,11 +319,19 @@ export const couponApi = {
 
 // ==================== 支付 ====================
 
+export interface PromoInfo {
+  active: boolean
+  annual_bonus_days: number
+  return_bonus_days: number
+  invite_bonus_days: number
+  end: string
+}
+
 export const paymentApi = {
   methods: () => api.get<never, PaymentMethod[]>('/api/user/economy/payment/methods'),
   // realmId 传 0 = 拉全部服套餐（后端按 realm 分组下发 realm_name）；不传只回当前服
   plans: (realmId?: number) =>
-    api.get<never, { enabled: boolean; wallet_purchase_enabled?: boolean; plans: SubscriptionPlan[]; device_limit?: number; download_allowed?: boolean }>(
+    api.get<never, { enabled: boolean; wallet_purchase_enabled?: boolean; plans: SubscriptionPlan[]; device_limit?: number; download_allowed?: boolean; promo?: PromoInfo }>(
       '/api/user/economy/payment/plans',
       realmId != null ? { params: { realm_id: realmId } } : undefined,
     ),

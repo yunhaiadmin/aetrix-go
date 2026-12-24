@@ -2431,9 +2431,13 @@ func (s *Server) hAdminEconomyOrders(w http.ResponseWriter, r *http.Request, _ m
 			return
 		}
 		args = append(args, fetch)
+		promoCols := "0::bigint, NULL::text"
+		if s.promoColsOK {
+			promoCols = "o.promo_bonus_days, o.promo_source"
+		}
 		rows, err := s.pool.Query(ctx,
 			`SELECT o.order_id, o.item_name, o.user_id, o.amount::text,
-			        o.status, o.payment_method, o.created_at, o.paid_at
+			        o.status, o.payment_method, o.created_at, o.paid_at, `+promoCols+`
 			 FROM subscription_orders o`+where+`
 			 ORDER BY o.created_at DESC NULLS LAST LIMIT $`+strconv.Itoa(len(args)),
 			args...)
@@ -2443,21 +2447,23 @@ func (s *Server) hAdminEconomyOrders(w http.ResponseWriter, r *http.Request, _ m
 		}
 		defer rows.Close()
 		type ordT struct {
-			orderID string
-			item    *string
-			userID  int64
-			amount  string
-			status  *string
-			method  *string
-			created *time.Time
-			paid    *time.Time
+			orderID   string
+			item      *string
+			userID    int64
+			amount    string
+			status    *string
+			method    *string
+			created   *time.Time
+			paid      *time.Time
+			promoDays int64
+			promoSrc  *string
 		}
 		var ords []ordT
 		var userIDs []int64
 		for rows.Next() {
 			var o ordT
 			if err := rows.Scan(&o.orderID, &o.item, &o.userID, &o.amount,
-				&o.status, &o.method, &o.created, &o.paid); err != nil {
+				&o.status, &o.method, &o.created, &o.paid, &o.promoDays, &o.promoSrc); err != nil {
 				writeInternalError(w, "admin_economy_orders_scan_subscription_orders_failed")
 				return
 			}
@@ -2491,6 +2497,8 @@ func (s *Server) hAdminEconomyOrders(w http.ResponseWriter, r *http.Request, _ m
 			item.Set("payment_method", strPtrOrNil(o.method))
 			item.Set("created_at", pyISOPtr(o.created))
 			item.Set("paid_at", pyISOPtr(o.paid))
+			item.Set("promo_bonus_days", o.promoDays)
+			item.Set("promo_source", strPtrOrNil(o.promoSrc))
 			items = append(items, item)
 		}
 		// Python 侧按 created_at ISO 串 desc 稳定排序后切片。
@@ -2512,5 +2520,32 @@ func (s *Server) hAdminEconomyOrders(w http.ResponseWriter, r *http.Request, _ m
 	out := newPyObj()
 	out.Set("total", total)
 	out.Set("orders", items)
+	// 跨年活动计数（管理端可见）：按来源订单数/赠送天数＋邀请发放数。
+	if s.promoColsOK {
+		summary := newPyObj()
+		srows, serr := s.pool.Query(ctx,
+			`SELECT promo_source, count(*), COALESCE(sum(promo_bonus_days),0)
+			 FROM subscription_orders
+			 WHERE promo_source IS NOT NULL AND status = 'paid'
+			 GROUP BY promo_source`)
+		if serr == nil {
+			for srows.Next() {
+				var src string
+				var cnt, days int64
+				if err := srows.Scan(&src, &cnt, &days); err == nil {
+					entry := newPyObj()
+					entry.Set("orders", cnt)
+					entry.Set("bonus_days", days)
+					summary.Set(src, entry)
+				}
+			}
+			srows.Close()
+		}
+		var inviteGrants int64
+		_ = s.pool.QueryRow(ctx,
+			`SELECT count(*) FROM promo_grants WHERE kind = 'invite'`).Scan(&inviteGrants)
+		summary.Set("invite_grants", inviteGrants)
+		out.Set("promo_summary", summary)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
