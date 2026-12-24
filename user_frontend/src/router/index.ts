@@ -154,6 +154,16 @@ const router = createRouter({
             component: () => import('@/views/game/AccountSettingsView.vue'),
             meta: { title: '账号设置', requiresAuth: true },
           },
+          // 活动中心（2026-12-25 跨年年卡季）：/user/events 不在 /game 前缀下，
+          // App.vue 的账号区口径同步纳入（统一顶栏子页返回头＋玻璃底坞）。
+          // 页面数据全读真实接口（promo 态 / 套餐目录 / 我的订阅 / 邀请 / 钱包），
+          // 活动未开启或窗口外自动切「常驻福利中心」。
+          {
+            path: '/user/events',
+            name: 'user-events',
+            component: () => import('@/views/game/EventsCenterView.vue'),
+            meta: { title: '活动中心', requiresAuth: true },
+          },
           // 订阅服务：按 参考站 订阅逻辑重做的购买页（深色 app 单列流＋吸底结算条）
           {
             path: '/game/account/subscribe',

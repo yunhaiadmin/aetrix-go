@@ -23,6 +23,7 @@ import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import PlayerSchemeSheet from '@/components/panel/PlayerSchemeSheet.vue'
 import AxPullRefresh from '@/components/ax/AxPullRefresh.vue'
+import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
 import { embyApi, type HomeSection, type PortalResumeItem } from '@/api'
 import {
   embyApi as embyProtocol,
@@ -858,6 +859,10 @@ onActivated(() => {
         <button type="button" class="sl-retry" @click="retryHero">重试</button>
       </div>
 
+      <!-- 跨年活动入口胶囊（2026-12-25）：内容流里的一颗窄胶囊，不进顶栏、不抢主推；
+           只读后端真实 promo 态，活动未开启 / 窗口外组件不渲染，:empty 不留空 -->
+      <div class="sl-events"><EventsEntryCapsule /></div>
+
       <!-- 继续观看：16:9 卡约 340×191、圆角 12、无进度条（存档第 3 节）；
            录屏补充：标题带总数、卡面右上垃圾桶（隐藏）、进度文字行 -->
       <section v-if="resumeItems.length" class="sl-continue">
@@ -1064,6 +1069,19 @@ onActivated(() => {
 /* 内容不做整块入场淡入：0.45s 的半透明中间帧会被看成封面重影
    （2026-11-13 录屏逐帧实证），数据到手直接出、不做淡入。
    契约 scripts/check_no_ghost_entrance.py 守住，不许加回。 */
+.sl-events {
+  display: flex;
+  padding: 10px clamp(16px, 5vw, 96px) 0;
+}
+.sl-events:empty {
+  display: none;
+}
+/* 无 Hero 时胶囊成为首子节点：手机端让开右上悬浮胶囊（安全区＋64px） */
+@media (max-width: 767px) {
+  .sl-content > .sl-events:first-child {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
+  }
+}
 .sl-continue {
   margin-top: 8px;
 }

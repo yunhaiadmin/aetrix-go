@@ -73,7 +73,7 @@ const showChrome = computed(
    形态属账号区：视图自带 AxAccountLayout，若按非账号区再叠全局顶栏与
    PanelTabbar 就是三层壳（2026-11-15 用户真机亲指），故一并算账号区。 */
 const isAccountArea = computed(
-  () => route.path.startsWith('/game') || route.path === '/wallet',
+  () => route.path.startsWith('/game') || route.path === '/wallet' || route.path === '/user/events',
 )
 const isSubscribePage = computed(() => route.name === 'game-account-subscribe')
 
@@ -122,7 +122,9 @@ const accountBarTitle = computed(() =>
         ? '账号安全'
         : route.name === 'wallet'
           ? '钱包'
-          : '',
+          : route.name === 'user-events'
+            ? '活动中心'
+            : '',
 )
 /* 子页返回头（2026-11-18 邀请页对齐友站）：邀请页手机端顶栏出
    「‹ 邀请好友」返回头（AxTopBar 子页模式），页内原返回行随之摘除；
@@ -135,9 +137,11 @@ const accountBarTitle = computed(() =>
 const accountBarBackTo = computed(() =>
   route.name === 'wallet'
     ? '/game/account'
-    : route.name === 'game-account-invite' || route.name === 'game-account-settings'
-      ? '/game/account/menu'
-      : '',
+    : route.name === 'user-events'
+      ? '/game/account'
+      : route.name === 'game-account-invite' || route.name === 'game-account-settings'
+        ? '/game/account/menu'
+        : '',
 )
 
 /**
