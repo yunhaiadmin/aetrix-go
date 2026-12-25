@@ -1721,7 +1721,7 @@ html[data-theme='light'] .ev-page {
   --paper-card: #ffffff;
   --gold: #9a6520;
 }
-html[data-theme='light'] html[data-theme='light'] .ev-hero {
+html[data-theme='light'] .ev-hero {
   border-color: #e8e1d5;
   background: linear-gradient(155deg, #fffdf9 0%, #f8f3ea 52%, #f2ede4 100%);
   box-shadow: var(--ax-shadow-card-l);
@@ -2023,6 +2023,8 @@ html[data-theme='light'] .ev-retry {
   .ev-card__chip--live i,
   .ev-cta--prism,
   .ev-cta--prism::before,
-  .ev-pill--prism,
+  .ev-pill--prism {
+    animation: none;
   }
+}
 </style>
