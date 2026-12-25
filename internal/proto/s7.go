@@ -59,6 +59,10 @@ type s7Fields struct {
 	// s7_stream_ratelimit.go）。中继 Range 分片不经过它。
 	stream302 *stream302Limiter
 
+	// usercontentProbe 是 mount_direct 下发 Drive usercontent 直链前的
+	// 轻探测 + 有界正负缓存（防盲跳登录墙无限转圈；见 s7_drive_probe.go）。
+	usercontentProbe *driveUsercontentProbe
+
 	streamPol struct {
 		mu   sync.Mutex
 		at   time.Time
@@ -88,6 +92,7 @@ func (s *Server) initS7Fields() {
 		resolveCache:       &s7ResolveCache{entries: map[resolveCacheKey]resolveCacheEntry{}},
 		statCache:          &mountServingStatCache{entries: map[string]mountServingStatEntry{}},
 		rangeLimiter:       newRangeLimiter(),
+		usercontentProbe:   newDriveUsercontentProbe(),
 		paceMem:            newPaceMemoryStore(),
 		playEvents:         make(chan playStartEvent, 2048),
 		playLast:           map[string]time.Time{},

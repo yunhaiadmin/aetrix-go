@@ -448,6 +448,10 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if vs.fast302OK {
+		// drive_direct（driveSwitchOn）路径走的是存在性校验与换线状态机，
+		// 不共用 mount_direct 的 usercontent 轻探测（见 s7_drive_probe.go
+		// 文件头「边界」）；线上 drive_direct_play_enabled=false 时挂载
+		// 条目不会走到这里。
 		if vs.redirect302(driveUsercontentDownloadURL(vs.playFID)) {
 			vs.noteStart("direct_302", variantDriveDirect, "ok", "", vs.fast302SegStart)
 		} else {
@@ -502,7 +506,13 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 			wantDirect := s.mountDirectPlayEnabled(ctx) &&
 				(vs.requestedVariant == variantMountDirect || vs.requestedVariant == "")
 			if wantDirect {
-				if redirectURL := mountDirectRedirectURL(target, vs.fid); redirectURL != "" {
+				// 目标是 Drive usercontent 公网直链时，302 前先经轻探测
+				// （正负缓存 + singleflight）确认该 fid 真能免登录拉流：
+				// 未公开/登录墙/HTML 拦截页回落下面的挂载中继出字节，
+				// 不再盲跳把客户端送进 Google 登录页无限转圈（见
+				// s7_drive_probe.go）。
+				if redirectURL := mountDirectRedirectURL(target, vs.fid); redirectURL != "" &&
+					vs.mountDirectProbeAllows(redirectURL) {
 					vs.redirect302(redirectURL)
 					return
 				}
