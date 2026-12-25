@@ -64,6 +64,16 @@ const (
 	driveProbeTransientTTL = 30 * time.Second
 	// driveProbeMaxEntries 是缓存条数上限（有界内存，防无界增长）。
 	driveProbeMaxEntries = 4096
+	// driveProbeMaxConcurrent 是全局并发探测上限。探测在 302 限流
+	// （redirect302）之前执行，枚举不同 fid 的请求可绕过 302 桶；
+	// 没有全局上限时冷条目洪峰会把无界并发探测打向 Google，反招
+	// 出口限流（429 后全体回落中继）。打满时新 fid 不探测、直接
+	// transient 回落中继且不写缓存，风暴过后下个请求可重探。
+	driveProbeMaxConcurrent = 16
+	// driveProbe429Cooldown：上游对探测回 429 后，全局暂停新探测的
+	// 时长（期间新 fid 直接 transient 回落中继、不打上游），避免在
+	// 已被限流时继续打探测加重限流。
+	driveProbe429Cooldown = 30 * time.Second
 
 	driveUsercontentHost = "drive.usercontent.google.com"
 )
@@ -98,9 +108,12 @@ type driveUsercontentProbe struct {
 	maxEntries int
 
 	sf      singleflight.Group
+	sem     chan struct{}
 	mu      sync.Mutex
 	entries map[string]*list.Element
 	order   *list.List
+	// cooldownUntil 是 429 全局冷却截止（mu 保护，零值=无冷却）。
+	cooldownUntil time.Time
 }
 
 // newDriveUsercontentProbe 构造进程共享的探测器：独立 http.Transport
@@ -157,6 +170,7 @@ func newDriveUsercontentProbeWith(client *http.Client, urlFor func(string) strin
 		negative:   driveProbeNegativeTTL,
 		transient:  driveProbeTransientTTL,
 		maxEntries: driveProbeMaxEntries,
+		sem:        make(chan struct{}, driveProbeMaxConcurrent),
 		entries:    map[string]*list.Element{},
 		order:      list.New(),
 	}
@@ -206,7 +220,28 @@ func (p *driveUsercontentProbe) Check(ctx context.Context, fid string,
 		if res, ok := p.cacheGet(fid, p.now()); ok {
 			return res, nil
 		}
+		// 429 全局冷却：上游已对探测出口限流，冷却期内不打新探测，
+		// 直接 transient 回落中继且不写缓存。
+		p.mu.Lock()
+		cooling := p.now().Before(p.cooldownUntil)
+		p.mu.Unlock()
+		if cooling {
+			return driveProbeResult{Reason: "probe_cooldown", Transient: true}, nil
+		}
+		// 全局并发上限：打满不排队（排队等于把起播拖进探测队列），
+		// 直接 transient 回落中继且不写缓存。
+		select {
+		case p.sem <- struct{}{}:
+			defer func() { <-p.sem }()
+		default:
+			return driveProbeResult{Reason: "probe_busy", Transient: true}, nil
+		}
 		res := p.probe(ctx, fid)
+		if res.Status == http.StatusTooManyRequests {
+			p.mu.Lock()
+			p.cooldownUntil = p.now().Add(driveProbe429Cooldown)
+			p.mu.Unlock()
+		}
 		p.cacheSet(fid, res, p.now().Add(p.ttlFor(res)))
 		if onFresh != nil {
 			onFresh(res)

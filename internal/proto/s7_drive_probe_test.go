@@ -418,3 +418,80 @@ func TestMountDirectProbeAllowsLogsWarnOnceWithoutFullURL(t *testing.T) {
 		t.Fatal("未装配探测器的 Server 应保持放行")
 	}
 }
+
+// TestMountDirectProbeConcurrencyCap 钉死探测全局并发上限：探测在 302
+// 限流之前执行，枚举不同 fid 可绕过限流；并发探测打满上限后，新 fid
+// 不再打上游、直接 transient 回落中继且不写缓存（风暴过后可重探）。
+func TestMountDirectProbeConcurrencyCap(t *testing.T) {
+	clk := newProbeTestClock()
+	release := make(chan struct{})
+	p, hits := newTestUsercontentProbe(t, clk, func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("x"))
+	})
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := 0; i < driveProbeMaxConcurrent; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			p.Check(ctx, "fid-block-"+itoa(i), nil)
+		}(i)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for hits.Load() < int64(driveProbeMaxConcurrent) {
+		if time.Now().After(deadline) {
+			t.Fatalf("阻塞探测未打满: hits=%d", hits.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	res := p.Check(ctx, "fid-overflow", nil)
+	if res.Allow || !res.Transient || res.Reason != "probe_busy" {
+		t.Fatalf("并发打满应 transient 回落 probe_busy: %+v", res)
+	}
+	if hits.Load() != int64(driveProbeMaxConcurrent) {
+		t.Fatalf("打满后不应再打上游: hits=%d", hits.Load())
+	}
+	close(release)
+	wg.Wait()
+	// busy 不写缓存：释放后同一 fid 可正常探测放行。
+	res = p.Check(ctx, "fid-overflow", nil)
+	if !res.Allow {
+		t.Fatalf("busy 不应写缓存，释放后应可重探放行: %+v", res)
+	}
+}
+
+// TestMountDirectProbe429GlobalCooldown 钉死 429 全局冷却：上游对探测
+// 出口限流时，30 秒内其他 fid 不再继续打探测（避免风暴加重限流），
+// 直接 transient 回落中继；冷却过后恢复探测。
+func TestMountDirectProbe429GlobalCooldown(t *testing.T) {
+	clk := newProbeTestClock()
+	p, hits := newTestUsercontentProbe(t, clk, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") == "fid-limited" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("x"))
+	})
+	ctx := context.Background()
+	res := p.Check(ctx, "fid-limited", nil)
+	if res.Allow || res.Status != http.StatusTooManyRequests {
+		t.Fatalf("429 应回落: %+v", res)
+	}
+	res = p.Check(ctx, "fid-other", nil)
+	if res.Allow || !res.Transient || res.Reason != "probe_cooldown" {
+		t.Fatalf("429 冷却期内其他 fid 应 transient 回落 probe_cooldown: %+v", res)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("冷却期内不应再打上游: hits=%d", hits.Load())
+	}
+	clk.Advance(31 * time.Second)
+	res = p.Check(ctx, "fid-other", nil)
+	if !res.Allow || hits.Load() != 2 {
+		t.Fatalf("冷却过后应恢复探测: res=%+v hits=%d", res, hits.Load())
+	}
+}
