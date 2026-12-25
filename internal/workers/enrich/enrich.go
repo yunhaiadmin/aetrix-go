@@ -47,6 +47,9 @@ func (r *Runner) startup(ctx context.Context) {
 	// 2026-12-11 TVDB 真查到：tvdb_id 列幂等建回（认领 SELECT
 	// 含 tvdb_id，列未建时认领整轮报错；与 networks 列同口径）。
 	r.env.ensureTvdbIDColumn(ctx)
+	// 2026-12-25 封面补全巡检慢查询修复：ImageBacklogPatrol 的
+	// 部分索引幂等建回（worker 启动时建一次，失败只记日志不挡启动）。
+	r.env.ensureImageBackfillIndex(ctx)
 	if n, err := r.env.RecoverCrashed(ctx); err != nil {
 		r.log.Warn("enrich 启动恢复 crashed 失败", "err", err)
 	} else if n > 0 {

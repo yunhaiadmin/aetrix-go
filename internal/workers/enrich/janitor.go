@@ -414,6 +414,35 @@ func (e *Env) playSignal(ctx context.Context, it *Item) bool {
 	}
 }
 
+// imageBackfillPredicate 是封面补全巡检「图片 URL 有值、本地路径还空」
+// 的筛选条件，ImageBacklogPatrol 的 SELECT 与部分索引谓词共用同一份
+// 字面量：planner 只有在查询 WHERE 能证明蕴含索引 WHERE 时才会选中
+// 部分索引，两处表达式必须逐字一致（大小写、COALESCE 写法都不能变）。
+const imageBackfillPredicate = `deleted_at IS NULL AND merged_into_id IS NULL
+			  AND ((COALESCE(primary_image_url,'') <> '' AND COALESCE(poster_path,'') = '')
+			    OR (COALESCE(backdrop_image_url,'') <> '' AND COALESCE(backdrop_path,'') = ''))`
+
+// imageBackfillIndexDDL 是封面补全巡检的部分索引（只收匹配行；线上
+// 41.8 万行里只剩几十条，巡检从主键倒序全表过滤 1.1–1.4s 慢查询变成
+// 几十条索引项的 Index Only Scan）。存档见 deploy/migrations/
+// 20261225_image_backfill_index.sql，两处须同步。
+const imageBackfillIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_image_backfill
+  ON emby_items (id DESC)
+  WHERE ` + imageBackfillPredicate
+
+// ensureImageBackfillIndex 幂等建封面补全巡检部分索引（worker 启动
+// 时建一次；失败只记日志不挡启动，与其它 ensure 同口径）。
+func (e *Env) ensureImageBackfillIndex(ctx context.Context) {
+	if e.Pool == nil {
+		return
+	}
+	if _, err := dbx.EnsureIndex(ctx, e.Pool, "idx_item_image_backfill", imageBackfillIndexDDL); err != nil {
+		if e.Log != nil {
+			e.Log.Error("image_backfill ensure index 失败", "error", err)
+		}
+	}
+}
+
 // ImageBacklogPatrol 对应 image_backlog_patrol。
 func (e *Env) ImageBacklogPatrol(ctx context.Context) int {
 	if !LocalizeEnabled() || !BackfillEnabled() {
@@ -425,9 +454,7 @@ func (e *Env) ImageBacklogPatrol(ctx context.Context) int {
 	for scanned < scanCap && done < perRound {
 		pgRows, err := e.Pool.Query(ctx, `
 			SELECT id FROM emby_items
-			WHERE deleted_at IS NULL AND merged_into_id IS NULL
-			  AND ((COALESCE(primary_image_url,'') <> '' AND COALESCE(poster_path,'') = '')
-			    OR (COALESCE(backdrop_image_url,'') <> '' AND COALESCE(backdrop_path,'') = ''))
+			WHERE `+imageBackfillPredicate+`
 			  AND ($1 < 0 OR id < $1)
 			ORDER BY id DESC LIMIT $2`, lastID, chunk)
 		if err != nil {
