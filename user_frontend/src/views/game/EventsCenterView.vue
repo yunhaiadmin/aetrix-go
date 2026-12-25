@@ -12,7 +12,6 @@
 
         <!-- 活动态 / 订阅态未落定：只给中性占位，不先渲染任何结论 -->
         <section v-else-if="!ready" class="ev-state" role="status" aria-live="polite">
-          <span class="ev-spinner" aria-hidden="true"></span>
           <p class="ev-state__text">正在读取你的权益…</p>
         </section>
 
@@ -41,7 +40,7 @@
                     再一起看进 <span class="ev-title__prism">{{ yearTo }}</span>。
                   </h1>
                   <p class="ev-sub">
-                    跨年限时开启：年卡直加 <b>{{ promoState.annualDays }}</b> 天，到期 30 天内续费再送
+                    跨年限时开启：年卡直加 <b>{{ promoState.annualDays }}</b> 天，到期 30 天内续费或送
                     <b>{{ promoState.returnDays }}</b> 天，邀好友首次付费双方各得
                     <b>{{ promoState.inviteDays }}</b> 天。
                   </p>
@@ -456,6 +455,10 @@ const showError = computed(() => !loaded.value && loadFailed.value)
 function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
+function expiryAgoText(days: number | null): string {
+  if (days == null || days <= 0) return '今天到期'
+  return `第 ${days} 天`
+}
 function moneyText(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
 }
@@ -540,7 +543,7 @@ const personaCopy = computed<PersonaCopy>(() => {
     return {
       tag: '回归礼遇 · 已解锁',
       title: `欢迎回来，续费多拿 ${r} 天`,
-      line: `你的会员已于 ${p.lastEndLabel} 到期（第 ${p.daysSinceExpiry} 天），到期 30 天内续费任意档，额外加赠 ${r} 天。`,
+      line: `你的会员已于 ${p.lastEndLabel} 到期（${expiryAgoText(p.daysSinceExpiry)}），到期 30 天内续费任意档，额外加赠 ${r} 天。`,
       note: `续年卡更划算：直接加赠 ${a} 天（与回归礼不叠加，取高发放）；回归礼活动期仅 1 次。`,
       cta: '续费享回归礼',
       dateLabel: '',
@@ -552,7 +555,7 @@ const personaCopy = computed<PersonaCopy>(() => {
     return {
       tag: '回归用户',
       title: `年卡直加 ${a} 天，随时重新出发`,
-      line: `你的会员已于 ${p.lastEndLabel} 到期（第 ${p.daysSinceExpiry} 天）。`,
+      line: `你的会员已于 ${p.lastEndLabel} 到期（${expiryAgoText(p.daysSinceExpiry)}）。`,
       note: `回归礼 +${r} 天要求到期后 30 天内续费，已超过窗口暂未满足；年卡 +${a} 天照常可享，邀好友首次付费双方再各得 ${i} 天。`,
       cta: '查看年卡方案',
       dateLabel: '',
@@ -611,7 +614,7 @@ const returnCopy = computed(() => {
   const r = promoState.value.returnDays
   const a = promoState.value.annualDays
   if (p.returnState === 'unlocked') {
-    return `你符合回归条件：会员已于 ${p.lastEndLabel} 到期（第 ${p.daysSinceExpiry} 天），活动期续费任意档额外加赠 ${r} 天。`
+    return `你符合回归条件：会员已于 ${p.lastEndLabel} 到期（${expiryAgoText(p.daysSinceExpiry)}），活动期续费任意档额外加赠 ${r} 天。`
   }
   if (p.returnState === 'used') {
     return '本次活动的回归续费礼已使用，活动期每人仅 1 次；续年卡仍可享年卡加赠。'
@@ -773,17 +776,6 @@ onBeforeUnmount(() => {
 .ev-state__text {
   margin: 0;
   font-size: var(--ax-fs-body);
-}
-.ev-spinner {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.14);
-  border-top-color: var(--gold);
-  animation: ev-spin 0.9s linear infinite;
-}
-@keyframes ev-spin {
-  to { transform: rotate(360deg); }
 }
 .ev-retry {
   display: inline-flex;
@@ -1729,10 +1721,6 @@ html[data-theme='light'] .ev-page {
   --paper-card: #ffffff;
   --gold: #9a6520;
 }
-html[data-theme='light'] .ev-spinner {
-  border-color: rgba(23, 20, 15, 0.12);
-  border-top-color: var(--gold);
-}
 html[data-theme='light'] .ev-hero {
   border-color: #e8e1d5;
   background: linear-gradient(155deg, #fffdf9 0%, #f8f3ea 52%, #f2ede4 100%);
@@ -2035,8 +2023,7 @@ html[data-theme='light'] .ev-retry {
   .ev-card__chip--live i,
   .ev-cta--prism,
   .ev-cta--prism::before,
-  .ev-pill--prism,
-  .ev-spinner {
+  .ev-pill--prism {
     animation: none;
   }
 }
