@@ -11,8 +11,23 @@
  *   才弹——某次调用不想要默认提示，传 `{ silent: true }` 自行兜底。
  */
 import { createHttpClient, type HttpError, type HttpRequestConfig, type HttpResponse } from './http'
-import { ElMessage } from 'element-plus'
 import { toAdminError } from './errorMessage'
+
+type ElMessageFn = typeof import('element-plus/es/components/message/index')['ElMessage']
+
+/**
+ * ElMessage 异步按需加载：它是入口链路（request.ts → 所有 api）唯一用到的 Element Plus
+ * 运行时，静态引入会把 message 及其依赖（ElBadge/ElIcon、@vueuse/core、lodash 等）
+ * 一起带进首屏入口 chunk（登录页被迫下载，实测入口 chunk 123KB → 98KB）。这里改成
+ * 组件子路径的动态 import，只有真正要弹「全局错误提示」时才拉取这个小 chunk，之后
+ * 模块缓存常驻；401 自愈等不弹提示的路径不会多拉任何东西。
+ * 样式不依赖这里：main.ts 已全局引入 `element-plus/es/components/message/style/css`。
+ */
+let messageLoader: Promise<ElMessageFn> | null = null
+function loadElMessage(): Promise<ElMessageFn> {
+  messageLoader ??= import('element-plus/es/components/message/index').then((m) => m.ElMessage)
+  return messageLoader
+}
 
 export const TOKEN_KEY = 'admin_access_token'
 export const ADMIN_KEY = 'admin_info'
@@ -75,7 +90,7 @@ function onResponse(response: HttpResponse): any {
  * 各有明确人话文案（与 user 端 toUserMessage 同口径），英文技术信息不再上屏。
  * 401 自愈逻辑、silent 标记、withResponse 挂载行为保持不变。
  */
-function onError(error: HttpError): Promise<never> {
+async function onError(error: HttpError): Promise<never> {
   const status = error.response?.status
   const cfg = error.config as AdminRequestConfig | undefined
   const silent = cfg?.silent === true
@@ -109,14 +124,14 @@ function onError(error: HttpError): Promise<never> {
     }
 
     // 业务性 401：只提示，不动登录态、不重载
-    if (!silent) ElMessage.error(message)
+    if (!silent) (await loadElMessage()).error(message)
     return Promise.reject(withResponse(new Error(message), error))
   }
 
   // Batch G：全局失败提示的文案统一经 toAdminError 翻译
   const message = toAdminError(error, '请求失败，请稍后重试')
   // 全局失败提示：红色、带具体原因。silent 的调用方自己处理错误展示。
-  if (!silent) ElMessage.error(message)
+  if (!silent) (await loadElMessage()).error(message)
   return Promise.reject(withResponse(new Error(message), error))
 }
 

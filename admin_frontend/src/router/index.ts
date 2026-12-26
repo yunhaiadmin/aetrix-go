@@ -125,7 +125,10 @@ const router = createRouter({
 const CHUNK_RELOAD_KEY = 'admin_chunk_reload_at'
 router.onError((err, to) => {
   const msg = err instanceof Error ? err.message : String(err)
-  const isChunkError = /dynamically imported module|Importing a module script failed|Loading chunk .* failed/i.test(msg)
+  // `Unable to preload CSS for ...`：cssCodeSplit 开启后，懒路由的样式文件 404 由
+  // Vite preload-helper 抛出（main.ts 的 vite:preloadError 监听是主兜底，这里兜住
+  // 监听缺席/节流放行的分支，保证「样式 chunk 失效」与「JS chunk 失效」同等恢复）。
+  const isChunkError = /dynamically imported module|Importing a module script failed|Loading chunk .* failed|Unable to preload CSS/i.test(msg)
   if (!isChunkError) return
   const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
   if (Date.now() - last < 10000) return
