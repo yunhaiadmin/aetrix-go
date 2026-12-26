@@ -595,7 +595,8 @@ check('first frame deadline default', SOFT_FIRST_FRAME_TIMEOUT_MS, 45000)
 // --- 弹幕软解不设门（2026-12-14 起软解路径也渲染弹幕层）---
 // 现行 WebPlayerView：弹幕层只受站点开关与用户弹幕开关控制（软解画布
 // 在下层，弹幕层叠其上）；danmakuTick 不再因 softActive 跳过；发送弹幕
-// 已无播放器内入口（postDanmaku 仅留 API），点弹幕钮仍保留旧软解提示。
+// 已无播放器内入口（postDanmaku 仅留 API），点弹幕钮软解同样放行（2026-12-26
+// 去掉拦截：文案与弹幕层口径统一，不再提示「软解模式暂不支持弹幕」）。
 const wpvSrc = readFileSync(
   new URL('../src/views/WebPlayerView.vue', import.meta.url),
   'utf8',
@@ -620,10 +621,9 @@ check(
   true,
 )
 check(
-  'openDanmaku refuses during soft decode with toast',
-  wpvSrc.includes(
-    "function openDanmaku(): void {\n  if (softActive.value) {\n    showToast('软解模式暂不支持弹幕')\n    return\n  }\n  danmakuOpen.value = true\n}",
-  ),
+  'openDanmaku opens settings during soft decode too (no soft gate)',
+  wpvSrc.includes('function openDanmaku(): void {\n  danmakuOpen.value = true\n}') &&
+    !wpvSrc.includes('软解模式暂不支持弹幕'),
   true,
 )
 
