@@ -35,7 +35,10 @@ import './styles/responsive.css'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/es/components/loading/style/css'
-import { ElLoadingDirective } from 'element-plus'
+// v-loading 走组件子路径直引，不再经 `element-plus` 桶入口：入口链路（main.ts /
+// request.ts）只直接引用自己要用的单个组件，不经过桶入口的 re-export 图，首屏包里
+// 就只会有 loading 指令自身（样式仍由上面三行手动按需引入）。
+import { ElLoadingDirective } from 'element-plus/es/components/loading/index'
 
 const app = createApp(App)
 
@@ -48,6 +51,23 @@ app.config.errorHandler = (err) => {
   if (err === 'cancel' || err === 'close') return
   console.error(err)
 }
+
+// CSS 代码分割（vite.config.ts `cssCodeSplit: true`）之后，部署换包时旧标签页里懒路由的
+// 样式文件同样会 404：Vite preload-helper 随即派发 `vite:preloadError`，默认把错误抛给
+// router.onError——而那边的兜底只认 JS chunk 的报错文案，样式 404 会被漏掉（这正是
+// 以前不敢打开 cssCodeSplit 的原因）。
+// 口径与 router.onError 的 chunk 兜底保持一致，并共用同一个 sessionStorage 节流键：
+// 首次失败 preventDefault 并整页刷新拿新入口；10 秒内再次失败不再刷新（防循环），
+// 此时不拦截事件，让错误照常抛出，由 router.onError 的节流分支接住。
+const CHUNK_RELOAD_KEY = 'admin_chunk_reload_at'
+const CHUNK_RELOAD_WINDOW = 10000
+window.addEventListener('vite:preloadError', (event) => {
+  const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
+  if (Date.now() - last < CHUNK_RELOAD_WINDOW) return
+  event.preventDefault()
+  sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+  window.location.reload()
+})
 
 app.use(createPinia())
 app.use(router)
