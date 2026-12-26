@@ -3,20 +3,57 @@
    由人不在 main.ts 里全量引入（U0 冻结：新增全量引入须改脚本登记表），
    改由始终在场的 App.vue 引入，与 modal-glass.css 同口径。 */
 import './styles/ax-optics.css'
+/* 共享弹窗面令牌（--modal-*）：只见于各弹窗外壳的样式表，而官网 LandingView
+   与 AxNavPill 的遮罩也在引这些令牌；弹窗外壳改为异步后样式表会随之挪进
+   异步 chunk，故由始终在场的 App.vue 显式兜住，保证落地页首帧仍有定义。 */
+import './styles/modal-glass.css'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import Toast from '@/components/Toast.vue'
-import AppHeader from '@/components/AppHeader.vue'
-import AxTopBar from '@/components/ax/AxTopBar.vue'
-import PanelTabbar from '@/components/panel/PanelTabbar.vue'
-import AxAccountDock from '@/components/ax/AxAccountDock.vue'
-import TgBindModal from '@/components/TgBindModal.vue'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
 import { usePanelStore } from '@/stores/panel'
 import { refreshEmbyBaseUrl } from '@/api/emby'
-import { prefetchStreamHomeFirstScreen } from '@/api/streamHomeCache'
-import { tgApi } from '@/api/tg'
+
+/* ===== 全局壳按需异步（首屏轻量化）=====
+   AppHeader / AxTopBar / PanelTabbar / AxAccountDock / TgBindModal 此前随入口
+   同步打包：落地页 '/'、片库 /library*、播放页 /play* 这些路由一个全局壳都不渲染，
+   却要先下载全部壳代码（AppHeader 993 行、TgBindModal 673 行连带 Modal 427 行…）、
+   全局样式和它们依赖的接口模块。改为 defineAsyncComponent 后，只有 v-if 真正命中的
+   壳才会去取对应 chunk；外壳互斥（任一路由最多命中一种导航壳），不会叠加请求。
+   顶栏两类（AppHeader、AxTopBar）是 sticky 占文档流的，给等高空位（loadingComponent）
+   撑住高度，避免真实顶栏后到时把首屏内容顶下去造成 CLS；底部坞与账号坞是 fixed 浮层，
+   不占文档流，无需占位。 */
+const HeaderSlot: Component = {
+  name: 'HeaderSlot',
+  render: () =>
+    h('div', {
+      class: 'shell-slot shell-slot--header',
+      'aria-hidden': 'true',
+    }),
+}
+const TopBarSlot: Component = {
+  name: 'TopBarSlot',
+  render: () =>
+    h('div', {
+      // 带 ax-topbar 类：订阅页手机端 App.vue 的 :deep(.ax-topbar) 隐藏规则把占位一并收起
+      class: 'ax-topbar shell-slot shell-slot--topbar',
+      'aria-hidden': 'true',
+    }),
+}
+const AppHeader = defineAsyncComponent({
+  loader: () => import('@/components/AppHeader.vue'),
+  loadingComponent: HeaderSlot,
+  delay: 0,
+})
+const AxTopBar = defineAsyncComponent({
+  loader: () => import('@/components/ax/AxTopBar.vue'),
+  loadingComponent: TopBarSlot,
+  delay: 0,
+})
+const PanelTabbar = defineAsyncComponent(() => import('@/components/panel/PanelTabbar.vue'))
+const AxAccountDock = defineAsyncComponent(() => import('@/components/ax/AxAccountDock.vue'))
+const TgBindModal = defineAsyncComponent(() => import('@/components/TgBindModal.vue'))
 
 const { messages, remove, warning } = useToast()
 const userStore = useUserStore()
@@ -210,6 +247,8 @@ async function checkTgBindGuide() {
   // 每个标签页会话只自动弹一次，避免刷新反复打扰
   if (sessionStorage.getItem(TG_GUIDE_SHOWN_KEY)) return
   try {
+    // 登录后延迟 1.5s 才跑的状态查询：api/tg 按需取，不进首屏静态闭包
+    const { tgApi } = await import('@/api/tg')
     const st = await tgApi.status()
     // 已绑定、或引导被管理员关闭 → 不弹
     if (st.bound || !st.guide_enabled) return
@@ -239,8 +278,14 @@ function scheduleHomePrefetch() {
     homePrefetchTimer = undefined
     /* 2s 内用户已进媒体库就不重复拉（视图自己在拉） */
     if (!userStore.isLoggedIn || route.path.startsWith('/library')) return
-    void prefetchStreamHomeFirstScreen(userStore.user?.id ?? 'guest', userStore.sessionSeq)
     void import('@/views/panel/StreamHomeView.vue').catch(() => {})
+    // 预热工具同样按需取（2s 后才用），不进首屏静态闭包；chunk 到手后再发预热请求
+    void import('@/api/streamHomeCache')
+      .then(({ prefetchStreamHomeFirstScreen }) => {
+        if (!userStore.isLoggedIn || route.path.startsWith('/library')) return
+        void prefetchStreamHomeFirstScreen(userStore.user?.id ?? 'guest', userStore.sessionSeq)
+      })
+      .catch(() => {})
   }, 2000)
 }
 
@@ -309,8 +354,9 @@ watch(
     <PanelTabbar v-if="showChrome && !isAccountArea && !isStreamArea" />
     <AxAccountDock v-if="showChrome && isAccountArea && !isSubscribePage" />
     <Toast :messages="messages" @remove="remove" />
-    <!-- 全局 TG 绑定自动弹窗：新用户注册后自动弹出，已绑定不弹 -->
-    <TgBindModal v-model="showGlobalTgBind" @bound="handleGlobalTgBound" />
+    <!-- 全局 TG 绑定自动弹窗：新用户注册后自动弹出，已绑定不弹；
+         只在真正要弹时才挂载（defineAsyncComponent + v-if），否则连 chunk 都不取 -->
+    <TgBindModal v-if="showGlobalTgBind" v-model="showGlobalTgBind" @bound="handleGlobalTgBound" />
   </div>
 </template>
 
@@ -319,6 +365,29 @@ watch(
   min-height: 100vh;
   min-height: 100dvh;   /* 移动端地址栏收放时高度不跳 */
   background: var(--au-bg);
+}
+
+/* 异步壳占位（见 script 顶部 HeaderSlot / TopBarSlot）：高度与真实壳根节点同口径。
+   AppHeader：>900px 单行 62px、≤768px 单行 54px、769~900px 两行（约 100px）。
+   AxTopBar：height = --utb-h(56px) + 顶部安全区。 */
+.shell-slot {
+  display: block;
+  box-sizing: border-box;
+}
+.shell-slot--header {
+  padding-top: env(safe-area-inset-top, 0px);
+  height: 62px;
+  box-sizing: content-box;
+}
+@media (max-width: 900px) {
+  .shell-slot--header { height: 100px; }
+}
+@media (max-width: 768px) {
+  .shell-slot--header { height: 54px; }
+}
+.shell-slot--topbar {
+  height: calc(var(--utb-h, 56px) + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 /* 顶栏是 sticky 的，占文档流；登录页全屏居中、播放页全黑无栏，两者已由 showChrome 排除 */

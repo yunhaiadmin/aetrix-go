@@ -239,6 +239,9 @@ async function onOpen() {
   }
 }
 
+// immediate：App.vue 改为「仅在需要弹时才挂载」（defineAsyncComponent + v-if），
+// 挂载那一刻 modelValue 已是 true，必须立即走一次打开逻辑（查状态 / 拉安全总览）；
+// 常驻挂载的调用方（账号设置页）初始 false，立即回调只做一次空态复位，无副作用。
 watch(
   () => props.modelValue,
   (v) => {
@@ -250,6 +253,7 @@ watch(
       unbindConfirmOpen.value = false
     }
   },
+  { immediate: true },
 )
 </script>
 
