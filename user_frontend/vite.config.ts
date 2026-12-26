@@ -86,26 +86,14 @@ export default defineConfig({
             if (id.includes('vue/') || id.includes('@vue/') || id.includes('pinia/') || id.includes('vue-router/')) {
               return 'vue-vendor'
             }
-            // UI 组件库
-            if (id.includes('element-plus') || id.includes('@element-plus')) {
-              return 'element-plus'
-            }
             // 图标库
             if (id.includes('lucide-vue-next')) {
               return 'icons'
-            }
-            // 播放器（hls.js，独立分包避免阻塞首屏）
-            if (id.includes('hls.js') || id.includes('hls.js/dist')) {
-              return 'hls'
             }
             // 软解播放器（@libmedia/avplayer）不许进打包：它是 webpack
             // 构建，rollup 重打包会打断其内部 Worker 启动代码
             //（2026-11-15 实证）。它走 public/libmedia/ 静态托管 +
             // softDecode.ts 按 URL 动态加载，这里不给它留分包口子。
-            // 工具库
-            if (id.includes('axios') || id.includes('lodash-es')) {
-              return 'utils'
-            }
             // 其他第三方包
             return 'vendor'
           }

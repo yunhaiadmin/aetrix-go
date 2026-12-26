@@ -3124,13 +3124,9 @@ function onAudioBlockedTap(): void {
     .catch(() => {})
 }
 
-/** 软解模式暂不支持弹幕（弹幕挂在原生 video 上，软解画布不走这
-    条路）：点按钮时明说，不静默无反应。 */
+/** 打开弹幕设置：弹幕层原生与软解路径都渲染（见模板 .wp-dm-layer 注释），
+    软解同样放行，不再拦截。 */
 function openDanmaku(): void {
-  if (softActive.value) {
-    showToast('软解模式暂不支持弹幕')
-    return
-  }
   danmakuOpen.value = true
 }
 function openSubtitles(): void {
