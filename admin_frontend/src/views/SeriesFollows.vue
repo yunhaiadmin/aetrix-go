@@ -16,7 +16,8 @@ import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { FilterConfig } from '@/components/FilterBar.vue'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   cancelSeriesFollow,
@@ -32,8 +33,6 @@ const filters = reactive({
 })
 
 const rows = ref<SeriesFollowRow[]>([])
-const total = ref(0)
-const offset = ref(0)
 const loading = ref(false)
 const cancellingId = ref<number | null>(null)
 
@@ -46,18 +45,13 @@ const columns: DataColumn[] = [
   { key: 'actions', label: '操作', width: 110 },
 ]
 
-const pageNum = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1)
-
-function onPageChange(page: number) {
-  offset.value = (page - 1) * PAGE_SIZE
-  void load()
-}
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
+const {
+  page: pageNum,
+  total,
+  offset,
+  onPageChange,
+  loadFromStart: search,
+} = useListPage({ pageSize: PAGE_SIZE, load })
 
 async function load() {
   loading.value = true
@@ -77,11 +71,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function search() {
-  offset.value = 0
-  void load()
 }
 
 const followFilterConfigs = computed<FilterConfig[]>(() => [
@@ -183,10 +172,10 @@ onMounted(() => {
           </span>
         </template>
         <template #cell-created_at="{ row }">
-          <span class="mono">{{ fmtTime(row.created_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.created_at) }}</span>
         </template>
         <template #cell-updated_at="{ row }">
-          <span class="mono">{{ fmtTime(row.updated_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.updated_at) }}</span>
         </template>
         <template #cell-actions="{ row }">
           <el-button

@@ -23,7 +23,8 @@ import {
   fetchUserGrants, grantSubscription, removeDevice, resetUserPassword, setDeviceBlocked,
   updateUser, type PlanRow,
 } from '@/api/admin'
-import { parseServerTime, formatServerTime, formatServerDate, formatLocalDate } from '@/utils/serverTime'
+import { parseServerTime, formatLocalDate } from '@/utils/serverTime'
+import { formatDate, formatDateTime, formatRelativeTime, type RelativeTimeOptions } from '@/utils/format'
 import type { AdminUserRow, DeviceRow, UserDetail, UserGrantCard, UserGrants } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import FilterBar from '@/components/FilterBar.vue'
@@ -34,6 +35,9 @@ import BxDeck from '@/components/BxDeck.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { runBulkOperation, bulkSummaryText, BULK_LIMIT } from '@/utils/runBulkOperation'
 import type { RowKey } from '@/composables/useTableSelection'
+
+/** 列表与画像的相对时间口径：空值/非法兜底 '—'，7 天前及更早只到「M月D日」 */
+const REL_AGO_OPTS: RelativeTimeOptions = { empty: '—', oldFormat: 'date' }
 
 const auth = useAuthStore()
 
@@ -315,22 +319,6 @@ function gotoPage(p: number) {
   void load()
 }
 
-/** 相对时间（列表与画像共用）：刚刚 / x 分钟前 / x 小时前 / 昨天 / M月D日 */
-function relAgo(raw: string | null): string {
-  if (!raw) return '—'
-  const d = parseServerTime(raw)
-  if (Number.isNaN(d.getTime())) return '—'
-  const mins = Math.floor((Date.now() - d.getTime()) / 60000)
-  if (mins < 1) return '刚刚'
-  if (mins < 60) return `${mins} 分钟前`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours} 小时前`
-  const daysAgo = Math.floor(hours / 24)
-  if (daysAgo === 1) return '昨天'
-  if (daysAgo < 7) return `${daysAgo} 天前`
-  return `${d.getMonth() + 1}月${d.getDate()}日`
-}
-
 /** 行可勾选规则：排除自己和超管 */
 function isRowSelectable(row: AdminUserRow): boolean {
   return row.id !== auth.admin?.id && !row.is_staff
@@ -509,15 +497,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onRowKey)
 })
-
-function fmtDate(s: string | null): string {
-  if (!s) return '—'
-  return formatServerTime(s) || '—'
-}
-
-function fmtDay(s: string | null): string {
-  return formatServerDate(s) || '—'
-}
 
 // ==================== 套餐 ====================
 
@@ -781,11 +760,11 @@ function grantState(card: UserGrantCard): { cls: string; text: string } {
 function grantReason(card: UserGrantCard): string {
   const sub = card.subscription
   if (card.grant === 'subscription') {
-    return `${sub?.plan_name || '会员'} · ${fmtDay(sub?.end_date ?? null)} 到期`
+    return `${sub?.plan_name || '会员'} · ${formatDate(sub?.end_date ?? null)} 到期`
   }
   if (card.grant === 'expired') {
     if (sub?.cancelled) return `${sub.plan_name || '会员'} 已退款取消`
-    return `${sub?.plan_name || '会员'} 已于 ${fmtDay(sub?.end_date ?? null)} 到期`
+    return `${sub?.plan_name || '会员'} 已于 ${formatDate(sub?.end_date ?? null)} 到期`
   }
   return '未开通会员，播放会被付费墙拦下'
 }
@@ -911,10 +890,10 @@ function fmtCount(n: number | null | undefined): string {
             <div>
               <span v-if="row.has_subscription" class="bx-pill is-mint">VIP</span>
               <span v-else class="bx-pill is-mute">{{ row.user_type === 'paid' ? '付费' : '无会员' }}</span>
-              <div v-if="row.subscription_end" class="bx-u-mail">至 {{ fmtDay(row.subscription_end) }}</div>
+              <div v-if="row.subscription_end" class="bx-u-mail">至 {{ formatDate(row.subscription_end) }}</div>
             </div>
             <div class="bx-cell-source">{{ row.register_channel_label || '未记录' }}</div>
-            <div class="bx-cell-login bx-num">{{ relAgo(row.last_login_at) }}</div>
+            <div class="bx-cell-login bx-num">{{ formatRelativeTime(row.last_login_at, REL_AGO_OPTS) }}</div>
             <button type="button" class="bx-cell-act bx-cell-right" @click.stop="openDeck(row, 'overview')">详情 →</button>
           </div>
         </div>
@@ -1004,7 +983,7 @@ function fmtCount(n: number | null | undefined): string {
             </div>
             <div class="bx-kv-box">
               <div class="bx-kv-k">注册时间</div>
-              <div class="bx-kv-v">{{ fmtDay(selectedUser.created_at) }}</div>
+              <div class="bx-kv-v">{{ formatDate(selectedUser.created_at) }}</div>
             </div>
             <div class="bx-kv-box">
               <div class="bx-kv-k">绑定设备</div>
@@ -1057,7 +1036,7 @@ function fmtCount(n: number | null | undefined): string {
           <template v-else>
             <div v-for="(i, idx) in inspDetail.invitation.invitees" :key="idx" class="deck-line">
               <span class="deck-line-main">{{ i.username }}</span>
-              <span class="deck-line-side">{{ fmtDate(i.created_at) }}</span>
+              <span class="deck-line-side">{{ formatDateTime(i.created_at) }}</span>
             </div>
             <p class="deck-note">共邀请 {{ inspDetail.invitation.count }} 人</p>
           </template>
@@ -1067,7 +1046,7 @@ function fmtCount(n: number | null | undefined): string {
             <b>
               {{ latestDevice.name || latestDevice.device_id }}<template v-if="latestDevice.client"> · {{ latestDevice.client }}</template>
             </b>
-            <div>{{ relAgo(latestDevice.last_seen_at) }}<template v-if="latestDevice.ip"> · {{ latestDevice.ip }}</template></div>
+            <div>{{ formatRelativeTime(latestDevice.last_seen_at, REL_AGO_OPTS) }}<template v-if="latestDevice.ip"> · {{ latestDevice.ip }}</template></div>
           </div>
           <div v-else class="bx-mini-record">
             <b>{{ inspLoading ? '设备读取中…' : '暂无设备记录' }}</b>
@@ -1088,7 +1067,7 @@ function fmtCount(n: number | null | undefined): string {
               {{ inspDetail?.subscription.active?.plan_name || '未开通' }}
             </div>
             <div v-if="inspDetail?.subscription.active" class="deck-member-sub">
-              {{ fmtDay(inspDetail.subscription.active.start_date) }} → {{ fmtDay(inspDetail.subscription.active.end_date) }}
+              {{ formatDate(inspDetail.subscription.active.start_date) }} → {{ formatDate(inspDetail.subscription.active.end_date) }}
               · 剩 {{ inspDetail.subscription.active.days_left }} 天
             </div>
             <div v-else class="deck-member-sub">到「订阅套餐」授予，或用会员卡码开通</div>
@@ -1122,7 +1101,7 @@ function fmtCount(n: number | null | undefined): string {
             </label>
             <div v-else class="deck-field">
               <span>当前到期</span>
-              <div class="deck-field-static">{{ fmtDay(selectedUser.subscription_end) }}</div>
+              <div class="deck-field-static">{{ formatDate(selectedUser.subscription_end) }}</div>
             </div>
             <label class="deck-field">
               <span>天数</span>
@@ -1150,7 +1129,7 @@ function fmtCount(n: number | null | undefined): string {
             <div v-for="(h, idx) in inspDetail.subscription.history" :key="idx" class="deck-line">
               <span class="deck-line-main">
                 {{ h.plan_name }}
-                <span class="deck-line-sub">{{ fmtDay(h.start_date) }} → {{ fmtDay(h.end_date) }}</span>
+                <span class="deck-line-sub">{{ formatDate(h.start_date) }} → {{ formatDate(h.end_date) }}</span>
               </span>
               <span class="bx-pill" :class="h.status === 'active' && h.days_left > 0 ? 'is-mint' : 'is-mute'">
                 {{ h.status === 'active' && h.days_left > 0 ? `${h.days_left} 天` : '已结束' }}
@@ -1172,7 +1151,7 @@ function fmtCount(n: number | null | undefined): string {
             <div v-for="o in inspDetail.orders.subscription" :key="o.order_id" class="deck-line">
               <span class="deck-line-main">
                 {{ o.item_name }}
-                <span class="deck-line-sub">{{ o.order_id }} · {{ fmtDate(o.created_at) }}</span>
+                <span class="deck-line-sub">{{ o.order_id }} · {{ formatDateTime(o.created_at) }}</span>
               </span>
               <span class="deck-amount">${{ o.amount }}</span>
             </div>
@@ -1192,7 +1171,7 @@ function fmtCount(n: number | null | undefined): string {
                 <span class="bx-pill" :class="d.is_blocked ? 'is-coral' : 'is-mint'">{{ d.is_blocked ? '已禁用' : '正常' }}</span>
               </div>
               <div class="deck-device-meta">
-                {{ d.client || '—' }} · {{ d.ip || '—' }} · {{ relAgo(d.last_seen_at) }}
+                {{ d.client || '—' }} · {{ d.ip || '—' }} · {{ formatRelativeTime(d.last_seen_at, REL_AGO_OPTS) }}
               </div>
               <div class="deck-device-acts">
                 <button

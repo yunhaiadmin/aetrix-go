@@ -17,6 +17,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Eye, RefreshCw } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
+import { formatIsoTime } from '@/utils/format'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import {
@@ -65,11 +66,6 @@ const events = ref<VisibilityEventRow[]>([])
 const eventsTotal = ref(0)
 const eventsPage = ref(1)
 const eventsLoading = ref(false)
-
-function formatTime(iso: string | null) {
-  if (!iso) return '—'
-  return iso.replace('T', ' ').slice(0, 19)
-}
 
 function statusTag(status: string): 'success' | 'info' | 'warning' | 'danger' {
   if (status === 'approved') return 'success'
@@ -196,11 +192,11 @@ onMounted(() => {
           </el-tag>
         </template>
         <template #cell-created_at="{ row }">
-          {{ formatTime(row.created_at) }}
+          {{ formatIsoTime(row.created_at) }}
         </template>
         <template #cell-decision="{ row }">
           <span v-if="row.decided_at">
-            {{ formatTime(row.decided_at) }}{{ row.decision_note ? ` · ${row.decision_note}` : '' }}
+            {{ formatIsoTime(row.decided_at) }}{{ row.decision_note ? ` · ${row.decision_note}` : '' }}
           </span>
           <span v-else>—</span>
         </template>
@@ -229,7 +225,7 @@ onMounted(() => {
         @page-change="onEventsPageChange"
       >
         <template #cell-created_at="{ row }">
-          {{ formatTime(row.created_at) }}
+          {{ formatIsoTime(row.created_at) }}
         </template>
       </DataTable>
     </SectionCard>

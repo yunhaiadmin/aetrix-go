@@ -17,6 +17,7 @@ import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { FilterConfig } from '@/components/FilterBar.vue'
 import { useBreakpoint } from '@/composables/useBreakpoint'
+import { useListPage } from '@/composables/useListPage'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   fetchSubtitleItem,
@@ -33,8 +34,6 @@ const filters = reactive({
 })
 
 const rows = ref<SubtitleItemRow[]>([])
-const total = ref(0)
-const offset = ref(0)
 const loading = ref(false)
 
 const { isPhone } = useBreakpoint()
@@ -49,12 +48,13 @@ const columns: DataColumn[] = [
   { key: 'actions', label: '明细', width: 110 },
 ]
 
-const pageNum = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1)
-
-function onPageChange(page: number) {
-  offset.value = (page - 1) * PAGE_SIZE
-  void load()
-}
+const {
+  page: pageNum,
+  total,
+  offset,
+  onPageChange,
+  loadFromStart: search,
+} = useListPage({ pageSize: PAGE_SIZE, load })
 
 async function load() {
   loading.value = true
@@ -74,11 +74,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function search() {
-  offset.value = 0
-  void load()
 }
 
 const subtitleFilterConfigs = computed<FilterConfig[]>(() => [

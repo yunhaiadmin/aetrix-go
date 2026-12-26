@@ -17,6 +17,8 @@ import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import { toAdminError } from '@/utils/errorMessage'
+import { formatDate, formatDateTime, formatStorage, type DateTimeOptions } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import {
   activateTeam,
   getTeamConfig,
@@ -29,13 +31,13 @@ import {
   type TeamStatus,
 } from '@/api/adminTeams'
 
-const GB = 1024 ** 3
 const PAGE_SIZE = 20
+/** 团队接口时间串的历史口径：裸 new Date 解析；非空非法串原样回显（与改造前一致） */
+const TEAM_TIME_FMT: DateTimeOptions = { parse: 'native', rawInvalid: true }
 
 const items = ref<AdminTeam[]>([])
-const total = ref(0)
-const page = ref(1)
 const loading = ref(false)
+const { page, total, onPageChange, loadFromStart } = useListPage({ pageSize: PAGE_SIZE, load })
 const error = ref('')
 const busyId = ref<number | null>(null)
 
@@ -135,35 +137,9 @@ const configDesc = computed(() => {
 const selected = ref<AdminTeamDetailPayload | null>(null)
 const detailLoading = ref(false)
 
-function fmtBytes(bytes: number | null | undefined): string {
-  if (!bytes) return '—'
-  if (bytes >= 10 ** 12) {
-    const tb = bytes / 10 ** 12
-    return `${Number.isInteger(tb) ? tb : tb.toFixed(1)} TB`
-  }
-  const gb = bytes / GB
-  return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`
-}
-
 function fmtMoneyFen(fen: number | null | undefined): string {
   if (fen == null) return '—'
   return `$${(fen / 100).toFixed(2)}`
-}
-
-function fmtDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
-
-function fmtDate(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
 function lineLabel(line: string | null | undefined): string {
@@ -204,22 +180,19 @@ async function load() {
 function onFilterChange(key: string, value: FilterConfig['value']) {
   if (key === 'status') {
     statusFilter.value = value as '' | TeamStatus
-    page.value = 1
-    void load()
+    loadFromStart()
   }
 }
 
 function onSearch(value: string) {
   searchText.value = value
   appliedQ.value = value.trim()
-  page.value = 1
-  void load()
+  loadFromStart()
 }
 
 function onSearchSubmit() {
   appliedQ.value = searchText.value.trim()
-  page.value = 1
-  void load()
+  loadFromStart()
 }
 
 function onRemoveChip(key: string) {
@@ -228,21 +201,14 @@ function onRemoveChip(key: string) {
     appliedQ.value = ''
     searchText.value = ''
   }
-  page.value = 1
-  void load()
+  loadFromStart()
 }
 
 function onClearFilters() {
   statusFilter.value = ''
   appliedQ.value = ''
   searchText.value = ''
-  page.value = 1
-  void load()
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  void load()
+  loadFromStart()
 }
 
 async function loadConfig() {
@@ -424,13 +390,13 @@ onMounted(() => {
           <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabels[row.status] }}</el-tag>
         </template>
         <template #cell-line="{ row }">{{ lineLabel(row.plan_line) }}</template>
-        <template #cell-traffic="{ row }">{{ fmtBytes(row.plan_traffic_bytes) }}</template>
+        <template #cell-traffic="{ row }">{{ formatStorage(row.plan_traffic_bytes) }}</template>
         <template #cell-members="{ row }">
           {{ row.member_count }}{{ row.plan_member_limit ? ` / ${row.plan_member_limit}` : '' }}
         </template>
         <template #cell-price="{ row }">{{ fmtMoneyFen(row.plan_price_fen) }}</template>
-        <template #cell-expires="{ row }">{{ fmtDate(row.plan_expires_at) }}</template>
-        <template #cell-created="{ row }">{{ fmtDate(row.created_at) }}</template>
+        <template #cell-expires="{ row }">{{ formatDate(row.plan_expires_at, TEAM_TIME_FMT) }}</template>
+        <template #cell-created="{ row }">{{ formatDate(row.created_at, TEAM_TIME_FMT) }}</template>
         <template #cell-actions="{ row }">
           <el-button size="small" @click.stop="selectTeam(row)">详情</el-button>
           <el-button
@@ -460,7 +426,7 @@ onMounted(() => {
             <span class="hint">
               团长 @{{ selected.team.owner_username }} ·
               {{ lineLabel(selected.team.plan_line) }} ·
-              {{ fmtBytes(selected.team.plan_traffic_bytes) }} ·
+              {{ formatStorage(selected.team.plan_traffic_bytes) }} ·
               {{ statusLabels[selected.team.status] }}
             </span>
           </div>
@@ -484,12 +450,12 @@ onMounted(() => {
             <span class="sub-line">{{ row.public_id || '' }}</span>
           </template>
           <template #cell-role="{ row }">{{ row.role === 'owner' ? '团长' : '成员' }}</template>
-          <template #cell-quota="{ row }">{{ fmtBytes(row.traffic_quota_bytes) }}</template>
+          <template #cell-quota="{ row }">{{ formatStorage(row.traffic_quota_bytes) }}</template>
           <template #cell-used="{ row }">
-            {{ fmtBytes(row.traffic_used_bytes) }}{{ row.traffic_used_pct != null ? `（${row.traffic_used_pct}%）` : '' }}
+            {{ formatStorage(row.traffic_used_bytes) }}{{ row.traffic_used_pct != null ? `（${row.traffic_used_pct}%）` : '' }}
           </template>
-          <template #cell-reset="{ row }">{{ fmtDate(row.reset_date) }}</template>
-          <template #cell-joined="{ row }">{{ fmtDateTime(row.joined_at) }}</template>
+          <template #cell-reset="{ row }">{{ formatDate(row.reset_date, TEAM_TIME_FMT) }}</template>
+          <template #cell-joined="{ row }">{{ formatDateTime(row.joined_at, TEAM_TIME_FMT) }}</template>
         </DataTable>
         <h3 class="detail-sub">购买订单</h3>
         <DataTable
@@ -502,7 +468,7 @@ onMounted(() => {
           <template #cell-traffic="{ row }">{{ row.traffic_gb }} GB</template>
           <template #cell-months="{ row }">{{ row.months }} 个月</template>
           <template #cell-amount="{ row }">{{ fmtMoneyFen(row.amount_fen) }}</template>
-          <template #cell-created="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+          <template #cell-created="{ row }">{{ formatDateTime(row.created_at, TEAM_TIME_FMT) }}</template>
         </DataTable>
       </div>
     </SectionCard>

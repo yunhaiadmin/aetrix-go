@@ -16,7 +16,7 @@ import {
   sendTestAlert,
 } from '@/api/admin'
 import type { EmbySessionRow, StorageMount } from '@/types'
-import { parseServerTime, formatServerTime } from '@/utils/serverTime'
+import { formatDateTime, formatLocaleTime } from '@/utils/format'
 import type { PanelHealth } from '@/api/admin'
 import type { TgBotStatus } from '@/api/admin'
 import type {
@@ -274,11 +274,6 @@ function alertCooldownLabel(sec: unknown): string {
   const h = n / 3600
   return `${Number.isInteger(h) ? h : h.toFixed(1)} 小时`
 }
-function alertTimeLabel(v: string | null | undefined): string {
-  if (!v) return '—'
-  const d = parseServerTime(v)
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString()
-}
 const alertEnabled = computed(() => !!alertSettings.value?.enabled)
 
 const panelOk = computed(() => health.value?.status === 'healthy' || health.value?.status === 'degraded')
@@ -326,10 +321,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function fmtDate(value: string | null): string {
-  return formatServerTime(value) || '—'
 }
 
 // ---------- 告警通知 ----------
@@ -603,7 +594,7 @@ onUnmounted(() => {
         <ul v-if="sessions.length" class="status-list">
           <li v-for="session in sessions.slice(0, 8)" :key="session.session_key" class="status-row">
             <span class="status-main">{{ session.username }} · {{ session.item }}</span>
-            <span class="muted mono">{{ fmtDate(session.started_at) }}</span>
+            <span class="muted mono">{{ formatDateTime(session.started_at) }}</span>
           </li>
         </ul>
         <EmptyState v-else compact :icon="Users" title="当前没有播放会话" />
@@ -620,7 +611,7 @@ onUnmounted(() => {
           <ul class="status-list">
             <li class="status-row">
               <span class="status-main">最近心跳</span>
-              <span class="muted">{{ tgBot.last_heartbeat ? `${fmtDate(tgBot.last_heartbeat)}（${tgHeartbeatAgeText()}）` : '无心跳记录' }}</span>
+              <span class="muted">{{ tgBot.last_heartbeat ? `${formatDateTime(tgBot.last_heartbeat)}（${tgHeartbeatAgeText()}）` : '无心跳记录' }}</span>
             </li>
             <li class="status-row">
               <span class="status-main">最后报错</span>
@@ -721,7 +712,7 @@ onUnmounted(() => {
             </div>
             <div class="alert-sub muted">
               <span>{{ alertEventTypeLabel(a.event_type) }}</span>
-              <span>{{ alertTimeLabel(a.created_at) }}</span>
+              <span>{{ formatLocaleTime(a.created_at) }}</span>
               <el-button
                 v-if="a.status === 'open'"
                 link

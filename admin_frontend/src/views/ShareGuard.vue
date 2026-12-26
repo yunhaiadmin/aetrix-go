@@ -16,7 +16,7 @@
  * 判定与处置逻辑在后端 `backend/share_guard.py`，本页只做配置与展示。
  */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   CalendarClock, Eraser, History, MapPin, MonitorPlay, RefreshCw, Save, ShieldAlert, ShieldCheck,
@@ -231,10 +231,6 @@ async function purge() {
   } finally {
     purging.value = false
   }
-}
-
-function fmt(ts: string | null): string {
-  return formatServerTime(ts, true) || '—'
 }
 
 /** 空态要说清「为什么空」：两个开关全关时，压根不会有判定发生 */
@@ -518,7 +514,7 @@ const emptyText = computed(() => {
           <span class="user-name">{{ row.username || '—' }}</span>
         </template>
 
-        <template #cell-created_at="{ row }"><span class="au-num">{{ fmt(row.created_at) }}</span></template>
+        <template #cell-created_at="{ row }"><span class="au-num">{{ formatDateTime(row.created_at, { seconds: true }) }}</span></template>
 
         <template #cell-kind="{ row }">
           <span class="au-badge" :class="row.kind === 'travel' ? 'au-badge-info' : 'au-badge-amber'">

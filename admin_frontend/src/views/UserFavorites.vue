@@ -14,7 +14,7 @@ import { ElMessage } from 'element-plus'
 import { PageHeader, SectionCard } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime } from '@/utils/format'
 import { toAdminError } from '@/utils/errorMessage'
 import { fetchUsers } from '@/api/admin'
 import {
@@ -74,12 +74,6 @@ async function onUserChange(userId: number | undefined) {
   } finally {
     loading.value = false
   }
-}
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
 const TYPE_LABELS: Record<string, string> = {
@@ -142,7 +136,7 @@ const TYPE_LABELS: Record<string, string> = {
             {{ row.rating != null ? row.rating.toFixed(1) : '—' }}
           </template>
           <template #cell-favorited_at="{ row }">
-            <span class="mono">{{ fmtTime(row.favorited_at) }}</span>
+            <span class="mono">{{ formatLocaleTime(row.favorited_at) }}</span>
           </template>
         </DataTable>
       </SectionCard>
@@ -159,7 +153,7 @@ const TYPE_LABELS: Record<string, string> = {
             {{ row.person_tmdb_id || '—' }}
           </template>
           <template #cell-created_at="{ row }">
-            <span class="mono">{{ fmtTime(row.created_at) }}</span>
+            <span class="mono">{{ formatLocaleTime(row.created_at) }}</span>
           </template>
         </DataTable>
       </SectionCard>

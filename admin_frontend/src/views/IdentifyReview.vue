@@ -16,7 +16,8 @@ import { onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime, ZH_CN_24H } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { ListChecks, RefreshCw } from 'lucide-vue-next'
 import {
   bindIdentifyReviewTask,
@@ -45,9 +46,8 @@ const STATUS_OPTIONS = [
 ]
 
 const statusFilter = ref('pending')
-const page = ref(1)
 const tasks = ref<IdentifyReviewTask[]>([])
-const total = ref(0)
+const { page, total, onPageChange, loadFromStart } = useListPage({ pageSize: PAGE_SIZE, load: loadTasks })
 const loading = ref(false)
 const loadError = ref(false)
 
@@ -72,16 +72,6 @@ async function loadTasks() {
   }
 }
 
-function onStatusChange() {
-  page.value = 1
-  loadTasks().catch(() => undefined)
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  loadTasks().catch(() => undefined)
-}
-
 // ==================== 展示口径 ====================
 
 function statusLabel(status: string) {
@@ -104,12 +94,6 @@ function typeLabel(itemType: string | null) {
   if (itemType === 'series') return '剧集'
   if (itemType === 'movie') return '电影'
   return itemType || ''
-}
-
-function fmtTime(iso: string | null) {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('zh-CN', { hour12: false })
 }
 
 /** 候选的分数文案：置信档 + 档内排序分，有哪个报哪个 */
@@ -251,7 +235,7 @@ onMounted(() => {
 
     <SectionCard class="ir-card" title="审查队列" :icon="ListChecks">
       <div class="ir-actions">
-        <el-select v-model="statusFilter" style="width: 150px" @change="onStatusChange">
+        <el-select v-model="statusFilter" style="width: 150px" @change="loadFromStart">
           <el-option
             v-for="o in STATUS_OPTIONS"
             :key="o.value"
@@ -291,7 +275,7 @@ onMounted(() => {
             {{ statusLabel(task.status) }}
           </span>
           <span v-if="!task.item_exists" class="mini-badge danger">条目已删除</span>
-          <span class="ir-hint">入队 {{ fmtTime(task.created_at) }}</span>
+          <span class="ir-hint">入队 {{ formatLocaleTime(task.created_at, ZH_CN_24H) }}</span>
           <span v-if="task.status === 'bound' && task.resolved_tmdb_id" class="ir-hint">
             已绑 TMDB {{ task.resolved_tmdb_id }}
           </span>
@@ -357,7 +341,7 @@ onMounted(() => {
           <div class="ir-detail-facts">
             <span v-if="typeLabel(detail.item_type)">{{ typeLabel(detail.item_type) }}</span>
             <span>入队原因：{{ reasonLabel(detail.reason) }}</span>
-            <span>入队时间：{{ fmtTime(detail.created_at) }}</span>
+            <span>入队时间：{{ formatLocaleTime(detail.created_at, ZH_CN_24H) }}</span>
             <span>状态：{{ statusLabel(detail.status) }}</span>
           </div>
           <p class="ir-hint">
@@ -374,7 +358,7 @@ onMounted(() => {
           <p v-if="detail.status !== 'pending'" class="ir-hint">
             处置结果：{{ statusLabel(detail.status) }}
             <span v-if="detail.resolved_tmdb_id">（TMDB {{ detail.resolved_tmdb_id }}）</span>
-            · {{ fmtTime(detail.resolved_at) }}
+            · {{ formatLocaleTime(detail.resolved_at, ZH_CN_24H) }}
           </p>
         </div>
 
@@ -382,7 +366,7 @@ onMounted(() => {
         <p v-if="detail.evidence?.captured_at" class="ir-hint">
           当时按「{{ detail.evidence.query || detail.item_name }}」
           <span v-if="detail.evidence.searched_year">（{{ detail.evidence.searched_year }}）</span>
-          搜索，证据抓取于 {{ fmtTime(detail.evidence.captured_at) }}。这些候选都没过自动绑定的置信线。
+          搜索，证据抓取于 {{ formatLocaleTime(detail.evidence.captured_at, ZH_CN_24H) }}。这些候选都没过自动绑定的置信线。
         </p>
         <div v-if="detail.evidence?.candidates?.length" class="ir-candidates">
           <div

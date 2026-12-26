@@ -13,7 +13,7 @@
  * 角色说明直接来自后端下发的元数据，不在前端再维护一份。
  */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import {
@@ -182,11 +182,6 @@ async function revokeFromDialog() {
     saving.value = false
   }
 }
-
-function fmtDate(value: string | null): string {
-  if (!value) return '—'
-  return formatServerTime(value) || '—'
-}
 </script>
 
 <template>
@@ -261,7 +256,7 @@ function fmtDate(value: string | null): string {
           </span>
         </template>
 
-        <template #cell-last_login_at="{ row }"><span class="mono">{{ fmtDate(row.last_login_at) }}</span></template>
+        <template #cell-last_login_at="{ row }"><span class="mono">{{ formatDateTime(row.last_login_at) }}</span></template>
 
         <template #cell-is_active="{ row }">
           <span class="au-badge" :class="row.is_active ? 'au-badge-green' : 'au-badge-muted'">
@@ -356,8 +351,8 @@ function fmtDate(value: string | null): string {
           </div>
           <div class="kv-row"><span class="kv-key">邮箱</span><span class="kv-value">{{ manage.row.email || '—' }}</span></div>
           <div class="kv-row"><span class="kv-key">当前角色</span><span class="kv-value">{{ manage.row.role_label }}</span></div>
-          <div class="kv-row"><span class="kv-key">最近登录</span><span class="kv-value">{{ fmtDate(manage.row.last_login_at) }}</span></div>
-          <div class="kv-row"><span class="kv-key">加入时间</span><span class="kv-value">{{ fmtDate(manage.row.created_at) }}</span></div>
+          <div class="kv-row"><span class="kv-key">最近登录</span><span class="kv-value">{{ formatDateTime(manage.row.last_login_at) }}</span></div>
+          <div class="kv-row"><span class="kv-key">加入时间</span><span class="kv-value">{{ formatDateTime(manage.row.created_at) }}</span></div>
         </div>
 
         <el-form label-position="top" class="manage-form">

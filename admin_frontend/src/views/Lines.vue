@@ -22,7 +22,7 @@
  * 回落正常分配，不断播。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { formatServerDate, formatServerTime } from '@/utils/serverTime'
+import { formatBytes, formatDate, formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   AlertTriangle, Gauge, Network, Pencil, Plus, RefreshCw, RotateCcw, Route, Server, Trash2, Wifi,
@@ -45,22 +45,6 @@ function bytesToGb(bytes: number): number {
 }
 function gbToBytes(gb: number): number {
   return Math.round(Math.max(0, gb || 0) * GB)
-}
-
-/** 字节 → 人话（1024 进制，与后端 line_stats.format_bytes 同口径） */
-function fmtDay(v: string | null | undefined): string {
-  return formatServerDate(v) || '—'
-}
-
-function fmtBytes(bytes: number | null | undefined): string {
-  let value = Math.max(0, Number(bytes || 0))
-  for (const unit of ['B', 'KB', 'MB', 'GB', 'TB']) {
-    if (value < 1024 || unit === 'TB') {
-      return unit === 'B' ? `${Math.round(value)} B` : `${value.toFixed(1)} ${unit}`
-    }
-    value /= 1024
-  }
-  return `${value.toFixed(1)} TB`
 }
 
 async function load() {
@@ -121,10 +105,6 @@ function nodeBadge(node: RealmRow['nodes'][number]): string {
 function nodeText(node: RealmRow['nodes'][number]): string {
   if (!node.is_enabled) return '已停用'
   return node.online ? '在线' : '未通过'
-}
-
-function shortDate(s: string | null): string {
-  return formatServerTime(s) || '未体检'
 }
 
 const syncing = ref(false)
@@ -254,7 +234,7 @@ const busyLineId = ref<number | null>(null)
 async function resetTraffic(row: RealmRow, line: RealmLine) {
   try {
     await ElMessageBox.confirm(
-      `「${line.name || line.url}」的流量用量将从现在重新计数（已用 ${fmtBytes(line.traffic?.used_bytes)} 清零重计），只动这一条线，历史记录保留在日账里可对账。`,
+      `「${line.name || line.url}」的流量用量将从现在重新计数（已用 ${formatBytes(line.traffic?.used_bytes)} 清零重计），只动这一条线，历史记录保留在日账里可对账。`,
       '重置用量',
       { type: 'warning', confirmButtonText: '重置用量', cancelButtonText: '取消' },
     )
@@ -317,7 +297,7 @@ function trafficPct(line: RealmLine): number {
     <section class="au-stat-row" aria-label="线路总览">
       <StatTile label="线路" :value="allLines.length" :icon="Route" hint="全站播放线路总数" />
       <StatTile label="已用尽" :value="exhaustedCount" :icon="Gauge" :tone="exhaustedCount ? 'warn' : 'plain'" hint="这些线路在用户端显示「暂停服务」" />
-      <StatTile label="全站线路已用" :value="fmtBytes(totalUsed)" :icon="Gauge" hint="各线路当前周期已用合计（不限额线路也计）" />
+      <StatTile label="全站线路已用" :value="formatBytes(totalUsed)" :icon="Gauge" hint="各线路当前周期已用合计（不限额线路也计）" />
     </section>
 
     <SectionCard v-if="nodeRealm" title="播放节点" :icon="Network" class="nodes-card">
@@ -338,7 +318,7 @@ function trafficPct(line: RealmLine): number {
               :aria-label="nodeText(node)"
             />
             <span class="au-badge" :class="nodeBadge(node)">{{ nodeText(node) }}</span>
-            <span class="node-time">{{ shortDate(node.last_checked_at) }}</span>
+            <span class="node-time">{{ formatDateTime(node.last_checked_at, { empty: '未体检' }) }}</span>
           </li>
         </ul>
         <p v-else class="nodes-empty">
@@ -414,18 +394,18 @@ function trafficPct(line: RealmLine): number {
                 <span v-if="!line.is_active" class="au-badge au-badge-muted">已停用</span>
                 <span class="line-state">
                   <template v-if="line.traffic?.exhausted">已用尽 · 用户端显示「暂停服务」</template>
-                  <template v-else-if="line.traffic && line.traffic.quota_bytes > 0">剩余 {{ fmtBytes(line.traffic.remaining_bytes) }}</template>
+                  <template v-else-if="line.traffic && line.traffic.quota_bytes > 0">剩余 {{ formatBytes(line.traffic.remaining_bytes) }}</template>
                   <template v-else>不限额</template>
                 </span>
               </div>
               <p class="line-url mono">{{ line.url }}</p>
               <p class="line-nums">
-                已用 {{ fmtBytes(line.traffic?.used_bytes) }}
+                已用 {{ formatBytes(line.traffic?.used_bytes) }}
                 <template v-if="line.traffic && line.traffic.quota_bytes > 0">
-                  / 配额 {{ fmtBytes(line.traffic.quota_bytes) }}（{{ trafficPct(line) }}%）
+                  / 配额 {{ formatBytes(line.traffic.quota_bytes) }}（{{ trafficPct(line) }}%）
                 </template>
                 <span v-if="line.traffic?.period_started_at" class="line-since">
-                  · 自 {{ fmtDay(line.traffic.period_started_at) }} 起计
+                  · 自 {{ formatDate(line.traffic.period_started_at) }} 起计
                 </span>
               </p>
               <div

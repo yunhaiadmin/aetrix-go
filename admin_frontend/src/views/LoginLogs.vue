@@ -6,7 +6,8 @@
  * 供风控审查；支持按保留天数清理，避免表无限增长。
  */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { RefreshCw, Trash2, ShieldAlert, ScrollText, KeyRound, Database } from 'lucide-vue-next'
 import { fetchLoginLogs } from '@/api/admin'
 import { PageHeader, SectionCard, StatTile } from '@/components/ui'
@@ -136,8 +137,8 @@ const committedHasFilter = computed(() =>
   ),
 )
 
-const page = ref(1)
 const PAGE_SIZE = 50
+const { page, onPageChange, loadFromStart } = useListPage({ pageSize: PAGE_SIZE, load })
 
 async function load() {
   loading.value = true
@@ -179,13 +180,7 @@ function commitQuery() {
   }
 
   committed.value = next
-  page.value = 1
-  void load()
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  void load()
+  loadFromStart()
 }
 
 function isFilterKey(key: string): key is FilterKey {
@@ -224,11 +219,6 @@ async function purge(preset: number) {
   } finally {
     purgeBusy.value = false
   }
-}
-
-function fmt(s: string | null): string {
-  if (!s) return '—'
-  return formatServerTime(s, true) || '—'
 }
 
 function riskBadge(row: LoginLogRow): string {
@@ -330,7 +320,7 @@ function riskLevel(row: LoginLogRow): string {
           <span class="user-name">{{ row.username || '—' }}</span>
         </template>
 
-        <template #cell-created_at="{ row }"><span class="mono">{{ fmt(row.created_at) }}</span></template>
+        <template #cell-created_at="{ row }"><span class="mono">{{ formatDateTime(row.created_at, { seconds: true }) }}</span></template>
 
         <template #cell-reason_label="{ row }">{{ row.reason_label }}</template>
 

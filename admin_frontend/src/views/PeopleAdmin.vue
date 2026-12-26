@@ -18,6 +18,7 @@ import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import { toAdminError } from '@/utils/errorMessage'
+import { useListPage } from '@/composables/useListPage'
 import {
   fetchMergePreview,
   fetchPeople,
@@ -31,8 +32,6 @@ const PAGE_SIZE = 50
 
 const q = ref('')
 const rows = ref<PersonRow[]>([])
-const total = ref(0)
-const offset = ref(0)
 const loading = ref(false)
 
 const columns: DataColumn[] = [
@@ -43,12 +42,13 @@ const columns: DataColumn[] = [
   { key: 'actions', label: '操作', width: 170 },
 ]
 
-const pageNum = () => Math.floor(offset.value / PAGE_SIZE) + 1
-
-function onPageChange(page: number) {
-  offset.value = (page - 1) * PAGE_SIZE
-  void load()
-}
+const {
+  page: pageNum,
+  total,
+  offset,
+  onPageChange,
+  loadFromStart: search,
+} = useListPage({ pageSize: PAGE_SIZE, load })
 
 async function load() {
   loading.value = true
@@ -67,11 +67,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function search() {
-  offset.value = 0
-  void load()
 }
 
 function resetSearch() {
@@ -233,7 +228,7 @@ onMounted(() => {
         row-key="key"
         empty="没有符合条件的人物"
         empty-description="条目刮削到演职员后，人物会出现在这里。"
-        :pagination="{ total, page: pageNum(), pageSize: PAGE_SIZE }"
+        :pagination="{ total, page: pageNum, pageSize: PAGE_SIZE }"
         @page-change="onPageChange"
       >
         <template #cell-person="{ row }">

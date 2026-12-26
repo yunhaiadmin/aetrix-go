@@ -24,7 +24,7 @@
  * 生成弹窗改为两步向导：「你想送什么」→「码的用途」，机械项收进「高级」折叠。
  */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   AlertTriangle, CalendarPlus, Copy, Download, KeySquare, Layers, Plus, RefreshCw, ShieldAlert, TimerOff,
@@ -55,6 +55,7 @@ import { useRowKeys } from '@/composables/useRowKeys'
 import FilterBar from '@/components/FilterBar.vue'
 import type { AppliedFilter, FilterConfig } from '@/components/FilterBar.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { useListPage } from '@/composables/useListPage'
 import type { RowKey } from '@/composables/useTableSelection'
 import { runBulkOperation } from '@/utils/runBulkOperation'
 
@@ -71,11 +72,15 @@ const realmOptions = ref<{ id: number; name: string }[]>([])
 const codes = ref<RegistrationCode[]>([])
 const stats = ref<CodeStats | null>(null)
 const loading = ref(false)
-const total = ref(0)
-const page = ref(1)
 const PAGE_SIZE = 50
 /** 码表加载失败（区别于「还没有生成过会员卡码」） */
 const loadError = ref(false)
+const selection = useTableSelection()
+const { page, total, onPageChange, loadFromStart: search } = useListPage({
+  pageSize: PAGE_SIZE,
+  beforeLoad: () => selection.clear(),
+  load,
+})
 
 /** 筛选（改版批 1）：类型 / 状态 / 关键词 + 来源 / 批次 / 出品人 */
 const filters = ref({
@@ -328,15 +333,7 @@ const hasFilter = computed(() => !!(
 function resetFilters() {
   filters.value = { code_type: 0, state: '', keyword: '', source: '', batch_id: '', created_by: 0 }
   creatorName.value = ''
-  selection.clear()
-  page.value = 1
-  load()
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  selection.clear()
-  void load()
+  search()
 }
 
 /** 筛选一律 FilterBar（统一标准第 4 条）：关键字 400ms 防抖自动查（组件内防抖），
@@ -411,7 +408,7 @@ const appliedFilters = computed<AppliedFilter[]>(() => {
 
 function onSearchUpdate(value: string) {
   filters.value.keyword = value
-  if (value !== lastKeyword) { page.value = 1; selection.clear(); load() }
+  if (value !== lastKeyword) search()
 }
 
 function onFilterChange(key: string, value: string | number | boolean) {
@@ -420,9 +417,7 @@ function onFilterChange(key: string, value: string | number | boolean) {
   else if (key === 'source') filters.value.source = String(value)
   else if (key === 'batch_id') filters.value.batch_id = String(value)
   else return
-  page.value = 1
-  selection.clear()
-  load()
+  search()
 }
 
 /** 出品人 custom 筛选：远程选人后立即按他查（FilterBar custom 插槽不走 filter-change） */
@@ -430,9 +425,7 @@ function onCreatorChange(value: number | null) {
   filters.value.created_by = value ?? 0
   const found = creatorOptions.value.find((u) => u.id === filters.value.created_by)
   creatorName.value = found?.username ?? ''
-  page.value = 1
-  selection.clear()
-  load()
+  search()
 }
 
 function onRemoveChip(key: string) {
@@ -443,9 +436,7 @@ function onRemoveChip(key: string) {
   else if (key === 'batch_id') filters.value.batch_id = ''
   else if (key === 'created_by') { filters.value.created_by = 0; creatorName.value = '' }
   else return
-  page.value = 1
-  selection.clear()
-  load()
+  search()
 }
 
 /** 类型徽章：注册 / 续期 / 白名单 三种各一档（不再用紫色） */
@@ -583,7 +574,6 @@ async function remove(row: RegistrationCode) {
 }
 
 // ---------- 批量选择 + 批量停用（改版批 1） ----------
-const selection = useTableSelection()
 /** 模板 v-model 用的可写代理：嵌套 ref 在模板里不会自动解包 */
 const selectedKeys = computed<RowKey[]>({
   get: () => selection.selectedKeys.value,
@@ -667,9 +657,7 @@ async function exportBatch() {
 function filterByBatch(row: RegistrationCode) {
   if (!row.batch_id) return
   filters.value.batch_id = row.batch_id
-  page.value = 1
-  selection.clear()
-  load()
+  search()
 }
 
 // ---------- 编辑单张码：改备注 / 改归属服（改版批 1 · #567 已有 PATCH 端点） ----------
@@ -734,15 +722,6 @@ async function copyText(text: string) {
   } catch {
     ElMessage.warning('浏览器不允许写入剪贴板，请手动选中复制')
   }
-}
-
-function fmtDate(s: string | null): string {
-  if (!s) return '—'
-  return formatServerTime(s) || '—'
-}
-
-function fmtDateTime(s: string | null): string {
-  return s ? fmtDate(s) : '—'
 }
 
 // ==================== 右列详情（2026-12-16：列表 + 面板，J / K 切行） ====================
@@ -1091,7 +1070,7 @@ useRowKeys({
 
         <template #cell-starts_at="{ row }">
           <span v-if="!row.starts_at" class="faint">立即生效</span>
-          <span v-else class="num">{{ fmtDateTime(row.starts_at) }}</span>
+          <span v-else class="num">{{ formatDateTime(row.starts_at) }}</span>
         </template>
 
         <template #cell-realm="{ row }">
@@ -1108,7 +1087,7 @@ useRowKeys({
           </span>
         </template>
 
-        <template #cell-expires_at="{ row }"><span class="num">{{ fmtDateTime(row.expires_at) }}</span></template>
+        <template #cell-expires_at="{ row }"><span class="num">{{ formatDateTime(row.expires_at) }}</span></template>
 
         <template #cell-actions="{ row }">
           <el-button
@@ -1144,7 +1123,7 @@ useRowKeys({
         row-key="user_id"
         empty="还没有人用过这张码"
       >
-        <template #cell-redeemed_at="{ row }">{{ fmtDateTime(row.redeemed_at) }}</template>
+        <template #cell-redeemed_at="{ row }">{{ formatDateTime(row.redeemed_at) }}</template>
       </DataTable>
       <template #footer>
         <el-button type="primary" @click="flowVisible = false">关闭</el-button>
@@ -1217,7 +1196,7 @@ useRowKeys({
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">有效期至</div>
-            <div class="bx-kv-v">{{ fmtDateTime(selectedCode.expires_at) }}</div>
+            <div class="bx-kv-v">{{ formatDateTime(selectedCode.expires_at) }}</div>
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">归属服</div>

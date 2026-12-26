@@ -15,7 +15,8 @@
  * 加载失败给可重试的错误态。弹窗结构不变，只把写死的颜色 / 圆角换成 --au-* 令牌。
  */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime, formatServerDate } from '@/utils/serverTime'
+import { formatServerDate } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -669,11 +670,6 @@ async function saveSettings() {
   }
 }
 
-function fmtTime(iso?: string | null) {
-  if (!iso) return '—'
-  return formatServerTime(iso) || '—'
-}
-
 onMounted(() => {
   if (!realm.realms.length) realm.load().catch(() => {})
   loadPlans()
@@ -999,7 +995,7 @@ onMounted(() => {
           <el-tag :type="statusMeta(row.status).type" size="small">{{ statusMeta(row.status).label }}</el-tag>
         </template>
 
-        <template #cell-time="{ row }">{{ fmtTime(row.created_at) }}</template>
+        <template #cell-time="{ row }">{{ formatDateTime(row.created_at) }}</template>
 
         <template #empty>
           <EmptyState compact :icon="TicketPercent" title="还没有核销记录" description="用户下单使用优惠码后会出现在这里。" />

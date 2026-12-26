@@ -10,7 +10,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCw, Ban, CircleCheck, LogOut, Smartphone, Activity, Gauge } from 'lucide-vue-next'
 import { PageHeader, SectionCard, StatTile } from '@/components/ui'
 import { fetchDeviceStats, fetchDevices, removeDevice, setDeviceBlocked } from '@/api/admin'
-import { parseServerTime, formatServerTime } from '@/utils/serverTime'
+import { parseServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import type { DeviceRow, DeviceStats } from '@/types'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
@@ -180,11 +181,6 @@ async function kick(row: DeviceRow) {
   }
 }
 
-function fmt(s: string | null): string {
-  if (!s) return '—'
-  return formatServerTime(s) || '—'
-}
-
 function ago(s: string | null): string {
   if (!s) return '—'
   const diff = Date.now() - parseServerTime(s).getTime()
@@ -292,7 +288,7 @@ function ago(s: string | null): string {
           <span class="mono">{{ row.ip || '—' }}</span>
         </template>
 
-        <template #cell-first_seen_at="{ row }"><span class="mono">{{ fmt(row.first_seen_at) }}</span></template>
+        <template #cell-first_seen_at="{ row }"><span class="mono">{{ formatDateTime(row.first_seen_at) }}</span></template>
 
         <template #cell-last_seen_at="{ row }">
           <span :class="{ muted: !row.is_online_recent }">{{ ago(row.last_seen_at) }}</span>
@@ -333,10 +329,10 @@ function ago(s: string | null): string {
           <div class="kv-row"><span class="kv-key">IP</span>
             <span class="kv-value mono">{{ detail.row.ip || '—' }}</span>
           </div>
-          <div class="kv-row"><span class="kv-key">首次出现</span><span class="kv-value">{{ fmt(detail.row.first_seen_at) }}</span></div>
+          <div class="kv-row"><span class="kv-key">首次出现</span><span class="kv-value">{{ formatDateTime(detail.row.first_seen_at) }}</span></div>
           <div class="kv-row"><span class="kv-key">最近活跃</span>
             <span class="kv-value">
-              {{ fmt(detail.row.last_seen_at) }}
+              {{ formatDateTime(detail.row.last_seen_at) }}
               <span class="dev-ago">{{ ago(detail.row.last_seen_at) }}</span>
             </span>
           </div>

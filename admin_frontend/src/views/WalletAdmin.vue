@@ -9,7 +9,7 @@
  * 本身只改草稿）、表格与自带分页换 DataTable。功能与接口口径零变化。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { walletApi, type WalletBalanceResponse, type WalletLedgerRow } from '@/api/wallet'
 import { PageHeader, SectionCard } from '@/components/ui'
@@ -219,10 +219,6 @@ async function saveSettings() {
   }
 }
 
-function fmtTime(value: string | null) {
-  return formatServerTime(value, true) || '-'
-}
-
 onMounted(async () => {
   await Promise.all([loadLedger(), loadSettings()])
 })
@@ -301,7 +297,7 @@ onMounted(async () => {
           <span :class="row.amount.startsWith('-') ? 'neg' : 'pos'">{{ row.amount.startsWith('-') ? '' : '+' }}{{ row.amount }}</span>
         </template>
         <template #cell-operator="{ row }">{{ row.operator_name || '-' }}</template>
-        <template #cell-created_at="{ row }">{{ fmtTime(row.created_at) }}</template>
+        <template #cell-created_at="{ row }">{{ formatDateTime(row.created_at, { seconds: true, empty: '-' }) }}</template>
       </DataTable>
     </SectionCard>
 

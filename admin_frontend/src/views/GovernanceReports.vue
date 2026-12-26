@@ -14,7 +14,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Flag, Inbox, RefreshCw } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard } from '@/components/ui'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
@@ -115,19 +115,11 @@ function targetLabel(r: GovernanceReportRow): string {
   return `${TARGET_LABELS[r.target_type] || r.target_type} #${r.target_id}`
 }
 
-function fmtTime(v: string | null | undefined): string {
-  if (!v) return '—'
-  const d = parseServerTime(v)
-  if (Number.isNaN(d.getTime())) return '—'
-  const p2 = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
-}
-
 /** 列表时间列：终审队列看升级时间，已判的看判定时间，其它看提交时间 */
 function rowTime(r: GovernanceReportRow): string {
-  if (r.decided_at) return fmtTime(r.decided_at)
-  if (r.escalated_at) return fmtTime(r.escalated_at)
-  return fmtTime(r.created_at)
+  if (r.decided_at) return formatDateTime(r.decided_at)
+  if (r.escalated_at) return formatDateTime(r.escalated_at)
+  return formatDateTime(r.created_at)
 }
 
 async function load() {
@@ -194,7 +186,7 @@ async function submitDecision() {
     ElMessage.success(accept ? '已受理' : '已驳回')
     if (res.auto_suspension) {
       ElMessageBox.alert(
-        `举报人（用户 #${res.auto_suspension.user_id}）终审驳回次数已达阈值，系统已自动暂停其治理权限至 ${fmtTime(res.auto_suspension.ends_at)}。可在「治理停权」标签查看或撤销。`,
+        `举报人（用户 #${res.auto_suspension.user_id}）终审驳回次数已达阈值，系统已自动暂停其治理权限至 ${formatDateTime(res.auto_suspension.ends_at)}。可在「治理停权」标签查看或撤销。`,
         '已触发自动停权',
         { type: 'info', confirmButtonText: '知道了' },
       ).catch(() => {})
@@ -288,9 +280,9 @@ async function submitDecision() {
               <dt>状态</dt>
               <dd><span class="au-badge" :class="statusBadge(shown.status)">{{ statusLabel(shown.status) }}</span></dd>
             </div>
-            <div><dt>提交时间</dt><dd class="mono">{{ fmtTime(shown.created_at) }}</dd></div>
-            <div><dt>升级终审</dt><dd class="mono">{{ fmtTime(shown.escalated_at) }}</dd></div>
-            <div v-if="shown.decided_at"><dt>判定时间</dt><dd class="mono">{{ fmtTime(shown.decided_at) }}</dd></div>
+            <div><dt>提交时间</dt><dd class="mono">{{ formatDateTime(shown.created_at) }}</dd></div>
+            <div><dt>升级终审</dt><dd class="mono">{{ formatDateTime(shown.escalated_at) }}</dd></div>
+            <div v-if="shown.decided_at"><dt>判定时间</dt><dd class="mono">{{ formatDateTime(shown.decided_at) }}</dd></div>
             <div v-if="shown.admin_id"><dt>判定管理员</dt><dd class="mono">#{{ shown.admin_id }}</dd></div>
           </dl>
           <div class="meta-block">
@@ -321,7 +313,7 @@ async function submitDecision() {
               {{ v.decision === 'agree' ? '同意' : '不同意' }}
             </span>
             <span class="muted">权重 {{ v.weight }}</span>
-            <span class="muted mono vote-time">{{ fmtTime(v.created_at) }}</span>
+            <span class="muted mono vote-time">{{ formatDateTime(v.created_at) }}</span>
           </li>
         </ul>
 

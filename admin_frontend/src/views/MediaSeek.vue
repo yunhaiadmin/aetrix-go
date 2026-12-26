@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 求片管理：审核批准/拒绝/标记完成，联动用户通知 */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import { Check, CloudDownload, Download, MessageSquareDashed, RefreshCw, X } from 'lucide-vue-next'
@@ -429,10 +429,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onRowKey)
 })
 
-function fmtDate(s: string): string {
-  return formatServerTime(s)
-}
-
 function statusBadge(status: string): string {
   const map: Record<string, string> = {
     pending: 'au-badge-amber', approved: 'au-badge-info', completed: 'au-badge-green',
@@ -586,7 +582,7 @@ function statusLabel(status: string): string {
           </div>
         </template>
 
-        <template #cell-created_at="{ row }"><span class="mono">{{ fmtDate(row.created_at) }}</span></template>
+        <template #cell-created_at="{ row }"><span class="mono">{{ formatDateTime(row.created_at, { empty: '' }) }}</span></template>
 
         <template #cell-actions="{ row }">
           <!-- 整行可点开右侧面板后，行内动作要把冒泡拦住（否则点「标记已入库」会连带开面板） -->
@@ -643,7 +639,7 @@ function statusLabel(status: string): string {
           <div class="kv-row"><span class="kv-key">求给</span>
             <span class="kv-value">{{ handle.row.realm_name || '未标注' }}</span>
           </div>
-          <div class="kv-row"><span class="kv-key">提交时间</span><span class="kv-value">{{ fmtDate(handle.row.created_at) }}</span></div>
+          <div class="kv-row"><span class="kv-key">提交时间</span><span class="kv-value">{{ formatDateTime(handle.row.created_at, { empty: '' }) }}</span></div>
           <div class="kv-row"><span class="kv-key">当前状态</span>
             <span class="kv-value">
               <span class="au-badge" :class="statusBadge(handle.row.status)">{{ statusLabel(handle.row.status) }}</span>

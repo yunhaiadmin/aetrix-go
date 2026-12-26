@@ -7,7 +7,7 @@
  * 积分流水 / 手动调分 / 流水审计已随货币于 2026-11-13 下线删除。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
@@ -160,10 +160,6 @@ async function loadOverview() {
 
 async function load() {
   await loadOverview()
-}
-
-function fmtTime(iso?: string | null) {
-  return formatServerTime(iso, true) || '—'
 }
 
 // ===== 邀请码管理（v2.44.0） =====
@@ -957,7 +953,7 @@ onMounted(reloadAll)
         </template>
         <template #cell-expires_at="{ row }">
           <span v-if="!row.expires_at" class="faint">永久</span>
-          <span v-else class="num">{{ fmtTime(row.expires_at) }}</span>
+          <span v-else class="num">{{ formatDateTime(row.expires_at, { seconds: true }) }}</span>
         </template>
         <template #cell-actions="{ row }">
           <div class="row-actions">
@@ -1000,7 +996,7 @@ onMounted(reloadAll)
             <span class="user-name">{{ row.inviter }}</span>
           </template>
           <template #cell-invitee="{ row }">{{ row.invitee }}</template>
-          <template #cell-created_at="{ row }"><span class="num">{{ fmtTime(row.created_at) }}</span></template>
+          <template #cell-created_at="{ row }"><span class="num">{{ formatDateTime(row.created_at, { seconds: true }) }}</span></template>
           <template #empty>
             <EmptyState compact :icon="UserPlus" title="暂无邀请记录" description="用户通过邀请码注册后会记在这里。" />
           </template>
@@ -1180,7 +1176,7 @@ onMounted(reloadAll)
             {{ row.status === 'credited' ? '已入账' : '待入账' }}
           </span>
         </template>
-        <template #cell-created_at="{ row }"><span class="num">{{ fmtTime(row.created_at) }}</span></template>
+        <template #cell-created_at="{ row }"><span class="num">{{ formatDateTime(row.created_at, { seconds: true }) }}</span></template>
       </DataTable>
 
       <!-- 福利试用码（2026-11-15 生成码机制）：只读列表，处置口径未定不给动作 -->
@@ -1212,8 +1208,8 @@ onMounted(reloadAll)
           </span>
         </template>
         <template #cell-used_by_username="{ row }">{{ row.used_by_username || '—' }}</template>
-        <template #cell-created_at="{ row }"><span class="num">{{ fmtTime(row.created_at) }}</span></template>
-        <template #cell-used_at="{ row }"><span class="num">{{ row.used_at ? fmtTime(row.used_at) : '—' }}</span></template>
+        <template #cell-created_at="{ row }"><span class="num">{{ formatDateTime(row.created_at, { seconds: true }) }}</span></template>
+        <template #cell-used_at="{ row }"><span class="num">{{ row.used_at ? formatDateTime(row.used_at, { seconds: true }) : '—' }}</span></template>
       </DataTable>
     </SectionCard>
       </el-tab-pane>
@@ -1372,7 +1368,7 @@ onMounted(reloadAll)
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">有效期</div>
-            <div class="bx-kv-v">{{ selectedCode.expires_at ? fmtTime(selectedCode.expires_at) : '永久' }}</div>
+            <div class="bx-kv-v">{{ selectedCode.expires_at ? formatDateTime(selectedCode.expires_at, { seconds: true }) : '永久' }}</div>
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">白名单</div>

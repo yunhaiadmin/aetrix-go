@@ -20,7 +20,7 @@
  * 字号字面量（契约脚本规则 6）。
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch, provide } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
@@ -376,11 +376,6 @@ const magicFreshUrl = ref('')
 /** 生成/停用是「给自己发凭据」，服务端只给超管；界面先置灰，免得点了才吃 403 */
 const magicCanManage = computed(() => !!auth.admin?.is_super)
 
-function fmtMagicTime(raw: string | null | undefined): string {
-  if (!raw) return '从未'
-  return formatServerTime(raw, true) || '从未'
-}
-
 async function loadMagicStatus() {
   magicLoading.value = true
   try {
@@ -598,8 +593,8 @@ onUnmounted(() => {
           <el-form-item label="当前状态">
             <span v-if="magicStatus?.state === 'active'">
               已启用 · 绑定账号 {{ magicStatus.username }} · 生成于
-              {{ fmtMagicTime(magicStatus.created_at) }} · 上次使用
-              {{ fmtMagicTime(magicStatus.last_used_at) }}
+              {{ formatDateTime(magicStatus.created_at, { seconds: true, empty: '从未' }) }} · 上次使用
+              {{ formatDateTime(magicStatus.last_used_at, { seconds: true, empty: '从未' }) }}
             </span>
             <span v-else-if="magicStatus?.state === 'disabled'">已停用</span>
             <span v-else>未生成</span>

@@ -11,6 +11,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime, ZH_CN_24H } from '@/utils/format'
 import { KeyRound, Plus, RefreshCw, Copy, Trash2, Pencil, Info } from 'lucide-vue-next'
 import { PageHeader, SectionCard, StatTile } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
@@ -82,15 +83,6 @@ function scopeClass(s: string) {
   if (s === 'admin') return 'is-down'
   if (s === 'write') return 'is-warn'
   return 'is-ok'
-}
-
-function fmtTime(t: string | null) {
-  if (!t) return '—'
-  try {
-    return parseServerTime(t).toLocaleString('zh-CN', { hour12: false })
-  } catch {
-    return t
-  }
 }
 
 function isExpired(k: ApiKeyRow) {
@@ -249,8 +241,8 @@ onMounted(load)
         <template #cell-status="{ row }">
           <el-tag :type="keyStatus(row).type" size="small">{{ keyStatus(row).text }}</el-tag>
         </template>
-        <template #cell-expires_at="{ row }">{{ row.expires_at ? fmtTime(row.expires_at) : '永不过期' }}</template>
-        <template #cell-last_used_at="{ row }">{{ fmtTime(row.last_used_at) }}</template>
+        <template #cell-expires_at="{ row }">{{ row.expires_at ? formatLocaleTime(row.expires_at, ZH_CN_24H) : '永不过期' }}</template>
+        <template #cell-last_used_at="{ row }">{{ formatLocaleTime(row.last_used_at, ZH_CN_24H) }}</template>
         <template #cell-actions="{ row }">
           <el-button size="small" :icon="Pencil" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="row.is_active" size="small" type="danger" :icon="Trash2" @click="doRevoke(row)">吊销</el-button>
