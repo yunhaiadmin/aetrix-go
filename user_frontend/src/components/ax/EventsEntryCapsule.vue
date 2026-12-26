@@ -80,6 +80,7 @@ onBeforeUnmount(() => {
 .ev-entry {
   position: relative;
   z-index: 0;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -98,10 +99,18 @@ onBeforeUnmount(() => {
   text-decoration: none;
   white-space: nowrap;
   box-sizing: border-box;
-  box-shadow: var(--ax-shadow-soft);
+  box-shadow: var(--ax-shadow-soft), 0 6px 16px -10px rgba(0, 0, 0, 0.55), 0 0 18px -8px rgba(245, 193, 101, 0.35);
   backdrop-filter: blur(14px) saturate(140%);
   -webkit-backdrop-filter: blur(14px) saturate(140%);
   -webkit-tap-highlight-color: transparent;
+  transition: transform var(--ax-press-dur) var(--ax-ease-spring), box-shadow var(--ax-dur-base) var(--ax-ease-standard);
+}
+.ev-entry:active {
+  transform: scale(var(--ax-press-scale));
+}
+.ev-entry:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 3px;
 }
 /* 环：border-area 主路径（见下方 @supports），老内核退回 mask 环切兜底 */
 .ev-entry::before {
@@ -138,9 +147,10 @@ onBeforeUnmount(() => {
   inset: 1px;
   border-radius: inherit;
   background:
-    radial-gradient(90% 140% at 12% 0%, rgba(245, 193, 101, 0.2) 0%, rgba(245, 193, 101, 0) 55%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 46%),
+    radial-gradient(90% 140% at 12% 0%, rgba(245, 193, 101, 0.22) 0%, rgba(245, 193, 101, 0) 55%),
     linear-gradient(rgba(22, 20, 26, 0.72), rgba(14, 13, 18, 0.8));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   z-index: -2;
   pointer-events: none;
   animation: ev-entry-breathe 4.2s ease-in-out infinite alternate;
@@ -161,6 +171,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   flex: none;
   color: #f2c06a;
+  filter: drop-shadow(0 0 6px rgba(242, 192, 106, 0.45));
 }
 .ev-entry__name {
   color: #fff;
@@ -180,8 +191,9 @@ onBeforeUnmount(() => {
   flex: none;
   padding: 4px 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(246, 215, 155, 0.24);
+  background: rgba(245, 193, 101, 0.12);
+  color: #ffe7bd;
   font-size: 11px;
   font-weight: var(--ax-fw-medium);
   font-variant-numeric: tabular-nums;
@@ -194,7 +206,10 @@ onBeforeUnmount(() => {
 /* 浅色：白玻璃盘 + 深字，环走 border-box 双层底（同浅色主钮口径） */
 html[data-theme='light'] .ev-entry {
   color: #1b1712;
-  box-shadow: var(--ax-shadow-card-l);
+  box-shadow: var(--ax-shadow-card-l), 0 0 16px -8px rgba(245, 193, 101, 0.4);
+}
+html[data-theme='light'] .ev-entry:focus-visible {
+  outline-color: #17140f;
 }
 html[data-theme='light'] .ev-entry::before {
   display: none;
@@ -223,8 +238,9 @@ html[data-theme='light'] .ev-entry__gain {
   color: #a8550c;
 }
 html[data-theme='light'] .ev-entry__left {
-  background: rgba(27, 23, 18, 0.07);
-  color: #5a5046;
+  border-color: rgba(180, 83, 9, 0.22);
+  background: rgba(245, 193, 101, 0.2);
+  color: #8a4d0c;
 }
 html[data-theme='light'] .ev-entry__chev {
   color: rgba(27, 23, 18, 0.45);
