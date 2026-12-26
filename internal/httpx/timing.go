@@ -93,10 +93,14 @@ var timingStore = struct {
 	startedAt time.Time
 }{stats: make(map[timingKey]*TimingEntry), startedAt: time.Now()}
 
-var timingIDSegmentRe = regexp.MustCompile(`^(?:\d+|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{24,})$`)
+var timingIDSegmentRe = regexp.MustCompile(`^(?:\d+|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{24,}|ak_[A-Za-z0-9_-]{9,})$`)
 
 // NormalizeTimingPath 是 request_timing.normalize_path 的移植：
 // id 形态的路径段替换为 {id}，压低聚合基数。
+// Go 侧额外归一：管理端 API Key 路由的 key_id（如
+// /api/admin/api-keys/ak_AbCdEfGh1）是 ak_ + 9 位 base64url，不是数字/hex，
+// 不归一时每个 Key 各占一条 timing 路由与 access 日志路径；
+// 按「ak_ 后至少 9 位」归一为 {id}，不误伤字面量 verify 等短段。
 func NormalizeTimingPath(path string) string {
 	if path == "" {
 		path = "/"

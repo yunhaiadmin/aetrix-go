@@ -171,6 +171,82 @@ func TestTargetedOutOfScope(t *testing.T) {
 	}
 }
 
+// scopeCountQuerier 按 CountVisibleUnder 传下来的 LIKE 模式精确匹配计数，
+// 并记录实际查询的前缀，用于验证定向轮只数限前缀范围。
+type scopeCountQuerier struct {
+	counts   map[string]int64
+	prefixes []string
+}
+
+func (q *scopeCountQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return nil, errors.New("scopeCountQuerier: 未预期 Query")
+}
+
+func (q *scopeCountQuerier) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if len(args) >= 2 {
+		if p, ok := args[1].(string); ok {
+			q.prefixes = append(q.prefixes, p)
+			if n, ok := q.counts[p]; ok {
+				return &emptySrcRow{count: n}
+			}
+		}
+	}
+	return &emptySrcRow{count: 0}
+}
+
+func (q *scopeCountQuerier) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errors.New("scopeCountQuerier: 未预期 Exec")
+}
+
+// ④ 定向轮新空目录（2026-12-26 生产 24h 内 7 条 drive-changes partial
+// 实证）：限前缀目录下尚无可见条目（0）而整源有 1337 条 —— 不能拿
+// 整源数比，只查限前缀范围，0 对 0 不判定、整轮 success；前缀下
+// 原有条目暂看不到（5 > 0）仍判定，保护不削弱。
+func TestGuardEmptySourceTargetedCountsScopedPrefix(t *testing.T) {
+	src := Source{Kind: "mount", MountID: 1, SubPath: "/MoviePilot/电影/外语电影"}
+	label := "mount://1/MoviePilot/电影/外语电影"
+	snap := &Snapshot{Targeted: true, LimitPrefixes: []string{
+		"mount://1/MoviePilot/电影/外语电影/复仇大计 (2026)",
+	}}
+	wholeKey := "mount://1/MoviePilot/电影/外语电影/%"
+	scopeKey := "mount://1/MoviePilot/电影/外语电影/复仇大计 (2026)/%"
+
+	q := &scopeCountQuerier{counts: map[string]int64{wholeKey: 1337, scopeKey: 0}}
+	stats := NewScanStats()
+	guardScanner().guardEmptySource(context.Background(), q, &Library{ID: 10}, snap, src, label, stats)
+	if len(stats.FailedRoots) != 0 {
+		t.Fatalf("定向目录下 0 条可见条目不应误判来源不可用, got %v", stats.FailedRoots)
+	}
+	if status, _ := deriveScanOutcome(stats, snap); status != "success" {
+		t.Fatalf("定向轮新空目录应落 success, got %s", status)
+	}
+	if len(q.prefixes) != 1 || q.prefixes[0] != scopeKey {
+		t.Fatalf("应只查限前缀范围 %q, got %v", scopeKey, q.prefixes)
+	}
+
+	q2 := &scopeCountQuerier{counts: map[string]int64{wholeKey: 1337, scopeKey: 5}}
+	stats2 := NewScanStats()
+	guardScanner().guardEmptySource(context.Background(), q2, &Library{ID: 10}, snap, src, label, stats2)
+	if len(stats2.FailedRoots) != 1 {
+		t.Fatalf("定向范围内原有条目 0 产出应仍判定, got %v", stats2.FailedRoots)
+	}
+	if !strings.Contains(stats2.FailedRoots[0], "定向范围内") || !strings.Contains(stats2.FailedRoots[0], "5 条记录") {
+		t.Fatalf("failed root 文案不符: %q", stats2.FailedRoots[0])
+	}
+	if status, _ := deriveScanOutcome(stats2, snap); status != "partial" {
+		t.Fatalf("定向范围内真消失应落 partial, got %s", status)
+	}
+
+	// 限前缀恰等于来源根（覆盖整源）：仍按整源口径判定（原行为不变）。
+	snapWhole := &Snapshot{Targeted: true, LimitPrefixes: []string{"mount://1/MoviePilot/电影/外语电影"}}
+	q3 := &scopeCountQuerier{counts: map[string]int64{wholeKey: 1337}}
+	stats3 := NewScanStats()
+	guardScanner().guardEmptySource(context.Background(), q3, &Library{ID: 10}, snapWhole, src, label, stats3)
+	if len(stats3.FailedRoots) != 1 || !strings.Contains(stats3.FailedRoots[0], "1337 条记录") {
+		t.Fatalf("覆盖整源的定向前缀应按整源计数判定, got %v", stats3.FailedRoots)
+	}
+}
+
 // 计数失败吞掉放行（Python 同口径）：不记 failed root、不 panic。
 func TestGuardEmptySourceCountErrorSwallowed(t *testing.T) {
 	src := Source{Kind: "mount", MountID: 2, SubPath: "/剧集/欧美剧"}

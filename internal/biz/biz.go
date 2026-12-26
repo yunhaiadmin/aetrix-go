@@ -266,6 +266,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureCalendarPremiereIndex(ctx); err != nil {
 		s.log.Warn("biz calendar premiere index ensure failed", "error", err)
 	}
+	// 2026-12-26 /api/health 探针计数聚合：部分覆盖索引幂等建回
+	// （单条 FILTER 聚合走 Index Only Scan；同上尽力口径）。
+	if err := s.ensureProbeCountsIndex(ctx); err != nil {
+		s.log.Warn("biz probe counts index ensure failed", "error", err)
+	}
 	// 2026-12-09 日历数据落地 W5：未播出集占位行标记列幂等建回
 	// （同上尽力口径；本列被 biz/readapi/worker/scan 多处 SQL
 	// 引用，列须在新代码运行前存在——各二进制启动时各自建回）。
