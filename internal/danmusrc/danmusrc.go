@@ -209,15 +209,18 @@ func (s *Source) fetchAndCache(ctx context.Context, base, key string, item Item)
 		cache[key] = cacheEntry{at: time.Now(), ttl: ttl, comments: comments}
 		cacheMu.Unlock()
 	}
+	// 候选名逐个尝试：真实文件名优先，没匹配上（isMatched=false）
+	// 继续试下一个候选（如「剧名 SxxExx.mp4」）——原先每个分支都在
+	// 首轮 return，第二候选永远轮不到，真实文件名带压制组后缀时
+	// 外部弹幕必然为空。源故障（failed）才提前收手，1 分钟后再试。
 	for _, fileName := range CandidateFilenames(item) {
 		epID, shift, failed := s.match(ctx, base, item, fileName)
-		if epID == nil {
-			if failed {
-				put(nil, time.Minute)
-			} else {
-				put(nil, 5*time.Minute)
-			}
+		if failed {
+			put(nil, time.Minute)
 			return nil
+		}
+		if epID == nil {
+			continue
 		}
 		comments := s.comments(ctx, base, *epID, shift)
 		if comments == nil {
