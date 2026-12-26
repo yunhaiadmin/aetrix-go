@@ -20,6 +20,9 @@ func TestNormalizeTimingPath(t *testing.T) {
 		"/Users/550e8400-e29b-41d4-a716-446655440000/Views": "/Users/{id}/Views",
 		"/api/admin/users/42":                               "/api/admin/users/{id}",
 		"/Items/Counts":                                     "/Items/Counts",
+		"/api/admin/api-keys/ak_AbCdEfGh1":                   "/api/admin/api-keys/{id}",
+		"/api/admin/api-keys/verify":                        "/api/admin/api-keys/verify",
+		"/api/user/security/api-keys/123":                   "/api/user/security/api-keys/{id}",
 	}
 	for in, want := range cases {
 		if got := NormalizeTimingPath(in); got != want {

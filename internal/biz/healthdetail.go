@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/biz/errlex"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
@@ -429,6 +430,47 @@ func (s *Server) collectHealthAgg(ctx context.Context) (agg *healthAgg) {
 	return agg
 }
 
+// probeHealthCounts 一次聚合读四类探测状态计数。原实现逐状态发 4 条
+// 独立 count(*)（每条对 41.8 万行 emby_items 各扫一遍，生产实测
+// 250–285ms × 4），叠加 probeStatusSnapshot 的再一次 GROUP BY 后，
+// /api/health 缓存失效刷新耗时 1.5–2.0s，把 15 秒一次、2 秒超时的
+// 容器健康探针逼到 context canceled（启动日日志实证）。改成单条
+// FILTER 聚合，配合 idx_item_probe_counts 部分索引走 Index Only Scan。
+// 失败时保留原告警文案口径（返回全 0，不拖垮健康检查）。
+func (s *Server) probeHealthCounts(ctx context.Context) (done, degraded, noDur, failed int64) {
+	if s.pool == nil {
+		return 0, 0, 0, 0
+	}
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE probe_status = 'done'),
+		       count(*) FILTER (WHERE probe_status = 'degraded'),
+		       count(*) FILTER (WHERE probe_status = 'probed_no_duration'),
+		       count(*) FILTER (WHERE probe_status = 'failed')
+		FROM emby_items
+		WHERE item_type IN ('movie','episode') AND deleted_at IS NULL AND merged_into_id IS NULL`).
+		Scan(&done, &degraded, &noDur, &failed); err != nil {
+		s.log.Warn("health probe count read failed", "error", err)
+		return 0, 0, 0, 0
+	}
+	return done, degraded, noDur, failed
+}
+
+// probeCountsIndexDDL 是 /api/health 探针计数聚合的部分覆盖索引。
+// 谓词与两条读路径的 WHERE 条件逐字一致（本文件的 probeHealthCounts
+// 与 admindash.go 的 probeStatusSnapshot GROUP BY），planner 可证明
+// 盤含并用 Index Only Scan。存档见 deploy/migrations/
+// 20261226_probe_counts_index.sql，两处须同步。
+const probeCountsIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_probe_counts
+  ON emby_items (item_type, probe_status)
+  WHERE deleted_at IS NULL AND merged_into_id IS NULL`
+
+// ensureProbeCountsIndex 幂等建探针计数部分索引（biz 启动时建一次；
+// 索引已存在时由 dbx.EnsureIndex 预检跳过；失败只记日志不挡启动）。
+func (s *Server) ensureProbeCountsIndex(ctx context.Context) error {
+	_, err := dbx.EnsureIndex(ctx, s.pool, "idx_item_probe_counts", probeCountsIndexDDL)
+	return err
+}
+
 func healthIssue(level, key, message string) *PyObj {
 	o := newPyObj()
 	o.Set("level", level)
@@ -510,24 +552,7 @@ func (s *Server) collectHealth(ctx context.Context) *healthAgg {
 
 	// ---- 媒体探测失败率 ----
 	seg(func() {
-		count := func(status string) int64 {
-			if s.pool == nil {
-				return 0
-			}
-			var n int64
-			if err := s.pool.QueryRow(ctx,
-				`SELECT count(*) FROM emby_items
-				 WHERE item_type IN ('movie','episode') AND probe_status=$1
-				 AND deleted_at IS NULL AND merged_into_id IS NULL`,
-				status).Scan(&n); err != nil {
-				s.log.Warn("health probe count read failed", "status", status, "error", err)
-			}
-			return n
-		}
-		done := count("done")
-		degraded := count("degraded")
-		noDur := count("probed_no_duration")
-		failed := count("failed")
+		done, degraded, noDur, failed := s.probeHealthCounts(ctx)
 		total := done + degraded + noDur + failed
 		var ratio float64
 		if total > 0 {

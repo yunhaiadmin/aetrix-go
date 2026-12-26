@@ -472,10 +472,35 @@ func targetedOutOfScope(src Source, snap *Snapshot) bool {
 // （check_empty = not prefixes，定向轮全来源不判定）；Go 侧取
 // 精确判据——只豁免完全不在定向范围内的来源：它们本轮根本不
 // 会被 walk（walkRels 为空），0 产出是必然，误判即生产 83 条
-// drive-changes run 全 partial 的成因（2026-12-03 定案）。范围
-// 内来源本轮真走过，0 产出仍是真信号，照常判定、保护不削弱。
+// drive-changes run 全 partial 的成因（2026-12-03 定案）。
+//
+// 定向范围内计数口径（2026-12-26）：定向轮（limit_prefixes 落进
+// 本来源）只数限前缀覆盖的可见条目，不再拿整源条目数对比。
+// 生产实证：drive-changes 对新出现的电影目录（如「复仇大计 (2026)」
+// 「冷藏 (2026)」「功夫 (2026)」）先发定向轮、目录里视频文件尚
+// 未可见时 0 产出，旧判据拿整源 438–8896 条记录对比，24 小时内
+// 误报 7 条「来源不可用」partial；改为按前缀计数后，新空目录 0 对 0
+// 不判定，前缀下原有条目却真消失（0 文件）仍会判定，保护不弱化。
 func (s *Scanner) guardEmptySource(ctx context.Context, q pgxQuerier, lib *Library, snap *Snapshot, src Source, label string, stats *ScanStats) {
 	if targetedOutOfScope(src, snap) {
+		return
+	}
+	if prefixes, wholeSource := targetedSourcePrefixes(src, snap); !wholeSource {
+		if len(prefixes) == 0 {
+			return
+		}
+		var cnt int64
+		for _, p := range prefixes {
+			n, err := s.Store.CountVisibleUnder(ctx, q, lib.ID, p)
+			if err != nil {
+				slog.Warn("scan: 来源空产出判定计数失败", "library_id", lib.ID, "source", label, "err", err)
+				return
+			}
+			cnt += n
+		}
+		if cnt > 0 {
+			stats.AddFailedRoot(fmt.Sprintf("%s: 本轮列出 0 个文件，但定向范围内库里还有 %d 条记录——视为来源不可用，本轮跳过清理", label, cnt))
+		}
 		return
 	}
 	cnt, err := s.Store.CountVisibleUnder(ctx, q, lib.ID, SourcePathPrefix(src))
@@ -486,6 +511,30 @@ func (s *Scanner) guardEmptySource(ctx context.Context, q pgxQuerier, lib *Libra
 	if cnt > 0 {
 		stats.AddFailedRoot(fmt.Sprintf("%s: 本轮列出 0 个文件，但库里该来源下还有 %d 条记录——视为来源不可用，本轮跳过清理", label, cnt))
 	}
+}
+
+// targetedSourcePrefixes 返回定向轮里落在本来源内、需要按前缀计数的
+// 来源级路径（带尾斜杠）。wholeSource=true 表示任一限前缀覆盖整源
+//（或非定向轮），调用方按整源口径计数（与原行为一致）。
+func targetedSourcePrefixes(src Source, snap *Snapshot) (prefixes []string, wholeSource bool) {
+	prefix := SourcePathPrefix(src)
+	if snap == nil || !snap.Targeted {
+		return nil, true
+	}
+	for _, raw := range snap.LimitPrefixes {
+		p := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if p == "" {
+			continue
+		}
+		pSlash := p + "/"
+		if pSlash == prefix || strings.HasPrefix(prefix, pSlash) {
+			return nil, true
+		}
+		if strings.HasPrefix(p, prefix) {
+			prefixes = append(prefixes, pSlash)
+		}
+	}
+	return prefixes, false
 }
 
 // targetedRoots 定向扫描时本来源要走的根（存储路径前缀 → 本地/远端根）。
