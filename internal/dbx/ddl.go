@@ -83,19 +83,54 @@ func RelationPresent(ctx context.Context, q Querier, name string) (bool, error) 
 	return ok, nil
 }
 
-// EnsureIndex 幂等建索引：先查 to_regclass(indexName)，索引已存在时
-// 直接返回 (ran=false, nil) 跳过 ddl（避免启动期对表取锁/走一遍
-// CREATE INDEX CONCURRENTLY 的检查与等待）；不存在才执行 ddl。
+// EnsureIndex 幂等建索引：先查 to_regclass(indexName) 与 pg_index
+// 的 indisvalid，索引已存在且 valid 时直接返回 (ran=false, nil)
+// 跳过 ddl（避免启动期对表取锁/走一遍 CREATE INDEX CONCURRENTLY
+// 的检查与等待）；不存在才执行 ddl。
+//
+// 已存在但 invalid（CREATE INDEX CONCURRENTLY 中途失败/死锁留下的
+// 残骸，2026-12-27 step151 生产 idx_item_probe_counts 实证）：
+// planner 不会用它，只查存在会让它永远烂在那。此时先 DROP INDEX
+// CONCURRENTLY 掉残骸再执行 ddl 重建。indexName 均为仓内常量，
+// 仍做标识符白名单校验后才拼进 DROP。
 func EnsureIndex(ctx context.Context, q Querier, indexName, ddl string) (bool, error) {
-	present, err := RelationPresent(ctx, q, indexName)
+	var present, valid bool
+	err := q.QueryRow(ctx, `
+SELECT to_regclass($1::text) IS NOT NULL,
+       COALESCE((SELECT indisvalid FROM pg_index
+                  WHERE indexrelid = to_regclass($1::text)), true)`,
+		indexName).Scan(&present, &valid)
 	if err != nil {
 		return false, fmt.Errorf("precheck index %s: %w", indexName, err)
 	}
-	if present {
+	if present && valid {
 		return false, nil
+	}
+	if present && !valid {
+		if !validIdent(indexName) {
+			return false, fmt.Errorf("invalid index name %q", indexName)
+		}
+		if _, err := q.Exec(ctx, `DROP INDEX CONCURRENTLY IF EXISTS "`+indexName+`"`); err != nil {
+			return false, fmt.Errorf("drop invalid index %s: %w", indexName, err)
+		}
 	}
 	if _, err := q.Exec(ctx, ddl); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func validIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r == '_' || (r >= 'a' && r <= 'z'):
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
