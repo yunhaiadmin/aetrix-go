@@ -57,6 +57,7 @@ import type {
 } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { parseServerTime } from '@/utils/serverTime'
+import { formatRelativeTime } from '@/utils/format'
 import { useAnimatedNumber } from '@/composables/useAnimatedNumber'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 
@@ -252,7 +253,7 @@ function todoDesc(key: string, base: string, count: number | null): string {
   if (count == null || count <= 0) return base
   const oldest = oldestByKey.value[key]
   if (!oldest) return base
-  const rel = relTime(oldest)
+  const rel = formatRelativeTime(oldest)
   return rel ? `${base} · 最早 ${rel}` : base
 }
 
@@ -922,7 +923,7 @@ async function loadFlowRows(key: TodoKey, offset: number): Promise<FlowBatch> {
         id: `ticket-${t.id}`,
         title: t.title,
         sub: `${t.user_name} · #${t.id}`,
-        meta: relTime(t.updated_at || t.created_at),
+        meta: formatRelativeTime(t.updated_at || t.created_at),
         preview: t.latest_message || undefined,
         tag: PRIORITY_LABELS[t.priority] ?? t.priority,
         tagTone: ticketPriorityTone(t.priority),
@@ -946,7 +947,7 @@ async function loadFlowRows(key: TodoKey, offset: number): Promise<FlowBatch> {
         id: `seek-${s.id}`,
         title: `${s.movie_name}${s.year ? ` (${s.year})` : ''}`,
         sub: `${s.user_name} · ${s.season_label || (s.type === 'tv' ? '剧集' : '电影')}`,
-        meta: relTime(s.created_at),
+        meta: formatRelativeTime(s.created_at),
         preview: s.note || undefined,
         tag: '待审核',
         tagTone: 'is-butter',
@@ -967,7 +968,7 @@ async function loadFlowRows(key: TodoKey, offset: number): Promise<FlowBatch> {
         id: `order-${o.order_id}`,
         title: o.order_id,
         sub: `${o.username} · ${o.item_name}`,
-        meta: `${fmtMoney(Number(o.amount ?? 0))}${o.created_at ? ` · ${relTime(o.created_at)}` : ''}`,
+        meta: `${fmtMoney(Number(o.amount ?? 0))}${o.created_at ? ` · ${formatRelativeTime(o.created_at)}` : ''}`,
         tag: ORDER_STATUS_LABELS[o.status] || o.status,
         tagTone: 'is-indigo',
         actions: [
@@ -986,7 +987,7 @@ async function loadFlowRows(key: TodoKey, offset: number): Promise<FlowBatch> {
       id: `identify-${t.id}`,
       title: t.item_name || `条目 #${t.item_id}`,
       sub: `#${t.id}${t.item_type ? ` · ${t.item_type}` : ''}${t.reason ? ` · ${t.reason}` : ''}`,
-      meta: relTime(t.created_at || ''),
+      meta: formatRelativeTime(t.created_at || ''),
       tag: '待确认',
       tagTone: 'is-sky',
       actions: [
@@ -1606,22 +1607,6 @@ const subscriptions = computed(() => ops.value?.subscriptions ?? null)
 
 // ==================== 最近动态 ====================
 
-/** 相对时间：x 分钟前 / x 小时前 / 昨天 / M月D日 HH:mm */
-function relTime(raw: string): string {
-  const d = parseServerTime(raw)
-  if (Number.isNaN(d.getTime())) return ''
-  const diffMs = Date.now() - d.getTime()
-  const mins = Math.floor(diffMs / 60000)
-  if (mins < 1) return '刚刚'
-  if (mins < 60) return `${mins} 分钟前`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours} 小时前`
-  const daysAgo = Math.floor(hours / 24)
-  if (daysAgo === 1) return '昨天'
-  if (daysAgo < 7) return `${daysAgo} 天前`
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
-
 /** 对象列：类型中文 + #编号（缺什么省什么，未知类型回退原文） */
 function logTarget(log: AdminLogRow): string {
   if (!log.target_type) return ''
@@ -1972,7 +1957,7 @@ function logTone(log: AdminLogRow): string {
         <div v-for="log in recentLogs" :key="log.id" class="bx-audit-row">
           <i :style="{ background: logTone(log), boxShadow: `0 0 8px ${logTone(log)}` }" aria-hidden="true" />
           <span><b>{{ logAction(log) }}</b><template v-if="logTarget(log)"> · {{ logTarget(log) }}</template></span>
-          <time>{{ relTime(log.created_at) }}</time>
+          <time>{{ formatRelativeTime(log.created_at) }}</time>
         </div>
       </div>
       <div v-else class="bx-deck-empty">{{ recentLogs == null ? '动态暂未拿到' : '暂无记录' }}</div>

@@ -23,6 +23,7 @@ import { EmptyState, PageHeader, SectionCard } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime } from '@/utils/format'
 import {
   cancelTransferJob,
   fetchTasksOverview,
@@ -70,12 +71,6 @@ function libChip(status: string | null): { text: string; cls: string } {
     case 'interrupted': return { text: '已中断', cls: 'lib-chip--warn' }
     default: return { text: '没跑过', cls: '' }
   }
-}
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
 async function load(silent = false) {
@@ -309,13 +304,13 @@ onMounted(() => {
             <span :class="['lib-chip', libChip(lib.last_status ?? lib.scan_status).cls]">
               {{ libChip(lib.last_status ?? lib.scan_status).text }}
             </span>
-            <span class="muted mono lib-time">{{ fmtTime(lib.last_finished_at ?? lib.last_started_at) }}</span>
+            <span class="muted mono lib-time">{{ formatLocaleTime(lib.last_finished_at ?? lib.last_started_at) }}</span>
           </li>
         </ul>
 
         <template #footer>
           <div class="task-foot">
-            <span class="muted">{{ card.last_run_label }}：{{ fmtTime(card.last_run) }}</span>
+            <span class="muted">{{ card.last_run_label }}：{{ formatLocaleTime(card.last_run) }}</span>
             <el-switch
               v-if="card.switch && card.key === 'probe'"
               v-model="card.switch.enabled"
@@ -361,7 +356,7 @@ onMounted(() => {
           <span :class="['lib-chip', jobChip(row.status).cls]">{{ jobChip(row.status).text }}</span>
         </template>
         <template #cell-created_at="{ row }">
-          <span class="mono">{{ fmtTime(row.created_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.created_at) }}</span>
         </template>
         <template #cell-actions="{ row }">
           <el-button
@@ -398,7 +393,7 @@ onMounted(() => {
         empty-description="转存门禁裁决与上游聚合开轮后会显示在这里。"
       >
         <template #cell-created_at="{ row }">
-          <span class="mono">{{ fmtTime(row.created_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.created_at) }}</span>
         </template>
         <template #cell-scope="{ row }">{{ scopeText(row.scope) }}</template>
         <template #cell-execution_ref="{ row }">

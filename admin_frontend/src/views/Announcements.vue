@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 公告管理：创建/编辑/置顶/删除；保存时同步发一条到 TG 正式群（站内广播已取消，不做全员推送） */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Megaphone, Plus, RefreshCw } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
@@ -164,10 +164,6 @@ async function toggleActive(a: Announcement) {
     rowBusyId.value = null
   }
 }
-
-function fmtDate(s: string): string {
-  return formatServerTime(s)
-}
 </script>
 
 <template>
@@ -235,7 +231,7 @@ function fmtDate(s: string): string {
           </span>
         </template>
 
-        <template #cell-created_at="{ row }"><span class="mono">{{ fmtDate(row.created_at) }}</span></template>
+        <template #cell-created_at="{ row }"><span class="mono">{{ formatDateTime(row.created_at, { empty: '' }) }}</span></template>
 
         <template #cell-actions="{ row }">
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
@@ -261,7 +257,7 @@ function fmtDate(s: string): string {
               <span v-if="manage.row.is_pinned" class="au-badge au-badge-amber mg-gap">置顶</span>
             </span>
           </div>
-          <div class="kv-row"><span class="kv-key">发布时间</span><span class="kv-value">{{ fmtDate(manage.row.created_at) }}</span></div>
+          <div class="kv-row"><span class="kv-key">发布时间</span><span class="kv-value">{{ formatDateTime(manage.row.created_at, { empty: '' }) }}</span></div>
         </div>
 
         <div class="mg-content">

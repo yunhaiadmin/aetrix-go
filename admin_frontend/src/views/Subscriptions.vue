@@ -13,7 +13,8 @@
  * 清单是 flush 表格 + 统一工具条；加载失败给可重试的错误态。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { formatServerDate } from '@/utils/serverTime'
+import { formatDate } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { ElMessage } from 'element-plus'
 import {
   AlertTriangle, BellRing, CalendarClock, Crown, RefreshCw, TimerOff, Users,
@@ -63,22 +64,15 @@ const statusFilter = ref<string>('')
 const search = ref('')
 /** 清单加载失败（区别于「没有符合条件的记录」） */
 const loadError = ref(false)
-const page = ref(1)
 const PAGE_SIZE = 20
-const total = ref(0)
 // 深链：仪表盘 / 命令面板带筛选过来（Phase 5，如 /subscriptions?status=expiring）
-useQueryFilter(statusFilter, 'status', () => { page.value = 1; void load() })
+const { page, total, onPageChange, loadFromStart } = useListPage({ pageSize: PAGE_SIZE, load })
+useQueryFilter(statusFilter, 'status', loadFromStart)
 
 /** 顶部四个数字块 = 四个筛选入口（点一下就把下面的清单筛成这个状态） */
 function filterBy(status: string) {
   statusFilter.value = statusFilter.value === status ? '' : status
-  page.value = 1
-  load()
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  void load()
+  loadFromStart()
 }
 const plans = ref<PlanRow[]>([])
 
@@ -160,22 +154,20 @@ const appliedFilters = computed<AppliedFilter[]>(() => {
 
 function onSearchUpdate(value: string) {
   search.value = value
-  if (value.trim() !== lastSearch) { page.value = 1; load() }
+  if (value.trim() !== lastSearch) loadFromStart()
 }
 
 function onFilterChange(key: string, value: string | number | boolean) {
   if (key !== 'status') return
   statusFilter.value = String(value)
-  page.value = 1
-  load()
+  loadFromStart()
 }
 
 function onRemoveChip(key: string) {
   if (key === 'search') search.value = ''
   else if (key === 'status') statusFilter.value = ''
   else return
-  page.value = 1
-  load()
+  loadFromStart()
 }
 
 /** 可授予的套餐：跨服汇总时列出全部服的套餐（授予时按套餐所属的服开会员） */
@@ -195,8 +187,7 @@ onMounted(() => {
 })
 
 function onScopeChange() {
-  page.value = 1
-  load()
+  loadFromStart()
   loadPlans()
 }
 
@@ -207,8 +198,7 @@ const hasFilter = computed(() => !!(statusFilter.value || search.value.trim()))
 function resetFilters() {
   statusFilter.value = ''
   search.value = ''
-  page.value = 1
-  load()
+  loadFromStart()
 }
 
 /** 顶部数字块（兼作筛选按钮）：数字走正文色，只有「7 天内到期 > 0」染警示 */
@@ -240,10 +230,6 @@ function statusText(row: SubscriptionOverviewRow): string {
   if (row.days_left <= 0) return '已过期'
   if (row.days_left <= 7) return '即将到期'
   return '生效中'
-}
-
-function fmtDay(s: string | null): string {
-  return formatServerDate(s) || '—'
 }
 
 // ==================== 到期续费提醒（v2.8.0） ====================
@@ -543,7 +529,7 @@ async function submit() {
           </template>
 
           <template #cell-period="{ row }">
-            <span class="period">{{ fmtDay(row.start_date) }} → {{ fmtDay(row.end_date) }}</span>
+            <span class="period">{{ formatDate(row.start_date) }} → {{ formatDate(row.end_date) }}</span>
           </template>
 
           <template #cell-days_left="{ row }">
@@ -600,7 +586,7 @@ async function submit() {
             <span class="au-badge" :class="badgeClass(selected)">{{ statusText(selected) }}</span>
           </div>
           <div class="sub-days">{{ selected.days_left > 0 ? `剩 ${selected.days_left} 天` : '已到期' }}</div>
-          <div class="sub-period">{{ fmtDay(selected.start_date) }} → {{ fmtDay(selected.end_date) }}</div>
+          <div class="sub-period">{{ formatDate(selected.start_date) }} → {{ formatDate(selected.end_date) }}</div>
         </div>
 
         <div class="bx-kv">
@@ -646,7 +632,7 @@ async function submit() {
         </el-form-item>
         <el-form-item v-if="dialog.mode === 'extend'" label="当前到期">
           <span class="dialog-user">
-            {{ fmtDay(dialog.row?.end_date ?? null) }}
+            {{ formatDate(dialog.row?.end_date ?? null) }}
             <em class="muted">（剩余 {{ dialog.row?.days_left }} 天）</em>
           </span>
         </el-form-item>

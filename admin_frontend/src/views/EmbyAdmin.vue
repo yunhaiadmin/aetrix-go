@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ScanQueueCard from '@/components/emby/ScanQueueCard.vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import LibraryCard from '@/components/emby/LibraryCard.vue'
 import DynamicLibraryForm from '@/components/emby/DynamicLibraryForm.vue'
 /**
@@ -1001,7 +1001,7 @@ function libSummary(l: EmbyLibrary): string {
     if (!d) return '动态库 · 规则生成'
     const bits = [`动态库 · ${d.member_count} 个成员`]
     if (d.refresh_stats?.chart_returned) bits.push(`榜单命中 ${d.refresh_stats.matched_local}`)
-    if (d.next_refresh_at) bits.push(`下次刷新 ${fmtDate(d.next_refresh_at)}`)
+    if (d.next_refresh_at) bits.push(`下次刷新 ${formatDateTime(d.next_refresh_at)}`)
     return bits.join(' · ')
   }
   if (l.is_virtual) return `虚拟库 · ${l.platform || '按平台聚合'} · 刮削 ${policyLabel(l.scrape_policy)}`
@@ -1223,11 +1223,6 @@ async function loadAutoScanConfig() {
 const chaseNew = ref<ChaseNewConfig | null>(null)
 /** 自动发现新增文件配置读取失败（区分「读取中」与「读不到」，两者给的提示不一样） */
 const chaseNewError = ref(false)
-
-/** 运行记录里的 ISO 时间 → 「YYYY-MM-DD HH:MM:SS」 */
-function fmtRunTime(s: string | null | undefined): string {
-  return formatServerTime(s, true) || '—'
-}
 
 /** 接口响应 → 页面状态：老后端没有 drive_changes / recent_runs / alerts 时补默认值（三处共用） */
 function normalizeChase(res: ChaseNewConfig): ChaseNewConfig {
@@ -1724,11 +1719,6 @@ async function removeLib(l: EmbyLibrary) {
   load()
 }
 
-function fmtDate(s: string | null): string {
-  if (!s) return '—'
-  return formatServerTime(s) || '—'
-}
-
 // ---- 最近一次扫描的结果（后端已落库，刷新页面也还在）----
 
 /** 扫描结果徽标：没扫过返回 null（不占位） */
@@ -1980,7 +1970,7 @@ function reachFacts(): string[] {
   const facts = [r.playback.label]
   facts.push(r.playback.gateway_enabled ? '面板协议面：开' : '面板协议面：关（分离部署）')
   facts.push(clientUrlFact(r))
-  facts.push(r.ea_health_at ? `EA 体检：${fmtDate(r.ea_health_at)}` : 'EA 体检：还没拉过')
+  facts.push(r.ea_health_at ? `EA 体检：${formatDateTime(r.ea_health_at)}` : 'EA 体检：还没拉过')
   return facts
 }
 
@@ -2193,7 +2183,7 @@ function typeLabel(t: string): string {
             :summary-title="libSummaryTitle(l)"
             :live-hint="cardLiveHint(l)"
             :live-state="liveFor(l)?.state"
-            :last-scan-text="l.last_scan_at ? `上次扫描 ${fmtDate(l.last_scan_at)}` : '尚未扫描'"
+            :last-scan-text="l.last_scan_at ? `上次扫描 ${formatDateTime(l.last_scan_at)}` : '尚未扫描'"
             :scan-error="scanError(l)"
             :reach-message="libReach(l)?.level === 'bad' ? libReach(l)?.message : ''"
             :reach-fix="libReach(l)?.level === 'bad' ? libReach(l)?.fix : ''"
@@ -2428,7 +2418,7 @@ function typeLabel(t: string): string {
                     <li v-for="a in chaseNew.alerts" :key="a.source_key">
                       <span class="mono">{{ a.source_key }}</span>
                       · 连续 {{ a.consec_failures }} 次 · {{ a.last_error || '未知错误' }}
-                      <span v-if="a.last_ok_at" class="chase-muted">（上次成功 {{ fmtRunTime(a.last_ok_at) }}）</span>
+                      <span v-if="a.last_ok_at" class="chase-muted">（上次成功 {{ formatDateTime(a.last_ok_at, { seconds: true }) }}）</span>
                     </li>
                   </ul>
                 </div>
@@ -2449,7 +2439,7 @@ function typeLabel(t: string): string {
                         {{ chaseNew.drive_changes.running ? '运行中' : '未运行' }}
                       </span>
                       <template v-if="chaseNew.drive_changes.last_poll">
-                        · {{ fmtRunTime(chaseNew.drive_changes.last_poll) }}
+                        · {{ formatDateTime(chaseNew.drive_changes.last_poll, { seconds: true }) }}
                         变化 {{ chaseNew.drive_changes.last_changes }} 个文件，触发 {{ chaseNew.drive_changes.last_libs_triggered }} 个库
                       </template>
                     </dd>
@@ -2463,7 +2453,7 @@ function typeLabel(t: string): string {
                   <summary>最近 {{ chaseNew.recent_runs.length }} 轮运行</summary>
                   <ul>
                     <li v-for="r in chaseNew.recent_runs" :key="r.id" :class="{ 'is-error': !!r.error }">
-                      <span class="mono">{{ fmtRunTime(r.started_at) }}</span>
+                      <span class="mono">{{ formatDateTime(r.started_at, { seconds: true }) }}</span>
                       <span>{{ r.source === 'drive-changes' ? '增量发现' : '轮询' }}</span>
                       <span>发现 {{ r.new_found }} · 扫描 {{ r.scans_triggered }}</span>
                       <span class="chase-run-status">{{ r.status }}</span>
@@ -3400,7 +3390,7 @@ function typeLabel(t: string): string {
         <template #empty>
           <EmptyState compact :icon="History" title="还没有扫描记录" description="点库卡片上的「扫描」跑一轮后，这里会出现记录。" />
         </template>
-        <template #cell-started_at="{ row }">{{ fmtDate(row.started_at) }}</template>
+        <template #cell-started_at="{ row }">{{ formatDateTime(row.started_at) }}</template>
 
         <template #cell-status="{ row }">
           <span class="mini-badge" :class="statusMeta(row.status).cls">{{ statusMeta(row.status).text }}</span>

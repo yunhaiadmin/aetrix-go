@@ -20,7 +20,8 @@ import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { FilterConfig } from '@/components/FilterBar.vue'
 import { useBreakpoint } from '@/composables/useBreakpoint'
-import { parseServerTime } from '@/utils/serverTime'
+import { useListPage } from '@/composables/useListPage'
+import { formatLocaleTime } from '@/utils/format'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   fetchAuditEvents,
@@ -82,8 +83,6 @@ const filters = reactive({
 })
 
 const rows = ref<AuditEventRow[]>([])
-const total = ref(0)
-const offset = ref(0)
 const loading = ref(false)
 
 const { isPhone } = useBreakpoint()
@@ -97,12 +96,13 @@ const columns: DataColumn[] = [
   { key: 'actions', label: '详情', width: 90 },
 ]
 
-const pageNum = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1)
-
-function onPageChange(page: number) {
-  offset.value = (page - 1) * PAGE_SIZE
-  void load()
-}
+const {
+  page: pageNum,
+  total,
+  offset,
+  onPageChange,
+  loadFromStart: search,
+} = useListPage({ pageSize: PAGE_SIZE, load })
 
 // ---------- 事件详情（原展开行改抽屉，沿全站详情承载口径） ----------
 const detailVisible = ref(false)
@@ -111,12 +111,6 @@ const detailRow = ref<AuditEventRow | null>(null)
 function openDetail(row: AuditEventRow) {
   detailRow.value = row
   detailVisible.value = true
-}
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
 function idOrUndef(text: string): number | undefined {
@@ -149,11 +143,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function search() {
-  offset.value = 0
-  void load()
 }
 
 /** 筛选一律 FilterBar（统一标准第 4 条）：本页是草稿型——下拉/输入只改草稿，
@@ -267,7 +256,7 @@ onMounted(() => void load())
         @page-change="onPageChange"
       >
         <template #cell-occurred_at="{ row }">
-          <span class="mono">{{ fmtTime(row.occurred_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.occurred_at) }}</span>
         </template>
         <template #cell-ids="{ row }">
           <span class="mono dim">

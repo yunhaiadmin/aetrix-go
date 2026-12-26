@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /** 工单管理：列表筛选/回复/关闭，回复联动用户 TG 工单状态卡（站内信已退役） */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Inbox, RefreshCw, Send, Ticket } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard } from '@/components/ui'
@@ -50,28 +51,17 @@ const loadError = ref('')
 const pluginDisabled = ref(false)
 const statusFilter = ref('')
 const keyword = ref('')
-const page = ref(1)
 const PAGE_SIZE = 20
-const total = ref(0)
 let lastKeyword = ''
 // 深链：仪表盘「待处理工单」/ 命令面板跳过来时带的就是这个筛选（Phase 5）
-useQueryFilter(statusFilter, 'status', () => { page.value = 1; void load() })
+const { page, total, onPageChange, loadFromStart } = useListPage({ pageSize: PAGE_SIZE, load })
+useQueryFilter(statusFilter, 'status', loadFromStart)
 // ⌘K 搜到一条工单后落到本页：带着同一个关键词继续筛（2026-12-14 指挥台升级）
-useQueryFilter(keyword, 'keyword', () => { page.value = 1; void load() })
+useQueryFilter(keyword, 'keyword', loadFromStart)
 
 function onKeywordUpdate(value: string) {
   keyword.value = value
-  if (value.trim() !== lastKeyword) { page.value = 1; void load() }
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  void load()
-}
-
-function onStatusChange() {
-  page.value = 1
-  void load()
+  if (value.trim() !== lastKeyword) loadFromStart()
 }
 
 /** 筛选一律 FilterBar（统一标准第 4 条）：状态单选钮走自定义控件原样保留 */
@@ -258,10 +248,6 @@ const STATUS_TABS = [
 
 const PRIORITY_LABELS: Record<string, string> = { low: '低', medium: '中', high: '高', urgent: '紧急' }
 
-function fmtDate(s: string): string {
-  return formatServerTime(s)
-}
-
 function statusLabel(status: string): string {
   const map: Record<string, string> = { open: '进行中', pending: '待处理', closed: '已关闭' }
   return map[status] || status
@@ -300,7 +286,7 @@ function statusBadge(status: string): string {
           @update:search="onKeywordUpdate"
         >
           <template #filter-status>
-            <el-radio-group v-model="statusFilter" aria-label="按状态筛选" @change="onStatusChange">
+            <el-radio-group v-model="statusFilter" aria-label="按状态筛选" @change="loadFromStart">
               <el-radio-button v-for="t in STATUS_TABS" :key="t.value" :value="t.value">{{ t.label }}</el-radio-button>
             </el-radio-group>
           </template>
@@ -339,7 +325,7 @@ function statusBadge(status: string): string {
           <span class="au-badge" :class="statusBadge(row.status)">{{ statusLabel(row.status) }}</span>
         </template>
 
-        <template #cell-updated_at="{ row }"><span class="mono">{{ fmtDate(row.updated_at) }}</span></template>
+        <template #cell-updated_at="{ row }"><span class="mono">{{ formatDateTime(row.updated_at, { empty: '' }) }}</span></template>
 
         <template #cell-actions="{ row }">
           <!-- 整行可点开详情后，「关闭」必须拦住冒泡，否则点关闭会同时打开抽屉 -->
@@ -365,7 +351,7 @@ function statusBadge(status: string): string {
         <dl class="meta-line">
           <div><dt>提交人</dt><dd>{{ current.user_name }}</dd></div>
           <div><dt>分类</dt><dd>{{ categoryLabel(current.category) }}</dd></div>
-          <div><dt>创建</dt><dd class="mono">{{ fmtDate(current.created_at) }}</dd></div>
+          <div><dt>创建</dt><dd class="mono">{{ formatDateTime(current.created_at, { empty: '' }) }}</dd></div>
         </dl>
         <div class="meta-controls">
           <label class="meta-field">
@@ -409,7 +395,7 @@ function statusBadge(status: string): string {
         <EmptyState v-else-if="!messages.length" compact :icon="Inbox" title="还没有对话内容" />
         <div v-for="m in messages" :key="m.id" class="msg" :class="{ admin: m.is_admin }">
           <div class="msg-meta">
-            {{ m.is_admin ? (m.admin_name || '管理员') : current?.user_name }} · {{ fmtDate(m.created_at) }}
+            {{ m.is_admin ? (m.admin_name || '管理员') : current?.user_name }} · {{ formatDateTime(m.created_at, { empty: '' }) }}
           </div>
           <div class="msg-body">{{ m.message }}</div>
         </div>

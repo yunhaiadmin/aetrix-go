@@ -10,7 +10,8 @@
  * 关键字只在当前页已加载的行里查（后端只提供操作类型过滤）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { AUDIT_ACTION_LABELS, actionLabel, targetTypeLabel } from '@/utils/auditLabels'
 import { RefreshCw } from 'lucide-vue-next'
 import { fetchLogs } from '@/api/admin'
@@ -22,9 +23,8 @@ const logs = ref<AdminLogRow[]>([])
 const loading = ref(false)
 const loadError = ref('')
 const actionFilter = ref('')
-const page = ref(1)
 const PAGE_SIZE = 100
-const total = ref(0)
+const { page, total, pageCount, onPageChange, loadFromStart } = useListPage({ pageSize: PAGE_SIZE, load })
 const keyword = ref('')
 
 /** 前端筛选：按操作人 / 目标 / 详情关键字（后端只提供 action 过滤） */
@@ -145,16 +145,6 @@ async function load() {
   }
 }
 
-function loadFromStart() {
-  page.value = 1
-  void load()
-}
-
-function onPageChange(p: number) {
-  page.value = p
-  void load()
-}
-
 onMounted(load)
 
 function toggleQuick(a: string) {
@@ -209,12 +199,6 @@ const metaText = computed(() =>
     ? `本页筛出 ${visibleLogs.value.length} / ${logs.value.length} 条 · 共 ${total.value} 条`
     : `共 ${total.value} 条`,
 )
-
-const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
-
-function fmtDate(s: string): string {
-  return formatServerTime(s, true)
-}
 
 function detailText(log: AdminLogRow): string {
   if (!log.details) return ''
@@ -336,7 +320,7 @@ function tagTone(action: string): string {
             </div>
           </div>
           <div class="bx-log-ip bx-dim" style="font-family: var(--font-mono)">{{ row.ip_address || '—' }}</div>
-          <time>{{ fmtDate(row.created_at) }}</time>
+          <time>{{ formatDateTime(row.created_at, { seconds: true, empty: '' }) }}</time>
         </div>
       </div>
       <div class="bx-tablefoot">

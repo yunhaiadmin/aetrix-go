@@ -16,7 +16,8 @@ import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import type { FilterConfig } from '@/components/FilterBar.vue'
 import { useBreakpoint } from '@/composables/useBreakpoint'
-import { parseServerTime } from '@/utils/serverTime'
+import { useListPage } from '@/composables/useListPage'
+import { formatLocaleTime } from '@/utils/format'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   fetchMissingEpisodes,
@@ -37,8 +38,6 @@ const filters = reactive({
 })
 
 const rows = ref<MissingEpisodeRow[]>([])
-const total = ref(0)
-const offset = ref(0)
 const loading = ref(false)
 const summary = ref<MissingEpisodesSummary | null>(null)
 
@@ -54,12 +53,13 @@ const columns: DataColumn[] = [
   { key: 'actions', label: '明细', width: 90 },
 ]
 
-const pageNum = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1)
-
-function onPageChange(page: number) {
-  offset.value = (page - 1) * PAGE_SIZE
-  void load()
-}
+const {
+  page: pageNum,
+  total,
+  offset,
+  onPageChange,
+  loadFromStart: search,
+} = useListPage({ pageSize: PAGE_SIZE, load })
 
 // ---------- 缺集明细（原展开行改抽屉，沿全站详情承载口径） ----------
 const detailVisible = ref(false)
@@ -68,12 +68,6 @@ const detailRow = ref<MissingEpisodeRow | null>(null)
 function openDetail(row: MissingEpisodeRow) {
   detailRow.value = row
   detailVisible.value = true
-}
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
 function detailText(row: MissingEpisodeRow): string {
@@ -112,11 +106,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-function search() {
-  offset.value = 0
-  void load()
 }
 
 /** 筛选一律 FilterBar（统一标准第 4 条）：剧名搜索是提交型（回车/点查询才查），
@@ -307,7 +296,7 @@ onMounted(() => {
         @page-change="onPageChange"
       >
         <template #cell-first_detected_at="{ row }">
-          <span class="mono">{{ fmtTime(row.first_detected_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.first_detected_at) }}</span>
         </template>
         <template #cell-requesters="{ row }">
           {{ row.requesters > 0 ? `${row.requesters} 人` : '—' }}

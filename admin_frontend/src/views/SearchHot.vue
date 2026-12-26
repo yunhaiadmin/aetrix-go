@@ -18,7 +18,7 @@ import { ArrowDown, ArrowUp, RefreshCw } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime } from '@/utils/format'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   deleteSearchTermStats,
@@ -68,12 +68,6 @@ const overrideColumns: DataColumn[] = [
   { key: 'updated_at', label: '最近变动', width: 168 },
   { key: 'actions', label: '操作', width: 220 },
 ]
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
 
 async function load() {
   loading.value = true
@@ -233,7 +227,7 @@ onMounted(() => {
           </span>
         </template>
         <template #cell-updated_at="{ row }">
-          <span class="mono">{{ fmtTime(row.updated_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.updated_at) }}</span>
         </template>
         <template #cell-actions="{ row }">
           <template v-if="row.mode === 'pin'">
@@ -290,7 +284,7 @@ onMounted(() => {
         empty-description="用户在搜索页搜索后，词会出现在这里。"
       >
         <template #cell-last_seen_at="{ row }">
-          <span class="mono">{{ fmtTime(row.last_seen_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.last_seen_at) }}</span>
         </template>
         <template #cell-override="{ row }">
           <span v-if="row.override === 'pin'" class="badge-pin">已置顶</span>

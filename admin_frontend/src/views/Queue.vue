@@ -22,7 +22,7 @@ import {
 } from '@/api/admin'
 import { fetchEconomyOrders, type OrderRow } from '@/api/economy'
 import type { TicketRow, MediaSeekRow } from '@/types'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatRelativeTime } from '@/utils/format'
 
 const RECENT_LIMIT = 5
 
@@ -103,23 +103,6 @@ async function loadAll() {
 }
 
 onMounted(() => { loadAll() })
-
-/** 相对时间：x 分钟前 / x 小时前 / 昨天 / M月D日 HH:mm（与运营总览同口径） */
-function relTime(raw: string | null | undefined): string {
-  if (!raw) return ''
-  const d = parseServerTime(raw)
-  if (Number.isNaN(d.getTime())) return ''
-  const diffMs = Date.now() - d.getTime()
-  const mins = Math.floor(diffMs / 60000)
-  if (mins < 1) return '刚刚'
-  if (mins < 60) return `${mins} 分钟前`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours} 小时前`
-  const daysAgo = Math.floor(hours / 24)
-  if (daysAgo === 1) return '昨天'
-  if (daysAgo < 7) return `${daysAgo} 天前`
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
 
 function fmtMoney(v: number): string {
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -213,7 +196,7 @@ function identifyTitle(row: IdentifyReviewTask): string {
               <span class="sd-row-title" style="display: block">{{ t.title }}</span>
               <span class="sd-row-desc" style="display: block">{{ t.user_name }} · {{ ticketCategoryLabel(t.category) }}</span>
             </span>
-            <span class="sd-count">{{ relTime(t.created_at) }}</span>
+            <span class="sd-count">{{ formatRelativeTime(t.created_at) }}</span>
             <span class="sd-arrow">›</span>
           </RouterLink>
         </div>
@@ -236,7 +219,7 @@ function identifyTitle(row: IdentifyReviewTask): string {
               <span class="sd-row-title" style="display: block">{{ seekTitle(s) }}</span>
               <span class="sd-row-desc" style="display: block">{{ s.user_name }} 提交</span>
             </span>
-            <span class="sd-count">{{ relTime(s.created_at) }}</span>
+            <span class="sd-count">{{ formatRelativeTime(s.created_at) }}</span>
             <span class="sd-arrow">›</span>
           </RouterLink>
         </div>
@@ -259,7 +242,7 @@ function identifyTitle(row: IdentifyReviewTask): string {
               <span class="sd-row-title" style="display: block">{{ o.item_name }}</span>
               <span class="sd-row-desc" style="display: block">{{ o.username }} · {{ fmtMoney(o.amount) }}</span>
             </span>
-            <span class="sd-count">{{ relTime(o.created_at) }}</span>
+            <span class="sd-count">{{ formatRelativeTime(o.created_at) }}</span>
             <span class="sd-arrow">›</span>
           </RouterLink>
         </div>
@@ -282,7 +265,7 @@ function identifyTitle(row: IdentifyReviewTask): string {
               <span class="sd-row-title" style="display: block">{{ identifyTitle(r) }}</span>
               <span class="sd-row-desc" style="display: block">{{ r.reason }}</span>
             </span>
-            <span class="sd-count">{{ relTime(r.created_at) }}</span>
+            <span class="sd-count">{{ formatRelativeTime(r.created_at) }}</span>
             <span class="sd-arrow">›</span>
           </RouterLink>
         </div>

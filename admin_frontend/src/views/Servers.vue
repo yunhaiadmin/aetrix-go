@@ -20,7 +20,7 @@
  * 内容自动化（MoviePilot / qB）与出流入口分开成两段，避免混在一起看不清谁在出流。
  */
 import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
@@ -421,10 +421,6 @@ onMounted(load)
 
 // ==================== 展示辅助 ====================
 
-function fmtDate(s: string | null): string {
-  return formatServerTime(s) || '未测试'
-}
-
 function stateBadge(s: RemoteServerRow): string {
   if (!s.is_enabled) return 'off'
   if (s.last_check_ok === true) return 'ok'
@@ -470,7 +466,7 @@ function mountText(mounts: ServerOverviewRow['mounts']): string {
 
 /** 最近体检时间：没测过就留空——状态徽章已经说了「未测试」，这里再写一遍是同义重复 */
 function checkedAtText(row: RemoteServerRow): string {
-  return row.last_checked_at ? fmtDate(row.last_checked_at) : ''
+  return row.last_checked_at ? formatDateTime(row.last_checked_at, { empty: '未测试' }) : ''
 }
 
 /** 管理弹窗里的一行体检结论：时间与说明拼成一句，缺哪项省哪项 */
@@ -862,7 +858,7 @@ async function remove(row: RemoteServerRow) {
                 aria-hidden="true"
               />
               <span class="mini-badge" :class="stateBadge(row)">{{ stateText(row) }}</span>
-              <span v-if="row.last_checked_at" class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
+              <span v-if="row.last_checked_at" class="muted sub">{{ formatDateTime(row.last_checked_at, { empty: '未测试' }) }}</span>
             </div>
           </template>
           <template #cell-actions="{ row }">

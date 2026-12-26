@@ -6,7 +6,8 @@
  * flush SectionCard 订单表（筛选在左、查询在右，分页收进卡片底栏）；加载失败给可重试的错误态。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { formatServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import { RefreshCw, Wallet, Clock3, UserPlus, AlertTriangle } from 'lucide-vue-next'
@@ -49,9 +50,8 @@ import {
 const loading = ref(false)
 const stats = ref<EconomyStats | null>(null)
 const orders = ref<OrderRow[]>([])
-const total = ref(0)
-const page = ref(1)
 const pageSize = 20
+const { page, total, onPageChange, loadFromStart } = useListPage({ pageSize, load })
 const statusFilter = ref('')
 const kindFilter = ref('')
 const search = ref('')
@@ -59,9 +59,9 @@ const search = ref('')
 const loadError = ref('')
 // 深链：仪表盘 KPI / 命令面板带筛选过来（Phase 5，如 /orders?status=pending）
 // 回调里回到第一页：带着筛选翻到第 5 页是空页，深链不该把人送到空页上
-useQueryFilter(statusFilter, 'status', () => { page.value = 1; load() })
-useQueryFilter(kindFilter, 'kind', () => { page.value = 1; load() })
-useQueryFilter(search, 'search', () => { page.value = 1; load() })
+useQueryFilter(statusFilter, 'status', loadFromStart)
+useQueryFilter(kindFilter, 'kind', loadFromStart)
+useQueryFilter(search, 'search', loadFromStart)
 
 /**
  * 经济总览与筛选 / 翻页无关：单独拉，翻页、改筛选时不再重复请求统计接口。
@@ -237,8 +237,7 @@ async function submitBatchRefund() {
 /** 筛选变化 / 点「查询」：回到第一页再拉 */
 function query() {
   selection.clear()
-  page.value = 1
-  load()
+  loadFromStart()
 }
 
 /**
@@ -494,10 +493,6 @@ async function handleMarkPaid(row: OrderRow) {
   }
 }
 
-function fmtTime(iso?: string | null) {
-  return formatServerTime(iso, true) || '—'
-}
-
 onMounted(() => {
   load()
   loadStats()
@@ -596,7 +591,7 @@ onMounted(() => {
           empty-description="用户充值或订阅后，订单会出现在这里。"
           :has-active-filters="hasFilter"
           :pagination="{ total, page, pageSize }"
-          @page-change="(p: number) => { page = p; load() }"
+          @page-change="onPageChange"
           @row-click="pickOrder"
           @clear-filters="resetFilters"
         >
@@ -616,7 +611,7 @@ onMounted(() => {
             <el-tag :type="statusType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
           </template>
 
-          <template #cell-created_at="{ row }">{{ fmtTime(row.created_at) }}</template>
+          <template #cell-created_at="{ row }">{{ formatDateTime(row.created_at, { seconds: true }) }}</template>
 
           <template #cell-actions="{ row }">
             <el-button size="small" :type="row.status === 'pending' ? 'primary' : 'default'" plain @click.stop="pickOrder(row)">
@@ -640,7 +635,7 @@ onMounted(() => {
             </span>
             <span class="record-user">{{ r.username }}</span>
             <span class="record-reason">{{ r.reason || '（未填原因）' }}</span>
-            <span class="record-time">{{ fmtTime(r.at) }}</span>
+            <span class="record-time">{{ formatDateTime(r.at, { seconds: true }) }}</span>
           </li>
         </ul>
       </section>
@@ -679,11 +674,11 @@ onMounted(() => {
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">创建时间</div>
-            <div class="bx-kv-v">{{ fmtTime(selectedOrder.created_at) }}</div>
+            <div class="bx-kv-v">{{ formatDateTime(selectedOrder.created_at, { seconds: true }) }}</div>
           </div>
           <div class="bx-kv-box">
             <div class="bx-kv-k">支付时间</div>
-            <div class="bx-kv-v">{{ selectedOrder.paid_at ? fmtTime(selectedOrder.paid_at) : '未支付' }}</div>
+            <div class="bx-kv-v">{{ selectedOrder.paid_at ? formatDateTime(selectedOrder.paid_at, { seconds: true }) : '未支付' }}</div>
           </div>
         </div>
 
@@ -711,7 +706,7 @@ onMounted(() => {
         </div>
         <div v-for="r in selectedOrderRecords" :key="r.order_id + r.status" class="bx-mini-record">
           <b>{{ r.status === 'refunded' ? '已退款' : '已关闭' }}</b>
-          <div>{{ r.reason || '（未填原因）' }} · {{ fmtTime(r.at) }}</div>
+          <div>{{ r.reason || '（未填原因）' }} · {{ formatDateTime(r.at, { seconds: true }) }}</div>
         </div>
       </template>
     </BxDeck>

@@ -8,14 +8,15 @@
  * 删除是硬删（danmaku_comments 无软删字段），删除快照记操作日志；
  * 禁言在发送口真生效（被禁言用户发送回 403），到期自动失效。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCw } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
-import { parseServerTime } from '@/utils/serverTime'
+import { formatLocaleTime } from '@/utils/format'
+import { useListPage } from '@/composables/useListPage'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   createDanmakuMute,
@@ -36,16 +37,27 @@ const filters = reactive({
 })
 
 const rows = ref<DanmakuCommentRow[]>([])
-const total = ref(0)
-const offset = ref(0)
 const loading = ref(false)
 const deletingId = ref<number | null>(null)
 
 const muteRows = ref<DanmakuMuteRow[]>([])
-const muteTotal = ref(0)
-const muteOffset = ref(0)
 const muteLoading = ref(false)
 const unmutingId = ref<number | null>(null)
+
+const {
+  page: pageNum,
+  total,
+  offset,
+  onPageChange,
+  loadFromStart: search,
+} = useListPage({ pageSize: PAGE_SIZE, load })
+
+const {
+  page: mutePageNum,
+  total: muteTotal,
+  offset: muteOffset,
+  onPageChange: onMutePageChange,
+} = useListPage({ pageSize: PAGE_SIZE, load: loadMutes })
 
 const commentColumns: DataColumn[] = [
   { key: 'text', label: '弹幕正文', minWidth: 220, mobile: 'title' },
@@ -63,15 +75,6 @@ const muteColumns: DataColumn[] = [
   { key: 'updated_at', label: '最近设置', width: 168 },
   { key: 'actions', label: '操作', width: 100 },
 ]
-
-const pageNum = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1)
-const mutePageNum = computed(() => Math.floor(muteOffset.value / PAGE_SIZE) + 1)
-
-function fmtTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = parseServerTime(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
 
 function fmtPosition(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))
@@ -116,26 +119,11 @@ async function loadMutes() {
   }
 }
 
-function search() {
-  offset.value = 0
-  void load()
-}
-
 function resetFilters() {
   filters.keyword = ''
   filters.userId = null
   filters.itemId = null
   search()
-}
-
-function onPageChange(page: number) {
-  offset.value = (page - 1) * PAGE_SIZE
-  void load()
-}
-
-function onMutePageChange(page: number) {
-  muteOffset.value = (page - 1) * PAGE_SIZE
-  void loadMutes()
 }
 
 async function onDelete(row: DanmakuCommentRow) {
@@ -286,7 +274,7 @@ onMounted(() => {
           <span class="mono">{{ fmtPosition(row.position_seconds) }}</span>
         </template>
         <template #cell-created_at="{ row }">
-          <span class="mono">{{ fmtTime(row.created_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.created_at) }}</span>
         </template>
         <template #cell-actions="{ row }">
           <el-button link type="danger" :loading="deletingId === row.id" @click="onDelete(row)">
@@ -315,14 +303,14 @@ onMounted(() => {
         </template>
         <template #cell-muted_until="{ row }">
           <span v-if="row.permanent" class="st-permanent">永久</span>
-          <span v-else-if="row.active" class="mono">{{ fmtTime(row.muted_until) }}</span>
-          <span v-else class="dim">{{ fmtTime(row.muted_until) }}（已过期）</span>
+          <span v-else-if="row.active" class="mono">{{ formatLocaleTime(row.muted_until) }}</span>
+          <span v-else class="dim">{{ formatLocaleTime(row.muted_until) }}（已过期）</span>
         </template>
         <template #cell-reason="{ row }">
           {{ row.reason || '—' }}
         </template>
         <template #cell-updated_at="{ row }">
-          <span class="mono">{{ fmtTime(row.updated_at) }}</span>
+          <span class="mono">{{ formatLocaleTime(row.updated_at) }}</span>
         </template>
         <template #cell-actions="{ row }">
           <el-button link type="danger" :loading="unmutingId === row.user_id" @click="onUnmute(row)">

@@ -13,6 +13,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import { Plus, RefreshCw, UserX } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
 import { parseServerTime } from '@/utils/serverTime'
+import { formatDateTime } from '@/utils/format'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import FilterBar from '@/components/FilterBar.vue'
@@ -52,14 +53,6 @@ const suspensionFilterConfigs = computed<FilterConfig[]>(() => [
   { key: 'user', label: '按用户 ID 筛选', type: 'custom', value: userFilter.value },
 ])
 const rowBusyId = ref<number | null>(null)
-
-function fmtTime(v: string | null | undefined): string {
-  if (!v) return '—'
-  const d = parseServerTime(v)
-  if (Number.isNaN(d.getTime())) return '—'
-  const p2 = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
-}
 
 /** 状态：与后端 active_suspension 同口径（未撤销且 ends_at 在未来） */
 function stateOf(s: GovernanceSuspensionRow): 'active' | 'revoked' | 'expired' {
@@ -167,7 +160,7 @@ async function submitCreate() {
       days: form.days,
       ...(noteText ? { note: noteText } : {}),
     })
-    ElMessage.success(`已停权至 ${fmtTime(row.ends_at)}`)
+    ElMessage.success(`已停权至 ${formatDateTime(row.ends_at)}`)
     createVisible.value = false
     load()
   } catch {
@@ -233,9 +226,9 @@ async function submitCreate() {
         </template>
         <template #cell-note="{ row }"><span class="note">{{ row.note || '—' }}</span></template>
         <template #cell-range="{ row }">
-          <span class="mono">{{ fmtTime(row.starts_at) }} → {{ fmtTime(row.ends_at) }}</span>
+          <span class="mono">{{ formatDateTime(row.starts_at) }} → {{ formatDateTime(row.ends_at) }}</span>
           <div v-if="row.revoked_at" class="muted">
-            {{ fmtTime(row.revoked_at) }} 撤销{{ row.revoked_by_id ? `（管理员 #${row.revoked_by_id}）` : '' }}
+            {{ formatDateTime(row.revoked_at) }} 撤销{{ row.revoked_by_id ? `（管理员 #${row.revoked_by_id}）` : '' }}
           </div>
         </template>
         <template #cell-state="{ row }">

@@ -18,6 +18,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCw, Snowflake } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
+import { formatIsoTime } from '@/utils/format'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
 import {
@@ -58,11 +59,6 @@ const formUserId = ref<number | null>(null)
 const formReason = ref('')
 const formDays = ref<number | null>(null)
 const freezeBusy = ref(false)
-
-function formatTime(iso: string | null) {
-  if (!iso) return '—'
-  return iso.replace('T', ' ').slice(0, 19)
-}
 
 function userLabel(username: string | null, id: number | null) {
   if (username) return `${username}（#${id}）`
@@ -122,7 +118,7 @@ async function submitFreeze() {
       reason: formReason.value.trim(),
       days: formDays.value,
     })
-    ElMessage.success(`已冻结（#${d.freeze_id}${d.expires_at ? `，到期 ${formatTime(d.expires_at)}` : '，不限期'}）`)
+    ElMessage.success(`已冻结（#${d.freeze_id}${d.expires_at ? `，到期 ${formatIsoTime(d.expires_at)}` : '，不限期'}）`)
     formReason.value = ''
     formDays.value = null
     await Promise.all([loadFreezes(), loadAuditLogs()])
@@ -202,13 +198,13 @@ onMounted(() => {
           {{ userLabel(row.username, row.user_id) }}
         </template>
         <template #cell-expires_at="{ row }">
-          {{ row.expires_at ? formatTime(row.expires_at) : '不限期' }}
+          {{ row.expires_at ? formatIsoTime(row.expires_at) : '不限期' }}
         </template>
         <template #cell-created_by_name="{ row }">
           {{ userLabel(row.created_by_name, row.created_by) }}
         </template>
         <template #cell-created_at="{ row }">
-          {{ formatTime(row.created_at) }}
+          {{ formatIsoTime(row.created_at) }}
         </template>
         <template #cell-actions="{ row }">
           <el-button
@@ -246,7 +242,7 @@ onMounted(() => {
           {{ row.target_ref || '—' }}
         </template>
         <template #cell-created_at="{ row }">
-          {{ formatTime(row.created_at) }}
+          {{ formatIsoTime(row.created_at) }}
         </template>
       </DataTable>
     </SectionCard>
