@@ -22,6 +22,7 @@ type fakeDDLQuerier struct {
 	columnsCount int
 	columnsErr   error
 	relExists    bool
+	relInvalid   bool
 	relErr       error
 	queryErr     error
 	execErr      error
@@ -46,9 +47,12 @@ func (f *fakeDDLQuerier) QueryRow(_ context.Context, sql string, args ...any) pg
 		if f.relErr != nil {
 			return fakeRow{scan: func(dest ...any) error { return f.relErr }}
 		}
-		ok := f.relExists
+		ok, valid := f.relExists, !f.relInvalid
 		return fakeRow{scan: func(dest ...any) error {
 			*(dest[0].(*bool)) = ok
+			if len(dest) > 1 {
+				*(dest[1].(*bool)) = valid
+			}
 			return nil
 		}}
 	}
@@ -176,5 +180,22 @@ func TestEnsureIndexPrecheckErrorPropagates(t *testing.T) {
 	ran, err := EnsureIndex(context.Background(), q, "idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON t (a)")
 	if !errors.Is(err, sentinel) || ran || len(q.execs) != 0 {
 		t.Fatalf("索引预检失败应报错且不执行 DDL，ran=%v err=%v execs=%v", ran, err, q.execs)
+	}
+}
+
+// 索引已存在但 invalid（CONCURRENTLY 建索引中途死锁留下的残骸，
+// step151 生产 idx_item_probe_counts 实证）：必须先 DROP 再重建，
+// 不能只看存在就跳过。
+func TestEnsureIndexRebuildsInvalidIndex(t *testing.T) {
+	const ddl = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_probe_counts ON emby_items (item_type, probe_status)`
+	q := &fakeDDLQuerier{relExists: true, relInvalid: true}
+	ran, err := EnsureIndex(context.Background(), q, "idx_item_probe_counts", ddl)
+	if err != nil || !ran {
+		t.Fatalf("invalid 索引应重建，ran=%v err=%v", ran, err)
+	}
+	if len(q.execs) != 2 ||
+		!strings.HasPrefix(q.execs[0], `DROP INDEX CONCURRENTLY IF EXISTS "idx_item_probe_counts"`) ||
+		q.execs[1] != ddl {
+		t.Fatalf("应先 DROP 残骸再建索引，execs=%v", q.execs)
 	}
 }
