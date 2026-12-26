@@ -285,6 +285,114 @@ func TestPlayedDatePlayedHeadTakeover(t *testing.T) {
 	}
 }
 
+// dpTypedQuery 跑带 IncludeItemTypes 的 DatePlayed 降序单键查询。
+func dpTypedQuery(t *testing.T, s *Server, userID int64, staff bool, includeTypes string, start, limit int, wantTotal bool) ([]string, int64, bool) {
+	t.Helper()
+	url := fmt.Sprintf("/Items?Recursive=true&SortBy=DatePlayed&SortOrder=Descending&IncludeItemTypes=%s&Limit=%d&StartIndex=%d",
+		includeTypes, limit, start)
+	if !wantTotal {
+		url += "&EnableTotalRecordCount=false"
+	}
+	req := httptest.NewRequest("GET", url, nil)
+	res, herr := s.queryItems(context.Background(), req, &User{ID: userID, IsStaff: staff})
+	if herr != nil {
+		t.Fatalf("queryItems: %v", herr)
+	}
+	items, _ := res["Items"].([]any)
+	guids := make([]string, 0, len(items))
+	for _, it := range items {
+		dto, _ := it.(M)
+		g, _ := dto["Id"].(string)
+		guids = append(guids, g)
+	}
+	total, _ := res["TotalRecordCount"].(int64)
+	hasMore, _ := res["HasMore"].(bool)
+	return guids, total, hasMore
+}
+
+// TestPlayedDatePlayedHeadExplicitTypes 钉 IncludeItemTypes 只含 movie/episode
+// 时已播段头快路径同样接管（生产 CapyPlayer 接着看轮询形态：
+// Limit=1&IncludeItemTypes=Movie,Episode 原先每次全量排序 32.7 万行
+// 2.5–2.9s）；结果与 live 原分支逐页一致，白名单外类型不接管。
+func TestPlayedDatePlayedHeadExplicitTypes(t *testing.T) {
+	pool := projTestPool(t)
+	projFixture(t, pool)
+	dpPlayedFixture(t, pool)
+	dpAllTypesExtraFixture(t, pool)
+	s := projServer(t, pool, "", "")
+	resetPlayedHeadHitsForTests()
+
+	// Movie,Episode live 全序列（wantTotal=true 恒走原分支）：
+	// 已播 [2011, 4001, 2009, 2004]，未播按 item_id 升序 [2001, 2012, 3001, 3002, 3003, 4003]。
+	wantME := []string{"g2011", "g4001", "g2009", "g2004", "g2001", "g2012", "g3001", "g3002", "g3003", "g4003"}
+	var liveME []string
+	for start := 0; ; start += 5 {
+		page, _, _ := dpTypedQuery(t, s, 1, true, "Movie,Episode", start, 5, true)
+		liveME = append(liveME, page...)
+		if len(page) < 5 {
+			break
+		}
+	}
+	if !equalStrs(liveME, wantME) {
+		t.Fatalf("Movie,Episode live %v want %v", liveME, wantME)
+	}
+	if hits := playedHeadHitsForTests(); hits != 0 {
+		t.Fatalf("wantTotal=true 不应接管快路径: hits=%d", hits)
+	}
+
+	// 触发形态 Limit=1：已播头 g2011，快路径接管计数 +1。
+	page, tot, hm := dpTypedQuery(t, s, 1, true, "Movie,Episode", 0, 1, false)
+	if !equalStrs(page, []string{"g2011"}) || tot != 1 || !hm {
+		t.Fatalf("Movie,Episode head: page %v total %d hasMore %v", page, tot, hm)
+	}
+	if hits := playedHeadHitsForTests(); hits != 1 {
+		t.Fatalf("Movie,Episode 触发形态未接管快路径: hits=%d", hits)
+	}
+
+	// 已播段内页：start=1 limit=2 取 [4001, 2009]。
+	page, tot, hm = dpTypedQuery(t, s, 1, true, "Movie,Episode", 1, 2, false)
+	if !equalStrs(page, []string{"g4001", "g2009"}) || tot != 2 || !hm {
+		t.Fatalf("Movie,Episode played page: page %v total %d hasMore %v", page, tot, hm)
+	}
+	if hits := playedHeadHitsForTests(); hits != 2 {
+		t.Fatalf("Movie,Episode 已播段内页未接管快路径: hits=%d", hits)
+	}
+
+	// 未播段页回落原分支，结果与 live 切片逐字一致，不增加接管计数。
+	page, tot, hm = dpTypedQuery(t, s, 1, true, "Movie,Episode", 8, 2, false)
+	if !equalStrs(page, wantME[8:]) || tot != 2 || hm {
+		t.Fatalf("Movie,Episode unplayed page: page %v total %d hasMore %v", page, tot, hm)
+	}
+	if hits := playedHeadHitsForTests(); hits != 2 {
+		t.Fatalf("未播段页不应接管快路径: hits=%d", hits)
+	}
+
+	// 只要电影：已播主记录 g4001（同组播过的非主副本 4002 不提升），未播 g4003。
+	// 已播组 2022 的同组主记录 4003 未播、却已并在 union 里，EXISTS 保守判假
+	// 回落原分支（结果仍正确）；不强求此形态接管快路径。
+	liveMovie, _, _ := dpTypedQuery(t, s, 1, true, "Movie", 0, 5, true)
+	if !equalStrs(liveMovie, []string{"g4001", "g4003"}) {
+		t.Fatalf("Movie live %v want [g4001 g4003]", liveMovie)
+	}
+	page, tot, hm = dpTypedQuery(t, s, 1, true, "Movie", 0, 1, false)
+	if !equalStrs(page, []string{"g4001"}) || tot != 1 || !hm {
+		t.Fatalf("Movie head: page %v total %d hasMore %v", page, tot, hm)
+	}
+	if hits := playedHeadHitsForTests(); hits != 2 {
+		t.Fatalf("Movie 贴满回退形态不应增加接管计数: hits=%d", hits)
+	}
+
+	// 白名单外类型（Series）不接管快路径，结果仍与 live 一致。
+	page, _, _ = dpTypedQuery(t, s, 1, true, "Series", 0, 1, false)
+	liveSeries, _, _ := dpTypedQuery(t, s, 1, true, "Series", 0, 5, true)
+	if len(page) != 1 || len(liveSeries) == 0 || page[0] != liveSeries[0] {
+		t.Fatalf("Series head %v live %v", page, liveSeries)
+	}
+	if hits := playedHeadHitsForTests(); hits != 2 {
+		t.Fatalf("Series 不应接管快路径: hits=%d", hits)
+	}
+}
+
 func equalInt64s(a, b []int64) bool {
 	if len(a) != len(b) {
 		return false

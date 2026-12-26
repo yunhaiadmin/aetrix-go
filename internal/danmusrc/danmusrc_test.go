@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -167,5 +168,71 @@ func TestFetchBoundedSlowSourceDoesNotBlock(t *testing.T) {
 	}
 	if matchCalls.Load() != 1 {
 		t.Fatalf("单飞失效，match 调用 %d 次", matchCalls.Load())
+	}
+}
+
+// 真实文件名没匹配上时，必须继续试下一个候选名（「剧名 SxxExx.mp4」）。
+// 回归：fetchAndCache 原先在循环每个分支都 return，第二候选永远轮不到，
+// 带压制组/分辨率后缀的原始文件名在外源未命中时弹幕恒为空。
+func TestFetchFallsBackToSecondCandidate(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/v2/match"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			name, _ := body["fileName"].(string)
+			mu.Lock()
+			calls = append(calls, name)
+			mu.Unlock()
+			if name == "爱情没有神话 S01E01.mp4" {
+				_, _ = w.Write([]byte(`{"success":true,"isMatched":true,"matches":[{"episodeId":1001,"shift":0}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"isMatched":false,"matches":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/api/v2/comment/1001"):
+			_, _ = w.Write([]byte(`{"count":1,"comments":[{"cid":1,"p":"10.0,1,16777215,0","m":"兜底命中"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	src := &Source{BaseURL: srv.URL + "/tok", Timeout: 5 * time.Second}
+	item := episodeItem()
+	item.ID = 45
+	rawName := "Show.S01E01.1080p.WEB-DL.mkv"
+	item.FilePath = &rawName
+	comments := src.Fetch(context.Background(), item)
+	if len(comments) != 1 || comments[0].Text != "兜底命中" {
+		t.Fatalf("第二候选未生效: comments=%+v", comments)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{rawName, "爱情没有神话 S01E01.mp4"}
+	if len(calls) != len(want) || calls[0] != want[0] || calls[1] != want[1] {
+		t.Fatalf("match 候选顺序 = %v, want %v", calls, want)
+	}
+}
+
+// 首个候选遇到源故障（failed）就收手，不把同一次请求继续打进故障源。
+func TestFetchStopsOnSourceFailure(t *testing.T) {
+	var matchCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		matchCalls.Add(1)
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	src := &Source{BaseURL: srv.URL, Timeout: 5 * time.Second}
+	item := episodeItem()
+	item.ID = 46
+	rawName := "Show.S01E01.mkv"
+	item.FilePath = &rawName
+	if got := src.Fetch(context.Background(), item); len(got) != 0 {
+		t.Fatalf("源故障应降级为空, got %+v", got)
+	}
+	if matchCalls.Load() != 1 {
+		t.Fatalf("源故障不应继续试下一候选: match 调用 %d 次", matchCalls.Load())
 	}
 }

@@ -902,16 +902,30 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	}
 
 	// ---- 已播段头快路径（L-078） ----
-	// 只接管 E 形态：无 ParentId＋递归＋无 IncludeItemTypes
-	// （MediaTypes=Video 后端未解析，候选集为全部类型）＋SortBy=
-	// DatePlayed 降序单键＋无搜索/无 id 集/无 facet 与用户态过滤，
-	// 且 EnableTotalRecordCount 关（总数须全量现算，快路径给不出）。
-	// 页落在已播段内（含恰贴满）时由 playedDatePlayedHead 直接取数
-	// （UMD 小表驱动；原分支在此形态下生产 130 次调用均值 3.8s）；
+	// 只接管 E 形态：无 ParentId＋递归＋无 IncludeItemTypes（MediaTypes=Video
+	// 后端未解析，候选集为全部类型）或 IncludeItemTypes 只含 movie/episode
+	//（where 已带 i.item_type = ANY(...) 约束，候选与同组回取复用同一 where，
+	// 与 live 逐字一致；生产 CapyPlayer「接着看」轮询
+	// Limit=1&IncludeItemTypes=Movie,Episode 正落此格，原先每次全量排序
+	// 32.7 万行 2.5–2.9s）＋SortBy=DatePlayed 降序单键＋无搜索/无 id 集/无
+	// facet 与用户态过滤，且 EnableTotalRecordCount 关（总数须全量现算，
+	// 快路径给不出）。页落在已播段内（含恰贴满）时由 playedDatePlayedHead
+	// 直接取数（UMD 小表驱动；原分支在此形态下生产 130 次调用均值 3.8s）；
 	// 页触及未播段或任一环节不可用时回落下方原分支，结果逐字不变。
 	// 范围用户（allowed 非空）亦可接管：where 原样复用，范围、
 	// 货架门均与 live 同口径。
-	if projLibID == nil && !hasParent && recursive && !explicitTypes && desc && !randomSort &&
+	headExplicitTypesOK := !explicitTypes
+	if explicitTypes {
+		mapped := mapTypes(includeTypes)
+		headExplicitTypesOK = len(mapped) > 0
+		for _, t := range mapped {
+			if t != "movie" && t != "episode" {
+				headExplicitTypesOK = false
+				break
+			}
+		}
+	}
+	if projLibID == nil && !hasParent && recursive && headExplicitTypesOK && desc && !randomSort &&
 		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
 		search == "" && len(ids) == 0 && !hasProv &&
 		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
