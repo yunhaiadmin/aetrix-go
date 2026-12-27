@@ -51,7 +51,18 @@
              数据驱动常显（2026-12-08 批 B 第 10 项）：套餐按线路（服）名
              分组，有几组显示几组；只有国际线路一组时只显示该组，
              不虚构“国内优化线路”选项（只开国际线路为产品定版） -->
-        <div class="sub-seg" role="tablist" aria-label="选择线路">
+        <div ref="realmSegRef" class="sub-seg" role="tablist" aria-label="选择线路">
+          <!-- 滑动指示器（微动效线 B）：独立胶囊，弹性跟随选中段 -->
+          <span
+            class="sub-seg__thumb"
+            :class="{ 'sub-seg__thumb--ready': realmThumbReady }"
+            :style="{
+              width: `${realmThumbWidth}px`,
+              height: `${realmThumbHeight}px`,
+              transform: `translate3d(${realmThumbX}px, ${realmThumbY}px, 0)`,
+            }"
+            aria-hidden="true"
+          ></span>
           <button
             v-for="opt in realmOptions"
             :key="opt.value"
@@ -146,20 +157,55 @@
         <section class="sub-dur" aria-label="订阅时长">
           <div class="sub-dur__head">
             <span class="sub-dur__label">订阅时长</span>
-            <span class="sub-dur__value"><b>{{ months }}</b> 个月{{ months === 12 ? '（年付）' : '' }}</span>
+            <span class="sub-dur__value"><b :key="months" class="sub-dur__num">{{ months }}</b> 个月{{ months === 12 ? '（年付）' : '' }}</span>
           </div>
-          <input
-            type="range"
-            min="1"
-            max="12"
-            step="1"
-            :value="months"
-            class="sub-slider"
-            :style="{ '--fill': sliderFill }"
-            aria-label="选择订阅时长（月）"
-            @input="onMonthsSlider"
-          />
-          <div class="sub-dur__caps" role="group" aria-label="订阅时长快捷选择">
+          <!-- 月数滑杆（微动效线 B）：自定义弹性拇指 + 跟随数值气泡；
+               原生 range 保留键盘/触控/无障碍语义，只把拇指与轨道视觉交给外层 -->
+          <div
+            ref="sliderWrapRef"
+            class="sub-slider-wrap"
+            :class="{ 'sub-slider-wrap--active': sliderActive, 'sub-slider-wrap--dragging': sliderDragging }"
+          >
+            <span class="sub-slider__bubble" :style="{ transform: `translate3d(${bubbleX}px, 0, 0)` }" aria-hidden="true">
+              <span ref="sliderBubbleRef" class="sub-slider__bubble-in">{{ sliderBubbleText }}</span>
+            </span>
+            <input
+              type="range"
+              min="1"
+              max="12"
+              step="1"
+              :value="months"
+              class="sub-slider"
+              :style="{ '--fill': sliderFill }"
+              aria-label="选择订阅时长（月）"
+              :aria-valuetext="`${months} 个月`"
+              @input="onMonthsSlider"
+              @pointerdown="onSliderDown"
+              @pointerup="onSliderRelease"
+              @pointercancel="onSliderRelease"
+              @keydown="onSliderKeydown"
+              @blur="onSliderRelease"
+            />
+            <span
+              class="sub-slider__thumb"
+              :class="{ 'sub-slider__thumb--ready': sliderReady }"
+              :style="{ transform: `translate3d(${sliderThumbX}px, 0, 0)` }"
+              aria-hidden="true"
+            >
+              <i class="sub-slider__knob"></i>
+            </span>
+          </div>
+          <div ref="capsRef" class="sub-dur__caps" role="group" aria-label="订阅时长快捷选择">
+            <span
+              class="sub-cap__thumb"
+              :class="{ 'sub-cap__thumb--ready': capsThumbReady }"
+              :style="{
+                width: `${capsThumbWidth}px`,
+                height: `${capsThumbHeight}px`,
+                transform: `translate3d(${capsThumbX}px, ${capsThumbY}px, 0)`,
+              }"
+              aria-hidden="true"
+            ></span>
             <button
               v-for="cap in MONTH_CAPS"
               :key="cap.months"
@@ -269,7 +315,7 @@
       <div class="sub-sticky__inner">
         <div class="sub-sticky__left">
           <span class="sub-sticky__name">{{ selectedPlan.name }} · {{ months }} 个月</span>
-          <span class="sub-sticky__total">{{ moneyText(payableTotal) }}<s v-if="savedTotal > 0">{{ moneyText(listTotal) }}</s></span>
+          <span class="sub-sticky__total"><span :key="String(payableTotal)" class="sub-sticky__amount">{{ moneyText(payableTotal) }}</span><s v-if="savedTotal > 0">{{ moneyText(listTotal) }}</s></span>
           <!-- 人民币换算行（2026-12-08 移动端全量 pass 第一批 P3）：
                汇率取钱包接口下发的生效汇率 topup.usd2cny，取不到整行不渲染 -->
           <span v-if="cnyLine" class="sub-sticky__cny">{{ cnyLine }}</span>
@@ -369,7 +415,7 @@
  * - 子账号行：本站套餐没有子账号维度的数据源，整行如实显示「—」，
  *   不编造数字。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChevronLeft, Tag } from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
@@ -377,6 +423,7 @@ import AxButton from '@/components/ax/AxButton.vue'
 import AxModal from '@/components/ax/AxModal.vue'
 import AxWatchPill from '@/components/ax/AxWatchPill.vue'
 import { useToast } from '@/composables/useToast'
+import { useSegSlider } from '@/composables/useSegSlider'
 import { useTheme } from '@/composables/useTheme'
 import { humanizeError } from '@/composables/usePanelApi'
 import {
@@ -489,7 +536,139 @@ const sliderFill = computed(() => `${((months.value - 1) / 11) * 100}%`)
 function onMonthsSlider(e: Event) {
   const v = Number((e.target as HTMLInputElement).value)
   if (Number.isFinite(v)) months.value = Math.min(12, Math.max(1, Math.round(v)))
+  if (sliderDragging.value) {
+    sliderActive.value = true
+  } else {
+    // 键盘/点按轨道：气泡浮现，稍后自动收回
+    sliderActive.value = true
+    scheduleSliderHide(900)
+  }
 }
+
+/* ---------- 分段滑块与弹性滑杆（微动效线 B，2026-12-27） ----------
+   线路分段 / 时长快捷段：独立弹性胶囊，由 useSegSlider 测量选中项
+   位置与尺寸，transform + width/height 驱动；月数滑杆：外层自定义
+   拇指（CSS 变量 --ratio 定位）+ 拖动放大回弹 + 跟随数值气泡。
+   业务口径（计价/试算/下单）一字不动。 */
+const realmSegRef = ref<HTMLElement | null>(null)
+const {
+  x: realmThumbX,
+  y: realmThumbY,
+  width: realmThumbWidth,
+  height: realmThumbHeight,
+  ready: realmThumbReady,
+} = useSegSlider(realmSegRef, () => selectedRealm.value, '[aria-selected="true"]')
+const capsRef = ref<HTMLElement | null>(null)
+const {
+  x: capsThumbX,
+  y: capsThumbY,
+  width: capsThumbWidth,
+  height: capsThumbHeight,
+  ready: capsThumbReady,
+} = useSegSlider(capsRef, () => months.value, '[aria-pressed="true"]')
+
+const SLIDER_THUMB = 22
+const sliderWrapRef = ref<HTMLElement | null>(null)
+const sliderBubbleRef = ref<HTMLElement | null>(null)
+const sliderWrapW = ref(0)
+const sliderBubbleW = ref(0)
+let sliderRO: ResizeObserver | null = null
+let sliderObservedWrap: HTMLElement | null = null
+let sliderObservedBubble: HTMLElement | null = null
+
+function syncSliderRO(): void {
+  if (sliderRO) {
+    if (sliderObservedWrap !== sliderWrapRef.value) {
+      if (sliderObservedWrap) sliderRO.unobserve(sliderObservedWrap)
+      sliderObservedWrap = sliderWrapRef.value
+      if (sliderObservedWrap) sliderRO.observe(sliderObservedWrap)
+    }
+    if (sliderObservedBubble !== sliderBubbleRef.value) {
+      if (sliderObservedBubble) sliderRO.unobserve(sliderObservedBubble)
+      sliderObservedBubble = sliderBubbleRef.value
+      if (sliderObservedBubble) sliderRO.observe(sliderObservedBubble)
+    }
+  }
+  sliderWrapW.value = sliderWrapRef.value?.clientWidth ?? 0
+  sliderBubbleW.value = sliderBubbleRef.value?.offsetWidth ?? 0
+}
+
+const sliderRatio = computed(() => (months.value - 1) / 11)
+/** 自定义拇指中心 x（px）：原生 range 拇指行程 = 轨道宽 − 拇指宽 */
+const sliderThumbX = computed(() => {
+  const w = sliderWrapW.value
+  if (w <= 0) return 0
+  return SLIDER_THUMB / 2 + (w - SLIDER_THUMB) * sliderRatio.value
+})
+const sliderReady = computed(() => sliderWrapW.value > 0)
+/** 数值气泡 x：跟随拇指并夹在轨道内，1 个月/12 个月时不溢出容器 */
+const bubbleX = computed(() => {
+  const w = sliderWrapW.value
+  const bw = sliderBubbleW.value
+  if (w <= 0) return 0
+  const center = sliderThumbX.value
+  if (bw <= 0) return center
+  const half = bw / 2
+  if (w <= bw) return w / 2
+  return Math.min(Math.max(center, half), w - half)
+})
+/** 气泡文案：实际文案（年卡＋活动加赠天数取接口 promo，期外不编造） */
+const sliderBubbleText = computed(() => {
+  if (months.value === 12) {
+    const bonusDays = promo.value?.active && promo.value.annual_bonus_days > 0
+      ? ` +${promo.value.annual_bonus_days} 天`
+      : ''
+    return `12 个月 · 年卡${bonusDays}`
+  }
+  return `${months.value} 个月`
+})
+const sliderActive = ref(false)
+const sliderDragging = ref(false)
+let sliderHideTimer = 0
+let sliderReleaseHandler: (() => void) | null = null
+
+function clearSliderHide(): void {
+  if (sliderHideTimer) {
+    window.clearTimeout(sliderHideTimer)
+    sliderHideTimer = 0
+  }
+}
+function scheduleSliderHide(ms: number): void {
+  clearSliderHide()
+  sliderHideTimer = window.setTimeout(() => {
+    sliderActive.value = false
+    sliderHideTimer = 0
+  }, ms)
+}
+function onSliderDown(): void {
+  clearSliderHide()
+  sliderDragging.value = true
+  sliderActive.value = true
+  if (sliderReleaseHandler) window.removeEventListener('pointerup', sliderReleaseHandler)
+  sliderReleaseHandler = () => {
+    if (sliderReleaseHandler) window.removeEventListener('pointerup', sliderReleaseHandler)
+    sliderReleaseHandler = null
+    onSliderRelease()
+  }
+  window.addEventListener('pointerup', sliderReleaseHandler)
+}
+function onSliderRelease(): void {
+  if (sliderReleaseHandler) {
+    window.removeEventListener('pointerup', sliderReleaseHandler)
+    sliderReleaseHandler = null
+  }
+  if (!sliderDragging.value) return
+  sliderDragging.value = false
+  scheduleSliderHide(520)
+}
+function onSliderKeydown(e: KeyboardEvent): void {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) return
+  clearSliderHide()
+  sliderActive.value = true
+  scheduleSliderHide(900)
+}
+
+watch([sliderWrapRef, sliderBubbleRef], syncSliderRO, { flush: 'post' })
 
 /* ---------- 按月计价（月价后端下发，前端只做同口径展示） ---------- */
 function monthlyOf(plan: SubscriptionPlan): number {
@@ -813,6 +992,17 @@ function goTeam() {
 onMounted(() => {
   void loadAll()
   void loadTeamHint()
+  sliderRO = new ResizeObserver(syncSliderRO)
+  syncSliderRO()
+  window.addEventListener('resize', syncSliderRO)
+})
+
+onBeforeUnmount(() => {
+  clearSliderHide()
+  if (sliderReleaseHandler) window.removeEventListener('pointerup', sliderReleaseHandler)
+  window.removeEventListener('resize', syncSliderRO)
+  sliderRO?.disconnect()
+  sliderRO = null
 })
 </script>
 
@@ -937,6 +1127,7 @@ onMounted(() => {
 
 /* 线路分段（友站 f039：浅灰胶囊高约 40（含 3px 内边距）、段高 34、选中白底轻阴影） */
 .sub-seg {
+  position: relative;
   display: flex;
   gap: 2px;
   padding: 3px;
@@ -944,8 +1135,31 @@ onMounted(() => {
   background: var(--ax-l-seg-bg);
   max-width: 100%;
   overflow-x: auto;
+  isolation: isolate;
 }
+/* 滑动指示器（微动效线 B）：独立胶囊，transform + 实测尺寸驱动，
+   spring-soft 轻微过冲回弹；未量到选中项前不可见，避免首帧从 0 滑入 */
+.sub-seg__thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: var(--ax-shadow-soft);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width;
+  transition:
+    transform 0.36s var(--ax-ease-spring-soft),
+    width 0.36s var(--ax-ease-spring-soft),
+    height 0.2s ease,
+    opacity 0.16s ease;
+}
+.sub-seg__thumb--ready { opacity: 1; }
 .sub-seg__item {
+  position: relative;
+  z-index: 1;
   flex: 1 1 0;
   border: none;
   background: transparent;
@@ -958,12 +1172,12 @@ onMounted(() => {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.18s ease, transform 0.2s var(--ax-ease-spring);
 }
+.sub-seg__item:active { transform: scale(0.95); }
 .sub-seg__item--on {
-  background: #ffffff;
   color: var(--ax-l-text);
   font-weight: 600;
-  box-shadow: var(--ax-shadow-soft);
 }
 
 /* 套餐卡片列表（友站 f039：选中白卡圆角 20/内边距 17/轻阴影；未选无卡底） */
@@ -980,6 +1194,16 @@ onMounted(() => {
      选中态只剩单选圈区分，.plan-card--on 规则随之删除 */
   background: var(--ax-l-surface);
   box-shadow: var(--ax-shadow-card-l);
+  /* 微动效线 B：按压弹性回弹 + 选中档价格淡入滚动感 */
+  transition: transform 0.26s var(--ax-ease-spring), box-shadow 0.22s ease;
+}
+.plan-card:active { transform: scale(0.985); }
+.plan-card--on .plan-card__price {
+  animation: sub-price-in 0.34s var(--ax-ease-pop) both;
+}
+@keyframes sub-price-in {
+  from { opacity: 0.35; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .plan-card__head {
   display: flex;
@@ -995,14 +1219,27 @@ onMounted(() => {
   border: 2px solid #c9c9cf;
   background: transparent;
   position: relative;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
-.plan-radio--on { border-color: var(--ax-l-text); background: var(--ax-l-text); }
-.plan-radio--on::after {
+.plan-radio::after {
   content: '';
   position: absolute;
   inset: 4px;
   border-radius: 50%;
   background: #ffffff;
+  transform: scale(0);
+  transition: transform 0.3s var(--ax-ease-spring);
+}
+.plan-radio--on {
+  border-color: var(--ax-l-text);
+  background: var(--ax-l-text);
+  animation: sub-radio-pop 0.36s var(--ax-ease-spring);
+}
+.plan-radio--on::after { transform: scale(1); }
+@keyframes sub-radio-pop {
+  0% { transform: scale(0.86); }
+  55% { transform: scale(1.12); }
+  100% { transform: scale(1); }
 }
 .plan-card__name {
   flex: 0 1 auto;
@@ -1087,12 +1324,79 @@ onMounted(() => {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 2px;
 }
 .sub-dur__label { font-size: 14px; color: var(--ax-l-text-2); }
 .sub-dur__value { font-size: 14px; color: var(--ax-l-text-2); }
 .sub-dur__value b { font-size: 18px; color: var(--ax-l-text); }
+.sub-dur__num {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+  animation: sub-num-in 0.28s var(--ax-ease-spring) both;
+}
+@keyframes sub-num-in {
+  from { opacity: 0.4; transform: translateY(3px) scale(0.92); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 月数滑杆（微动效线 B）：外层预留气泡高度（26px）避免气泡出现时
+   顶开页面；原生 input 只保留透明轨道与交互命中，视觉拇指由
+   .sub-slider__thumb 覆盖，位移走 transform、圆点缩放走 spring 回弹 */
+.sub-slider-wrap {
+  position: relative;
+  padding-top: 26px;
+}
+.sub-slider__bubble {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 24px;
+  z-index: 3;
+  pointer-events: none;
+  will-change: transform;
+}
+.sub-slider__bubble-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  white-space: nowrap;
+  padding: 3px 10px 4px;
+  border-radius: 999px;
+  background: #111111;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 18px rgba(17, 17, 20, 0.22);
+  opacity: 0;
+  transform: translate3d(-50%, 4px, 0) scale(0.84);
+  transform-origin: 50% 100%;
+  transition: transform 0.28s var(--ax-ease-spring), opacity 0.16s ease;
+  pointer-events: none;
+}
+.sub-slider__bubble-in::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  background: inherit;
+  transform: translateX(-50%) rotate(45deg);
+}
+.sub-slider-wrap--active .sub-slider__bubble-in {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
 .sub-slider {
+  position: relative;
+  z-index: 1;
+  display: block;
   width: 100%;
   appearance: none;
   -webkit-appearance: none;
@@ -1110,40 +1414,112 @@ onMounted(() => {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #ffffff;
-  border: 2px solid var(--ax-l-text);
-  box-shadow: var(--ax-shadow-thumb);
+  background: transparent;
+  border: none;
+  opacity: 0;
+  cursor: grab;
 }
 .sub-slider::-moz-range-thumb {
   width: 22px;
   height: 22px;
   border-radius: 50%;
+  background: transparent;
+  border: none;
+  opacity: 0;
+  cursor: grab;
+}
+.sub-slider::-moz-range-track { background: transparent; }
+.sub-slider:active { cursor: grabbing; }
+.sub-slider__thumb {
+  position: absolute;
+  top: 26px;
+  left: 0;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  margin-left: -11px;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
+  transition: transform 0.32s var(--ax-ease-spring-soft), opacity 0.16s ease;
+}
+.sub-slider__thumb--ready { opacity: 1; }
+.sub-slider__knob {
+  display: block;
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  border-radius: 50%;
   background: #ffffff;
   border: 2px solid var(--ax-l-text);
   box-shadow: var(--ax-shadow-thumb);
+  transform: scale(1);
+  will-change: transform;
+  transition: transform 0.3s var(--ax-ease-spring), box-shadow 0.24s ease, border-color 0.2s ease;
 }
+/* 拖动中：拇指放大回弹；松手后回弹以 spring 阻尼落位。
+   拖动中关闭位移过渡，确保拇指紧跟手指不拖尾 */
+.sub-slider-wrap--dragging .sub-slider__thumb { transition: opacity 0.16s ease; }
+.sub-slider-wrap--dragging .sub-slider__knob,
+.sub-slider:active + .sub-slider__thumb .sub-slider__knob {
+  transform: scale(1.16);
+  box-shadow: 0 5px 16px rgba(17, 17, 20, 0.24);
+}
+.sub-slider:focus-visible + .sub-slider__thumb .sub-slider__knob {
+  box-shadow: 0 0 0 4px rgba(17, 17, 20, 0.14), var(--ax-shadow-thumb);
+}
+
+/* 时长快捷段（微动效线 B）：独立弹性底色胶囊在按钮之下滑动，
+   按钮保持透明底（浅/深色页面底色差仅 2% 量级，不改胶囊外形），
+   选中态颜色延迟 120ms 再转白：滑块抵达的同时文字亮起 */
 .sub-dur__caps {
+  position: relative;
   display: flex;
   gap: 8px;
   margin-top: 14px;
+  isolation: isolate;
 }
+.sub-cap__thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: 999px;
+  background: var(--ax-l-text);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width;
+  transition:
+    transform 0.34s var(--ax-ease-spring),
+    width 0.34s var(--ax-ease-spring-soft),
+    height 0.2s ease,
+    opacity 0.16s ease;
+}
+.sub-cap__thumb--ready { opacity: 1; }
 .sub-cap {
+  position: relative;
+  z-index: 1;
   flex: 1;
   height: 38px;
   min-height: 38px; /* 同上：压过全站 44px 触控下限，照友站分段高 */
   border-radius: 999px;
   border: 1px solid var(--ax-l-border);
-  background: #ffffff;
+  background: transparent;
   color: var(--ax-l-text-2);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
+  transition:
+    color 0.16s ease,
+    border-color 0.2s ease,
+    transform 0.22s var(--ax-ease-spring);
 }
+.sub-cap:active { transform: scale(0.94); }
 .sub-cap--on {
-  background: var(--ax-l-text);
-  border-color: var(--ax-l-text);
+  border-color: transparent;
   color: #ffffff;
   font-weight: 600;
+  transition: color 0.18s ease 0.12s, border-color 0.2s ease, transform 0.22s var(--ax-ease-spring);
 }
 .sub-dur__hint {
   margin: 10px 0 0;
@@ -1254,6 +1630,11 @@ onMounted(() => {
   font-weight: var(--ax-fw-extrabold);
   color: var(--ax-l-text);
   font-variant-numeric: tabular-nums;
+}
+.sub-sticky__amount {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+  animation: sub-num-in 0.3s var(--ax-ease-pop) both;
 }
 .sub-sticky__total s { font-size: 12.5px; font-weight: 500; color: var(--ax-l-text-3); }
 .sub-sticky__cta {
@@ -1484,14 +1865,22 @@ html:not([data-theme='light']) .sub-page {
 }
 html:not([data-theme='light']) .plan-card--on { box-shadow: var(--ax-shadow-card-d); }
 html:not([data-theme='light']) .sub-back:active { background: rgba(255, 255, 255, 0.08); }
-html:not([data-theme='light']) .sub-seg__item--on { background: #2d2d2f; color: #fbfcfd; box-shadow: none; }
-html:not([data-theme='light']) .sub-cap,
 html:not([data-theme='light']) .sub-coupon__box,
 html:not([data-theme='light']) .sub-coupon__apply { background: #111214; }
-html:not([data-theme='light']) .sub-cap--on { background: #fbfcfd; border-color: #fbfcfd; color: #111214; }
 html:not([data-theme='light']) .plan-radio--on::after { background: #111214; }
-html:not([data-theme='light']) .sub-slider::-webkit-slider-thumb { background: #2e2e33; box-shadow: var(--ax-shadow-thumb-d); }
-html:not([data-theme='light']) .sub-slider::-moz-range-thumb { background: #2e2e33; box-shadow: var(--ax-shadow-thumb-d); }
+html:not([data-theme='light']) .sub-seg__thumb { background: #2d2d2f; box-shadow: none; }
+html:not([data-theme='light']) .sub-seg__item--on { color: #fbfcfd; }
+html:not([data-theme='light']) .sub-cap__thumb { background: #fbfcfd; }
+html:not([data-theme='light']) .sub-cap--on { color: #111214; }
+html:not([data-theme='light']) .sub-slider__knob { background: #2e2e33; box-shadow: var(--ax-shadow-thumb-d); }
+html:not([data-theme='light']) .sub-slider__bubble-in {
+  background: #fbfcfd;
+  color: #111214;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+html:not([data-theme='light']) .sub-slider:focus-visible + .sub-slider__thumb .sub-slider__knob {
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.22), var(--ax-shadow-thumb-d);
+}
 html:not([data-theme='light']) .sub-sticky { background: rgba(13, 13, 15, 0.92); }
 html:not([data-theme='light']) .sub-sticky__cta {
   position: relative;
@@ -1516,5 +1905,29 @@ html:not([data-theme='light']) .sub-sticky__cta::before {
 /* 禁用态彩虹退场：环随之一并隐藏 */
 .sub-sticky__cta:disabled::before {
   display: none;
+}
+
+/* 降级动效（prefers-reduced-motion）：保留状态切换，去掉位移/缩放/淡入 */
+@media (prefers-reduced-motion: reduce) {
+  .sub-seg__thumb,
+  .sub-seg__item,
+  .sub-cap__thumb,
+  .sub-cap,
+  .plan-card,
+  .plan-radio,
+  .plan-radio::after,
+  .sub-slider__thumb,
+  .sub-slider__knob,
+  .sub-slider__bubble-in { transition: none !important; }
+  .sub-seg__item:active,
+  .sub-cap:active,
+  .plan-card:active { transform: none; }
+  .sub-slider-wrap--dragging .sub-slider__knob,
+  .sub-slider:active + .sub-slider__thumb .sub-slider__knob { transform: none; }
+  .plan-card--on .plan-card__price,
+  .plan-radio--on,
+  .sub-dur__num,
+  .sub-sticky__amount { animation: none !important; }
+  .sub-cap--on { transition-delay: 0s; }
 }
 </style>
