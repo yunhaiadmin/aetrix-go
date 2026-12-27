@@ -8,7 +8,21 @@
  * 用不上、旧值在刷新后复活。区分「从有值清空」与「一直为空」以
  * ``originals``（加载时的服务端生效值）该键是否非空为准。
  */
-export type EconomyPayloadFieldType = 'bool' | 'int' | 'str' | 'secret'
+export type EconomyPayloadFieldType = 'bool' | 'int' | 'str' | 'secret' | 'decimal'
+
+/**
+ * 手续费百分比输入校验/归一化（0~100，最多两位小数，如 5、5.5、5.75）。
+ * 合法返回去尾零后的文本（"5.50"→"5.5"、"5.00"→"5"），非法返回 null。
+ * 纯字符串运算，不经过 float，和后端 DecimalPlacesSpec(0,100,2) 同口径。
+ */
+export function normalizeFeePct(raw: string): string | null {
+  const s = raw.trim()
+  if (!/^(?:\d{1,2}(?:\.\d{1,2})?|100(?:\.0{1,2})?)$/.test(s)) return null
+  const [wholeRaw, fracRaw = ''] = s.split('.')
+  const whole = String(Number.parseInt(wholeRaw, 10))
+  const frac = fracRaw.replace(/0+$/, '')
+  return frac ? `${whole}.${frac}` : whole
+}
 
 export interface EconomyPayloadField {
   key: string
@@ -33,6 +47,17 @@ export function buildEconomyPayload(
       }
       const n = Number.parseInt(raw, 10)
       payload[f.key] = String(Number.isFinite(n) && n >= 0 ? n : 0)
+    } else if (f.type === 'decimal') {
+      if (raw === '') {
+        // 渠道专属费率为空＝未配置（回退全局）；已配过被清空→发空串删行
+        if (String(originals[f.key] ?? '').trim() !== '') payload[f.key] = ''
+        continue
+      }
+      const norm = normalizeFeePct(raw)
+      if (norm === null) {
+        throw new Error(`${f.key} 需为 0~100 的数字，最多两位小数`)
+      }
+      payload[f.key] = norm
     } else if (f.type === 'bool') {
       if (raw === '') {
         if (String(originals[f.key] ?? '').trim() !== '') payload[f.key] = ''

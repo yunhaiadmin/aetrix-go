@@ -61,7 +61,7 @@
         <p v-else-if="hintState === 'valid'" class="tp-hint">
           <template v-if="isCryptoSel && selectedCrypto?.asset === 'usdt'">支付 {{ payableUsdText }} USDT · 另需矿工费</template>
           <template v-else-if="isCryptoSel">按下单时实时价折算 · 另需矿工费</template>
-          <template v-else>≈ ¥{{ payableText }} · 含 {{ info.fee_rate }}% 手续费 · 汇率 {{ rateText }}</template>
+          <template v-else>≈ ¥{{ payableText }} · 含 {{ feePctText }}% 手续费 · 汇率 {{ rateText }}</template>
           <template v-if="bonusPct > 0"> · 到账 ${{ arrivalText }}（含赠金 ${{ bonusText }}）</template>
         </p>
         <p v-else class="tp-hint">最低充值 ${{ info.min_usd }}</p>
@@ -249,6 +249,7 @@ import PayMethodIcon from '@/components/profile/PayMethodIcon.vue'
 import TopupWaiting from '@/components/profile/TopupWaiting.vue'
 import '../../styles/traffic-view.css'
 import { toUserMessage } from '@/utils/toUserMessage'
+import { calcTopupCnyFen, formatFeeBpPct, formatFenText, resolveTopupFeeBp } from '@/utils/topupFee'
 
 const props = defineProps<{
   open: boolean
@@ -415,14 +416,21 @@ const hintState = computed<HintState>(() => {
   return 'default'
 })
 
-/** 应付人民币预览：与后端 compute_topup 同一公式（一次取整到分） */
+/** 当前选中支付方式的手续费基点（分渠道 + 小数费率；数字货币恒 0） */
+const feeBpSel = computed<number>(() =>
+  resolveTopupFeeBp(props.info, method.value, methodIsCrypto(method.value)))
+/** 手续费百分比展示文本：整数拆分无浮点毛刺（5.5 就显示 5.5%） */
+const feePctText = computed<string>(() => formatFeeBpPct(feeBpSel.value))
+
+/** 应付人民币预览：与后端 computeTopupBp 同一公式（一次取整到分，
+ * ROUND_HALF_UP），BigInt 有理数精确计算；费率按当前选中渠道取 */
 const payableText = computed<string>(() => {
   const info = props.info
   if (!info?.usd2cny || usdFen.value === null) return ''
   const rate = Number(info.usd2cny)
   if (!(rate > 0)) return ''
-  const cnyFen = Math.round((usdFen.value * rate * (100 + info.fee_rate)) / 100)
-  return (cnyFen / 100).toFixed(2)
+  const cnyFen = calcTopupCnyFen(usdFen.value, info.usd2cny, feeBpSel.value)
+  return cnyFen === null ? '' : formatFenText(cnyFen)
 })
 
 /** 美元额文本（两位小数）：USDT 提示行 1:1 应付额用 */

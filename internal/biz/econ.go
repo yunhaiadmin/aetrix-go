@@ -275,7 +275,9 @@ func clampPage(page, pageSize int64) (int64, int64) {
 // GET settings 的出参序与校验集）。
 var walletConfigKeys = []string{
 	"wallet_enabled", "wallet_min_topup_amount", "wallet_topup_max_amount",
-	"wallet_topup_fee_pct", "wallet_topup_bonus_pct",
+	"wallet_topup_fee_pct", "wallet_topup_fee_pct_alipay",
+	"wallet_topup_fee_pct_wxpay", "wallet_topup_fee_pct_qqpay",
+	"wallet_topup_bonus_pct",
 	"wallet_topup_bonus_start", "wallet_topup_bonus_end",
 	"wallet_topup_bonus_label", "wallet_topup_cny_rate",
 	"wallet_topup_rate_buffer_pct", "wallet_topup_rate_manual_override",
@@ -287,27 +289,33 @@ var walletConfigKeys = []string{
 }
 
 type walletCfg struct {
-	Enabled           bool
-	MinTopupAmount    int64
-	TopupMaxAmount    int64
-	TopupFeePct       int64
-	TopupBonusPct     int64
-	TopupBonusStart   string
-	TopupBonusEnd     string
-	TopupBonusLabel   string
-	TopupCnyRate      float64
-	RateBufferPct     int64
-	RateManual        bool
-	RateMaxStaleHours int64
-	RebatePercent     int64
-	RebateCap         int64
-	RebateMode        string
-	RebateTierThresh  int64
-	RebateTierPct     int64
-	TrafficPrice      int64
-	RefundToBalance   bool
-	AutoRenewEnabled  bool
-	raw               map[string]string
+	Enabled        bool
+	MinTopupAmount int64
+	TopupMaxAmount int64
+	// 充值手续费（基点 bp，1% = 100bp；全程整数，不做浮点运算）。
+	// TopupFeeBp 是全局默认（wallet_topup_fee_pct，旧键兼容小数文本）；
+	// TopupFeeBpByMethod 只装显式配置且合法的渠道专属费率（缺省回退全局）。
+	TopupFeeBp           int64
+	TopupFeeText         string            // 全局默认的管理端回显文本
+	TopupFeeBpByMethod   map[string]int64  // method → bp（仅显式配置）
+	TopupFeeTextByMethod map[string]string // method → 管理端回显文本（未配置为空）
+	TopupBonusPct        int64
+	TopupBonusStart      string
+	TopupBonusEnd        string
+	TopupBonusLabel      string
+	TopupCnyRate         float64
+	RateBufferPct        int64
+	RateManual           bool
+	RateMaxStaleHours    int64
+	RebatePercent        int64
+	RebateCap            int64
+	RebateMode           string
+	RebateTierThresh     int64
+	RebateTierPct        int64
+	TrafficPrice         int64
+	RefundToBalance      bool
+	AutoRenewEnabled     bool
+	raw                  map[string]string
 }
 
 // walletConfig 对齐 wallet.wallet_config：20 键全走 ttl=0 直查，
@@ -338,7 +346,39 @@ func (s *Server) walletConfig(ctx context.Context, q bizcfg.Querier) walletCfg {
 	c.Enabled = parseBool("wallet_enabled", "true")
 	c.MinTopupAmount = parseInt("wallet_min_topup_amount", 100)
 	c.TopupMaxAmount = parseInt("wallet_topup_max_amount", 7000)
-	c.TopupFeePct = parseInt("wallet_topup_fee_pct", 0)
+	// 充值手续费（分渠道 + 小数费率）：旧键 wallet_topup_fee_pct 作全局
+	// 兜底，渠道专属键显式配置时覆盖；非法值记日志并回退（渠道→全局，
+	// 全局→0），绝不静默把非法渠道值当成 0%。
+	{
+		v := get("wallet_topup_fee_pct", "0")
+		raw["wallet_topup_fee_pct"] = v
+		if bp, ok := parseFeePctBp(v); ok {
+			c.TopupFeeBp = bp
+			c.TopupFeeText = formatFeeBpPct(bp)
+		} else {
+			s.log.Warn("biz: invalid wallet_topup_fee_pct, fallback to 0",
+				"value", v)
+			c.TopupFeeBp = 0
+			c.TopupFeeText = strings.TrimSpace(v)
+		}
+	}
+	c.TopupFeeBpByMethod = map[string]int64{}
+	c.TopupFeeTextByMethod = map[string]string{}
+	for _, ch := range topupFeeChannelKeys {
+		v := get(ch.Key, "")
+		raw[ch.Key] = v
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		if bp, ok := parseFeePctBp(v); ok {
+			c.TopupFeeBpByMethod[ch.Method] = bp
+			c.TopupFeeTextByMethod[ch.Method] = formatFeeBpPct(bp)
+		} else {
+			s.log.Warn("biz: invalid topup channel fee, fallback to global",
+				"key", ch.Key, "value", v)
+			c.TopupFeeTextByMethod[ch.Method] = strings.TrimSpace(v)
+		}
+	}
 	// 充值赠金（2026-12-11 双十二）：百分比＋活动窗口（上海
 	// 墙钟文本）＋展示文案，缺省 0%＝关闭、行为与现在一致。
 	c.TopupBonusPct = parseInt("wallet_topup_bonus_pct", 0)
@@ -393,7 +433,10 @@ func (s *Server) walletSettingsPayload(ctx context.Context, q bizcfg.Querier) *P
 	vals := map[string]any{
 		"wallet_enabled": c.Enabled, "wallet_min_topup_amount": c.MinTopupAmount,
 		"wallet_topup_max_amount":             c.TopupMaxAmount,
-		"wallet_topup_fee_pct":                c.TopupFeePct,
+		"wallet_topup_fee_pct":                c.TopupFeeText,
+		"wallet_topup_fee_pct_alipay":         c.TopupFeeTextByMethod["alipay"],
+		"wallet_topup_fee_pct_wxpay":          c.TopupFeeTextByMethod["wxpay"],
+		"wallet_topup_fee_pct_qqpay":          c.TopupFeeTextByMethod["qqpay"],
 		"wallet_topup_bonus_pct":              c.TopupBonusPct,
 		"wallet_topup_bonus_start":            c.TopupBonusStart,
 		"wallet_topup_bonus_end":              c.TopupBonusEnd,

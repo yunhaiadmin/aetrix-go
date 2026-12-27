@@ -94,7 +94,7 @@ watch(
   { immediate: true },
 )
 
-type FieldType = 'bool' | 'int' | 'str' | 'secret'
+type FieldType = 'bool' | 'int' | 'str' | 'secret' | 'decimal'
 
 interface Field {
   key: string
@@ -187,7 +187,34 @@ const GROUPS: Group[] = [
       // 钱包（批 1，2026-11-14）：余额/流水在「钱包管理」页，这里只放配置；
       // 无库行时按代码默认生效（开/$10/0/5%/不限/分档·门槛$50·二档1%/$0.30/开/关，见钱包管理页）
       { key: 'wallet_min_topup_amount', label: '最低充值额（美分）', type: 'int', suffix: '美分', hint: '默认 100 ＝ $1，在线充值（批 3）用' },
-      { key: 'wallet_topup_fee_pct', label: '充值手续费比例（%）', type: 'int', suffix: '%', hint: '默认 0' },
+      {
+        key: 'wallet_topup_fee_pct',
+        label: '默认充值手续费（%）',
+        type: 'decimal',
+        suffix: '%',
+        hint: '全局默认，可填小数（最多两位，如 5 或 5.5），范围 0~100；未单独配置的支付渠道按此费率',
+      },
+      {
+        key: 'wallet_topup_fee_pct_alipay',
+        label: '支付宝充值手续费（%）',
+        type: 'decimal',
+        suffix: '%',
+        hint: '可填小数（如 5 或 5.5）；留空跟随全局默认，填 0 为免手续费',
+      },
+      {
+        key: 'wallet_topup_fee_pct_wxpay',
+        label: '微信充值手续费（%）',
+        type: 'decimal',
+        suffix: '%',
+        hint: '可填小数（如 5.5）；留空跟随全局默认，填 0 为免手续费',
+      },
+      {
+        key: 'wallet_topup_fee_pct_qqpay',
+        label: 'QQ 钱包充值手续费（%）',
+        type: 'decimal',
+        suffix: '%',
+        hint: '可填小数（如 5）；留空跟随全局默认，仅在 QQ 钱包支付启用后生效',
+      },
       { key: 'wallet_topup_bonus_pct', label: '充值赠金比例（%）', type: 'int', suffix: '%', hint: '默认 0 ＝ 关闭；活动期下单按此比例多送余额（下单快照）' },
       { key: 'wallet_topup_bonus_start', label: '赠金活动开始', type: 'str', hint: '上海时间，如 2026-12-11 00:00:00；留空不限开始' },
       { key: 'wallet_topup_bonus_end', label: '赠金活动结束', type: 'str', hint: '上海时间，如 2026-12-13 00:00:00（到点即停）；留空不限结束' },
@@ -1728,7 +1755,14 @@ const savingAll = ref(false)
 async function saveGroupCore(group: Group): Promise<boolean> {
   // 载荷构造抽到 @/utils/buildEconomyPayload（纯函数，A-066/A-123 回归锚点）；
   // originals 用于区分「已配值被清空」（发空串删行回默认）与「从未配过」（省略）
-  const payload = buildEconomyPayload(group.fields, settings, isSupported, original.value)
+  let payload: Record<string, string>
+  try {
+    payload = buildEconomyPayload(group.fields, settings, isSupported, original.value)
+  } catch (e) {
+    // 小数手续费等本地校验失败：明确提示，不发请求（后端也不会接收非法值）
+    ElMessage.error(e instanceof Error ? e.message : '配置格式不正确')
+    return false
+  }
   try {
     await updateEconomySettings(payload)
     await refreshEconomy(Object.keys(payload))
@@ -2428,6 +2462,7 @@ watch(
                       v-model="settings[f.key]"
                       :type="f.type === 'secret' ? 'password' : 'text'"
                       :show-password="f.type === 'secret'"
+                      :inputmode="f.type === 'decimal' ? 'decimal' : undefined"
                       :placeholder="f.type === 'secret' ? '留空表示不修改' : ''"
                       :disabled="!isSupported(f.key)"
                     />
@@ -2489,6 +2524,7 @@ watch(
                           v-model="settings[f.key]"
                           :type="f.type === 'secret' ? 'password' : 'text'"
                           :show-password="f.type === 'secret'"
+                          :inputmode="f.type === 'decimal' ? 'decimal' : undefined"
                           :placeholder="f.type === 'secret' ? '留空表示不修改' : ''"
                           :disabled="!isSupported(f.key)"
                         />

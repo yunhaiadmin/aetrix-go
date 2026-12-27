@@ -45,6 +45,13 @@ func IntSpec(lo, hi int64) Spec {
 func FloatSpec(lo, hi float64) Spec {
 	return Spec{Kind: "float", Lo: lo, Hi: hi, Places: -1}
 }
+
+// DecimalPlacesSpec 是带小数位上限的 float 校验（如手续费百分比
+// 0~100 且最多两位小数）：按 Decimal 指数语义校小数位数并归一化
+// （"5.50"→"5.5"、"5.00"→"5"），非法值回 ValueError 由端点转 400。
+func DecimalPlacesSpec(lo, hi float64, places int) Spec {
+	return Spec{Kind: "float", Lo: lo, Hi: hi, Places: places}
+}
 func BoolSpec() Spec      { return Spec{Kind: "bool", Places: -1} }
 func BoolDigitSpec() Spec { return Spec{Kind: "bool", Style: "digit", Places: -1} }
 func StrSpec() Spec       { return Spec{Kind: "str", Places: -1} }
@@ -631,7 +638,13 @@ var Schemas = map[string]map[string]Spec{
 		"wallet_enabled":                      BoolSpec(),
 		"wallet_min_topup_amount":             IntSpec(0, 1000000000),
 		"wallet_topup_max_amount":             IntSpec(0, 1000000000),
-		"wallet_topup_fee_pct":                IntSpec(0, 100),
+		// 充值手续费（2026-12-27 扩展：分渠道 + 小数百分比，旧键降为
+		// 全局兑底；与老 config_schema 的 IntSpec(0,100) 不同，新口径为
+		// 0~100 最多两位小数，计算侧转整数基点无浮点误差）。
+		"wallet_topup_fee_pct":                DecimalPlacesSpec(0, 100, 2),
+		"wallet_topup_fee_pct_alipay":         DecimalPlacesSpec(0, 100, 2),
+		"wallet_topup_fee_pct_wxpay":          DecimalPlacesSpec(0, 100, 2),
+		"wallet_topup_fee_pct_qqpay":          DecimalPlacesSpec(0, 100, 2),
 		"wallet_topup_bonus_pct":              IntSpec(0, 100),
 		"wallet_topup_bonus_start":            StrSpec(),
 		"wallet_topup_bonus_end":              StrSpec(),

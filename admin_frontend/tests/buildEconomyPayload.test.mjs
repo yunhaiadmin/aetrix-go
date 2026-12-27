@@ -1,7 +1,7 @@
 // A-066 回归测试：node 直接运行（无需前端测试框架，仓库 admin_frontend 无 vitest/jest）。
 // 运行：cd admin_frontend && node tests/buildEconomyPayload.test.mjs
 import assert from 'node:assert'
-import { buildEconomyPayload } from '../src/utils/buildEconomyPayload.ts'
+import { buildEconomyPayload, normalizeFeePct } from '../src/utils/buildEconomyPayload.ts'
 
 const always = () => true
 let passed = 0
@@ -129,5 +129,54 @@ check('configured bool toggle unaffected by originals', buildEconomyPayload(
   { checkin_enabled: 'false' }, always,
   { checkin_enabled: 'true' },
 ), { checkin_enabled: 'false' })
+
+// ---- 手续费百分比（decimal）：分渠道 + 小数费率 ----
+check('fee pct normalize valid values', [
+  normalizeFeePct('5'), normalizeFeePct('5.5'), normalizeFeePct('5.50'),
+  normalizeFeePct('5.75'), normalizeFeePct('0'), normalizeFeePct('100'),
+  normalizeFeePct('100.00'), normalizeFeePct('05.50'), normalizeFeePct(' 4.25 '),
+], ['5', '5.5', '5.5', '5.75', '0', '100', '100', '5.5', '4.25'])
+check('fee pct normalize rejects invalid', [
+  normalizeFeePct(''), normalizeFeePct('abc'), normalizeFeePct('-1'),
+  normalizeFeePct('100.01'), normalizeFeePct('101'), normalizeFeePct('5.555'),
+  normalizeFeePct('5%'), normalizeFeePct('5,5'), normalizeFeePct('1e2'),
+], [null, null, null, null, null, null, null, null, null])
+
+check('decimal fee fields pass through normalized', buildEconomyPayload(
+  [
+    { key: 'wallet_topup_fee_pct', type: 'decimal' },
+    { key: 'wallet_topup_fee_pct_alipay', type: 'decimal' },
+    { key: 'wallet_topup_fee_pct_wxpay', type: 'decimal' },
+    { key: 'wallet_topup_fee_pct_qqpay', type: 'decimal' },
+  ],
+  {
+    wallet_topup_fee_pct: '3', wallet_topup_fee_pct_alipay: '5.00',
+    wallet_topup_fee_pct_wxpay: '5.5', wallet_topup_fee_pct_qqpay: '',
+  }, always, { wallet_topup_fee_pct: '3' },
+), {
+  wallet_topup_fee_pct: '3', wallet_topup_fee_pct_alipay: '5',
+  wallet_topup_fee_pct_wxpay: '5.5',
+})
+
+// 已配渠道费率清空 → 发空串删行（回退全局默认）
+check('cleared configured channel fee sends empty string', buildEconomyPayload(
+  [{ key: 'wallet_topup_fee_pct_wxpay', type: 'decimal' }],
+  { wallet_topup_fee_pct_wxpay: '' }, always,
+  { wallet_topup_fee_pct_wxpay: '5.5' },
+), { wallet_topup_fee_pct_wxpay: '' })
+
+// 非法小数费率直接拒绝（不静默变成 0 或截断）
+let threw = false
+try {
+  buildEconomyPayload(
+    [{ key: 'wallet_topup_fee_pct_alipay', type: 'decimal' }],
+    { wallet_topup_fee_pct_alipay: '5.555' }, always,
+  )
+} catch (e) {
+  threw = e instanceof Error && e.message.includes('wallet_topup_fee_pct_alipay')
+}
+if (!threw) assert.fail('invalid decimal fee must throw')
+passed += 1
+console.log('PASS invalid decimal fee throws')
 
 console.log(`ALL ${passed} PASSED`)
