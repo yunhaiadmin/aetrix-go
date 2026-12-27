@@ -2,12 +2,14 @@
 // 口径对齐 internal/biz/econ_fee.go 与 computeTopupBp。
 // 运行：cd user_frontend && node --experimental-strip-types tests/topupFee.test.mjs
 import assert from 'node:assert'
+import { readFileSync } from 'node:fs'
 
 const {
   formatFeeBpPct,
   resolveTopupFeeBp,
   calcTopupCnyFen,
   formatFenText,
+  pow10,
 } = await import('../src/utils/topupFee.ts')
 
 let passed = 0
@@ -70,6 +72,35 @@ check('zero rate → null', calcTopupCnyFen(1000, '0', 500), null)
 check('bad rate → null', calcTopupCnyFen(1000, 'abc', 500), null)
 check('negative usd → null', calcTopupCnyFen(-1, '7.2', 500), null)
 check('non-integer usd → null', calcTopupCnyFen(10.5, '7.2', 500), null)
+
+/* ---------------- pow10：BigInt 纯整数幂（不用 `**`） ---------------- */
+// 2026-12-28 事故：`10n ** BigInt(n)` 在 build.target='es2015' 下被 esbuild
+// 降级成 Math.pow(BigInt(10), ...) → 运行时报 TypeError，充值弹窗渲染崩溃。
+check('pow10(0) = 1n', pow10(0), 1n)
+check('pow10(1) = 10n', pow10(1), 10n)
+check('pow10(2) = 100n', pow10(2), 100n)
+check('pow10(3) = 1000n', pow10(3), 1000n)
+check('pow10(6) = 1000000n', pow10(6), 1000000n)
+check('pow10(19) = 10^19n', pow10(19), 10000000000000000000n)
+// 汇率小数位数覆盖：0 位（整数汇率）、1 位、2 位、6 位，5% 与 5.5% 场景
+check('0 位小数 @7 5% = 73.50', formatFenText(calcTopupCnyFen(1000, '7', 500)), '73.50')
+check('0 位小数 @7 5.5% = 73.85', formatFenText(calcTopupCnyFen(1000, '7', 550)), '73.85')
+check('1 位小数 @7.2 5% = 75.60', formatFenText(calcTopupCnyFen(1000, '7.2', 500)), '75.60')
+check('1 位小数 @7.2 5.5% = 75.96', formatFenText(calcTopupCnyFen(1000, '7.2', 550)), '75.96')
+check('2 位小数 @7.25 5% = 76.13', formatFenText(calcTopupCnyFen(1000, '7.25', 500)), '76.13')
+check('2 位小数 @7.25 5.5% = 76.49', formatFenText(calcTopupCnyFen(1000, '7.25', 550)), '76.49')
+check('6 位小数 @6.804012 5% = 71.44', formatFenText(calcTopupCnyFen(1000, '6.804012', 500)), '71.44')
+check('6 位小数 @6.804012 5.5% = 71.78', formatFenText(calcTopupCnyFen(1000, '6.804012', 550)), '71.78')
+
+/* ---------------- 源码守卫：不许对 BigInt 使用 `**` ---------------- */
+const feeSrc = readFileSync(new URL('../src/utils/topupFee.ts', import.meta.url), 'utf8')
+const feeCode = feeSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+assert.ok(
+  !feeCode.includes('**'),
+  'topupFee.ts 不许使用 `**` 幂运算符：esbuild 在 es2015 目标下会把它降级成 Math.pow，BigInt 直接崩',
+)
+passed += 1
+console.log('PASS topupFee.ts 源码不含 `**` 幂运算符')
 
 /* ---------------- formatFenText ---------------- */
 check('fen 1134 → 11.34', formatFenText(1134), '11.34')

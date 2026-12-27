@@ -57,6 +57,20 @@ export function resolveTopupFeeBp(
 }
 
 /**
+ * 10 的 n 次幂（BigInt 纯整数循环）。
+ *
+ * 不用 `10n ** BigInt(n)`：vite.config.ts 的 build.target 为 'es2015'，esbuild
+ * 会把 BigInt 的 `**` 错误降级为 `Math.pow(10n, n)`，生产构建一运行就抛
+ * `TypeError: Cannot convert a BigInt value to a number`（2026-12-28 充值弹窗
+ * 崩溃事故）。循环乘法任何 target 下都原样保留。
+ */
+export function pow10(n: number): bigint {
+  let r = 1n
+  for (let i = 0; i < n; i++) r *= 10n
+  return r
+}
+
+/**
  * 应付人民币（分）：usdFen × rateText × (10000 + feeBp) / 10000，
  * ROUND_HALF_UP。汇率/金额非法返回 null。全程 BigInt 精确有理数。
  */
@@ -72,7 +86,7 @@ export function calcTopupCnyFen(
   const frac = m[2] ?? ''
   const rateNum = BigInt(m[1] + frac)
   if (rateNum <= 0n) return null
-  const rateDen = 10n ** BigInt(frac.length)
+  const rateDen = pow10(frac.length)
   const bp = BigInt(Number.isFinite(feeBp) && feeBp > 0 ? Math.round(feeBp) : 0)
   const num = BigInt(usdFen) * rateNum * (10000n + bp)
   const den = rateDen * 10000n
