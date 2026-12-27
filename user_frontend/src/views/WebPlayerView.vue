@@ -178,7 +178,7 @@
     <div v-if="phase === 'preparing'" class="wp-prep-wrap">
       <div class="wp-prep" role="status">
         <div class="wp-prep-head">
-          <LoaderCircle :size="20" class="wp-spin" />
+          <AxRingLoader :size="24" />
           <strong>准备播放</strong>
         </div>
         <p v-if="prepStatusText" class="wp-prep-step">{{ prepStatusText }}</p>
@@ -197,21 +197,22 @@
       :title="seekGuardState"
       :aria-label="`正在定位（${seekGuardState}）`"
     >
-      <LoaderCircle :size="16" class="wp-spin" />
+      <AxRingLoader :size="18" />
       <span>正在定位</span>
       <span v-if="seekGuardShort" class="wp-seeking-state">{{ seekGuardShort }}</span>
     </div>
 
     <!-- 缓冲转圈（友站加载态 14–18s 形态：白弧＋深色圆底，屏幕正中；
          只在播放中数据断流时亮，准备态由准备卡承担、seek 由
-         「正在定位」承担，不叠加。软解路径无等价事件，未接线。） -->
+         「正在定位」承担，不叠加。软解路径无等价事件，未接线。）
+         线 C：中央换成环形星点加载（渐隐弧线＋呼吸光环） -->
     <div
       v-if="phase === 'playing' && buffering && !softSeeking && !nativeSeeking"
       class="wp-buffering"
       role="status"
       aria-label="正在缓冲"
     >
-      <LoaderCircle :size="24" class="wp-spin" />
+      <AxRingLoader :size="42" />
     </div>
 
     <!-- 诊断区（seek 取证轮）：seeking 时常驻在胶囊下方，错误页另有一块 -->
@@ -240,9 +241,21 @@
                后端没下发章节时刻度与提示都不渲染（平滑进度条）。 -->
           <div
             class="wp-progress-wrap"
+            :class="{
+              'is-hover': hoverPct !== null && !wtGuestLocked,
+              'is-drag': (seeking || seekDragging) && !wtGuestLocked,
+              'is-disabled': wtGuestLocked,
+            }"
             @mousemove="onProgressHover"
             @mouseleave="onProgressLeave"
           >
+            <!-- 线 C：自绘轨道层（4px 细轨，悬停/拖动平滑加厚到 7px）＋自绘滑块圆点
+                 （悬停 1.3×、拖动 1.65× 弹性放大＋柔光，松手阻尼收回）。
+                 原生 range 只留命中/键盘作用（滑块与轨道透明，行为与旧版完全一致） -->
+            <span class="wp-track" aria-hidden="true">
+              <span class="wp-track__fill" :style="{ transform: `scaleX(${progressRatio})` }"></span>
+            </span>
+            <span class="wp-thumb" :style="{ left: `${progressPct}%` }" aria-hidden="true"></span>
             <input
               class="wp-progress"
               type="range"
@@ -250,12 +263,15 @@
               max="1000"
               step="1"
               :value="progressPermille"
-              :style="{ background: progressBackground }"
               :disabled="wtGuestLocked"
               aria-label="播放进度"
               :aria-valuetext="chapterAriaText"
               @input="onSeekInput"
               @change="onSeekCommit"
+              @pointerdown="onSeekGrab"
+              @pointerup="onSeekRelease"
+              @pointercancel="onSeekRelease"
+              @blur="onSeekRelease"
             />
             <span
               v-for="tick in chapterTicks"
@@ -264,10 +280,22 @@
               :style="{ left: tick.left }"
               aria-hidden="true"
             />
-            <span v-if="chapterTip" class="wp-chap-tip" :style="{ left: chapterTip.left }" aria-hidden="true">
-              <strong class="wp-chap-tip-title">{{ chapterTip.title }}</strong>
-              <span class="wp-chap-tip-at">{{ chapterTip.at }}</span>
-            </span>
+            <!-- 悬停/拖动气泡：有章节时是「章节名＋时刻」，无章节时是时刻码；
+                 柔和浮现跟随，松手阻尼收回（Transition 离场） -->
+            <Transition name="wp-bubble">
+              <span v-if="chapterTip" class="wp-chap-tip" :style="{ left: chapterTip.left }" aria-hidden="true">
+                <strong class="wp-chap-tip-title">{{ chapterTip.title }}</strong>
+                <span class="wp-chap-tip-at">{{ chapterTip.at }}</span>
+              </span>
+            </Transition>
+            <Transition name="wp-bubble">
+              <span
+                v-if="timeTip"
+                class="wp-seek-bubble"
+                :style="{ left: timeTip.left }"
+                aria-hidden="true"
+              >{{ timeTip.at }}</span>
+            </Transition>
           </div>
           <span class="wp-time">{{ formatClock(duration) }}</span>
         </div>
@@ -350,16 +378,60 @@
             >
               <Captions :size="18" />
             </button>
-            <button
-              type="button"
-              class="wp-icon wp-bar-hide-m"
-              :aria-label="muted ? '取消静音' : '静音'"
-              :data-tip="muted ? '取消静音（M）' : '静音（M）'"
-              @click="toggleMute"
-            >
-              <VolumeX v-if="muted" :size="18" />
-              <Volume2 v-else :size="18" />
-            </button>
+            <!-- 音量（线 C）：静音钮保持原 class（wp-icon wp-bar-hide-m，手机收起）；
+                 桌面紧跟一条自绘音量条（悬停/拖动轨道加厚＋圆点弹性＋百分比气泡），
+                 整组 .wp-vol 在手机 ≤767px 一并收起，软解模式禁用（明说用系统音量） -->
+            <span class="wp-vol">
+              <button
+                type="button"
+                class="wp-icon wp-bar-hide-m"
+                :aria-label="muted ? '取消静音' : '静音'"
+                :data-tip="muted ? '取消静音（M）' : '静音（M）'"
+                @click="toggleMute"
+              >
+                <VolumeX v-if="muted" :size="18" />
+                <Volume2 v-else :size="18" />
+              </button>
+              <span
+                class="wp-vol-slider"
+                :class="{ 'is-drag': volDragging, 'is-muted': muted, 'is-off': softActive }"
+              >
+                <span class="wp-vol-rail">
+                  <span class="wp-vol-track" aria-hidden="true">
+                    <span
+                      class="wp-vol-fill"
+                      :style="{ transform: `scaleX(${displayVolume})` }"
+                    ></span>
+                  </span>
+                  <span
+                    class="wp-vol-thumb"
+                    :style="{ left: `${displayVolumePct}%` }"
+                    aria-hidden="true"
+                  ></span>
+                  <input
+                    class="wp-vol-input"
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    :value="displayVolumePct"
+                    :disabled="softActive"
+                    aria-label="音量"
+                    :aria-valuetext="`${displayVolumePct}%`"
+                    @input="onVolumeInput"
+                    @pointerdown="onVolGrab"
+                    @pointerup="onVolRelease"
+                    @pointercancel="onVolRelease"
+                    @blur="onVolRelease"
+                  />
+                  <span
+                    class="wp-vol-bubble"
+                    :style="{ left: volBubbleLeft }"
+                    aria-hidden="true"
+                  >{{ displayVolumePct }}%</span>
+                </span>
+              </span>
+            </span>
             <button
               type="button"
               class="wp-icon"
@@ -522,7 +594,6 @@ import {
   Captions,
   ChevronLeft,
   ListVideo,
-  LoaderCircle,
   Lock,
   LockOpen,
   Maximize,
@@ -674,6 +745,7 @@ import {
   playbackRetryDelayMs,
 } from '@/utils/playbackRetry'
 import PlayerDanmakuSheet, { type DanmakuSettings } from '@/components/player/PlayerDanmakuSheet.vue'
+import AxRingLoader from '@/components/ax/AxRingLoader.vue'
 import PlayerSubtitleSheet, {
   type SubtitleFontSize,
   type SubtitleTrackOption,
@@ -1520,15 +1592,11 @@ const progressPermille = computed(() => {
   if (!duration.value) return 0
   return Math.min(1000, Math.round((t / duration.value) * 1000))
 })
-const progressBackground = computed(() => {
-  const p = progressPermille.value / 10
-  /* 友站进度条专节（2026-12-11）：轨道视觉高 4.3 CSS px、未播段
-     #302E33、已播段白。输入框本身在手机上保持 23px 高作触摸热区，
-     渐变以 center / 100% 4px 画成 4px 细轨（桌面输入框高即 4px，
-     同值正好填满）；已播段颜色录屏未量出（占比太小全被滑块盖住），
-     沿用现行白色。 */
-  return `linear-gradient(90deg, #fff ${p}%, #302E33 ${p}%) center / 100% 4px no-repeat`
-})
+/* 进度条自绘层（线 C）：fill 用 scaleX(0–1) 走合成层，圆点定位用百分比。
+   旧版由 JS 拼 background 渐变画轨（progressBackground），悬停/拖动无法
+   平滑加粗；现改成 .wp-track / .wp-thumb 两个独立层，原生 range 只留命中。 */
+const progressRatio = computed(() => progressPermille.value / 1000)
+const progressPct = computed(() => progressPermille.value / 10)
 
 /* ---------- 章节分段（四项细节 #2） ---------- */
 
@@ -1553,8 +1621,20 @@ const chapters = computed(() =>
 const chapterTicks = computed(() =>
   chapterTickOffsets(chapters.value, duration.value),
 )
-/** 进度条悬停位置（百分比 0–100 与对应时刻）：只在章节刻度显示时用 */
+/** 进度条悬停位置（百分比 0–100 与对应时刻）：章节气泡与时刻气泡共用；
+ * 无章节时 hoverPct 也照样更新（时刻码气泡要跟随） */
+const hoverPct = ref<number | null>(null)
 const hoverChapter = ref<{ pct: number; time: number } | null>(null)
+/** 按下进度条（尚未产生 input 的瞬间也算拖动）：用于加厚轨道/放大圆点 */
+const seekDragging = ref(false)
+function onSeekGrab(): void {
+  if (wtGuestLocked.value) return
+  seekDragging.value = true
+  pokeControls()
+}
+function onSeekRelease(): void {
+  seekDragging.value = false
+}
 const chapterTip = computed<{ left: string; title: string; at: string } | null>(() => {
   if (!chapters.value.length || !duration.value) return null
   // 拖动中优先显示拖动点所在章节（手机没有鼠标悬停）
@@ -1570,6 +1650,24 @@ const chapterTip = computed<{ left: string; title: string; at: string } | null>(
     at: formatClock(base.time),
   }
 })
+/* 无章节时的时刻码气泡（线 C）：悬停看预览时刻、按住/拖动看 seek 目标时刻。
+ * 有章节时气泡由 chapterTip 承担（已含章节名＋时刻），不叠两枚。*/
+const timeTip = computed<{ left: string; at: string } | null>(() => {
+  if (!duration.value || chapters.value.length) return null
+  const dragging = seeking.value || seekDragging.value
+  if (dragging) {
+    const t = seeking.value ? seekPreview.value : currentTime.value
+    const pct = Math.min(100, Math.max(0, (t / duration.value) * 100))
+    return { left: `${Math.min(97, Math.max(3, pct)).toFixed(2)}%`, at: formatClock(t) }
+  }
+  if (hoverPct.value !== null) {
+    return {
+      left: `${Math.min(97, Math.max(3, hoverPct.value)).toFixed(2)}%`,
+      at: formatClock((hoverPct.value / 100) * duration.value),
+    }
+  }
+  return null
+})
 /** 进度条的读屏值：带当前章节名（无章节时退回普通时刻） */
 const chapterAriaText = computed(() => {
   const now = formatClock(currentTime.value)
@@ -1577,15 +1675,17 @@ const chapterAriaText = computed(() => {
   return seg ? `${now}，${seg.title}` : now
 })
 function onProgressHover(e: MouseEvent): void {
-  if (!chapters.value.length || !duration.value) return
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
   if (!rect.width) return
   const pct = ((e.clientX - rect.left) / rect.width) * 100
   const clamped = Math.min(100, Math.max(0, pct))
+  hoverPct.value = clamped
+  if (!chapters.value.length || !duration.value) return
   hoverChapter.value = { pct: clamped, time: (clamped / 100) * duration.value }
 }
 function onProgressLeave(): void {
   hoverChapter.value = null
+  hoverPct.value = null
 }
 
 const subtitleTracks = computed<SubtitleTrackOption[]>(() => {
@@ -2749,6 +2849,7 @@ async function fetchPlaybackInfoResilient(
 function onLoadedMetadata(): void {
   const v = videoEl.value
   if (!v) return
+  syncVolumeFromVideo()
   if (v.videoWidth > 0 && v.videoHeight > 0) {
     videoAspect.value = v.videoWidth / v.videoHeight
   }
@@ -3220,6 +3321,7 @@ function onSeekInput(e: Event): void {
 }
 function onSeekCommit(e: Event): void {
   if (wtGuestLocked.value) return
+  seekDragging.value = false
   const val = Number((e.target as HTMLInputElement).value)
   const target = (val / 1000) * (duration.value || 0)
   const soft = softHandle.value
@@ -3263,6 +3365,44 @@ function toggleLock(): void {
 
 /** 静音状态（原生 <video> 的 muted 镜像，volumechange 回写） */
 const muted = ref(false)
+/** 当前音量 0–1（原生 <video>.volume 镜像，自绘音量条用；软解模式恒无操作） */
+const volume = ref(1)
+/** 音量条是否按住拖动（线 C：加厚轨道＋放大圆点） */
+const volDragging = ref(false)
+/** 显示口径：静音时条与数值归 0（取消静音后恢复原音量） */
+const displayVolume = computed(() => (muted.value ? 0 : volume.value))
+const displayVolumePct = computed(() => Math.round(displayVolume.value * 100))
+/* 百分比气泡跟随手位：音量条轨道固定 58px（66 − 左右各 4）；
+   气泡悬在条顶上方、两端越出轨道也无遮挡，所以不夹边，圆心与滑块对齐 */
+const volBubbleLeft = computed(() => `${((displayVolumePct.value / 100) * 58).toFixed(1)}px`)
+function syncVolumeFromVideo(): void {
+  const v = videoEl.value
+  if (!v) return
+  if (Number.isFinite(v.volume)) volume.value = v.volume
+  muted.value = v.muted
+}
+function onVolGrab(): void {
+  if (softActive.value) return
+  volDragging.value = true
+  pokeControls()
+}
+function onVolRelease(): void {
+  volDragging.value = false
+}
+/** 音量条拖动（线 C）：直接写 <video>.volume，拖动到 >0 自动取消静音 */
+function onVolumeInput(e: Event): void {
+  if (softActive.value) return
+  const v = videoEl.value
+  if (!v) return
+  const pct = Math.min(100, Math.max(0, Number((e.target as HTMLInputElement).value) || 0))
+  volume.value = pct / 100
+  v.volume = volume.value
+  if (pct > 0 && v.muted) {
+    v.muted = false
+    muted.value = false
+  }
+  pokeControls()
+}
 /** 播放器整页是否处于全屏（fullscreenchange 回写） */
 const isFullscreen = ref(false)
 /** 当前是否处于全屏（浏览器整页全屏） */
@@ -3307,6 +3447,7 @@ function unlockOrientation(): void {
 function onVolumeChange(e: Event): void {
   const v = e.target as HTMLVideoElement | null
   muted.value = !!v?.muted
+  if (v && Number.isFinite(v.volume)) volume.value = v.volume
 }
 /** 静音（M / 静音钮）：软解音频走 Web Audio，没有静音入口——
  * 明说用系统音量，不留“按了没反应”的假钮 */
@@ -4745,14 +4886,6 @@ onUnmounted(() => {
   font-size: 17px;
   line-height: 1.3;
 }
-.wp-spin {
-  animation: wp-rot 1s linear infinite;
-}
-@keyframes wp-rot {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .wp-prep-step {
   margin: 9px 0 0;
   font-size: 14px;
@@ -4773,10 +4906,11 @@ onUnmounted(() => {
   top: 50%;
   transform: translate(-50%, -50%);
   z-index: 16;
-  width: 48px;
-  height: 48px;
+  width: 54px;
+  height: 54px;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(8, 8, 12, 0.62);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   color: #fff;
   display: flex;
   align-items: center;
@@ -4839,38 +4973,6 @@ onUnmounted(() => {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.wp-progress {
-  flex: 1;
-  -webkit-appearance: none;
-  appearance: none;
-  height: 4px;
-  border-radius: 2px;
-  /* 未播段 #302E33（研究 §4.1）；JS 的 progressBackground 以
-     center / 100% 4px 把渐变画成 4px 细轨（手机输入框 23px 高
-     只作触摸热区），此处为 JS 未起前的同值兜底 */
-  background: #302E33 center / 100% 4px no-repeat;
-  outline: none;
-  cursor: pointer;
-}
-.wp-progress::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  /* 友站滑块白圆 Ø12（研究 §4.1，#F3F2F7） */
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #fff;
-  border: none;
-  box-shadow: var(--ax-shadow-thumb-d);
-}
-.wp-progress::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #fff;
-  border: none;
-}
-/* 进度条包裹层（章节分段，2026-12-14）：包住 range 输入框与刻度/提示
-   层；刻度不拦鼠标，悬停/拖动在包裹层上算位置 */
 .wp-progress-wrap {
   position: relative;
   flex: 1;
@@ -4878,8 +4980,128 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
 }
+/* ---------- 进度条微动效（线 C，2026-12-28） ----------
+   轨道视觉高 4px、未播段 #302E33、已播段白（友站实测口径不变），
+   改由下面两个自绘层承接：悬停/拖动时轨道 scaleY 平滑加粗（2×→7px）、
+   滑块圆点弹性放大＋柔光、时刻气泡跟随；原生 range 只留命中/键盘，
+   轨道与滑块透明（拖动映射、键盘步进与旧版完全一致）。 */
+.wp-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: #302e33;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  transform: scaleY(1);
+  transition: transform 0.24s var(--ax-ease-spring-soft);
+}
+.wp-track__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #fff;
+  transform-origin: left center;
+  transition: transform 0.14s linear;
+}
+.wp-progress-wrap.is-hover .wp-track,
+.wp-progress-wrap.is-drag .wp-track {
+  transform: scaleY(1.75);
+}
+.wp-progress-wrap.is-drag .wp-track__fill {
+  transition: none;
+}
+/* 自绘滑块圆点：友站 Ø12 #F3F2F7，悬停 1.3×、拖动 1.65×（弹性），
+   松手走带轻微过冲的阻尼曲线收回；拖动时内圈光晕散开 */
+.wp-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #f3f2f7;
+  box-shadow: var(--ax-shadow-thumb-d);
+  transform: translate(-50%, -50%) scale(1);
+  transition:
+    left 0.12s linear,
+    transform 0.32s cubic-bezier(0.34, 1.4, 0.64, 1);
+  pointer-events: none;
+  z-index: 2;
+}
+.wp-thumb::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 62%);
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    transform 0.28s var(--ax-ease-spring-soft),
+    opacity 0.2s ease;
+  pointer-events: none;
+}
+.wp-progress-wrap.is-hover .wp-thumb {
+  transform: translate(-50%, -50%) scale(1.3);
+}
+.wp-progress-wrap.is-drag .wp-thumb {
+  transform: translate(-50%, -50%) scale(1.65);
+  transition:
+    left 0s linear,
+    transform 0.2s var(--ax-ease-spring);
+}
+.wp-progress-wrap.is-drag .wp-thumb::before {
+  transform: scale(1);
+  opacity: 1;
+}
 .wp-progress {
+  position: relative;
+  z-index: 3;
+  flex: 1;
   min-width: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  margin: 0;
+  /* 原生轨道/滑块透明：可视部分交给 .wp-track / .wp-thumb（才有弹性放大） */
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+}
+.wp-progress::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 4px;
+}
+.wp-progress::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.wp-progress::-moz-range-track {
+  background: transparent;
+  height: 4px;
+}
+.wp-progress::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+}
+.wp-progress:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.55);
+  outline-offset: 4px;
+  border-radius: 999px;
 }
 /* 章节刻度：1px 竖线骑在轨道上（12px 高），半透明白，不抢滑块视觉 */
 .wp-chap-tick {
@@ -4892,26 +5114,33 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.55);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
   pointer-events: none;
+  z-index: 2;
 }
-/* 章节提示：悬停/拖动时浮在轨道上方，章节名＋时刻 */
-.wp-chap-tip {
+/* 章节提示 / 时刻气泡：悬停/拖动时浮在轨道上方，柔和浮现＋跟随移动 */
+.wp-chap-tip,
+.wp-seek-bubble {
   position: absolute;
   /* 抬到控制条上方浮在画面上（贴着轨道放会与控制条同色、看不出是气泡） */
   bottom: calc(100% + 30px);
   transform: translateX(-50%);
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  max-width: min(70vw, 260px);
-  padding: 5px 10px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: 8px;
-  background: rgba(10, 10, 13, 0.92);
+  background: rgba(10, 10, 13, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
   font-size: 12px;
   line-height: 1.3;
   white-space: nowrap;
   pointer-events: none;
-  z-index: 2;
+  z-index: 4;
+  transition: left 0.09s linear;
+}
+.wp-chap-tip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(70vw, 260px);
 }
 .wp-chap-tip-title {
   font-weight: 600;
@@ -4922,9 +5151,35 @@ onUnmounted(() => {
   color: rgba(255, 255, 255, 0.6);
   font-variant-numeric: tabular-nums;
 }
+/* 无章节时的时刻码气泡（线 C）：跟随滑块位置（left 行内绑定，两端已在 JS 夹到 6%–94%） */
+.wp-seek-bubble {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+/* 气泡浮现/收回（线 C）：入场 0.26s 带轻微回弹，离场 0.24s 阻尼收起 */
+.wp-bubble-enter-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.26s var(--ax-ease-spring-soft);
+}
+.wp-bubble-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.wp-bubble-enter-from,
+.wp-bubble-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 6px) scale(0.85);
+}
 @media (min-width: 768px) {
   /* 桌面控制条更矮、进度行贴近条顶：再多抬 22px 才出得来 */
-  .wp-chap-tip {
+  .wp-chap-tip,
+  .wp-seek-bubble {
     bottom: calc(100% + 52px);
   }
 }
@@ -4932,6 +5187,9 @@ onUnmounted(() => {
 .wp-progress:disabled {
   opacity: 0.45;
   cursor: default;
+}
+.wp-progress-wrap.is-disabled .wp-thumb {
+  opacity: 0.45;
 }
 .wp-bar-row {
   display: flex;
@@ -4975,6 +5233,10 @@ onUnmounted(() => {
      选择器带上 .wp-bar .wp-icon：后面的 .wp-icon{display:inline-flex}
      同权重且靠后，裸类会被它顶回来（实测 9 钮挤成 0 间隙） */
   .wp-bar .wp-icon.wp-bar-hide-m {
+    display: none;
+  }
+  /* 音量条整组（静音钮＋音量条）手机收起：静音在设置面板「播放」段 */
+  .wp-bar .wp-vol {
     display: none;
   }
 }
@@ -5036,6 +5298,193 @@ onUnmounted(() => {
 }
 .wp-danmaku-btn.off {
   color: rgba(255, 255, 255, 0.45);
+}
+/* ---------- 音量条（线 C，2026-12-28，仅桌面） ----------
+   静音钮右紧跟一条 66px 自绘音量条：4px 细轨悬停/拖动加粗到 6.4px、
+   Ø10 圆点悬停 1.3×/拖动 1.55× 弹性放大、上方百分比气泡跟随浮现、
+   松手阻尼收回。命中/键盘仍由内部 range 输入框承担（透明滑块）。 */
+.wp-vol {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+}
+.wp-vol-slider {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 66px;
+  height: 38px;
+  margin-left: -2px;
+  padding: 0 4px;
+  box-sizing: border-box;
+}
+.wp-vol-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  height: 16px;
+}
+.wp-vol-track {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  overflow: hidden;
+  pointer-events: none;
+  transform: scaleY(1);
+  transition: transform 0.24s var(--ax-ease-spring-soft);
+}
+.wp-vol-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #f3f2f7;
+  transform-origin: left center;
+  transition: transform 0.14s linear;
+}
+.wp-vol-slider.is-drag .wp-vol-fill {
+  transition: none;
+}
+.wp-vol-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: #f3f2f7;
+  box-shadow: var(--ax-shadow-thumb-d);
+  pointer-events: none;
+  transform: scale(1);
+  transition:
+    left 0.12s linear,
+    transform 0.32s cubic-bezier(0.34, 1.4, 0.64, 1);
+  z-index: 2;
+}
+.wp-vol-slider:hover .wp-vol-track,
+.wp-vol-slider.is-drag .wp-vol-track {
+  transform: scaleY(1.6);
+}
+.wp-vol-slider:hover .wp-vol-thumb {
+  transform: scale(1.3);
+}
+.wp-vol-slider.is-drag .wp-vol-thumb {
+  transform: scale(1.55);
+  transition:
+    left 0s linear,
+    transform 0.2s var(--ax-ease-spring);
+}
+.wp-vol-slider.is-off {
+  opacity: 0.45;
+}
+.wp-vol-slider.is-off .wp-vol-thumb {
+  cursor: default;
+}
+.wp-vol-input {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 22px;
+  margin: -11px 0 0;
+  width: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+  z-index: 3;
+  padding: 0;
+}
+.wp-vol-input:disabled {
+  cursor: default;
+}
+.wp-vol-input::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 4px;
+}
+.wp-vol-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+}
+.wp-vol-input::-moz-range-track {
+  background: transparent;
+}
+.wp-vol-input::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+}
+.wp-vol-input:focus-visible {
+  outline: none;
+}
+/* 百分比气泡：悬停 / 拖动 / 键盘聚焦时浮现跟随，离开或松手后阻尼收回。
+   气泡悬在控制条上方（同进度气泡口径），不压进度轨；相对音量轨道定位：
+   rail 高 16 居滑块中央（钮行顶 ≈ 条顶 + 44），+56 刚好浮到条顶上方 */
+.wp-vol-bubble {
+  position: absolute;
+  bottom: calc(100% + 56px);
+  left: 0;
+  transform: translate(-50%, 5px) scale(0.85);
+  opacity: 0;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: rgba(10, 10, 13, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  transition:
+    opacity 0.22s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    left 0.06s linear;
+  z-index: 5;
+}
+.wp-vol-slider:hover .wp-vol-bubble,
+.wp-vol-slider.is-drag .wp-vol-bubble,
+.wp-vol-input:focus-visible ~ .wp-vol-bubble {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+  transition:
+    opacity 0.14s ease,
+    transform 0.26s var(--ax-ease-spring-soft),
+    left 0.06s linear;
+}
+.wp-vol-input:focus-visible ~ .wp-vol-bubble {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-track,
+  .wp-track__fill,
+  .wp-thumb,
+  .wp-thumb::before,
+  .wp-vol-track,
+  .wp-vol-fill,
+  .wp-vol-thumb,
+  .wp-vol-bubble,
+  .wp-chap-tip,
+  .wp-seek-bubble {
+    transition: none;
+  }
+  .wp-bubble-enter-active,
+  .wp-bubble-leave-active {
+    transition: opacity 0.15s ease;
+  }
 }
 /* 触屏（pointer: coarse）：控制钮点击热区 ≥44×44（四项细节 #4）。
    图标本身仍是 18px，只放大命中盒——手指好按，视觉不撑大控制条。 */

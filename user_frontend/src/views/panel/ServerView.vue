@@ -20,7 +20,7 @@
           <h2 class="sv-sec-title">服务器状态</h2>
           <p class="sv-sec-sub">是否连上，以及当前负载</p>
           <div v-if="server.loading" class="sv-loading" role="status">
-            <span class="sv-spinner" aria-hidden="true"></span>正在加载…
+            <AxRingLoader :size="18" />正在加载…
           </div>
           <template v-else-if="data?.vitals">
             <div class="sv-card">
@@ -78,7 +78,7 @@
           <h2 class="sv-sec-title">任务</h2>
           <p class="sv-sec-sub">当前正在运行的任务</p>
           <div v-if="server.loading" class="sv-loading" role="status">
-            <span class="sv-spinner" aria-hidden="true"></span>正在加载…
+            <AxRingLoader :size="18" />正在加载…
           </div>
           <template v-else-if="data?.radar_tasks?.length">
             <p class="sv-lead">{{ tasksLead }}</p>
@@ -104,7 +104,7 @@
           <h2 class="sv-sec-title">媒体库</h2>
           <p class="sv-sec-sub">已配置的媒体库</p>
           <div v-if="server.loading" class="sv-loading" role="status">
-            <span class="sv-spinner" aria-hidden="true"></span>正在加载…
+            <AxRingLoader :size="18" />正在加载…
           </div>
           <template v-else-if="data?.eco?.length">
             <div class="sv-rows">
@@ -159,6 +159,7 @@ import { storeToRefs } from 'pinia'
 import { Activity, HeartPulse, LibraryBig, ListTodo, Tag } from 'lucide-vue-next'
 import { usePanelStore } from '@/stores/panel'
 import BrandMark from '@/components/BrandMark.vue'
+import AxRingLoader from '@/components/ax/AxRingLoader.vue'
 import type { ServerData } from '@/composables/usePanelApi'
 import './server-view.css'
 
@@ -408,7 +409,8 @@ const growthFoot = computed(() => {
 .sv-row__status-text--plain { color: var(--sv-text-2); }
 .sv-mono { font-family: var(--ax-font-mono); font-size: 13px; }
 
-/* 加载态（说明书 1.6：旋转圈＋「正在加载…」灰字） */
+/* 加载态（说明书 1.6：旋转圈＋「正在加载…」灰字）
+   线 C：死板单圈换环形星点加载 AxRingLoader（currentColor 随灰字色） */
 .sv-loading {
   display: flex;
   align-items: center;
@@ -416,15 +418,6 @@ const growthFoot = computed(() => {
   margin-top: 16px;
   font-size: 14px;
   color: var(--sv-text-2);
-}
-.sv-spinner {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  border-radius: 50%;
-  border: 2px solid var(--sv-divider);
-  border-top-color: var(--sv-text-2);
-  animation: ax-spin 0.8s linear infinite;
 }
 
 /* 空态虚线卡（说明书 2.7 形态：虚线边框、圆角 16、居中灰字＋动作钮） */

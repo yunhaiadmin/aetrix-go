@@ -16,6 +16,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Search } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
+import AxRingLoader from '@/components/ax/AxRingLoader.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import {
   embyApi as embyProtocol,
@@ -255,7 +256,8 @@ watch([term, filter], () => void load(), { immediate: true })
               :disabled="loadingMore"
               @click="load(false)"
             >
-              {{ loadingMore ? '正在加载…' : '加载更多' }}
+              <AxRingLoader v-if="loadingMore" :size="16" />
+              <span>{{ loadingMore ? '正在加载…' : '加载更多' }}</span>
             </button>
             <button type="button" class="sv-more__btn sv-more__btn--ghost" @click="scrollTop">
               回到顶部
@@ -514,6 +516,10 @@ watch([term, filter], () => void load(), { immediate: true })
   margin-top: 44px;
 }
 .sv-more__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   height: 44px;
   padding: 0 26px;
   border-radius: 22px;
