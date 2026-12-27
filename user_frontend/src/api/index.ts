@@ -1,5 +1,6 @@
 import { createHttpClient, http, type HttpRequestConfig } from '@/utils/http'
 import { toUserMessage } from '@/utils/toUserMessage'
+import { isEmbyProtocolUrl } from '@/utils/embyAccess'
 import { getEmbyApiKey, setEmbyApiKey } from '@/api/imageKey'
 
 // 使用空 baseURL，让请求自动适配当前域名（前后端同源部署）
@@ -77,11 +78,13 @@ function forceLogout() {
   // logout() 已清，这里对齐——#900「换号不串」才算闭环。
   try { localStorage.removeItem('aetrix_worn_badge_v1') } catch { /* 隐私模式忽略 */ }
   // 用户端只有 /login 一个登录页（没有 /m/* 这套移动端路由），
-  // 所以已过期会话必须送到 /login，否则会落到 catch-all 的 404 页
+  // 所以已过期会话必须送到 /login，否则会落到 catch-all 的 404 页。
+  // 带上 redirect：重新登录后 LoginView 会把人送回原页（2026-12-27）。
   const currentPath = window.location.pathname
   const isLoginPage = currentPath === '/login'
   if (!isLoginPage) {
-    window.location.href = '/login'
+    const back = `${currentPath}${window.location.search || ''}`
+    window.location.href = `/login?redirect=${encodeURIComponent(back)}`
   }
 }
 
@@ -103,6 +106,14 @@ api.interceptors.response.use(
       ;(error as { userMessage?: string }).userMessage = toUserMessage(error)
     }
     if (!originalRequest) {
+      return Promise.reject(error)
+    }
+
+    // Emby 协议端点（/emby/*）的 401 是 Emby token 无效，不是门户会话过期：
+    // 未开通订阅的账号没有 Emby token，所有 /emby/* 都会回 401；此时绝不能
+    // 拿门户 refresh token 去续期（会话本就没过期），也不踢下线。归类与重试
+    // 由 api/emby.ts 的账号卡复核负责（2026-12-27 线上误报「登录已过期」根因）。
+    if (isEmbyProtocolUrl(originalRequest.url)) {
       return Promise.reject(error)
     }
 

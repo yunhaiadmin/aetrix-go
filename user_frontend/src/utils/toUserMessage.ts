@@ -22,6 +22,7 @@
  *   用户不需要 500 的诊断细节；两端受众不同，不一致是设计不是漂移。
  */
 import { toastFallback, toastSystem, type ToastFallbackKey } from '@/constants/toastMessages'
+import { isEmbyProtocolError, isEmbyProtocolRequest } from '@/utils/embyAccess'
 
 /** 已知的后端结构化错误码 → 系统文案（目前后端只有一个结构码，其余为中文人话） */
 const CODE_MAP: Record<string, string> = {
@@ -87,7 +88,13 @@ export function toUserMessage(err: unknown, fallbackKey: ToastFallbackKey = 'sav
   const detail: unknown = e?.response?.data?.detail
 
   // 2. 状态码映射（优先于 detail，因为 401/403/429/500 的语义是确定的）
-  if (status === 401) return toastSystem.sessionExpired
+  //    例外：Emby 协议（/emby/*）的 401 是 Emby token 无效（未开通订阅时账号卡
+  //    不下发 token），不是门户登录过期——绝不映射成「登录已过期」。
+  if (status === 401) {
+    return isEmbyProtocolRequest(e?.config) || isEmbyProtocolError(e)
+      ? toastSystem.embyAccessDenied
+      : toastSystem.sessionExpired
+  }
   if (status === 403) return toastSystem.permissionDenied
   if (status === 429) return toastSystem.rateLimited
   if (status === 500) return toastSystem.serverError
@@ -154,7 +161,11 @@ export function toUserMessage(err: unknown, fallbackKey: ToastFallbackKey = 'sav
     const statusMatch = /^request failed with status code (\d+)$/i.exec(text)
     if (statusMatch) {
       const code = Number(statusMatch[1])
-      if (code === 401) return toastSystem.sessionExpired
+      if (code === 401) {
+        return isEmbyProtocolRequest((e as { config?: unknown }).config) || isEmbyProtocolError(e)
+          ? toastSystem.embyAccessDenied
+          : toastSystem.sessionExpired
+      }
       if (code === 403) return toastSystem.permissionDenied
       if (code === 429) return toastSystem.rateLimited
       if (code === 422) return toastSystem.validationError

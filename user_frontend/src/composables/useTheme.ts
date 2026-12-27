@@ -18,8 +18,8 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
  * 顶栏的 meta theme-color 跟随 resolved 切换：移动端浏览器工具栏不再固定深色。
  */
 
-type ThemePreference = 'system' | 'light' | 'dark'
-type ResolvedTheme = 'light' | 'dark'
+export type ThemePreference = 'system' | 'light' | 'dark'
+export type ResolvedTheme = 'light' | 'dark'
 
 const STORAGE_KEY = 'aetrix-theme'
 
@@ -30,7 +30,14 @@ const metaTheme: HTMLMetaElement | null =
     ? document.querySelector('meta[name="theme-color"]')
     : null
 
-function readStored(): ThemePreference {
+/**
+ * 读已存外观偏好（缺省 light）。与 index.html 预套用脚本、router 的
+ * restoreUserTheme 共用同一口径——此前 router 自己在缺省时落回 dark，
+ * 与 useTheme 的缺省 light 不一致：没存过偏好的用户切页时 html 被摘掉
+ * data-theme，依赖 html[data-theme='light'] 的页面（活动中心 / 钱包 /
+ * 概览）变黑，而调用 useTheme 的页面又自己改回浅色 → 深浅割裂。
+ */
+export function readStoredThemePreference(): ThemePreference {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
     // 缺省 light（批 A Check 2026-12-08，参考站默认浅色）；'system' 仍是合法显式选项，老用户存的值继续有效
@@ -38,6 +45,12 @@ function readStored(): ThemePreference {
   } catch {
     return 'light'
   }
+}
+
+/** 三档偏好 → 实际生效主题（系统档按 prefers-color-scheme: light 折两档） */
+export function resolveThemePreference(pref: ThemePreference, systemLight: boolean): ResolvedTheme {
+  if (pref === 'system') return systemLight ? 'light' : 'dark'
+  return pref
 }
 
 function writeStored(value: ThemePreference) {
@@ -49,10 +62,7 @@ function writeStored(value: ThemePreference) {
 }
 
 /** 实际生效的主题：三档折叠成两档 */
-const resolved = computed<ResolvedTheme>(() => {
-  if (preference.value === 'system') return systemLight.value ? 'light' : 'dark'
-  return preference.value
-})
+const resolved = computed<ResolvedTheme>(() => resolveThemePreference(preference.value, systemLight.value))
 
 function applyTheme() {
   const html = document.documentElement
@@ -136,7 +146,7 @@ let mql: MediaQueryList | null = null
 let onSystemChange: ((e: MediaQueryListEvent) => void) | null = null
 
 function initTheme() {
-  preference.value = readStored()
+  preference.value = readStoredThemePreference()
   if (typeof window === 'undefined' || !window.matchMedia) {
     applyTheme()
     return

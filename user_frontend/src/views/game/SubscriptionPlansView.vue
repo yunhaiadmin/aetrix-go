@@ -390,6 +390,9 @@ import { walletApi, newWalletKey, type WalletTopupInfo } from '@/api/wallet'
 import { mobileSpecValue, trimPrice, usdToCnyText } from '@/utils/subscriptionDisplay'
 import { teamsApi, formatGb } from '@/api/team'
 import { subscriptionApi, type MySubscription } from '@/api'
+import { refreshEmbyAccessCard } from '@/api/emby'
+import { useUserStore } from '@/stores/user'
+import { useSubscriptionStore } from '@/stores/subscription'
 
 const toast = useToast()
 const router = useRouter()
@@ -723,6 +726,11 @@ async function confirmBuy() {
         : `已开通「${res.plan_name}」，到期 ${res.end_date ? res.end_date.slice(0, 10) : ''}`,
     )
     confirmOpen.value = false
+    /* 开通后立刻刷新片库访问态/登录用户信息/订阅 store：回到片库面时门禁
+       与概览「已开通」当场生效，不再拿购买前的 denied 缓存把人拦在门外 */
+    void refreshEmbyAccessCard()
+    void useUserStore().fetchUser().catch(() => {})
+    void useSubscriptionStore().refresh()
     await router.push('/game/account/subscription-records')
   } catch (err) {
     confirmError.value = humanizeError(err)

@@ -31,8 +31,10 @@ export const toastCopy = {
 export const toastSystem = {
   /** 无响应：断网 / 超时 / CORS */
   networkError: '网络暂时连不上，请检查连接后重试',
-  /** 401：token 刷新也失败后 */
+  /** 401：token 刷新也失败后（仅门户 /api/* 会话；Emby 协议 401 走下面这条） */
   sessionExpired: '登录已过期，请重新登录后继续',
+  /** Emby 协议 /emby/* 的 401：不是登录过期（多为未开通订阅 / 无 Emby 权限） */
+  embyAccessDenied: '片库访问权限还没就绪，开通订阅后再试',
   /** 403 */
   permissionDenied: '这个操作需要更高权限，换个账号试试或找管理员',
   /** 429 */

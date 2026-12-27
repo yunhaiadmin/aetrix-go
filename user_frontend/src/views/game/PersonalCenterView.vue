@@ -38,7 +38,7 @@
           </div>
           <div class="ov-greet__actions">
             <RouterLink class="ov-btn ov-btn--ghost" to="/game/account/subscribe">我的订阅</RouterLink>
-            <RouterLink class="ov-btn ov-btn--primary" :to="{ name: 'home' }">前往流媒体</RouterLink>
+            <RouterLink class="ov-btn ov-btn--primary" to="/library">前往流媒体</RouterLink>
           </div>
         </header>
 
@@ -57,7 +57,7 @@
             </p>
             <p v-if="isExpired" class="ov-plan__line ov-plan__line--expired">已于 {{ expiredDateText }} 到期</p>
             <div class="ov-plan__actions">
-              <RouterLink class="ov-btn ov-btn--light" :to="{ name: 'home' }">前往流媒体</RouterLink>
+              <RouterLink class="ov-btn ov-btn--light" to="/library">前往流媒体</RouterLink>
               <span v-if="activeSub && !isSubAccount" class="ov-plan__renew">
                 自动续费
                 <button
@@ -225,7 +225,7 @@
       <!-- 购买类入口对子账号隐藏（后端接口同步 403）：子账号没有自己的
            订阅与钱包，续费/购流量都回主账号操作 -->
       <div v-if="!isSubAccount" class="ov-actions">
-        <RouterLink class="ov-btn ov-btn--primary" to="/game/account/subscribe">续费订阅</RouterLink>
+        <RouterLink class="ov-btn ov-btn--primary" to="/game/account/subscribe">{{ planCta }}</RouterLink>
         <button v-if="traffic?.enabled" type="button" class="ov-btn" @click="trafficModalOpen = true">购买流量</button>
       </div>
       </div>
@@ -413,6 +413,7 @@ import {
 import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
 import { useEventsPromo } from '@/composables/useEventsPromo'
 import { resolvePromo } from '@/utils/eventsPromo'
+import { primaryPlanCta } from '@/utils/subscriptionCta'
 import { useUserStore } from '@/stores/user'
 import { useSubscriptionStore } from '@/stores/subscription'
 import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLinks'
@@ -444,6 +445,15 @@ const expiredSub = computed(() => subStore.expiredSub)
 /** 「已到期」态：非白名单、无生效中订阅、且存在已过期订阅（2026-12-21 照友站） */
 const isExpired = computed(
   () => !whitelistIdentity.value && !activeSub.value && expiredSub.value !== null,
+)
+/** 会员卡下主按钮文案（2026-12-27 用户亲抓）：未开通（从未订阅 / 无订阅记录）
+ * 显示「立即开通」；已开通 / 已过期（确有订阅历史）才显示「续费订阅」 */
+const planCta = computed(() =>
+  primaryPlanCta({
+    active: activeSub.value !== null,
+    expired: expiredSub.value !== null,
+    hasHistory: subStore.subscriptions.length > 0,
+  }),
 )
 const accountCard = ref<AccountCard | null>(null)
 /** 会员卡文案：套餐名 / 用户名·公开 ID / 状态（全部真实数据；
