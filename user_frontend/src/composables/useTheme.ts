@@ -110,13 +110,17 @@ function setPreference(value: ThemePreference) {
     applyTheme()
   }
   const doc = document as ViewTransitionDocument
+  const changed = resolvePreference(value) !== resolved.value
   // 主题实际没变（例如「跟随系统」与当前主题同色）就不播波纹
   if (
     typeof doc.startViewTransition !== 'function' ||
     prefersReducedMotion() ||
-    resolvePreference(value) === resolved.value
+    !changed
   ) {
     apply()
+    // 不支持 View Transition 时优雅降级：短暂挂 .theme-fade 让底色/文字色平滑过渡
+    //（index.css 里的颜色过渡只在这 420ms 内生效，不改变主题口径与存储逻辑）
+    if (changed && !prefersReducedMotion()) playThemeFade()
     return
   }
   const point =
@@ -140,6 +144,15 @@ function setPreference(value: ThemePreference) {
     html.style.removeProperty('--reveal-y')
     html.style.removeProperty('--reveal-end')
   })
+}
+
+let fadeTimer = 0
+/** 降级用的平滑颜色过渡标记：只挂一会儿就摘，定时器在卸载时清掉 */
+function playThemeFade() {
+  const html = document.documentElement
+  html.classList.add('theme-fade')
+  window.clearTimeout(fadeTimer)
+  fadeTimer = window.setTimeout(() => html.classList.remove('theme-fade'), 420)
 }
 
 let mql: MediaQueryList | null = null
@@ -167,6 +180,8 @@ function initTheme() {
 
 function disposeTheme() {
   document.removeEventListener('pointerdown', onPointerOrigin)
+  window.clearTimeout(fadeTimer)
+  document.documentElement.classList.remove('theme-fade')
   if (mql && onSystemChange) {
     if (mql.removeEventListener) mql.removeEventListener('change', onSystemChange)
     else if (mql.removeListener) mql.removeListener(onSystemChange)

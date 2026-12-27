@@ -13,7 +13,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, ArrowUpRight, BellPlus, Captions, ChevronRight, Clapperboard, Heart, MessagesSquare, Play, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, ArrowUpRight, BellPlus, Captions, ChevronRight, Clapperboard, MessagesSquare, Play, Trash2 } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
 import {
   embyApi as embyProtocol,
@@ -35,6 +35,7 @@ import StreamShell from '@/components/stream/StreamShell.vue'
 import StreamRow from '@/components/stream/StreamRow.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
 import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
+import AxFavBurst from '@/components/ax/AxFavBurst.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
@@ -62,6 +63,8 @@ function onCastAvatarError(key: string) {
   brokenCastAvatars.value = new Set(brokenCastAvatars.value).add(key)
 }
 const favBusy = ref(false)
+/** 收藏爆发计数器（微动效线 A）：仅「未收藏→已收藏」接口成功后 +1，驱动爱心弹跳＋粒子 */
+const favBurstTick = ref(0)
 const removeOpen = ref(false)
 const removeBusy = ref(false)
 const overviewExpanded = ref(false)
@@ -646,6 +649,8 @@ async function toggleFavorite() {
   try {
     const ud = await embyProtocol.setFavorite(it.Id, next)
     item.value = { ...it, UserData: { ...it.UserData, ...ud, IsFavorite: next } }
+    // 只在收藏成功（未收藏 → 已收藏）时播爆发；取消收藏保持安静
+    if (next) favBurstTick.value += 1
     toast.success(next ? `已收藏《${it.Name}》` : `已取消收藏《${it.Name}》`)
   } catch (err) {
     toast.error(`收藏操作失败：${errText(err)}`)
@@ -894,7 +899,7 @@ watch(itemId, () => {
                 :disabled="favBusy"
                 @click="toggleFavorite"
               >
-                <Heart :size="17" :fill="item.UserData?.IsFavorite ? 'currentColor' : 'none'" />
+                <AxFavBurst :active="!!item.UserData?.IsFavorite" :burst="favBurstTick" :size="17" />
                 {{ item.UserData?.IsFavorite ? '已收藏' : '加入收藏' }}
               </button>
               <button
@@ -1567,11 +1572,15 @@ watch(itemId, () => {
   box-shadow: var(--ax-s-shadow-pill);
 }
 .md-btn--fav {
+  /* 微动效线 A：粒子会飞散到钮外，钮自建层叠并压在相邻主钮之上（不裁切） */
+  position: relative;
+  z-index: 1;
   border: 1px solid var(--ax-s-border);
   background: var(--ax-s-pill-active-bg);
   color: var(--ax-s-text);
   cursor: pointer;
   min-width: 148px;
+  transition: border-color 200ms ease;
 }
 .md-btn--fav-on {
   border-color: var(--ax-s-text);

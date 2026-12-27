@@ -15,9 +15,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   BookOpen, Compass, CreditCard, Download, Gauge,
-  Megaphone, ReceiptText, Settings, Sun, Moon, User, UserPlus, Users, Wallet,
+  Megaphone, ReceiptText, Settings, User, UserPlus, Users, Wallet,
 } from 'lucide-vue-next'
 import AxSidebar, { type AxSidebarGroup } from './AxSidebar.vue'
+import AxThemeIcon from './AxThemeIcon.vue'
 import { teamsApi } from '@/api/team'
 import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLinks'
 import { useTheme } from '@/composables/useTheme'
@@ -211,8 +212,8 @@ const accountSub = computed(() => {
           <h1 class="ax-account__title">{{ title }}</h1>
         </div>
         <button type="button" class="ax-account__theme" :title="themeTitle" :aria-label="themeTitle" @click="cycleTheme">
-          <Sun v-if="themeResolved === 'dark'" :size="18" />
-          <Moon v-else :size="18" />
+          <!-- 微动效线 A：太阳↔月亮平滑形变图标（按当前生效主题），跟随系统档带自动标记点 -->
+          <AxThemeIcon :dark="themeResolved === 'dark'" :system="themePreference === 'system'" :size="18" />
         </button>
       </header>
       <slot />

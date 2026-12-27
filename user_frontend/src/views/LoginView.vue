@@ -14,9 +14,10 @@ import { useUserStore } from '@/stores/user'
 import { useToast } from '@/composables/useToast'
 import { toUserMessage } from '@/utils/toUserMessage'
 import { toastFallback } from '@/constants/toastMessages'
-import { User, Lock, Mail, Eye, EyeOff, Gift, Send, Menu, Sun, Moon, Fingerprint } from 'lucide-vue-next'
+import { User, Lock, Mail, Eye, EyeOff, Gift, Send, Menu, Fingerprint } from 'lucide-vue-next'
 import BrandMark from '@/components/BrandMark.vue'
 import AxCodeInput from '@/components/ax/AxCodeInput.vue'
+import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import { useTheme } from '@/composables/useTheme'
 // 站名来自「站点与品牌」能力（未配置时用默认值）
 import { branding } from '@/composables/useBranding'
@@ -423,8 +424,7 @@ onMounted(() => {
           :aria-label="resolved === 'dark' ? '切换到浅色外观' : '切换到深色外观'"
           @click="toggleTheme"
         >
-          <Sun v-if="resolved === 'dark'" :size="18" aria-hidden="true" />
-          <Moon v-else :size="18" aria-hidden="true" />
+          <AxThemeIcon :dark="resolved === 'dark'" :size="18" />
         </button>
         <span class="auth-top__divider" aria-hidden="true"></span>
         <button

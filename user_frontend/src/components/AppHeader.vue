@@ -4,11 +4,11 @@ import { useUserStore } from '@/stores/user'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import {
   LogOut, Crown,
-  Sun, Moon, MonitorSmartphone,
   ChevronRight, ShieldCheck,
   Globe, MessageSquare, Receipt, Settings,
 } from 'lucide-vue-next'
 import AxWatchPill from '@/components/ax/AxWatchPill.vue'
+import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import { isExpiringSoon, subscriptionApi } from '@/api'
 import type { MySubscription } from '@/api'
@@ -41,9 +41,9 @@ const { preference: themePreference, resolved: themeResolved, setPreference: set
  * 不要下拉菜单。跟随系统时按当前实际生效的反着切。
  */
 const themeModes = [
-  { value: 'system', label: '跟随系统', icon: MonitorSmartphone },
-  { value: 'light', label: '白日', icon: Sun },
-  { value: 'dark', label: '黑暗', icon: Moon },
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '白日' },
+  { value: 'dark', label: '黑暗' },
 ] as const
 
 /** 当前档在环上的位置：脏存储值落到第一档（与 useTheme 的读法一致，不会出现 undefined） */
@@ -314,7 +314,8 @@ onBeforeUnmount(() => {
           :aria-label="themeTitle"
           @click="toggleTheme"
         >
-          <component :is="themeCurrent.icon" :size="18" />
+          <!-- 微动效线 A：太阳↔月亮平滑形变图标（按当前生效主题），跟随系统档带自动标记点 -->
+          <AxThemeIcon :dark="themeResolved === 'dark'" :system="themePreference === 'system'" :size="18" />
         </button>
 
         <template v-if="userStore.isLoggedIn">

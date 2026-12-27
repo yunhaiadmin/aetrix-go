@@ -17,9 +17,10 @@
  */
 import { computed, inject, type ComputedRef, type Ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ChevronLeft, MonitorSmartphone, Moon, Sun } from 'lucide-vue-next'
+import { ChevronLeft } from 'lucide-vue-next'
 import { branding } from '@/composables/useBranding'
 import AxWatchPill from './AxWatchPill.vue'
+import AxThemeIcon from './AxThemeIcon.vue'
 import BrandMark from '@/components/BrandMark.vue'
 
 const props = withDefaults(
@@ -43,14 +44,8 @@ interface StreamThemeCtx {
    循环与桌面 StreamTopbar 的外观钮同口径，点一下直接切换、不出下拉）。
    账户区（App.vue）没有这份注入，不渲染此钮。 */
 const streamTheme = inject<StreamThemeCtx | null>('stream-theme', null)
-const themeIcon = computed(() => {
-  if (!streamTheme) return null
-  return streamTheme.pref.value === 'light'
-    ? Sun
-    : streamTheme.pref.value === 'dark'
-      ? Moon
-      : MonitorSmartphone
-})
+const themeDark = computed(() => streamTheme?.resolved.value === 'dark')
+const themeSystem = computed(() => streamTheme?.pref.value === 'system')
 const themeLabel = computed(() => {
   if (!streamTheme) return ''
   const pref = streamTheme.pref.value
@@ -83,7 +78,7 @@ const themeLabel = computed(() => {
         :aria-label="themeLabel"
         @click="streamTheme.cycleTheme()"
       >
-        <component :is="themeIcon" :size="17" aria-hidden="true" />
+        <AxThemeIcon :dark="themeDark" :system="themeSystem" :size="17" />
       </button>
       <!-- 片库内页（StreamShell 挂载）已在流媒体里，观影胶囊是空转钮，隐藏；
            账户区/宣传页不传此 prop，胶囊照常。外观钮保留。 -->
