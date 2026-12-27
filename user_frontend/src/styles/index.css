@@ -437,6 +437,13 @@ html {
   --reveal-end: 120vmax;
   /* 遮罩边缘羽化：浅↔深反差大，带宽一点才像扩散的光而不是硬边圆盘 */
   --reveal-band: 72px;
+  /* 收藏爆发粒子（AxFavBurst）：每颗粒子的实际位移/角度/尺寸/延迟由组件内联写入，
+     这里是契约检查要求的兜底初值 */
+  --fav-dx: 0px;
+  --fav-dy: 0px;
+  --fav-rot: 0deg;
+  --fav-size: 7px;
+  --fav-delay: 0ms;
 }
 
 /* ---------- 玻璃弹层两阶段：壳体展开后内容渐显（全站可复用） ----------
@@ -451,6 +458,25 @@ html {
 @media (prefers-reduced-motion: reduce) {
   .ax-nav__dropdown > * {
     animation: none;
+  }
+}
+
+/* ---------- 深浅色切换：不支持 View Transition 时的平滑颜色过渡降级 ----------
+   useTheme 在无 document.startViewTransition（或调用不可用）且未开「减少
+   动态效果」时，给 <html> 短暂挂上 .theme-fade 约 420ms：只在这些时刻让
+   页面底色与文字色做一次平滑过渡，不下放到全部元素，不改变既有令牌口径。 */
+@media (prefers-reduced-motion: no-preference) {
+  :root.theme-fade,
+  :root.theme-fade body,
+  :root.theme-fade #app,
+  :root.theme-fade .stream-scope,
+  :root.theme-fade .ax-account,
+  :root.theme-fade .auth-page,
+  :root.theme-fade .v4-scope,
+  :root.theme-fade .ov-page {
+    transition:
+      background-color 320ms ease,
+      color 320ms ease;
   }
 }
 

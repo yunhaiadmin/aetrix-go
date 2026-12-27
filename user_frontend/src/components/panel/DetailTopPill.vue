@@ -32,8 +32,8 @@
         aria-label="切换深浅外观"
         @click="theme.cycleTheme()"
       >
-        <Moon v-if="isDark" :size="17" />
-        <Sun v-else :size="17" />
+        <!-- 微动效线 A：太阳↔月亮平滑形变（当前生效主题），跟随系统档带自动标记点 -->
+        <AxThemeIcon :dark="isDark" :size="17" :system="isSystem" />
       </button>
       <span v-if="theme" class="dtp__sep" aria-hidden="true"></span>
       <!-- 分享（友站 f_5s：详情页右上胶囊三钮 [亮度，分享，×]，2026-12-11
@@ -137,7 +137,8 @@
 <script setup lang="ts">
 import { computed, inject, ref, type ComputedRef, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Settings, Share, Sun, Users, X } from 'lucide-vue-next'
+import { ChevronRight, Gauge, LayoutGrid, LogOut, Settings, Share, Users, X } from 'lucide-vue-next'
+import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import { useWatchTogether } from '@/composables/useWatchTogether'
 import { subscriptionApi } from '@/api'
 import { useUserStore } from '@/stores/user'
@@ -168,6 +169,7 @@ interface StreamThemeCtx {
     此时只保留关闭钮（不假造主题能力） */
 const theme = inject<StreamThemeCtx | null>('stream-theme', null)
 const isDark = computed(() => theme?.resolved.value === 'dark')
+const isSystem = computed(() => theme?.pref.value === 'system')
 
 /** 分享本页：优先系统分享面板，不支持时静默复制链接到剪贴板
     （用户取消分享同样静默，不弹提示、不降级复制） */

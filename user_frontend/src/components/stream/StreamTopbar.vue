@@ -16,7 +16,8 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Clapperboard, MonitorSmartphone, Moon, Search, Settings, Sun, X } from 'lucide-vue-next'
+import { Clapperboard, Search, Settings, X } from 'lucide-vue-next'
+import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import { embyApi as embyProtocol, imageUrl, type EmbyItem } from '@/api/emby'
 import StreamGuessRow from './StreamGuessRow.vue'
@@ -52,9 +53,6 @@ function isActive(item: (typeof NAV)[number]): boolean {
   return item.match.some((m) => route.path === m)
 }
 
-const themeIcon = computed(() =>
-  props.pref === 'light' ? Sun : props.pref === 'dark' ? Moon : MonitorSmartphone,
-)
 const themeLabel = computed(
   () => `外观：${props.pref === 'system' ? '跟随系统' : props.pref === 'light' ? '浅色' : '深色'}（点击切换）`,
 )
@@ -280,7 +278,8 @@ onBeforeUnmount(() => {
           :aria-label="themeLabel"
           @click="emit('cycle-theme')"
         >
-          <component :is="themeIcon" :size="18" />
+          <!-- 微动效线 A：太阳↔月亮平滑形变（按当前生效主题），跟随系统档带自动标记点 -->
+          <AxThemeIcon :dark="resolved === 'dark'" :system="pref === 'system'" :size="18" />
         </button>
         <RouterLink to="/game/account" class="st-avatar" :aria-label="'我的'">{{ avatarText }}</RouterLink>
       </div>
