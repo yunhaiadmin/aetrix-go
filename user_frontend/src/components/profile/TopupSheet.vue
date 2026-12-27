@@ -33,7 +33,7 @@
 
         <!-- 常驻金额行：居中成组（$ + 大号数字），金额唯一来源；
              无边框无底色，输入框就是这行本身（限额全按 info 下发） -->
-        <div class="tp-amount-row">
+        <div class="tp-amount-row" :class="{ 'tp-amount-row--pulse': amountPulse }">
           <span class="tp-amount-sign" aria-hidden="true">$</span>
           <input
             ref="amountInputRef"
@@ -94,7 +94,18 @@
              轨道里凸起的实色胶囊、未选中段是轨道底上的裸字；
              仅当服务端下发 crypto_options 时出现，未配置不留
              假入口 -->
-        <div v-if="hasCrypto" class="tp-tabs" role="tablist" aria-label="支付通道">
+        <div v-if="hasCrypto" ref="payTabsRef" class="tp-tabs" role="tablist" aria-label="支付通道">
+          <!-- 滑动指示器（微动效线 B）：独立胶囊在轨道内弹性跟随选中页签 -->
+          <span
+            class="tp-tabs__thumb"
+            :class="{ 'tp-tabs__thumb--ready': payThumbReady }"
+            :style="{
+              width: `${payThumbWidth}px`,
+              height: `${payThumbHeight}px`,
+              transform: `translate3d(${payThumbX}px, ${payThumbY}px, 0)`,
+            }"
+            aria-hidden="true"
+          ></span>
           <button
             type="button"
             class="tp-tab"
@@ -243,6 +254,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { walletApi, type CryptoPayOption, type WalletTopupInfo } from '@/api/wallet'
 import { useTheme } from '@/composables/useTheme'
+import { useSegSlider } from '@/composables/useSegSlider'
 import AxButton from '@/components/ax/AxButton.vue'
 import CryptoBrandIcon from '@/components/profile/CryptoBrandIcon.vue'
 import PayMethodIcon from '@/components/profile/PayMethodIcon.vue'
@@ -375,6 +387,8 @@ function startPolling() {
 onUnmounted(() => {
   alive = false
   stopPolling()
+  window.clearTimeout(amountPulseTimer)
+  cancelAnimationFrame(amountPulseRaf)
 })
 
 /** 当前金额（美分）；输入非法（空/非数字/超两位小数）时为 null */
@@ -477,6 +491,37 @@ const payTab = computed<'fiat' | 'crypto'>(() =>
   isCryptoSel.value ? 'crypto' : 'fiat')
 const lastFiatMethod = ref('alipay')
 
+/* 支付通道页签滑块（微动效线 B，2026-12-27）：独立弹性胶囊，
+   量选中页签位置/尺寸后以 transform + width/height 驱动；
+   不改金额校验、手续费与下单链路的任何口径 */
+const payTabsRef = ref<HTMLElement | null>(null)
+const {
+  x: payThumbX,
+  y: payThumbY,
+  width: payThumbWidth,
+  height: payThumbHeight,
+  ready: payThumbReady,
+} = useSegSlider(payTabsRef, () => payTab.value, '[aria-selected="true"]')
+
+/* 金额档位脉冲（微动效线 B）：点档位填充金额时轻弹性回弹，
+   手动输入不触发，避免打字时抖动 */
+const amountPulse = ref(false)
+let amountPulseTimer = 0
+let amountPulseRaf = 0
+function pulseAmount(): void {
+  amountPulse.value = false
+  window.clearTimeout(amountPulseTimer)
+  cancelAnimationFrame(amountPulseRaf)
+  amountPulseRaf = requestAnimationFrame(() => {
+    amountPulseRaf = 0
+    amountPulse.value = true
+    amountPulseTimer = window.setTimeout(() => {
+      amountPulse.value = false
+      amountPulseTimer = 0
+    }, 380)
+  })
+}
+
 /** 网络胶囊：下发清单里出现的网络（保序去重）；选中网络决定
  * 币种单选的候选行 */
 const networks = computed<string[]>(() => {
@@ -552,6 +597,7 @@ watch(
       // 打开默认选中第一档（$10）：金额行强样式、折算提示行、主钮
       // 可用态都打开即在，不再是空金额＋灰钮＋只有最低额提示的默认态
       amountText.value = String(tiers[0])
+      amountPulse.value = false
       formError.value = ''
       inputFocused.value = false
       // 重开即全新一单：阶段回表单、订单状态清掉、轮询停掉
@@ -589,6 +635,7 @@ function methodBadge(m: string): string {
 function pickTier(t: number) {
   amountText.value = String(t)
   amountInputRef.value?.blur()
+  pulseAmount()
 }
 
 /** 点「自定义」：只聚焦大输入框（内容由用户自行改/清空） */
@@ -721,6 +768,19 @@ html[data-theme='light'] .tp-sheet {
 @media (prefers-reduced-motion: reduce) {
   .tp-mask, .tp-sheet { animation: none; }
   .tp-spinner { animation-duration: 1.6s; }
+  .tp-tabs__thumb,
+  .tp-tab,
+  .tp-tier,
+  .tp-net,
+  .tp-method,
+  .tp-method__radio,
+  .tp-method__radio::after { transition: none !important; }
+  .tp-amount-row--pulse,
+  .tp-tier--on { animation: none !important; }
+  .tp-tab:active,
+  .tp-tier:active,
+  .tp-net:active,
+  .tp-method:active { transform: none; }
 }
 
 .tp-head {
@@ -767,6 +827,15 @@ html[data-theme='light'] .tp-sheet {
   justify-content: center;
   gap: 5px;
   margin-top: 10px;
+  transform-origin: 50% 60%;
+  will-change: transform;
+}
+/* 点档位填充金额时的轻弹性脉冲（微动效线 B，手动输入不触发） */
+.tp-amount-row--pulse { animation: tp-amount-pop 0.36s var(--ax-ease-spring); }
+@keyframes tp-amount-pop {
+  0% { transform: scale(0.95); opacity: 0.72; }
+  55% { transform: scale(1.03); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 .tp-amount-sign { font-size: 20px; font-weight: 700; color: var(--tq-dim); }
 .tp-amount {
@@ -782,6 +851,7 @@ html[data-theme='light'] .tp-sheet {
   font-weight: 800;
   text-align: center;
   outline: none;
+  transition: color 0.2s ease;
 }
 .tp-amount--dim { color: var(--tq-dim); }
 .tp-amount::placeholder { color: var(--tq-dim); }
@@ -808,10 +878,26 @@ html[data-theme='light'] .tp-hint--over { color: #dc2626; }
   font-weight: 650;
   cursor: pointer;
   white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  /* 微动效线 B：按压 squash & stretch，选中态轻弹簧回弹 */
+  transition:
+    transform 0.24s var(--ax-ease-spring),
+    background-color 0.2s ease,
+    border-color 0.2s ease;
+  will-change: transform;
 }
+.tp-tier:active { transform: scale(0.93, 0.9); }
 html[data-theme='light'] .tp-tier { background: #ffffff; }
-.tp-tier--on { background: var(--tq-seg-on); }
+.tp-tier--on {
+  background: var(--tq-seg-on);
+  animation: tp-tier-pop 0.36s var(--ax-ease-spring);
+}
 html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
+@keyframes tp-tier-pop {
+  0% { transform: scale(0.94, 0.9); }
+  60% { transform: scale(1.04, 1.05); }
+  100% { transform: scale(1, 1); }
+}
 
 .tp-label {
   display: block;
@@ -826,17 +912,43 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
    --ax-shadow-tab），未选中段是轨道底上的裸字（透明底、
    opacity 0.65）。浅色下轨道浅灰、胶囊纯白，选中天然可见，
    旧独立胶囊形态的浅色覆盖（白胶囊贴白面板不可见）随之删除；
-   动画沿站内分段控件口径：选中胶囊背景/描边/阴影过渡，无
-   独立滑块元素（AxSegmented、.tq-tabs 均同口径） */
+   微动效线 B（2026-12-27）：改为独立弹性胶囊滑块（.tp-tabs__thumb）
+   在轨道内 transform 滑动，未选中段仍是轨道底裸字 */
 .tp-tabs {
+  position: relative;
   display: flex;
   gap: 4px;
   margin-top: 18px;
   background: var(--tq-seg);
   border-radius: 999px;
   padding: 3px;
+  isolation: isolate;
 }
+/* 滑动指示器（微动效线 B）：独立胶囊，transform + 实测尺寸驱动，
+   spring-soft 轻微过冲回弹；未量到选中项前不可见 */
+.tp-tabs__thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--tq-seg-on);
+  border: 1px solid var(--tq-seg-on-edge);
+  box-shadow: var(--ax-shadow-tab);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width;
+  transition:
+    transform 0.34s var(--ax-ease-spring-soft),
+    width 0.34s var(--ax-ease-spring-soft),
+    height 0.2s ease,
+    opacity 0.16s ease;
+}
+.tp-tabs__thumb--ready { opacity: 1; }
 .tp-tab {
+  position: relative;
+  z-index: 1;
   flex: 1;
   /* 中和全局 mobile.css 的 button{min-height:44px}（同 .tq-tab 口径） */
   min-height: 38px;
@@ -851,14 +963,10 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   opacity: 0.65;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+  transition: opacity 0.18s ease, transform 0.2s var(--ax-ease-spring);
 }
-.tp-tab--on {
-  background: var(--tq-seg-on);
-  border-color: var(--tq-seg-on-edge);
-  opacity: 1;
-  box-shadow: var(--ax-shadow-tab);
-}
+.tp-tab:active { transform: scale(0.96); }
+.tp-tab--on { opacity: 1; }
 
 /* 数字货币网络胶囊：独立胶囊横排、不等分，图标＋文字 */
 .tp-nets {
@@ -883,7 +991,9 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   font-weight: 600;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition: transform 0.22s var(--ax-ease-spring), background-color 0.18s ease;
 }
+.tp-net:active { transform: scale(0.94); }
 /* 选中态只加深填充、边框保留（与档位胶囊 .tp-tier--on 同口径）。
    2026-12-06 生产实证的真因有两层，缺一不可：
    ① .tp-net--on 把边框设 transparent，选中胶囊在白面板上轮廓
@@ -926,7 +1036,10 @@ html[data-theme='light'] .tp-net--on {
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.2s var(--ax-ease-spring);
 }
+.tp-method:active { transform: scale(0.985); }
 .tp-method__badge {
   flex: none;
   width: 24px;
@@ -953,15 +1066,18 @@ html[data-theme='light'] .tp-net--on {
   height: 18px;
   border-radius: 50%;
   border: 1.5px solid var(--tq-dim);
+  transition: border-color 0.2s ease;
 }
 .tp-method__radio::after {
   content: "";
   position: absolute;
   inset: 3px;
   border-radius: 50%;
+  transform: scale(0);
+  transition: transform 0.28s var(--ax-ease-spring);
 }
 .tp-method--on .tp-method__radio { border-color: var(--tq-fg); }
-.tp-method--on .tp-method__radio::after { background: var(--tq-fg); }
+.tp-method--on .tp-method__radio::after { background: var(--tq-fg); transform: scale(1); }
 
 .tp-err { margin: 12px 0 0; font-size: 13px; color: #f87171; }
 html[data-theme='light'] .tp-err { color: #dc2626; }

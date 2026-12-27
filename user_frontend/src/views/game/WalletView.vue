@@ -19,7 +19,18 @@
       </div>
 
       <!-- 分段页签：我的兑换码 / 资金明细 -->
-      <div class="w-seg" role="tablist" aria-label="钱包页签">
+      <div ref="walletSegRef" class="w-seg" role="tablist" aria-label="钱包页签">
+        <!-- 滑动指示器（微动效线 B）：独立胶囊弹性跟随选中页签（两段文字宽不等） -->
+        <span
+          class="w-seg__thumb"
+          :class="{ 'w-seg__thumb--ready': segThumbReady }"
+          :style="{
+            width: `${segThumbWidth}px`,
+            height: `${segThumbHeight}px`,
+            transform: `translate3d(${segThumbX}px, ${segThumbY}px, 0)`,
+          }"
+          aria-hidden="true"
+        ></span>
         <button
           type="button"
           role="tab"
@@ -218,6 +229,7 @@ import {
   type WalletTopupInfo,
 } from '@/api/wallet'
 import { useToast } from '@/composables/useToast'
+import { useSegSlider } from '@/composables/useSegSlider'
 import { toUserMessage } from '@/utils/toUserMessage'
 
 const toast = useToast()
@@ -233,6 +245,16 @@ const topupOpen = ref(false)
 const topupInfo = ref<WalletTopupInfo | null>(null)
 
 const tab = ref<'codes' | 'ledger'>('codes')
+/* 分段页签滑块（微动效线 B，2026-12-27）：量选中项位置/尺寸后以
+   transform + width/height 驱动独立弹性胶囊 */
+const walletSegRef = ref<HTMLElement | null>(null)
+const {
+  x: segThumbX,
+  y: segThumbY,
+  width: segThumbWidth,
+  height: segThumbHeight,
+  ready: segThumbReady,
+} = useSegSlider(walletSegRef, () => tab.value, '[aria-selected="true"]')
 
 /* ---------- 使用兑换码 ---------- */
 const redeemCode = ref('')
@@ -442,6 +464,7 @@ html[data-theme='light'] .w-alert { color: #dc2626; }
 
 /* 分段页签：深色胶囊容器 + 选中项浅底（照截图） */
 .w-seg {
+  position: relative;
   margin-top: 26px;
   display: inline-flex;
   gap: 4px;
@@ -449,8 +472,33 @@ html[data-theme='light'] .w-alert { color: #dc2626; }
   border-radius: 999px;
   background: var(--paper-card);
   border: 1px solid var(--line);
+  isolation: isolate;
 }
+/* 滑动指示器（微动效线 B）：独立胶囊，transform + 实测尺寸驱动，
+   spring-soft 轻微过冲回弹；未量到选中项前不可见 */
+.w-seg__thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--paper2);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-soft);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width;
+  transition:
+    transform 0.36s var(--ax-ease-spring-soft),
+    width 0.36s var(--ax-ease-spring-soft),
+    height 0.2s ease,
+    opacity 0.16s ease;
+}
+.w-seg__thumb--ready { opacity: 1; }
 .w-seg__btn {
+  position: relative;
+  z-index: 1;
   height: 38px;
   min-height: 38px;
   padding: 0 17px;
@@ -462,14 +510,11 @@ html[data-theme='light'] .w-alert { color: #dc2626; }
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: color 0.18s ease, transform 0.2s var(--ax-ease-spring);
 }
-.w-seg__btn--on {
-  background: var(--paper2);
-  border-color: var(--line);
-  color: var(--ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-soft);
-}
-html[data-theme='light'] .w-seg__btn--on {
+.w-seg__btn:active { transform: scale(0.95); }
+.w-seg__btn--on { color: var(--ink); }
+html[data-theme='light'] .w-seg__thumb {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-seg);
 }
 
@@ -747,5 +792,12 @@ html[data-theme='light'] .w-pill--expired { background: #fdecec; color: #dc2626;
   .w-sec-title--redeem { font-size: 14px; }
   .w-note { margin-top: 12px; }
   .w-redeem-input { padding: 0 18px 0 14px; }
+}
+
+/* 降级动效（prefers-reduced-motion）：保留状态切换，去掉位移/缩放 */
+@media (prefers-reduced-motion: reduce) {
+  .w-seg__thumb,
+  .w-seg__btn { transition: none !important; }
+  .w-seg__btn:active { transform: none; }
 }
 </style>
