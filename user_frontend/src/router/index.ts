@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+// 外观缺省/解析与 useTheme、index.html 预套用脚本共用同一口径（缺省 light）
+import { readStoredThemePreference, resolveThemePreference } from '@/composables/useTheme'
 // 标题里的站名来自「站点与品牌」能力（未配置时用默认值）
 import { pageTitle } from '@/composables/useBranding'
 // v4 面板特性开关（VITE_PANEL_V4_ENABLED=0 时回退老首页）
@@ -423,18 +425,16 @@ export const V4_PATHS = new Set(['/', '/want', '/store-requests'])
 // 底部坞由 App.vue 全局常驻渲染（PanelTabbar，≤768px 唯一一套，
 // 桌面 ≥769px 由 CSS 隐藏）；各视图模板不再自带 <PanelTabbar/>。
 function restoreUserTheme() {
-  // 从 useTheme.ts 同 key 读用户偏好（默认 dark），恢复 data-theme
-  let pref = 'dark'
-  try {
-    const s = localStorage.getItem('aetrix-theme')
-    if (s === 'light' || s === 'dark' || s === 'system') pref = s
-  } catch { /* ignore */ }
+  // 从 useTheme.ts 同 key 读用户偏好（缺省与 useTheme/index.html 一致：light）。
+  // 此前这里缺省 fallback 写成 dark：没存过偏好的用户切页时 html 被摘掉
+  // data-theme（浅色页瞬间变黑），而调用 useTheme 的页面又自己改回浅色，
+  // 同一会话里概览黑 / 片库白来回跳（2026-12-27 用户截图实锤的深浅割裂）。
+  const pref = readStoredThemePreference()
+  const systemLight =
+    typeof window !== 'undefined' &&
+    !!window.matchMedia?.('(prefers-color-scheme: light)').matches
+  const light = resolveThemePreference(pref, systemLight) === 'light'
   const html = document.documentElement
-  const light =
-    pref === 'light' ||
-    (pref === 'system' &&
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-color-scheme: light)').matches)
   if (light) html.setAttribute('data-theme', 'light')
   else html.removeAttribute('data-theme')
   // 浏览器工具栏色跟回用户主题（与 useTheme.ts applyTheme 一致）

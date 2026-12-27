@@ -13,7 +13,7 @@ import Toast from '@/components/Toast.vue'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
 import { usePanelStore } from '@/stores/panel'
-import { refreshEmbyBaseUrl } from '@/api/emby'
+import { refreshEmbyBaseUrl, getEmbyAccessState, useEmbyAccessEpoch } from '@/api/emby'
 
 /* ===== 全局壳按需异步（首屏轻量化）=====
    AppHeader / AxTopBar / PanelTabbar / AxAccountDock / TgBindModal 此前随入口
@@ -215,8 +215,9 @@ const KEEP_ALIVE_VIEWS = [
   'LibraryBrowseView',
   'FavoritesView',
 ]
+const embyAccessEpoch = useEmbyAccessEpoch()
 const viewCacheKey = computed(
-  () => `${route.path}:${userStore.user?.id ?? 'guest'}#${userStore.sessionSeq}`,
+  () => `${route.path}:${userStore.user?.id ?? 'guest'}#${userStore.sessionSeq}#${embyAccessEpoch.value}`,
 )
 
 const router = useRouter()
@@ -276,8 +277,10 @@ function scheduleHomePrefetch() {
   if (homePrefetchTimer !== undefined) return
   homePrefetchTimer = window.setTimeout(() => {
     homePrefetchTimer = undefined
-    /* 2s 内用户已进媒体库就不重复拉（视图自己在拉） */
+    /* 2s 内用户已进媒体库就不重复拉（视图自己在拉）；未开通/访问态未就绪不预热：
+       /emby/* 会全 401（无 Emby token），白白打一堆 401 */
     if (!userStore.isLoggedIn || route.path.startsWith('/library')) return
+    if (getEmbyAccessState() !== 'granted') return
     void import('@/views/panel/StreamHomeView.vue').catch(() => {})
     // 预热工具同样按需取（2s 后才用），不进首屏静态闭包；chunk 到手后再发预热请求
     void import('@/api/streamHomeCache')

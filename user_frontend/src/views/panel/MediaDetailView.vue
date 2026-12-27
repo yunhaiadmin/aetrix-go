@@ -11,7 +11,7 @@
  * TMDB/IMDb chip 85×28、电影「可播放版本」卡 580×70/圆角 18。
  * Aetrix 无片名 Logo 字标图，剧集标题用文字 H1（数据驱动）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowUpRight, BellPlus, Captions, ChevronRight, Clapperboard, Heart, MessagesSquare, Play, Trash2 } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
@@ -34,15 +34,26 @@ import DetailTopPill from '@/components/panel/DetailTopPill.vue'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import StreamRow from '@/components/stream/StreamRow.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
+import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import { useToast } from '@/composables/useToast'
+import { useUserStore } from '@/stores/user'
+import { useSubscriptionStore } from '@/stores/subscription'
+import { classifyStreamLoadError, type StreamLoadErrorKind } from '@/utils/embyAccess'
+import { primaryPlanCta } from '@/utils/subscriptionCta'
+import { setStreamNavHidden } from '@/composables/useStreamNav'
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const userStore = useUserStore()
+const subStore = useSubscriptionStore()
 
 const loading = ref(false)
 const error = ref('')
+/** 加载失败分类（未开通 / 真·登录过期 / Emby 暂不可用 / 其他）——决定错误态给什么按钮 */
+const errorKind = ref<StreamLoadErrorKind>('none')
+const errorDesc = ref('')
 const item = ref<EmbyItem | null>(null)
 const posterBroken = ref(false)
 /** 演职头像加载失败名单（与全站 brokenThumbs 同模式）：命中后回落姓名首字，永远不露浏览器破图图标 */
@@ -537,6 +548,44 @@ function errText(err: unknown): string {
   return '加载失败'
 }
 
+/** 会员主按钮文案：未开通 → 立即开通；已到期/有订阅历史 → 续费订阅 */
+const detailPlanCta = computed(() =>
+  primaryPlanCta({
+    active: subStore.activeSub !== null,
+    expired: subStore.expiredSub !== null,
+    hasHistory: subStore.subscriptions.length > 0,
+  }),
+)
+
+/** 按错误类型落到错误态文案（不再把「未开通」误报成「登录已过期」） */
+function applyLoadError(err: unknown) {
+  const kind = classifyStreamLoadError(err)
+  errorKind.value = kind
+  if (kind === 'not_subscribed') {
+    error.value = '开通订阅后即可查看详情'
+    errorDesc.value = '当前账号还没有可用的片库权限，开通订阅后即可查看影片详情并播放。'
+    void subStore.ensureLoaded()
+  } else if (kind === 'session_expired') {
+    error.value = '登录已过期，请重新登录后继续'
+    errorDesc.value = '当前登录状态已失效，重新登录后会自动回到本页。'
+  } else if (kind === 'emby_unavailable') {
+    error.value = errText(err)
+    errorDesc.value = '片库服务暂时没有响应，稍后重试即可。'
+  } else {
+    error.value = `详情没加载出来：${errText(err)}`
+    errorDesc.value = ''
+  }
+}
+
+/** 真·登录过期：清本地登录态后带 redirect 回登录页（登录成功自动回本页） */
+async function relogin() {
+  try {
+    await userStore.logout()
+  } catch { /* 注销口失败也继续本地清号并回登录页 */ }
+  const back = route.fullPath
+  window.location.href = `/login?redirect=${encodeURIComponent(back)}`
+}
+
 async function loadRecommendations(it: EmbyItem, my: number) {
   recommendations.value = []
   const genre = it.Genres?.[0]
@@ -567,6 +616,8 @@ async function load() {
   const my = ++loadSeq
   loading.value = true
   error.value = ''
+  errorKind.value = 'none'
+  errorDesc.value = ''
   posterBroken.value = false
   heroStage.value = 0
   overviewExpanded.value = false
@@ -581,7 +632,7 @@ async function load() {
   } catch (err) {
     if (my !== loadSeq) return
     item.value = null
-    error.value = `详情没加载出来：${errText(err)}`
+    applyLoadError(err)
   } finally {
     if (my === loadSeq) loading.value = false
   }
@@ -679,6 +730,17 @@ onMounted(() => {
   }
   void load()
 })
+/* 错误态收起片库底栏（无用的五页签）；正常加载后恢复。离开页面/换条目时一并复位 */
+watch(
+  errorKind,
+  (kind) => {
+    setStreamNavHidden(kind !== 'none')
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  setStreamNavHidden(false)
+})
 watch(itemId, () => {
   item.value = null
   recommendations.value = []
@@ -689,13 +751,48 @@ watch(itemId, () => {
 
 <template>
   <StreamShell>
-    <!-- 顶层错误 -->
-    <div v-if="error" class="md-wrap md-state" role="alert">
-      {{ error }}<br />
-      <button type="button" class="md-retry" :disabled="loading" @click="load">
-        {{ loading ? '正在重试…' : '重试' }}
-      </button>
-    </div>
+    <!-- 顶层错误：按真实原因分态给出口（2026-12-27）——
+         未开通 → 开通订阅主钮 + 返回概览；
+         真·登录过期 → 重新登录（带 redirect 回原页）+ 返回概览；
+         其他失败 → 重试 + 返回概览。不再只剩一个「重试」死循环。 -->
+    <template v-if="error">
+      <DetailTopPill menu close-label="打开用户菜单" />
+      <div class="md-wrap md-state" role="alert">
+        <p class="md-state__title">{{ error }}</p>
+        <p v-if="errorDesc" class="md-state__desc">{{ errorDesc }}</p>
+        <EventsEntryCapsule v-if="errorKind === 'not_subscribed'" class="md-state__promo" />
+        <div class="md-state__actions">
+          <RouterLink
+            v-if="errorKind === 'not_subscribed'"
+            class="md-state__primary"
+            to="/game/account/subscribe"
+          >
+            {{ detailPlanCta }}
+          </RouterLink>
+          <button
+            v-else-if="errorKind === 'session_expired'"
+            type="button"
+            class="md-state__primary"
+            @click="relogin"
+          >
+            重新登录
+          </button>
+          <button v-else type="button" class="md-retry" :disabled="loading" @click="load">
+            {{ loading ? '正在重试…' : '重试' }}
+          </button>
+          <RouterLink class="md-state__ghost" to="/game/account">返回概览</RouterLink>
+          <button
+            v-if="errorKind === 'session_expired'"
+            type="button"
+            class="md-state__ghost"
+            :disabled="loading"
+            @click="load"
+          >
+            {{ loading ? '正在重试…' : '重试' }}
+          </button>
+        </div>
+      </div>
+    </template>
     <!-- 加载中不渲染占位（骨架屏已按用户口径删除，2026-11-18），数据到位直接出 -->
     <template v-else-if="item">
       <!-- 剧照带 Hero：桌面高约 340 渐隐；移动端全幅 backdrop 大图
@@ -1029,12 +1126,71 @@ watch(itemId, () => {
   margin: 0 auto;
   padding: 0 24px;
 }
-.md-state {
-  padding-top: 120px;
+.md-wrap.md-state {
+  /* 顶部安全区 + 留白：移动端 .md-wrap 的 padding 简写曾把这里的 padding-top
+     覆盖成 0，报错文案直接贴在地址栏下沿（2026-12-27 用户截图实锤） */
+  padding-top: calc(env(safe-area-inset-top, 0px) + 120px);
   padding-bottom: 80px;
   font-size: 15px;
   color: var(--ax-s-text-2);
   text-align: center;
+}
+.md-state__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: var(--ax-fw-semibold);
+  line-height: 1.5;
+  color: var(--ax-s-text);
+}
+.md-state__desc {
+  margin: 8px auto 0;
+  max-width: 300px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ax-s-text-2);
+}
+.md-state__promo {
+  margin-top: 14px;
+}
+.md-state__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+.md-state__actions .md-retry {
+  margin-top: 0;
+  width: min(100%, 300px);
+}
+.md-state__primary,
+.md-state__ghost {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 300px);
+  height: 46px;
+  border-radius: 23px;
+  font-size: 15px;
+  font-weight: var(--ax-fw-semibold);
+  font-family: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.md-state__primary {
+  border: none;
+  background: var(--ax-s-text);
+  color: var(--ax-s-bg);
+}
+.md-state__ghost {
+  border: 1px solid var(--ax-s-border);
+  background: var(--ax-s-pill-active-bg);
+  color: var(--ax-s-text);
+}
+.md-state__ghost:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .md-spinner {
   display: inline-block;
@@ -1797,6 +1953,15 @@ watch(itemId, () => {
        标题等与渐隐区重叠的元素不抬层就会被渐隐盖掉（实测标题消失） */
     position: relative;
     z-index: 2;
+  }
+  /* 错误/未开通态：手机端也要保住顶部安全区留白（胶囊高度 + 36px），
+       .md-wrap 的 padding 简写不许再把它抹成 0 */
+  .md-wrap.md-state {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 84px);
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
+  }
+  .md-retry {
+    margin-top: 0;
   }
   .md-main {
     display: contents;

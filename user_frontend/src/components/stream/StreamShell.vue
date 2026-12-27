@@ -8,14 +8,36 @@
  * 自己的第二套独立口径。深浅仍只改 .stream-scope 上的 data-stream-theme，
  * 令牌见 ax-tokens.css 色板 C。
  */
-import { computed, onBeforeUnmount, onMounted, provide, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import StreamTopbar from './StreamTopbar.vue'
 import StreamBottomNav from './StreamBottomNav.vue'
+import StreamAccessGate from './StreamAccessGate.vue'
 import DetailTopPill from '@/components/panel/DetailTopPill.vue'
 import { useTheme } from '@/composables/useTheme'
+import { useStreamNavHidden } from '@/composables/useStreamNav'
+import { useUserStore } from '@/stores/user'
+import { refreshEmbyAccessCard, useEmbyAccessState } from '@/api/emby'
 
 const { preference: pref, resolved, setPreference } = useTheme()
+const userStore = useUserStore()
+/** 片库访问态（账号卡 view_permission.granted）：denied = 未开通/无片库权限 */
+const embyAccess = useEmbyAccessState()
+/* 未开通访问门禁（2026-12-27）：denied 时整面不出片库内容、不出片库底栏，
+   改出 StreamAccessGate（未开通/已到期说明 + 去开通订阅 + 返回概览）。
+   此前未开通用户能进 /library 与 /media，接口全 401，详情只报
+   「登录已过期」+「重试」，底栏五页签还把人困在片库面（用户截图实锤）。 */
+const gateActive = computed(() => userStore.isLoggedIn && embyAccess.value === 'denied')
+/* 访问态未拉回（unknown）前不挂载子页：未开通账号不让页面先发一轮 /emby/*
+   白拿 401 再切门禁（首次直开 /library、/media 时尤明显）；拉卡失败也放行，
+   由页面内错误态兼容（不会白屏锁死） */
+const accessChecked = ref(false)
+const contentReady = computed(
+  () => !userStore.isLoggedIn || embyAccess.value === 'granted' || accessChecked.value,
+)
+/* 子页错误态收起底栏的通道（模块级 ref，见 useStreamNav）：MediaDetailView 加载
+   失败时置 true（无用底栏收起，页面内给返回概览/去开通/重新登录出口） */
+const navHidden = useStreamNavHidden()
 
 function cycleTheme() {
   setPreference(pref.value === 'system' ? 'light' : pref.value === 'light' ? 'dark' : 'system')
@@ -34,6 +56,14 @@ onMounted(() => {
   try {
     localStorage.removeItem('aetrix-stream-theme')
   } catch { /* 隐私模式清不掉就算了 */ }
+  /* 访问态未就绪或曾被拒时复核账号卡（购买订阅后回片库当场生效，不缓存旧 denied） */
+  if (userStore.isLoggedIn && embyAccess.value !== 'granted') {
+    void refreshEmbyAccessCard().finally(() => {
+      accessChecked.value = true
+    })
+  }
+  /* 新一次进入片库壳：底栏恢复到默认显示态（上一次详情页错误态可能遗留 true） */
+  navHidden.value = false
 })
 onBeforeUnmount(() => {
   document.body.classList.remove('ax-stream-dark')
@@ -65,13 +95,16 @@ const padTopForPill = computed(
     <div class="stream-halo" aria-hidden="true"></div>
     <div class="stream-deco" aria-hidden="true"></div>
     <!-- 全片库统一右上胶囊（齿轮｜外观｜X 菜单），详情页自带不重复挂。
-         仅手机端渲染（组件内断点），桌面走下方双胶囊顶栏 -->
-    <DetailTopPill v-if="showTopPill" menu close-label="打开用户菜单" settings-entry />
+         仅手机端渲染（组件内断点），桌面走下方双胶囊顶栏。
+         访问门禁页不挂齿轮（设置页同属片库面，出不去），只留菜单胶囊。 -->
+    <DetailTopPill v-if="gateActive" menu close-label="打开用户菜单" />
+    <DetailTopPill v-else-if="showTopPill" menu close-label="打开用户菜单" settings-entry />
     <StreamTopbar :pref="pref" :resolved="resolved" settings-entry @cycle-theme="cycleTheme" />
-    <main class="stream-main" :class="{ 'stream-main--pill-pad': padTopForPill }">
+    <StreamAccessGate v-if="gateActive" />
+    <main v-else-if="contentReady" class="stream-main" :class="{ 'stream-main--pill-pad': padTopForPill }">
       <slot />
     </main>
-    <StreamBottomNav />
+    <StreamBottomNav v-if="!gateActive && !navHidden" />
   </div>
 </template>
 

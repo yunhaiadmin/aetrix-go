@@ -14,9 +14,10 @@
  * api_key 同一把，见 embyAuthConfig）。axios 实例附的门户 JWT 对 EA
  * 无效，只对同源 /api/* 有意义，别再以为 JWT 能过 EA。
  */
-import { shallowRef } from 'vue'
+import { ref, shallowRef } from 'vue'
 import api from '@/api'
 import { embyApiKeyRef, getEmbyApiKey, setEmbyApiKey, withImageKey, withImageWidth } from '@/api/imageKey'
+import { EMBY_UNAUTHORIZED_CODE, isEmbyProtocol401 } from '@/utils/embyAccess'
 import type { HttpRequestConfig } from '@/utils/http'
 
 /**
@@ -32,7 +33,47 @@ const EMBY_BASE_CACHE_KEY = 'emby_base_url'
  *  8001→8002 这类服务端换地址后用户端一直拿旧地址连不上的问题。 */
 const EMBY_BASE_TTL_MS = 60 * 60 * 1000
 
-let embyBasePromise: Promise<string> | null = null
+/**
+ * 账号卡（GET /api/user/emby/server）里决定「能不能用片库」的两个字段：
+ * view_permission.granted（生效订阅/团队资格，后端 viewGrant 同口径）与
+ * emby_api_key（只对 granted 下发）。未开通账号 granted=false、key 为空，
+ * 直接调 /emby/* 全 401 Invalid access token——这是 2026-12-27 线上「未开通
+ * 用户被报登录已过期」的源头。
+ */
+export interface EmbyAccountCard {
+  base_url?: string
+  emby_api_key?: string
+  view_permission?: { granted?: boolean; source?: string | null }
+  [key: string]: unknown
+}
+
+/** 片库访问态：unknown=还没拉到账号卡；granted=有片库权限；denied=未开通/无权限 */
+export type EmbyAccessState = 'unknown' | 'granted' | 'denied'
+
+const embyAccessRef = shallowRef<EmbyAccessState>('unknown')
+/** denied → granted 时自增：App.vue 的 KeepAlive 缓存 key 带上它，开通订阅后
+ *  回到片库面会重建页面实例，不拿未开通时落的失败态/空态继续展示 */
+const embyAccessEpochRef = ref(0)
+
+function setEmbyAccess(next: EmbyAccessState) {
+  const prev = embyAccessRef.value
+  embyAccessRef.value = next
+  if (prev === 'denied' && next === 'granted') embyAccessEpochRef.value += 1
+}
+
+/** 供页面（StreamShell 访问门禁）响应式读取片库访问态 */
+export function useEmbyAccessState(): typeof embyAccessRef {
+  return embyAccessRef
+}
+
+/** 片库访问态版本号（denied→granted 时自增，App.vue 缓存 key 用） */
+export function useEmbyAccessEpoch(): typeof embyAccessEpochRef {
+  return embyAccessEpochRef
+}
+
+export function getEmbyAccessState(): EmbyAccessState {
+  return embyAccessRef.value
+}
 
 /** 读缓存：兼容旧版纯字符串格式（旧格式视为已过期，强制重新校验一次） */
 function readCachedBase(): { url: string; ts: number } {
@@ -81,42 +122,76 @@ function setEmbyBase(base: string): string {
 
 /** 登出时清掉，避免下个登录用户拿到上一个人的 EA 地址与图片 key */
 export function resetEmbyBaseUrl(): void {
-  embyBasePromise = null
+  cardPromise = null
+  cardValue = null
+  embyAccessRef.value = 'unknown'
   setEmbyBase('')
   setEmbyApiKey('')
 }
 
-function fetchEmbyBase(): Promise<string> {
-  if (!embyBasePromise) {
-    // PA-054：同 getAccountCard，把手里那把图片 key 带回去复用（见 imageKey）。
-    const currentKey = getEmbyApiKey()
-    embyBasePromise = api
-      .get<never, { base_url?: string; emby_api_key?: string }>(
-        '/api/user/emby/server',
-        currentKey ? { headers: { 'X-Web-Image-Key': currentKey } } : undefined,
-      )
-      .then((card) => {
-        // PA-036：账号卡同时下发图片用的 api_key，一并落地（轮换后旧图失效、
-        // 响应式重拼会立刻换上新 key 的地址）
-        if (card?.emby_api_key) setEmbyApiKey(card.emby_api_key)
-        return setEmbyBase(card?.base_url || '')
-      })
-      .catch((error) => {
-        embyBasePromise = null
-        throw error
-      })
-  }
-  return embyBasePromise
-}
+let cardPromise: Promise<EmbyAccountCard> | null = null
+let cardValue: EmbyAccountCard | null = null
 
-async function embyBaseUrl(): Promise<string> {
-  // 缓存未过期直接用；过期（或没有）则重新拉账号卡，并发去重
-  if (embyBaseCache && Date.now() - embyBaseTs <= EMBY_BASE_TTL_MS) return embyBaseCache
-  return fetchEmbyBase()
+/**
+ * 拉账号卡：并发去重；默认复用上一次结果，force 时强制重拉（购买订阅后 /
+ * Emby 401 后复核权限与 token）。拿到卡同时落地 EA 地址、图片 key 与访问态。
+ */
+function fetchAccountCard(force = false): Promise<EmbyAccountCard> {
+  if (cardPromise) return cardPromise
+  if (!force && cardValue) return Promise.resolve(cardValue)
+  // PA-054：同 getAccountCard，把手里那把图片 key 带回去复用（见 imageKey）。
+  const currentKey = getEmbyApiKey()
+  cardPromise = api
+    .get<never, EmbyAccountCard>(
+      '/api/user/emby/server',
+      currentKey ? { headers: { 'X-Web-Image-Key': currentKey } } : undefined,
+    )
+    .then((card) => {
+      const c = card || {}
+      // PA-036：账号卡同时下发图片用的 api_key，一并落地（轮换后旧图失效、
+      // 响应式重拼会立刻换上新 key 的地址）
+      if (c.emby_api_key) setEmbyApiKey(c.emby_api_key)
+      setEmbyAccess(c.view_permission?.granted === true ? 'granted' : 'denied')
+      setEmbyBase(c.base_url || '')
+      cardValue = c
+      return c
+    })
+    .catch((error) => {
+      cardPromise = null
+      throw error
+    })
+    .finally(() => {
+      cardPromise = null
+    })
+  return cardPromise
 }
 
 /**
- * App 启动时调用：后台重新校验一次 EA 地址，变了就更新（不阻塞首屏）。
+ * 强制复核片库访问态（账号卡重拉）：购买订阅后、访问门禁「刷新权限」、
+ * Emby 401 归类时调用。返回 latest 访问态；账号卡拉不到时保留原状态。
+ */
+export async function refreshEmbyAccessCard(): Promise<EmbyAccessState> {
+  try {
+    await fetchAccountCard(true)
+  } catch {
+    /* 账号卡拉不到：保留现有访问态，不假造 granted */
+  }
+  return embyAccessRef.value
+}
+
+async function embyBaseUrl(): Promise<string> {
+  // 缓存未过期直接用；过期（或没有）则拉账号卡，并发去重
+  if (embyBaseCache && Date.now() - embyBaseTs <= EMBY_BASE_TTL_MS) return embyBaseCache
+  try {
+    await fetchAccountCard()
+  } catch {
+    /* 账号卡拉不到：沿用现有地址（可能为空），交给请求侧 401 兜底 */
+  }
+  return embyBaseCache
+}
+
+/**
+ * App 启动时调用：后台重新校验一次 EA 地址与片库访问态（不阻塞首屏）。
  * 未登录时跳过，省一次 401。
  */
 export function refreshEmbyBaseUrl(): void {
@@ -125,7 +200,7 @@ export function refreshEmbyBaseUrl(): void {
   } catch {
     return
   }
-  fetchEmbyBase().catch(() => {})
+  fetchAccountCard().catch(() => {})
 }
 
 /**
@@ -157,16 +232,76 @@ export function embyAuthConfig(config?: HttpRequestConfig): HttpRequestConfig {
   return { ...c, headers: { ...(c.headers || {}), 'X-Emby-Token': key } }
 }
 
+/**
+ * Emby 协议 401 的归类异常（不参与门户会话刷新、不显示「登录已过期」）：
+ * - embyAccess='denied'：账号卡 view_permission.granted=false（未开通/无片库权限）；
+ * - embyAccess='rejected'：有权限但 Emby 仍拒了 token（复核后重试一次仍 401）。
+ */
+export class EmbyAccessError extends Error {
+  readonly isEmbyUnauthorized = true
+  readonly code = EMBY_UNAUTHORIZED_CODE
+  readonly embyAccess: 'denied' | 'rejected'
+  userMessage: string
+  constructor(embyAccess: 'denied' | 'rejected', message: string, cause?: unknown) {
+    super(message)
+    this.name = 'EmbyAccessError'
+    this.embyAccess = embyAccess
+    this.userMessage = message
+    if (cause !== undefined) (this as { cause?: unknown }).cause = cause
+  }
+}
+
+const EMBY_DENIED_MSG = '当前账号还没有开通订阅'
+const EMBY_REJECTED_MSG = '片库暂时无法访问，请稍后重试'
+
+/**
+ * 统一包裹 Emby 请求：遇到 401 不再让门户拦截器刷新 JWT（见 api/index.ts），
+ * 在这里复核账号卡——未开通直接归为 denied；有权限则重试一次（token 轮换）。
+ */
+async function withEmbyAccess<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    if (!isEmbyProtocol401(err)) throw err
+    let access = embyAccessRef.value
+    if (access === 'unknown') {
+      access = await refreshEmbyAccessCard()
+    }
+    if (access === 'granted') {
+      // 已开通却 401：可能是账号卡 token 轮换（另一标签页读过卡）——复核一次再重试
+      access = await refreshEmbyAccessCard()
+      if (access === 'granted' && getEmbyApiKey()) {
+        try {
+          return await run()
+        } catch (retryErr) {
+          if (!isEmbyProtocol401(retryErr)) throw retryErr
+          throw new EmbyAccessError('rejected', EMBY_REJECTED_MSG, retryErr)
+        }
+      }
+    }
+    // 账号卡明确说未开通/无权限 → denied；其余（有权限仍被拒、或账号卡本身拉不到）
+    // 归 rejected（给重试，不冒充未开通）
+    if (access === 'denied') throw new EmbyAccessError('denied', EMBY_DENIED_MSG, err)
+    throw new EmbyAccessError('rejected', EMBY_REJECTED_MSG, err)
+  }
+}
+
 async function embyGet<T>(path: string, config?: HttpRequestConfig): Promise<T> {
-  return api.get<never, T>(`${await embyBaseUrl()}${path}`, embyAuthConfig(config))
+  return withEmbyAccess(() =>
+    embyBaseUrl().then((base) => api.get<never, T>(`${base}${path}`, embyAuthConfig(config))),
+  )
 }
 
 async function embyPost<T>(path: string, data?: unknown, config?: HttpRequestConfig): Promise<T> {
-  return api.post<never, T>(`${await embyBaseUrl()}${path}`, data, embyAuthConfig(config))
+  return withEmbyAccess(() =>
+    embyBaseUrl().then((base) => api.post<never, T>(`${base}${path}`, data, embyAuthConfig(config))),
+  )
 }
 
 async function embyDelete<T>(path: string, config?: HttpRequestConfig): Promise<T> {
-  return api.delete<never, T>(`${await embyBaseUrl()}${path}`, embyAuthConfig(config))
+  return withEmbyAccess(() =>
+    embyBaseUrl().then((base) => api.delete<never, T>(`${base}${path}`, embyAuthConfig(config))),
+  )
 }
 
 // ==================== 类型 ====================
