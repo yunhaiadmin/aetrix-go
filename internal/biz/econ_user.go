@@ -1116,6 +1116,7 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 	// 启用的「资产.网络」列表，前端按此动态渲染网络/币种。
 	cryptoOK := s.cryptoGatewayReady(ctx)
 	cryptoOptions := []any{}
+	cryptoTypes := []string{}
 	if cryptoOK {
 		for _, opt := range s.cryptoPayOptions(ctx) {
 			o := newPyObj()
@@ -1123,6 +1124,7 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 			o.Set("asset", opt.Asset)
 			o.Set("network", opt.Network)
 			cryptoOptions = append(cryptoOptions, o)
+			cryptoTypes = append(cryptoTypes, opt.Type)
 		}
 	}
 	var rate any
@@ -1132,7 +1134,27 @@ func (s *Server) topupInfo(ctx context.Context) *PyObj {
 	out := newPyObj()
 	out.Set("enabled", cfg.Enabled && ((gateway != "" && pid != "" && key != "") || cryptoOK))
 	out.Set("usd2cny", rate)
-	out.Set("fee_rate", cfg.TopupFeePct)
+	// fee_rate：旧版单一全局费率，保留兼容（小数按数字字面量输出，
+	// 如 5.5，无浮点毛刺；旧前端/旧调用方照旧可用）。
+	out.Set("fee_rate", feeBpJSON(cfg.TopupFeeBp))
+	// fee_rates：按支付方式（payment_method 取值）的展示用百分比数字；
+	// fee_bps：同一套费率的整数基点（1bp = 0.01%），前端用它做精确
+	// 金额预算，不走浮点。法币渠道未单独配置时已回退全局默认；
+	// 数字货币（crypto_options 的 type）恒 0 免手续费。
+	feeRates := newPyObj()
+	feeBps := newPyObj()
+	for _, m := range methods {
+		ms, _ := m.(string)
+		bp := cfg.topupFeeBpFor(ms, false)
+		feeRates.Set(ms, feeBpJSON(bp))
+		feeBps.Set(ms, bp)
+	}
+	for _, t := range cryptoTypes {
+		feeRates.Set(t, feeBpJSON(0))
+		feeBps.Set(t, int64(0))
+	}
+	out.Set("fee_rates", feeRates)
+	out.Set("fee_bps", feeBps)
 	// 充值赠金：只下发当前生效百分比（期外/关闭为 0，前端据此
 	// 显隐活动标识）与展示文案（{pct} 由前端替换为生效值）。
 	out.Set("bonus_pct", topupBonusActivePct(cfg, shanghaiNowNaive()))
@@ -1384,16 +1406,18 @@ func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 	var orderNo, status, method *string
-	var usdFen, cnyFen, creditFen, bonusPct, bonusFen int64
+	var usdFen, cnyFen, creditFen, bonusPct, bonusFen, feeBp int64
 	var paidAt, createdAt *time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT order_no, status, amount_usd_fen, amount_cny_fen,
 		        credit_usd_fen, COALESCE(bonus_pct_snapshot, 0),
-		        COALESCE(bonus_usd_fen, 0), payment_method, paid_at, created_at
+		        COALESCE(bonus_usd_fen, 0),
+		        COALESCE(fee_bp_snapshot, fee_pct_snapshot * 100, 0),
+		        payment_method, paid_at, created_at
 		 FROM wallet_topup_orders WHERE order_no = $1 AND user_id = $2`,
 		params["order_no"], u.ID).
 		Scan(&orderNo, &status, &usdFen, &cnyFen, &creditFen,
-			&bonusPct, &bonusFen, &method, &paidAt, &createdAt)
+			&bonusPct, &bonusFen, &feeBp, &method, &paidAt, &createdAt)
 	if err == pgx.ErrNoRows {
 		writeDetail(w, http.StatusNotFound, "订单不存在")
 		return
@@ -1419,6 +1443,8 @@ func (s *Server) hWalletTopupOrder(w http.ResponseWriter, r *http.Request, param
 	out.Set("bonus_pct", bonusPct)
 	out.Set("bonus_usd", fenText(bonusFen))
 	out.Set("bonus_usd_fen", bonusFen)
+	out.Set("fee_pct", feeBpJSON(feeBp))
+	out.Set("fee_bp", feeBp)
 	out.Set("payment_method", strPtrOrNil(method))
 	out.Set("paid_at", pyISOPtr(paidAt))
 	out.Set("created_at", pyISOPtr(createdAt))

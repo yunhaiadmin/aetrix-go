@@ -29,7 +29,10 @@ export interface WalletInfo {
 
 /**
  * 在线充值信息（口径对应友站 pay/info，随钱包信息接口下发）：
- * usd2cny 是含缓冲的生效汇率（字符串防 float）；fee_rate 手续费率 %；
+ * usd2cny 是含缓冲的生效汇率（字符串防 float）；fee_rate 是全局默认
+ * 手续费率 %（旧字段，保留兼容）；fee_rates 是按支付方式（payment_method
+ * 取值）的百分比数字（如 alipay: 5、wxpay: 5.5、数字货币 0）；
+ * fee_bps 是同一套费率的整数基点（1bp = 0.01%，金额精确预算用）。
  * min/max 是单笔限额（美元串给展示、美分给校验，max_usd_fen=0 为不限）；
  * 前端金额校验与提示全按本块走，不写死。
  */
@@ -37,6 +40,10 @@ export interface WalletTopupInfo {
   enabled: boolean
   usd2cny: string | null
   fee_rate: number
+  /** 按支付方式的手续费率（%）：如 { alipay: 5, wxpay: 5.5, usdt.tron: 0 } */
+  fee_rates?: Record<string, number>
+  /** 按支付方式的整数基点（1bp = 0.01%）：如 { alipay: 500, wxpay: 550 } */
+  fee_bps?: Record<string, number>
   /** 充值赠金生效百分比（活动期外/关闭为 0，前端据此显隐标识） */
   bonus_pct?: number
   /** 赠金展示文案（{pct} 占位替换为生效百分比；空＝默认文案） */
@@ -71,6 +78,8 @@ export interface WalletTopupCreateResult {
   bonus_usd_fen?: number
   rate: string
   fee_pct: number
+  /** 本项目本次订单的手续费精确基点（1bp = 0.01%） */
+  fee_bp?: number
   pay_url: string
   message: string
 }

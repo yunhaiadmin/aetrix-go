@@ -46,14 +46,25 @@ func writeDetailErrCode(w http.ResponseWriter, status int, detail, errorCode str
 
 // computeTopup 对齐 wallet_topup.compute_topup。
 func computeTopup(amountUsdFen int64, rateText string, feePct int64) (int64, int64, int64, error) {
+	return computeTopupBp(amountUsdFen, rateText, feePct*100)
+}
+
+// computeTopupBp 是与 computeTopup 同一公式的基点版（1bp = 0.01%）：
+// withFee = amountUsdFen × rate × (10000 + feeBp) / 10000，ROUND_HALF_UP
+// 取整到分。整数百分比 feePct 与 feeBp=feePct*100 逐分等价；小数费率
+// （如 5.5% = 550bp）全程 big.Rat 有理数运算，无浮点误差。
+func computeTopupBp(amountUsdFen int64, rateText string, feeBp int64) (int64, int64, int64, error) {
 	rate, ok := ratParse(rateText)
 	if !ok || rate == nil || rate.Sign() <= 0 {
 		return 0, 0, 0, &walletErr{msg: "汇率异常，请稍后再试", code: "bad_rate"}
 	}
+	if feeBp < 0 {
+		feeBp = 0
+	}
 	usd := new(big.Rat).SetInt64(amountUsdFen)
 	base := ratQuantize(new(big.Rat).Mul(usd, rate), 0)
 	withFee := new(big.Rat).Mul(usd, rate)
-	withFee.Mul(withFee, new(big.Rat).SetFrac64(100+feePct, 100))
+	withFee.Mul(withFee, new(big.Rat).SetFrac64(10000+feeBp, 10000))
 	cny := ratQuantize(withFee, 0)
 	cnyFen := ratToInt64(cny)
 	feeFen := cnyFen - ratToInt64(base)
@@ -131,10 +142,13 @@ func topupBonusIdemKey(orderNo string) string {
 	return "topup-bonus:" + hex.EncodeToString(sum[:])[:48]
 }
 
-// ensureTopupBonusColumns 幂等建赠金快照列（与 ensureTvdbIDColumn
-// 同口径：启动时 Bootstrap 建回，另在下单/回调/查单入口懒建
-// 兜底——测试自建旧表、或启动 ensure 失败时不至于整面 500）。
-// 存档见 deploy/migrations/20261211_topup_bonus.sql，两处同步。
+// ensureTopupBonusColumns 幂等建赠金快照列与手续费基点快照列（与
+// ensureTvdbIDColumn 同口径：启动时 Bootstrap 建回，另在下单/回调/查单
+// 入口懒建兜底——测试自建旧表、或启动 ensure 失败时不至于整面 500）。
+// fee_bp_snapshot 可空：历史订单为 NULL，读侧按 fee_pct_snapshot*100
+// 回退（旧整数百分比语义不变），新订单写精确基点（550 = 5.5%）。
+// 存档见 deploy/migrations/20261211_topup_bonus.sql 与
+// deploy/migrations/20261227_topup_fee_bp.sql，两处同步。
 func (s *Server) ensureTopupBonusColumns(ctx context.Context) error {
 	s.topupBonusColsMu.Lock()
 	defer s.topupBonusColsMu.Unlock()
@@ -152,10 +166,11 @@ func (s *Server) ensureTopupBonusColumns(ctx context.Context) error {
 		return nil
 	}
 	if _, err := dbx.EnsureColumns(ctx, s.pool, "wallet_topup_orders",
-		[]string{"bonus_pct_snapshot", "bonus_usd_fen"},
+		[]string{"bonus_pct_snapshot", "bonus_usd_fen", "fee_bp_snapshot"},
 		`ALTER TABLE wallet_topup_orders
 		 ADD COLUMN IF NOT EXISTS bonus_pct_snapshot bigint NOT NULL DEFAULT 0,
-		 ADD COLUMN IF NOT EXISTS bonus_usd_fen bigint NOT NULL DEFAULT 0`); err != nil {
+		 ADD COLUMN IF NOT EXISTS bonus_usd_fen bigint NOT NULL DEFAULT 0,
+		 ADD COLUMN IF NOT EXISTS fee_bp_snapshot bigint`); err != nil {
 		return err
 	}
 	s.topupBonusColsOK = true
@@ -332,7 +347,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	}
 	var cnyFen, creditFen int64
 	var rate, payURL string
-	feeSnapshot := cfg.TopupFeePct
+	feeBp := int64(0)
 	if isCrypto {
 		// 数字货币免手续费（2026-12-06 用户亲令）：下单 money
 		// 恒为充值美元额（两位小数）——USDT 与美元 1:1；其余
@@ -346,7 +361,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 		cnyFen = amountUsdFen
 		creditFen = amountUsdFen
 		rate = "1"
-		feeSnapshot = 0
+		feeBp = 0
 		payURL = buildPayURL(gateway, [][2]string{
 			{"pid", pid}, {"type", method}, {"out_trade_no", orderNo},
 			{"notify_url", siteURL + "/api/user/wallet/topup/notify/crypto"},
@@ -360,8 +375,11 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 			writeInternalError(w, "topup_create_topup_effective_rate_failed")
 			return
 		}
+		// 按本次下单的支付方式取费率：渠道专属配置优先，未配置回退
+		// 全局 wallet_topup_fee_pct（基点整数，5.5% = 550bp）。
+		feeBp = cfg.topupFeeBpFor(method, false)
 		var cerr error
-		cnyFen, _, creditFen, cerr = computeTopup(amountUsdFen, rate, cfg.TopupFeePct)
+		cnyFen, _, creditFen, cerr = computeTopupBp(amountUsdFen, rate, feeBp)
 		if cerr != nil {
 			if we, isWE := cerr.(*walletErr); isWE {
 				writeDetailCode(w, http.StatusBadRequest, we.msg, we.code)
@@ -377,6 +395,9 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 			{"name", "钱包充值"}, {"money", fenToYuanText(cnyFen)},
 		}, key)
 	}
+	// 旧整数快照列保留兼容（整数费率精确、小数费率四舍五入近似），
+	// 权威精确值写 fee_bp_snapshot（基点）。
+	feeSnapshot := legacyFeePctSnapshot(feeBp)
 	cnyText := fenToYuanText(cnyFen)
 	now := shanghaiNowNaive()
 	// 赠金下单快照（活动窗口按下单时刻判定，付款时按快照发）。
@@ -389,7 +410,7 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 			fmt.Sprintf("topup-order:%d:%s", u.ID, idemKey),
 			func() (any, error) {
 				return s.createTopupOrderOrReplay(ctx, u.ID, orderNo,
-					amountUsdFen, cnyFen, creditFen, rate, feeSnapshot,
+					amountUsdFen, cnyFen, creditFen, rate, feeSnapshot, feeBp,
 					bonusPct, bonusFen, method, payURL, now)
 			})
 		if ferr != nil {
@@ -407,13 +428,13 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO wallet_topup_orders
 		 (order_no, user_id, amount_usd_fen, amount_cny_fen,
-		  credit_usd_fen, rate_snapshot, fee_pct_snapshot,
+		  credit_usd_fen, rate_snapshot, fee_pct_snapshot, fee_bp_snapshot,
 		  bonus_pct_snapshot, bonus_usd_fen,
 		  payment_method, status, payment_url, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9,
-		  $10, 'pending', $11, $12)`,
+		 VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10,
+		  $11, 'pending', $12, $13)`,
 		orderNo, u.ID, amountUsdFen, cnyFen, creditFen, rate,
-		feeSnapshot, bonusPct, bonusFen, method, payURL, now)
+		feeSnapshot, feeBp, bonusPct, bonusFen, method, payURL, now)
 	if err != nil {
 		writeInternalError(w, "topup_create_insert_wallet_topup_orders_failed")
 		return
@@ -430,7 +451,8 @@ func (s *Server) hTopupCreate(w http.ResponseWriter, r *http.Request, _ map[stri
 	out.Set("bonus_usd", fenToYuanText(bonusFen))
 	out.Set("bonus_usd_fen", bonusFen)
 	out.Set("rate", decNormalizeF(rate))
-	out.Set("fee_pct", feeSnapshot)
+	out.Set("fee_pct", feeBpJSON(feeBp))
+	out.Set("fee_bp", feeBp)
 	out.Set("pay_url", payURL)
 	out.Set("message", "订单已创建，正在跳转支付")
 	writeJSON(w, http.StatusOK, out)
@@ -454,9 +476,12 @@ type topupOrderRow struct {
 	PaymentMethod  string
 	RateSnapshot   string
 	FeePctSnapshot int64
-	BonusPct       int64
-	BonusUsdFen    int64
-	PaymentURL     string
+	// FeeBpSnapshot 是手续费权威快照（基点）：新订单取 fee_bp_snapshot；
+	// 历史订单该列为 NULL，回退 fee_pct_snapshot*100（旧整数语义）。
+	FeeBpSnapshot int64
+	BonusPct      int64
+	BonusUsdFen   int64
+	PaymentURL    string
 }
 
 func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo string) (*topupOrderRow, error) {
@@ -466,17 +491,18 @@ func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo s
 	var method *string
 	var rateSnap *string
 	var feePct *int64
+	var feeBp *int64
 	var bonusPct *int64
 	var bonusFen *int64
 	var payURL *string
 	err := q.QueryRow(ctx,
 		`SELECT id, order_no, user_id, amount_usd_fen, amount_cny_fen,
 		 credit_usd_fen, status, payment_method, rate_snapshot,
-		 fee_pct_snapshot, COALESCE(bonus_pct_snapshot, 0),
+		 fee_pct_snapshot, fee_bp_snapshot, COALESCE(bonus_pct_snapshot, 0),
 		 COALESCE(bonus_usd_fen, 0), payment_url FROM wallet_topup_orders
 		 WHERE order_no = $1`, orderNo).Scan(&o.ID, &o.OrderNo, &o.UserID,
 		&o.AmountUsdFen, &o.AmountCnyFen, &o.CreditUsdFen, &status, &method,
-		&rateSnap, &feePct, &bonusPct, &bonusFen, &payURL)
+		&rateSnap, &feePct, &feeBp, &bonusPct, &bonusFen, &payURL)
 	if status != nil {
 		o.Status = *status
 	}
@@ -488,6 +514,12 @@ func (s *Server) topupOrderByNo(ctx context.Context, q bizcfg.Querier, orderNo s
 	}
 	if feePct != nil {
 		o.FeePctSnapshot = *feePct
+	}
+	if feeBp != nil {
+		o.FeeBpSnapshot = *feeBp
+	} else {
+		// 历史订单（无基点列）：旧整数百分比 × 100 还原为基点。
+		o.FeeBpSnapshot = o.FeePctSnapshot * 100
 	}
 	if bonusPct != nil {
 		o.BonusPct = *bonusPct
@@ -526,7 +558,8 @@ func topupOrderResponse(o *topupOrderRow) *PyObj {
 	out.Set("bonus_usd", fenToYuanText(o.BonusUsdFen))
 	out.Set("bonus_usd_fen", o.BonusUsdFen)
 	out.Set("rate", decNormalizeF(o.RateSnapshot))
-	out.Set("fee_pct", o.FeePctSnapshot)
+	out.Set("fee_pct", feeBpJSON(o.FeeBpSnapshot))
+	out.Set("fee_bp", o.FeeBpSnapshot)
 	out.Set("pay_url", o.PaymentURL)
 	out.Set("message", "订单已创建，正在跳转支付")
 	return out
@@ -541,7 +574,7 @@ func topupOrderResponse(o *topupOrderRow) *PyObj {
 // （多进程/重试）撞唯一冲突时重查回放，不把 500 抛给客户端。
 func (s *Server) createTopupOrderOrReplay(ctx context.Context, userID int64,
 	orderNo string, amountUsdFen, cnyFen, creditFen int64, rate string,
-	feePct, bonusPct, bonusFen int64, method, payURL string,
+	feePct, feeBp, bonusPct, bonusFen int64, method, payURL string,
 	now time.Time) (*PyObj, error) {
 	existing, err := s.topupOrderByNo(ctx, s.pool, orderNo)
 	if err != nil {
@@ -556,13 +589,13 @@ func (s *Server) createTopupOrderOrReplay(ctx context.Context, userID int64,
 	_, err = s.pool.Exec(ctx,
 		`INSERT INTO wallet_topup_orders
 		 (order_no, user_id, amount_usd_fen, amount_cny_fen,
-		  credit_usd_fen, rate_snapshot, fee_pct_snapshot,
+		  credit_usd_fen, rate_snapshot, fee_pct_snapshot, fee_bp_snapshot,
 		  bonus_pct_snapshot, bonus_usd_fen,
 		  payment_method, status, payment_url, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9,
-		  $10, 'pending', $11, $12)`,
+		 VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10,
+		  $11, 'pending', $12, $13)`,
 		orderNo, userID, amountUsdFen, cnyFen, creditFen, rate,
-		feePct, bonusPct, bonusFen, method, payURL, now)
+		feePct, feeBp, bonusPct, bonusFen, method, payURL, now)
 	if err != nil {
 		if isUniqueViolation(err, nil) {
 			existing, err2 := s.topupOrderByNo(ctx, s.pool, orderNo)
@@ -580,7 +613,7 @@ func (s *Server) createTopupOrderOrReplay(ctx context.Context, userID int64,
 		AmountUsdFen: amountUsdFen, AmountCnyFen: cnyFen,
 		CreditUsdFen: creditFen, Status: "pending",
 		PaymentMethod: method, RateSnapshot: rate,
-		FeePctSnapshot: feePct, BonusPct: bonusPct,
+		FeePctSnapshot: feePct, FeeBpSnapshot: feeBp, BonusPct: bonusPct,
 		BonusUsdFen: bonusFen, PaymentURL: payURL,
 	}), nil
 }

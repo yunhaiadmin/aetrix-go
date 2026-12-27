@@ -12,6 +12,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { walletApi, type WalletBalanceResponse, type WalletLedgerRow } from '@/api/wallet'
+import { normalizeFeePct } from '@/utils/buildEconomyPayload'
 import { PageHeader, SectionCard } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
@@ -181,7 +182,30 @@ function clearLedgerFilters() {
 const SETTING_FIELDS = [
   { key: 'wallet_enabled', label: '钱包总开关', type: 'bool', hint: '关了之后余额兑换与后续余额支付入口全灭，只读余额仍可查' },
   { key: 'wallet_min_topup_amount', label: '最低充值额（美分）', type: 'int', hint: '默认 100 ＝ $1，在线充值（批 3）用' },
-  { key: 'wallet_topup_fee_pct', label: '充值手续费比例（%）', type: 'int', hint: '默认 0，在线充值入账时按订单快照扣' },
+  {
+    key: 'wallet_topup_fee_pct',
+    label: '默认充值手续费（%）',
+    type: 'decimal',
+    hint: '全局默认，可填小数（最多两位，如 5 或 5.5），范围 0~100；未单独配置的支付渠道按此费率',
+  },
+  {
+    key: 'wallet_topup_fee_pct_alipay',
+    label: '支付宝充值手续费（%）',
+    type: 'decimal',
+    hint: '可填小数（如 5 或 5.5）；留空跟随全局默认，填 0 为免手续费',
+  },
+  {
+    key: 'wallet_topup_fee_pct_wxpay',
+    label: '微信充值手续费（%）',
+    type: 'decimal',
+    hint: '可填小数（如 5.5）；留空跟随全局默认，填 0 为免手续费',
+  },
+  {
+    key: 'wallet_topup_fee_pct_qqpay',
+    label: 'QQ 钱包充值手续费（%）',
+    type: 'decimal',
+    hint: '可填小数（如 5）；留空跟随全局默认，仅在 QQ 钱包支付启用后生效',
+  },
   { key: 'wallet_topup_bonus_pct', label: '充值赠金比例（%）', type: 'int', hint: '默认 0 ＝ 关闭；活动期下单按此比例多送余额（下单快照，付款时发）' },
   { key: 'wallet_topup_bonus_start', label: '赠金活动开始', type: 'str', hint: '上海时间，如 2026-12-11 00:00:00；留空不限开始' },
   { key: 'wallet_topup_bonus_end', label: '赠金活动结束', type: 'str', hint: '上海时间，如 2026-12-13 00:00:00（到点即停）；留空不限结束' },
@@ -209,9 +233,25 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
+  // 手续费百分比走本地校验（0~100，最多两位小数）+ 去尾零；非法不发请求。
+  const payload: Record<string, string> = { ...settings }
+  for (const field of SETTING_FIELDS) {
+    if (field.type !== 'decimal') continue
+    const raw = String(settings[field.key] ?? '').trim()
+    if (raw === '') {
+      payload[field.key] = ''
+      continue
+    }
+    const norm = normalizeFeePct(raw)
+    if (norm === null) {
+      ElMessage.error(`${field.label}需为 0~100 的数字，最多两位小数`)
+      return
+    }
+    payload[field.key] = norm
+  }
   settingsLoading.value = true
   try {
-    await walletApi.saveSettings({ ...settings })
+    await walletApi.saveSettings(payload)
     ElMessage.success('钱包配置已保存')
     await loadSettings()
   } finally {
@@ -310,7 +350,7 @@ onMounted(async () => {
               :model-value="settings[field.key] === 'true'"
               @update:model-value="(v: string | number | boolean) => { settings[field.key] = v === true ? 'true' : 'false' }"
             />
-            <el-input v-else v-model="settings[field.key]" class="setting-input" />
+            <el-input v-else v-model="settings[field.key]" class="setting-input" :inputmode="field.type === 'decimal' ? 'decimal' : undefined" />
             <span class="hint">{{ field.hint }}</span>
           </div>
         </el-form-item>
