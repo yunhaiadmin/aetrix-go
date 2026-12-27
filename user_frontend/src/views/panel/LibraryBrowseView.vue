@@ -28,6 +28,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Check } from 'lucide-vue-next'
 import StreamShell from '@/components/stream/StreamShell.vue'
 import AxPullRefresh from '@/components/ax/AxPullRefresh.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
+import AxRingLoader from '@/components/ax/AxRingLoader.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import {
   embyApi as embyProtocol,
@@ -731,7 +732,8 @@ function retryCategories() {
             :disabled="loadingMore"
             @click="load(false)"
           >
-            {{ loadingMore ? '正在加载…' : '加载更多' }}
+            <AxRingLoader v-if="loadingMore" :size="16" />
+            <span>{{ loadingMore ? '正在加载…' : '加载更多' }}</span>
           </button>
           <button type="button" class="lb-more__btn lb-more__btn--ghost" @click="scrollTop">
             回到顶部
@@ -1076,6 +1078,10 @@ function retryCategories() {
 }
 .lb-retry,
 .lb-more__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   margin-top: 12px;
   height: 44px;
   padding: 0 26px;

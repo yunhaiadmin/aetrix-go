@@ -50,31 +50,76 @@ watch(() => props.items.length, restart)
 onMounted(restart)
 onBeforeUnmount(() => window.clearInterval(timer))
 
-/* ---------- 触摸左右滑切换（友站口径） ----------
+/* ---------- 触摸左右滑切换（友站口径）＋跟手微位移（线 C） ----------
  * 只认横滑：横向位移 ≥48px 且 ≥纵向位移 1.6 倍（角度判定），
  * 竖滑翻页不误切；监听 passive、不拦截纵向滚动。
  * 切换走 go()：序号/标题/信息行/分段进度随 index 同步，自动轮播计时重置。
- * （友站滑动后是否续播未实测到，按重置计时处理，已在 PR 回报标注。） */
+ * （友站滑动后是否续播未实测到，按重置计时处理，已在 PR 回报标注。）
+ *
+ * 2026-12-28（微动效线 C）：横滑跟手——横向锁定后得到位移 dx（越界 140px
+ * 后阻尼 0.25 倍），剧照与文案按不同系数（0.55 / 0.07）作独立 translate
+ * 跟动（合成层，不触版式）；松手归零，CSS 过渡 0.46s 弹性归位
+ * （过阈值先切张再归位）。只动个别手势路径，竖滑/点按行为不变。 */
+const dragging = ref(false)
+const dragX = ref(0)
+const bgDragStyle = computed(() => ({ translate: `${(dragX.value * 0.55).toFixed(2)}px 0` }))
+const copyDragStyle = computed(() => ({ translate: `${(dragX.value * 0.07).toFixed(2)}px 0` }))
 let touchX = 0
 let touchY = 0
+let touchDx = 0
 let touching = false
+let horizLocked = false
 function onTouchStart(e: TouchEvent) {
   const t = e.changedTouches[0]
   if (!t) return
   touchX = t.clientX
   touchY = t.clientY
+  touchDx = 0
   touching = true
+  horizLocked = false
+  dragging.value = false
+  dragX.value = 0
 }
-function onTouchEnd(e: TouchEvent) {
+function onTouchMove(e: TouchEvent) {
   if (!touching) return
-  touching = false
   const t = e.changedTouches[0]
   if (!t) return
   const dx = t.clientX - touchX
   const dy = t.clientY - touchY
-  if (Math.abs(dx) >= 48 && Math.abs(dx) >= Math.abs(dy) * 1.6) {
-    go(dx < 0 ? index.value + 1 : index.value - 1)
+  if (!horizLocked) {
+    if (Math.abs(dx) < 8) return
+    /* 竖向更明显：交还给页面滚动，不跟手也不切张 */
+    if (Math.abs(dy) > Math.abs(dx) * 0.8) {
+      touching = false
+      return
+    }
+    horizLocked = true
+    dragging.value = true
   }
+  touchDx = dx
+  const abs = Math.abs(dx)
+  const damped = abs <= 140 ? abs : 140 + (abs - 140) * 0.25
+  dragX.value = Math.sign(dx) * damped
+}
+function settleDrag(switchTo: number | null) {
+  if (!touching && !dragging.value) return
+  touching = false
+  horizLocked = false
+  dragging.value = false
+  dragX.value = 0
+  if (switchTo !== null) go(switchTo)
+}
+function onTouchEnd(e: TouchEvent) {
+  if (!touching) return
+  const t = e.changedTouches[0]
+  const dx = t ? t.clientX - touchX : touchDx
+  const dy = t ? t.clientY - touchY : 0
+  const swipe =
+    props.items.length > 1 && Math.abs(dx) >= 48 && Math.abs(dx) >= Math.abs(dy) * 1.6
+  settleDrag(swipe ? (dx < 0 ? index.value + 1 : index.value - 1) : null)
+}
+function onTouchCancel() {
+  settleDrag(null)
 }
 
 /* ---------- 背景图二段兜底 ----------
@@ -100,12 +145,16 @@ function onBgError() {
   <section
     v-if="current"
     class="sh-hero"
+    :class="{ 'sh-hero--dragging': dragging }"
     aria-label="首页推荐"
     @touchstart.passive="onTouchStart"
+    @touchmove.passive="onTouchMove"
     @touchend.passive="onTouchEnd"
+    @touchcancel.passive="onTouchCancel"
   >
     <!-- 交叉淡入淡出（2026-12-04 晚实测对齐）：不加 mode，两张同挂
-         叠化；.sh-bg 绝对定位铺满，叠化期无版式跳动 -->
+         叠化；.sh-bg 绝对定位铺满，叠化期无版式跳动。
+         线 C：入场 0.8s 柔和淡入 + 缓慢 Ken Burns 收束（6s 与轮播间隔同步） -->
     <Transition name="sh-fade">
       <img
         v-if="bgSrc"
@@ -113,26 +162,32 @@ function onBgError() {
         :src="bgSrc"
         alt=""
         class="sh-bg"
+        :style="bgDragStyle"
+        draggable="false"
         @error="onBgError"
       />
-      <div v-else :key="`${current.id}-empty`" class="sh-bg sh-bg--empty"></div>
+      <div v-else :key="`${current.id}-empty`" class="sh-bg sh-bg--empty" :style="bgDragStyle"></div>
     </Transition>
     <div class="sh-fade-bottom" aria-hidden="true"></div>
-    <div class="sh-content">
-      <p class="sh-eyebrow">首页推荐 · {{ String(index + 1).padStart(2, '0') }} / {{ String(items.length).padStart(2, '0') }}</p>
-      <h1 class="sh-title">{{ current.title }}</h1>
-      <p class="sh-meta">
-        {{ current.meta }}<b v-if="current.rating" class="sh-rating"> · {{ current.rating.toFixed(1) }}</b>
-      </p>
-      <p v-if="current.overview" class="sh-overview">{{ current.overview }}</p>
-      <button type="button" class="sh-play" @click="emit('play', current)">
-        <!-- 纯色实心三角 SVG（currentColor 随按钮字色：浅色黑/深色白）。
-             原先用 ▶ 字符，移动端被系统当 emoji 渲染成蓝色圆角方块，已换掉 -->
-        <svg class="sh-play__tri" width="11" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M2 1.3v9.4c0 .8.9 1.3 1.6.9l7.2-4.7c.6-.4.6-1.4 0-1.8L3.6.4C2.9-.1 2 .5 2 1.3Z" fill="currentColor" />
-        </svg>
-        立即播放
-      </button>
+    <div class="sh-content" :style="copyDragStyle">
+      <!-- 文案逐行错开滑入（线 C）：key 随条目变，子项按 nth-child 逐行延迟；
+           只用独立 translate/opacity，落定后动画解除，不压 .sh-play 的 transform 过渡 -->
+      <div :key="current.id" class="sh-copy">
+        <p class="sh-eyebrow">首页推荐 · {{ String(index + 1).padStart(2, '0') }} / {{ String(items.length).padStart(2, '0') }}</p>
+        <h1 class="sh-title">{{ current.title }}</h1>
+        <p class="sh-meta">
+          {{ current.meta }}<b v-if="current.rating" class="sh-rating"> · {{ current.rating.toFixed(1) }}</b>
+        </p>
+        <p v-if="current.overview" class="sh-overview">{{ current.overview }}</p>
+        <button type="button" class="sh-play" @click="emit('play', current)">
+          <!-- 纯色实心三角 SVG（currentColor 随按钮字色：浅色黑/深色白）。
+               原先用 ▶ 字符，移动端被系统当 emoji 渲染成蓝色圆角方块，已换掉 -->
+          <svg class="sh-play__tri" width="11" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2 1.3v9.4c0 .8.9 1.3 1.6.9l7.2-4.7c.6-.4.6-1.4 0-1.8L3.6.4C2.9-.1 2 .5 2 1.3Z" fill="currentColor" />
+          </svg>
+          立即播放
+        </button>
+      </div>
     </div>
     <div v-if="items.length > 1" class="sh-controls">
       <div class="sh-arrows">
@@ -172,13 +227,19 @@ function onBgError() {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  /* 背景缓慢 Ken Burns 缩放（2026-12-04 晚实测对齐补）：每张挂载
-     重播；幅度/时长为行为推定（实测只确认「缓慢缩放」形态） */
-  animation: sh-kenburns 5s ease-out forwards;
+  /* 背景轻缩放收束（线 C）：入场 1.075 → 1.0、时长 6s 与轮播间隔同步，
+     叠 0.8s 淡入 → 「轻缩放淡入」；横滑跟手走独立 translate（行内绑定），
+     与 keyframes 的 transform 互不干扰（松手 0.46s 弹性归位） */
+  transition: translate 0.46s var(--ax-ease-spring-soft);
+  animation: sh-kenburns 6s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes sh-kenburns {
-  from { transform: scale(1); }
-  to { transform: scale(1.06); }
+  from { transform: scale(1.075); }
+  to { transform: scale(1); }
+}
+.sh-hero--dragging .sh-bg,
+.sh-hero--dragging .sh-content {
+  transition: none;
 }
 .sh-bg--empty {
   background: var(--ax-s-card-soft);
@@ -195,6 +256,29 @@ function onBgError() {
   bottom: 120px;
   max-width: 640px;
   z-index: 2;
+  /* 横滑跟手的文案视差（系数 0.07，比剧照的 0.55 慢，且不会把文字挤出左缘） */
+  transition: translate 0.46s var(--ax-ease-spring-soft);
+}
+/* 文案错开滑入（线 C）：换张时整组重新入场，逐行延迟 40/110/180/250/320ms；
+   只动独立 translate/opacity（fill 用 backwards，结束后动画解除，
+   不会压住 .sh-play 自己的 hover/active transform 过渡） */
+.sh-copy > * {
+  animation: sh-copy-in 0.58s var(--ax-ease-pop) backwards;
+}
+.sh-copy > :nth-child(1) { animation-delay: 40ms; }
+.sh-copy > :nth-child(2) { animation-delay: 110ms; }
+.sh-copy > :nth-child(3) { animation-delay: 180ms; }
+.sh-copy > :nth-child(4) { animation-delay: 250ms; }
+.sh-copy > :nth-child(5) { animation-delay: 320ms; }
+@keyframes sh-copy-in {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
 }
 .sh-eyebrow {
   margin: 0 0 14px;
@@ -379,7 +463,10 @@ function onBgError() {
   border-radius: 2px;
   background: var(--ax-s-text-2);
   opacity: 0.35;
-  transition: width 0.35s var(--ax-ease-standard);
+  /* 线 C：激活段弹性拉长胶囊（宽度过渡带轻微过冲 1.56）+ 透明度柔和淡变 */
+  transition:
+    width 0.52s var(--ax-ease-spring),
+    opacity 0.4s var(--ax-ease-standard);
 }
 /* 激活段：实测约 45px 黑长横；底色作轨道，填充自左向右 6s
    （与自动轮播间隔一致） */
@@ -405,14 +492,23 @@ function onBgError() {
   }
   .sh-bg {
     animation: none;
+    transition: none;
+  }
+  .sh-content {
+    transition: none;
   }
   .sh-dot {
     transition: none;
   }
+  .sh-copy > * {
+    animation: none;
+  }
 }
-.sh-fade-enter-active,
+.sh-fade-enter-active {
+  transition: opacity 0.8s var(--ax-ease-pop);
+}
 .sh-fade-leave-active {
-  transition: opacity 0.5s var(--ax-ease-standard);
+  transition: opacity 0.65s var(--ax-ease-standard);
 }
 .sh-fade-enter-from,
 .sh-fade-leave-to {
