@@ -710,6 +710,9 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	}
 	needUMD := wantsUserSort || filters["isfavorite"] || filters["isplayed"] ||
 		filters["isunplayed"] || filters["isresumable"]
+	// headBaseWhere：用户态过滤（UMD 过滤列条件）追加之前的候选口径，
+	// 供 DatePlayed 快路径单独驱动 UMD 小表/未播段（不引用别名 u）。
+	headBaseWhere := strings.Join(conds, " AND ")
 	umdJoin := ""
 	if needUMD {
 		umdJoin = " LEFT JOIN emby_user_media_data u ON u.item_id = i.id AND u.user_id = " + b.ph(user.ID)
@@ -915,18 +918,20 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 	}
 
-	// ---- 已播段头快路径（L-078） ----
+	// ---- DatePlayed 头部快路径（L-078，含零已播/IsUnplayed 未播段） ----
 	// 只接管 E 形态：无 ParentId＋递归＋无 IncludeItemTypes（MediaTypes=Video
 	// 后端未解析，候选集为全部类型）或 IncludeItemTypes 只含 movie/episode
 	//（where 已带 i.item_type = ANY(...) 约束，候选与同组回取复用同一 where，
 	// 与 live 逐字一致；生产 CapyPlayer「接着看」轮询
 	// Limit=1&IncludeItemTypes=Movie,Episode 正落此格，原先每次全量排序
-	// 32.7 万行 2.5–2.9s）＋SortBy=DatePlayed 降序单键＋无搜索/无 id 集/无
-	// facet 与用户态过滤，且 EnableTotalRecordCount 关（总数须全量现算，
-	// 快路径给不出）。页落在已播段内（含恰贴满）时由 playedDatePlayedHead
-	// 直接取数（UMD 小表驱动；原分支在此形态下生产 130 次调用均值 3.8s）；
-	// 页触及未播段或任一环节不可用时回落下方原分支，结果逐字不变。
-	// 范围用户（allowed 非空）亦可接管：where 原样复用，范围、
+	// 32.7 万行 2.5–2.9s）＋SortBy=DatePlayed 单键（Descending/Ascending
+	// 均可）＋无搜索/无 id 集/无 facet、用户态过滤为空，或仅 Filters=IsUnplayed
+	// （生产 yumilo 形态），且 EnableTotalRecordCount 关（总数须全量现算，
+	// 快路径给不出）。已播段（last_played_at 非空）由 UMD 小表驱动；未播段
+	//（含零已播：整库皆为未播段）按主键 i.id 升序分段快取组主记录；原分支
+	// 在此形态下生产 130 次调用均值 3.8s、慢查询 1.5–2s。任一环节不可用时
+	// 回落下方原分支，结果逐字不变。
+	// 范围用户（allowed 非空）亦可接管：baseWhere 原样复用，范围、
 	// 货架门均与 live 同口径。
 	headExplicitTypesOK := !explicitTypes
 	if explicitTypes {
@@ -939,16 +944,20 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			}
 		}
 	}
-	if projLibID == nil && !hasParent && recursive && headExplicitTypesOK && desc && !randomSort &&
+	// 用户态过滤：空或不含 IsUnplayed 以外的项（Filters=IsUnplayed /
+	// IsUnplayed=true 归一后的唯一键 isunplayed）。
+	headFiltersOK := len(filters) == 0 || (len(filters) == 1 && filters["isunplayed"])
+	if projLibID == nil && !hasParent && recursive && headExplicitTypesOK && !randomSort &&
 		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
 		search == "" && len(ids) == 0 && !hasProv &&
 		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
 		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
-		len(ratingValues) == 0 && len(tagNames) == 0 && len(filters) == 0 &&
+		len(ratingValues) == 0 && len(tagNames) == 0 && headFiltersOK &&
 		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" &&
 		dynamicJoin == "" && !dynamicRankOrder && !wantTotal {
-		if pageIDs, ok := s.playedDatePlayedHead(ctx, user, where, b.args, start, limit); ok {
+		if pageIDs, hasMore, ok := s.datePlayedFastPage(ctx, user, headBaseWhere, b.args, start, limit, desc, filters["isunplayed"]); ok {
 			playedHeadHits.Add(1)
+			s.dedupCacheStat(ctx, "played_head_hits")
 			page := make([]*Item, 0, len(pageIDs))
 			if len(pageIDs) > 0 {
 				byID, err := s.store.itemsByIDs(ctx, pageIDs)
@@ -961,11 +970,13 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 					}
 				}
 			}
-			hm := true
+			hm := hasMore
 			res := buildResult(page, int64(len(pageIDs)), &hm)
 			s.fillListMediaSources(ctx, r, user, dc, res)
 			return res, nil
 		}
+		playedHeadMisses.Add(1)
+		s.dedupCacheStat(ctx, "played_head_misses")
 	}
 
 	// ---- 搜索分支 ----
