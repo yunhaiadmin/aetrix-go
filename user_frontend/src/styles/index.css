@@ -387,6 +387,30 @@ html {
   body.theme-transition *::after {
     transition: none !important;
   }
+
+  /* 全局兜底（2026-12-29 F5）：全仓 42 个含带动画/过渡的文件里只有 29 个自写了
+     降级，剩下 13 个核出来缺降级——其中 12 个是 CSS 动画/过渡（LineSpeedtestView /
+     RequestFeedbackView / SearchView / FavoritesView / AxModal / ServerLinesSheet /
+     ActiveSessionsPanel / LoginHistoryEntry / RequestSubmitModal /
+     PlayerTogetherSheet / StreamTopbar，以及直接引用 ax-tokens.css 关键帧的组
+     件），在「减少动态效果」下仍会转圈/滑入；BrandMark 的旋转是 SMIL，已由
+     使用处传 :spin="!reduceMotion" 降级，不走 CSS 兜底。
+     这里统一压平 CSS 动效，不必逐文件补；组件内自己写的
+     @media (prefers-reduced-motion) 规则特异性更高，原有精细降级照常生效。
+     用 0.01ms 而不是 animation: none：保留一个极短时长让 animationend /
+     transitionend 仍会触发，依赖动画结束回调的逻辑（AxFavBurst 粒子自清、
+     Vue <Transition> 收尾等）不会卡住；同时把 delay 归零，避免 backwards 填充
+     把元素按 opacity: 0 吊在延迟里。这里只压时长/延迟，不改任何布局、显示或
+     关键帧声明，动画会直接落到正常播完时的终态。 */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
 }
 
 /* ========================================
