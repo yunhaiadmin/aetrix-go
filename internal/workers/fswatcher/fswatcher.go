@@ -707,12 +707,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.syncRunning = true
 	r.mu.Unlock()
 	safego.Go(r.log, "fs-watcher-initial-sync", func() {
-		status := r.SyncFromDB(ctx)
-		r.mu.Lock()
-		r.syncRunning = false
-		r.mu.Unlock()
-		r.log.Info("fs-watch: 初始同步完成",
-			"watched", status.Watched, "dirs", status.Dirs, "degraded", status.Degraded)
+		r.runInitialSync(func() SyncStatus { return r.SyncFromDB(ctx) })
 	})
 	// 对账起点（_drain_loop 的 last_reconcile 初值 = 循环开始时刻）
 	r.mu.Lock()
@@ -737,6 +732,20 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 }
 
+// runInitialSync 执行初始同步并保证 syncRunning 必清：syncFn panic
+// 时 defer 先清标记再让 panic 冒泡到 safego recover，否则
+// sync_running 永久为 true、状态面误报同步中。
+func (r *Runner) runInitialSync(syncFn func() SyncStatus) {
+	defer func() {
+		r.mu.Lock()
+		r.syncRunning = false
+		r.mu.Unlock()
+	}()
+	status := syncFn()
+	r.log.Info("fs-watch: 初始同步完成",
+		"watched", status.Watched, "dirs", status.Dirs, "degraded", status.Degraded)
+}
+
 // RunOnce 跑一次同步 + 一拍 drain（框架 Oncer；不启 inotify 时
 // watchNow 会把库标记为「监听器已停止」降级，与 Python 在
 // observer 已停时 sync 的口径一致）。
@@ -753,6 +762,7 @@ func (r *Runner) stopAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.running = false
+	r.syncRunning = false
 	r.watches = map[int64]map[string]struct{}{}
 	r.libraryPaths = map[int64][]string{}
 	r.libOrder = nil

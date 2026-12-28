@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/redact"
 )
 
 // ParseLevel 解析 LOG_LEVEL 文本；ok=false 表示非法（调用方回落 info）。
@@ -41,8 +43,10 @@ func ParseLevel(raw string) (level slog.Level, ok bool) {
 // rawLevel 非法时回落 info 并在新 logger 上打一条 Warn。
 func New(w io.Writer, service, rawLevel string) *slog.Logger {
 	level, ok := ParseLevel(rawLevel)
-	log := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})).
-		With("service", service)
+	log := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+		Level:       level,
+		ReplaceAttr: redactAttr,
+	})).With("service", service)
 	if !ok {
 		log.Warn("LOG_LEVEL 非法，回落 info", "log_level", strings.TrimSpace(rawLevel))
 	}
@@ -56,4 +60,33 @@ func Setup(service string) *slog.Logger {
 	log := New(os.Stderr, service, os.Getenv("LOG_LEVEL"))
 	slog.SetDefault(log)
 	return log
+}
+
+// redactAttr 是中央日志脱敏：所有字符串字段（msg、panic、error、
+// path 等）落盘前过 redact.Secrets，各 recover 点裸记 panic 值、
+// 错误串里带 DSN/Bearer/Bot token 也不会泄露。不含触发词的字符串
+// 在 redact.Secrets 内零正则原样返回，热路径开销只有子串预检。
+func redactAttr(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) > 0 {
+		return a
+	}
+	switch a.Key {
+	case slog.TimeKey, slog.LevelKey, slog.SourceKey:
+		return a
+	}
+	v := a.Value.Resolve()
+	switch v.Kind() {
+	case slog.KindString:
+		if s := redact.Secrets(v.String()); s != v.String() {
+			a.Value = slog.StringValue(s)
+		}
+	case slog.KindAny:
+		switch raw := v.Any().(type) {
+		case error:
+			a.Value = slog.StringValue(redact.Secrets(raw.Error()))
+		case string:
+			a.Value = slog.StringValue(redact.Secrets(raw))
+		}
+	}
+	return a
 }

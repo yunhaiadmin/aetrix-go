@@ -251,21 +251,30 @@ func (v *Validator) StartRevocationSync(ctx context.Context) {
 		return
 	}
 	safego.Go(v.Log, "webauth-revocation-sync", func() {
-		safego.Run(v.Log, "webauth-revocation-sync-initial", func() { v.syncOnce(ctx) })
-		tick := time.NewTicker(200 * time.Millisecond)
-		defer tick.Stop()
+		failures := 0
 		for {
+			ok := false
+			safego.Run(v.Log, "webauth-revocation-sync", func() { ok = v.syncOnce(ctx) })
+			if ok {
+				failures = 0
+			} else {
+				failures++
+			}
+			// 失败退避：DB 故障时原 200ms 定频重试会以 5 轮/秒
+			// 打 Warn（每轮至多 2 条）并持续锤 DB；指数退避封顶
+			// 5s，成功即回 200ms，吊销传播延迟上界仍为秒级。
+			timer := time.NewTimer(revocationSyncDelay(failures))
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-tick.C:
-				safego.Run(v.Log, "webauth-revocation-sync", func() { v.syncOnce(ctx) })
+			case <-timer.C:
 			}
 		}
 	})
 }
 
-func (v *Validator) syncOnce(ctx context.Context) {
+func (v *Validator) syncOnce(ctx context.Context) bool {
 	ok := true
 	if err := v.syncTable(ctx, "revoked_jwt", "jti", v.RevokedJTI, &v.wmJTI); err != nil {
 		v.Log.Warn("revocation sync jti failed", "error", err)
@@ -281,6 +290,20 @@ func (v *Validator) syncOnce(ctx context.Context) {
 		v.syncLastOK = time.Now()
 		v.syncMu.Unlock()
 	}
+	return ok
+}
+
+// revocationSyncDelay 是吊销同步轮间隔：成功 200ms；连续失败
+// 200ms 起指数退避、封顶 5s。
+func revocationSyncDelay(consecutiveFailures int) time.Duration {
+	delay := 200 * time.Millisecond
+	for i := 0; i < consecutiveFailures && delay < 5*time.Second; i++ {
+		delay *= 2
+	}
+	if delay > 5*time.Second {
+		delay = 5 * time.Second
+	}
+	return delay
 }
 
 func (v *Validator) syncTable(ctx context.Context, table, column string, set *RevokedSet, wm *time.Time) error {
