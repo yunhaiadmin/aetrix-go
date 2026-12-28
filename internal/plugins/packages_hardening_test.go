@@ -171,7 +171,7 @@ func TestPackageRejectsOversizedMeta(t *testing.T) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	entries := map[string][]byte{
-		"manifest.json":      bytes.Repeat([]byte(" "), MaxMetaFileBytes+1),
+		"manifest.json":      bytes.Repeat([]byte(" "), MaxManifestBytes+1),
 		"files.sha256":       []byte(""),
 		"signature.sig":      []byte(""),
 		"plugin/__init__.py": []byte("# demo\n"),
