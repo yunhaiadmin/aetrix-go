@@ -27,6 +27,12 @@ type store struct {
 	// 变更只经管理端编辑与动态库每日刷新，属「贵且稳」。快照里的
 	// *Library 只读共享，调用方不许改字段。
 	libs *ttlValue[[]*Library]
+
+	// facetMeta 是 facetsReady / syntheticMap 的短 TTL 缓存，挂在
+	// store 实例上随实例回收（原全局 sync.Map 注册表永不清理，
+	// 每个 store 实例泄漏一份）。懒初始化兼容测试裸构造 &store{}。
+	facetMetaOnce sync.Once
+	facetMeta     *facetMetaCache
 }
 
 type cfgEntry struct {

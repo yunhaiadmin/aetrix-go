@@ -49,11 +49,16 @@ func (s *Server) syntheticMap(ctx context.Context) (map[string][2]string, error)
 func (s *Server) loadSyntheticMap(ctx context.Context) (map[string][2]string, error) {
 	buckets := map[string]map[string]bool{"Genre": {}, "Studio": {}, "Year": {}}
 	if s.facetsReady(ctx) {
-		for _, v := range s.kindValues(ctx, "genre") {
-			buckets["Genre"][v] = true
-		}
-		for _, v := range s.kindValues(ctx, "studio") {
-			buckets["Studio"][v] = true
+		for _, kind := range []struct{ facet, bucket string }{
+			{"genre", "Genre"}, {"studio", "Studio"},
+		} {
+			vals, err := s.kindValuesErr(ctx, kind.facet)
+			if err != nil {
+				return nil, err
+			}
+			for _, v := range vals {
+				buckets[kind.bucket][v] = true
+			}
 		}
 	} else {
 		rows, err := s.store.pool.Query(ctx, `SELECT genres, studios FROM emby_items`)
