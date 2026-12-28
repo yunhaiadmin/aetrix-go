@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -19,87 +18,97 @@ import (
 // 30 秒陈旧上界与库列表快照 / 库计数缓存同口径。
 const readapiFacetMetaTTL = 30 * time.Second
 
-// facetMetaCache 是按 store 实例归属的两项元信息缓存。Server 结构体
-// 定义在 readapi.go（本轮不改该文件），故用按 *store 索引的注册表
-// 存放；同一实例的 syntheticMap / facetsReady 复用同一份缓存。
+// facetMetaCache 是按 store 实例归属的两项元信息缓存，存放在
+// store.facetMeta 字段上随实例回收；同一实例的 syntheticMap /
+// facetsReady 复用同一份缓存。
 type facetMetaCache struct {
 	synthetic   *ttlValue[map[string][2]string]
 	facetsReady *ttlValue[bool]
 }
 
-var facetMetaCaches sync.Map // *store -> *facetMetaCache
-
 func (s *Server) facetMetaCache() *facetMetaCache {
 	if s.store == nil {
 		return nil
 	}
-	if v, ok := facetMetaCaches.Load(s.store); ok {
-		return v.(*facetMetaCache)
-	}
-	c := &facetMetaCache{
-		synthetic:   newTTLValue[map[string][2]string](readapiFacetMetaTTL),
-		facetsReady: newTTLValue[bool](readapiFacetMetaTTL),
-	}
-	actual, _ := facetMetaCaches.LoadOrStore(s.store, c)
-	return actual.(*facetMetaCache)
+	s.store.facetMetaOnce.Do(func() {
+		s.store.facetMeta = &facetMetaCache{
+			synthetic:   newTTLValue[map[string][2]string](readapiFacetMetaTTL),
+			facetsReady: newTTLValue[bool](readapiFacetMetaTTL),
+		}
+	})
+	return s.store.facetMeta
 }
 
 // facetsReady 对齐 facets.ready：水位（缺失/非法按 0）≥ MAX(id)
 // （空表按 0）。结果短 TTL 缓存（并发安全、单个加载者回源）。
 func (s *Server) facetsReady(ctx context.Context) bool {
 	if c := s.facetMetaCache(); c != nil {
+		// 回源失败不进缓存（ttlValue 失败不更新快照）：DB 抖动后
+		// 立即重试，不把 false 钉住 30s 一直走文本列回退。
 		v, err := c.facetsReady.get(func() (bool, error) {
-			return s.loadFacetsReady(ctx), nil
+			return s.loadFacetsReady(ctx)
 		})
 		if err == nil {
 			return v
 		}
+		return false
 	}
-	return s.loadFacetsReady(ctx)
+	v, _ := s.loadFacetsReady(ctx)
+	return v
 }
 
-func (s *Server) loadFacetsReady(ctx context.Context) bool {
+func (s *Server) loadFacetsReady(ctx context.Context) (bool, error) {
 	var wm int64
-	if raw, found := s.store.GetValueCtx(ctx, "item_facets_backfill_max_id"); found {
+	raw, found, err := s.store.GetValueCtxErr(ctx, "item_facets_backfill_max_id")
+	if err != nil {
+		return false, err
+	}
+	if found {
 		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
 			wm = n
 		}
 	}
 	var maxID *int64
-	err := s.store.pool.QueryRow(ctx, `SELECT MAX(id) FROM emby_items`).Scan(&maxID)
-	if err != nil {
-		return false
+	if err := s.store.pool.QueryRow(ctx, `SELECT MAX(id) FROM emby_items`).Scan(&maxID); err != nil {
+		return false, err
 	}
 	var maxv int64
 	if maxID != nil {
 		maxv = *maxID
 	}
-	return wm >= maxv
+	return wm >= maxv, nil
 }
 
 // kindValues 对齐 facets.kind_values / distinct_values：distinct 值
 // （DB 返回序、只滤空串）。调用方按需排序。
 func (s *Server) kindValues(ctx context.Context, kind string) []string {
+	out, _ := s.kindValuesErr(ctx, kind)
+	return out
+}
+
+// kindValuesErr 同 kindValues，但把 DB 错误透出：syntheticMap 回源
+// 必须区分「无值」与「查询失败」，失败不许把空桶缓存 30s。
+func (s *Server) kindValuesErr(ctx context.Context, kind string) ([]string, error) {
 	rows, err := s.store.pool.Query(ctx,
 		`SELECT DISTINCT value FROM emby_item_facets WHERE kind = $1`, kind)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var v string
 		if err := rows.Scan(&v); err != nil {
-			return nil
+			return nil, err
 		}
 		if v != "" {
 			out = append(out, v)
 		}
 	}
-	if rows.Err() != nil {
-		return nil
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return out
+	return out, nil
 }
 
 // kindValuesVisible 对齐 facets.kind_values_visible：身份门关＝
