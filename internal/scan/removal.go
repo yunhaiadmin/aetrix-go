@@ -13,6 +13,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -356,7 +357,9 @@ func RemoveMissingItems(ctx context.Context, st *Store, pool *pgxpool.Pool, lib 
 	if cfg.SoftDelete && cfg.SoftDeleteDays > 0 {
 		ids, err := st.PurgeExpiredIDs(ctx, pool, lib.ID, cfg.SoftDeleteDays, 5000)
 		if err == nil && len(ids) > 0 {
-			_ = PurgeItemsWithMediainfo(ctx, st, pool, ids)
+			if err := PurgeItemsWithMediainfo(ctx, st, pool, ids); err != nil {
+				slog.Default().Warn("purge expired items failed", "count", len(ids), "error", err)
+			}
 		}
 	}
 	_ = snap

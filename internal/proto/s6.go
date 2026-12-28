@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -280,6 +281,51 @@ func (s *Server) loadBlacklistRules(ctx context.Context) []blacklistRule {
 		return []blacklistRule{}
 	}
 	return coerceBlacklistRules(parsed)
+}
+
+// 黑名单规则缓存：proto 层全请求执法（见 blacklistGate）后每
+// 请求读配置行太贵，60 秒 TTL 进程内缓存；配置改动最迟 60 秒
+// 生效（登录路径 issueToken 仍直读最新规则）。
+var blacklistRulesCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	rules []blacklistRule
+}
+
+func (s *Server) cachedBlacklistRules(ctx context.Context) []blacklistRule {
+	blacklistRulesCache.mu.Lock()
+	if blacklistRulesCache.rules != nil && time.Since(blacklistRulesCache.at) < 60*time.Second {
+		rules := blacklistRulesCache.rules
+		blacklistRulesCache.mu.Unlock()
+		return rules
+	}
+	blacklistRulesCache.mu.Unlock()
+	rules := s.loadBlacklistRules(ctx)
+	blacklistRulesCache.mu.Lock()
+	blacklistRulesCache.at = time.Now()
+	blacklistRulesCache.rules = rules
+	blacklistRulesCache.mu.Unlock()
+	return rules
+}
+
+// blacklistGate 是 proto 层黑名单执法：命中规则的客户端一律
+// 403（PlayerBlacklisted），不进鉴权。旧口径只在登录签发时拦，
+// 已封禁客户端（ai-player）拿存量/失效令牌无限重试，72h 打出
+// 3749 个 401 淹没 proto WARN；403 明确告知停用、客户端不再走
+// 重新登录重试环。选 403 而非吊销存量令牌：吊销只会制造更多
+// 401 重试，且误伤同账号其他设备。shared 未装配（极简测试
+// Server）时放行，与 loadBlacklistRules 的 fail-open 口径一致。
+func (s *Server) blacklistGate(w http.ResponseWriter, r *http.Request) bool {
+	if s.shared == nil {
+		return false
+	}
+	rule := matchBlacklist(s.cachedBlacklistRules(r.Context()),
+		clientNameFromRequest(r), r.Header.Get("User-Agent"))
+	if rule == nil {
+		return false
+	}
+	writeErrorMessage(w, http.StatusForbidden, "PlayerBlacklisted", blacklistBlockMessage)
+	return true
 }
 
 // matchBlacklist 对齐 player_blacklist.match_blacklist：haystacks

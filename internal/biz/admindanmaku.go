@@ -1554,6 +1554,36 @@ func (s *Server) hDanmuPublicServe(w http.ResponseWriter, r *http.Request, param
 	writeXML(s.renderItemDanmakuXML(ctx, item, row.userID))
 }
 
+// hDanmuV2Empty 是弹弹play api/v2 兼容后缀的停服回空：第三方
+// 客户端把下发地址当弹弹play API 基址拼 api/v2/search/anime、
+// api/v2/comment/{id}、api/v2/match 等路径。第三方口已停服
+// （2026-12-18 定版，用户自填外部弹幕源），按各端点形状回
+// 200 空结果，客户端判无弹幕正常结束，不再 404 重试。token
+// 无效仍 404（与 hDanmuPublicServe 同口径，不泄露有效性差异
+// 之外的信息）。
+func (s *Server) hDanmuV2Empty(w http.ResponseWriter, r *http.Request, params map[string]string) {
+	if s.danmuFindTokenRow(r.Context(), params["token"]) == nil {
+		writeDetail(w, http.StatusNotFound, "弹幕 Token 不存在或已失效")
+		return
+	}
+	rest := params["rest"]
+	out := newPyObj()
+	switch {
+	case rest == "search/anime" || strings.HasPrefix(rest, "search/"):
+		out.Set("hasMore", false)
+		out.Set("animes", []any{})
+	case strings.HasPrefix(rest, "comment/"):
+		out.Set("count", int64(0))
+		out.Set("comments", []any{})
+	case rest == "match":
+		out.Set("isMatched", false)
+		out.Set("matches", []any{})
+	default:
+		out.Set("success", true)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // ---- danmu 管理面 ----
 
 func (s *Server) danmuConfigPayload(ctx context.Context) *PyObj {

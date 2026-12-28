@@ -49,6 +49,10 @@ func (s *Server) clientIP(r *http.Request) string {
 		direct = host
 	}
 	if s.isTrustedPeer(direct) {
+		// 与 webauth.ClientIP 同口径：X-Real-IP 每跳覆盖重写，先采信。
+		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(ip) != nil {
+			return ip
+		}
 		for _, part := range strings.Split(r.Header.Get("X-Forwarded-For"), ",") {
 			ip := strings.TrimSpace(part)
 			if net.ParseIP(ip) != nil {

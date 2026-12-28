@@ -212,6 +212,12 @@ func (s *Server) handleEmptyItems(w http.ResponseWriter, r *http.Request, _ map[
 	writeJSON(w, http.StatusOK, newEmptyItems())
 }
 
+// handleAdditionalParts 回空数组：本站无多段拼片（AdditionalParts）
+// 概念，客户端探测该端点时回 [] 而非 404，避免误判条目损坏/重试。
+func (s *Server) handleAdditionalParts(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	writeJSON(w, http.StatusOK, []any{})
+}
+
 // logoFallbackPNG 是 compat.branding_logo 的 1x1 透明 PNG 兜底
 // （与 Python 的 _LOGO_FALLBACK_PNG_B64 逐字节一致）。
 var logoFallbackPNG, _ = base64.StdEncoding.DecodeString(
