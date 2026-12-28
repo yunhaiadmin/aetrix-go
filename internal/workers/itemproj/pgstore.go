@@ -2,13 +2,85 @@ package itemproj
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
+
+// episodeCandidatePredicate 是剧集排序投影候选部分索引的谓词，与
+// rebuildEpisodes 候选 SELECT 的 WHERE 条件逐字一致：planner 只有
+// 能证明查询 WHERE 蕴含索引 WHERE 时才会选中部分索引，表达式写法
+// 与大小写必须一致（两处共用本常量防漂移）。
+const episodeCandidatePredicate = `item_type = 'episode'
+			  AND merged_into_id IS NULL AND is_hidden = FALSE
+			  AND deleted_at IS NULL AND is_announced IS NOT TRUE`
+
+// episodeCandidateIndexDDL 是剧集排序投影候选的部分索引（只收
+// 未合并/未隐藏/未软删/非未播出占位行的 episode），按
+// (library_id, id) 顺序覆盖逐库候选扫描，线上约 41.8 万行
+// emby_items 里大量已合并副本/占位行不再进索引。存档见
+// deploy/migrations/20261229_item_episode_proj_cand_index.sql，
+// 两处须同步。
+const episodeCandidateIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_episode_proj_cand
+  ON emby_items (library_id, id)
+  WHERE ` + episodeCandidatePredicate
+
+// EnsureIndexes 幂等建 item_sort_projection 的剧集候选部分索引
+// （工人启动时调用一次；dbx.EnsureIndex 预检 + CONCURRENTLY，索引
+// 已存在且 valid 时不执行 DDL；失败由调用方只记日志、不挡启动）。
+func EnsureIndexes(ctx context.Context, q dbx.Querier) error {
+	_, err := dbx.EnsureIndex(ctx, q, "idx_item_episode_proj_cand", episodeCandidateIndexDDL)
+	return err
+}
+
+// sourceFingerprintSQL 是轻量变更探针：一次查询取 emby_items 与
+// emby_libraries 两张源表的累计写计数（pg_stat_all_tables 的
+// n_tup_ins+n_tup_upd+n_tup_del）与库级统计重置时刻。只读系统视图，
+// 不取表锁、不扫源表；任一张表不可见（不存在或统计列被权限隐藏）
+// 时对应列返回 NULL，由 ChangeFingerprint 报错、调用方回落整轮重建。
+const sourceFingerprintSQL = `
+SELECT (SELECT COALESCE(EXTRACT(EPOCH FROM stats_reset)::text, '')
+          FROM pg_stat_database WHERE datname = current_database()),
+       (SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text
+          FROM pg_stat_all_tables WHERE relid = to_regclass('emby_items')),
+       (SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text
+          FROM pg_stat_all_tables WHERE relid = to_regclass('emby_libraries'))`
+
+// ChangeFingerprint 实现 Store.ChangeFingerprint：轻量读取源表写
+// 计数指纹。任一源表统计不可得时返回错误（调用方按「疑似有变」
+// 处理回落整轮重建，宁可多跑不漏刷）。
+func (s *PgStore) ChangeFingerprint(ctx context.Context) (string, error) {
+	var reset, itemOps, libOps *string
+	if err := s.pool.QueryRow(ctx, sourceFingerprintSQL).Scan(&reset, &itemOps, &libOps); err != nil {
+		return "", err
+	}
+	if reset == nil || itemOps == nil || libOps == nil {
+		return "", fmt.Errorf("pg_stat_all_tables unavailable for item_sort_projection source tables")
+	}
+	return *reset + ":" + *itemOps + ":" + *libOps, nil
+}
+
+// TouchFreshness 实现 Store.TouchFreshness：无变更空转轮只把两套
+// 投影状态行（每库 1 行）的 computed_at 推到当前时刻，不扫源表、
+// 不重写投影行。readapi 与 biz 的新鲜度门（ITEM_SORT_PROJECTION_
+// MAX_STALE_SEC）因此照常通过。状态表尚未建立或写入失败时返回
+// 错误，由 Runner 回落整轮重建。
+func (s *PgStore) TouchFreshness(ctx context.Context) error {
+	now := time.Now()
+	if _, err := s.pool.Exec(ctx, `UPDATE emby_episode_projection_state SET computed_at = $1`, now); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE emby_movie_series_projection_state SET computed_at = $1`, now); err != nil {
+		return err
+	}
+	return nil
+}
 
 // PgStore 是 Store 的 PG 实现：增量重建一事务。
 type PgStore struct {
@@ -248,9 +320,7 @@ func (s *PgStore) rebuildEpisodes(ctx context.Context, tx pgx.Tx, libIDs []int64
 			       (overview IS NOT NULL AND overview ~ '\S') AS has_overview,
 			       COALESCE(has_identity, FALSE)
 			FROM emby_items
-			WHERE library_id = $1 AND item_type = 'episode'
-			  AND merged_into_id IS NULL AND is_hidden = FALSE
-			  AND deleted_at IS NULL AND is_announced IS NOT TRUE
+			WHERE library_id = $1 AND `+episodeCandidatePredicate+`
 			ORDER BY id ASC`, libID)
 		if err != nil {
 			return 0, 0, err

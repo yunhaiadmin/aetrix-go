@@ -10,11 +10,31 @@ type fakeStore struct {
 	stats Stats
 	err   error
 	calls int
+
+	fingerprint    string
+	fingerprintErr error
+	fpCalls        int
+
+	touchErr   error
+	touchCalls int
 }
 
 func (f *fakeStore) Rebuild(ctx context.Context, shelfGate bool) (Stats, error) {
 	f.calls++
 	return f.stats, f.err
+}
+
+func (f *fakeStore) ChangeFingerprint(ctx context.Context) (string, error) {
+	f.fpCalls++
+	if f.fingerprintErr != nil {
+		return "", f.fingerprintErr
+	}
+	return f.fingerprint, nil
+}
+
+func (f *fakeStore) TouchFreshness(ctx context.Context) error {
+	f.touchCalls++
+	return f.touchErr
 }
 
 func TestRunnerDisabled(t *testing.T) {
@@ -24,8 +44,8 @@ func TestRunnerDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Libraries != 0 || s.calls != 0 {
-		t.Fatalf("disabled should not rebuild: %+v calls=%d", res, s.calls)
+	if res.Libraries != 0 || s.calls != 0 || s.fpCalls != 0 {
+		t.Fatalf("disabled should not probe/rebuild: %+v calls=%d fpCalls=%d", res, s.calls, s.fpCalls)
 	}
 }
 

@@ -330,6 +330,11 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
+		// 列表投影 MIN(date_added) 部分索引（幂等；预检到已存在时不
+		// 执行 DDL；失败只记日志、不挡启动）。
+		if err := listprojection.EnsureIndexes(ctx, pool); err != nil {
+			log.Warn("worker list_projection index ensure failed", "error", err)
+		}
 		lcfg := listprojection.ConfigFromEnv(cfg)
 		sup.Register(listprojection.New(
 			lcfg,
@@ -345,6 +350,11 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
+		// 剧集排序投影候选部分索引（幂等；预检到已存在时不执行 DDL；
+		// 失败只记日志、不挡启动）。
+		if err := itemproj.EnsureIndexes(ctx, pool); err != nil {
+			log.Warn("worker item_sort_projection index ensure failed", "error", err)
+		}
 		sup.Register(itemproj.New(
 			itemproj.ConfigFromEnv(cfg),
 			itemproj.NewPgStore(pool),

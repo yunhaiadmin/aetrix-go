@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,13 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
+
+// idleForceRefreshWindow 是无变更空转跳过的兜底强制重刷窗口：即使
+// 源表写计数指纹与基线相同，距上次成功重建满这么久也强制整库
+// 重建。用于兜住 pg_stat 探针反映不到的变化（TRUNCATE 不计入
+// n_tup_del、封面文件 mtime 变化等目录外改动、统计重置等异常）；
+// 正常 DB 写入由指纹逐轮探测。
+const idleForceRefreshWindow = 30 * time.Minute
 
 // Config 是本工人的全部旋钮，键名与 Python env 逐字对齐。
 type Config struct {
@@ -66,6 +74,13 @@ type Store interface {
 	// Rebuild 整库重建一次（build_staging → switch_to_staging，
 	// 一事务；失败回滚、live 原样保留）。
 	Rebuild(ctx context.Context) (Stats, error)
+	// ChangeFingerprint 返回源表（emby_items / emby_libraries）的
+	// 轻量变更指纹（pg_stat_all_tables 累计写计数＋统计重置时刻）。
+	// 只读系统视图，不取表锁、不扫源表。
+	ChangeFingerprint(ctx context.Context) (string, error)
+	// TouchFreshness 在无变更空转轮只推进 live 投影行的 computed_at，
+	// 不扫源表、不重写投影内容，保持新鲜度检查通过。
+	TouchFreshness(ctx context.Context) error
 }
 
 // FailureSnapshot 是当前连续失败态（运维/测试观察口；进程内计数，重启清零）。
@@ -86,6 +101,12 @@ type Runner struct {
 	failMu   atomic.Int64
 	lastErr  atomic.Value // string
 	lastFail atomic.Value // time.Time
+
+	mu              sync.Mutex
+	hasBaseline     bool
+	lastFingerprint string
+	lastRebuild     time.Time
+	now             func() time.Time // 测试注入时钟；nil = time.Now
 }
 
 // New 建工人。
@@ -99,6 +120,7 @@ func New(cfg Config, store Store, log *slog.Logger) *Runner {
 		imageDir: cfg.ImageDir,
 		log:      log.With("runner", "list_projection"),
 		counters: workers.NewCounters(),
+		now:      time.Now,
 	}
 }
 
@@ -144,11 +166,32 @@ func (r *Runner) Run(ctx context.Context) error {
 }
 
 // RunBatch 跑一轮重建；失败只记日志、不抛（与 Python refresh_now 同口径）。
+//
+// 每轮先读一次轻量源表写计数指纹（pg_stat_all_tables，不扫表）：
+// 指纹与上次成功重建前的基线相同且未超过兜底窗口时，跳过整库
+// 重建，只把 live 投影行 computed_at 推到当前时刻（新鲜度照常
+// 通过）。探针失败按「疑似有变」回落整库重建。
 func (r *Runner) RunBatch(ctx context.Context) (Stats, error) {
 	var res Stats
 	r.counters.Inc("rounds")
 	if !r.cfg.Enabled {
 		return res, nil
+	}
+	fp, probeErr := r.store.ChangeFingerprint(ctx)
+	if probeErr != nil {
+		r.log.Warn("list projection change probe failed; rebuilding", "error", probeErr)
+	}
+	if probeErr == nil && r.canSkipIdle(fp) {
+		if err := r.store.TouchFreshness(ctx); err == nil {
+			r.counters.Inc("rounds_skipped")
+			r.log.Debug("list projection unchanged; rebuild skipped")
+			// 空转轮 touch 成功说明库与投影状态都正常，连续失败计数归零。
+			r.failMu.Store(0)
+			r.lastErr.Store("")
+			return res, nil
+		} else {
+			r.log.Warn("list projection freshness touch failed; rebuilding", "error", err)
+		}
 	}
 	stats, err := r.store.Rebuild(ctx)
 	if err != nil {
@@ -167,6 +210,7 @@ func (r *Runner) RunBatch(ctx context.Context) (Stats, error) {
 		}
 		return res, nil
 	}
+	r.recordRebuild(fp, probeErr == nil)
 	r.failMu.Store(0)
 	r.lastErr.Store("")
 	r.counters.Add("libraries", int64(stats.Libraries))
@@ -175,4 +219,39 @@ func (r *Runner) RunBatch(ctx context.Context) (Stats, error) {
 	r.log.Info("list projection round",
 		"libraries", stats.Libraries, "updated", stats.Updated, "deleted", stats.Deleted)
 	return stats, nil
+}
+
+func (r *Runner) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// canSkipIdle 判断本轮能否跳过整库重建：探针成功、存在上次成功
+// 重建记下的基线、指纹与基线相同、且距上次成功重建未满兜底窗口。
+// 首次运行／进程重启（无基线）、指纹变化、探针失败、超过兜底
+// 窗口一律整库重建。
+func (r *Runner) canSkipIdle(fp string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.hasBaseline || fp != r.lastFingerprint {
+		return false
+	}
+	return r.clock().Sub(r.lastRebuild) < idleForceRefreshWindow
+}
+
+// recordRebuild 在整库重建成功后推进基线与时刻。指纹是重建开始前
+// 读到的快照：重建期间发生的新写入会让下一轮指纹偏离基线，必然
+// 触发重建，不会漏刷。探针失败时清掉基线，探针恢复后先补一轮重建。
+func (r *Runner) recordRebuild(fp string, probeOK bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !probeOK {
+		r.hasBaseline = false
+		return
+	}
+	r.hasBaseline = true
+	r.lastFingerprint = fp
+	r.lastRebuild = r.clock()
 }
