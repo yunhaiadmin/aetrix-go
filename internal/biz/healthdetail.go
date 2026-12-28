@@ -45,29 +45,41 @@ func (s *Server) handleHealthDetailed(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 
-	status := "healthy"
+	// 单一口径（2026-12-28 生产证据修）：services 与 status 只认
+	// agg 这一份快照。旧实现详细体又现 ping 一遍 DB/Redis 与
+	// 60 秒缓存的 agg 按严重度合并——瞬时抖动在两套口径间竞态，
+	// 出现 agg healthy 而 detailed degraded（或反之）的假
+	// degraded，管理端与探针看到互相矛盾的状态。
 	services := newPyObj()
-	// 数据库（失败赋值 unhealthy 无条件，对齐 Python 顺序与覆盖法）
+	issueMsg := func(key string) string {
+		for _, iss := range agg.Issues {
+			if k, _ := iss.Vals["key"].(string); k == key {
+				msg, _ := iss.Vals["message"].(string)
+				return msg
+			}
+		}
+		return ""
+	}
 	dbObj := newPyObj()
-	if err := s.dbPing1(ctx); err != nil {
+	if v, _ := agg.Metrics.Vals["database"].(string); v == "error" {
 		dbObj.Set("status", "unhealthy")
-		dbObj.Set("error", err.Error())
-		status = "unhealthy"
+		if msg := issueMsg("database"); msg != "" {
+			dbObj.Set("error", msg)
+		}
 	} else {
 		dbObj.Set("status", "healthy")
 	}
 	services.Set("database", dbObj)
-	// Redis（失败赋值 degraded 无条件——Python 原样：即便数据库已
-	// 把状态打成 unhealthy，本段也会先覆盖成 degraded，随后由聚合
-	// 状态按严重度取大者合并回来）
 	redisObj := newPyObj()
-	if rc := healthRedisClient(); rc == nil {
-		redisObj.Set("status", "disabled")
-	} else if _, err := rc.do("PING"); err != nil {
+	switch v, _ := agg.Metrics.Vals["redis"].(string); v {
+	case "error":
 		redisObj.Set("status", "unhealthy")
-		redisObj.Set("error", err.Error())
-		status = "degraded"
-	} else {
+		if msg := issueMsg("redis"); msg != "" {
+			redisObj.Set("error", msg)
+		}
+	case "not_configured":
+		redisObj.Set("status", "disabled")
+	default:
 		redisObj.Set("status", "healthy")
 	}
 	services.Set("redis", redisObj)
@@ -78,16 +90,12 @@ func (s *Server) handleHealthDetailed(w http.ResponseWriter, r *http.Request, _ 
 	services.Set("websocket", wsObj)
 
 	body := newPyObj()
-	body.Set("status", status)
+	body.Set("status", agg.Status)
 	body.Set("timestamp", pyISO(nowNaive()))
 	body.Set("services", services)
 	body.Set("level", agg.Level)
 	body.Set("issues", agg.Issues)
 	body.Set("metrics", agg.Metrics)
-	order := map[string]int{"healthy": 0, "degraded": 1, "unhealthy": 2}
-	if order[agg.Status] > order[status] {
-		body.Set("status", agg.Status)
-	}
 	writeJSON(w, http.StatusOK, body)
 }
 
