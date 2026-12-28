@@ -3,40 +3,79 @@ package readapi
 import (
 	"context"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 )
 
 // errSeriesKeyMissing 是 playedSiblings 在系列行缺失时返回的哨兵
 // 错误：组无法确定，调用方 fail-closed 回落原分支。
 var errSeriesKeyMissing = errors.New("readapi: series key missing")
 
-// playedHeadHits 是已播段头快路径的接管计数（可观测性：快路径
+// playedHeadHits 是 DatePlayed 头部快路径的接管计数（可观测性：快路径
 // 是否真的在触发形态下接管，而非静默回落原分支）。
 var playedHeadHits atomic.Int64
 
+// playedHeadMisses 是门控命中（形态可接管）但快路径仍回落原分支的次数；
+// 与 playedHeadHits 一起构成命中率 hits/(hits+misses)。
+var playedHeadMisses atomic.Int64
+
 // playedHeadHitsForTests 供测试读接管计数；resetPlayedHeadHitsForTests
 // 供测试清零（与 httpx.resetTimingForTests 同口径的测试钩子）。
-func playedHeadHitsForTests() int64 { return playedHeadHits.Load() }
-func resetPlayedHeadHitsForTests()  { playedHeadHits.Store(0) }
+func playedHeadHitsForTests() int64   { return playedHeadHits.Load() }
+func playedHeadMissesForTests() int64 { return playedHeadMisses.Load() }
+func resetPlayedHeadHitsForTests() {
+	playedHeadHits.Store(0)
+	playedHeadMisses.Store(0)
+}
 
-// 本文件是 L-078 的已播段头快路径：全库 DatePlayed 降序、无
+// 本文件是 L-078 的 DatePlayed 头部快路径：全库 DatePlayed 单键、无
 // ParentId、无 IncludeItemTypes（MediaTypes=Video 后端未解析，
-// 候选集为全部类型）形态下，原分支对 35 万行候选全量排序＋全取
-// 再 Go 侧去重（生产指纹 130 次调用均值 3.8s、最大 7.7s；
-// scratch 复现：work_mem 16MB 下外排 1.6–1.8s）。
+// 候选集为全部类型）或 IncludeItemTypes 只含 movie/episode
+// （where 已带 i.item_type = ANY(...) 约束）形态下，原分支对 35 万行
+// 候选全量排序＋全取再 Go 侧去重（生产指纹 130 次调用均值 3.8s、
+// 最大 7.7s；scratch 复现：work_mem 16MB 下外排 1.6–1.8s）。
 //
-// 快路径只接管“请求页落在已播段内（含恰贴满且段外确有主记录）”的情形：已播段由 UMD 小表
-// （生产全表 372 行、单用户 ≤72 行）驱动，约 0.3ms；页一旦触及
-// 未播段、或任一环节不可用（查询失败、同组关系无法确定、已播行
-// 过多），一律回落原分支，结果逐字不变。总数口径：
-// EnableTotalRecordCount 关时总数 = 本页条数、HasMore 在接管时恒 true（段内有余、或恰贴满时已证段外有主记录）。
+// live 排序口径为 (u.last_played_at IS NULL) ASC, u.last_played_at
+// {DESC|ASC}, i.id ASC：有 last_played_at（非 NULL）的“已播段 P”在前，
+// 其余“未播段 U”在后按 i.id 升序。去重对全候选按此序做，输出=各
+// 组主记录按自己在排序中的位置出现。
 //
-// 去重等价性：已播段的去重与 live 原分支共用 dedupPrimaryIDs，
-// 同组行（含非主副本）由 playedSiblings 按与 dedupKeepIDs 逐字
-// 同口径的组键取回——非主副本播过不提升该组（主记录未播则该组
-// 落未播段），与第三步投影注释的 live 语义一致。
+// 快路径按段拆开、逐段等价复现：
+//   - 已播段 P：UMD 小表驱动（生产全表 372 行、单用户 ≤72 行）取行，
+//     同组候选行由 playedSiblings 取回，并集交 dedupPrimaryIDs（与 live
+//     同一实现）选主；页严格落在 P 内或恰贴满（EXISTS 证段外有候选）
+//     时直接返回。
+//   - 未播段 U：按主键索引 i.id 升序分批取候选，逐行只在首次遇到该
+//     组键时用 playedSiblings 取全组候选、按与 dedupKeepIDs 同口径选主，
+//     只输出“自己是组主记录”的行；取满 start+limit(+1) 即停。零已播
+//     （P 空、全库都是 U）与 Filters=IsUnplayed（P= played=false 且
+//     last_played_at 非空的行；U 为其余满足未播条件的行）都走这套。
+//
+// 任一环节不可用（查询失败、同组关系无法确定、扫描/组数超预算、已播行
+// 过多）一律回落原分支，结果逐字不变。总数口径：EnableTotalRecordCount
+// 关时总数 = 本页条数，HasMore 由 P/U 是否还有下一条主记录决定。
+//
+// 去重等价性：已播段直接复用 dedupPrimaryIDs；未播段每组的候选成员
+// 由 playedSiblings 按与 dedupGroups 逐字同口径的组键（movie/series
+// tmdb 优先否则归一化名＋年；episode 系列键＋季＋集）取回，选主复用
+// dedup.SelectWinner / fillWinnerInputs（含 N4-3 关库门控：merge_same
+// 关的库内每行各自保留，与 dedupPrimaryIDs 后缀一致）。非主副本播过
+// 不提升该组——主记录未播则该组落未播段。
+const (
+	// playedHeadMaxRows：单用户 UMD 已播行超过此数视为数据形态异常，回落。
+	playedHeadMaxRows = 500
+	// unplayedHeadBatch：未播段按 id 升序扫描的单批候选行数。
+	unplayedHeadBatch = 128
+	// unplayedHeadScanBudget / unplayedHeadGroupBudget：未播段快取
+	// 的扫描行数/组解析上限（典型 Limit=1 只需 1–2 行、1 组；超出
+	// 说明翻页很深或数据异常，回落原分支保结果一致）。
+	unplayedHeadScanBudget  = 4000
+	unplayedHeadGroupBudget = 256
+)
 
 // playedGroupKey 返回候选行在 live 去重中的组键（与 dedupKeepIDs
 // 逐字同口径），ok=false 表示该行不参与分组（单件组，无需找同组）
@@ -255,118 +294,353 @@ func (s *Server) siblingSeriesIDs(ctx context.Context, libID *int64, tmdb, name 
 	return out, nil
 }
 
-// playedDatePlayedHead 取全库 DatePlayed 降序形态中已播段去重后的
-// 主记录 id（按 last_played_at DESC, item_id ASC），再按
-// [start, start+limit) 切页。仅当页落在已播段内（len(played) > start+limit，或恰相等且
-// EXISTS 证段外有主记录，此时 HasMore 恒 true）时返回
-// ok=true；其余情形（无已播、页跨段/落未播段、已播行超过上限、
-// 任一查询失败、同组关系无法确定）一律 ok=false，由调用方走原分支。
+// playedDatePlayedHead 是旧调用口径的薄包装（测试用）：等价于
+// datePlayedFastPage(desc=true, isUnplayed=false) 的 (pageIDs, ok)。
 func (s *Server) playedDatePlayedHead(ctx context.Context, user *User,
 	where string, whereArgs []any, start, limit int) (pageIDs []int64, ok bool) {
+	ids, _, ok := s.datePlayedFastPage(ctx, user, where, whereArgs, start, limit, true, false)
+	return ids, ok
+}
+
+// datePlayedFastPage 是 DatePlayed 单键全库列表的快路径一页：
+//   - baseWhere 只含 emby_items i 上的条件（占位符 $1..$n 与 whereArgs
+//     前 n 个参数一一对应），不含 UMD 过滤条件（调用方在追加用户态
+//     过滤前捕获）；
+//   - desc=SortOrder 为 Descending（false=Ascending）；
+//   - isUnplayed=Filters=IsUnplayed（或 IsUnplayed=true）形态：候选
+//     须满足 UMD 无效/played 非 true，且已播段 P 只含 played 非 true
+//     的行。
+//
+// 返回 (pageIDs, hasMore, ok)；ok=false 时调用方回落原分支。
+func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
+	baseWhere string, whereArgs []any, start, limit int, desc, isUnplayed bool) (pageIDs []int64, hasMore bool, ok bool) {
 	if user == nil || start < 0 || limit <= 0 {
-		return nil, false
+		return nil, false, false
 	}
-	// 只带 where 实际引用的参数（见 maxWherePlaceholder）。
-	n := maxWherePlaceholder(where)
+	// 只带 baseWhere 实际引用的参数（见 maxWherePlaceholder）。
+	n := maxWherePlaceholder(baseWhere)
 	if n > len(whereArgs) {
-		return nil, false
+		return nil, false, false
 	}
-	baseArgs := whereArgs[:n]
-	// 1. 已播候选行：UMD 小表驱动，按 last_played_at 降序。
-	a := &sibArgs{args: append([]any(nil), baseArgs...)}
-	userPh := a.ph(user.ID)
-	played, err := s.store.queryCandRows(ctx,
-		`SELECT `+candColsAliased("i")+` FROM emby_items i`+
-			` JOIN emby_user_media_data u ON u.item_id = i.id AND u.user_id = `+userPh+
-			` WHERE u.last_played_at IS NOT NULL AND `+where+
-			` ORDER BY u.last_played_at DESC, i.id ASC`,
-		a.args...)
+	baseArgs := append([]any(nil), whereArgs[:n]...)
+
+	// 候选口径（兄弟回取用）：isUnplayed 时附加“不存在该用户 played=true
+	// 的 UMD 行”（等价于 live LEFT JOIN 后 (u.played = false OR u.played
+	// IS NULL)，依赖 UMD(user_id,item_id) 唯一的现行表约定）。
+	candWhere := baseWhere
+	candArgs := baseArgs
+	if isUnplayed {
+		a := &sibArgs{args: append([]any(nil), baseArgs...)}
+		uidPh := a.ph(user.ID)
+		candWhere = baseWhere + " AND NOT EXISTS (SELECT 1 FROM emby_user_media_data up" +
+			" WHERE up.user_id = " + uidPh + " AND up.item_id = i.id AND up.played = true)"
+		candArgs = a.args
+	}
+
+	// 1. 已播段 P：UMD 小表驱动（last_played_at 非 NULL），按 live 同序。
+	pa := &sibArgs{args: append([]any(nil), baseArgs...)}
+	userPh := pa.ph(user.ID)
+	pSQL := `SELECT ` + candColsAliased("i") + ` FROM emby_items i` +
+		` JOIN emby_user_media_data u ON u.item_id = i.id AND u.user_id = ` + userPh +
+		` WHERE u.last_played_at IS NOT NULL AND ` + baseWhere
+	if isUnplayed {
+		pSQL += ` AND (u.played = false OR u.played IS NULL)`
+	}
+	if desc {
+		pSQL += ` ORDER BY u.last_played_at DESC, i.id ASC`
+	} else {
+		pSQL += ` ORDER BY u.last_played_at ASC, i.id ASC`
+	}
+	played, err := s.store.queryCandRows(ctx, pSQL, pa.args...)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	// 生产单用户 UMD 行 ≤72；超过上限说明数据形态异常，回落原分支。
-	if len(played) == 0 || len(played) > 500 {
-		return nil, false
+	if len(played) > playedHeadMaxRows {
+		return nil, false, false
 	}
-	// 2. 系列键表；任一已播剧集的系列行缺失 → 组无法确定，回落。
-	needSeries := map[int64]bool{}
-	for _, r := range played {
-		if r.ItemType == "episode" && r.SeriesID != nil {
-			needSeries[*r.SeriesID] = true
-		}
-	}
-	skm, err := s.seriesKeyMap(ctx, needSeries)
-	if err != nil {
-		return nil, false
-	}
-	for _, r := range played {
-		if r.ItemType == "episode" && r.SeriesID != nil {
-			if _, ok := skm[*r.SeriesID]; !ok {
-				return nil, false
+
+	var pSeq []int64
+	var unionIDs []int64
+	if len(played) > 0 {
+		// 2. 系列键表；任一已播剧集的系列行缺失 → 组无法确定，回落。
+		needSeries := map[int64]bool{}
+		for _, r := range played {
+			if r.ItemType == "episode" && r.SeriesID != nil {
+				needSeries[*r.SeriesID] = true
 			}
 		}
-	}
-	// 3. 逐 distinct 组取同组候选行，与已播行并集后走同一去重。
-	seenGroup := map[string]bool{}
-	union := append([]*candRow(nil), played...)
-	seenID := map[int64]bool{}
-	for _, r := range played {
-		seenID[r.ID] = true
-	}
-	for _, r := range played {
-		key, grouped := playedGroupKey(r, skm)
-		if !grouped || seenGroup[key] {
-			continue
-		}
-		seenGroup[key] = true
-		sibs, err := s.playedSiblings(ctx, r, skm, where, baseArgs)
+		skm, err := s.seriesKeyMap(ctx, needSeries)
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
-		for _, sb := range sibs {
-			if !seenID[sb.ID] {
-				seenID[sb.ID] = true
-				union = append(union, sb)
+		for _, r := range played {
+			if r.ItemType == "episode" && r.SeriesID != nil {
+				if _, ok := skm[*r.SeriesID]; !ok {
+					return nil, false, false
+				}
 			}
 		}
-	}
-	kept, err := s.dedupPrimaryIDs(ctx, union)
-	if err != nil {
-		return nil, false
-	}
-	keptSet := map[int64]bool{}
-	for _, id := range kept {
-		keptSet[id] = true
-	}
-	var playedSeq []int64
-	for _, r := range played {
-		if keptSet[r.ID] {
-			playedSeq = append(playedSeq, r.ID)
+		// 3. 逐 distinct 组取同组候选行，与已播行并集后走同一去重。
+		seenGroup := map[string]bool{}
+		union := append([]*candRow(nil), played...)
+		seenID := map[int64]bool{}
+		for _, r := range played {
+			seenID[r.ID] = true
 		}
-	}
-	if len(playedSeq) < start+limit {
-		return nil, false
-	}
-	if len(playedSeq) == start+limit {
-		// 页恰贴满已播段：HasMore 恒 true 的前提是段外还有主
-		// 记录。旧门控在此一律回落——单已播用户 Limit=1 轮询
-		// （生产用户 63 只有 1 条已播，2026-12-16 晚高峰两条
-		// 2.5–3.0s）正落此格、全库排序。段外任一候选行必属
-		// 已播组之外的组（同组行已全量并入 union），其组主
-		// 记录必在段外，故 EXISTS 一行即证 HasMore；查不到或
-		// 查询失败回落原分支，结果逐字不变。
-		unionIDs := make([]int64, 0, len(union))
+		for _, r := range played {
+			key, grouped := playedGroupKey(r, skm)
+			if !grouped || seenGroup[key] {
+				continue
+			}
+			seenGroup[key] = true
+			sibs, err := s.playedSiblings(ctx, r, skm, candWhere, candArgs)
+			if err != nil {
+				return nil, false, false
+			}
+			for _, sb := range sibs {
+				if !seenID[sb.ID] {
+					seenID[sb.ID] = true
+					union = append(union, sb)
+				}
+			}
+		}
+		kept, err := s.dedupPrimaryIDs(ctx, union)
+		if err != nil {
+			return nil, false, false
+		}
+		keptSet := map[int64]bool{}
+		for _, id := range kept {
+			keptSet[id] = true
+		}
+		for _, r := range played {
+			if keptSet[r.ID] {
+				pSeq = append(pSeq, r.ID)
+			}
+		}
+		unionIDs = make([]int64, 0, len(union))
 		for _, r := range union {
 			unionIDs = append(unionIDs, r.ID)
 		}
-		ea := &sibArgs{args: append([]any(nil), baseArgs...)}
-		var more bool
-		if err := s.store.pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM emby_items i WHERE `+where+
-				` AND i.id <> ALL(`+ea.ph(unionIDs)+`))`,
-			ea.args...).Scan(&more); err != nil || !more {
-			return nil, false
+	}
+
+	Lp := len(pSeq)
+	if start < Lp {
+		pEnd := start + limit
+		if pEnd < Lp {
+			return pSeq[start:pEnd], true, true
+		}
+		if pEnd == Lp {
+			// 页恰贴满已播段：HasMore 恒 true 的前提是段外还有主
+			// 记录。段外任一候选行必属已播组之外的组（同组行已全量
+			// 并入 union），其组主记录必在段外，故 EXISTS 一行即证
+			// HasMore；查不到或查询失败回落原分支，结果逐字不变。
+			ea := &sibArgs{args: append([]any(nil), candArgs...)}
+			var more bool
+			if err := s.store.pool.QueryRow(ctx,
+				`SELECT EXISTS(SELECT 1 FROM emby_items i WHERE `+candWhere+
+					` AND i.id <> ALL(`+ea.ph(unionIDs)+`))`,
+				ea.args...).Scan(&more); err != nil || !more {
+				return nil, false, false
+			}
+			return pSeq[start:pEnd], true, true
+		}
+		// 跨段页：P 剩余 + U 段从 0 起。
+		pPart := pSeq[start:Lp]
+		uNeed := limit - len(pPart)
+		uPage, uMore, ok := s.unplayedDatePlayedPage(ctx, candWhere, candArgs, user.ID, 0, uNeed)
+		if !ok {
+			return nil, false, false
+		}
+		out := make([]int64, 0, len(pPart)+len(uPage))
+		out = append(out, pPart...)
+		out = append(out, uPage...)
+		return out, uMore, true
+	}
+	// 整页落在未播段 U（含零已播：Lp=0）。
+	uPage, uMore, ok := s.unplayedDatePlayedPage(ctx, candWhere, candArgs, user.ID, start-Lp, limit)
+	if !ok {
+		return nil, false, false
+	}
+	return uPage, uMore, true
+}
+
+// unplayedDatePlayedPage 在未播段 U 中按 i.id 升序快取“组主记录”序列的
+// [start, start+limit) 页：分批按主键索引取候选，逐行只在首次遇到该
+// 组键时用 playedSiblings 取全组候选按与 dedupKeepIDs 同口径选主；行是
+// 自己组的主记录才计入输出。取满 start+limit+1 条即停（多取 1 条判
+// HasMore）；扫描行/解析组数超预算、查询失败、组关系不确定时 ok=false
+// 由调用方回落原分支。
+func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, candArgs []any,
+	userID int64, start, limit int) (page []int64, hasMore bool, ok bool) {
+	if start < 0 || limit <= 0 {
+		return nil, false, false
+	}
+	target := start + limit + 1
+	resolved := map[string]int64{} // 组键 → 组主记录 id
+	skmCache := map[int64]string{}
+	// 与 dedupPrimaryIDs 同口径的 N4-3 关库门控：merge_same 关的库内每行
+	// 各自主保留（baseWhere 已含 merged_into_id IS NULL）。
+	offLibs, _ := s.dedupOffLibraries(ctx)
+	winners := make([]int64, 0, target)
+	cursor := int64(math.MinInt64)
+	scanned, groupsResolved := 0, 0
+	for len(winners) < target {
+		batch, err := s.fetchUnplayedCandBatch(ctx, candWhere, candArgs, userID, cursor, unplayedHeadBatch)
+		if err != nil {
+			return nil, false, false
+		}
+		if len(batch) == 0 {
+			break
+		}
+		cursor = batch[len(batch)-1].ID
+		scanned += len(batch)
+		if scanned > unplayedHeadScanBudget {
+			return nil, false, false
+		}
+		needSeries := map[int64]bool{}
+		for _, r := range batch {
+			if r.ItemType == "episode" && r.SeriesID != nil {
+				if _, hit := skmCache[*r.SeriesID]; !hit {
+					needSeries[*r.SeriesID] = true
+				}
+			}
+		}
+		if len(needSeries) > 0 {
+			m, err := s.seriesKeyMap(ctx, needSeries)
+			if err != nil {
+				return nil, false, false
+			}
+			for k, v := range m {
+				skmCache[k] = v
+			}
+		}
+		for _, r := range batch {
+			var winner int64
+			if r.LibraryID != nil && offLibs[*r.LibraryID] {
+				winner = r.ID
+			} else {
+				key, grouped, err := unplayedGroupKey(r, skmCache)
+				if err != nil {
+					return nil, false, false
+				}
+				if !grouped {
+					winner = r.ID
+				} else if w, hit := resolved[key]; hit {
+					winner = w
+				} else {
+					groupsResolved++
+					if groupsResolved > unplayedHeadGroupBudget {
+						return nil, false, false
+					}
+					sibs, err := s.playedSiblings(ctx, r, skmCache, candWhere, candArgs)
+					if err != nil {
+						return nil, false, false
+					}
+					// 自身须在组内（组谓词与组键不一致时 fail-closed）。
+					selfIn := false
+					for _, sb := range sibs {
+						if sb.ID == r.ID {
+							selfIn = true
+							break
+						}
+					}
+					if !selfIn {
+						return nil, false, false
+					}
+					w, err := s.groupWinner(ctx, key, sibs)
+					if err != nil {
+						return nil, false, false
+					}
+					resolved[key] = w
+					winner = w
+				}
+			}
+			if r.ID == winner {
+				winners = append(winners, r.ID)
+				if len(winners) >= target {
+					break
+				}
+			}
+		}
+		if len(batch) < unplayedHeadBatch && len(winners) < target {
+			break
 		}
 	}
-	return playedSeq[start : start+limit], true
+	if len(winners) <= start {
+		return nil, false, true
+	}
+	end := start + limit
+	if end > len(winners) {
+		end = len(winners)
+	}
+	return winners[start:end], len(winners) > end, true
+}
+
+// fetchUnplayedCandBatch 按主键索引顺序取未播段下一批候选行：满足
+// candWhere 且不存在该用户 last_played_at 非空的 UMD 行，id > cursor。
+func (s *Server) fetchUnplayedCandBatch(ctx context.Context, candWhere string, candArgs []any,
+	userID int64, cursor int64, batch int) ([]*candRow, error) {
+	a := &sibArgs{args: append([]any(nil), candArgs...)}
+	uidPh := a.ph(userID)
+	curPh := a.ph(cursor)
+	sql := `SELECT ` + candColsAliased("i") + ` FROM emby_items i WHERE ` + candWhere +
+		` AND NOT EXISTS (SELECT 1 FROM emby_user_media_data ul WHERE ul.user_id = ` + uidPh +
+		` AND ul.item_id = i.id AND ul.last_played_at IS NOT NULL)` +
+		` AND i.id > ` + curPh + ` ORDER BY i.id ASC LIMIT ` + strconv.Itoa(batch)
+	return s.store.queryCandRows(ctx, sql, a.args...)
+}
+
+// unplayedGroupKey 返回未播段候选行的去重组键（与 dedupGroups 同
+// 口径）：grouped=false 表示该行自成单件组（主记录即自身）；系列行
+// 缺失返回 errSeriesKeyMissing（组无法确定，调用方 fail-closed）。
+func unplayedGroupKey(r *candRow, skm map[int64]string) (key string, grouped bool, err error) {
+	switch {
+	case r.ItemType == "movie" || r.ItemType == "series":
+		k, ok := dedupKeyFor(r.LibraryID, r.ItemType, r.TmdbID, r.Name, r.ProductionYear)
+		if !ok {
+			return "", false, nil
+		}
+		return k, true, nil
+	case r.ItemType == "episode":
+		skey := "__raw__|0"
+		if r.SeriesID != nil {
+			v, ok := skm[*r.SeriesID]
+			if !ok {
+				return "", false, errSeriesKeyMissing
+			}
+			skey = v
+		}
+		return "episode|" + skey + "|" + strconv.FormatInt(intVal(r.SeasonNumber), 10) +
+			"|" + strconv.FormatInt(intVal(r.EpisodeNumber), 10), true, nil
+	default:
+		return "", false, nil
+	}
+}
+
+// groupWinner 在与 keepFromGroups/dedupPrimaryIDs 同口径下选组主记录：
+// 多成员组先回填 has_poster/has_overview（fillWinnerInputs），再按
+// dedup.SelectWinner（有海报＞有 tmdb＞有简介＞id 小）。
+func (s *Server) groupWinner(ctx context.Context, key string, sibs []*candRow) (int64, error) {
+	if len(sibs) == 1 {
+		return sibs[0].ID, nil
+	}
+	groups := map[string][]*candRow{key: sibs}
+	if err := s.fillWinnerInputs(ctx, groups); err != nil {
+		return 0, err
+	}
+	members := make([]dedup.Member, 0, len(sibs))
+	for _, r := range sibs {
+		members = append(members, dedup.Member{
+			ID:       r.ID,
+			Poster:   r.HasPoster,
+			Tmdb:     strings.TrimSpace(strVal(r.TmdbID)) != "",
+			Overview: r.HasOverview,
+		})
+	}
+	best, ok := dedup.SelectWinner(members)
+	if !ok {
+		return 0, errors.New("readapi: empty dedup group")
+	}
+	return best.ID, nil
 }

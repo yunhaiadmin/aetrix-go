@@ -108,6 +108,21 @@ func (s *Server) renderMetrics() string {
 		counter("aetrix_db_query_errors_total", "累计查询错误数（biz 池）", st.Errors)
 	}
 
+	// readapi DatePlayed 头部快路径统计（readapi 进程计数经 Redis 汇总，
+	// 键 items:list:stats:played_head_{hits,misses}，与 items_cache 探针同源；
+	// Redis 不可用时不输出该组指标）。
+	if rc := svcRedis(); rc != nil {
+		hits := redisItemsStatInt(rc, "played_head_hits")
+		misses := redisItemsStatInt(rc, "played_head_misses")
+		counter("aetrix_readapi_items_dateplayed_head_hits_total", "readapi DatePlayed 快路径接管次数（命中）", hits)
+		counter("aetrix_readapi_items_dateplayed_head_misses_total", "readapi DatePlayed 快路径门控内回落原分支次数", misses)
+		ratio := 0.0
+		if total := hits + misses; total > 0 {
+			ratio = float64(hits) / float64(total)
+		}
+		gauge("aetrix_readapi_items_dateplayed_head_hit_ratio", "readapi DatePlayed 快路径命中率 hits/(hits+misses)（无请求为 0）", ratio)
+	}
+
 	// 告警引擎状态。
 	counter("aetrix_alert_eval_rounds_total", "告警求值轮次", s.alertState.rounds.Load())
 	counter("aetrix_alert_fired_total", "告警触发次数（本进程）", s.alertState.fired.Load())
@@ -123,6 +138,21 @@ func (s *Server) renderMetrics() string {
 	counter("aetrix_go_gc_total", "GC 次数", int64(ms.NumGC))
 
 	return b.String()
+}
+
+// redisItemsStatInt 读 readapi 写到 Redis 的 items:list:stats:* 整数计数
+// （同 admindash 的 items_cache 探针口径）；缺失/非整数/读失败回 0。
+func redisItemsStatInt(rc *redisClient, field string) int64 {
+	v, err := rc.do("GET", "items:list:stats:"+field)
+	if err != nil {
+		return 0
+	}
+	s, ok := v.(string)
+	if !ok {
+		return 0
+	}
+	n, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n
 }
 
 // splitTimingKey 拆 "METHOD path status"（path 内无空格，归一后）。

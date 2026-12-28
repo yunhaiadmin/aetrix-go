@@ -279,9 +279,12 @@ func TestPlayedDatePlayedHeadTakeover(t *testing.T) {
 	if _, _, _ = dpAllTypesQuery(t, s, 1, true, 0, 1, true); playedHeadHitsForTests() != 4 {
 		t.Fatalf("wantTotal query took fast path: hits=%d", playedHeadHitsForTests())
 	}
-	// 无已播用户回落。
-	if _, _, _ = dpAllTypesQuery(t, s, 99, true, 0, 1, false); playedHeadHitsForTests() != 4 {
-		t.Fatalf("no-played query took fast path: hits=%d", playedHeadHitsForTests())
+	// 无已播用户（零已播）：未播段快路径接管（按 item_id 升序），计数 +1。
+	if _, _, _ = dpAllTypesQuery(t, s, 99, true, 0, 1, false); playedHeadHitsForTests() != 5 {
+		t.Fatalf("no-played query should take unplayed-segment fast path: hits=%d", playedHeadHitsForTests())
+	}
+	if playedHeadMissesForTests() != 0 {
+		t.Fatalf("unexpected misses: %d", playedHeadMissesForTests())
 	}
 }
 
@@ -358,13 +361,13 @@ func TestPlayedDatePlayedHeadExplicitTypes(t *testing.T) {
 		t.Fatalf("Movie,Episode 已播段内页未接管快路径: hits=%d", hits)
 	}
 
-	// 未播段页回落原分支，结果与 live 切片逐字一致，不增加接管计数。
+	// 未播段页：未播段快路径接管（按 item_id 升序），结果与 live 切片逐字一致。
 	page, tot, hm = dpTypedQuery(t, s, 1, true, "Movie,Episode", 8, 2, false)
 	if !equalStrs(page, wantME[8:]) || tot != 2 || hm {
 		t.Fatalf("Movie,Episode unplayed page: page %v total %d hasMore %v", page, tot, hm)
 	}
-	if hits := playedHeadHitsForTests(); hits != 2 {
-		t.Fatalf("未播段页不应接管快路径: hits=%d", hits)
+	if hits := playedHeadHitsForTests(); hits != 3 {
+		t.Fatalf("未播段页未接管快路径: hits=%d", hits)
 	}
 
 	// 只要电影：已播主记录 g4001（同组播过的非主副本 4002 不提升），未播 g4003。
@@ -378,7 +381,7 @@ func TestPlayedDatePlayedHeadExplicitTypes(t *testing.T) {
 	if !equalStrs(page, []string{"g4001"}) || tot != 1 || !hm {
 		t.Fatalf("Movie head: page %v total %d hasMore %v", page, tot, hm)
 	}
-	if hits := playedHeadHitsForTests(); hits != 2 {
+	if hits := playedHeadHitsForTests(); hits != 3 {
 		t.Fatalf("Movie 贴满回退形态不应增加接管计数: hits=%d", hits)
 	}
 
@@ -388,7 +391,7 @@ func TestPlayedDatePlayedHeadExplicitTypes(t *testing.T) {
 	if len(page) != 1 || len(liveSeries) == 0 || page[0] != liveSeries[0] {
 		t.Fatalf("Series head %v live %v", page, liveSeries)
 	}
-	if hits := playedHeadHitsForTests(); hits != 2 {
+	if hits := playedHeadHitsForTests(); hits != 3 {
 		t.Fatalf("Series 不应接管快路径: hits=%d", hits)
 	}
 }
@@ -433,8 +436,9 @@ func TestPlayedDatePlayedHeadDirect(t *testing.T) {
 	if _, ok := s.playedDatePlayedHead(ctx, u1, where+` AND i.id = 2011`, nil, 0, 1); ok {
 		t.Fatalf("exact-fill with nothing beyond should fall back")
 	}
-	if _, ok := s.playedDatePlayedHead(ctx, &User{ID: 99, IsStaff: true}, where, nil, 0, 1); ok {
-		t.Fatalf("no-played user should fall back")
+	// 零已播用户：未播段快路径接管，头为最小 id 的组主记录 1001。
+	if ids, ok := s.playedDatePlayedHead(ctx, &User{ID: 99, IsStaff: true}, where, nil, 0, 1); !ok || !equalInt64s(ids, []int64{1001}) {
+		t.Fatalf("no-played user unplayed head: ids %v ok %v", ids, ok)
 	}
 }
 
