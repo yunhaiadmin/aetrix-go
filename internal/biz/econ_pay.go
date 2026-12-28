@@ -371,19 +371,12 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 			"stage", "active_sub_lookup", "error", err)
 		return nil, err
 	}
-	if current != nil && (current.PlanID == nil || *current.PlanID != plan.ID) {
-		if _, err := tx.Exec(ctx,
-			`UPDATE user_subscriptions SET end_date = $2, updated_at = $2 WHERE id = $1`,
-			current.ID, now); err != nil {
-			s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
-				"order_id", order.OrderID, "user_id", order.UserID,
-				"stage", "close_current_sub", "error", err)
-			return nil, err
-		}
-	}
 	// 跨年年卡季：年卡 +60 / 回归 +15 不叠加取高，赠送天数
 	// 并入本次发放并落订单标记。列未建回（ensure 未成功）时
 	// 整段跳过，履约口径与活动前一致。
+	// 回归资格必须在关旧订阅之前判定：换套餐时旧订阅会被关到 now，
+	// 关完再看 max(end_date) 会把「有效期内换购」误判成「刚到期回归」，
+	// 白送 15 天并消耗回归资格（2026-12-28 审查实证）。
 	promoCfgNow := s.promoConfig(ctx, tx)
 	promoBonus, promoSource := int64(0), ""
 	if s.promoColsOK && promoActive(promoCfgNow, now) {
@@ -395,6 +388,16 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 			return nil, perr
 		}
 		promoBonus, promoSource = promoBonusDecision(promoCfgNow, now, grantDays, elig, used)
+	}
+	if current != nil && (current.PlanID == nil || *current.PlanID != plan.ID) {
+		if _, err := tx.Exec(ctx,
+			`UPDATE user_subscriptions SET end_date = $2, updated_at = $2 WHERE id = $1`,
+			current.ID, now); err != nil {
+			s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+				"order_id", order.OrderID, "user_id", order.UserID,
+				"stage", "close_current_sub", "error", err)
+			return nil, err
+		}
 	}
 	sub, err := s.grantSubscription(ctx, tx, order.UserID, plan, grantDays+promoBonus, plan.RealmID)
 	if err != nil {

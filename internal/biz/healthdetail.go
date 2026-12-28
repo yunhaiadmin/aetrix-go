@@ -380,27 +380,93 @@ type healthAgg struct {
 }
 
 var healthAggCache struct {
-	mu     sync.Mutex
-	at     time.Time
-	result *healthAgg
+	mu         sync.Mutex
+	collectMu  sync.Mutex // 串行化真正的 collect（冷启动单飞 + 后台刷新互斥）
+	at         time.Time
+	result     *healthAgg
+	refreshing bool
+}
+
+// healthCollect 是 collectHealth 的可替换接缝（单测注入计数/阻塞实现）。
+var healthCollect = func(s *Server, ctx context.Context) *healthAgg {
+	return s.collectHealth(ctx)
 }
 
 // collectHealthAgg 对齐 main._collect_health：走 collect_cached
 // 短 TTL 缓存（HEALTH_REPORT_TTL_SECONDS，默认 60，<=0 关缓存）；
 // 聚合本身抛错时有旧快照回旧快照、无旧快照回 warn 兜底体
 // （兜底 issue 不带 hint，对齐 Python 兜底构造路径）。
-func (s *Server) collectHealthAgg(ctx context.Context) (agg *healthAgg) {
+//
+// 并发口径（2026-12-28 审查）：TTL 过期瞬间容器探针/管理端/公网
+// 健康检查会并发到达，旧实现每个调用方都同步全量 collect（生产刷新
+// 0.5–1.7s），DB 扫描被成倍放大、探针还要等满一次刷新。改为：
+//   - 有旧快照：过期也先回旧快照，后台单飞刷新
+//     （stale-while-revalidate），刷新失败保留旧快照、下次再试；
+//   - 无快照（冷启动）：collectMu 单飞合并，并发调用共享同一次结果。
+func (s *Server) collectHealthAgg(ctx context.Context) *healthAgg {
 	ttl := envx.Float(os.Getenv("HEALTH_REPORT_TTL_SECONDS"), 60)
-	if ttl > 0 {
-		healthAggCache.mu.Lock()
-		if healthAggCache.result != nil &&
-			time.Since(healthAggCache.at) < time.Duration(ttl*float64(time.Second)) {
-			r := healthAggCache.result
-			healthAggCache.mu.Unlock()
-			return r
-		}
-		healthAggCache.mu.Unlock()
+	if ttl <= 0 {
+		return s.collectAndCacheHealth(ctx, ttl)
 	}
+	healthAggCache.mu.Lock()
+	if healthAggCache.result != nil &&
+		time.Since(healthAggCache.at) < time.Duration(ttl*float64(time.Second)) {
+		r := healthAggCache.result
+		healthAggCache.mu.Unlock()
+		return r
+	}
+	if healthAggCache.result != nil {
+		// 有旧快照：先回旧的，后台单飞刷新。
+		if !healthAggCache.refreshing {
+			healthAggCache.refreshing = true
+			go s.refreshHealthAgg(ttl)
+		}
+		r := healthAggCache.result
+		healthAggCache.mu.Unlock()
+		return r
+	}
+	healthAggCache.mu.Unlock()
+
+	// 冷启动无快照：单飞合并，leader collect，其余等结果。
+	healthAggCache.collectMu.Lock()
+	defer healthAggCache.collectMu.Unlock()
+	healthAggCache.mu.Lock()
+	if healthAggCache.result != nil {
+		r := healthAggCache.result
+		healthAggCache.mu.Unlock()
+		return r
+	}
+	healthAggCache.mu.Unlock()
+	return s.collectAndCacheHealth(ctx, ttl)
+}
+
+// refreshHealthAgg 后台刷新过期快照：与请求 ctx 解耦、总时长有界；
+// collect 抛错时保留旧快照（collectAndCacheHealth 只在成功时写缓存）。
+func (s *Server) refreshHealthAgg(ttl float64) {
+	defer func() {
+		healthAggCache.mu.Lock()
+		healthAggCache.refreshing = false
+		healthAggCache.mu.Unlock()
+	}()
+	healthAggCache.collectMu.Lock()
+	defer healthAggCache.collectMu.Unlock()
+	// 等锁期间可能已被别的路径刷新成新鲜快照，不重复 collect。
+	healthAggCache.mu.Lock()
+	fresh := healthAggCache.result != nil &&
+		time.Since(healthAggCache.at) < time.Duration(ttl*float64(time.Second))
+	healthAggCache.mu.Unlock()
+	if fresh {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s.collectAndCacheHealth(ctx, ttl)
+}
+
+// collectAndCacheHealth 真正 collect 一次并在成功时写缓存；
+// panic 时有旧快照回旧快照、无旧快照回 warn 兜底体，且不写缓存
+// （旧快照保留原时间戳，下次调用还会重试刷新）。
+func (s *Server) collectAndCacheHealth(ctx context.Context, ttl float64) (agg *healthAgg) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			healthAggCache.mu.Lock()
@@ -420,7 +486,7 @@ func (s *Server) collectHealthAgg(ctx context.Context) (agg *healthAgg) {
 			}
 		}
 	}()
-	agg = s.collectHealth(ctx)
+	agg = healthCollect(s, ctx)
 	if ttl > 0 {
 		healthAggCache.mu.Lock()
 		healthAggCache.at = time.Now()
