@@ -588,7 +588,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Captions,
@@ -645,6 +645,7 @@ import {
   isHlsUrl,
 } from '@/utils/audioTranscode'
 import { detectDevice } from '@/utils/deviceDetect'
+import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import {
   audioFramesMissing,
   createSoftPlayer,
@@ -747,16 +748,19 @@ import { usePlayerVolumeFullscreen } from '@/composables/player/usePlayerVolumeF
 // 携带它们。模板绑定、props/events 与常驻挂载（open prop 控制显隐、不 v-if
 // 销毁，重开逻辑与拆前一致）口径不变；四个异步壳在播放器挂载时就开始拉各自
 // 分包（不点开也在后台就绪），所以点开仍即时、首次打开也有完整入场动效。
-const PlayerDanmakuSheet = defineAsyncComponent(
+// 声明一律走 defineAsyncComponentWithChunkRecovery（照 RootView 定版口径：
+// 加载失败重试一次、仍失败交 chunk 统一恢复），裸 loader 失败会静默渲染空，
+// 部署换包后弹层点开一片空白且无恢复（守卫 check_chunk_recovery.py 钉住）。
+const PlayerDanmakuSheet = defineAsyncComponentWithChunkRecovery(
   () => import('@/components/player/PlayerDanmakuSheet.vue'),
 )
-const PlayerSubtitleSheet = defineAsyncComponent(
+const PlayerSubtitleSheet = defineAsyncComponentWithChunkRecovery(
   () => import('@/components/player/PlayerSubtitleSheet.vue'),
 )
-const PlayerSettingsSheet = defineAsyncComponent(
+const PlayerSettingsSheet = defineAsyncComponentWithChunkRecovery(
   () => import('@/components/player/PlayerSettingsSheet.vue'),
 )
-const PlayerTogetherSheet = defineAsyncComponent(
+const PlayerTogetherSheet = defineAsyncComponentWithChunkRecovery(
   () => import('@/components/player/PlayerTogetherSheet.vue'),
 )
 import {

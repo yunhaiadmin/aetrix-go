@@ -6,7 +6,10 @@
        设置＝右贴边浮动面板（宽 287）；弹幕＝近全宽浮动卡（上 130）；
        字幕＝居中浮动卡（宽 304，上 62）；一起看＝右贴边浮动卡
        （宽 298，上 108）。桌面仍居中卡。点遮罩（透明区）关闭。 -->
-  <Transition name="wp-sheet">
+  <!-- appear：弹层异步分包（#503）时 chunk 可能在 open 已为 true 后才
+       挂载，没有 appear 首次打开直接落定、无入场动效；常驻挂载时
+       open=false 首挂不渲染，appear 不影响后续正常 enter。 -->
+  <Transition name="wp-sheet" appear>
     <div v-if="open" class="wp-sheet-root" :class="`wp-sheet-root--${variant}`" @click.self="emit('update:open', false)">
       <section class="wp-sheet" :class="`wp-sheet--${variant}`" role="dialog" :aria-label="title">
         <header class="wp-sheet-head">
