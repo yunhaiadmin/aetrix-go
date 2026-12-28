@@ -133,6 +133,10 @@ type dtoCtx struct {
 	streams       map[int64][]*Stream
 	segments      map[int64][]*Segment
 	versionGroups map[int64][]*Item
+	// 电影三来源中另两源的整页预取（prefetch_full.go）：
+	// movieSiblings 按条目 id、movieAlternates 按 primary id。
+	movieSiblings   map[int64][]*Item
+	movieAlternates map[int64][]*Item
 	signOnce      sync.Once
 	signVal       bool
 	segOnce       sync.Once

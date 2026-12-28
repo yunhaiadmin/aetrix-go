@@ -452,6 +452,11 @@ func (dc *dtoCtx) versionGroupAllowed(switches map[int64]libSwitch, primaryLib, 
 
 // versionSiblings 对齐 _version_siblings（仅 movie）。
 func (dc *dtoCtx) versionSiblings(it *Item) []*Item {
+	if dc.movieSiblings != nil {
+		if out, ok := dc.movieSiblings[it.ID]; ok {
+			return out
+		}
+	}
 	if it.ItemType != "movie" {
 		return nil
 	}
@@ -487,6 +492,11 @@ func (dc *dtoCtx) versionSiblings(it *Item) []*Item {
 // alternateVersions 对齐 merge_versions_worker.get_alternate_versions
 // （含主记录自身；传递闭包上限 32 层；展示开关过滤）。
 func (dc *dtoCtx) alternateVersions(primaryID int64) []*Item {
+	if dc.movieAlternates != nil {
+		if out, ok := dc.movieAlternates[primaryID]; ok {
+			return out
+		}
+	}
 	primary, err := dc.s.store.itemByID(dc.ctx, primaryID)
 	if err != nil || primary == nil || primary.DeletedAt != nil {
 		return nil
