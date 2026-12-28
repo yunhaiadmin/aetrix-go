@@ -127,6 +127,20 @@ func TestNoneRescueScanRealPostgres(t *testing.T) {
 		// 122 带 name / production_year 的常规到期行。
 		{`INSERT INTO emby_items (id, name, production_year, enrich_none_reschedules, last_scraped_at)
 		  VALUES (122, '带片名', 2021, 0, $1)`, []any{daysAgo(20)}},
+		// 指纹空串口径（与 biz enrich-none-stats 统一，空串=无指纹）：
+		// 123 空串指纹 movie：排除（旧 IS NOT NULL 口径会误捞）。
+		{`INSERT INTO emby_items (id, file_fingerprint, last_scraped_at)
+		  VALUES (123, '', $1)`, []any{daysAgo(20)}},
+		// 124 空串指纹 series 且子集指纹亦空串：排除。
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, last_scraped_at)
+		  VALUES (124, 'series', '', $1)`, []any{daysAgo(20)}},
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, series_id)
+		  VALUES (1241, 'episode', '', 124)`, nil},
+		// 125 空串指纹 series 但有真指纹 episode 子行：计入。
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, last_scraped_at)
+		  VALUES (125, 'series', '', $1)`, []any{daysAgo(20)}},
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, series_id)
+		  VALUES (1251, 'episode', 'ep-fp', 125)`, nil},
 	}
 	for _, s := range seed {
 		if _, err := pool.Exec(ctx, s.sql, s.args...); err != nil {
@@ -150,7 +164,7 @@ func TestNoneRescueScanRealPostgres(t *testing.T) {
 	before := time.Now()
 	n := env.NoneRescue(ctx)
 	after := time.Now()
-	want := map[int64]int{101: 1, 103: 7, 104: 8, 110: 1, 111: 1, 113: 1, 122: 1}
+	want := map[int64]int{101: 1, 103: 7, 104: 8, 110: 1, 111: 1, 113: 1, 122: 1, 125: 1}
 	if n != len(want) {
 		t.Fatalf("NoneRescue = %d, want %d（>=0 说明扫描 SQL 已通过真实 PG 解析与绑定）", n, len(want))
 	}
@@ -184,7 +198,7 @@ func TestNoneRescueScanRealPostgres(t *testing.T) {
 			t.Errorf("id=%d next_retry=%v, want within [%v, %v]", id, nextRetry, lo, hi)
 		}
 	}
-	for _, id := range []int64{102, 105, 106, 107, 108, 109, 112, 114, 115, 116, 117, 118, 119, 120, 121, 1101} {
+	for _, id := range []int64{102, 105, 106, 107, 108, 109, 112, 114, 115, 116, 117, 118, 119, 120, 121, 1101, 123, 124, 1241, 1251} {
 		var status string
 		var priority int
 		if err := pool.QueryRow(ctx, `SELECT enrich_status,

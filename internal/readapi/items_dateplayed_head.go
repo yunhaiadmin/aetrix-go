@@ -77,6 +77,19 @@ const (
 	unplayedHeadGroupBudget = 256
 )
 
+// datePlayedHeadOverGroupBudget 按 start+limit 预判未播段组解析预算
+// 是否必然不够：返回本页并判 HasMore 须枚举 start+limit+1 条主记录，
+// 已播段至多贡献 playedRows 条（去重后只会更少），故未播段至少要
+// 枚举 start+limit+1-playedRows 条；分组形态下每条未播主记录对应
+// 一次组解析，超过 unplayedHeadGroupBudget 时快路径注定在解析满
+// 预算后回落。预判命中即直接回落原分支，不先做 256 次同组回取的
+// 无用功（如 Limit=500、单用户已播 ≤72 行时至少要枚举 429 条未播
+// 主记录）。单件组形态本可绕过组预算，此处一并回落——结果由原
+// 分支逐字给出，只是大页不走快路径。
+func datePlayedHeadOverGroupBudget(start, limit, playedRows int) bool {
+	return start+limit-playedRows >= unplayedHeadGroupBudget
+}
+
 // playedGroupKey 返回候选行在 live 去重中的组键（与 dedupKeepIDs
 // 逐字同口径），ok=false 表示该行不参与分组（单件组，无需找同组）
 // 或组无法确定（剧集的系列行不在 skm 里——调用方须 fail-closed
@@ -359,6 +372,12 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 	if len(played) > playedHeadMaxRows {
 		return nil, false, false
 	}
+	// 大页预判：start+limit 扣掉已播段至多能贡献的条数后，未播段
+	// 仍必然超组解析预算时直接回落，不先做已播同组回取与未播段
+	// 256 次组解析再回落（见 datePlayedHeadOverGroupBudget）。
+	if datePlayedHeadOverGroupBudget(start, limit, len(played)) {
+		return nil, false, false
+	}
 
 	var pSeq []int64
 	var unionIDs []int64
@@ -474,6 +493,11 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, candArgs []any,
 	userID int64, start, limit int) (page []int64, hasMore bool, ok bool) {
 	if start < 0 || limit <= 0 {
+		return nil, false, false
+	}
+	// 与 datePlayedFastPage 同口径预判（此处已播贡献为 0）：本段要
+	// 枚举的主记录数必然超组预算时不扫描、直接回落。
+	if datePlayedHeadOverGroupBudget(start, limit, 0) {
 		return nil, false, false
 	}
 	target := start + limit + 1

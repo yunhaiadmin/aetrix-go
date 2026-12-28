@@ -297,6 +297,49 @@ func TestDatePlayedFastPageTakeoverUnplayed(t *testing.T) {
 	if misses := playedHeadMissesForTests(); misses == 0 {
 		t.Fatalf("Movie exact-fill fallback should count miss")
 	}
+
+	// 8) 大 Limit 预判回落：Limit=500 零已播按 start+limit 预判必然
+	// 超未播段组预算，直接回落原分支（misses +1、hits 不增），结果
+	// 与 live 全序列逐字一致；修复前小 fixture 下快路径会接管。
+	hitsBefore, missesBefore := playedHeadHitsForTests(), playedHeadMissesForTests()
+	liveAll, _ := dpMatrixLive(t, s, 99, true, "Descending", "Movie,Episode", "")
+	page, tot, hm = dpMatrixQuery(t, s, 99, true, "Descending", "Movie,Episode", "", 0, 500, false)
+	if !equalStrs(page, liveAll) || tot != int64(len(liveAll)) || hm {
+		t.Fatalf("Limit=500 prejudge fallback: got %v tot=%d hm=%v want %v", page, tot, hm, liveAll)
+	}
+	if hits, misses := playedHeadHitsForTests(), playedHeadMissesForTests(); hits != hitsBefore || misses != missesBefore+1 {
+		t.Fatalf("Limit=500 should prejudge-fallback: hits %d->%d misses %d->%d",
+			hitsBefore, hits, missesBefore, misses)
+	}
+}
+
+// TestDatePlayedHeadOverGroupBudget 钉大页预判边界：须枚举
+// start+limit+1 条主记录（含 HasMore 探针），已播段至多贡献
+// playedRows 条，未播段组解析预算 256——start+limit-playedRows
+// 达到 256 即必然超预算、直接回落，不先解析满 256 组再回落。
+func TestDatePlayedHeadOverGroupBudget(t *testing.T) {
+	cases := []struct {
+		start, limit, played int
+		want                 bool
+	}{
+		{0, 1, 0, false},    // Limit=1 轮询形态
+		{0, 255, 0, false},  // 枚举 256 条，恰在预算内
+		{0, 256, 0, true},   // 枚举 257 条，超预算 1
+		{0, 500, 0, true},   // 大 Limit 零已播
+		{0, 500, 72, true},  // 大 Limit＋生产单用户已播上限量级
+		{0, 327, 72, false}, // 未播段恰需 256 组
+		{0, 328, 72, true},  // 未播段需 257 组
+		{0, 72, 72, false},  // 页可全落已播段
+		{1000, 1, 72, true}, // 深页同样预判
+		{182, 1, 72, false}, // 深页未播段需 112 组
+		{327, 1, 72, true},  // 深页未播段 257 组
+	}
+	for _, c := range cases {
+		if got := datePlayedHeadOverGroupBudget(c.start, c.limit, c.played); got != c.want {
+			t.Errorf("overGroupBudget(start=%d limit=%d played=%d) = %v, want %v",
+				c.start, c.limit, c.played, got, c.want)
+		}
+	}
 }
 
 func minInt(a, b int) int {

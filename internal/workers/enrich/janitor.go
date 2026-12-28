@@ -272,7 +272,7 @@ func (e *Env) DirtyDonePatrol(ctx context.Context) (int, int) {
 		WHERE enrich_status='done' AND item_type IN ('series','movie')
 		  AND deleted_at IS NULL AND merged_into_id IS NULL
 		  AND metadata_locked IS NOT TRUE AND manual_unbound IS NOT TRUE
-		  AND (file_fingerprint IS NOT NULL OR repair_requested_at IS NOT NULL)
+		  AND (COALESCE(file_fingerprint, '') <> '' OR repair_requested_at IS NOT NULL)
 		  AND (last_scraped_at IS NULL
 		       OR last_scraped_at <= now() - interval '7 days'
 		       OR repair_requested_at IS NOT NULL)
@@ -622,6 +622,11 @@ func (e *Env) scanRescueCands(ctx context.Context, sql string, args ...any) []re
 // 过周期才捞；长尾轮（>=上限）周期按 30d×2^n 指数退避（封顶
 // 365d）且总轮数硬上限为上限+6，超限永久终态。复核门拒绝类
 // 在 apply 侧直接记终态（轮数置上限+6），不再回捞。
+// 指纹口径与 biz enrich-none-stats 的 reschedulable_now 统一：
+// 空串与 NULL 同为「无文件指纹」（COALESCE 后与空串比较），
+// 此前 janitor 用 IS NOT NULL 把空串算有指纹、统计侧不算，两边
+// 候选集不一致。janitor 其余指纹判定（DirtyDonePatrol /
+// SuppressFlood）同此口径。
 func (e *Env) NoneRescue(ctx context.Context) int {
 	if !e.Tuning.Flag(ctx, "enrich_none_auto_reschedule") {
 		return 0
@@ -649,10 +654,10 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 		  AND (poster_path IS NULL OR poster_path='')
 		  AND (primary_image_url IS NULL OR primary_image_url='')
 		  AND tmdb_id IS NULL AND item_type IN ('series','movie')
-		  AND (file_fingerprint IS NOT NULL OR (item_type='series' AND EXISTS (
+		  AND (COALESCE(file_fingerprint, '') <> '' OR (item_type='series' AND EXISTS (
 			SELECT 1 FROM emby_items c WHERE c.series_id = emby_items.id
 			  AND c.item_type='episode' AND c.deleted_at IS NULL
-			  AND c.merged_into_id IS NULL AND c.file_fingerprint IS NOT NULL)))
+			  AND c.merged_into_id IS NULL AND COALESCE(c.file_fingerprint, '') <> '')))
 		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
 		  AND manual_unbound IS NOT TRUE
 		  AND ((COALESCE(enrich_none_reschedules,0) < $1
@@ -1372,7 +1377,7 @@ func (e *Env) SuppressFlood(ctx context.Context) int {
 	for {
 		rows, err := e.Pool.Query(ctx, `
 			SELECT id FROM emby_items
-			WHERE enrich_status='pending' AND file_fingerprint IS NULL
+			WHERE enrich_status='pending' AND COALESCE(file_fingerprint, '') = ''
 			  AND last_scraped_at IS NOT NULL
 			  AND enrich_priority <> -10 AND enrich_priority <> -20
 			  AND (COALESCE(btrim(tmdb_id),'') <> ''

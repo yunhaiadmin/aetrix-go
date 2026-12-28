@@ -78,6 +78,20 @@ func TestEnrichNoneReschedulableNowSQLRealPostgres(t *testing.T) {
 		// 210 非 none 源：不计。
 		{`INSERT INTO emby_items (id, metadata_source, last_scraped_at)
 		  VALUES (210, 'tmdb', $1)`, []any{daysAgo(20)}},
+		// 指纹空串口径（与 janitor NoneRescue 统一，空串=无指纹）：
+		// 211 空串指纹 movie：不计。
+		{`INSERT INTO emby_items (id, file_fingerprint, last_scraped_at)
+		  VALUES (211, '', $1)`, []any{daysAgo(20)}},
+		// 212 空串指纹 series 且子集指纹亦空串：不计。
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, last_scraped_at)
+		  VALUES (212, 'series', '', $1)`, []any{daysAgo(20)}},
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, series_id)
+		  VALUES (2121, 'episode', '', 212)`, nil},
+		// 213 空串指纹 series 但有真指纹 episode 子行：计入。
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, last_scraped_at)
+		  VALUES (213, 'series', '', $1)`, []any{daysAgo(20)}},
+		{`INSERT INTO emby_items (id, item_type, file_fingerprint, series_id)
+		  VALUES (2131, 'episode', 'ep-fp', 213)`, nil},
 	}
 	for _, s := range seed {
 		if _, err := pool.Exec(ctx, s.sql, s.args...); err != nil {
@@ -97,7 +111,7 @@ func TestEnrichNoneReschedulableNowSQLRealPostgres(t *testing.T) {
 		maxRounds, cutoff, now, longtailDays).Scan(&got); err != nil {
 		t.Fatalf("reschedulable_now SQL 真库执行失败: %v（缺右括号时在此复现 syntax error）", err)
 	}
-	if got != 4 {
-		t.Errorf("reschedulable_now = %d, want 4（201/203/204/207）", got)
+	if got != 5 {
+		t.Errorf("reschedulable_now = %d, want 5（201/203/204/207/213）", got)
 	}
 }
