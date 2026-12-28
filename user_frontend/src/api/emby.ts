@@ -122,6 +122,9 @@ function setEmbyBase(base: string): string {
 
 /** 登出时清掉，避免下个登录用户拿到上一个人的 EA 地址与图片 key */
 export function resetEmbyBaseUrl(): void {
+  // 世代 +1：在途的旧账号卡请求回来后不得再落地（见 fetchAccountCard），
+  // 否则登出/换号竞态下旧账号的 granted / base_url / api_key 会串进新会话。
+  cardGeneration += 1
   cardPromise = null
   cardValue = null
   embyAccessRef.value = 'unknown'
@@ -131,6 +134,7 @@ export function resetEmbyBaseUrl(): void {
 
 let cardPromise: Promise<EmbyAccountCard> | null = null
 let cardValue: EmbyAccountCard | null = null
+let cardGeneration = 0
 
 /**
  * 拉账号卡：并发去重；默认复用上一次结果，force 时强制重拉（购买订阅后 /
@@ -141,28 +145,33 @@ function fetchAccountCard(force = false): Promise<EmbyAccountCard> {
   if (!force && cardValue) return Promise.resolve(cardValue)
   // PA-054：同 getAccountCard，把手里那把图片 key 带回去复用（见 imageKey）。
   const currentKey = getEmbyApiKey()
-  cardPromise = api
+  const gen = cardGeneration
+  const promise = api
     .get<never, EmbyAccountCard>(
       '/api/user/emby/server',
       currentKey ? { headers: { 'X-Web-Image-Key': currentKey } } : undefined,
     )
     .then((card) => {
       const c = card || {}
+      // 登出/换号后世代已变：这张卡是旧会话的，只回给原调用方，
+      // 不落地访问态 / EA 地址 / api_key，不串进新会话。
+      if (gen !== cardGeneration) return c
       // PA-036：账号卡同时下发图片用的 api_key，一并落地（轮换后旧图失效、
       // 响应式重拼会立刻换上新 key 的地址）
       if (c.emby_api_key) setEmbyApiKey(c.emby_api_key)
+      // 未开通/已到期：账号卡不下发 key，手里旧 key 一并清掉，
+      // 不再拿过期 token 打 /emby/* 或拼图片地址。
+      else if (c.view_permission?.granted !== true) setEmbyApiKey('')
       setEmbyAccess(c.view_permission?.granted === true ? 'granted' : 'denied')
       setEmbyBase(c.base_url || '')
       cardValue = c
       return c
     })
-    .catch((error) => {
-      cardPromise = null
-      throw error
-    })
     .finally(() => {
-      cardPromise = null
+      // 只清自己：旧请求的 finally 不得清掉换号后新请求的在途标记
+      if (cardPromise === promise) cardPromise = null
     })
+  cardPromise = promise
   return cardPromise
 }
 
