@@ -312,10 +312,8 @@ func (s *Server) resizedVariant(path string, maxW, maxH *int, format string) str
 	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
 		return target
 	}
-	lockAny, _ := s.thumbLocks.LoadOrStore(target, &sync.Mutex{})
-	lock := lockAny.(*sync.Mutex)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := s.thumbLocks.Lock(target)
+	defer unlock()
 	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
 		return target
 	}

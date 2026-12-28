@@ -19,10 +19,10 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/keylock"
 	"github.com/yunhaiadmin/aetrix-go/internal/tokenbucket"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
@@ -114,7 +114,7 @@ type Runner struct {
 	counters *workers.Counters
 	limiter  *tokenbucket.Limiter
 	tmpSeq   atomic.Int64
-	locks    sync.Map // map[string]*sync.Mutex：同一变体目标只生成一次
+	locks    keylock.Stripes // 同一变体目标只生成一次（分条锁，内存有界）
 }
 
 // New 建工人。redis 可为 nil（前台闸按不活跃降级）。
