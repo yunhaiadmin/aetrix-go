@@ -40,6 +40,7 @@ check('emby.ts 导出 refreshEmbyAccessCard / useEmbyAccessState / useEmbyAccess
 check('emby.ts 有 EmbyAccessError（denied / rejected）', emby.includes('export class EmbyAccessError') && emby.includes("EMBY_UNAUTHORIZED_CODE") && emby.includes("'denied'") && emby.includes("'rejected'"))
 check('emby.ts 请求统一经 withEmbyAccess 包裹', ['embyGet', 'embyPost', 'embyDelete'].every((fn) => new RegExp(`function ${fn}<T>[\\s\\S]{0,160}withEmbyAccess`).test(emby)))
 check('emby.ts denied→granted 时自增 epoch', emby.includes("if (prev === 'denied' && next === 'granted') embyAccessEpochRef.value += 1"))
+check('emby.ts 账号卡世代守卫：登出后在途旧卡不得落地串号', emby.includes('cardGeneration') && /resetEmbyBaseUrl[\s\S]{0,200}cardGeneration \+= 1/.test(emby) && emby.includes('gen !== cardGeneration'))
 
 /* ---------- 3) StreamShell：未开通门禁 + 收起底栏 ---------- */
 const shell = read('src/components/stream/StreamShell.vue')
