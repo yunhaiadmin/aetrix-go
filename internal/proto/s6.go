@@ -316,7 +316,9 @@ func (s *Server) cachedBlacklistRules(ctx context.Context) []blacklistRule {
 // 401 重试，且误伤同账号其他设备。shared 未装配（极简测试
 // Server）时放行，与 loadBlacklistRules 的 fail-open 口径一致。
 func (s *Server) blacklistGate(w http.ResponseWriter, r *http.Request) bool {
-	if s.shared == nil {
+	// pool 未装配（极简测试 Server）时规则无从读配置行，放行；
+	// 否则 loadBlacklistRules 经 shared.store.pool=nil 查询 panic。
+	if s.shared == nil || s.pool == nil {
 		return false
 	}
 	rule := matchBlacklist(s.cachedBlacklistRules(r.Context()),

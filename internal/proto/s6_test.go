@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
@@ -304,7 +305,7 @@ func TestBlacklistGateWiredIntoRouteHandler(t *testing.T) {
 		blacklistRulesCache.at, blacklistRulesCache.rules = oldAt, oldRules
 		blacklistRulesCache.mu.Unlock()
 	})
-	s := &Server{shared: &readapi.Server{}, log: slog.Default()}
+	s := &Server{pool: &pgxpool.Pool{}, shared: &readapi.Server{}, log: slog.Default()}
 	h := s.routeHandler(route{"/System/Info", getOnly(), false,
 		func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 			w.WriteHeader(http.StatusOK)
