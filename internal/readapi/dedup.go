@@ -130,9 +130,10 @@ func keepFromGroups(order []string, groups map[string][]*candRow) map[int64]bool
 // fillWinnerInputs 只对多成员组的成员回填优选输入
 // （has_poster/has_overview）：一期候选不取这两项（overview
 // 存在性逐行 detoast 是 32 万行形态约 1s 的主因），单成员组
-// 优选结果与这两项无关。has_overview 口径与旧一期表达式逐字
-// 一致：(overview ~ '\\S') 与 TrimSpace 非空等价（纯空白
-// overview 生产实测 0 行）。
+// 优选结果与这两项无关。has_overview 用 (overview ~ '\S')
+// （单反斜杠：standard_conforming_strings=on 下 '\\S' 匹配字面
+// 反斜杠+S、恒假，#446 真库测试已纠正），与 TrimSpace 非空等价
+// （纯空白 overview 生产实测 0 行）。
 func (s *Server) fillWinnerInputs(ctx context.Context, groups map[string][]*candRow) error {
 	byID := map[int64]*candRow{}
 	var ids []int64
