@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,7 +19,10 @@ import (
 // 定级（与 internal/logging 的级别口径一致）：
 //   - 5xx → Error（proto 等服务的中心错误出口：fail500 等散落写
 //     500 的 handler 不必逐个改，状态码在此统一留痕）；
-//   - 4xx → Warn；
+//   - 4xx → Warn，但 401/403 采样（首条 + 每 100 条一条 Warn，
+//     其余 Debug）：已封禁客户端的令牌重试风暴曾 72h 打出
+//     3749 条 401 Warn 淹没 proto 信号；计数仍可由 Debug 行
+//     与 status 维度聚合还原；
 //   - 成功 → Info，但播放流面（stream 路由与 /relay/ 取流）成功
 //     行降 Debug——range 请求量级大，Info 全记会淹没信号；故障
 //     时 LOG_LEVEL=debug 即可看到成功行。
@@ -61,6 +65,12 @@ func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 		switch {
 		case status >= 500:
 			logger.Error("access", args...)
+		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+			if accessAuthFailCounter.Add(1)%100 == 1 {
+				logger.Warn("access", args...)
+			} else {
+				logger.Debug("access", args...)
+			}
 		case status >= 400:
 			logger.Warn("access", args...)
 		case isStreamTimingRoute(path) || strings.HasPrefix(path, "/relay/"):
@@ -70,6 +80,9 @@ func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 		}
 	})
 }
+
+// accessAuthFailCounter 是 401/403 Warn 采样计数（进程级）。
+var accessAuthFailCounter atomic.Int64
 
 func isAccessLogSkippedPath(path string) bool {
 	switch path {
