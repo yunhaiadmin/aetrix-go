@@ -26,13 +26,21 @@
      defineAsyncComponent( loader——裸 loader 失败静默渲染空、不触发
      上面三处接线。连带钉住同轮两个竞态修复：设置弹层 open watch
      须 immediate（chunk 后到时 initialView 不被吞）、PlayerSheet
-     Transition 须 appear（chunk 后到时首次打开仍有入场动效）。
+     Transition 须 appear（chunk 后到时首次打开仍有入场动效）；
+  5. 全仓扫描裸 loader：user_frontend/src 与 admin_frontend/src 下所有
+     .vue/.ts（两端 utils/chunkRecovery.ts 本体除外）不许出现参数里没有
+     onError 的 defineAsyncComponent( 调用——函数式裸 loader 与对象式
+     无 onError 同罪，异步组件一律走 defineAsyncComponentWithChunkRecovery
+     （或对象式自带 onError 接统一恢复，如 RootView）。#503 只钉播放器
+     四弹层时 App.vue 三个裸 loader 与管理端八个裸 loader 全漏网，
+     故扩到全仓（2026-12-29）。
 
 用法：python3 scripts/check_chunk_recovery.py
 """
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -75,6 +83,76 @@ def expect_absent(text: str, needle: str, label: str) -> None:
     checks += 1
     if needle in text:
         failures.append(f"{label}: 不许再出现 '{needle}'（判定/计数只许 utils/chunkRecovery.ts 一套）")
+
+
+# 全仓裸 loader 扫描：两端 chunkRecovery 本体是唯一许直接调
+# defineAsyncComponent 的地方（helper 内部自带 onError）。
+SCAN_ROOTS = (ROOT / "user_frontend" / "src", ROOT / "admin_frontend" / "src")
+SCAN_EXEMPT = {
+    ROOT / "user_frontend" / "src" / "utils" / "chunkRecovery.ts",
+    ROOT / "admin_frontend" / "src" / "utils" / "chunkRecovery.ts",
+}
+BARE_CALL_RE = re.compile(r"defineAsyncComponent\s*\(")
+BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+
+
+def strip_comments(text: str) -> str:
+    """抹掉块注释与整行 // 注释（保留行数，行号不漂移），防注释里提及
+    defineAsyncComponent( 误报；行内尾随注释不抹（怕误伤字符串里的 //）。"""
+    text = BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    lines = []
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        if stripped.startswith("//") or stripped.startswith("*"):
+            lines.append("")
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def extract_call_args(text: str, open_paren: int) -> str:
+    """从 '(' 处按括号平衡抽调用参数（字符串内括号不计数）。"""
+    depth = 0
+    quote = ""
+    i = open_paren
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren + 1 : i]
+        i += 1
+    return text[open_paren + 1 :]
+
+
+def scan_bare_loaders() -> None:
+    global checks
+    for root in SCAN_ROOTS:
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in (".vue", ".ts") or path in SCAN_EXEMPT:
+                continue
+            checks += 1
+            text = strip_comments(path.read_text(encoding="utf-8"))
+            for match in BARE_CALL_RE.finditer(text):
+                args = extract_call_args(text, match.end() - 1)
+                if "onError" in args:
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                failures.append(
+                    f"裸 loader: {path.relative_to(ROOT)}:{line} 的 "
+                    "defineAsyncComponent 调用没有 onError——改走 "
+                    "defineAsyncComponentWithChunkRecovery"
+                )
 
 
 def main() -> int:
@@ -171,6 +249,9 @@ def main() -> int:
     if player_sheet:
         expect(player_sheet, '<Transition name="wp-sheet" appear>', "弹层首次入场动效")
 
+    # 全仓裸 loader 扫描（文件头第 5 条）
+    scan_bare_loaders()
+
     print("=" * 60)
     if failures:
         print(f"❌ chunk 恢复契约检查失败（检查了 {checks} 项）")
@@ -178,7 +259,7 @@ def main() -> int:
             print(f"   - {item}")
         return 1
 
-    print(f"✅ chunk 恢复契约检查通过（{checks} 项：判定样本＋三处接线＋单一实现＋播放器四弹层 helper）")
+    print(f"✅ chunk 恢复契约检查通过（{checks} 项：判定样本＋三处接线＋单一实现＋播放器四弹层 helper＋全仓裸 loader 扫描）")
     return 0
 
 
