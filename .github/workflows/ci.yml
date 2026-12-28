@@ -68,9 +68,6 @@ jobs:
           PORT="$(docker port "$NAME" 5432/tcp | head -n1 | sed 's/.*://')"
           test -n "$PORT"
           echo "port=$PORT" >> "$GITHUB_OUTPUT"
-          # DB 测试按生产库口径可能需要 pg_trgm（官方 postgres 镜像自带 contrib）。
-          docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-            -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
       - name: Test
         env:
           AETRIX_TG_FONT_DIR: ${{ github.workspace }}/assets/fonts
@@ -86,6 +83,10 @@ jobs:
             docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
               -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" \
               -c "CREATE DATABASE \"$db\""
+            # pg_trgm 是逐库扩展：必须建在每个逐包测试库里，建在
+            # postgres 库里测试库看不到（原建错库，扩展实际没生效）。
+            docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -U postgres -d "$db" \
+              -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
             echo "=== $pkg ($db)"
             MB_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${PORT}/${db}?sslmode=disable" \
               go test "$pkg"
