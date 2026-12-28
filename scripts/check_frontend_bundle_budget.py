@@ -16,15 +16,16 @@
   - 最大单 chunk = dist/assets 下体积最大的单个 JS / CSS 文件（含懒加载块，
     防止把巨型单文件从首屏挪进懒路由就当优化——用户点进去还是要下）。
 
-阈值：以 2026-12-29 origin/main `54ecf30`（step157）真实产物体积为基线，预留
-15~20% 余量并取整到 5,000 B 档，正常迭代不误报，又能拦住量级回归：
+阈值：以 2026-12-29 main `3c6bf4f7`（step158）本地真实构建产物体积为基线，
+预留约 10~15% 余量并取整到 5,000 B 档，正常迭代不误报，又能拦住量级回归
+（本脚本由 #507 新增、此前未接 CI；接线时按现值把余量从 15~20% 收紧到此档）：
 
   目标               首屏 JS 基线 / 上限      首屏 CSS 基线 / 上限
-  user_frontend       204,439 → 245,000        78,646 →  94,000
-  admin_frontend      210,526 → 250,000       217,755 → 260,000
+  user_frontend       204,439 → 230,000        78,835 →  90,000
+  admin_frontend      210,526 → 235,000       217,755 → 245,000
   目标               最大单 JS 基线 / 上限    最大单 CSS 基线 / 上限
-  user_frontend       112,924 → 135,000        78,646 →  94,000
-  admin_frontend      149,121 → 175,000       217,755 → 260,000
+  user_frontend       112,924 → 125,000        78,835 →  90,000
+  admin_frontend      149,121 → 170,000       217,755 → 245,000
 
 用法（必须在目标前端完成 `npm run build` 之后运行）：
   python3 scripts/check_frontend_bundle_budget.py
@@ -46,12 +47,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @dataclass(frozen=True)
 class Budget:
-    # 2026-12-29 step157 实测基线（字节）
+    # 2026-12-29 step158 实测基线（字节）
     baseline_first_screen_js: int
     baseline_first_screen_css: int
     baseline_max_single_js: int
     baseline_max_single_css: int
-    # 上限（约 baseline + 15~20%，取整到 5,000 B 档）
+    # 上限（约 baseline + 10~15%，取整到 5,000 B 档）
     first_screen_js: int
     first_screen_css: int
     max_single_js: int
@@ -61,23 +62,23 @@ class Budget:
 BUDGETS: dict[str, Budget] = {
     "user_frontend": Budget(
         baseline_first_screen_js=204_439,
-        baseline_first_screen_css=78_646,
+        baseline_first_screen_css=78_835,
         baseline_max_single_js=112_924,
-        baseline_max_single_css=78_646,
-        first_screen_js=245_000,
-        first_screen_css=94_000,
-        max_single_js=135_000,
-        max_single_css=94_000,
+        baseline_max_single_css=78_835,
+        first_screen_js=230_000,
+        first_screen_css=90_000,
+        max_single_js=125_000,
+        max_single_css=90_000,
     ),
     "admin_frontend": Budget(
         baseline_first_screen_js=210_526,
         baseline_first_screen_css=217_755,
         baseline_max_single_js=149_121,
         baseline_max_single_css=217_755,
-        first_screen_js=250_000,
-        first_screen_css=260_000,
-        max_single_js=175_000,
-        max_single_css=260_000,
+        first_screen_js=235_000,
+        first_screen_css=245_000,
+        max_single_js=170_000,
+        max_single_css=245_000,
     ),
 }
 

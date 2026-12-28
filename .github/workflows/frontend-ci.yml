@@ -144,6 +144,12 @@ jobs:
         working-directory: ${{ matrix.dir }}
         run: npm run build
 
+      # 首屏体积预算守卫（#507 新增脚本，此前未接 CI）：读本 job 刚构建的 dist，
+      # 首屏 JS/CSS 与最大单 chunk 超预算直接失败。阈值与基线见脚本头部——
+      # 谁再把全量库塞回首屏，构建和类型检查都拦不住，只有这一步会红。
+      - name: 首屏体积预算检查（超预算直接失败）
+        run: python3 scripts/check_frontend_bundle_budget.py --frontend ${{ matrix.dir }}
+
       # 打成 tar 再上传：dist/ 在 .gitignore 里，直接上传目录可能被忽略规则过滤掉
       - name: 打包构建产物
         working-directory: ${{ matrix.dir }}
