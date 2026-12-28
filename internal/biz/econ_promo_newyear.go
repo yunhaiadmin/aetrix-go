@@ -152,10 +152,13 @@ func (s *Server) promoReturnState(ctx context.Context, tx pgx.Tx,
 	if !ok {
 		return false, false, nil
 	}
+	// 已用判定按付款时刻（paid_at，claim 时落）而非下单时刻：
+	// 活动开始前创建、活动期内付款的订单同样消耗回归资格，
+	// 按 created_at 会漏检并二次发放。
 	err = tx.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM subscription_orders
 		 WHERE user_id = $1 AND promo_source = 'return'
-		   AND status = 'paid' AND created_at >= $2)`,
+		   AND status = 'paid' AND COALESCE(paid_at, created_at) >= $2)`,
 		userID, start).Scan(&used)
 	if err != nil {
 		return false, false, err
