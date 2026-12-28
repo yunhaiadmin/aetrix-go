@@ -1264,6 +1264,7 @@ func (s *Server) fillListMediaSources(ctx context.Context, r *http.Request, user
 	}
 	if err := dc.prefetchFull(pageItems); err != nil {
 		dc.streams, dc.segments, dc.versionGroups = nil, nil, nil
+		dc.movieSiblings, dc.movieAlternates = nil, nil
 	}
 	// 逐条补齐互相独立（每条只写自己的 dto；dc 的懒加载关系写
 	// 入已由 relMu 串行化、批量缓存只读），有界并发扇出

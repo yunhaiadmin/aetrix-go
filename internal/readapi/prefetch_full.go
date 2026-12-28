@@ -35,6 +35,7 @@ func (dc *dtoCtx) prefetchFull(items []*Item) error {
 		func(ctx context.Context) error { return dc.prefetchStreams(ids) },
 		func(ctx context.Context) error { return dc.prefetchSegments(ids) },
 		func(ctx context.Context) error { return dc.prefetchVersionGroups(items) },
+		func(ctx context.Context) error { return dc.prefetchMovieVersions(items) },
 	); err != nil {
 		return err
 	}
@@ -73,7 +74,16 @@ func (dc *dtoCtx) versionGroupExtraIDs(items []*Item) []int64 {
 	var allowed idSet
 	allowedReady := false
 	for _, it := range items {
-		group := dc.versionGroups[it.ID]
+		// 三来源合并：版本组 + 电影 siblings + alternates，任一
+		// 来源独有的副本流/片段都要批量预取，否则逐副本单查。
+		var group []*Item
+		group = append(group, dc.versionGroups[it.ID]...)
+		group = append(group, dc.movieSiblings[it.ID]...)
+		primaryID := it.ID
+		if it.MergedIntoID != nil {
+			primaryID = *it.MergedIntoID
+		}
+		group = append(group, dc.movieAlternates[primaryID]...)
 		if len(group) <= 1 {
 			continue
 		}
@@ -334,4 +344,214 @@ func (dc *dtoCtx) segmentsEnabled() bool {
 		dc.segVal = dc.s.mediaSegmentsEnabled(dc.ctx)
 	})
 	return dc.segVal
+}
+
+// prefetchMovieVersions 整页批量算电影另两来源：versionSiblings
+// （同库同目录同基名）与 alternateVersions（merged_into 传递闭包）。
+// 原先只预取 versionGroups，电影列表页逐条 fillFullDTO 仍逐电影
+// 查 siblings（开关快照+LIKE 查询）与 alternates（primary 单查+
+// 逐层 BFS+开关），且两来源独有副本的流/片段不在批量预取内。
+// 组装口径与逐条版一致；失败整体返回错误，调用方降级逐条旧路径。
+func (dc *dtoCtx) prefetchMovieVersions(items []*Item) error {
+	var movies []*Item
+	for _, it := range items {
+		if it.ItemType == "movie" {
+			movies = append(movies, it)
+		}
+	}
+	if len(movies) == 0 {
+		return nil
+	}
+	dc.movieSiblings = map[int64][]*Item{}
+	dc.movieAlternates = map[int64][]*Item{}
+	return fanout(dc.ctx, 0,
+		func(ctx context.Context) error { return dc.prefetchMovieSiblings(movies) },
+		func(ctx context.Context) error { return dc.prefetchMovieAlternates(movies) },
+	)
+}
+
+// prefetchMovieSiblings 一条 LIKE ANY 查询取整页候选，再按
+// (库, 基名) 分组逐条过滤（口径同 versionSiblings：mergeSame
+// 开关、同目录前缀、基名相等、软删过滤）。
+func (dc *dtoCtx) prefetchMovieSiblings(movies []*Item) error {
+	var libIDs []int64
+	for _, it := range movies {
+		libIDs = append(libIDs, intVal(it.LibraryID))
+		dc.movieSiblings[it.ID] = nil
+	}
+	switches := dc.librarySwitches(libIDs)
+	type target struct {
+		it   *Item
+		pdir string
+		base string
+	}
+	var targets []target
+	patternSet := map[string]bool{}
+	libSet := map[int64]bool{}
+	for _, it := range movies {
+		if !dc.switchOf(switches, it.LibraryID).mergeSame {
+			continue
+		}
+		pdir := parentDirOf(it.FilePath)
+		base := versionBaseName(it.FilePath)
+		if pdir == "" || base == "" {
+			continue
+		}
+		targets = append(targets, target{it, pdir, base})
+		patternSet[pdir+"/%"] = true
+		libSet[intVal(it.LibraryID)] = true
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	patterns := make([]string, 0, len(patternSet))
+	for p := range patternSet {
+		patterns = append(patterns, p)
+	}
+	libs := make([]int64, 0, len(libSet))
+	for id := range libSet {
+		libs = append(libs, id)
+	}
+	cands, err := dc.s.store.queryItems(dc.ctx,
+		`SELECT `+itemCols+` FROM emby_items
+		 WHERE library_id = ANY($1) AND item_type = 'movie' AND is_hidden = false
+		   AND file_path LIKE ANY($2) ORDER BY id`, libs, patterns)
+	if err != nil {
+		return err
+	}
+	type groupKey struct {
+		lib  int64
+		base string
+	}
+	byGroup := map[groupKey][]*Item{}
+	for _, c := range cands {
+		if dc.s.softDelete && c.DeletedAt != nil {
+			continue
+		}
+		k := groupKey{intVal(c.LibraryID), versionBaseName(c.FilePath)}
+		byGroup[k] = append(byGroup[k], c)
+	}
+	for _, tg := range targets {
+		var out []*Item
+		for _, c := range byGroup[groupKey{intVal(tg.it.LibraryID), tg.base}] {
+			// 字面前缀判定（逐条版 LIKE 未转义 %/_，含通配符的
+			// 目录名会多带行；批量版以字面前缀为准收紧）。
+			if strings.HasPrefix(strVal(c.FilePath), tg.pdir+"/") {
+				out = append(out, c)
+			}
+		}
+		dc.movieSiblings[tg.it.ID] = out
+	}
+	return nil
+}
+
+// prefetchMovieAlternates 整页 primary 一次回取 + merged_into 逐层
+// ANY 展开（全页共享层查询，深度上限 32 与逐条版一致），最后按
+// 展示开关过滤（口径同 alternateVersions）。
+func (dc *dtoCtx) prefetchMovieAlternates(movies []*Item) error {
+	primarySet := map[int64]bool{}
+	var primaryIDs []int64
+	for _, it := range movies {
+		pid := it.ID
+		if it.MergedIntoID != nil {
+			pid = *it.MergedIntoID
+		}
+		if !primarySet[pid] {
+			primarySet[pid] = true
+			primaryIDs = append(primaryIDs, pid)
+		}
+		dc.movieAlternates[pid] = nil
+	}
+	primaries, err := dc.s.store.itemsByIDs(dc.ctx, primaryIDs)
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		root  int64
+		id    int64
+		depth int
+	}
+	seen := map[int64]map[int64]bool{}
+	alternates := map[int64][]*Item{}
+	var frontier []entry
+	for _, pid := range primaryIDs {
+		primary := primaries[pid]
+		if primary == nil || primary.DeletedAt != nil {
+			continue
+		}
+		seen[pid] = map[int64]bool{pid: true}
+		frontier = append(frontier, entry{pid, pid, 0})
+	}
+	for len(frontier) > 0 {
+		idSet := map[int64]bool{}
+		var ids []int64
+		for _, e := range frontier {
+			if e.depth >= 32 {
+				continue
+			}
+			if !idSet[e.id] {
+				idSet[e.id] = true
+				ids = append(ids, e.id)
+			}
+		}
+		if len(ids) == 0 {
+			break
+		}
+		rows, err := dc.s.store.queryItems(dc.ctx,
+			`SELECT `+itemCols+` FROM emby_items
+			 WHERE merged_into_id = ANY($1) AND deleted_at IS NULL`, ids)
+		if err != nil {
+			return err
+		}
+		children := map[int64][]*Item{}
+		for _, row := range rows {
+			if row.MergedIntoID != nil {
+				children[*row.MergedIntoID] = append(children[*row.MergedIntoID], row)
+			}
+		}
+		var next []entry
+		for _, e := range frontier {
+			if e.depth >= 32 {
+				continue
+			}
+			for _, child := range children[e.id] {
+				if seen[e.root][child.ID] {
+					continue
+				}
+				seen[e.root][child.ID] = true
+				alternates[e.root] = append(alternates[e.root], child)
+				next = append(next, entry{e.root, child.ID, e.depth + 1})
+			}
+		}
+		frontier = next
+	}
+	// 展示开关过滤：整页库 id 一次取开关。
+	var libIDs []int64
+	for _, pid := range primaryIDs {
+		if primary := primaries[pid]; primary != nil {
+			libIDs = append(libIDs, intVal(primary.LibraryID))
+		}
+		for _, a := range alternates[pid] {
+			libIDs = append(libIDs, intVal(a.LibraryID))
+		}
+	}
+	switches := dc.librarySwitches(libIDs)
+	for _, pid := range primaryIDs {
+		primary := primaries[pid]
+		if primary == nil || primary.DeletedAt != nil {
+			continue
+		}
+		alts := alternates[pid]
+		if len(alts) > 0 {
+			filtered := make([]*Item, 0, len(alts))
+			for _, a := range alts {
+				if dc.versionGroupAllowed(switches, primary.LibraryID, a.LibraryID) {
+					filtered = append(filtered, a)
+				}
+			}
+			alts = filtered
+		}
+		dc.movieAlternates[pid] = append([]*Item{primary}, alts...)
+	}
+	return nil
 }
