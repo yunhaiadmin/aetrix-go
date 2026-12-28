@@ -14,13 +14,14 @@
  * 四个标签页各自是一整页、按需加载；当前标签与 ?tab= 同步，刷新不丢（与 Welfare.vue 同一写法）。
  * 后端：backend/api/governance_report.py 的 admin_router（/api/admin/governance）。
  */
-import { computed, defineAsyncComponent } from 'vue'
+import { computed } from 'vue'
+import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import { useRoute, useRouter } from 'vue-router'
 
-const GovernanceReports = defineAsyncComponent(() => import('./GovernanceReports.vue'))
-const GovernanceSuspensions = defineAsyncComponent(() => import('./GovernanceSuspensions.vue'))
-const GovernanceFreezes = defineAsyncComponent(() => import('./GovernanceFreezes.vue'))
-const GovernanceVisibility = defineAsyncComponent(() => import('./GovernanceVisibility.vue'))
+const GovernanceReports = defineAsyncComponentWithChunkRecovery(() => import('./GovernanceReports.vue'))
+const GovernanceSuspensions = defineAsyncComponentWithChunkRecovery(() => import('./GovernanceSuspensions.vue'))
+const GovernanceFreezes = defineAsyncComponentWithChunkRecovery(() => import('./GovernanceFreezes.vue'))
+const GovernanceVisibility = defineAsyncComponentWithChunkRecovery(() => import('./GovernanceVisibility.vue'))
 
 type GovernanceTab = 'reports' | 'suspensions' | 'freezes' | 'visibility'
 

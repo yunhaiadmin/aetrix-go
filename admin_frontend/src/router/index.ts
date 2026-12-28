@@ -3,6 +3,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { adminTitle } from '@/composables/branding'
 import { setupStatus } from '@/api/admin'
+import { claimChunkReload, isChunkLoadError } from '@/utils/chunkRecovery'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -122,17 +123,11 @@ const router = createRouter({
  * 点侧边栏会抛「Failed to fetch dynamically imported module」，表现是「点了没反应」。
  * 遇到这类错误整页跳到目标地址拿新的入口；sessionStorage 节流，避免文件真缺失时无限刷新。
  */
-const CHUNK_RELOAD_KEY = 'admin_chunk_reload_at'
 router.onError((err, to) => {
-  const msg = err instanceof Error ? err.message : String(err)
-  // `Unable to preload CSS for ...`：cssCodeSplit 开启后，懒路由的样式文件 404 由
-  // Vite preload-helper 抛出（main.ts 的 vite:preloadError 监听是主兜底，这里兜住
-  // 监听缺席/节流放行的分支，保证「样式 chunk 失效」与「JS chunk 失效」同等恢复）。
-  const isChunkError = /dynamically imported module|Importing a module script failed|Loading chunk .* failed|Unable to preload CSS/i.test(msg)
-  if (!isChunkError) return
-  const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
-  if (Date.now() - last < 10000) return
-  sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+  // 判定与节流只许 utils/chunkRecovery.ts 一套（与 main.ts 的
+  // vite:preloadError 监听、视图内异步组件 onError 共用）。
+  if (!isChunkLoadError(err)) return
+  if (!claimChunkReload()) return
   window.location.assign(router.resolve(to.fullPath).href)
 })
 

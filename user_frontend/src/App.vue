@@ -8,7 +8,8 @@ import './styles/ax-optics.css'
    异步 chunk，故由始终在场的 App.vue 显式兜住，保证落地页首帧仍有定义。 */
 import './styles/modal-glass.css'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
+import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import Toast from '@/components/Toast.vue'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
@@ -41,19 +42,19 @@ const TopBarSlot: Component = {
       'aria-hidden': 'true',
     }),
 }
-const AppHeader = defineAsyncComponent({
-  loader: () => import('@/components/AppHeader.vue'),
-  loadingComponent: HeaderSlot,
-  delay: 0,
-})
-const AxTopBar = defineAsyncComponent({
-  loader: () => import('@/components/ax/AxTopBar.vue'),
-  loadingComponent: TopBarSlot,
-  delay: 0,
-})
-const PanelTabbar = defineAsyncComponent(() => import('@/components/panel/PanelTabbar.vue'))
-const AxAccountDock = defineAsyncComponent(() => import('@/components/ax/AxAccountDock.vue'))
-const TgBindModal = defineAsyncComponent(() => import('@/components/TgBindModal.vue'))
+// 五个壳一律走 chunk 恢复 helper（onError 先 retry 一次、仍失败统一恢复）：
+// 裸 defineAsyncComponent 失败静默渲染空，部署换包后旧标签页壳会无声消失。
+const AppHeader = defineAsyncComponentWithChunkRecovery(
+  () => import('@/components/AppHeader.vue'),
+  { loadingComponent: HeaderSlot, delay: 0 },
+)
+const AxTopBar = defineAsyncComponentWithChunkRecovery(
+  () => import('@/components/ax/AxTopBar.vue'),
+  { loadingComponent: TopBarSlot, delay: 0 },
+)
+const PanelTabbar = defineAsyncComponentWithChunkRecovery(() => import('@/components/panel/PanelTabbar.vue'))
+const AxAccountDock = defineAsyncComponentWithChunkRecovery(() => import('@/components/ax/AxAccountDock.vue'))
+const TgBindModal = defineAsyncComponentWithChunkRecovery(() => import('@/components/TgBindModal.vue'))
 
 const { messages, remove, warning } = useToast()
 const userStore = useUserStore()

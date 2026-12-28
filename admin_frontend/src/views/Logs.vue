@@ -9,11 +9,12 @@
  * 两个标签页各自是一整页、按需加载；当前标签与 ?tab= 同步，刷新不丢
  * （与 Governance.vue 同一写法）。
  */
-import { computed, defineAsyncComponent } from 'vue'
+import { computed } from 'vue'
+import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import { useRoute, useRouter } from 'vue-router'
 
-const OperationLogs = defineAsyncComponent(() => import('./OperationLogs.vue'))
-const DualDriveAudit = defineAsyncComponent(() => import('./DualDriveAudit.vue'))
+const OperationLogs = defineAsyncComponentWithChunkRecovery(() => import('./OperationLogs.vue'))
+const DualDriveAudit = defineAsyncComponentWithChunkRecovery(() => import('./DualDriveAudit.vue'))
 
 type LogsTab = 'logs' | 'audit'
 

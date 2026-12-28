@@ -154,14 +154,18 @@ export function resetChunkRecoveryState(opts?: { forceClearBudget?: boolean }) {
  * 恢复）。裸 defineAsyncComponent(loader) 失败时静默渲染空、且不触发
  * router.onError / vite:preloadError，部署换包后弹层点开一片空白且
  * 无任何恢复——新异步组件一律走本 helper，不许再写裸 loader
- * （scripts/check_chunk_recovery.py 钉住播放器四弹层）。
+ * （scripts/check_chunk_recovery.py 全仓扫描钉住，含管理端同名 util）。
  * 加载中不渲染占位（骨架屏已按用户口径删除，2026-11-18）。
  */
 export function defineAsyncComponentWithChunkRecovery<T extends Component>(
   loader: AsyncComponentLoader<T>,
+  options?: { loadingComponent?: Component; delay?: number },
 ) {
   return defineAsyncComponent({
     loader,
+    // 占位只许调用方显式给（如 App.vue 顶栏等高空位防 CLS），缺省不渲染占位
+    ...(options?.loadingComponent ? { loadingComponent: options.loadingComponent } : {}),
+    ...(options?.delay !== undefined ? { delay: options.delay } : {}),
     onError(error, retry, fail, attempts) {
       if (attempts <= 1) {
         retry()

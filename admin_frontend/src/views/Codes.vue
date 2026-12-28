@@ -9,14 +9,15 @@
  * 三种码的分工说明收敛在本页顶部（唯一权威出处；Coupons.vue 的旧说明
  * 已删，改为指向这里）。改版批 1：默认收起（一点展开），不再长期占首屏。
  */
-import { defineAsyncComponent, ref } from 'vue'
+import { ref } from 'vue'
+import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import { ChevronDown, ChevronUp } from 'lucide-vue-next'
 
 /** 三种码分工说明是否展开（默认收起） */
 const showDivision = ref(false)
 
 // 子页是一整页：按需加载
-const MemberCodes = defineAsyncComponent(() => import('./MemberCodes.vue'))
+const MemberCodes = defineAsyncComponentWithChunkRecovery(() => import('./MemberCodes.vue'))
 </script>
 
 <template>

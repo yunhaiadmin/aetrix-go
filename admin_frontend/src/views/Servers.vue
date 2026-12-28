@@ -19,7 +19,8 @@
  * 增删改（添加 / 编辑 / 测试 / 启停 / 删除）也都在这一页完成；
  * 内容自动化（MoviePilot / qB）与出流入口分开成两段，避免混在一起看不清谁在出流。
  */
-import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import { formatDateTime } from '@/utils/format'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -69,7 +70,7 @@ const router = useRouter()
  * 服务器面板用 v-show：来回切标签不卸载列表与弹窗状态；账号面板按需加载、
  * 进过一次后 KeepAlive 缓存。
  */
-const GDriveAccounts = defineAsyncComponent(() => import('./GDriveAccounts.vue'))
+const GDriveAccounts = defineAsyncComponentWithChunkRecovery(() => import('./GDriveAccounts.vue'))
 
 type ServerTab = 'servers' | 'storage'
 

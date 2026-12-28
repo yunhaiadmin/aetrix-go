@@ -11,6 +11,7 @@ import router from './router'
 // 站点品牌（能力：站点与品牌）：站名 / Logo / 主题色由后台自己填，启动时读一次。
 // 先挂载再拉取，不让一次额外请求把首屏拖住；拉到后主题色与文档标题会自己更新。
 import { initBranding } from './composables/branding'
+import { claimChunkReload } from './utils/chunkRecovery'
 
 // 【UI 统一 U0】主题 CSS 引入已冻结：新增全量引入必须经设计审查，并同步更新
 // scripts/check_frontend_tokens.py 的 MAIN_CSS_ALLOWLIST，否则 CI 直接失败。
@@ -59,13 +60,9 @@ app.config.errorHandler = (err) => {
 // 口径与 router.onError 的 chunk 兜底保持一致，并共用同一个 sessionStorage 节流键：
 // 首次失败 preventDefault 并整页刷新拿新入口；10 秒内再次失败不再刷新（防循环），
 // 此时不拦截事件，让错误照常抛出，由 router.onError 的节流分支接住。
-const CHUNK_RELOAD_KEY = 'admin_chunk_reload_at'
-const CHUNK_RELOAD_WINDOW = 10000
 window.addEventListener('vite:preloadError', (event) => {
-  const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
-  if (Date.now() - last < CHUNK_RELOAD_WINDOW) return
+  if (!claimChunkReload()) return
   event.preventDefault()
-  sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
   window.location.reload()
 })
 
