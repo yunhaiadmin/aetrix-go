@@ -136,7 +136,7 @@ func TestPromoFulfillRealPG(t *testing.T) {
 	}{
 		{`INSERT INTO web_users (id, username) VALUES
 			(1,'annual'),(2,'returner'),(3,'invitee'),(4,'inviter'),
-			(5,'invitee2'),(6,'late')`, nil},
+			(5,'invitee2'),(6,'late'),(7,'switcher'),(8,'preorder')`, nil},
 		{`INSERT INTO subscription_plans (id, name, price, duration_days) VALUES (1,'Global',1.2,30)`, nil},
 		{`INSERT INTO system_configs (key, value) VALUES
 			('promo_newyear_start', $1), ('promo_newyear_end', $2)`,
@@ -146,6 +146,14 @@ func TestPromoFulfillRealPG(t *testing.T) {
 			VALUES (2, 1, $1, $2, 'active', $1, $1)`,
 			[]any{now.AddDate(0, 0, -35), now.AddDate(0, 0, -5)}},
 		{`INSERT INTO invitation_records (inviter_id, invitee_id) VALUES (4,3),(1,5)`, nil},
+		// switcher：有效期内（还剩 20 天）持有另一套餐（plan 2），活动期换购 plan 1。
+		{`INSERT INTO user_subscriptions (user_id, plan_id, start_date, end_date, status, created_at, updated_at)
+			VALUES (7, 2, $1, $2, 'active', $1, $1)`,
+			[]any{now.AddDate(0, 0, -10), now.AddDate(0, 0, 20)}},
+		// preorder：到期 5 天，回归资格成立；订单在活动开始前创建、活动期内付款。
+		{`INSERT INTO user_subscriptions (user_id, plan_id, start_date, end_date, status, created_at, updated_at)
+			VALUES (8, 1, $1, $2, 'active', $1, $1)`,
+			[]any{now.AddDate(0, 0, -35), now.AddDate(0, 0, -5)}},
 	}
 	for _, st := range seed {
 		if _, err := pool.Exec(ctx, st.sql, st.args...); err != nil {
@@ -156,14 +164,14 @@ func TestPromoFulfillRealPG(t *testing.T) {
 	if err := s.ensurePromoColumns(ctx); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	fulfill := func(orderID string, userID, days int64) {
+	fulfillCreated := func(orderID string, userID, days int64, createdAt time.Time) {
 		t.Helper()
 		var oid int64
 		if err := pool.QueryRow(ctx,
 			`INSERT INTO subscription_orders (order_id, user_id, plan_id, item_name,
 				amount, status, days_granted, created_at)
 			 VALUES ($1,$2,1,'Global',1.2,'pending',$3,$4) RETURNING id`,
-			orderID, userID, days, now).Scan(&oid); err != nil {
+			orderID, userID, days, createdAt).Scan(&oid); err != nil {
 			t.Fatalf("order insert: %v", err)
 		}
 		tx, err := pool.Begin(ctx)
@@ -181,6 +189,10 @@ func TestPromoFulfillRealPG(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit: %v", err)
 		}
+	}
+	fulfill := func(orderID string, userID, days int64) {
+		t.Helper()
+		fulfillCreated(orderID, userID, days, now)
 	}
 	endDays := func(userID int64) int64 {
 		t.Helper()
@@ -259,6 +271,30 @@ func TestPromoFulfillRealPG(t *testing.T) {
 	}
 	if grants != 2 {
 		t.Fatalf("promo_grants = %d, want 2", grants)
+	}
+	// 有效期内换套餐不是「回归」：当前订阅还剩 20 天时换购另一档，
+	// 不得因为履约先把旧订阅关到 now 就误判刚到期、白送回归 15 天。
+	fulfill("P8", 7, 30)
+	if d, src := promoOf("P8"); d != 0 || src != "" {
+		t.Fatalf("plan-switch promo = (%d,%q), want none (still subscribed)", d, src)
+	}
+	if got := endDays(7); got != 30 {
+		t.Fatalf("plan-switch end days = %d, want 30", got)
+	}
+	// 活动开始前创建、活动期内付款的订单同样消耗回归资格：
+	// 第一单拿回归 +15 后订阅再次到期，第二单不得再拿一次。
+	fulfillCreated("P9A", 8, 30, now.Add(-2*time.Hour))
+	if d, src := promoOf("P9A"); d != 15 || src != "return" {
+		t.Fatalf("preorder return promo = (%d,%q)", d, src)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE user_subscriptions SET end_date = $2 WHERE user_id = $1`,
+		8, now.AddDate(0, 0, -1)); err != nil {
+		t.Fatalf("expire preorder sub: %v", err)
+	}
+	fulfill("P9B", 8, 30)
+	if d, src := promoOf("P9B"); d != 0 || src != "" {
+		t.Fatalf("preorder second return promo = (%d,%q), want none (already used)", d, src)
 	}
 	// 期外不送
 	if _, err := pool.Exec(ctx,
