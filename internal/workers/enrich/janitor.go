@@ -637,6 +637,10 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 	longtailDays := e.Tuning.Int(ctx, "enrich_none_longtail_days")
 	now := time.Now()
 	cutoff := now.AddDate(0, 0, -days)
+	// 2026-12-28 生产证据：长尾分支段尾少一个右括号，PG 每轮报 syntax
+	// error 被 scanRescueCands 吞掉，回捞从未跑成；补括号后 $3 在扩展
+	// 协议下会被推断成 interval，显式 ::timestamp 定参型。真库回归见
+	// none_rescue_sql_test.go。
 	cands := e.scanRescueCands(ctx, `
 		SELECT id, COALESCE(name,''), production_year, item_type
 		FROM emby_items
@@ -657,8 +661,8 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 		    OR (COALESCE(enrich_none_reschedules,0) >= $1
 		        AND COALESCE(enrich_none_reschedules,0) < $1 + 6
 		        AND enrich_next_retry_at IS NOT NULL
-		        AND enrich_next_retry_at <= $3 - make_interval(days =>
-		            LEAST(365, $4 * (1 << LEAST(GREATEST(COALESCE(enrich_none_reschedules,0) - $1, 0), 5)))))
+		        AND enrich_next_retry_at <= $3::timestamp - make_interval(days =>
+		            LEAST(365, $4 * (1 << LEAST(GREATEST(COALESCE(enrich_none_reschedules,0) - $1, 0), 5))))))
 		ORDER BY enrich_next_retry_at ASC NULLS FIRST, id ASC LIMIT 2000`,
 		maxRounds, cutoff, now, longtailDays)
 	if len(cands) == 0 {

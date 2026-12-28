@@ -685,6 +685,39 @@ FROM emby_items WHERE `+visibleItems+` GROUP BY 1`)
 	return out, rows.Err()
 }
 
+// enrichNoneReschedulableNowSQL 是 enrich-none-stats 的
+// reschedulable_now 口径：与 enrich 工人 NoneRescue 的候选扫描同谓词。
+// 2026-12-28 线上 step157 实测：段尾少一个右括号，PG 每次都报
+// syntax error；补括号后又暴露 $3 - make_interval(...) 在扩展协议下
+// 会把 $3 推断成 interval（timestamp <= interval，42883），显式
+// ::timestamp 定参型。抽成常量供真库回归测试直接执行绑定参数。
+const enrichNoneReschedulableNowSQL = `
+SELECT count(*) FROM emby_items
+WHERE enrich_status = 'done' AND deleted_at IS NULL
+AND (metadata_source = 'none' OR metadata_source IS NULL)
+AND (poster_path IS NULL OR poster_path = '')
+AND (primary_image_url IS NULL OR primary_image_url = '')
+AND tmdb_id IS NULL
+AND item_type IN ('series', 'movie')
+AND (COALESCE(file_fingerprint, '') <> '' OR (
+item_type = 'series' AND EXISTS (
+SELECT 1 FROM emby_items c
+WHERE c.series_id = emby_items.id
+AND c.item_type = 'episode'
+AND c.deleted_at IS NULL AND c.merged_into_id IS NULL
+AND COALESCE(c.file_fingerprint, '') <> '')))
+AND merged_into_id IS NULL
+AND metadata_locked IS NOT TRUE
+AND manual_unbound IS NOT TRUE
+AND ((COALESCE(enrich_none_reschedules, 0) < $1
+AND COALESCE(enrich_next_retry_at, last_scraped_at) IS NOT NULL
+AND COALESCE(enrich_next_retry_at, last_scraped_at) <= $2)
+OR (COALESCE(enrich_none_reschedules, 0) >= $1
+AND COALESCE(enrich_none_reschedules, 0) < $1 + 6
+AND enrich_next_retry_at IS NOT NULL
+AND enrich_next_retry_at <= $3::timestamp - make_interval(days =>
+    LEAST(365, $4 * (1 << LEAST(GREATEST(COALESCE(enrich_none_reschedules, 0) - $1, 0), 5))))))`
+
 func (s *Server) hEnrichNoneStats(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	if _, ok := s.staffGuard(w, r); !ok {
 		return
@@ -718,32 +751,7 @@ GROUP BY 1`)
 	now := nowNaive()
 	cutoff := now.AddDate(0, 0, -int(days))
 	var reschedulable int64
-	err = s.pool.QueryRow(ctx, `
-SELECT count(*) FROM emby_items
-WHERE enrich_status = 'done' AND deleted_at IS NULL
-AND (metadata_source = 'none' OR metadata_source IS NULL)
-AND (poster_path IS NULL OR poster_path = '')
-AND (primary_image_url IS NULL OR primary_image_url = '')
-AND tmdb_id IS NULL
-AND item_type IN ('series', 'movie')
-AND (COALESCE(file_fingerprint, '') <> '' OR (
-item_type = 'series' AND EXISTS (
-SELECT 1 FROM emby_items c
-WHERE c.series_id = emby_items.id
-AND c.item_type = 'episode'
-AND c.deleted_at IS NULL AND c.merged_into_id IS NULL
-AND COALESCE(c.file_fingerprint, '') <> '')))
-AND merged_into_id IS NULL
-AND metadata_locked IS NOT TRUE
-AND manual_unbound IS NOT TRUE
-AND ((COALESCE(enrich_none_reschedules, 0) < $1
-AND COALESCE(enrich_next_retry_at, last_scraped_at) IS NOT NULL
-AND COALESCE(enrich_next_retry_at, last_scraped_at) <= $2)
-OR (COALESCE(enrich_none_reschedules, 0) >= $1
-AND COALESCE(enrich_none_reschedules, 0) < $1 + 6
-AND enrich_next_retry_at IS NOT NULL
-AND enrich_next_retry_at <= $3 - make_interval(days =>
-    LEAST(365, $4 * (1 << LEAST(GREATEST(COALESCE(enrich_none_reschedules, 0) - $1, 0), 5)))))`,
+	err = s.pool.QueryRow(ctx, enrichNoneReschedulableNowSQL,
 		maxRounds, cutoff, now, longtailDays).Scan(&reschedulable)
 	if err != nil {
 		s.acctSecDetail(w, err)
