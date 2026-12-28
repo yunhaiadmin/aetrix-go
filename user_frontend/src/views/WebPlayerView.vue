@@ -588,7 +588,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Captions,
@@ -618,10 +618,6 @@ import {
 import {
   fetchPlaybackInfo,
   fetchStreamRanges,
-  reportPlaying,
-  reportProgress,
-  reportStopped,
-  reportStoppedBeacon,
   type PlaybackInfoResult,
 } from '@/api/webPlayer'
 import {
@@ -646,7 +642,6 @@ import {
 import {
   canPlayHlsNatively,
   findAudioTranscodeAlt,
-  isAudioTranscodeSource,
   isHlsUrl,
 } from '@/utils/audioTranscode'
 import { detectDevice } from '@/utils/deviceDetect'
@@ -715,15 +710,7 @@ import {
   chapterSegments,
   chapterTickOffsets,
 } from '@/utils/chapters'
-import { activeCueText, parseVttCues, type SubtitleCue } from '@/utils/subtitleCues'
-import {
-  PLAY_RESUME_MIN_SECONDS,
-  PLAY_RESUME_SAVE_INTERVAL_MS,
-  clearPlayResume,
-  isFreshPlayResume,
-  readPlayResume,
-  savePlayResume,
-} from '@/utils/playResume'
+import { clearPlayResume } from '@/utils/playResume'
 import {
   resolveSpecSource,
   resolutionLabel,
@@ -731,7 +718,6 @@ import {
   specHeadlineOf,
   streamsOf,
   videoStreamOf,
-  type SpecStreamLike,
 } from '@/utils/playerSpec'
 import {
   failCopyFor,
@@ -744,18 +730,35 @@ import {
   isTransientPlaybackError,
   playbackRetryDelayMs,
 } from '@/utils/playbackRetry'
-import PlayerDanmakuSheet, { type DanmakuSettings } from '@/components/player/PlayerDanmakuSheet.vue'
+import type { DanmakuSettings } from '@/components/player/PlayerDanmakuSheet.vue'
 import AxRingLoader from '@/components/ax/AxRingLoader.vue'
-import PlayerSubtitleSheet, {
-  type SubtitleFontSize,
-  type SubtitleTrackOption,
-} from '@/components/player/PlayerSubtitleSheet.vue'
-import PlayerSettingsSheet, {
-  type EpisodeOption,
-  type InfoLine,
-  type SourceOption,
+import type { SubtitleTrackOption } from '@/components/player/PlayerSubtitleSheet.vue'
+import type {
+  EpisodeOption,
+  InfoLine,
+  SourceOption,
 } from '@/components/player/PlayerSettingsSheet.vue'
-import PlayerTogetherSheet from '@/components/player/PlayerTogetherSheet.vue'
+import { usePlaybackReport } from '@/composables/player/usePlaybackReport'
+import { usePlayerSubtitles } from '@/composables/player/usePlayerSubtitles'
+import { usePlayerVolumeFullscreen } from '@/composables/player/usePlayerVolumeFullscreen'
+
+// 四个播放器弹层异步加载（F2 弹层异步化）：四张弹层（含 PlayerSheet 外壳）
+// 的 JS+CSS 占本视图旧 chunk 近四成，拆成独立异步分包后播放器本体 chunk 不再
+// 携带它们。模板绑定、props/events 与常驻挂载（open prop 控制显隐、不 v-if
+// 销毁，重开逻辑与拆前一致）口径不变；四个异步壳在播放器挂载时就开始拉各自
+// 分包（不点开也在后台就绪），所以点开仍即时、首次打开也有完整入场动效。
+const PlayerDanmakuSheet = defineAsyncComponent(
+  () => import('@/components/player/PlayerDanmakuSheet.vue'),
+)
+const PlayerSubtitleSheet = defineAsyncComponent(
+  () => import('@/components/player/PlayerSubtitleSheet.vue'),
+)
+const PlayerSettingsSheet = defineAsyncComponent(
+  () => import('@/components/player/PlayerSettingsSheet.vue'),
+)
+const PlayerTogetherSheet = defineAsyncComponent(
+  () => import('@/components/player/PlayerTogetherSheet.vue'),
+)
 import {
   useWatchTogether,
   type WtSnapshot,
@@ -1166,10 +1169,8 @@ const togetherOpen = ref(false)
 const anySheetOpen = computed(
   () => danmakuOpen.value || subtitleOpen.value || settingsOpen.value || togetherOpen.value,
 )
-const primarySub = ref<number | null>(null)
-const secondarySub = ref<number | null>(null)
-const subtitleDelayMs = ref(bootPrefs.subtitle?.delayMs ?? 0)
-const subtitleFontSize = ref<SubtitleFontSize>(bootPrefs.subtitle?.fontSize ?? 'default')
+// primarySub / secondarySub / subtitleDelayMs / subtitleFontSize 由
+// usePlayerSubtitles（见下方「字幕」段）持有并返回，这里不再重复声明。
 const danmaku = ref<DanmakuSettings>(loadDanmaku())
 
 // ---------- 站内弹幕（数据面） ----------
@@ -1198,7 +1199,6 @@ let danmakuKeySeq = 1
 const danmakuTimers = new Set<number>()
 
 let controlsTimer: number | undefined
-let progressTimer: number | undefined
 let toastTimer: number | undefined
 let probeTimer: number | undefined
 let probeTimer2: number | undefined
@@ -1218,7 +1218,6 @@ function clearPendingMetaSeek(): void {
   }
   pendingMetaSeek = null
 }
-let reportedPlayingFor = ''
 let lastVideoErrorAt = 0
 
 // ---------- 一起看 ----------
@@ -1493,41 +1492,29 @@ const episodeLine = computed(() => {
   return `${kind}${dur}`
 })
 
-const resumeSeconds = computed(() => {
-  const at = Number(route.query.at)
-  if (Number.isFinite(at) && at > 0) return at
-  const server = ticksToSeconds(item.value?.UserData?.PlaybackPositionTicks)
-  // 本地断点（jetsam/刷新后）：服务端进度 15 秒才报一次，本地记录
-  // （5 秒节流＋pagehide 补记）更新，取更新者。
-  return Math.max(server || 0, localResumeSeconds.value || 0)
+// 断点续播点与本地记录：上报 + 续播已拆到 composables/player/usePlaybackReport.ts（F2）。
+// 续播点口径不变：query.at 优先 → 服务端进度与本地记录（同条目同版本 24h 内）取更新者。
+const {
+  resumeSeconds,
+  localResumeSeconds,
+  applyLocalResume,
+  saveResumeProgress,
+  reportStartIfNeeded,
+  sendProgress,
+  sendStopped,
+  clearReportedPlaying,
+  stopProgressTimer,
+} = usePlaybackReport({
+  item,
+  itemId,
+  phase,
+  currentTime,
+  videoEl,
+  currentSource,
+  playbackInfo,
+  getLineBase: () => lineBase.value,
+  getQuery: () => route.query,
 })
-
-/** 本地断点续播点（秒）：挂载/切集时从 localStorage 读新鲜记录
- * （同条目、同版本、24 小时内）；无记录或过期为 0。 */
-const localResumeSeconds = ref(0)
-function applyLocalResume(): void {
-  localResumeSeconds.value = 0
-  const rec = readPlayResume()
-  if (rec && isFreshPlayResume(rec, itemId.value, String(route.query.ms || ''))) {
-    localResumeSeconds.value = rec.positionSeconds
-  }
-}
-
-/** 断点续播存进度：timeupdate 节流 5 秒写一次；pagehide/切后台
- * 强制补记一次（jetsam 杀进程时 pagehide 未必跑，节流写是底线）。
- * 播完/点“重启”时清记录（见 onEnded 与 start）。 */
-let lastResumeSaveAt = 0
-function saveResumeProgress(force = false): void {
-  if (phase.value !== 'playing') return
-  const id = item.value?.Id
-  if (!id) return
-  const pos = currentTime.value
-  if (!(pos >= PLAY_RESUME_MIN_SECONDS)) return
-  const now = Date.now()
-  if (!force && now - lastResumeSaveAt < PLAY_RESUME_SAVE_INTERVAL_MS) return
-  lastResumeSaveAt = now
-  savePlayResume({ itemId: id, ms: String(route.query.ms || ''), positionSeconds: pos, at: now })
-}
 
 /**
  * 右下规格标签的源：跟随当前所选/在播版本，解析口径见
@@ -3242,38 +3229,8 @@ function openSettings(view: 'main' | 'versions' | 'episodes' | 'speed'): void {
 }
 
 // ---------- 上报 ----------
-
-function reportPayload() {
-  return {
-    itemId: item.value?.Id || itemId.value,
-    positionSeconds: videoEl.value?.currentTime || currentTime.value,
-    // 转码源走服务端音频转码（画面原码 + AAC，HLS）：上报给服务端
-    // 的 PlayMethod 必须如实标 Transcode，服务端起播事件与统计按
-    // 此口径记；其余源维持 DirectPlay。
-    playMethod: isAudioTranscodeSource(currentSource.value) ? 'Transcode' : 'DirectPlay',
-    mediaSourceId: currentSource.value?.Id,
-    playSessionId: playbackInfo.value?.PlaySessionId,
-  }
-}
-function reportStartIfNeeded(): void {
-  const key = `${item.value?.Id}:${currentSource.value?.Id}`
-  if (reportedPlayingFor === key) return
-  reportedPlayingFor = key
-  reportPlaying(reportPayload(), lineBase.value || undefined).catch(() => {})
-  window.clearInterval(progressTimer)
-  progressTimer = window.setInterval(() => sendProgress(false), 15000)
-}
-function sendProgress(paused: boolean): void {
-  if (!item.value || phase.value !== 'playing') return
-  reportProgress(reportPayload(), paused, lineBase.value || undefined).catch(() => {})
-}
-function sendStopped(): void {
-  if (!item.value) return
-  const payload = reportPayload()
-  reportStopped(payload, lineBase.value || undefined).catch(() =>
-    reportStoppedBeacon(payload, lineBase.value || undefined),
-  )
-}
+// 进度上报（起播 / 15 秒心跳 / 停止）已拆到 composables/player/usePlaybackReport.ts（F2），
+// 与本地断点续播同处一个 composable（resumeSeconds 等见「基础派生」处接入）。
 
 // ---------- 控制 ----------
 
@@ -3362,200 +3319,35 @@ function toggleLock(): void {
 }
 
 // ---------- 静音 / 全屏 / 音量（四项细节 #4，桌面键鼠入口） ----------
+// 音量/静音镜像与整页全屏/横屏逻辑已拆到 composables/player/usePlayerVolumeFullscreen.ts
+// （F2）；fullscreenchange / orientationchange 监听仍在下方生命周期里绑定。
+const {
+  muted,
+  volDragging,
+  displayVolume,
+  displayVolumePct,
+  volBubbleLeft,
+  immersive,
+  fullscreenLabel,
+  syncVolumeFromVideo,
+  onVolGrab,
+  onVolRelease,
+  onVolumeInput,
+  onVolumeChange,
+  toggleMute,
+  nudgeVolume,
+  toggleFullscreen,
+  onFullscreenChange,
+  onOrientationChange,
+} = usePlayerVolumeFullscreen({
+  videoEl,
+  rootEl,
+  softActive,
+  showToast,
+  pokeControls,
+  measureLayout,
+})
 
-/** 静音状态（原生 <video> 的 muted 镜像，volumechange 回写） */
-const muted = ref(false)
-/** 当前音量 0–1（原生 <video>.volume 镜像，自绘音量条用；软解模式恒无操作） */
-const volume = ref(1)
-/** 音量条是否按住拖动（线 C：加厚轨道＋放大圆点） */
-const volDragging = ref(false)
-/** 显示口径：静音时条与数值归 0（取消静音后恢复原音量） */
-const displayVolume = computed(() => (muted.value ? 0 : volume.value))
-const displayVolumePct = computed(() => Math.round(displayVolume.value * 100))
-/* 百分比气泡跟随手位：音量条轨道固定 58px（66 − 左右各 4）；
-   气泡悬在条顶上方、两端越出轨道也无遮挡，所以不夹边，圆心与滑块对齐 */
-const volBubbleLeft = computed(() => `${((displayVolumePct.value / 100) * 58).toFixed(1)}px`)
-function syncVolumeFromVideo(): void {
-  const v = videoEl.value
-  if (!v) return
-  if (Number.isFinite(v.volume)) volume.value = v.volume
-  muted.value = v.muted
-}
-function onVolGrab(): void {
-  if (softActive.value) return
-  volDragging.value = true
-  pokeControls()
-}
-function onVolRelease(): void {
-  volDragging.value = false
-}
-/** 音量条拖动（线 C）：直接写 <video>.volume，拖动到 >0 自动取消静音 */
-function onVolumeInput(e: Event): void {
-  if (softActive.value) return
-  const v = videoEl.value
-  if (!v) return
-  const pct = Math.min(100, Math.max(0, Number((e.target as HTMLInputElement).value) || 0))
-  volume.value = pct / 100
-  v.volume = volume.value
-  if (pct > 0 && v.muted) {
-    v.muted = false
-    muted.value = false
-  }
-  pokeControls()
-}
-/** 播放器整页是否处于全屏（fullscreenchange 回写） */
-const isFullscreen = ref(false)
-/** 当前是否处于全屏（浏览器整页全屏） */
-const immersive = computed(() => isFullscreen.value)
-const fullscreenLabel = computed(() =>
-  isCoarsePointer() ? '横屏' : '全屏',
-)
-function isCoarsePointer(): boolean {
-  try {
-    return window.matchMedia('(pointer: coarse)').matches
-  } catch {
-    return false
-  }
-}
-/** 原生横屏锁定：桌面/安卓 Chrome 支持；iOS Safari 抛错或没有 API */
-interface OrientationApi {
-  lock?: (orientation: string) => Promise<void>
-  unlock?: () => void
-}
-function orientationApi(): OrientationApi | null {
-  const so = (screen as unknown as { orientation?: OrientationApi }).orientation
-  return so ?? null
-}
-async function tryLockLandscape(): Promise<boolean> {
-  const so = orientationApi()
-  if (typeof so?.lock !== 'function') return false
-  try {
-    await so.lock('landscape')
-    return true
-  } catch {
-    return false
-  }
-}
-function unlockOrientation(): void {
-  try {
-    orientationApi()?.unlock?.()
-  } catch {
-    /* 浏览器不支持解除锁定：忽略 */
-  }
-}
-
-function onVolumeChange(e: Event): void {
-  const v = e.target as HTMLVideoElement | null
-  muted.value = !!v?.muted
-  if (v && Number.isFinite(v.volume)) volume.value = v.volume
-}
-/** 静音（M / 静音钮）：软解音频走 Web Audio，没有静音入口——
- * 明说用系统音量，不留“按了没反应”的假钮 */
-function toggleMute(): void {
-  if (softActive.value) {
-    showToast('软解模式请用系统音量')
-    return
-  }
-  const v = videoEl.value
-  if (!v) return
-  v.muted = !v.muted
-  muted.value = v.muted
-  showToast(v.muted ? '已静音' : '已取消静音')
-  pokeControls()
-}
-/** 音量微调（↑/↓，每下 5%） */
-function nudgeVolume(delta: number): void {
-  if (softActive.value) {
-    showToast('软解模式请用系统音量')
-    return
-  }
-  const v = videoEl.value
-  if (!v) return
-  v.volume = Math.min(1, Math.max(0, Math.round((v.volume + delta) * 100) / 100))
-  if (v.volume > 0 && v.muted) {
-    v.muted = false
-    muted.value = false
-  }
-  showToast(`音量 ${Math.round(v.volume * 100)}%`)
-  pokeControls()
-}
-/**
- * 全屏 / 横屏（2026-12-14 用户定的口径：对齐友站，全站不做任何 CSS
- * 90° 旋转，彻底没有坐标系错位）：
- * 1) 已在浏览器全屏 → 退出并解除方向锁；
- * 2) 支持标准 Fullscreen API（桌面、安卓 Chrome、iPadOS、部分
- *    内置浏览器）→ 播放器整页全屏，再试 screen.orientation.lock
- *    ('landscape') 锁横屏，锁不住静默忽略（用户自己横拿手机即可）；
- * 3) 没有该 API 或被浏览器拒绝（iPhone Safari 的常态）→ 用
- *    <video>.webkitEnterFullscreen() 拉起 iOS 原生全屏播放器（系统
- *    自带横屏）；软解（canvas）路径没有可进原生的 video，只给
- *    轻提示让用户横拿手机。
- * 全程不做 CSS 旋转：旋转会把 env(safe-area-inset-*) 与弹层坐标系
- * 一起拧 90°，灵动岛/底部指示条对应的边全错位（2026-12-14 真机
- * 录屏实证：退出胶囊被切、弹层压成窄条）。
- */
-async function toggleFullscreen(): Promise<void> {
-  const el = rootEl.value as
-    | (HTMLElement & { requestFullscreen?: () => Promise<void> })
-    | null
-  if (!el) return
-  if (document.fullscreenElement) {
-    try {
-      await document.exitFullscreen()
-    } catch {
-      /* 退出失败：浏览器自己会处理 Esc */
-    }
-    unlockOrientation()
-    return
-  }
-  // 先是标准全屏（桌面/安卓/大屏）：整页全屏 + 尽力锁横屏
-  if (typeof el.requestFullscreen === 'function') {
-    let entered = false
-    try {
-      await el.requestFullscreen()
-      entered = true
-    } catch {
-      // 浏览器拒绝（权限/手势/策略）：往下走 iOS 原生全屏兜底
-    }
-    if (entered) {
-      const locked = await tryLockLandscape()
-      void nextTick(measureLayout)
-      if (!locked && isCoarsePointer()) showToast('横拿手机就能横屏观看')
-      return
-    }
-  }
-  // iOS Safari 常态：没有整页全屏 API → 原生 video 全屏播放器（系统
-  // 界面自带横屏与安全区，不会与本站控制层打架）
-  if (enterNativeVideoFullscreen()) return
-  showToast(
-    softActive.value ? '横拿手机就能横屏观看' : '这个浏览器不支持网页全屏，可用系统全屏手势',
-  )
-}
-/** iOS 原生全屏播放器入口：只有真实 <video> 画面能进（软解 canvas
- * 路径没有 video）；返回是否已拉起 */
-function enterNativeVideoFullscreen(): boolean {
-  if (softActive.value) return false
-  const v = videoEl.value as
-    | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
-    | null
-  if (!v || typeof v.webkitEnterFullscreen !== 'function') return false
-  try {
-    v.webkitEnterFullscreen()
-    return true
-  } catch {
-    return false
-  }
-}
-function onFullscreenChange(): void {
-  isFullscreen.value = !!document.fullscreenElement
-  if (!isFullscreen.value) unlockOrientation()
-  void nextTick(measureLayout)
-}
-/** 屏幕方向变了（用户自己把手机横过来/竖回去）：只重量一次舞台与
- * 控制条几何，不自动全屏、不做任何旋转 */
-function onOrientationChange(): void {
-  window.setTimeout(measureLayout, 120)
-}
 /** 键盘快进/快退（←/→ ±10s）：软解走软解时钟，原生走原生看门狗驱动 */
 function seekBy(delta: number): void {
   if (wtGuestLocked.value) return
@@ -3838,178 +3630,41 @@ function goBack(): void {
 }
 
 // ---------- 字幕（原生路自绘叠层 / 软解路 AVPlayer） ----------
-//
-// 2026-12-14 双字幕细节：原生 <video> 的 <track> 一次只渲染一条
-// （第二条 showing 会把第一条打回 hidden），且原生 ::cue 字号/位置
-// 不可控——16:9 满幅片子的字幕会沉到控制条底下。原生路改为自己
-// 解析 VTT 并按 currentTime 画两层文本叠层：主/副两轨同显、四档
-// 字号、±0.1 秒延迟都在这一层生效；软解路仍由 AVPlayer 的 ASS
-// 渲染层负责（它自带双轨），叠层在软解时清空、不叠加。
-
-/** 主字幕 cue（延迟已按当前设置烘进时间轴） */
-const primaryCues = ref<SubtitleCue[]>([])
-/** 副字幕 cue */
-const secondaryCues = ref<SubtitleCue[]>([])
-/** 字幕加载序号：选轨/换源/改延迟期间旧请求回来一律丢弃 */
-let subLoadToken = 0
-
-function textSubtitleTrack(index: number | null): SpecStreamLike | null {
-  if (index === null) return null
-  return (
-    streamsOf(currentSource.value).find(
-      (s) =>
-        s.Type === 'Subtitle' &&
-        s.IsTextSubtitleStream &&
-        s.DeliveryUrl &&
-        s.Index === index,
-    ) ?? null
-  )
-}
-
-/** 字幕原文缓存：URL 已含条目 GUID＋轨 Index（切集/切版不串），
- * 延迟微调只重算时间轴、不重复下载（Ctrl − 连按时不刷请求）。 */
-const subCueCache = new Map<string, SubtitleCue[]>()
-
-/** 取一条文本字幕轨并解析成 cue；延迟正值＝字幕延后（与软解同号）。 */
-async function fetchSubtitleCues(track: SpecStreamLike): Promise<SubtitleCue[]> {
-  const url = track.DeliveryUrl || ''
-  if (!url) return []
-  let raw = subCueCache.get(url)
-  if (!raw) {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error('subtitle fetch failed')
-    raw = parseVttCues(await res.text())
-    if (!raw.length) throw new Error('subtitle empty')
-    subCueCache.set(url, raw)
-  }
-  const cues = raw
-  const shift = subtitleDelayMs.value / 1000
-  if (!shift) return cues
-  return cues
-    .map((c) => ({ start: c.start + shift, end: c.end + shift, text: c.text }))
-    .filter((c) => c.end > 0)
-}
-
-/** 原生路字幕装载：主轨、副轨并行取；软解路清空叠层（AVPlayer 负责）。 */
-async function loadSubtitleCues(): Promise<void> {
-  const token = ++subLoadToken
-  if (softActive.value) {
-    primaryCues.value = []
-    secondaryCues.value = []
-    return
-  }
-  const pIdx = primarySub.value
-  const sIdx = secondarySub.value
-  const pTrack = textSubtitleTrack(pIdx)
-  const sTrack = sIdx !== null && sIdx !== pIdx ? textSubtitleTrack(sIdx) : null
-  const [pc, sc] = await Promise.all([
-    pTrack ? fetchSubtitleCues(pTrack).catch((): null => null) : Promise.resolve([] as SubtitleCue[]),
-    sTrack ? fetchSubtitleCues(sTrack).catch((): null => null) : Promise.resolve([] as SubtitleCue[]),
-  ])
-  if (token !== subLoadToken) return
-  if (pc === null) {
-    primaryCues.value = []
-    showToast('主字幕文件取不到，先不显示字幕')
-  } else {
-    primaryCues.value = pc
-  }
-  secondaryCues.value = sc ?? []
-  if (sc === null) showToast('副字幕文件取不到，只显示主字幕')
-}
-
-/** 主位字幕叠层文本（原生路，播放中才出）：主槽为空时副轨顶位
- * （与软解路「实际渲染轨 = 主 ?? 副」同口径） */
-const sub1Text = computed(() => {
-  if (phase.value !== 'playing' || softActive.value) return ''
-  const cues =
-    primarySub.value !== null
-      ? primaryCues.value
-      : secondarySub.value !== null
-        ? secondaryCues.value
-        : []
-  return activeCueText(cues, currentTime.value)
+// 字幕状态（主/副轨、延迟、字号）、VTT cue 装载与原生路两层叠层已拆到
+// composables/player/usePlayerSubtitles.ts（F2）；这里只注入播放器上下文
+// 并把同名 ref / 动作接回模板与偏好同步（模板绑定零改动）。
+const {
+  primarySub,
+  secondarySub,
+  subtitleDelayMs,
+  subtitleFontSize,
+  sub1Text,
+  sub2Text,
+  subsStyle,
+  loadSubtitleCues,
+  onPrimarySub,
+  onSecondarySub,
+  onSubtitleDelay,
+  nudgeSubtitleDelay,
+  onSubtitleFontSize,
+} = usePlayerSubtitles({
+  currentSource,
+  softHandle,
+  softActive,
+  phase,
+  currentTime,
+  controlsVisible,
+  locked,
+  stageHeight,
+  stageBottomRel,
+  barTopRel,
+  barHeight,
+  isGraphicSubtitleIndex,
+  initialDelayMs: bootPrefs.subtitle?.delayMs ?? 0,
+  initialFontSize: bootPrefs.subtitle?.fontSize,
+  showToast,
+  persistPlayerPrefs,
 })
-/** 控制条正显示（字幕要让到它上面） */
-const barOn = computed(
-  () => phase.value === 'playing' && controlsVisible.value && !locked.value,
-)
-/** 字幕组的下边距：默认贴画面底部 8%；控制条出现时抬到条顶上方 12px。
- * 横屏手机画面矮（约 390px），固定 17% 会让字幕沉进控制条，必须按实测
- * 控制条高度算（2026-12-14 横屏验收发现）。 */
-const subsStyle = computed<Record<string, string>>(() => {
-  const stageH = stageHeight.value
-  let bottom = stageH * 0.08
-  if (barOn.value && barHeight.value > 0) {
-    const overlap = stageBottomRel.value - barTopRel.value
-    if (overlap > 0) bottom = Math.max(bottom, overlap + 12)
-  }
-  return { bottom: `${Math.round(bottom)}px` }
-})
-
-/** 副字幕叠层文本：主副都在且不是同一条轨时渲染 */
-const sub2Text = computed(() => {
-  if (phase.value !== 'playing' || softActive.value) return ''
-  if (primarySub.value === null || secondarySub.value === null) return ''
-  if (primarySub.value === secondarySub.value) return ''
-  return activeCueText(secondaryCues.value, currentTime.value)
-})
-
-/** 软解字幕选轨同步：主/副选择递给 AVPlayer（实际渲染轨的取舍
-    在 softDecode 的 applySubtitleSelection 里） */
-function syncSoftSubtitleSelection(): void {
-  const h = softHandle.value
-  if (!h) return
-  void h.setSubtitleSelection(primarySub.value, secondarySub.value).catch(() => {})
-}
-function onPrimarySub(index: number | null): void {
-  if (isGraphicSubtitleIndex(index)) {
-    // 图形字幕（PGS 等）软解渲染不了：明说，不静默无字幕
-    showToast('软解模式暂不支持图形字幕（PGS 等），请选择文本字幕')
-    return
-  }
-  // 主副不能是同一轨：把主轨选到副轨上时自动关副轨（而不是让
-  // 双轨静默变成单轨，弹层里却两行都打勾）
-  if (index !== null && index === secondarySub.value) {
-    secondarySub.value = null
-    showToast('已关掉副字幕（主副不能选同一条轨）')
-  }
-  primarySub.value = index
-  if (softActive.value) syncSoftSubtitleSelection()
-  else void loadSubtitleCues()
-}
-function onSecondarySub(index: number | null): void {
-  if (isGraphicSubtitleIndex(index)) {
-    showToast('软解模式暂不支持图形字幕（PGS 等），请选择文本字幕')
-    return
-  }
-  if (index !== null && index === primarySub.value) {
-    showToast('副字幕不能和主字幕选同一条轨')
-    return
-  }
-  secondarySub.value = index
-  if (softActive.value) syncSoftSubtitleSelection()
-  else void loadSubtitleCues()
-}
-/** 字幕延迟统一入口（面板 stepper、点击归零、Ctrl −/+ 快捷键共用）：
- * ±5000ms 夹紧，0.1 秒步进由调用方给 */
-function onSubtitleDelay(ms: number): void {
-  const clamped0 = Math.max(-5000, Math.min(5000, Math.round(ms)))
-  subtitleDelayMs.value = clamped0
-  if (softActive.value) softHandle.value?.setSubtitleDelayMs(clamped0)
-  else void loadSubtitleCues()
-  persistPlayerPrefs()
-}
-/** 字幕延迟微调（Ctrl − / Ctrl +）：暂停中也生效，面板开着同样生效；
- * 没有字幕轨时也允许先调（用户常在开音轨前先校时） */
-function nudgeSubtitleDelay(deltaMs: number): void {
-  onSubtitleDelay(subtitleDelayMs.value + deltaMs)
-  const s = subtitleDelayMs.value / 1000
-  showToast(`字幕延迟 ${s > 0 ? '+' : ''}${s.toFixed(1)} 秒`)
-}
-function onSubtitleFontSize(fs: SubtitleFontSize): void {
-  subtitleFontSize.value = fs
-  persistPlayerPrefs()
-}
 
 // ---------- 设置面板动作 ----------
 
@@ -4056,7 +3711,7 @@ async function onSelectSource(sourceId: string): Promise<void> {
   const at = currentTime.value
   const wasPlaying = phase.value === 'playing' && !isPaused.value
   currentSource.value = source
-  reportedPlayingFor = ''
+  clearReportedPlaying()
   // 切版本后字幕轨索引随新源走：保留同 Index 选择，新源没有就清掉
   const valid = new Set(
     streamsOf(source)
@@ -4258,8 +3913,8 @@ watch(
         wt.leave()
         showToast('已切换条目，退出了一起看')
       }
-      reportedPlayingFor = ''
-      window.clearInterval(progressTimer)
+      clearReportedPlaying()
+      stopProgressTimer()
       // 切集：软解实例先停掉（新集按自己的版本重新决策）
       void destroySoft()
       // 切集：断流自动重连额度与看门狗都重新算
@@ -4344,7 +3999,7 @@ onUnmounted(() => {
   stopDiagTimer()
   stopNoAudioWatch()
   stopFrameSync()
-  window.clearInterval(progressTimer)
+  stopProgressTimer()
   window.clearInterval(wtStateTimer)
   window.clearInterval(wtAlignTimer)
   resetDanmakuData()
