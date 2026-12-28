@@ -321,34 +321,16 @@ func (s *Server) isTrustedProxy(ipStr string) bool {
 	return false
 }
 
-// realClientIP 对齐 ratelimit.get_client_ip（守卫判定用）：直连对端是
-// 自有代理层（回环/RFC1918/链路本地）或 TRUSTED_PROXIES 名单内时，
-// 采信 XFF 首项（须合法 IP），否则 X-Real-IP（须合法），再回落直连 IP；
-// 直连对端是公网时转发头一律不采信。
-//
-// 注意：Python 的 get_client_ip 读的是 request.client.host——
-// 已经被 uvicorn ProxyHeadersMiddleware 改写过（直连 127.0.0.1
-// 时等于 XFF 首项，不校验合法性）。所以这里的 direct 取
-// proxyClientHost(r)，而不是原始对端：XFF 首项非法（如
-// "unknown"）时 Python 同样原样返回它，而不是回落。
+// realClientIP 与 biz/readapi 统一走 webauth.ClientIP（横切只许
+// 一套）：可信代理对端时先采信每跳覆盖重写的 X-Real-IP，再回落
+// XFF 首个合法 IP。旧实现先经 proxyClientHost 改写，XFF 尾项为
+// Cloudflare 边缘 IP 时短路返回边缘 IP，守卫/限流全按边缘分桶。
 func (s *Server) realClientIP(r *http.Request) string {
-	direct := proxyClientHost(r)
-	if direct == "" {
-		return "unknown"
+	raw := ""
+	if s.cfg != nil {
+		raw = s.cfg.Get("TRUSTED_PROXIES", "")
 	}
-	if !s.isTrustedProxy(direct) && !isInfraPeer(direct) {
-		return direct
-	}
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		first := strings.TrimSpace(strings.SplitN(fwd, ",", 2)[0])
-		if first != "" && net.ParseIP(first) != nil {
-			return first
-		}
-	}
-	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" && net.ParseIP(real) != nil {
-		return real
-	}
-	return direct
+	return webauth.ClientIP(r, raw)
 }
 
 // ---- 会话键归一化（session_routes.resolve_session_key） ----

@@ -132,27 +132,42 @@ func TrustedProxyNets(rawEnv string) []*net.IPNet {
 	return nets
 }
 
-// ClientIP 对齐 ratelimit.get_client_ip：direct = 改写后的
-// client.host；direct 既不在可信代理名单也不在自有代理层网段
-// → 用 direct；可信时取 XFF 首个合法 IP，否则 X-Real-IP 合法
-// 值，再回落 direct。trustedProxiesEnv 是 TRUSTED_PROXIES 环境
-// 变量原文（readapi 经 cfg 注入、biz 经 os.Getenv）。
+// ClientIP 取真实客户端 IP（登录日志与限流统一口径，2026-12-28
+// 生产证据修）：直连对端是自有代理层（回环/RFC1918/链路本地）
+// 或 TRUSTED_PROXIES 名单内时，先采信 X-Real-IP——内层 nginx
+// 只透传上层硬写的 $http_x_real_ip（tls-bridge 以
+// CF-Connecting-IP 还原、直连回落 $remote_addr），该头在链路上
+// 每跳都被覆盖重写，客户端伪造不进来；X-Real-IP 缺失/非法时
+// 回落 XFF 首个合法 IP。直连对端是公网时转发头一律不采信，
+// 用直连 IP。
+//
+// 旧口径先经 uvicorn 式 ProxyClientHost 改写：XFF 尾项是
+// Cloudflare 边缘 IP 时 direct 被改写成边缘 IP 且不在可信集，
+// 直接短路返回边缘 IP——login_logs 记的全是 CF 边缘、限流按
+// 边缘分桶（72h 失败 1179 条同桶）。ProxyClientHost 保留给
+// session remote_addr 等历史对拍口径，ClientIP 不再走它。
 func ClientIP(r *http.Request, trustedProxiesEnv string) string {
-	direct := ProxyClientHost(r)
-	if direct == "" {
+	peer := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(peer); err == nil {
+		peer = h
+	}
+	peer = strings.TrimSpace(peer)
+	if peer == "" {
 		return "unknown"
 	}
-	if !IPInNets(direct, TrustedProxyNets(trustedProxiesEnv)) && !IPInNets(direct, infraPeerNets) {
-		return direct
-	}
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		first := strings.TrimSpace(strings.SplitN(fwd, ",", 2)[0])
-		if first != "" && net.ParseIP(first) != nil {
-			return first
-		}
+	if !IPInNets(peer, TrustedProxyNets(trustedProxiesEnv)) && !IPInNets(peer, infraPeerNets) {
+		return peer
 	}
 	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" && net.ParseIP(real) != nil {
 		return real
 	}
-	return direct
+	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+		for _, part := range strings.Split(fwd, ",") {
+			ip := strings.TrimSpace(part)
+			if ip != "" && net.ParseIP(ip) != nil {
+				return ip
+			}
+		}
+	}
+	return peer
 }

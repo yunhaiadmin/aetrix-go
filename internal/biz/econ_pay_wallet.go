@@ -16,12 +16,60 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
+	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 )
 
 // 本文件是第 6 步 S7 的钱包侧支付面（api/wallet.py）：充值下单 /
 // 充值回调、余额买订阅、钱包兑换码、礼品卡生成。签名与履约走
 // econ_pay.go 的唯一实现，钱包写账走 econ_ledger.go 的
 // walletApply，卡码核销走 econ_codes.go 的 redeemCode。
+
+// expireStaleTopupOrders 全局清扫超期 pending 充值单（全部
+// 支付方式，含 wxpay/加密）：旧口径只在用户下新单时扫自己名下
+// 的单，不再下单的用户弃单永不过期（生产 3 笔 wxpay 卡
+// 16-21 天）。有效期与建单口径同一配置 topup_order_expire_
+// minutes（缺省 30 分钟，0/负数=永不过期）。已过期单迟到回调
+// 仍可入账（topupNotifyCore 状态门只拦 paid/refunded/closed），
+// 资金不误伤。返回本轮过期笔数。
+func (s *Server) expireStaleTopupOrders(ctx context.Context) int64 {
+	if s.pool == nil {
+		return 0
+	}
+	expireMin := s.topupOrderExpireMinutes(ctx)
+	if expireMin <= 0 {
+		return 0
+	}
+	cutoff := shanghaiNowNaive().Add(-time.Duration(expireMin) * time.Minute)
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE wallet_topup_orders SET status = 'expired'
+		 WHERE status = 'pending' AND created_at < $1`, cutoff)
+	if err != nil {
+		s.log.Warn("biz: expire stale topup orders sweep failed", "error", err)
+		return 0
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		s.log.Info("biz: expired stale topup orders", "count", n)
+		return n
+	}
+	return 0
+}
+
+// startTopupOrderSweeper 随任务角色启动：启动后先扫一轮清存量，
+// 之后每 10 分钟一轮。
+func (s *Server) startTopupOrderSweeper(ctx context.Context) {
+	safego.Go(s.log, "topup-order-sweeper", func() {
+		for {
+			safego.Run(s.log, "topup-order-sweep", func() {
+				s.expireStaleTopupOrders(ctx)
+			})
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Minute):
+			}
+		}
+	})
+}
 
 // writeDetailCode 输出 {detail, code} 形（WalletError 转 400 口径）。
 func writeDetailCode(w http.ResponseWriter, status int, detail, code string) {

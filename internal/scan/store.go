@@ -1228,8 +1228,8 @@ var childRowTables = []struct{ table, col string }{
 	{"emby_series_follows", "series_item_id"},
 	{"emby_media_segments", "item_id"},
 	{"emby_dynamic_library_items", "item_id"},
-	{"emby_danmaku_comments", "item_id"},
-	{"emby_user_next_up_dismissals", "series_id"},
+	{"danmaku_comments", "item_id"},
+	{"user_nextup_dismissals", "series_id"},
 }
 
 // PurgeItems 对应 _purge_items 的数据面（媒体信息 JSON 清理是文件侧副作用，
@@ -1243,7 +1243,10 @@ func (s *Store) PurgeItems(ctx context.Context, q pgxQuerier, ids []int64) error
 	}
 	for _, t := range childRowTables {
 		if _, err := q.Exec(ctx, `DELETE FROM `+t.table+` WHERE `+t.col+` = ANY($1)`, ids); err != nil {
-			return err
+			// 表名写错曾让整批 purge 静默失败（emby_danmaku_comments
+			// 实表 danmaku_comments）；错误必须带表名与批大小上抛，
+			// 调用方记 WARN，不得吞。
+			return fmt.Errorf("purge child rows %s.%s (%d items): %w", t.table, t.col, len(ids), err)
 		}
 	}
 	_, err := q.Exec(ctx, `DELETE FROM emby_items WHERE id = ANY($1)`, ids)

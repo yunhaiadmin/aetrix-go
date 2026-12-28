@@ -50,7 +50,7 @@ var tuningSpecs = []tuningSpec{
 	{"enrich_none_max_reschedules", "", "6", "int", i64p(1), false,
 		"【Step 4】none 条目自动回捞轮数上限：达到上限的行永久保留 done，不再被 janitor 自动捞回（防搜不中的冷门条目无限空转；6 轮 × 14 天约覆盖 12 周，TMDB 滞后上架的大多数能赶上）"},
 	{"enrich_none_longtail_days", "", "30", "int", i64p(1), false,
-		"none 条目达到回捞轮数上限后的长尾周期（天）：达上限不再永久终态，过本周期仍由 janitor 回捞（轮数继续累加、周期恒定），TMDB 滞后数月才上架的条目仍有机会被重新搜到"},
+		"none 条目达到回捞轮数上限后的长尾周期（天）：达上限后长尾回捞周期按本值×2^n 指数退避（封顶 365 天）、总轮数硬上限为上限+6，超限永久终态；TMDB 滞后数月才上架的条目仍有机会被重新搜到，又不无限空转"},
 	{"enrich_dirty_done_patrol", "", "1", "flag1", nil, false,
 		"done 条目干净度巡检开关：1=开（janitor 每日一轮，无海报/无 tmdb 绑定/绑错的 done 剧/电影自动重排，错绑同时清 tmdb_id；默认），0=关"},
 	{"enrich_none_auto_reschedule", "", "1", "flag1", nil, false,
@@ -717,7 +717,6 @@ GROUP BY 1`)
 	longtailDays := s.tuningValue(ctx, "enrich_none_longtail_days").(int64)
 	now := nowNaive()
 	cutoff := now.AddDate(0, 0, -int(days))
-	longtailCutoff := now.AddDate(0, 0, -int(longtailDays))
 	var reschedulable int64
 	err = s.pool.QueryRow(ctx, `
 SELECT count(*) FROM emby_items
@@ -738,10 +737,14 @@ AND merged_into_id IS NULL
 AND metadata_locked IS NOT TRUE
 AND manual_unbound IS NOT TRUE
 AND ((COALESCE(enrich_none_reschedules, 0) < $1
-AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $2))
+AND COALESCE(enrich_next_retry_at, last_scraped_at) IS NOT NULL
+AND COALESCE(enrich_next_retry_at, last_scraped_at) <= $2)
 OR (COALESCE(enrich_none_reschedules, 0) >= $1
-AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $3)))`,
-		maxRounds, cutoff, longtailCutoff).Scan(&reschedulable)
+AND COALESCE(enrich_none_reschedules, 0) < $1 + 6
+AND enrich_next_retry_at IS NOT NULL
+AND enrich_next_retry_at <= $3 - make_interval(days =>
+    LEAST(365, $4 * (1 << LEAST(GREATEST(COALESCE(enrich_none_reschedules, 0) - $1, 0), 5)))))`,
+		maxRounds, cutoff, now, longtailDays).Scan(&reschedulable)
 	if err != nil {
 		s.acctSecDetail(w, err)
 		return

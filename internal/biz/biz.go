@@ -330,6 +330,7 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 		// 批 12b：系统告警求值引擎随任务角色启动（总开关缺省
 		// 关，关着时空转不触发）。
 		s.startAlertEngine(ctx)
+		s.startTopupOrderSweeper(ctx)
 	}
 	if startTasks && s.bot != nil {
 		if s.bot.StartPoller(ctx) {
@@ -816,6 +817,10 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}/", s.hDanmuPublicServe)
 	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}/{item_ref}", s.hDanmuPublicServe)
 	r.Handle([]string{"GET"}, "/api/v1/danmu/{token}/{item_ref}/raw", s.hDanmuPublicServe)
+	// 弹弹play 兼容后缀：用户把下发地址填进第三方客户端后，客户端
+	// 按 api/v2/* 拼路径；第三方口已停服（2026-12-18 定版），回
+	// 200 空结果而非 404（生产 96% 404 噪音 + 客户端重试）。
+	r.Handle([]string{"GET", "POST"}, "/api/v1/danmu/{token}/api/v2/{rest:path}", s.hDanmuV2Empty)
 	r.Handle([]string{"GET"}, "/api/user/install-app", s.hUserInstallApp)
 	r.Handle([]string{"GET"}, "/api/admin/install-app/config", s.hAdminInstallAppGet)
 	r.Handle([]string{"PUT"}, "/api/admin/install-app/config", s.hAdminInstallAppPut)

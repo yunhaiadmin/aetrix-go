@@ -260,9 +260,20 @@ func TestClientIPFull(t *testing.T) {
 	if got := mk("127.0.0.1:1234", "203.0.113.9, 10.0.0.1", ""); got != "203.0.113.9" {
 		t.Errorf("loopback xff: %q", got)
 	}
-	// XFF 首项非法时 Python 原样返回它（client.host 已被改写）。
-	if got := mk("127.0.0.1:1234", "unknown", ""); got != "unknown" {
+	// XFF 首项非法且无 X-Real-IP → 回落直连对端（不再原样返回
+	// 非法串；旧 uvicorn 改写口径已退役，见 webauth.ClientIP）。
+	if got := mk("127.0.0.1:1234", "unknown", ""); got != "127.0.0.1" {
 		t.Errorf("loopback bad xff: %q", got)
+	}
+	// Cloudflare 链形态：XFF=真实IP, 边缘IP，X-Real-IP=真实IP
+	// （tls-bridge 以 CF-Connecting-IP 还原后内层透传）→ 真实 IP，
+	// 不得记边缘 IP。
+	if got := mk("127.0.0.1:1234", "203.0.113.9, 172.68.1.1", "203.0.113.9"); got != "203.0.113.9" {
+		t.Errorf("cf chain: %q", got)
+	}
+	// X-Real-IP 优先于可伪造的 XFF 首项。
+	if got := mk("127.0.0.1:1234", "198.51.100.99, 172.68.1.1", "203.0.113.9"); got != "203.0.113.9" {
+		t.Errorf("real-ip priority: %q", got)
 	}
 	// 内网对端（非 127）：走 get_client_ip 的可信分支取 XFF 首个合法 IP。
 	if got := mk("10.1.2.3:80", "198.51.100.7", ""); got != "198.51.100.7" {

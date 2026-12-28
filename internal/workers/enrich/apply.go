@@ -504,6 +504,7 @@ func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) 
 	// ---------- 终态判定链 ----------
 	incomplete := false
 	searchedNoHit := false
+	terminalGateReason := ""
 	fcRefill := false
 	doubanBackfill := false
 	configured := e.TMDB.Configured(ctx)
@@ -553,6 +554,7 @@ func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) 
 					it.SetMetadataSource("none")
 					log.Info("enrich 已搜无命中标 none", "id", it.ID(), "name", it.Str("name"))
 					if gateReason != "" {
+						terminalGateReason = gateReason
 						log.Info("enrich 终态 none 含 TMDB 候选被拒", "id", it.ID(), "reason", gateReason)
 					}
 					if err := e.EnqueueTerminalNone(ctx, q, it, kind); err != nil {
@@ -688,9 +690,23 @@ func (e *Env) EnrichApply(ctx context.Context, q Querier, it *Item, f *Fetched) 
 			it.Set("enrich_attempts", int64(0))
 		}
 		it.Set("enrich_last_error", nil)
-		if searchedNoHit && autoResched {
+		switch {
+		case searchedNoHit && terminalGateReason != "":
+			// 复核门拒绝类记终态：候选已被门判定不匹配，周期回捞
+			// 只会重复搜同一批候选再被拒。轮数置硬上限、next_retry
+			// 清空，janitor 不再回捞；人工绑定/修复请求仍可救回。
+			it.Set("enrich_none_reschedules", int64(e.Tuning.Int(ctx, "enrich_none_max_reschedules")+6))
+			it.Set("enrich_next_retry_at", nil)
+			it.Set("enrich_last_error", "TMDB 候选被复核门拒绝，记终态不再自动回捞："+terminalGateReason)
+			it.Set("last_scraped_at", time.Now())
+		case autoResched && (searchedNoHit || it.MetadataSource() == "none"):
+			// none 终态必须锚定本轮时刻：janitor 以 next_retry 为
+			// 回捞周期锚，清空会被当立即到期无限回捞（生产 2892 轮）。
 			it.Set("enrich_next_retry_at", time.Now())
-		} else {
+			if searchedNoHit {
+				it.Set("last_scraped_at", time.Now())
+			}
+		default:
 			it.Set("enrich_next_retry_at", nil)
 		}
 		if it.TimePtr("last_scraped_at") == nil {

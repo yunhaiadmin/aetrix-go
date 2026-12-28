@@ -33,8 +33,8 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
-	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
@@ -199,6 +199,12 @@ func (s *Server) routeHandler(rt route) http.HandlerFunc {
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		// 黑名单全请求执法（先于方法/鉴权）：命中规则的客户端一律
+		// 403，不进鉴权——已封禁客户端拿失效令牌重试只会刷 401
+		// 风暴（ai-player 实证，见 s6.go blacklistGate）。
+		if s.blacklistGate(w, r) {
+			return
+		}
 		if !rt.methods[r.Method] {
 			writeDetail(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 			return
@@ -313,6 +319,8 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/Trailers/{item_id}/Similar", getOnly(), true, s.handleSimilar})
 	both(route{"/Items/{item_id}/Ancestors", getOnly(), true, s.handleAncestors})
 	both(route{"/Items/{item_id}/LocalTrailers", getOnly(), true, s.handleEmptyItems})
+	both(route{"/Items/{item_id}/AdditionalParts", getOnly(), true, s.handleAdditionalParts})
+	both(route{"/Users/{user_id}/Items/{item_id}/AdditionalParts", getOnly(), true, s.handleAdditionalParts})
 	both(route{"/Items/{item_id}/SpecialFeatures", getOnly(), true, s.handleEmptyItems})
 	both(route{"/Users/{user_id}/Items/{item_id}/SpecialFeatures", getOnly(), true, s.handleEmptyItems})
 	both(route{"/Items/{item_id}/ThemeVideos", getOnly(), true, s.handleEmptyItems})

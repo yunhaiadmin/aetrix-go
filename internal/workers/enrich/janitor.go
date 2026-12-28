@@ -615,6 +615,13 @@ func (e *Env) scanRescueCands(ctx context.Context, sql string, args ...any) []re
 }
 
 // NoneRescue 对应 enrich_none_auto_reschedule。
+// 2026-12-28 生产证据修：旧谓词把 enrich_next_retry_at IS NULL
+// 当立即到期，而 apply 的 done 分支会把 next_retry 清空——
+// none 行被 janitor 每轮回捞、轮数冲到 2892。现口径：常规轮
+// 以 next_retry（存量 NULL 行回落 last_scraped_at）为锚、须
+// 过周期才捞；长尾轮（>=上限）周期按 30d×2^n 指数退避（封顶
+// 365d）且总轮数硬上限为上限+6，超限永久终态。复核门拒绝类
+// 在 apply 侧直接记终态（轮数置上限+6），不再回捞。
 func (e *Env) NoneRescue(ctx context.Context) int {
 	if !e.Tuning.Flag(ctx, "enrich_none_auto_reschedule") {
 		return 0
@@ -630,7 +637,6 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 	longtailDays := e.Tuning.Int(ctx, "enrich_none_longtail_days")
 	now := time.Now()
 	cutoff := now.AddDate(0, 0, -days)
-	longtailCutoff := now.AddDate(0, 0, -longtailDays)
 	cands := e.scanRescueCands(ctx, `
 		SELECT id, COALESCE(name,''), production_year, item_type
 		FROM emby_items
@@ -646,11 +652,15 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 		  AND merged_into_id IS NULL AND metadata_locked IS NOT TRUE
 		  AND manual_unbound IS NOT TRUE
 		  AND ((COALESCE(enrich_none_reschedules,0) < $1
-		        AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $2))
+		        AND COALESCE(enrich_next_retry_at, last_scraped_at) IS NOT NULL
+		        AND COALESCE(enrich_next_retry_at, last_scraped_at) <= $2)
 		    OR (COALESCE(enrich_none_reschedules,0) >= $1
-		        AND (enrich_next_retry_at IS NULL OR enrich_next_retry_at <= $3)))
+		        AND COALESCE(enrich_none_reschedules,0) < $1 + 6
+		        AND enrich_next_retry_at IS NOT NULL
+		        AND enrich_next_retry_at <= $3 - make_interval(days =>
+		            LEAST(365, $4 * (1 << LEAST(GREATEST(COALESCE(enrich_none_reschedules,0) - $1, 0), 5)))))
 		ORDER BY enrich_next_retry_at ASC NULLS FIRST, id ASC LIMIT 2000`,
-		maxRounds, cutoff, longtailCutoff)
+		maxRounds, cutoff, now, longtailDays)
 	if len(cands) == 0 {
 		noneEmptyMu.Lock()
 		noneEmptyUntil = time.Now().Add(
@@ -666,7 +676,9 @@ func (e *Env) NoneRescue(ctx context.Context) int {
 		UPDATE emby_items SET enrich_status='pending', enrich_attempts=0,
 			enrich_none_reschedules = COALESCE(enrich_none_reschedules,0)+1,
 			enrich_next_retry_at=$1, enrich_priority=50
-		WHERE id = ANY($2)`, now, ids)
+		WHERE id = ANY($2) AND enrich_status='done'
+		  AND deleted_at IS NULL AND merged_into_id IS NULL
+		  AND metadata_locked IS NOT TRUE AND manual_unbound IS NOT TRUE`, now, ids)
 	if err != nil {
 		return 0
 	}
