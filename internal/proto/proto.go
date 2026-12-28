@@ -199,6 +199,12 @@ func (s *Server) routeHandler(rt route) http.HandlerFunc {
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		// 黑名单全请求执法（先于方法/鉴权）：命中规则的客户端一律
+		// 403，不进鉴权——已封禁客户端拿失效令牌重试只会刷 401
+		// 风暴（ai-player 实证，见 s6.go blacklistGate）。
+		if s.blacklistGate(w, r) {
+			return
+		}
 		if !rt.methods[r.Method] {
 			writeDetail(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 			return

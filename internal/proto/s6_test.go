@@ -2,10 +2,14 @@ package proto
 
 import (
 	"encoding/json"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
 // ---- 滑动窗口限流 ----
@@ -282,5 +286,41 @@ func TestWriteTooManyAndErrorMessage(t *testing.T) {
 	if rec.Code != 403 || rec.Body.String() != want ||
 		rec.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Fatalf("403 shape: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
+	}
+}
+
+// 黑名单全请求执法接线回归：blacklistGate 必须挂在 routeHandler
+// 上（鉴权之前），命中规则的客户端在任意 proto 路由都吃 403，
+// 不再拿失效令牌无限重试打 401（ai-player 风暴）。规则走进程
+// 缓存预置，免 DB。
+func TestBlacklistGateWiredIntoRouteHandler(t *testing.T) {
+	blacklistRulesCache.mu.Lock()
+	oldAt, oldRules := blacklistRulesCache.at, blacklistRulesCache.rules
+	blacklistRulesCache.at = time.Now()
+	blacklistRulesCache.rules = []blacklistRule{{label: "ai-player", match: []string{"ai-player"}}}
+	blacklistRulesCache.mu.Unlock()
+	t.Cleanup(func() {
+		blacklistRulesCache.mu.Lock()
+		blacklistRulesCache.at, blacklistRulesCache.rules = oldAt, oldRules
+		blacklistRulesCache.mu.Unlock()
+	})
+	s := &Server{shared: &readapi.Server{}, log: slog.Default()}
+	h := s.routeHandler(route{"/System/Info", getOnly(), false,
+		func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+			w.WriteHeader(http.StatusOK)
+		}})
+	req := httptest.NewRequest(http.MethodGet, "/System/Info", nil)
+	req.Header.Set("User-Agent", "ai-player/0.2.2")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "PlayerBlacklisted") {
+		t.Fatalf("blacklisted client: %d %q, want 403 PlayerBlacklisted", rec.Code, rec.Body.String())
+	}
+	req2 := httptest.NewRequest(http.MethodGet, "/System/Info", nil)
+	req2.Header.Set("User-Agent", "Rex/1.0")
+	rec2 := httptest.NewRecorder()
+	h(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("normal client: %d %q, want 200", rec2.Code, rec2.Body.String())
 	}
 }
