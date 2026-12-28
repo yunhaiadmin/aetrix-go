@@ -19,7 +19,14 @@
      vite:preloadError 且接同一恢复、RootView 的 LandingView 异步组件
      带 onError（接同一恢复）；加载占位（骨架）已按用户口径删除
      （2026-11-18「两个都删」），不再钉 loadingComponent；
-  3. 单一实现纪律：router/index.ts 不许再自带一份判定样本/预算键。
+  3. 单一实现纪律：router/index.ts 不许再自带一份判定样本/预算键；
+  4. 播放器四弹层（#503 异步分包）一律经共用 helper
+     defineAsyncComponentWithChunkRecovery 声明（重试一次＋统一恢复，
+     照 RootView 定版口径），WebPlayerView 不许再出现裸
+     defineAsyncComponent( loader——裸 loader 失败静默渲染空、不触发
+     上面三处接线。连带钉住同轮两个竞态修复：设置弹层 open watch
+     须 immediate（chunk 后到时 initialView 不被吞）、PlayerSheet
+     Transition 须 appear（chunk 后到时首次打开仍有入场动效）。
 
 用法：python3 scripts/check_chunk_recovery.py
 """
@@ -35,6 +42,13 @@ UTIL = ROOT / "user_frontend" / "src" / "utils" / "chunkRecovery.ts"
 ROUTER = ROOT / "user_frontend" / "src" / "router" / "index.ts"
 MAIN = ROOT / "user_frontend" / "src" / "main.ts"
 ROOT_VIEW = ROOT / "user_frontend" / "src" / "views" / "RootView.vue"
+WEB_PLAYER = ROOT / "user_frontend" / "src" / "views" / "WebPlayerView.vue"
+SETTINGS_SHEET = (
+    ROOT / "user_frontend" / "src" / "components" / "player" / "PlayerSettingsSheet.vue"
+)
+PLAYER_SHEET = (
+    ROOT / "user_frontend" / "src" / "components" / "player" / "PlayerSheet.vue"
+)
 
 failures: list[str] = []
 checks = 0
@@ -70,6 +84,12 @@ def main() -> int:
         expect(util, "export function handleChunkLoadError", "chunkRecovery")
         expect(util, "export function isChunkLoadError", "chunkRecovery")
         expect(util, "export function resetChunkRecoveryState", "chunkRecovery")
+        # 异步组件共用 helper：重试一次（attempts <= 1）后交统一恢复，
+        # 与 RootView 定版 onError 同口径，不许只剩空壳
+        expect(util, "export function defineAsyncComponentWithChunkRecovery", "chunkRecovery helper")
+        expect(util, "onError(error, retry, fail, attempts)", "chunkRecovery helper")
+        expect(util, "if (attempts <= 1)", "chunkRecovery helper")
+        expect(util, "handleChunkLoadError(error)", "chunkRecovery helper")
         # 判定样本集：每条对应一类真实浏览器报错形态。只在 CHUNK_ERROR_RE
         # 定义段内查（文件头注释里也写了这些样本，光删正则不能靠注释蒙混过关）
         start = util.find("const CHUNK_ERROR_RE")
@@ -119,6 +139,38 @@ def main() -> int:
         expect(root_view, "onError", "RootView 异步组件")
         expect(root_view, "handleChunkLoadError", "RootView 异步组件")
 
+    # 播放器四弹层（#503）：逐个钉住经 helper 声明；裸 defineAsyncComponent(
+    # （含对象式无 onError 写法）一律不许回来——helper 名是
+    # defineAsyncComponentWithChunkRecovery(，不含该子串，不会误伤。
+    web_player = read(WEB_PLAYER, "WebPlayerView.vue")
+    if web_player:
+        expect(
+            web_player,
+            "import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'",
+            "播放器弹层 helper 接线",
+        )
+        for sheet in (
+            "PlayerDanmakuSheet",
+            "PlayerSubtitleSheet",
+            "PlayerSettingsSheet",
+            "PlayerTogetherSheet",
+        ):
+            expect(
+                web_player,
+                f"const {sheet} = defineAsyncComponentWithChunkRecovery(",
+                "播放器弹层 helper 接线",
+            )
+        expect_absent(web_player, "defineAsyncComponent(", "播放器弹层裸 loader")
+
+    # 同轮竞态修复连带钉住：设置弹层 open watch 须 immediate，
+    # PlayerSheet Transition 须 appear（见文件头第 4 条）
+    settings_sheet = read(SETTINGS_SHEET, "PlayerSettingsSheet.vue")
+    if settings_sheet:
+        expect(settings_sheet, "{ immediate: true }", "设置弹层首次打开竞态")
+    player_sheet = read(PLAYER_SHEET, "PlayerSheet.vue")
+    if player_sheet:
+        expect(player_sheet, '<Transition name="wp-sheet" appear>', "弹层首次入场动效")
+
     print("=" * 60)
     if failures:
         print(f"❌ chunk 恢复契约检查失败（检查了 {checks} 项）")
@@ -126,7 +178,7 @@ def main() -> int:
             print(f"   - {item}")
         return 1
 
-    print(f"✅ chunk 恢复契约检查通过（{checks} 项：判定样本＋三处接线＋单一实现）")
+    print(f"✅ chunk 恢复契约检查通过（{checks} 项：判定样本＋三处接线＋单一实现＋播放器四弹层 helper）")
     return 0
 
 

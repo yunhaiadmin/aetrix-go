@@ -29,6 +29,7 @@
  *   本页第一个成功导航不清计数，后续成功导航才清（手动点重试横条属于
  *   用户明确要求重来，走 forceClearBudget 强制清零）。
  */
+import { defineAsyncComponent, type AsyncComponentLoader, type Component } from 'vue'
 import { useToast } from '@/composables/useToast'
 
 const CHUNK_RELOAD_KEY = 'spa-chunk-reload-count'
@@ -145,4 +146,29 @@ export function resetChunkRecoveryState(opts?: { forceClearBudget?: boolean }) {
   try {
     sessionStorage.removeItem(CHUNK_RELOAD_KEY)
   } catch { /* 隐私模式忽略 */ }
+}
+
+/**
+ * 视图内异步组件的统一声明口径（与 RootView 的 LandingView 定版接法
+ * 同一套：加载失败先自重试一次，仍失败交给 handleChunkLoadError 统一
+ * 恢复）。裸 defineAsyncComponent(loader) 失败时静默渲染空、且不触发
+ * router.onError / vite:preloadError，部署换包后弹层点开一片空白且
+ * 无任何恢复——新异步组件一律走本 helper，不许再写裸 loader
+ * （scripts/check_chunk_recovery.py 钉住播放器四弹层）。
+ * 加载中不渲染占位（骨架屏已按用户口径删除，2026-11-18）。
+ */
+export function defineAsyncComponentWithChunkRecovery<T extends Component>(
+  loader: AsyncComponentLoader<T>,
+) {
+  return defineAsyncComponent({
+    loader,
+    onError(error, retry, fail, attempts) {
+      if (attempts <= 1) {
+        retry()
+        return
+      }
+      handleChunkLoadError(error)
+      fail()
+    },
+  })
 }

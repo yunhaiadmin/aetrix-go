@@ -249,11 +249,16 @@ watch(view, (v) => emit('update:view', v))
 const currentSourceLabel = computed(() => props.sources.find((s) => s.id === props.currentSourceId)?.label ?? '')
 const currentEpisodeLabel = computed(() => props.episodes.find((ep) => ep.id === props.currentEpisodeId)?.label ?? '')
 
+// immediate：本弹层是异步分包（#503），chunk 未到时用户已点开
+// （open 先变 true、组件后挂载），不加 immediate 这次打开永远等不到
+// watch 触发，initialView（如控制栏「选集」直达 episodes）会被吞掉、
+// 停在 main。挂载即按当前 open/initialView 对齐一次，之后照常跟随。
 watch(
   () => props.open,
   (o) => {
     if (o) view.value = props.initialView ?? 'main'
   },
+  { immediate: true },
 )
 
 function onOpenChange(v: boolean): void {
