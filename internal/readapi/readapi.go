@@ -21,12 +21,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/keylock"
 	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
@@ -93,7 +93,7 @@ type Server struct {
 	toTraditional func(string) string
 	// 缩略图变体生成并发控制（原包级懒初始化全局）。
 	thumbSem   chan struct{}
-	thumbLocks sync.Map // target path -> *sync.Mutex
+	thumbLocks keylock.Stripes // 按 target path 分条互斥（固定 128 条，内存有界）
 	jwtSecret  string   // JWT 验签密钥：JWT_SECRET_KEY，缺省回落 SECRET_KEY（审计 7b）
 
 	anonLimiter *ipLimiter

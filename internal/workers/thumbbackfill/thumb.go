@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 
 	_ "golang.org/x/image/bmp" // 解码广度对齐 Pillow（BMP）
 	"golang.org/x/image/draw"
@@ -169,10 +168,8 @@ func (r *Runner) resizedVariant(ctx context.Context, path string, width int) str
 	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
 		return target
 	}
-	lockAny, _ := r.locks.LoadOrStore(target, &sync.Mutex{})
-	lock := lockAny.(*sync.Mutex)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := r.locks.Lock(target)
+	defer unlock()
 	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
 		return target
 	}
