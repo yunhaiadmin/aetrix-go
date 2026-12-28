@@ -344,10 +344,26 @@ func (s *Server) alertMetricValue(ctx context.Context, event string, threshold f
 	switch event {
 	case "probe_queue_high":
 		var n int64
+		// L-084：只数 ClaimRows 当刻可认领的行（形态齐＋缺
+		// codec/时长，或 codec 齐但从未探过且无内部流的补流行；
+		// 谓词与 workers/probe pgstore shape/missingClause 同
+		// 口径）。codec+duration 齐且探过/有内部流的 pending 是
+		// 等 Triage 翻 done 的假排队，数进去只会假报警；无路径
+		// 行等 Triage 翻 skipped、重试未到期行暂不可认领，
+		// 同样不数。合并副本回补量级大，维持原口径不计入。
 		err := s.pool.QueryRow(ctx,
 			`SELECT count(*) FROM emby_items
 			 WHERE item_type IN ('movie','episode') AND probe_status='pending'
-			 AND deleted_at IS NULL AND merged_into_id IS NULL`).Scan(&n)
+			 AND deleted_at IS NULL AND merged_into_id IS NULL
+			 AND file_path IS NOT NULL AND file_path <> ''
+			 AND (probe_next_retry_at IS NULL OR probe_next_retry_at <= now())
+			 AND (((video_codec IS NULL OR video_codec = '')
+			       OR ((duration_ticks IS NULL OR duration_ticks <= 0) AND last_probed_at IS NULL))
+			      OR (video_codec IS NOT NULL AND video_codec <> ''
+			          AND last_probed_at IS NULL
+			          AND NOT EXISTS (SELECT 1 FROM emby_media_streams ms
+			                          WHERE ms.item_id = emby_items.id
+			                            AND ms.is_external IS NOT TRUE)))`).Scan(&n)
 		if err != nil {
 			s.log.Warn("alert metric probe_queue_high failed", "error", err)
 			return 0, "", false

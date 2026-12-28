@@ -425,9 +425,15 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// TVDB 真查到（2026-12-11）：tvdb_id 列已建，tvdb 可映射；
 	// Trakt 仍无列（TMDB 不给 Trakt 号、无 Trakt 数据源），维持
 	// fail-closed。
+	// L-003：douban/bangumi/anilist/tvmaze 无专列、编号在
+	// external_ids JSON 里（ownProviderIDs 同源），走 LIKE 等值
+	// 真查，不再 fail-closed 空回。投影表无 external_ids 列，
+	// 含此类条件的请求跳过 C1 影子采样（复算口径对不齐会记
+	// 假真差异，污染切读门槛；provider 变体样本本就稀少）。
 	var provConds []string
 	var provList []providerCond // C1 影子对拍复算用（结构化同口径）
 	provRequested := false
+	provShadowOK := true
 	for _, raw := range strings.Split(qget(r, "AnyProviderIdEquals"), ",") {
 		raw = strings.TrimSpace(raw)
 		idx := strings.Index(raw, ".")
@@ -451,6 +457,9 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		if col != "" && pid != "" {
 			provConds = append(provConds, "i."+col+" = "+b.ph(pid))
 			provList = append(provList, providerCond{col: col, val: pid})
+		} else if pid != "" && externalProviderKeys[prov] {
+			provConds = append(provConds, externalIDCond(b, prov, pid))
+			provShadowOK = false
 		}
 	}
 	hasProv := len(provConds) > 0
@@ -1155,7 +1164,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	hasAnyProv := strings.ToLower(qget(r, "HasAnyProviderId")) == "true"
 	// 缓存命中时 live 序列可滞后 TTL，影子对拍会记假差异污染
 	// C1 切读门槛——命中跳过采样，只对新鲜重算采样。
-	if !cacheHit {
+	if !cacheHit && provShadowOK {
 		s.maybeShadowMovieSeries(ctx, msShadowShape{
 			hasParent:     hasParent,
 			explicitTypes: explicitTypes,
@@ -1182,6 +1191,26 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		})
 	}
 	return res, nil
+}
+
+// externalProviderKeys 是无专列、编号存 external_ids JSON 的
+// 提供方（与 ownProviderIDs/providerKeyMap 同源键名）。
+var externalProviderKeys = map[string]bool{
+	"douban": true, "bangumi": true, "anilist": true, "tvmaze": true,
+}
+
+// externalIDCond 拼 external_ids 里某提供方编号的等值条件
+// （L-003）。external_ids 是文本 JSON：现行 Go 写入口径
+// {"bangumi":"456"}（无空格、字符串值），Python 时代
+// {"bangumi": "456"}（冒号后空格）；两形态都认，值尾引号
+// 锚定防前缀误配（456 不误配 4567）。pid 走参数＋LIKE 转义，
+// 客户端给的 %/_ 不当通配符。别名固定 i.（series 子查询靠
+// ReplaceAll("i.","s.") 同步，参数里的 pid 不进 SQL 文本）。
+func externalIDCond(b *argBuilder, prov, pid string) string {
+	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(pid)
+	p1 := b.ph(`%"` + prov + `": "` + esc + `"%`)
+	p2 := b.ph(`%"` + prov + `":"` + esc + `"%`)
+	return `(i.external_ids LIKE ` + p1 + ` ESCAPE '\' OR i.external_ids LIKE ` + p2 + ` ESCAPE '\')`
 }
 
 // coarseOrderSQL 对齐 search.coarse_order。

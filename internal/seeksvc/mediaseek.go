@@ -431,7 +431,9 @@ func (s *Service) MonthlyQuota(ctx context.Context, q Querier, user *UserRef) (*
 	if limitPtr != nil {
 		limit = *limitPtr
 	} else {
-		limit = s.directLimit(ctx, q, "media_seek_paid_monthly_limit", 10)
+		// L-073：回落键是管理端登记的 paid_request_monthly（原写成
+		// 不存在的 media_seek_paid_monthly_limit，旋钮改了不生效）。
+		limit = s.directLimit(ctx, q, "paid_request_monthly", 10)
 	}
 	var used int64
 	for _, fid := range s.familyUserIDs(ctx, q, effID) {

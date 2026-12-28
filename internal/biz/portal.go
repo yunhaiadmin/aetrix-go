@@ -140,9 +140,7 @@ func (s *Server) hRegister(w http.ResponseWriter, r *http.Request, _ map[string]
 				writeDetail(w, 400, "邮箱格式不正确")
 				return
 			}
-			var existingID int64
-			err := s.pool.QueryRow(ctx,
-				`SELECT id FROM web_users WHERE email = $1`, stripped).Scan(&existingID)
+			_, err := s.userIDByEmailCI(ctx, stripped)
 			if err == nil {
 				writeDetail(w, 409, "邮箱已被注册")
 				return
@@ -914,13 +912,11 @@ func (s *Server) validateNewRecoveryEmail(w http.ResponseWriter, r *http.Request
 		writeDetail(w, 400, "邮箱格式不正确")
 		return ""
 	}
-	if newEmail == user.Email {
+	if strings.EqualFold(newEmail, user.Email) {
 		writeDetail(w, 400, "这就是你现在的邮箱，不用换")
 		return ""
 	}
-	var otherID int64
-	err := s.pool.QueryRow(ctx,
-		`SELECT id FROM web_users WHERE email = $1`, newEmail).Scan(&otherID)
+	otherID, err := s.userIDByEmailCI(ctx, newEmail)
 	if err == nil && otherID != user.ID {
 		writeDetail(w, 409, "这个邮箱已经绑在别的账号上了，换个邮箱试试")
 		return ""
@@ -1181,6 +1177,19 @@ func sha256Hex(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// userIDByEmailCI 按邮箱大小写不敏感查用户 id（L-023/L-024
+// 横切一处）：注册查重、改邮箱查重、找回密码、初始设置四口
+// 共用。lower() 等值不用 ILIKE——找回 identifier 里的 %/_
+// 不当通配符（%@% 曾可命中最小 id 有邮箱用户、烧其重置额度）。
+// 未找到回 pgx.ErrNoRows。
+func (s *Server) userIDByEmailCI(ctx context.Context, email string) (int64, error) {
+	var uid int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT id FROM web_users WHERE email IS NOT NULL AND lower(email) = lower($1)
+		 ORDER BY id ASC LIMIT 1`, email).Scan(&uid)
+	return uid, err
+}
+
 func (s *Server) hPasswordResetRequest(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	body, ok := parseModelBody(w, r)
@@ -1213,11 +1222,7 @@ func (s *Server) hPasswordResetRequest(w http.ResponseWriter, r *http.Request, _
 		}
 	}
 	if user == nil && strings.Contains(identifier, "@") {
-		var uid int64
-		err := s.pool.QueryRow(ctx,
-			`SELECT id FROM web_users WHERE email IS NOT NULL AND email ILIKE $1
-			 ORDER BY id ASC LIMIT 1`, identifier).Scan(&uid)
-		if err == nil {
+		if uid, err := s.userIDByEmailCI(ctx, identifier); err == nil {
 			user = s.fullUserByIDOpt(ctx, uid)
 		}
 	}

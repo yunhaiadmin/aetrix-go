@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -36,17 +37,15 @@ func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		aw := &accessResponseWriter{ResponseWriter: w, status: http.StatusInternalServerError}
+		aw := &accessResponseWriter{ResponseWriter: w, status: http.StatusInternalServerError, ctx: r.Context()}
 		next.ServeHTTP(aw, r)
 		if aw.hijacked {
 			return
 		}
-		status := aw.status
-		if !aw.wrote && r.Context().Err() != nil {
-			// 与 RequestTiming 同口径：未写头且客户端已断开记 499，
-			// 不把幻影 500 记成服务端 Error。
-			status = statusClientClosedRequest
-		}
+		// 与 RequestTiming 同口径（L-078/L-089）：未写头已断开、
+		// 或断开后才写出的 5xx 记 499 Warn，不把幻影 500 记成
+		// 服务端 Error；先写 5xx 后断开保持 5xx。
+		status := effectiveLogStatus(aw.status, aw.wrote, aw.canceledAtWrite, r.Context().Err())
 		path := NormalizeTimingPath(r.URL.Path)
 		args := []any{
 			"method", strings.ToUpper(r.Method),
@@ -83,16 +82,19 @@ func isAccessLogSkippedPath(path string) bool {
 // Unwrap 透传，流面 handler 的能力面不被中间件吃掉。
 type accessResponseWriter struct {
 	http.ResponseWriter
-	status   int
-	bytes    int64
-	wrote    bool
-	hijacked bool
+	status          int
+	bytes           int64
+	wrote           bool
+	hijacked        bool
+	ctx             context.Context
+	canceledAtWrite bool
 }
 
 func (w *accessResponseWriter) WriteHeader(code int) {
 	if !w.wrote {
 		w.status = code
 		w.wrote = true
+		w.canceledAtWrite = canceledBeforeWrite(w.ctx)
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
@@ -101,6 +103,7 @@ func (w *accessResponseWriter) Write(b []byte) (int, error) {
 	if !w.wrote {
 		w.status = http.StatusOK
 		w.wrote = true
+		w.canceledAtWrite = canceledBeforeWrite(w.ctx)
 	}
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
@@ -111,6 +114,7 @@ func (w *accessResponseWriter) Flush() {
 	if !w.wrote {
 		w.status = http.StatusOK
 		w.wrote = true
+		w.canceledAtWrite = canceledBeforeWrite(w.ctx)
 	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()

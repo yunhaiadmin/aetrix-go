@@ -939,9 +939,7 @@ func (s *Server) hAdminsCreate(w http.ResponseWriter, r *http.Request, _ map[str
 		byName = s.fullUserByUsernameOpt(ctx, username)
 	}
 	if email != "" {
-		var uid int64
-		err := s.pool.QueryRow(ctx,
-			`SELECT id FROM web_users WHERE email = $1`, email).Scan(&uid)
+		uid, err := s.userIDByEmailCI(ctx, email)
 		if err == nil {
 			byEmail = s.fullUserByIDOpt(ctx, uid)
 		}

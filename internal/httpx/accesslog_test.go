@@ -99,3 +99,44 @@ func TestAccessLogClientCanceledIs499Warn(t *testing.T) {
 		t.Fatalf("客户端断开未写头应记 499 Warn：%v", lines)
 	}
 }
+
+// TestAccessLogWritten500AfterClientCancelIs499（L-089）：客户端
+// 先断开、handler 的下游调用因 ctx 取消报错后仍写 500——这行
+// 500 根本送不到客户端（nginx 记 499），access 日志不许记
+// ERROR status=500 污染真故障信号，应记 499 Warn。
+func TestAccessLogWritten500AfterClientCancelIs499(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 客户端已断开
+	h := AccessLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("Internal Server Error"))
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/emby/Users/AuthenticateByName", nil).WithContext(ctx)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	lines := accessLogLines(t, &buf)
+	if len(lines) != 1 || lines[0]["status"] != float64(499) || lines[0]["level"] != "WARN" {
+		t.Fatalf("断开后写的 500 应记 499 Warn：%v", lines)
+	}
+}
+
+// TestAccessLogWritten500BeforeClientCancelStays500（L-089 守卫）：
+// handler 先写出真 500、客户端之后才断开，仍记 ERROR 500，
+// 不许把真故障洗成 499。
+func TestAccessLogWritten500BeforeClientCancelStays500(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithCancel(context.Background())
+	h := AccessLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("Internal Server Error"))
+		cancel() // 写出之后才断开
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/emby/Studios", nil).WithContext(ctx)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	lines := accessLogLines(t, &buf)
+	if len(lines) != 1 || lines[0]["status"] != float64(500) || lines[0]["level"] != "ERROR" {
+		t.Fatalf("先写的真 500 应保持 ERROR 500：%v", lines)
+	}
+}
