@@ -9,7 +9,71 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
+
+// libraryEarliestPredicate 是列表投影「最早入库」查询的筛选谓词
+// （movie/series 且未软删），与部分索引 WHERE 逐字一致：planner
+// 只有能证明查询 WHERE 蕴含索引 WHERE 时才会选中部分索引。同
+// 常量也用于实时计数查询（同含 item_type IN ('movie','series')
+// AND deleted_at IS NULL，可被该部分索引覆盖）。
+const libraryEarliestPredicate = `item_type IN ('movie','series') AND deleted_at IS NULL`
+
+// libraryEarliestIndexDDL 是列表投影 MIN(date_added) 的部分索引：
+// 线上 emby_items 41.8 万行里 movie/series 仅约 2.6 万行，部分索引
+// 只收这类未软删行，每库 MIN 从全表扫（均值 368ms）降到索引扫。
+// 存档见 deploy/migrations/20261229_item_lib_type_added_index.sql，
+// 两处须同步。
+const libraryEarliestIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_lib_type_added
+  ON emby_items (library_id, item_type, date_added)
+  WHERE ` + libraryEarliestPredicate
+
+// EnsureIndexes 幂等建列表投影部分索引（工人启动时调用一次；
+// dbx.EnsureIndex 预检 + CONCURRENTLY，索引已存在且 valid 时不执行
+// DDL；失败由调用方只记日志、不挡启动）。
+func EnsureIndexes(ctx context.Context, q dbx.Querier) error {
+	_, err := dbx.EnsureIndex(ctx, q, "idx_item_lib_type_added", libraryEarliestIndexDDL)
+	return err
+}
+
+// sourceFingerprintSQL 是轻量变更探针：一次查询取 emby_items 与
+// emby_libraries 两张源表的累计写计数（pg_stat_all_tables 的
+// n_tup_ins+n_tup_upd+n_tup_del）与库级统计重置时刻。只读系统视图，
+// 不取表锁、不扫源表；任一张表不可见（不存在或统计列被权限隐藏）
+// 时对应列返回 NULL，由 ChangeFingerprint 报错、调用方回落整库重建。
+const sourceFingerprintSQL = `
+SELECT (SELECT COALESCE(EXTRACT(EPOCH FROM stats_reset)::text, '')
+          FROM pg_stat_database WHERE datname = current_database()),
+       (SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text
+          FROM pg_stat_all_tables WHERE relid = to_regclass('emby_items')),
+       (SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text
+          FROM pg_stat_all_tables WHERE relid = to_regclass('emby_libraries'))`
+
+// ChangeFingerprint 实现 Store.ChangeFingerprint：轻量读取源表写
+// 计数指纹。任一源表统计不可得时返回错误（调用方按「疑似有变」
+// 处理回落整库重建，宁可多跑不漏刷）。
+func (s *PgStore) ChangeFingerprint(ctx context.Context) (string, error) {
+	var reset, itemOps, libOps *string
+	if err := s.pool.QueryRow(ctx, sourceFingerprintSQL).Scan(&reset, &itemOps, &libOps); err != nil {
+		return "", err
+	}
+	if reset == nil || itemOps == nil || libOps == nil {
+		return "", fmt.Errorf("pg_stat_all_tables unavailable for list_projection source tables")
+	}
+	return *reset + ":" + *itemOps + ":" + *libOps, nil
+}
+
+// TouchFreshness 实现 Store.TouchFreshness：无变更空转轮只把 live
+// 投影表逐库行的 computed_at 推到当前时刻（~库数行），不扫
+// emby_items、不重写 child_count/earliest_added/cover_tag。biz
+// 健康检查按 LIST_PROJECTION_MAX_STALE_SEC 判新鲜度
+// （max(computed_at)），因此照常通过。表未建立或写入失败时返回
+// 错误，由 Runner 回落整库重建。
+func (s *PgStore) TouchFreshness(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `UPDATE emby_library_list_projection SET computed_at = $1`, time.Now())
+	return err
+}
 
 // PgStore 是 Store 的 PG 实现：整库重建一事务。
 type PgStore struct {
@@ -91,8 +155,8 @@ func (s *PgStore) Rebuild(ctx context.Context) (Stats, error) {
 		} else {
 			err := tx.QueryRow(ctx, `
 				SELECT COUNT(*) FROM emby_items
-				WHERE library_id = $1 AND item_type IN ('movie','series')
-				  AND merged_into_id IS NULL AND deleted_at IS NULL`, lib.ID).Scan(&childCount)
+				WHERE library_id = $1 AND `+libraryEarliestPredicate+`
+				  AND merged_into_id IS NULL`, lib.ID).Scan(&childCount)
 			if err != nil {
 				return Stats{}, err
 			}
@@ -100,8 +164,7 @@ func (s *PgStore) Rebuild(ctx context.Context) (Stats, error) {
 		var earliest *time.Time
 		err := tx.QueryRow(ctx, `
 			SELECT MIN(date_added) FROM emby_items
-			WHERE library_id = $1 AND item_type IN ('movie','series')
-			  AND deleted_at IS NULL`, lib.ID).Scan(&earliest)
+			WHERE library_id = $1 AND `+libraryEarliestPredicate, lib.ID).Scan(&earliest)
 		if err != nil {
 			return Stats{}, err
 		}
