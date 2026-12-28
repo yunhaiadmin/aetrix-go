@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -247,6 +248,31 @@ func resetTimingForTests() {
 // 已取消时记它——上游从未响应，记 500 是误标（L-078 幻影 500）。
 const statusClientClosedRequest = 499
 
+// effectiveLogStatus 定日志/直方图记的状态码（L-078/L-089）：
+//   - 未写头且上下文已取消 → 499（响应根本没发出）；
+//   - 已写 5xx、但写头那一刻客户端已经断开（canceledAtWrite）
+//     → 499：handler 的下游调用多半正是被 ctx 取消打断才报错
+//     写 500，这行 500 送不到客户端（nginx 记 499），记 ERROR
+//     500 只污染真故障信号（登录/列表两口生产实证，bytes=21）；
+//   - 先写出 5xx、之后才断开 → 保持原状态，真故障不洗白；
+//   - 其余（2xx/4xx 已写）保持原状态。
+func effectiveLogStatus(status int, wrote, canceledAtWrite bool, ctxErr error) int {
+	if !wrote && ctxErr != nil {
+		return statusClientClosedRequest
+	}
+	if wrote && status >= 500 && canceledAtWrite {
+		return statusClientClosedRequest
+	}
+	return status
+}
+
+// canceledBeforeWrite 在首次写头/写体时快照：此刻请求上下文
+// 是否已因客户端断开取消（只认 context.Canceled；服务端超时
+// 的 DeadlineExceeded 是真故障，不在此列）。
+func canceledBeforeWrite(ctx context.Context) bool {
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+}
+
 // RequestTiming 是全站统一请求耗时打点中间件。
 func RequestTiming(next http.Handler) http.Handler {
 	if timingDisabled {
@@ -257,7 +283,7 @@ func RequestTiming(next http.Handler) http.Handler {
 		path := NormalizeTimingPath(r.URL.Path)
 		start := time.Now()
 		rid := RequestIDFromContext(r.Context())
-		tw := &timingResponseWriter{ResponseWriter: w, status: 500}
+		tw := &timingResponseWriter{ResponseWriter: w, status: 500, ctx: r.Context()}
 
 		// 在途慢请求上报（批 1 观测先行）：请求进行中超过
 		// inflightSlowThreshold 即打一条结构化日志，不等 handler
@@ -300,13 +326,10 @@ func RequestTiming(next http.Handler) http.Handler {
 			ms := float64(time.Since(start).Microseconds()) / 1000.0
 			func() {
 				defer func() { _ = recover() }() // 打点异常绝不影响业务
-				status := tw.status
-				if !tw.wrote && r.Context().Err() != nil {
-					// L-078：handler 因客户端断开从未写头——响应根本没
-					// 发出，记 499 不污染 500 统计。上下文未取消而未
-					// 写头（真抛错）仍走默认 500。
-					status = statusClientClosedRequest
-				}
+				// L-078/L-089：未写头已断开、或断开后才写出的 5xx
+				// 记 499 不污染 500 统计；上下文未取消而未写头
+				// （真抛错）仍走默认 500，先写 5xx 后断开保持 5xx。
+				status := effectiveLogStatus(tw.status, tw.wrote, tw.canceledAtWrite, r.Context().Err())
 				recordTiming(method, path, status, ms)
 				if ms >= timingSlowLogMs {
 					args := []any{"method", method, "path", path,
@@ -344,15 +367,18 @@ func isWebSocketUpgrade(r *http.Request) bool {
 // 上下文已取消”（客户端断开）改记 499，见 L-078。
 type timingResponseWriter struct {
 	http.ResponseWriter
-	status   int
-	wrote    bool
-	hijacked bool
+	status          int
+	wrote           bool
+	hijacked        bool
+	ctx             context.Context
+	canceledAtWrite bool
 }
 
 func (w *timingResponseWriter) WriteHeader(code int) {
 	if !w.wrote {
 		w.status = code
 		w.wrote = true
+		w.canceledAtWrite = canceledBeforeWrite(w.ctx)
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
@@ -361,6 +387,7 @@ func (w *timingResponseWriter) Write(b []byte) (int, error) {
 	if !w.wrote {
 		w.status = http.StatusOK
 		w.wrote = true
+		w.canceledAtWrite = canceledBeforeWrite(w.ctx)
 	}
 	return w.ResponseWriter.Write(b)
 }
@@ -370,6 +397,7 @@ func (w *timingResponseWriter) Flush() {
 	if !w.wrote {
 		w.status = http.StatusOK
 		w.wrote = true
+		w.canceledAtWrite = canceledBeforeWrite(w.ctx)
 	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()

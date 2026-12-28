@@ -73,3 +73,39 @@ worker/relay）合进**一个容器**跑：容器入口是看护进程
   up -d、逐容器 inspect 验收）。切换单容器后该脚本须同步改
   为单 compose/单服务口径，否则自动发版链会滚错对象——此项
   不在本仓 PR 范围，发版前由 parent 先行处理。
+
+## tls-bridge 日志卫生（L-087/L-033，宿主机一次性执行）
+
+tls-bridge 不在 compose 编排内、配置在宿主机
+`/opt/aetrix-tls/nginx.conf`，发版不会自动带上。以下步骤由
+parent 在生产机执行一次（不在代码 PR 内自动生效），做完在
+台账 L-087 记结案：
+
+1. **脱敏**：备份 `nginx.conf` 后，把
+   `deploy/tls-bridge/access-log-redact.conf` 拷到
+   `/opt/aetrix-tls/`，在 `nginx.conf` 的 `http {}` 内加
+   `include /opt/aetrix-tls/access-log-redact.conf;`（路径按
+   容器内挂载点调整），并把现有 `access_log` 行的格式名
+   （`main`/`combined` 或缺省）改成 `aetrix_timed`，日志路径
+   不变。`docker exec aetrix-tls-bridge nginx -t` 通过后
+   `docker exec aetrix-tls-bridge nginx -s reload`。
+2. **验脱敏**：等几条真实请求后只计数不取值核对——
+   `docker logs aetrix-tls-bridge --since 5m | grep -c 'sign=\*\*\*'`
+   应大于 0（有签名请求时），且同窗口
+   `grep -E 'sign=[^&*]'` 明文计数为 0；api_key、danmu 同法。
+3. **日志轮转**：docker 的 log-opt 不能改现存容器，须重建。
+   先 `docker inspect aetrix-tls-bridge` 存下镜像、挂载、端口、
+   网络、restart 策略与命令，按原参数重建并加
+   `--log-opt max-size=10m --log-opt max-file=5`
+   （与 app compose 的 logging 口径一致）；epusdt 容器同法
+   核一遍 LogConfig，缺轮转一并重建。重建窗口内公网短暂
+   不可达，挑低峰并预先告知。**不要**直接 truncate 正在写
+   的 json.log（docker 持 fd，copytruncate 可能丢行/写坏）。
+4. **旧日志处置**：旧 json.log（已 142M）含历史明文
+   sign/api_key/弹幕 token。容器重建删除后其日志随之消失；
+   若另有备份拷贝，一并删除。弹幕 token 有效期 365 天，
+   建议站长在站内重新生成弹幕地址轮换一次；播放签名按条目
+   时长过期、api_key 令牌轮换与否由站长定。
+5. **收尾核对**：`docker inspect` 新容器 LogConfig 含
+   max-size/max-file；公网 `https://cdn.aetrix.love/api/health`
+   200；新日志脱敏计数同第 2 步复核一次。

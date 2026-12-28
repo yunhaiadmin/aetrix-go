@@ -154,3 +154,43 @@ func TestNginxDeadBackendUpstreamRemoved(t *testing.T) {
 		}
 	}
 }
+
+// TestTLSBridgeAccessLogRedactSnippet（L-087 残留）：app 侧 nginx
+// 已脱敏（#350），但宿主机 tls-bridge 的 /opt/aetrix-tls/nginx.conf
+// 不在仓库、仍记完整 URI（sign/api_key/弹幕 token 明文）且容器
+// 无日志轮转（json.log 已 142M 无上限累积）。仓库侧落地脱敏
+// snippet＋DEPLOY.md 生产执行步骤，守卫钉住：snippet 的 map 链
+// 与 app 侧同口径真脱敏、log_format 不记 $request、runbook 含
+// 日志轮转参数。生产执行本身不在 PR 内（宿主机改动须 parent
+// 按 runbook 操作，见 DEPLOY.md「tls-bridge 日志卫生」）。
+func TestTLSBridgeAccessLogRedactSnippet(t *testing.T) {
+	snippet := readRepoFile(t, filepath.Join("deploy", "tls-bridge", "access-log-redact.conf"))
+	if strings.Contains(snippet, `"$request"`) {
+		t.Errorf("tls snippet still logs raw $request")
+	}
+	if !strings.Contains(snippet, "log_format aetrix_timed") ||
+		!strings.Contains(snippet, `"$request_method $aetrix_log_uri $server_protocol"`) {
+		t.Errorf("tls snippet missing aetrix_timed log_format with redacted URI")
+	}
+	const danmuToken = "0123456789abcdef0123456789abcdef"
+	cases := []struct{ uri, want string }{
+		{"/api/v1/danmu/" + danmuToken + "/api/v2/search/anime?keyword=test",
+			"/api/v1/danmu/{id}/api/v2/search/anime?keyword=test"},
+		{"/emby/Videos/guid123/stream.mkv?static=true&api_key=SECRETKEY&uid=1&sign=SECRETSIGN",
+			"/emby/Videos/guid123/stream.mkv?static=true&api_key=***&uid=1&sign=***"},
+		{"/tg-login?token=SECRETTOKEN&next=/library", "/tg-login?token=***&next=/library"},
+		{"/api/admin/magic-login?key=SECRETMAGIC", "/api/admin/magic-login?key=***"},
+		{"/api/health?detail=true", "/api/health?detail=true"},
+	}
+	for _, tc := range cases {
+		if got := applyNginxLogMaps(t, snippet, tc.uri); got != tc.want {
+			t.Errorf("tls redact(%q) = %q, want %q", tc.uri, got, tc.want)
+		}
+	}
+	deploy := readRepoFile(t, filepath.Join("deploy", "DEPLOY.md"))
+	for _, want := range []string{"tls-bridge", "access-log-redact.conf", "max-size=10m", "max-file=5"} {
+		if !strings.Contains(deploy, want) {
+			t.Errorf("DEPLOY.md missing tls-bridge log hygiene step %q", want)
+		}
+	}
+}

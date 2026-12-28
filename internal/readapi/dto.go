@@ -807,12 +807,33 @@ func externalURLs(it *Item) []any {
 			"Url":  "https://www.imdb.com/title/" + *it.ImdbID + "/",
 		})
 	}
-	// MediaItem 无 douban_id 列：恒走搜索入口分支（series 或豆瓣来源）。
-	if (isSeriesLike || strVal(it.MetadataSource) == "douban") && strVal(it.Name) != "" {
+	// L-001：external_ids 里的 bangumi/douban/anilist 编号补直达
+	// 链接（ownProviderIDs 早已认这些键，ExternalUrls 此前漏给，
+	// Bangumi 无兜底永不生成）。豆瓣有编号走 subject 直达，
+	// 无编号保持旧搜索入口口径（series 或豆瓣来源）。
+	ext := externalIDsMap(it)
+	if v := strings.TrimSpace(ext["bangumi"]); v != "" {
+		out = append(out, M{
+			"Name": "Bangumi",
+			"Url":  "https://bgm.tv/subject/" + v,
+		})
+	}
+	if v := strings.TrimSpace(ext["douban"]); v != "" {
+		out = append(out, M{
+			"Name": "Douban",
+			"Url":  "https://movie.douban.com/subject/" + v + "/",
+		})
+	} else if (isSeriesLike || strVal(it.MetadataSource) == "douban") && strVal(it.Name) != "" {
 		out = append(out, M{
 			"Name": "Douban",
 			"Url": "https://search.douban.com/movie/subject_search?search_text=" +
 				pythonQuote(strVal(it.Name)),
+		})
+	}
+	if v := strings.TrimSpace(ext["anilist"]); v != "" {
+		out = append(out, M{
+			"Name": "AniList",
+			"Url":  "https://anilist.co/anime/" + v,
 		})
 	}
 	return out

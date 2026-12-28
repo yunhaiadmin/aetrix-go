@@ -453,7 +453,9 @@ func (s *Server) virtualSeasonDTO(dc *dtoCtx, series *Item, num int64, epCount i
 		"LocationType": "FileSystem", "IsHidden": false, "CanDelete": false,
 		"CanDownload": ok, "SupportsSync": false, "SupportsContentDownloading": ok,
 		"LockData": false, "LockedFields": []any{},
-		"Genres": []any{}, "GenreItems": []any{}, "Tags": []any{}, "Taglines": []any{},
+		// L-002：虚拟季继承剧 Genres（与 ProviderIds 同口径）
+		"Genres": dc.genresOf(series), "GenreItems": []any{},
+		"Tags": []any{}, "Taglines": []any{},
 		"Studios": []any{}, "Countries": []any{}, "Languages": []any{},
 		"People": []any{}, "RemoteTrailers": []any{}, "ExternalUrls": []any{},
 		"Subviews": []any{}, "BackdropImageTags": []any{}, "ImageTags": M{},

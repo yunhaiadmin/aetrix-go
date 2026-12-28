@@ -275,3 +275,41 @@ func TestRequestTimingSlowLogHasRequestID(t *testing.T) {
 		t.Fatalf("慢请求缺 method/status/duration_ms 结构化字段：%v", got[0])
 	}
 }
+
+// TestRequestTimingWritten500AfterClientCancelRecords499（L-089）：
+// 客户端断开后 handler 写出的 500，慢请求日志与直方图记 499，
+// 不污染 500 统计（readapi 列表口同形态）。
+func TestRequestTimingWritten500AfterClientCancelRecords499(t *testing.T) {
+	resetTimingForTests()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/Users/29/Items", nil).WithContext(ctx)
+	h := RequestTiming(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("Internal Server Error"))
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	snap := TimingSnapshotNow()
+	if _, ok := snap.Routes["GET /Users/{id}/Items 500"]; ok {
+		t.Errorf("phantom 500 recorded: %v", snap.Routes)
+	}
+	if _, ok := snap.Routes["GET /Users/{id}/Items 499"]; !ok {
+		t.Fatalf("499 not recorded: %v", snap.Routes)
+	}
+}
+
+// TestRequestTimingWritten500BeforeCancelKeeps500（L-089 守卫）。
+func TestRequestTimingWritten500BeforeCancelKeeps500(t *testing.T) {
+	resetTimingForTests()
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/Users/29/Items", nil).WithContext(ctx)
+	h := RequestTiming(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		cancel()
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	snap := TimingSnapshotNow()
+	if _, ok := snap.Routes["GET /Users/{id}/Items 500"]; !ok {
+		t.Fatalf("500 not recorded: %v", snap.Routes)
+	}
+}
