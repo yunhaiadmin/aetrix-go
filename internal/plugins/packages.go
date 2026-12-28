@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -29,10 +30,15 @@ const (
 	MaxFileBytes    = 10 * 1024 * 1024
 	MaxFiles        = 500
 
-	// MaxMetaFileBytes 是验签前允许读取的单个元文件上限（manifest.json /
-	// files.sha256 / signature.sig）。验签通过前业务文件一个字节都不解压，
-	// 元文件又各自受 io.LimitReader 硬顶约束，压缩炸弹撑不爆内存。
+	// MaxMetaFileBytes 是验签前允许读取的 files.sha256 / signature.sig
+	// 上限：sha256 清单至多 MaxFiles 行（每行 64 位摘要 + 路径），
+	// 签名是约 88 字节 base64，1MiB 均有数倍余量。
 	MaxMetaFileBytes = 1 * 1024 * 1024
+
+	// MaxManifestBytes 是 manifest.json 上限：大 config_spec / 多语言
+	// 文案可达 MiB 级，1MiB 会误杀合法包；4MiB 仍是验签前有界读取
+	// （三元文件合计 ≤6MiB），压缩炸弹撑不爆内存。
+	MaxManifestBytes = 4 * 1024 * 1024
 
 	// MaxUnpackedBytes 是全部业务文件累计解压上限：验签通过后仍受此
 	// 硬顶约束，且不信任 zip header 声称的 UncompressedSize64。
@@ -126,12 +132,33 @@ func FilesDigestText(files map[string][]byte) string {
 	return b.String()
 }
 
+// safeName 归一化包内路径并拒绝逃逸：反斜杠转斜杠、拒绝绝对路径
+// 与任何 .. 段，再 path.Clean 折叠 // 与 ./——归一化后同名即重名
+// （plugin//main.py 与 plugin/main.py 落盘会互相覆盖），调用方按
+// 归一化名判重。裸 ..、plugin/..、. 等指向目录的路径一并拒绝。
 func safeName(name string) (string, error) {
 	name = strings.ReplaceAll(name, "\\", "/")
-	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || strings.Contains(name, "/../") {
+	if strings.HasPrefix(name, "/") {
 		return "", &PackageError{Msg: fmt.Sprintf("包内路径非法：%s", name)}
 	}
-	return name, nil
+	for _, seg := range strings.Split(name, "/") {
+		if seg == ".." {
+			return "", &PackageError{Msg: fmt.Sprintf("包内路径非法：%s", name)}
+		}
+	}
+	cleaned := path.Clean(name)
+	if cleaned == "." || cleaned == "" || strings.HasPrefix(cleaned, "../") {
+		return "", &PackageError{Msg: fmt.Sprintf("包内路径非法：%s", name)}
+	}
+	return cleaned, nil
+}
+
+// metaFileLimit 返回元文件各自的验签前读取上限。
+func metaFileLimit(name string) int64 {
+	if name == "manifest.json" {
+		return MaxManifestBytes
+	}
+	return MaxMetaFileBytes
 }
 
 // VerifiedPackage 是验包通过的产物。
@@ -219,7 +246,7 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 	metaRaw := map[string][]byte{}
 	for meta := range metaFiles {
 		blob, err := openLimitedZipEntry(metaEntries[meta],
-			MaxMetaFileBytes, fmt.Sprintf("单个文件过大：%s", meta))
+			metaFileLimit(meta), fmt.Sprintf("单个文件过大：%s", meta))
 		if err != nil {
 			return nil, err
 		}
@@ -252,7 +279,15 @@ func VerifyPackage(data []byte, pubkeyB64 *string) (*VerifiedPackage, error) {
 			listed[""] = strings.TrimSpace(line)
 			continue
 		}
-		listed[strings.TrimSpace(fname)] = strings.TrimSpace(digest)
+		normName, nameErr := safeName(strings.TrimSpace(fname))
+		if nameErr != nil {
+			listed[""] = strings.TrimSpace(digest)
+			continue
+		}
+		if _, dup := listed[normName]; dup {
+			return nil, &PackageError{Msg: fmt.Sprintf("包内存在重复文件：%s", normName)}
+		}
+		listed[normName] = strings.TrimSpace(digest)
 	}
 	if len(listed) != len(payloadEntries) {
 		return nil, &PackageError{Msg: "files.sha256 与包内文件集合不一致"}
@@ -358,7 +393,14 @@ func BuildPackage(manifestDict map[string]any, files map[string][]byte, privateK
 	}
 	norm := map[string][]byte{}
 	for k, v := range files {
-		norm[strings.ReplaceAll(k, "\\", "/")] = v
+		normName, err := safeName(k)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := norm[normName]; dup {
+			return nil, &PackageError{Msg: fmt.Sprintf("包内存在重复文件：%s", normName)}
+		}
+		norm[normName] = v
 	}
 	if _, ok := norm["plugin/__init__.py"]; !ok {
 		return nil, &PackageError{Msg: "包内缺少 plugin/__init__.py"}
