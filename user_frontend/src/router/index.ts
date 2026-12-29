@@ -91,6 +91,9 @@ const router = createRouter({
      - 其余 Push 跳转：显式置顶 { left: 0, top: 0 }（同样等离场落定，旧页
        不会在淡出半途被拽回顶部）。 */
   scrollBehavior(to, from, savedPosition) {
+    // 同 path 仅 query 变化（如追新日历手机端中部点日期页签 router.replace）
+    // 不置顶：保持当前滚动位置，避免整页被弹回顶部
+    if (from.path === to.path && !to.hash) return false
     // 冷启动首跳或同 path 仅 query 变化不跑页面转场，无需等待
     const runsTransition = from.matched.length > 0 && from.path !== to.path
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches

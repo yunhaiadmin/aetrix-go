@@ -99,6 +99,12 @@ check(
     /isAccountAreaPath\(to\.path\) \? ACCOUNT_LEAVE_MS : PAGE_LEAVE_MS/.test(sb),
 )
 check('scrollBehavior 不再对 Push 返回 undefined（放行滚动）', !/return undefined/.test(sb))
+check(
+  'scrollBehavior：同 path 仅 query 变化（无 hash）直接 return false 保持滚动（且在 hash 分支之前）',
+  /if \(from\.path === to\.path && !to\.hash\) return false/.test(sb) &&
+    sb.indexOf('from.path === to.path && !to.hash') > -1 &&
+    sb.indexOf('from.path === to.path && !to.hash') < sb.indexOf('if (to.hash)'),
+)
 
 check(
   'WalletView 不进保活名单的现有注释与口径保持不动',
@@ -154,6 +160,11 @@ check(
 check(
   '转场期间关闭滚动锚定（overflow-anchor: none，防 push 置顶后被拽回）',
   /\.page-enter-active\s*\{[^}]*overflow-anchor:\s*none;/.test(appStyle),
+)
+check(
+  '.app-shell 用 overflow-x: clip 截掉前进转场 +8px 横向溢出（不建滚动容器、不破坏 sticky）',
+  /\.app-shell\s*\{[^}]*overflow-x:\s*clip;/.test(appStyle) &&
+    !/\.app-shell\s*\{[^}]*overflow-x:\s*(?:auto|scroll|hidden);/.test(appStyle),
 )
 
 check(

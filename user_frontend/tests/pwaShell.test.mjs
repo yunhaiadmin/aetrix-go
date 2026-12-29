@@ -123,8 +123,8 @@ has('src/views/marketing/PricingView.vue', /\.pricing-nav\s*\{[^}]*padding-top:\
 // 时没有 Hero，空态文案直接顶到右上 DetailTopPill 下面被压住（390×844 实拍）。
 // 口径：无 Hero 时整块 .sl-content 垫 safe-area + 64；有 Hero 时不垫。
 const home = read('src/views/panel/StreamHomeView.vue')
-check('L1 片库首页 .sl-content 按 !heroItems.length 挂 sl-content--no-hero',
-  /<div class="sl-content"\s+:class="\{ 'sl-content--no-hero': !heroItems\.length \}">/.test(home))
+check('L1 片库首页 .sl-content 仅在无 Hero 且 heroStatus 非 pending 时挂 sl-content--no-hero（冷启动等 Hero 期间不先垫顶再撤）',
+  /<div class="sl-content"\s+:class="\{ 'sl-content--no-hero': !heroItems\.length && heroStatus !== 'pending' \}">/.test(home))
 check('L2 手机端（≤767px）.sl-content--no-hero 垫顶 = calc(env(safe-area-inset-top, 0px) + 64px)（随刘海高度自适应）',
   /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?\.sl-content--no-hero\s*\{[^}]*padding-top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*64px\)/.test(home))
 check('L3 无 Hero 手机端 .sl-error 上外边距收为 24px（不再叠 60px 把空态推得过低）',

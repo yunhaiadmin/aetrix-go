@@ -401,6 +401,12 @@ onBeforeUnmount(() => {
   line-height: 1;
   pointer-events: none;
 }
+/* 触屏设备没有键盘：844×390 触摸横屏（宽 > 767px）也不显「/」角标 */
+@media (hover: none) and (pointer: coarse) {
+  .st-tool__kbd {
+    display: none;
+  }
+}
 /* 设置入口是 RouterLink（<a>），去掉锚点默认下划线，形态与同胶囊钮一致 */
 a.st-tool {
   text-decoration: none;

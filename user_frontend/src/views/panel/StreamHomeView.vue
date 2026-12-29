@@ -852,7 +852,7 @@ onActivated(() => {
     <!-- 加载中不渲染任何占位（骨架屏已按用户口径删除，2026-11-18）：
          五条腿各自数据到位各自出，失败给行级重试（不挡其他行） -->
     <AxPullRefresh :on-refresh="refreshForPull">
-    <div class="sl-content" :class="{ 'sl-content--no-hero': !heroItems.length }">
+    <div class="sl-content" :class="{ 'sl-content--no-hero': !heroItems.length && heroStatus !== 'pending' }">
       <StreamHero v-if="heroItems.length" :items="heroItems" @play="onHeroPlay" />
       <div v-else-if="heroStatus === 'error' && !showFatalError" class="sl-rowerror">
         <span>推荐内容加载失败</span>
