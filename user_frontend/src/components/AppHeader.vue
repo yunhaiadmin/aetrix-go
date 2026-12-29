@@ -12,6 +12,7 @@ import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import { isExpiringSoon, subscriptionApi } from '@/api'
 import type { MySubscription } from '@/api'
+import { pickActiveSubscription } from '@/utils/subscriptionExpired'
 import { primaryNav, resolveActiveNavPath } from '@/config/navigation'
 /** v4.1：头像菜单改为「探险设施直达」，设施清单唯一数据源 */
 import { gameFacilities } from '@/config/game'
@@ -77,13 +78,18 @@ const navRef = ref<HTMLElement | null>(null)
 const activeSub = ref<MySubscription | null>(null)
 
 const subPillExpiring = computed(() => (activeSub.value ? isExpiringSoon(activeSub.value) : false))
+/** 剩余天数文案：days_left 是 floor 值，最后 24 小时为 0，不写「剩 0 天」（#3） */
+const subDaysText = computed(() => {
+  const n = Number(activeSub.value?.days_left ?? 0)
+  return Number.isFinite(n) && n > 0 ? `剩 ${n} 天` : '不足 1 天'
+})
 
 /** 菜单头部的状态徽章：会员金，与资产卡同一套色彩编码 */
 const menuBadge = computed(() => {
   if (activeSub.value) {
     return {
       icon: Crown,
-      text: subPillExpiring.value ? `剩 ${activeSub.value.days_left} 天` : '会员生效中',
+      text: subPillExpiring.value ? subDaysText.value : '会员生效中',
       cls: 'gold',
     }
   }
@@ -192,9 +198,9 @@ async function refreshSubscription() {
   if (!userStore.isLoggedIn) return
   try {
     const subs = await subscriptionApi.getMine()
-    activeSub.value = (Array.isArray(subs) ? subs : []).find(
-      (s) => s.status === 'active' && s.days_left > 0,
-    ) || null
+    // #3/#14：只看 status === 'active'（最后 24 小时 days_left=0 仍生效中），
+    // 多条 active 按 end_date 最新取，陈旧 active 行由 end_date 兜底排除。
+    activeSub.value = pickActiveSubscription(subs) || null
   } catch {
     /* 静默：订阅态拿不到就不显示 pill，不为此报错打扰 */
   }
