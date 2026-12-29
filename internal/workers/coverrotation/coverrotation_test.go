@@ -102,12 +102,17 @@ func TestSelectLibraries(t *testing.T) {
 }
 
 // fakeStore 是内存 Store：libs 按 id 升序返回，SaveCover 记录写回。
+// heroes 可显式指定每库的 hero 候选（同轮去重/指纹用例）；未设时
+// 由 backdrop/posters 推导（与 PgStore.PickHeroCandidates 同口径：
+// 有横图取横图，否则海报）。
 type fakeStore struct {
 	lastRun  string
 	libs     []Library
 	saved    map[int64]string
+	savedFP  map[int64]string
 	posters  map[int64][]string
 	backdrop map[int64]string
+	heroes   map[int64][]HeroCandidate
 }
 
 func (f *fakeStore) LastRunDate(context.Context) (string, error) { return f.lastRun, nil }
@@ -135,9 +140,33 @@ func (f *fakeStore) PickPosters(_ context.Context, lib Library, limit int) ([]st
 func (f *fakeStore) PickBackdrop(_ context.Context, lib Library) (string, error) {
 	return f.backdrop[lib.ID], nil
 }
-func (f *fakeStore) SaveCover(_ context.Context, id int64, rel string) (string, error) {
+func (f *fakeStore) PickHeroCandidates(_ context.Context, lib Library, limit int) ([]HeroCandidate, error) {
+	if hs, ok := f.heroes[lib.ID]; ok {
+		if len(hs) > limit {
+			hs = hs[:limit]
+		}
+		return hs, nil
+	}
+	if bd := f.backdrop[lib.ID]; bd != "" {
+		return []HeroCandidate{{Kind: HeroKindBackdrop, Source: bd}}, nil
+	}
+	var out []HeroCandidate
+	for _, p := range f.posters[lib.ID] {
+		if p != "" {
+			out = append(out, HeroCandidate{Kind: HeroKindPoster, Source: p})
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+func (f *fakeStore) SaveCover(_ context.Context, id int64, rel, fp string) (string, error) {
 	if f.saved == nil {
 		f.saved = map[int64]string{}
+	}
+	if f.savedFP == nil {
+		f.savedFP = map[int64]string{}
 	}
 	old := ""
 	for i, lib := range f.libs {
@@ -146,9 +175,15 @@ func (f *fakeStore) SaveCover(_ context.Context, id int64, rel string) (string, 
 			f.libs[i].CoverPath = sp(rel)
 			src := SourceGenerated
 			f.libs[i].CoverSource = &src
+			if fp == "" {
+				f.libs[i].CoverHeroFingerprint = nil
+			} else {
+				f.libs[i].CoverHeroFingerprint = sp(fp)
+			}
 		}
 	}
 	f.saved[id] = rel
+	f.savedFP[id] = fp
 	return old, nil
 }
 
@@ -159,6 +194,17 @@ func (f fakeRenderer) RenderCover(_ context.Context, _ Store, lib Library) ([]by
 		return nil, nil
 	}
 	return []byte("webp-bytes"), nil
+}
+
+func (f fakeRenderer) RenderCoverWithHero(_ context.Context, _ Store, lib Library, hero HeroCandidate) ([]byte, HeroCandidate, error) {
+	if f.nilFor[lib.ID] {
+		return nil, HeroCandidate{}, nil
+	}
+	return []byte("webp-bytes"), hero, nil
+}
+
+func (f fakeRenderer) HeroFingerprint(lib Library, hero HeroCandidate) string {
+	return "fp|" + lib.GUID + "|" + strVal(lib.CoverTemplate) + "|" + hero.Kind + "|" + hero.Source
 }
 
 func testConfig(t *testing.T) Config {

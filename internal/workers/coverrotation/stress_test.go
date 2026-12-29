@@ -57,10 +57,16 @@ func (s *safeStore) PickBackdrop(ctx context.Context, lib Library) (string, erro
 	return s.inner.PickBackdrop(ctx, lib)
 }
 
-func (s *safeStore) SaveCover(ctx context.Context, id int64, rel string) (string, error) {
+func (s *safeStore) PickHeroCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.inner.SaveCover(ctx, id, rel)
+	return s.inner.PickHeroCandidates(ctx, lib, limit)
+}
+
+func (s *safeStore) SaveCover(ctx context.Context, id int64, rel, fp string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inner.SaveCover(ctx, id, rel, fp)
 }
 
 // 并发压力回归：多个库共享同一批来源图、并发 4 渲染多轮，每轮
@@ -133,6 +139,11 @@ func TestRunnerConcurrentRenderStress(t *testing.T) {
 	now := time.Date(2026, 12, 1, 6, 30, 0, 0, time.Local)
 	for round := 0; round < 3; round++ {
 		store.lastRun = ""
+		// 每轮清掉指纹模拟 hero 变了：三轮都要真走渲染（框架缓存第二轮
+		// 起全命中，正好也压到缓存并发读）。
+		for i := range store.libs {
+			store.libs[i].CoverHeroFingerprint = nil
+		}
 		stats, err := r.RunBatch(context.Background(), now)
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
