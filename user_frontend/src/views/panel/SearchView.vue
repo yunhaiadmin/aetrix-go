@@ -135,6 +135,17 @@ function goHot(word: string) {
 /** 桌面端右上搜索胶囊（批 C 参考站形态）：输入新词回车即改词重搜；
     全局「/」键聚焦（正在输入框内时不抢）。移动端不渲染胶囊
     （走底部导航搜索浮层），监听仍挂在本页内、离开即卸。 */
+/* 搜索页去双份 DOM（2026-12-29 线 B）：此前桌面 `.sv-grid`（60 张海报卡）
+   与手机 `.sv-list`（60 行列表）同时挂载、靠 CSS 隐一份，手机上白白建 60
+   张隐藏卡。现按与 CSS 断点同口径的 matchMedia 只渲染当前视口需要的那一份
+   （共用同一批 items / 同一套分页），切视口时随 change 事件切换。 */
+const MOBILE_MQ = '(max-width: 767px)'
+const isMobile = ref(typeof window !== 'undefined' && window.matchMedia(MOBILE_MQ).matches)
+let mobileMql: MediaQueryList | null = null
+function syncMobile() {
+  isMobile.value = !!mobileMql?.matches
+}
+
 const boxQ = ref('')
 const boxInput = ref<HTMLInputElement | null>(null)
 watch(term, (q) => { boxQ.value = q }, { immediate: true })
@@ -155,10 +166,15 @@ function onSlashKey(e: KeyboardEvent) {
 }
 onMounted(() => {
   window.addEventListener('keydown', onSlashKey)
+  mobileMql = window.matchMedia(MOBILE_MQ)
+  syncMobile()
+  mobileMql.addEventListener('change', syncMobile)
   if (!term.value) void loadHot()
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onSlashKey)
+  mobileMql?.removeEventListener('change', syncMobile)
+  mobileMql = null
 })
 watch(term, (q) => {
   if (!q && hotTerms.value.length === 0) void loadHot()
@@ -214,7 +230,8 @@ watch([term, filter], () => void load(), { immediate: true })
         </div>
         <div v-else-if="!loading && items.length === 0" class="sv-note">没有找到和『{{ term }}』相关的片子</div>
         <template v-else>
-          <div class="sv-grid">
+          <!-- 只渲染当前视口需要的一份（v-if 二分，不同时挂两份结果 DOM） -->
+          <div v-if="!isMobile" class="sv-grid">
             <StreamPosterCard
               v-for="item in items"
               :key="item.Id"
@@ -231,7 +248,7 @@ watch([term, filter], () => void load(), { immediate: true })
           </div>
           <!-- 移动端列表行（批 C 参考站形态）：缩略图 40×62、标题 18px、
                整行链到详情；桌面端不渲染（走上方网格） -->
-          <div class="sv-list">
+          <div v-else class="sv-list">
             <RouterLink
               v-for="item in items"
               :key="item.Id"
@@ -353,6 +370,10 @@ watch([term, filter], () => void load(), { immediate: true })
   border-bottom: 1px solid var(--ax-s-divider, #eeeeee);
   text-decoration: none;
   color: var(--ax-s-text);
+  /* 长列表瘦身（2026-12-29 线 B）：手机结果列表的屏外行跳过渲染与绘制；
+     估高=上下 4＋缩略图 62＋底边线 1（≈71）；渲染过一次后 auto 记住真实高度。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 71px;
 }
 .sv-row__thumb {
   flex: none;

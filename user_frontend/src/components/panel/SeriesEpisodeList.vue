@@ -791,6 +791,11 @@ watch(
   border-bottom: 1px solid var(--ax-s-divider, #eeeeee);
   scroll-margin-top: 140px;
   animation: ep-in 0.4s ease both;
+  /* 长列表瘦身（2026-12-29 线 B）：长剧集的屏外集行跳过渲染与绘制；
+     估高=上下 12＋集号圆 52＋底边线 1；渲染过一次后 auto 记住真实高度。
+     只挂在行上（吸顶 .ep-strip 是 sticky，不挂）。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 77px;
 }
 @keyframes ep-in {
   from { opacity: 0; transform: translateY(6px); }
@@ -994,6 +999,8 @@ watch(
   .ep-row {
     gap: 12px;
     padding: 13px 2px;
+    /* 手机估高：上下 13＋集号 52＋底边线 1 */
+    contain-intrinsic-size: auto 79px;
   }
 }
 </style>

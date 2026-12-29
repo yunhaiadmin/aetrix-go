@@ -1012,6 +1012,20 @@ function retryCategories() {
   gap: 34px 21px;
   margin-top: 22px;
 }
+/* 长列表瘦身（2026-12-29 线 B）：content-visibility 挂在卡片根上而不是整个
+   .lb-grid 上——网格是一整块，只要屏内还有卡片就整块渲染；拆到每张卡，屏外
+   卡片跳过渲染与绘制。估高=海报（2:3）＋标题/元信息两行，取常见桌面列宽
+   （1440–1920 约 213–229 宽）；渲染过一次后 auto 记住真实高度，滚动条不跳。 */
+.lb-grid > :deep(.sp-card) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 350px;
+}
+@media (max-width: 767px) {
+  /* 手机 3 列（390 宽下卡约 114）：114×1.5 海报＋6 标题＋2 元信息＋10 底距 */
+  .lb-grid > :deep(.sp-card) {
+    contain-intrinsic-size: auto 225px;
+  }
+}
 @media (max-width: 1599px) {
   .lb-grid { grid-template-columns: repeat(6, 1fr); }
 }

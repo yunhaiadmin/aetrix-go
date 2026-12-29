@@ -50,6 +50,12 @@ function nextGroup() {
 <style scoped>
 .sr-row {
   margin-top: 44px;
+  /* 长列表瘦身（2026-12-29 线 B）：屏外整行跳过渲染与绘制（跳过=不建内部布局树）；
+     估高=行头（29px 标题）＋轨道上距 18＋260 宽海报卡（390 海报＋标题/元信息/底距）；
+     仅作未渲染前占位，渲染过一次后由 auto 记住真实高度，滚动条不跳。
+     本块非 sticky/fixed（毛玻璃圆形「下一组」钮在行内，不在此规则上）。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 510px;
 }
 .sr-head {
   display: flex;
@@ -114,6 +120,8 @@ function nextGroup() {
 @media (max-width: 767px) {
   .sr-row {
     margin-top: 32px;
+    /* 手机估高：22px 标题＋18 上距＋160 宽行卡（240 海报＋5 标题＋3 元信息＋8 底距） */
+    contain-intrinsic-size: auto 336px;
   }
   /* 行间距 63→87（B，台账口径：元信息墨底→下一行标题墨顶）：卡底
      padding-bottom 12 已随裸图去掉（见 StreamPosterCard），剩余缺口走
