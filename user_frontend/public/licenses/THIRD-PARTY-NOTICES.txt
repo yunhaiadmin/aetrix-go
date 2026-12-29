@@ -1,0 +1,22 @@
+Third-party notices — Web player media libraries
+================================================
+
+This file registers the third-party media libraries used by the site's web
+player that are distributed as JavaScript packages (not as the WebAssembly
+decoder files under /wasm/, which are listed in
+/wasm/THIRD-PARTY-LICENSES.txt).
+
+1. mediabunny
+   Version: 1.66.8 (exact pin in user_frontend/package.json)
+   Files: bundled into a lazily-loaded JavaScript chunk (media-remux-*.js)
+   and loaded only when the L1 lossless remux (fragmented MP4 over MSE)
+   playback path is enabled and selected.
+   License: Mozilla Public License 2.0 (MPL-2.0)
+   Source: https://github.com/Vanilagy/mediabunny (npm package mediabunny)
+   Full license text: /licenses/mediabunny-MPL-2.0.txt in this deployment.
+   The library is used unmodified; no source files of mediabunny were changed.
+
+   MPL-2.0 is a file-level, weak copyleft license: it permits use in open-
+   and closed-source projects, requires that the license and copyright
+   notices are retained, and requires that modifications to mediabunny's
+   own covered files, if distributed, be published under MPL-2.0.

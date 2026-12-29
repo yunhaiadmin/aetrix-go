@@ -17,6 +17,7 @@ export const RISKY_CONTAINERS = new Set([
 
 export type PlayRouteStep =
   | 'transcode-alt'
+  | 'remux'
   | 'soft'
   | 'soft-force'
   | 'mse-seek'
@@ -39,6 +40,10 @@ export interface PlayRouteInput {
   is4k: boolean
   /** 坏音且存在音频转码 alt。 */
   hasTranscodeAlt: boolean
+  /** fetchRemuxEnabled() 的结果（/api/site/web-remux，默认 false）。 */
+  remuxEnabled?: boolean
+  /** canRemuxLossless(source, caps).capable（且本版本未失败过）。 */
+  remuxCapable?: boolean
 }
 
 /**
@@ -49,14 +54,20 @@ export interface PlayRouteInput {
  */
 export function decidePlayRoute(input: PlayRouteInput): PlayRouteStep[] {
   const risky = RISKY_CONTAINERS.has(input.container.toLowerCase())
+  // L1 无损 remux 层：开关开且能力判定通过才进；默认（未传/关）与改造前完全等价。
+  const remux = input.remuxEnabled === true && input.remuxCapable === true
+  // 把 'remux' 插在既有路由最前面：失败后仍按原路（soft-force/soft/card/native）兜底。
+  const withRemux = (steps: PlayRouteStep[]): PlayRouteStep[] =>
+    remux ? ['remux', ...steps] : steps
 
   // ① 坏音转码 alt：保持现有行为，先试 alt（HLS 不是风险容器）。
+  //    remux 开且可无损时先试低延迟的 L1，失败再回 HLS 音频转码。
   if (
     input.verdict?.status === 'unsupported' &&
     input.verdict.badAudio &&
     input.hasTranscodeAlt
   ) {
-    return ['transcode-alt']
+    return withRemux(['transcode-alt'])
   }
 
   // ② 风险容器：绝不以原生收尾。
@@ -67,21 +78,24 @@ export function decidePlayRoute(input: PlayRouteInput): PlayRouteStep[] {
       input.mseSeekSupported &&
       !input.is4k
     ) {
-      return ['mse-seek', 'soft-force', 'card']
+      return withRemux(['mse-seek', 'soft-force', 'card'])
     }
-    if (input.softEnabled && !input.softFailed) return ['soft-force', 'card']
-    return ['card']
+    if (input.softEnabled && !input.softFailed) return withRemux(['soft-force', 'card'])
+    return withRemux(['card'])
   }
 
-  // ③ 非风险容器：保持现有行为。
+  // ③ 非风险容器：L0 原生优先；探测判不支持时给 L1 remux 兜底，失败再走软解/原生。
   if (
     input.verdict?.status === 'unsupported' &&
     (input.verdict.badVideo || input.verdict.badAudio)
   ) {
     if (input.verdict.hardBlock) {
-      return input.softEnabled && !input.softFailed ? ['soft', 'card'] : ['card']
+      const base: PlayRouteStep[] =
+        input.softEnabled && !input.softFailed ? ['soft', 'card'] : ['card']
+      return withRemux(base)
     }
     const steps: PlayRouteStep[] = []
+    if (remux) steps.push('remux')
     if (input.softEnabled && !input.softFailed) steps.push('soft')
     steps.push('mse-seek', 'native')
     return steps

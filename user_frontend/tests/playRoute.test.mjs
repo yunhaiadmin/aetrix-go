@@ -167,4 +167,135 @@ check(
   )
 }
 
+// 6. Phase 1 L1 无损 remux 三层决策矩阵：默认开关关时与改造前 100% 等价。
+{
+  // 开关关 / 不可 remux：所有既有路由一字不变
+  check(
+    'remux 关：MKV 仍 soft-force → card',
+    route({ container: 'mkv', verdict: unsupported(), remuxEnabled: false, remuxCapable: true }),
+    ['soft-force', 'card'],
+  )
+  check(
+    'remux 能力不够：仍 soft-force → card',
+    route({ container: 'mkv', verdict: unsupported(), remuxEnabled: true, remuxCapable: false }),
+    ['soft-force', 'card'],
+  )
+  check(
+    'remux 开关字段缺省：与旧行为等价',
+    route({ container: 'mkv', verdict: unsupported() }),
+    ['soft-force', 'card'],
+  )
+
+  // 风险容器：remux 优先，失败仍按旧路兜底
+  check(
+    'MKV H264 AAC 开关开且可 remux：remux → soft-force → card',
+    route({ container: 'mkv', verdict: unsupported(), remuxEnabled: true, remuxCapable: true }),
+    ['remux', 'soft-force', 'card'],
+  )
+  check(
+    'TS H264 AAC 断点：remux 优先',
+    route({
+      container: 'ts',
+      verdict: unsupported(),
+      atSeconds: 120,
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'soft-force', 'card'],
+  )
+  check(
+    'HEVC MKV 有断点 + MSE 取簇：remux 插在 mse-seek 之前',
+    route({
+      container: 'mkv',
+      videoCodec: 'hevc',
+      verdict: unsupported(),
+      atSeconds: 168,
+      mseSeekSupported: true,
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'mse-seek', 'soft-force', 'card'],
+  )
+  check(
+    '风险容器 remux 开但软解关：remux 失败仍有 card 兜底',
+    route({
+      container: 'mkv',
+      verdict: unsupported(),
+      softEnabled: false,
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'card'],
+  )
+  check(
+    '4K HEVC MKV：remux 优先于旧路径',
+    route({
+      container: 'mkv',
+      videoCodec: 'hevc',
+      verdict: unsupported(),
+      mseSeekSupported: true,
+      is4k: true,
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'soft-force', 'card'],
+  )
+
+  // 坏音转码 alt：remux 先试，失败再回 HLS 音频转码
+  check(
+    '坏音转码 alt + remux：remux → transcode-alt',
+    route({
+      container: 'mkv',
+      verdict: unsupported({ badVideo: false, badAudio: true }),
+      hasTranscodeAlt: true,
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'transcode-alt'],
+  )
+
+  // 非风险容器：L0 原生优先；探测不支持时 remux 兜底；原生可播不插 remux
+  check(
+    'MP4 verdict 支持：保持 MSE 后原生（L0 优先，不进 remux）',
+    route({ container: 'mp4', remuxEnabled: true, remuxCapable: true }),
+    ['mse-seek', 'native'],
+  )
+  check(
+    'MP4 verdict 不支持且非 hardBlock + remux：remux → soft → mse-seek → native',
+    route({
+      container: 'mp4',
+      verdict: unsupported(),
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'soft', 'mse-seek', 'native'],
+  )
+  check(
+    'MP4 hardBlock + remux：remux → soft → card',
+    route({
+      container: 'mp4',
+      verdict: unsupported({ hardBlock: true }),
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'soft', 'card'],
+  )
+  check(
+    'MP4 hardBlock + remux 且软解关：remux → card',
+    route({
+      container: 'mp4',
+      verdict: unsupported({ hardBlock: true }),
+      softEnabled: false,
+      remuxEnabled: true,
+      remuxCapable: true,
+    }),
+    ['remux', 'card'],
+  )
+  check(
+    'MP4 hardBlock 无 remux：保持 soft → card',
+    route({ container: 'mp4', verdict: unsupported({ hardBlock: true }) }),
+    ['soft', 'card'],
+  )
+}
+
 console.log(`\nplayRoute: ${passed} passed`)
