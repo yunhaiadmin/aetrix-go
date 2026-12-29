@@ -180,6 +180,7 @@ export const walletApi = {
     plan_id: number
     months?: number
     coupon_code?: string
+    line_category?: string
     idempotency_key: string
   }) =>
     api.post<never, WalletPaySubscriptionResult>(

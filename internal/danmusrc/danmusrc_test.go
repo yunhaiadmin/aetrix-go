@@ -147,12 +147,15 @@ func TestFetchBoundedSlowSourceDoesNotBlock(t *testing.T) {
 	item := episodeItem()
 	item.ID = 99
 	start := time.Now()
-	got := src.FetchBounded(context.Background(), item, 50*time.Millisecond)
+	got, pending := src.FetchBoundedState(context.Background(), item, 50*time.Millisecond)
 	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
 		t.Fatalf("有界等待被慢源拖住: %v", elapsed)
 	}
 	if len(got) != 0 {
 		t.Fatalf("超时应先回空，got %+v", got)
+	}
+	if !pending {
+		t.Fatalf("超时回空必须标 pending，前端才知道重试同一窗")
 	}
 	// 后台填充完成后下一次命中缓存，且只打源一次（单飞）。
 	deadline := time.Now().Add(3 * time.Second)
@@ -168,6 +171,10 @@ func TestFetchBoundedSlowSourceDoesNotBlock(t *testing.T) {
 	}
 	if matchCalls.Load() != 1 {
 		t.Fatalf("单飞失效，match 调用 %d 次", matchCalls.Load())
+	}
+	// 缓存命中（含最终结果）不再 pending，前端停重试。
+	if _, pending := src.FetchBoundedState(context.Background(), item, 50*time.Millisecond); pending {
+		t.Fatalf("缓存命中不应再标 pending")
 	}
 }
 

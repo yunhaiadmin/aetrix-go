@@ -49,7 +49,7 @@
         <div class="sub-main">
         <!-- 线路切换（照友站订阅页形态，2026-12-30 用户亲令补国内移动直连）：
              分段 = 账号卡真实下发的线路大类（国内直连 / 国际线路），
-             同一订阅两条线路都能用、套餐与价格不随切换变化，切换只改
+             权益分开、只含所选大类，套餐随切换改名改价，切换改
              说明文案与套餐卡「包含线路」；线路接口拿不到时回退套餐
              line_name 一组，不虚构不存在的线路 -->
         <div class="sub-line-head">
@@ -87,7 +87,7 @@
             <div class="sub-compare__row sub-compare__row--head">
               <span class="sub-compare__label">套餐</span>
               <div v-for="plan in realmPlans" :key="plan.id" class="sub-compare__cell">
-                <span class="sub-compare__name">{{ plan.name }}</span>
+                <span class="sub-compare__name">{{ displayName(plan) }}</span>
                 <span class="sub-compare__price">${{ fmtPrice(monthlyOf(plan)) }}<small> / 月</small></span>
                 <span class="sub-compare__annual">年付 ${{ fmtPrice(listPriceFor(plan, 12)) }}</span>
               </div>
@@ -130,7 +130,7 @@
           >
             <div class="plan-card__head">
               <span class="plan-radio" :class="{ 'plan-radio--on': plan.id === selectedPlanId }" aria-hidden="true"></span>
-              <span class="plan-card__name">{{ plan.name }}</span>
+              <span class="plan-card__name">{{ displayName(plan) }}</span>
               <span class="plan-badges">
                 <span class="plan-badge">{{ planBadge(plan) }}</span>
                 <span v-if="isCurrent(plan)" class="plan-badge plan-badge--on">当前</span>
@@ -294,7 +294,7 @@
           <section class="sub-order" aria-label="订单概要">
             <h2 class="sub-order__title">订单概要</h2>
             <p v-if="selectedPlan" class="sub-order__line">
-              {{ selectedPlan.name }} · {{ months }} 个月 {{ moneyText(payableTotal) }} {{ cycleText }} · {{ selectedLine }}
+              {{ displayName(selectedPlan) }} · {{ months }} 个月 {{ moneyText(payableTotal) }} {{ cycleText }} · {{ selectedLine }}
             </p>
             <!-- 结算明细（周期／抵扣／余额；原页内小字行，移入结算卡） -->
             <section v-if="selectedPlan" class="sub-summary" aria-label="结算明细">
@@ -344,7 +344,7 @@
     <footer v-if="!loading && selectedPlan && realmPlans.length" class="sub-sticky">
       <div class="sub-sticky__inner">
         <div class="sub-sticky__left">
-          <span class="sub-sticky__name">{{ selectedPlan.name }} · {{ months }} 个月</span>
+          <span class="sub-sticky__name">{{ displayName(selectedPlan) }} · {{ months }} 个月</span>
           <span class="sub-sticky__total"><span :key="String(payableTotal)" class="sub-sticky__amount">{{ moneyText(payableTotal) }}</span><s v-if="savedTotal > 0">{{ moneyText(listTotal) }}</s>
           <!-- 人民币换算（照友站吸底栏同行小字）：汇率取钱包接口下发的
                生效汇率 topup.usd2cny，取不到不渲染、不编数 -->
@@ -360,11 +360,15 @@
     </footer>
 
     <!-- 确认弹窗（照友站）：先算明细账，确认才扣钱包余额 -->
-    <AxModal v-model="confirmOpen" :title="selectedPlan ? `订阅 ${selectedPlan.name}` : '订阅'" :width="420">
+    <AxModal v-model="confirmOpen" :title="selectedPlan ? `订阅 ${displayName(selectedPlan)}` : '订阅'" :width="420">
       <div v-if="selectedPlan" class="cfm">
         <div class="cfm-row">
           <span>流量限额</span>
           <b>{{ trafficText(selectedPlan) }}</b>
+        </div>
+        <div class="cfm-row">
+          <span>包含线路</span>
+          <b>{{ selectedLine }}{{ selectedLine === '国内直连' ? '（仅中国移动网络可用）' : '' }}</b>
         </div>
         <div class="cfm-row">
           <span>切换类型</span>
@@ -471,7 +475,7 @@ import {
 } from '@/api/economy'
 import { formatBytes } from '@/api/traffic'
 import { walletApi, newWalletKey, type WalletTopupInfo } from '@/api/wallet'
-import { mobileSpecValue, trimPrice, usdToCnyText } from '@/utils/subscriptionDisplay'
+import { mobileSpecValue, planDisplayName, trimPrice, usdToCnyText } from '@/utils/subscriptionDisplay'
 import { teamsApi, formatGb } from '@/api/team'
 import { subscriptionApi, type MySubscription } from '@/api'
 import { refreshEmbyAccessCard } from '@/api/emby'
@@ -544,6 +548,9 @@ function round2(n: number): number {
    不虚构不存在的线路。默认选套餐声明的线路（国际线路）。 */
 const lineGroups = ref<string[]>([])
 const lineNamesByGroup = ref<Record<string, string>>({})
+/** 大类价格倍率（plans 接口下发，服务端计价为准；国内直连 1.5） */
+const lineMultipliers = ref<Record<string, number>>({})
+const lineMultiplier = computed(() => lineMultipliers.value[selectedLine.value] ?? 1)
 function lineLabel(p: SubscriptionPlan): string {
   return p.line_name || p.realm_name || '默认'
 }
@@ -559,7 +566,10 @@ const lineOptions = computed(() => {
 const selectedLine = ref('')
 watch(lineOptions, (opts) => {
   if (!opts.some((o) => o.value === selectedLine.value)) {
-    const planLine = plans.value[0] ? lineLabel(plans.value[0]) : ''
+    // 默认选现行订阅大类（续费不误切线），无订阅选套餐声明线路
+    const cur = mySubs.value.find((x) => x.status === 'active' && x.days_left > 0)
+    const planLine = cur?.line_category
+      || (plans.value[0] ? lineLabel(plans.value[0]) : '')
     selectedLine.value =
       opts.find((o) => o.value === planLine)?.value ?? opts[0]?.value ?? ''
   }
@@ -568,19 +578,30 @@ watch(lineOptions, (opts) => {
 const lineDesc = computed(() => {
   const name = lineNamesByGroup.value[selectedLine.value]
   if (selectedLine.value === '国内直连') {
-    return `面向中国移动网络${name ? `，${name}入口` : ''}直连服务器，不用挂梯子。`
+    return `仅中国移动网络可用${name ? `，${name}入口` : ''}直连服务器，不用挂梯子。电信、联通用户请选国际线路，不要购买移动直连版。`
   }
   if (selectedLine.value === '国际线路') {
     return '面向全球访问，海外与电信、联通网络推荐使用。'
   }
   return ''
 })
-/** 套餐列表不随线路切换变化（同一订阅两条线路都能用） */
+/** 套餐列表不随线路切换变化（同两档，显示名与价格随大类走） */
 const realmPlans = computed(() =>
   [...plans.value].sort(
     (a, b) => a.duration_days - b.duration_days || a.price - b.price,
   ),
 )
+/** 套餐显示名随线路切换（国内直连下叫移动直连版/移动家庭版，
+ *  国际线路下原名；口径见 utils/subscriptionDisplay.planDisplayName）。
+ *  卡片/对比表/订单概要/吸底栏/确认弹窗标题统一走这里，
+ *  下单与计价仍用套餐本体、不受影响。 */
+function displayName(plan: SubscriptionPlan): string {
+  return planDisplayName(
+    plan.name,
+    selectedLine.value,
+    plan.entitlements?.sub_account_limit,
+  )
+}
 /** 套餐卡徽标：有子账号权益 = 家庭共享，否则个人方案（数据驱动） */
 function planBadge(plan: SubscriptionPlan): string {
   const raw = plan.entitlements?.sub_account_limit
@@ -762,9 +783,11 @@ watch([sliderWrapRef, sliderBubbleRef], syncSliderRO, { flush: 'post' })
 
 /* ---------- 按月计价（月价后端下发，前端只做同口径展示） ---------- */
 function monthlyOf(plan: SubscriptionPlan): number {
-  if (plan.monthly_price != null) return plan.monthly_price
-  const base = plan.base_months ?? Math.max(1, Math.round(plan.duration_days * 12 / 365))
-  return round2(plan.price / base)
+  const base = plan.monthly_price != null
+    ? plan.monthly_price
+    : round2(plan.price / (plan.base_months ?? Math.max(1, Math.round(plan.duration_days * 12 / 365))))
+  // 线路大类倍率（国内直连 1.5，服务端计价为准、此处同口径展示）
+  return round2(base * lineMultiplier.value)
 }
 function listPriceFor(plan: SubscriptionPlan, m: number): number {
   const mo = monthlyOf(plan)
@@ -809,10 +832,13 @@ const compareRows = computed(() => {
       cells: list.map(() => (deviceLimit.value > 0 ? `${deviceLimit.value} 台` : '不限')),
     },
     { label: '离线下载', cells: list.map(() => (downloadAllowed.value ? '支持' : '不支持')) },
-    // 包含线路随顶部线路切换走（同一订阅两条线路都能用）
+    // 包含线路随顶部线路切换走（权益分开：只含所选大类一条）
     {
       label: '包含线路',
-      cells: list.map((p) => selectedLine.value || p.line_name || p.realm_name || '标准线路'),
+      cells: list.map((p) => {
+        const line = selectedLine.value || p.line_name || p.realm_name || '标准线路'
+        return line === '国内直连' ? '国内直连（仅中国移动网络可用）' : line
+      }),
     },
   ]
 })
@@ -838,6 +864,7 @@ async function refreshQuote() {
       kind: 'subscription',
       item_id: plan.id,
       months: months.value,
+      line_category: selectedLine.value || undefined,
     })
     if (token !== quoteToken) return
     quote.value = q
@@ -866,6 +893,7 @@ async function applyCoupon() {
       kind: 'subscription',
       item_id: plan.id,
       months: months.value,
+      line_category: selectedLine.value || undefined,
     })
     if (!q.valid) {
       couponError.value = '这张券用不上，换一张试试'
@@ -888,7 +916,7 @@ function clearCoupon() {
   void refreshQuote()
 }
 
-watch([selectedPlanId, months], () => {
+watch([selectedPlanId, months, selectedLine], () => {
   couponError.value = ''
   void refreshQuote()
 })
@@ -990,6 +1018,7 @@ async function confirmBuy() {
       plan_id: plan.id,
       months: months.value,
       coupon_code: appliedCoupon.value ? appliedCoupon.value : undefined,
+      line_category: selectedLine.value || undefined,
       idempotency_key: confirmKey.value,
     })
     toast.success(
@@ -1029,6 +1058,7 @@ async function loadAll() {
     ]
     lineGroups.value = ['国际线路', '国内直连']
     lineNamesByGroup.value = { '国际线路': '主线路', '国内直连': '移动直连' }
+    lineMultipliers.value = { '国际线路': 1, '国内直连': 1.5 }
     plansEnabled.value = true
     walletEnabled.value = true
     couponEnabled.value = true
@@ -1061,6 +1091,16 @@ async function loadAll() {
     lineNamesByGroup.value = names
   }
   if (pls.status === 'fulfilled') {
+    // 线路分段真源改 plans 接口 line_categories（可购买大类全量，
+    // 只含启用线路——国内直连停用期间分段自动消失）；账号卡线路
+    // 已按权益过滤，只作旧后端回退。
+    const cats = pls.value.line_categories ?? []
+    if (cats.length) {
+      lineGroups.value = cats.map((c) => c.category)
+      lineNamesByGroup.value = Object.fromEntries(cats.map((c) => [c.category, c.name]))
+      lineMultipliers.value = Object.fromEntries(
+        cats.map((c) => [c.category, c.price_multiplier ?? 1]))
+    }
     plans.value = pls.value.plans || []
     promo.value = pls.value.promo ?? null
     plansEnabled.value = pls.value.enabled !== false

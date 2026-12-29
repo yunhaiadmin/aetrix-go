@@ -666,6 +666,13 @@ import {
   pickLane,
   type DanmakuMetrics,
 } from '@/utils/danmakuLayout'
+import {
+  DANMAKU_CHUNK_SECONDS,
+  DANMAKU_PENDING_RETRY_MS,
+  danmakuPendingShouldRetry,
+  danmakuSpawnIndexAfter,
+  danmakuWindowsNeeded,
+} from '@/utils/danmakuWindow'
 import { validatePlayLine } from '@/composables/usePlayLines'
 import {
   isVideoTranscodeable,
@@ -1251,7 +1258,8 @@ const danmaku = ref<DanmakuSettings>(loadDanmaku())
 // 站点开关（后端 danmaku_enabled）关时拉取口 404 → danmakuSiteOn=false，
 // 弹幕按钮/发送行/弹幕层整组不渲染。数据按 180 秒时间窗分片拉取、
 // 合并进 danmakuPool（按 id 去重、按时间轴排序），播放头走到点上冒出。
-const DANMAKU_CHUNK_SECONDS = 180
+// external_pending 的窗（外部源后台填充中）短间隔重试同一窗，
+// 窗口径见 utils/danmakuWindow（2026-12-30 首窗回空不重试事故）。
 const danmakuSiteOn = ref(false)
 const danmakuPool = ref<DanmakuItem[]>([])
 interface FlyingDanmaku {
@@ -1265,8 +1273,15 @@ interface FlyingDanmaku {
   sizePx: number
 }
 const flying = ref<FlyingDanmaku[]>([])
-let danmakuFetchedUntil = 0
-let danmakuFetching = false
+/** 已拉完的窗起始秒集合（pending 窗不入集，重试到最终结果才入） */
+let danmakuWindowsDone = new Set<number>()
+/** 正在拉的窗起始秒集合（防同窗并发重复拉） */
+let danmakuWindowsFetching = new Set<number>()
+/** pending 窗已重试次数（窗起始秒 → 次数） */
+let danmakuPendingAttempts = new Map<number, number>()
+/** 当前弹幕条目 guid + 代际：换集/卸载后旧重试与旧响应作废 */
+let danmakuGuid = ''
+let danmakuGeneration = 0
 let danmakuSpawnIdx = 0
 let danmakuLastTick = 0
 let danmakuKeySeq = 1
@@ -3886,6 +3901,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 function onDanmakuSettings(s: DanmakuSettings): void {
   danmaku.value = s
   persistDanmaku()
+  // 重新打开弹幕：立即确保当前窗已拉，不等下一个 tick
+  if (s.enabled) ensureDanmakuAround(currentTime.value)
 }
 
 // ---------- 站内弹幕（拉取 / 冒出 / 发送） ----------
@@ -3917,11 +3934,14 @@ function resetDanmakuLanes(): void {
   dmLaneCursor = 0
 }
 function resetDanmakuData(): void {
+  danmakuGeneration++
+  danmakuGuid = ''
   danmakuSiteOn.value = false
   danmakuPool.value = []
   flying.value = []
-  danmakuFetchedUntil = 0
-  danmakuFetching = false
+  danmakuWindowsDone = new Set()
+  danmakuWindowsFetching = new Set()
+  danmakuPendingAttempts = new Map()
   danmakuSpawnIdx = 0
   danmakuLastTick = 0
   resetDanmakuLanes()
@@ -3931,14 +3951,82 @@ function resetDanmakuData(): void {
 
 async function initDanmaku(guid: string): Promise<void> {
   resetDanmakuData()
+  danmakuGuid = guid
+  const gen = danmakuGeneration
+  // 首窗先探站点开关：404 = 开关关，整组弹幕 UI 不出现。
+  // pending（外部源后台填充中）由 ensureDanmakuWindow 定时重试
+  // 同一窗，不再等播放到 120 秒拉下一窗（首窗弹幕不丢）。
+  await ensureDanmakuWindow(0, gen, true)
+}
+
+/** 确保某窗已拉到最终结果：done/在拉则跳过；pending 定时重试
+ *  同一窗（上限见 danmakuWindow）；失败静默，tick 下一轮再试。
+ *  probe=true 时 404 判定站点开关关（仅首窗探活走这条）。 */
+async function ensureDanmakuWindow(
+  from: number,
+  gen: number,
+  probe = false,
+): Promise<void> {
+  if (gen !== danmakuGeneration || !danmakuGuid) return
+  if (danmakuWindowsDone.has(from) || danmakuWindowsFetching.has(from)) return
+  danmakuWindowsFetching.add(from)
   try {
-    const win = await fetchDanmakuWindow(guid, 0, DANMAKU_CHUNK_SECONDS)
+    const win = await fetchDanmakuWindow(
+      danmakuGuid,
+      from,
+      from + DANMAKU_CHUNK_SECONDS,
+    )
+    if (gen !== danmakuGeneration) return
     danmakuSiteOn.value = true
     mergeDanmakuItems(win.items)
-    danmakuFetchedUntil = DANMAKU_CHUNK_SECONDS
-  } catch {
-    // 404 = 站点开关关：整组弹幕 UI 不出现，不打扰播放
-    danmakuSiteOn.value = false
+    if (win.external_pending) {
+      const attempt = (danmakuPendingAttempts.get(from) ?? 0) + 1
+      danmakuPendingAttempts.set(from, attempt)
+      if (danmakuPendingShouldRetry(attempt)) {
+        const timer = window.setTimeout(() => {
+          danmakuTimers.delete(timer)
+          void ensureDanmakuWindow(from, gen)
+        }, DANMAKU_PENDING_RETRY_MS)
+        danmakuTimers.add(timer)
+      } else {
+        // 重试到上限仍 pending：放弃本窗（站内弹幕已合并），
+        // 记 done 防 tick 反复打接口
+        danmakuWindowsDone.add(from)
+      }
+    } else {
+      danmakuWindowsDone.add(from)
+      danmakuPendingAttempts.delete(from)
+    }
+  } catch (e) {
+    if (gen !== danmakuGeneration) return
+    const status = (e as { response?: { status?: number } })?.response?.status
+    if (probe && status === 404) {
+      // 404 = 站点开关关：整组弹幕 UI 不出现，不打扰播放
+      danmakuSiteOn.value = false
+    } else if (probe) {
+      // 首窗探活遇网络抖动不许永久关弹幕：同 pending 口径重试
+      const attempt = (danmakuPendingAttempts.get(from) ?? 0) + 1
+      danmakuPendingAttempts.set(from, attempt)
+      if (danmakuPendingShouldRetry(attempt)) {
+        const timer = window.setTimeout(() => {
+          danmakuTimers.delete(timer)
+          void ensureDanmakuWindow(from, gen, true)
+        }, DANMAKU_PENDING_RETRY_MS)
+        danmakuTimers.add(timer)
+      }
+    }
+    /* 非首窗拉取失败静默：播放头继续走，tick 下一轮再试 */
+  } finally {
+    if (gen === danmakuGeneration) danmakuWindowsFetching.delete(from)
+  }
+}
+
+/** 按播放头确保所在窗+下一窗已拉（seek 到未拉区域直达目标窗） */
+function ensureDanmakuAround(t: number): void {
+  if (!danmakuSiteOn.value) return
+  const gen = danmakuGeneration
+  for (const from of danmakuWindowsNeeded(t, duration.value)) {
+    void ensureDanmakuWindow(from, gen)
   }
 }
 
@@ -3950,31 +4038,13 @@ function mergeDanmakuItems(items: DanmakuItem[]): void {
   danmakuPool.value = [...danmakuPool.value, ...fresh].sort(
     (a, b) => a.position_seconds - b.position_seconds || a.id - b.id,
   )
-}
-
-async function prefetchDanmaku(): Promise<void> {
-  if (!danmakuSiteOn.value || danmakuFetching) return
-  if (
-    duration.value > 0 &&
-    danmakuFetchedUntil > duration.value + DANMAKU_CHUNK_SECONDS
-  ) {
-    return
-  }
-  danmakuFetching = true
-  const from = danmakuFetchedUntil
-  try {
-    const win = await fetchDanmakuWindow(
-      itemId.value,
-      from,
-      from + DANMAKU_CHUNK_SECONDS,
-    )
-    mergeDanmakuItems(win.items)
-    danmakuFetchedUntil = from + DANMAKU_CHUNK_SECONDS
-  } catch {
-    /* 拉取失败静默：播放头继续走，下一轮预取点再试 */
-  } finally {
-    danmakuFetching = false
-  }
+  // 补拉早期窗会把新条目插到冒出下标之前：按 lastTick 重定位，
+  // 已过点的不重播、刚补到的下一 tick 正常冒出
+  danmakuSpawnIdx = danmakuSpawnIndexAfter(
+    danmakuPool.value,
+    danmakuLastTick,
+    danmaku.value.offsetSeconds,
+  )
 }
 
 function spawnDanmaku(entry: DanmakuItem): void {
@@ -4017,6 +4087,9 @@ function spawnDanmaku(entry: DanmakuItem): void {
 }
 
 function danmakuTick(t: number): void {
+  // 所在窗+下一窗按需拉取（seek 直达、pending 重试由定时器管）；
+  // 暂停/弹幕关时也预拉，打开/恢复播放即有弹幕
+  ensureDanmakuAround(t)
   if (
     !danmakuSiteOn.value ||
     !danmaku.value.enabled ||
@@ -4030,10 +4103,7 @@ function danmakuTick(t: number): void {
   if (Math.abs(t - danmakuLastTick) > 2) {
     flying.value = []
     resetDanmakuLanes()
-    const idx = danmakuPool.value.findIndex(
-      (i) => i.position_seconds + offset > t,
-    )
-    danmakuSpawnIdx = idx < 0 ? danmakuPool.value.length : idx
+    danmakuSpawnIdx = danmakuSpawnIndexAfter(danmakuPool.value, t, offset)
   }
   while (danmakuSpawnIdx < danmakuPool.value.length) {
     const entry = danmakuPool.value[danmakuSpawnIdx]
@@ -4044,7 +4114,6 @@ function danmakuTick(t: number): void {
     danmakuSpawnIdx++
   }
   danmakuLastTick = t
-  if (t > danmakuFetchedUntil - 60) void prefetchDanmaku()
 }
 
 watch(currentTime, (t) => danmakuTick(t))

@@ -1454,7 +1454,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 		return
 	}
 	// 第一层付费墙。
-	if ge := s.ensurePlaybackAllowed(ctx, user); ge != nil {
+	if ge := s.ensurePlaybackAllowedReq(ctx, r, user); ge != nil {
 		writeDetail(w, ge.Status, ge.Detail)
 		return
 	}
