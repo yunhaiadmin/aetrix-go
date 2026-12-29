@@ -142,6 +142,8 @@ import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import { useWatchTogether } from '@/composables/useWatchTogether'
 import { subscriptionApi } from '@/api'
 import { useUserStore } from '@/stores/user'
+import { pickActiveSubscription } from '@/utils/subscriptionExpired'
+import { planDisplayName } from '@/utils/subscriptionDisplay'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -205,8 +207,17 @@ async function loadSubLine() {
   subLoaded = true
   try {
     const subs = await subscriptionApi.getMine()
-    const active = subs.find((s) => s.status === 'active' && s.days_left > 0)
-    subLine.value = active ? `${active.plan_name} · 剩 ${active.days_left} 天` : '普通用户'
+    // #3/#14：生效只看 status === 'active'（最后 24 小时 days_left=0 仍生效），
+    // 多条 active 按 end_date 最新取；#7 套餐展示名随线路大类走。
+    const active = pickActiveSubscription(subs)
+    if (active) {
+      const name = planDisplayName(active.plan_name, active.line_category, undefined)
+      const days = Number(active.days_left)
+      const left = Number.isFinite(days) && days > 0 ? `剩 ${days} 天` : '不足 1 天'
+      subLine.value = `${name} · ${left}`
+    } else {
+      subLine.value = '普通用户'
+    }
   } catch {
     subLine.value = '普通用户'
   }

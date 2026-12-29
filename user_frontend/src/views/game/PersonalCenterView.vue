@@ -381,7 +381,7 @@
  * 同行点开即弹层；用户 23:15 亲点），不再跳播放账号整页。
  * （播放账号页已随 2026-11-18 删除单整页删除。）
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   Apple, ArrowUpRight, Captions, ChevronRight, Monitor, MonitorPlay, Route, Smartphone, Tv,
@@ -415,6 +415,7 @@ import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
 import { useEventsPromo } from '@/composables/useEventsPromo'
 import { resolvePromo } from '@/utils/eventsPromo'
 import { primaryPlanCta } from '@/utils/subscriptionCta'
+import { planDisplayName } from '@/utils/subscriptionDisplay'
 import { useUserStore } from '@/stores/user'
 import { useSubscriptionStore } from '@/stores/subscription'
 import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLinks'
@@ -460,8 +461,14 @@ const accountCard = ref<AccountCard | null>(null)
 /** 会员卡文案：套餐名 / 用户名·公开 ID / 状态（全部真实数据；
  * 公开 ID 缺失时只剩用户名，不许拿数字 id 兜底） */
 const memberPlanName = computed(() => {
-  if (activeSub.value) return activeSub.value.plan_name
-  if (isExpired.value && expiredSub.value) return expiredSub.value.plan_name
+  // #7 套餐展示名统一走 planDisplayName：国内直连下叫移动家庭版/移动直连版，
+  // 国际线路保持原名（订阅行只有 plan_name + line_category，权益缺失时回退看原名）。
+  if (activeSub.value) {
+    return planDisplayName(activeSub.value.plan_name, activeSub.value.line_category, undefined)
+  }
+  if (isExpired.value && expiredSub.value) {
+    return planDisplayName(expiredSub.value.plan_name, expiredSub.value.line_category, undefined)
+  }
   return '未开通'
 })
 const memberUserLine = computed(() => {
@@ -524,10 +531,14 @@ async function loadTraffic() {
   const res = await getTraffic()
   if (res) traffic.value = res
 }
-function onTrafficExchanged(summary: TrafficSummary) {
-  // 成交后后端回了最新汇总：就地合并（保留 rule 等概览字段）
-  if (traffic.value) traffic.value = { ...traffic.value, ...summary }
-  else void loadTraffic()
+function onTrafficExchanged(_summary: TrafficSummary) {
+  // #12 成交后回抛的只是 TrafficSummary（不含 wallet_balance / exchange_rule 等
+  // 概览字段）：余额购流量会扣减钱包余额，若拿 summary 拼旧概览，弹窗「当前余额」
+  // 与「账户余额」行会挂着旧值假装最新。不拼旧值，静默重拉流量概览（含最新余额）
+  // 与钱包；时间换流量还会扣减套餐有效时长，订阅到期日也一并刷新。
+  void loadTraffic()
+  void loadWallet()
+  void subStore.refresh()
 }
 
 // ── 账户余额卡（钱包接口：拿不到/未启用整卡不渲染） ──
@@ -757,6 +768,12 @@ async function loadOverview() {
   } catch { /* 活动态拉不到不显示活动文案 */ }
 }
 
+/** 概览常驻 KeepAlive（App.vue include）：切回本页不重建、onMounted 不再跑。
+ *  #6 在 onActivated 里静默重拉实时数据（余额 / 流量 / 设备 / 子账号 / 返利 /
+ *  最近观看，另同步订阅当前态）；短 TTL 4 秒防抖，避免切 tab 来回打爆接口。 */
+const ACTIVATE_REFRESH_TTL_MS = 4000
+let lastLoadedAt = 0
+
 onMounted(() => {
   void initCommunityLinks()
   void loadOverview()
@@ -766,7 +783,19 @@ onMounted(() => {
   void loadSubAccounts()
   void loadInviteRebate()
   void loadRecentWatch()
+  lastLoadedAt = Date.now()
+})
 
+onActivated(() => {
+  if (Date.now() - lastLoadedAt < ACTIVATE_REFRESH_TTL_MS) return
+  lastLoadedAt = Date.now()
+  void subStore.refresh()
+  void loadTraffic()
+  void loadDevices()
+  void loadWallet()
+  void loadSubAccounts()
+  void loadInviteRebate()
+  void loadRecentWatch()
 })
 </script>
 

@@ -25,6 +25,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { TriangleAlert } from 'lucide-vue-next'
 import type { MySubscription } from '@/api'
+import { planDisplayName } from '@/utils/subscriptionDisplay'
 
 const props = defineProps<{
   activeSub: MySubscription | null
@@ -41,13 +42,17 @@ interface AlertItem {
 const alerts = computed<AlertItem[]>(() => {
   const out: AlertItem[] = []
   // ── 订阅到期（7 天内） ──
-  if (props.activeSub && props.activeSub.days_left <= 7) {
-    const sub = props.activeSub
+  // days_left 是 floor 剩余天数：最后 24 小时为 0，文案不能写成「还有 0 天到期」（#3）
+  const sub = props.activeSub
+  const daysLeft = sub ? Number(sub.days_left) : NaN
+  if (sub && Number.isFinite(daysLeft) && daysLeft <= 7) {
+    const title = daysLeft > 0 ? `会员还有 ${daysLeft} 天到期` : '会员不足 1 天到期'
+    const planName = planDisplayName(sub.plan_name, sub.line_category, undefined)
     out.push({
       key: 'sub-expiry',
       level: 'warn',
-      title: `会员还有 ${sub.days_left} 天到期`,
-      text: `${sub.plan_name} 到 ${sub.end_date.slice(0, 10)} 为止，续上可无缝接续。`,
+      title,
+      text: `${planName} 到 ${sub.end_date.slice(0, 10)} 为止，续上可无缝接续。`,
       action: { to: '/game/account/subscribe', label: '去续费' },
     })
   }

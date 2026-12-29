@@ -16,6 +16,8 @@
  *   只有调用方明确传入 returnUsed: true（例如未来接口下发）才标已使用。
  */
 
+import { pickActiveSubscription } from './subscriptionExpired.ts'
+
 export interface PromoInfoLike {
   active?: boolean
   annual_bonus_days?: number
@@ -226,7 +228,8 @@ export function countdownParts(endMs: number | null | undefined, nowMs: number):
 
 /**
  * 用户身份判定（三类：有效会员 / 30 天内到期回归 / 新朋友），与后端 promoReturnState 同口径：
- * - 有效会员：active 且 days_left > 0；
+ * - 有效会员：status === 'active' 且 end_date 仍未来（最后 24 小时 days_left=0
+ *   仍算会员；多条 active 按 end_date 最新取，口径见 utils/subscriptionExpired）；
  * - 回归可领：无有效订阅，所有订阅里最晚的 end_date 不晚于现在、且不早于 30 天前；
  * - 其余归为新朋友（含从未开通与过期超过 30 天，用 everSubscribed 区分文案）。
  */
@@ -236,7 +239,9 @@ export function derivePersona(
   opts?: { returnUsed?: boolean },
 ): PersonaResult {
   const list = Array.isArray(subs) ? subs : []
-  const activeSub = list.find((s) => s && s.status === 'active' && Number(s.days_left) > 0) ?? null
+  // #3：不再用 days_left > 0 当生效门槛（最后 24 小时后端 floor 成 0 会误判过期）；
+  // #14：多条 active 按 end_date 最新取（陈旧 active 行由 end_date 兜底排除）。
+  const activeSub = pickActiveSubscription(list, nowMs)
   const everSubscribed = list.length > 0
 
   let lastEndMs: number | null = null

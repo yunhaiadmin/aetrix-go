@@ -1238,9 +1238,15 @@ export interface SubscriptionRecordRow {
  */
 export const EXPIRY_WARN_DAYS = 7
 
-/** 是否即将到期（没有订阅或已过期都不算） */
+/**
+ * 是否即将到期（没有订阅或已过期都不算）。
+ * days_left 是后端 floor 剩余秒/86400：到期前最后 24 小时为 0，仍属生效中
+ * 且即将到期（#3），所以下界是 >= 0 而不是 > 0。
+ */
 export function isExpiringSoon(sub: MySubscription | null | undefined): boolean {
-  return !!sub && sub.status === 'active' && sub.days_left > 0 && sub.days_left <= EXPIRY_WARN_DAYS
+  if (!sub || sub.status !== 'active') return false
+  const daysLeft = Number(sub.days_left)
+  return Number.isFinite(daysLeft) && daysLeft >= 0 && daysLeft <= EXPIRY_WARN_DAYS
 }
 
 export const subscriptionApi = {

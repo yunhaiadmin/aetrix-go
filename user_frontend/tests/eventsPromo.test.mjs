@@ -141,6 +141,41 @@ const mkSub = (over = {}) => ({
   check('active 优先于过期记录', p.kind, 'member')
   check('active 优先：取生效订阅', p.activeSub?.id, 2)
 }
+// #3 到期前最后 24 小时：status=active + days_left=0 + end_date 仍未来 → 仍是有效会员
+{
+  const p = derivePersona([
+    mkSub({ status: 'active', days_left: 0, end_date: '2026-12-31 20:00:00' }),
+  ], NOW)
+  check('最后 24h 仍算有效会员（不误判过期）', p.kind, 'member')
+  check('最后 24h 仍取到 activeSub', p.activeSub?.status, 'active')
+  check('最后 24h 到期日展示', p.activeEndLabel, '2026.12.31')
+  check('最后 24h 不是回归资格', p.returnEligible, false)
+}
+// #3 陈旧 active（status=active 但 end_date 已过）不误判为会员
+{
+  const p = derivePersona([
+    mkSub({ status: 'active', days_left: 0, end_date: '2026-12-30 12:00:00' }),
+  ], NOW)
+  check('陈旧 active 不算有效会员', p.kind, 'return')
+  check('陈旧 active 没有 activeSub', p.activeSub, null)
+}
+// #14 多条 active：按 end_date 最新取（列表顺序不参与判定）
+{
+  const p = derivePersona([
+    mkSub({ id: 41, status: 'active', days_left: 0, end_date: '2026-12-31 00:00:00' }),
+    mkSub({ id: 42, status: 'active', days_left: 5, end_date: '2027-01-05 00:00:00' }),
+    mkSub({ id: 43, status: 'active', days_left: 1, end_date: '2027-01-01 00:00:00' }),
+  ], NOW)
+  check('多条 active 取 end_date 最新', p.activeSub?.id, 42)
+  check('多条 active 到期日取最新', p.activeEndLabel, '2027.01.05')
+}
+{
+  const p = derivePersona([
+    mkSub({ id: 52, status: 'active', days_left: 5, end_date: '2027-01-05 00:00:00' }),
+    mkSub({ id: 51, status: 'active', days_left: 0, end_date: '2026-12-31 00:00:00' }),
+  ], NOW)
+  check('多条 active 倒序仍取 end_date 最新', p.activeSub?.id, 52)
+}
 // 回归用户：过期 10 天（30 天内）
 {
   const p = derivePersona([mkSub({ end_date: '2026-12-21 12:00:00' })], NOW)

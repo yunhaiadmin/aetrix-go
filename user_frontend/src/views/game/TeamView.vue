@@ -730,6 +730,8 @@ import { paymentApi, type SubscriptionPlan } from '@/api/economy'
 import { subscriptionApi, type MySubscription } from '@/api'
 import { subAccountsApi, type SubAccountItem } from '@/api/subAccounts'
 import { newWalletKey } from '@/api/wallet'
+import { isActiveSubscription, parseSubEndMs } from '@/utils/subscriptionExpired'
+import { planDisplayName } from '@/utils/subscriptionDisplay'
 import {
   teamsApi,
   TEAM_LINE_NAMES,
@@ -813,16 +815,12 @@ const canManage = computed(() => myRole.value === 'owner' || canManageFamily.val
 const familyAtLimit = computed(() =>
   !!family.value && family.value.memberUsed >= family.value.memberLimit)
 
-/** 「家庭版 · Global · 剩余 2 个成员名额」：套餐名按空白切分，
- * 首段为线路、余段为短名（"Global 家庭版" → "家庭版 · Global"）；
- * 无空白的套餐名不切分，直接用全名＋剩余名额。 */
-function familySubLine(planName: string, remaining: number): string {
-  const parts = planName.trim().split(/\s+/)
-  if (parts.length >= 2) {
-    const [line, ...rest] = parts
-    return `${rest.join(' ')} · ${line} · 剩余 ${remaining} 个成员名额`
-  }
-  return `${planName} · 剩余 ${remaining} 个成员名额`
+/** 「套餐展示名 · 剩余 N 个成员名额」：展示名统一由 planDisplayName 给
+ *  （#7：国内直连 → 移动家庭版/移动直连版，国际线路保持原名），
+ *  不再把「Global 家庭版」拆拼成「家庭版 · Global」。 */
+function familySubLine(displayName: string, remaining: number): string {
+  const name = displayName.trim()
+  return name ? `${name} · 剩余 ${remaining} 个成员名额` : `剩余 ${remaining} 个成员名额`
 }
 
 /** ISO 时间 → "2026.12.18 20:09"（友站到期格形）：日期走
@@ -856,11 +854,20 @@ async function loadFamily() {
   const plans: SubscriptionPlan[] = plansRes.status === 'fulfilled'
     ? plansRes.value.plans ?? []
     : []
-  // 当前生效的家庭订阅：active 且未过期；套餐表可读时优先取名字能对上
+  // 当前生效的家庭订阅：#3 只看 status === 'active'（最后 24 小时 days_left=0
+  // 仍生效），#14 多条 active 按 end_date 降序；套餐表可读时优先取名字能对上
   // 声明了子账号权益的那一份（多服多订阅时不拿错档）；套餐表不可读时
-  // 取第一份 active 订阅（limit > 0 本身已证明当前套餐有该权益）。
-  const activeSubs = subsRes.value.filter(
-    (s: MySubscription) => s.status === 'active' && s.days_left > 0)
+  // 取 end_date 最新的 active 订阅（limit > 0 本身已证明当前套餐有该权益）。
+  const activeSubs = subsRes.value
+    .filter((s: MySubscription) => isActiveSubscription(s))
+    .sort((a, b) => {
+      const ta = parseSubEndMs(a.end_date)
+      const tb = parseSubEndMs(b.end_date)
+      if (ta == null && tb == null) return 0
+      if (ta == null) return 1
+      if (tb == null) return -1
+      return tb - ta
+    })
   const sub = activeSubs.find((s: MySubscription) =>
     plans.some((p) => p.name === s.plan_name
       && (typeof p.entitlements?.sub_account_limit === 'number'
@@ -869,11 +876,18 @@ async function loadFamily() {
     ?? activeSubs[0]
   if (!sub) return
   const matchedPlan = plans.find((p) => p.name === sub.plan_name)
+  // #7 套餐展示名：按订阅线路大类走 planDisplayName（权益可读时用权益判家庭档，
+  // 否则回退看原名是否含「家庭」），不再直出/拆拼 plan_name。
+  const displayName = planDisplayName(
+    sub.plan_name,
+    sub.line_category,
+    matchedPlan?.entitlements?.sub_account_limit,
+  )
   const traffic = trafficRes.status === 'fulfilled' ? trafficRes.value : null
   const expiry = formatFamilyDateTime(sub.end_date)
   family.value = {
-    planName: sub.plan_name,
-    subLine: familySubLine(sub.plan_name, Math.max(0, mgmt.limit - mgmt.used)),
+    planName: displayName,
+    subLine: familySubLine(displayName, Math.max(0, mgmt.limit - mgmt.used)),
     memberLimit: mgmt.limit,
     memberUsed: mgmt.used,
     remaining: Math.max(0, mgmt.limit - mgmt.used),

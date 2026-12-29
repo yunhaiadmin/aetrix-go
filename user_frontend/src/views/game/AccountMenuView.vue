@@ -106,6 +106,7 @@ import { communityLinks, initCommunityLinks } from '@/composables/useCommunityLi
 import { authApi } from '@/api'
 import { teamsApi } from '@/api/team'
 import { walletApi } from '@/api/wallet'
+import { planDisplayName } from '@/utils/subscriptionDisplay'
 
 interface MenuItem {
   key: string
@@ -181,9 +182,10 @@ const avatarInitial = computed(() => (displayName.value.trim().charAt(0) || '我
 // 缺失（存量未回填/老会话）时副行只剩档名、复制钮不渲染，不许拿数字 id 兜底
 const publicId = computed(() => userStore.user?.public_id || null)
 // 身份副行照友站形态：订阅档名 · 公开 ID（复制钮在模板里）；剩余天数在概览页看
+// 档名统一走 planDisplayName（#7：国内直连下称移动直连版/移动家庭版）
 const statusLine = computed(() => {
   const s = activeSub.value
-  const base = s ? s.plan_name : '普通用户'
+  const base = s ? planDisplayName(s.plan_name, s.line_category, undefined) : '普通用户'
   return publicId.value ? `${base} · ${publicId.value}` : base
 })
 
@@ -213,7 +215,9 @@ const groups = computed<MenuGroup[]>(() => {
       key: 'subscribe',
       label: '订阅服务',
       to: '/game/account/subscribe',
-      value: activeSub.value?.plan_name || undefined,
+      value: activeSub.value
+        ? planDisplayName(activeSub.value.plan_name, activeSub.value.line_category, undefined)
+        : undefined,
     },
     { key: 'records', label: '订阅记录', to: '/game/account/subscription-records' },
     // 钱包行尾显当前余额（照友站「我的」钱包行形态，数据走现有钱包接口）

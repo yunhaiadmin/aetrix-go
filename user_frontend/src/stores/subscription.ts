@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { subscriptionApi, type MySubscription } from '@/api'
 import { useUserStore } from '@/stores/user'
-import { pickExpiredSubscription } from '@/utils/subscriptionExpired'
+import { pickActiveSubscription, pickExpiredSubscription } from '@/utils/subscriptionExpired'
 
 /**
  * 订阅状态单一数据源（2026-11-15 假空态根治）：
@@ -20,10 +20,13 @@ export const useSubscriptionStore = defineStore('subscription', () => {
   let loadedSeq = -1
   let inflight: Promise<void> | null = null
 
+  /**
+   * 生效中订阅（#3/#14）：只看 status === 'active'（最后 24 小时 days_left
+   * 会被后端 floor 成 0，不能当过期）；多条 active 按 end_date 最新取，
+   * end_date 已过的陈旧 active 行由 isActiveSubscription 兜底排除。
+   */
   const activeSub = computed(
-    () =>
-      subscriptions.value.find((s) => s.status === 'active' && s.days_left > 0) ??
-      null,
+    () => pickActiveSubscription(subscriptions.value) ?? null,
   )
 
   /**
