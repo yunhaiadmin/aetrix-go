@@ -51,67 +51,16 @@ func (s *Server) ownedTeam(ctx context.Context, q bizcfg.Querier, userID int64) 
 }
 
 // switchCreditFull 是 switchCredit 的 tx 版，并回旧订阅行 id。
+// 团队购买无线路大类维度（line 是团队线路 global/premium），
+// targetLine 传空（哨兵套餐 id=-1 不会与现行订阅同套餐，判定
+// 始终走 switch/new，与原口径一致）。
 func (s *Server) switchCreditFull(ctx context.Context, q bizcfg.Querier,
 	userID int64, plan *planRow) (string, string, *int64, error) {
-	now := shanghaiNowNaive()
-	query := `SELECT id, plan_id, start_date, end_date FROM user_subscriptions
-		WHERE user_id = $1 AND status = 'active' AND end_date > $2`
-	args := []any{userID, now}
-	if plan.RealmID != nil {
-		query += ` AND realm_id = $3`
-		args = append(args, *plan.RealmID)
-	}
-	query += ` ORDER BY end_date DESC LIMIT 1`
-	var subID, subPlanID int64
-	var start, end *time.Time
-	err := q.QueryRow(ctx, query, args...).Scan(&subID, &subPlanID, &start, &end)
-	if err == pgx.ErrNoRows {
-		return "0.00", "new", nil, nil
-	}
+	res, err := s.switchCreditQ(ctx, q, userID, plan, "")
 	if err != nil {
 		return "0.00", "", nil, err
 	}
-	if subPlanID == plan.ID {
-		return "0.00", "renew", nil, nil
-	}
-	if start == nil || end == nil {
-		return "0.00", "switch", &subID, nil
-	}
-	totalSeconds := end.Sub(*start).Seconds()
-	remainingSeconds := end.Sub(now).Seconds()
-	if totalSeconds <= 0 || remainingSeconds <= 0 {
-		return "0.00", "switch", &subID, nil
-	}
-	var paidSum string
-	err = q.QueryRow(ctx,
-		`SELECT coalesce(sum(amount), 0)::text FROM subscription_orders
-		 WHERE subscription_id = $1 AND status = 'paid'`, subID).Scan(&paidSum)
-	if err != nil {
-		return "0.00", "", nil, err
-	}
-	paidAmount := paidSum
-	if r, _ := ratParse(paidAmount); r == nil || r.Sign() <= 0 {
-		var oldPrice *string
-		if err := q.QueryRow(ctx,
-			`SELECT price::text FROM subscription_plans WHERE id = $1`,
-			subPlanID).Scan(&oldPrice); err != nil {
-			return "0.00", "", nil, err
-		}
-		if oldPrice != nil {
-			paidAmount = *oldPrice
-		} else {
-			paidAmount = "0"
-		}
-	}
-	pr, _ := ratParse(paidAmount)
-	rem, _ := ratParse(pyFloatStr(remainingSeconds))
-	tot, _ := ratParse(pyFloatStr(totalSeconds))
-	credit := new(big.Rat).Quo(new(big.Rat).Mul(pr, rem), tot)
-	creditText := ratFormat(ratQuantize(credit, 2), 2)
-	if cr, _ := ratParse(creditText); cr.Sign() < 0 {
-		creditText = "0.00"
-	}
-	return creditText, "switch", &subID, nil
+	return res.Credit, res.SwitchType, res.OldSubID, nil
 }
 
 type teamQuote struct {

@@ -61,6 +61,59 @@ func singleLineCategory(declared string) string {
 	return defaultLineCategory
 }
 
+// subLineCategoryOrDefault 读订阅行所选线路大类；存量为空（列未建/
+// 空值）回落套餐口径 categoryOfPlan，再空按缺省大类（国际线路）。
+// 「存量空 line_category 视作国际线路」的跨线路判定与展示名都靠它。
+func (s *Server) subLineCategoryOrDefault(ctx context.Context, q bizcfg.Querier,
+	subID int64, planID *int64) string {
+	if cat := s.subLineCategory(ctx, q, subID); cat != "" {
+		return cat
+	}
+	if planID != nil {
+		if cat, err := s.categoryOfPlanQ(ctx, q, planID); err == nil &&
+			strings.TrimSpace(cat) != "" {
+			return singleLineCategory(cat)
+		}
+	}
+	return defaultLineCategory
+}
+
+// planDisplayName 按线路大类取套餐展示名（与 user_frontend/src/utils/
+// subscriptionDisplay.ts 的 planDisplayName 完全同口径，落单 item_name
+// 与试算 item_name 用）：只有国内直连改名——按套餐 entitlements 的
+// sub_account_limit 分档（>0 = 家庭共享 →「移动家庭版」，否则
+// 「移动直连版」）；权益缺失/非法回退看原名是否含「家庭」。国际线路
+// 与未知大类一律保持原名，不虚构叫法。
+func planDisplayName(name, lineCategory string, entitlements *string) string {
+	if strings.TrimSpace(lineCategory) != "国内直连" {
+		return name
+	}
+	family := strings.Contains(name, "家庭")
+	if limit, ok := planSubAccountLimit(entitlements); ok {
+		family = limit > 0
+	}
+	if family {
+		return "移动家庭版"
+	}
+	return "移动直连版"
+}
+
+// planSubAccountLimit 从套餐 entitlements JSON 读 sub_account_limit
+// （与 plans 接口的 planEntitlements/parseEntitlements 同一归一）；
+// 未声明/非法 → ok=false。
+func planSubAccountLimit(entitlements *string) (int64, bool) {
+	if entitlements == nil {
+		return 0, false
+	}
+	v, err := ParsePyJSON([]byte(*entitlements))
+	if err != nil {
+		return 0, false
+	}
+	ents := parseEntitlements(v)
+	n, ok := ents["sub_account_limit"].(int64)
+	return n, ok
+}
+
 // hasLineCategoryColumn 列是否存在（information_schema 查询在事务内
 // 不报错；直接 SELECT 缺失列会把整个事务打成 aborted，静默忽略
 // 也救不回来——履约事务里读大类必须先过这道）。

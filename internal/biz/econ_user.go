@@ -669,10 +669,30 @@ func (s *Server) couponQuote(ctx context.Context, userID int64, code, kind strin
 	return out, coupon, nil
 }
 
-// switchCredit 对齐 economy._switch_credit。plan 为目标套餐行。
-// 返回 (creditText, switchType)。
-func (s *Server) switchCredit(ctx context.Context, userID int64, plan *planRow) (string, string, error) {
+// switchCreditResult 是现行有效订阅相对「目标套餐 + 目标线路大类」
+// 的购买类型判定与剩余价值抵扣（economy._switch_credit 的线路扩展）。
+type switchCreditResult struct {
+	Credit       string // 剩余价值抵扣（2 位小数字符串）
+	SwitchType   string // new / renew / switch（既有 enum 不变）
+	SwitchReason string // new / renew / plan / line
+	LineSwitch   bool   // 同套餐仅换线路（SwitchReason=line）
+	OldSubID     *int64 // 现行订阅行 id（仅 switch 非空）
+}
+
+// switchCreditQ 是 switchCredit / switchCreditFull 的统一实现（可走
+// 连接池或事务）。targetLine 为本次购买的目标线路大类，空按缺省
+// 大类（国际线路）规范化。
+//   - 无现行有效订阅 → new；
+//   - 同套餐且同线路（存量空 line_category 按国际线路规范化）→ renew，无抵扣；
+//   - 换套餐 → switch（SwitchReason=plan）；
+//   - 同套餐换线路 → switch（SwitchReason=line，LineSwitch=true）：
+//     线路权益分开后国际版与国内直连权益不再共享，不能静默续费把
+//     旧行线路覆盖；按旧订阅已付金额 × 剩余时长占比折抵新购
+//     （同换套餐口径，履约时关闭旧行、新开目标线路订阅行）。
+func (s *Server) switchCreditQ(ctx context.Context, q bizcfg.Querier,
+	userID int64, plan *planRow, targetLine string) (*switchCreditResult, error) {
 	now := shanghaiNowNaive()
+	targetLine = singleLineCategory(targetLine)
 	query := `SELECT id, plan_id, start_date, end_date FROM user_subscriptions
 		WHERE user_id = $1 AND status = 'active' AND end_date > $2`
 	args := []any{userID, now}
@@ -683,38 +703,48 @@ func (s *Server) switchCredit(ctx context.Context, userID int64, plan *planRow) 
 	query += ` ORDER BY end_date DESC LIMIT 1`
 	var subID, subPlanID int64
 	var start, end *time.Time
-	err := s.pool.QueryRow(ctx, query, args...).Scan(&subID, &subPlanID, &start, &end)
+	err := q.QueryRow(ctx, query, args...).Scan(&subID, &subPlanID, &start, &end)
 	if err == pgx.ErrNoRows {
-		return "0.00", "new", nil
+		return &switchCreditResult{Credit: "0.00", SwitchType: "new", SwitchReason: "new"}, nil
 	}
 	if err != nil {
-		return "0.00", "", err
+		return nil, err
 	}
-	if subPlanID == plan.ID {
-		return "0.00", "renew", nil
+	oldLine := s.subLineCategoryOrDefault(ctx, q, subID, &subPlanID)
+	samePlan := subPlanID == plan.ID
+	if samePlan && oldLine == targetLine {
+		return &switchCreditResult{Credit: "0.00", SwitchType: "renew", SwitchReason: "renew"}, nil
+	}
+	reason := "plan"
+	if samePlan {
+		reason = "line"
+	}
+	out := &switchCreditResult{
+		Credit: "0.00", SwitchType: "switch", SwitchReason: reason,
+		LineSwitch: reason == "line", OldSubID: &subID,
 	}
 	if start == nil || end == nil {
-		return "0.00", "switch", nil
+		return out, nil
 	}
 	totalSeconds := end.Sub(*start).Seconds()
 	remainingSeconds := end.Sub(now).Seconds()
 	if totalSeconds <= 0 || remainingSeconds <= 0 {
-		return "0.00", "switch", nil
+		return out, nil
 	}
 	var paidSum string
-	err = s.pool.QueryRow(ctx,
+	err = q.QueryRow(ctx,
 		`SELECT coalesce(sum(amount), 0)::text FROM subscription_orders
 		 WHERE subscription_id = $1 AND status = 'paid'`, subID).Scan(&paidSum)
 	if err != nil {
-		return "0.00", "", err
+		return nil, err
 	}
 	paidAmount := paidSum
 	if r, _ := ratParse(paidAmount); r == nil || r.Sign() <= 0 {
 		var oldPrice *string
-		if err := s.pool.QueryRow(ctx,
+		if err := q.QueryRow(ctx,
 			`SELECT price::text FROM subscription_plans WHERE id = $1`,
 			subPlanID).Scan(&oldPrice); err != nil {
-			return "0.00", "", err
+			return nil, err
 		}
 		if oldPrice != nil {
 			paidAmount = *oldPrice
@@ -730,7 +760,19 @@ func (s *Server) switchCredit(ctx context.Context, userID int64, plan *planRow) 
 	if cr, _ := ratParse(creditText); cr.Sign() < 0 {
 		creditText = "0.00"
 	}
-	return creditText, "switch", nil
+	out.Credit = creditText
+	return out, nil
+}
+
+// switchCredit 是 switchCreditQ 的连接池版；返回 (抵扣, switch_type,
+// switch_reason, 是否同档线路切换)。
+func (s *Server) switchCredit(ctx context.Context, userID int64,
+	plan *planRow, targetLine string) (string, string, string, bool, error) {
+	res, err := s.switchCreditQ(ctx, s.pool, userID, plan, targetLine)
+	if err != nil {
+		return "0.00", "", "", false, err
+	}
+	return res.Credit, res.SwitchType, res.SwitchReason, res.LineSwitch, nil
 }
 
 // priceSubscriptionPurchase 对齐 economy._price_subscription_purchase
@@ -784,7 +826,7 @@ func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
 			paidAmount = p
 		}
 	}
-	creditText, switchType, err := s.switchCredit(ctx, userID, plan)
+	creditText, switchType, switchReason, lineSwitch, err := s.switchCredit(ctx, userID, plan, lineCategory)
 	if err != nil {
 		return nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 	}
@@ -804,6 +846,9 @@ func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
 		"payable_amount":         payable,
 		"switch_credit":          creditText,
 		"switch_type":            switchType,
+		"switch_reason":          switchReason,
+		"line_switch":            lineSwitch,
+		"line_category":          lineCategory,
 		"months":                 normMonths,
 		"monthly_price":          monthly,
 	}, nil
@@ -923,8 +968,18 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 		plan, err := scanPlan(s.pool.QueryRow(ctx,
 			`SELECT `+planCols+` FROM subscription_plans WHERE id = $1`, itemID))
 		if err == nil && plan != nil {
-			price, herr := s.priceSubscriptionPurchase(ctx, u.ID, plan, code, months,
+			// 试算与下单同源解析目标线路大类（没带继承现行订阅，
+			// 存量空 line_category 按国际线路规范化）。
+			lineCategory, lineErr := s.resolvePurchaseLineCategory(ctx, u.ID,
 				strFieldVal(fields, "line_category"))
+			if lineErr != "" {
+				writeDetail(w, http.StatusBadRequest, lineErr)
+				return
+			}
+			result.Set("item_name", planDisplayName(plan.Name, lineCategory, plan.Entitlements))
+			result.Set("line_category", lineCategory)
+			price, herr := s.priceSubscriptionPurchase(ctx, u.ID, plan, code, months,
+				lineCategory)
 			if herr != nil {
 				writeDetail(w, herr.Status, herr.Detail)
 				return
@@ -936,6 +991,8 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 			result.Set("monthly_price", decFloat(price["monthly_price"].(string)))
 			result.Set("switch_credit", decFloat(price["switch_credit"].(string)))
 			result.Set("switch_type", price["switch_type"])
+			result.Set("switch_reason", price["switch_reason"])
+			result.Set("line_switch", price["line_switch"])
 			result.Set("payable_amount", decFloat(price["payable_amount"].(string)))
 		}
 	}

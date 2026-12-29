@@ -691,7 +691,7 @@ func (s *Server) hTeamsPreview(w http.ResponseWriter, r *http.Request, _ map[str
 	listFen := monthlyFen * months
 	// _switch_credit（哨兵 plan：id=-1、realm=None）。
 	sentinel := &planRow{ID: -1}
-	creditText, switchType, err := s.switchCredit(ctx, u.ID, sentinel)
+	creditText, switchType, _, _, err := s.switchCredit(ctx, u.ID, sentinel, "")
 	if err != nil {
 		writeInternalError(w, "teams_preview_switch_credit_failed")
 		return
