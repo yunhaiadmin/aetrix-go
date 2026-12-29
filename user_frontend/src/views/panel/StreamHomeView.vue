@@ -1090,6 +1090,11 @@ onActivated(() => {
 }
 .sl-continue {
   margin-top: 8px;
+  /* 长列表瘦身（2026-12-29 线 B）：继续观看/下一集整块屏外时跳过渲染与绘制；
+     估高=标题行＋轨道上距 18＋340 宽 16:9 卡（191 图＋三行文字/底距）；
+     渲染过一次后由 auto 记住真实高度，滚动条不跳。本块非 sticky/fixed。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 330px;
 }
 .sl-continue__head {
   padding: 0 clamp(16px, 5vw, 96px);
@@ -1276,6 +1281,10 @@ onActivated(() => {
   }
   .sl-continue__title {
     font-size: 22px;
+  }
+  /* 手机估高：22px 标题＋18 上距＋220 宽 16:9 卡（124 图＋三行文字/底距） */
+  .sl-continue {
+    contain-intrinsic-size: auto 255px;
   }
   /* D2-06 复核：录屏帧实测原站继续观看卡约占屏宽 55%（≈216pt@390），取 220 */
   .sl-ccard {
