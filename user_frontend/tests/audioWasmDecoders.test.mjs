@@ -11,6 +11,7 @@ const {
   decideRemuxAudio,
   loadAudioWasmDecoder,
   __setAudioWasmLoadersForTest,
+  __resetRemuxAudioEncoderProbeCacheForTest,
   REMUX_TRANSCODE_NUMBER_OF_CHANNELS,
   REMUX_TRANSCODE_SAMPLE_RATE,
 } = await import('../src/utils/audioWasmDecoders.ts')
@@ -135,6 +136,7 @@ for (const [audioCodecParam, audioCodecName, ext] of [
   ['dts', 'dts', 'dts'],
   ['truehd', 'truehd', 'truehd'],
 ]) {
+  __resetRemuxAudioEncoderProbeCacheForTest()
   const loaded = []
   const encodedCalls = []
   const d = await decideRemuxAudio({
@@ -164,6 +166,7 @@ for (const [audioCodecParam, audioCodecName, ext] of [
 
 // ---- 3) 编码器选择：无 AAC 编码器（Chrome 桌面 Linux）→ 退到 MP4 内 Opus ----
 {
+  __resetRemuxAudioEncoderProbeCacheForTest()
   const loaded = []
   const encodedCalls = []
   const d = await decideRemuxAudio({
@@ -189,6 +192,7 @@ for (const [audioCodecParam, audioCodecName, ext] of [
 
 // MSE 不认 AAC 目标 mime（只认 opus）：直接跳过 aac 的编码探测，选 opus
 {
+  __resetRemuxAudioEncoderProbeCacheForTest()
   const encodedCalls = []
   const d = await decideRemuxAudio({
     videoCodecParam: V,
@@ -205,12 +209,13 @@ for (const [audioCodecParam, audioCodecName, ext] of [
   check('mse no aac target: never probes aac encoder', encodedCalls, ['opus'])
 }
 
-// 两个编码器都不可用：加载完扩展后抛错 → 调用方回落
+// 两个编码器都不可用：先探到无编码器 → 在加载 WASM 扩展之前就抛错→ 调用方回落，绝不白下分片
 {
+  __resetRemuxAudioEncoderProbeCacheForTest()
   const loaded = []
-  await checkRejects(
-    'no encoder available rejects after loading decoder',
-    decideRemuxAudio({
+  let err = null
+  try {
+    await decideRemuxAudio({
       videoCodecParam: V,
       audioCodecParam: 'truehd',
       audioCodecName: 'truehd',
@@ -221,14 +226,77 @@ for (const [audioCodecParam, audioCodecName, ext] of [
       loadDecoder: async (ext) => {
         loaded.push(ext)
       },
-    }),
-    /没有可用的音频转码编码器/,
-  )
-  check('no encoder: truehd decoder loaded first', loaded, ['truehd'])
+    })
+  } catch (e) {
+    err = e
+  }
+  assert.ok(err instanceof Error, 'no encoder available rejects')
+  assert.match(err.message, /没有可用的音频转码编码器/, `message=${err.message}`)
+  assert.match(err.message, /aac:encoder, opus:encoder/, `message=${err.message}`)
+  passed += 1
+  console.log('PASS no encoder available rejects before loading decoder')
+  check('no encoder: truehd decoder never loaded (no wasted WASM chunk)', loaded, [])
+}
+
+// 编码器先探后载：探测在 loadDecoder 之前；探测结果（可用/不可用）按目标编码缓存
+{
+  __resetRemuxAudioEncoderProbeCacheForTest()
+  const order = []
+  const probes = []
+  const loaded = []
+  const run = (ok) =>
+    decideRemuxAudio({
+      videoCodecParam: V,
+      audioCodecParam: 'ac-3',
+      audioCodecName: 'ac3',
+      isTypeSupported: chromeMse,
+      canEncodeAudio: async (codec) => {
+        probes.push(codec)
+        order.push(`probe:${codec}`)
+        return ok
+      },
+      loadDecoder: async (ext) => {
+        loaded.push(ext)
+        order.push(`load:${ext}`)
+      },
+    })
+
+  // 可用：先 probe aac 再 load ac3；第二次同目标直接命中缓存不再 probe
+  const d1 = await run(true)
+  check('order: probe before load', order, ['probe:aac', 'load:ac3'])
+  check('cache: aac selected', d1.transcode?.codec, 'aac')
+  await run(true)
+  check('cache: positive probe cached (no second probe)', probes, ['aac'])
+  check('cache: decoder load still requested per decision', loaded, ['ac3', 'ac3'])
+
+  // 不可用：aac 探测 false 也被缓存，第二次不再 probe aac；两者都失败且不加载扩展
+  __resetRemuxAudioEncoderProbeCacheForTest()
+  const probes2 = []
+  const loaded2 = []
+  const runFail = () =>
+    decideRemuxAudio({
+      videoCodecParam: V,
+      audioCodecParam: 'ac-3',
+      audioCodecName: 'ac3',
+      isTypeSupported: chromeMse,
+      canEncodeAudio: async (codec) => {
+        probes2.push(codec)
+        return false
+      },
+      loadDecoder: async (ext) => {
+        loaded2.push(ext)
+      },
+    })
+  await checkRejects('cache: no encoder rejects (1st)', runFail(), /没有可用的音频转码编码器/)
+  check('cache: probes aac then opus', probes2, ['aac', 'opus'])
+  check('cache: no decoder loaded when no encoder', loaded2, [])
+  await checkRejects('cache: no encoder rejects (2nd)', runFail(), /没有可用的音频转码编码器/)
+  check('cache: negative probes cached (no extra probe calls)', probes2, ['aac', 'opus'])
 }
 
 // ---- 4) 安全回落：扩展加载失败 / 未登记编码 / MSE 抛异常 ----
 {
+  __resetRemuxAudioEncoderProbeCacheForTest()
   let encProbed = false
   await checkRejects(
     'decoder load failure propagates',
@@ -247,7 +315,7 @@ for (const [audioCodecParam, audioCodecName, ext] of [
     }),
     /chunk 404/,
   )
-  check('decoder load failure: encoder never probed', encProbed, false)
+  check('decoder load failure: encoder probed first (then decoder load fails)', encProbed, true)
 
   const loaded = []
   await checkRejects(
@@ -267,6 +335,7 @@ for (const [audioCodecParam, audioCodecName, ext] of [
   check('unsupported codec: no decoder loaded', loaded, [])
 
   // isTypeSupported 抛异常 → 视为不支持 → 走可转码扩展
+  __resetRemuxAudioEncoderProbeCacheForTest()
   let threw = 0
   const d = await decideRemuxAudio({
     videoCodecParam: V,

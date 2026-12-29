@@ -11,6 +11,10 @@ const {
   bufferedAheadSeconds,
   isTimeBuffered,
   REMUX_BUFFER_AHEAD_HIGH_S,
+  REMUX_EVICT_KEEP_BEHIND_S,
+  REMUX_EVICT_KEEP_AHEAD_S,
+  evictRangeFor,
+  outputVideoTracksCopied,
   loadMediabunny,
 } = await import('../src/utils/mseRemuxPlayer.ts')
 
@@ -67,6 +71,87 @@ function ranges(list) {
   check('buffered: before start false', isTimeBuffered(b, -1), false)
 }
 
+// 2b) evictBehind 安全区间（低优先级稳健修复）：
+//   优先删已播落后区间；落后区间不足时只删远离当前播放点的尾部；绝不删正在播的区间
+{
+  check('evict window constants', [REMUX_EVICT_KEEP_BEHIND_S, REMUX_EVICT_KEEP_AHEAD_S], [2, 10])
+  // 有落后区间：只删 [缓冲起点, 当前播放点 - 2s]
+  check('evict: behind range first', evictRangeFor(ranges([[0, 60]]), 30), {
+    start: 0,
+    end: 28,
+  })
+  // 多段缓冲：仍从首段起点删到 当前 - 2s
+  check(
+    'evict: behind range spans earlier ranges',
+    evictRangeFor(ranges([[0, 10], [50, 80]]), 55),
+    { start: 0, end: 53 },
+  )
+  // 播放点就在缓冲开头（无落后区间）：只删尾部 [当前 + 10s, 末尾]
+  check('evict: tail only when at buffer start', evictRangeFor(ranges([[0, 60]]), 1), {
+    start: 11,
+    end: 60,
+  })
+  // 缓冲太小、前后都没有可安全移除的区间：返回 null（旧的 else 分支会 remove(0, end-1)）
+  check('evict: too small → null', evictRangeFor(ranges([[0, 12]]), 1), null)
+  check('evict: empty → null', evictRangeFor(ranges([]), 10), null)
+  // 播放点为 0：按缓冲起点锚定，尾部仍只删远离起点的部分
+  check('evict: zero currentTime anchors at buffer start', evictRangeFor(ranges([[0, 20]]), 0), {
+    start: 10,
+    end: 20,
+  })
+  // 定位后的时间轴（缓冲从 300s 开始），currentTime 尚未生效为 0：不能把 300s 起的内容删光
+  check(
+    'evict: out-of-range currentTime anchors at first buffered start',
+    evictRangeFor(ranges([[300, 320]]), 0),
+    { start: 310, end: 320 },
+  )
+}
+
+// 2c) 视频拷贝断言（copy='preferred' 时确认视频轨是无损拷贝而不是被悄悄转码）
+{
+  class EncodedVideoPacketSource {}
+  class VideoSampleSource {
+    constructor() {
+      this._encoder = {}
+    }
+  }
+  check(
+    'copy assert: EncodedVideoPacketSource → copied',
+    outputVideoTracksCopied({
+      tracks: [{ type: 'video', source: new EncodedVideoPacketSource() }],
+    }),
+    true,
+  )
+  check(
+    'copy assert: VideoSampleSource → transcoded (false)',
+    outputVideoTracksCopied({
+      tracks: [
+        { type: 'video', source: new EncodedVideoPacketSource() },
+        { type: 'audio', source: {} },
+        { type: 'video', source: new VideoSampleSource() },
+      ],
+    }),
+    false,
+  )
+  check(
+    'copy assert: source with _encoder → transcoded (false)',
+    outputVideoTracksCopied({ tracks: [{ type: 'video', source: { _encoder: {} } }] }),
+    false,
+  )
+  check(
+    'copy assert: no video output tracks → false',
+    outputVideoTracksCopied({ tracks: [{ type: 'audio', source: {} }] }),
+    false,
+  )
+  check(
+    'copy assert: unknown source class → null (tolerated)',
+    outputVideoTracksCopied({ tracks: [{ type: 'video', source: {} }] }),
+    null,
+  )
+  check('copy assert: missing tracks → null', outputVideoTracksCopied({}), null)
+  check('copy assert: null output → null', outputVideoTracksCopied(null), null)
+}
+
 // 3) 源码契约：mediabunny / 音频扩展只许动态 import；灰度关时绝不加载
 {
   const src = readFileSync(new URL('../src/utils/mseRemuxPlayer.ts', import.meta.url), 'utf8')
@@ -100,6 +185,52 @@ function ranges(list) {
   check('remuxPlayer: normalizes non-zero container start timestamp (TS)', src.includes('getFirstTimestamp') && src.includes('trim + baseTimestamp'), true)
   check('remuxPlayer: seek abort/teardown present', src.includes('teardownPipeline') && src.includes('c.cancel()'), true)
   check('remuxPlayer: no @matroska-js/remux AGPL import', src.includes('@matroska-js') || src.includes('mkvplayer'), false)
+}
+
+// 3b) 源码契约（M3 廉价 seek / 暂停保持、stale dispose、视频拷贝断言、安全腾挪）
+{
+  const src = readFileSync(new URL('../src/utils/mseRemuxPlayer.ts', import.meta.url), 'utf8')
+  check(
+    'M3: cheap seek inside buffered has no 0.25s proximity limit',
+    /if \(started && !seekPending && isTimeBuffered\(video\.buffered, target\)\)/.test(src) &&
+      !/Math\.abs\(target - \(video\.currentTime \|\| 0\)\) < 0\.25/.test(src),
+    true,
+  )
+  check(
+    'M3: paused state captured before rebuild',
+    src.includes('if (!seekPending) wasPausedBeforeRebuild = !!video.paused'),
+    true,
+  )
+  check(
+    'M3: rebuild keeps pause instead of conditional play',
+    /const keepPaused = forSeek && wasPausedBeforeRebuild/.test(src) &&
+      /if \(keepPaused\) \{[\s\S]{0,200}video\.pause\(\)[\s\S]{0,160}\} else \{[\s\S]{0,120}video\.play\(\)/.test(
+        src,
+      ),
+    true,
+  )
+  check(
+    'stale: createPipeline disposes its own Input after every await',
+    /const bailIfStale = \(\): void => \{[\s\S]{0,220}inp\.dispose\(\)/.test(src) &&
+      (src.match(/bailIfStale\(\)/g) || []).length >= 5,
+    true,
+  )
+  check(
+    'video copy assertion: preferred must be real lossless video copy',
+    /audioDecision\.transcode && outputVideoTracksCopied\(conv\.output\) === false/.test(src) &&
+      src.includes('视频轨被转为重编码'),
+    true,
+  )
+  check(
+    'evictBehind: uses safe evictRangeFor',
+    src.includes('evictRangeFor(sb.buffered, video.currentTime, trimStart)'),
+    true,
+  )
+  check(
+    'evictBehind: no unsafe remove(0, end - 1) fallback',
+    /sb\.remove\(\s*0\s*,\s*Math\.max\(0,\s*end\s*-\s*1\)\)/.test(src),
+    false,
+  )
 }
 
 // 4) WebPlayerView / 构建配置契约：开关关不碰 remux chunk、首屏不打包 mediabunny

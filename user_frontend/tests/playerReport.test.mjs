@@ -283,12 +283,33 @@ function reset() {
   r.sendProgress(false)
   check('backend: back to native reads videoEl again', api.calls.progress[2].payload.positionSeconds, 181)
 
-  // 没有 videoActive（既有调用）保持旧行为；videoEl 未就绪/为 0 时仍兜底 currentTime
+  // 没有 videoActive（既有调用）保持旧行为；videoEl 未就绪/为 NaN 时仍兜底 currentTime
   check('position helper: default active true', reportedPositionSeconds(video, 300), 181)
   check('position helper: inactive → currentTime', reportedPositionSeconds(video, 300, false), 300)
   check('position helper: null video → currentTime', reportedPositionSeconds(null, 300, true), 300)
-  check('position helper: zero video time → fallback', reportedPositionSeconds({ currentTime: 0 }, 42, true), 42)
+  // 0 是合法播放位置（从头播/刚跳回开头）：不得回退到可能残留旧值的 currentTime
+  check(
+    'position helper: zero video time is a valid position (no stale fallback)',
+    reportedPositionSeconds({ currentTime: 0 }, 42, true),
+    0,
+  )
   check('position helper: NaN video time → fallback', reportedPositionSeconds({ currentTime: NaN }, 42, true), 42)
+
+  // 上报载荷层：videoEl 是当前后端、currentTime 为 0，上报就是 0 而不是旧值 99
+  reset()
+  const zero = make({
+    item: { Id: 'it1' },
+    phase: 'playing',
+    currentTime: 99,
+    videoEl: { currentTime: 0 },
+    videoActive: () => true,
+  })
+  zero.r.sendProgress(false)
+  check(
+    'position payload: video.currentTime 0 reported as 0 (not stale currentTime)',
+    api.calls.progress[0].payload.positionSeconds,
+    0,
+  )
 }
 
 console.log(`\nplayerReport: ${passed} passed`)

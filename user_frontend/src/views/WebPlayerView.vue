@@ -5,6 +5,7 @@
     :class="[`wp-cue-${subtitleFontSize}`, { 'wp-idle-cursor': phase === 'playing' && !controlsVisible && !locked, 'wp-bar-on': phase === 'playing' && controlsVisible && !locked, 'wp-sheet-open': anySheetOpen }]"
     :data-pipeline="pipelineKind"
     :data-seek-guard="seekGuardState"
+    :data-remux-fail="remuxFailReason"
     @mousemove="pokeControls"
     @touchstart.passive="pokeControls"
     @pointerdown="onPlayerPointerDown"
@@ -690,6 +691,11 @@ import {
   createMseRemuxPlayer,
   type MseRemuxHandle,
 } from '@/utils/mseRemuxPlayer'
+import {
+  remuxFailDiagLine,
+  summarizeRemuxFailure,
+  type RemuxFailStage,
+} from '@/utils/remuxDiag'
 import { playerErrorText } from '@/utils/playerErrorText'
 import {
   nextSeekRecovery,
@@ -912,6 +918,10 @@ const remuxSeeking = ref(false)
 /** 本版本 remux 起播/中途失败过：本次播放不再重试 remux，回落现有路径 */
 const remuxFailedFor = ref('')
 const remuxFailReason = ref('')
+/** remux 回落阶段（start 起播 / mid 播放中 / stall 停滞看门狗）：诊断区与摘要用 */
+let remuxFailStage: RemuxFailStage = 'start'
+/** 本次 remux 尝试开始时刻（毫秒）：回落摘要的耗时从这里算 */
+let remuxAttemptStartedAt = 0
 let remuxAbort: AbortController | null = null
 /** 软解起播中标记：构造 AVPlayer 前就得亮出容器——它按容器尺寸初始化
  * 渲染器，display:none（0×0）下建出来只会黑屏（2026-11-15 实证） */
@@ -1069,6 +1079,10 @@ function refreshDiag(): void {
     frameSyncDiagLine(),
     `看门狗：${seekGuardState.value}`,
   ]
+  // H1：remux 回落原因写进诊断区（线上 iPhone Safari 中途回落时不再黑盒）
+  if (remuxFailReason.value) {
+    lines.push(remuxFailDiagLine(remuxFailReason.value, remuxFailStage))
+  }
   if (softPlayerClassLoadState() === 'failed') {
     lines.push(`类预加载：失败（${softPlayerClassLoadError() || '未知原因'}）`)
   }
@@ -1645,6 +1659,7 @@ const seekDragging = ref(false)
 function onSeekGrab(): void {
   if (wtGuestLocked.value) return
   seekDragging.value = true
+  resetRemuxStallWatch()
   pokeControls()
 }
 function onSeekRelease(): void {
@@ -2237,7 +2252,9 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   if (softHandle.value) await destroySoft()
   if (remuxActive.value) await destroyRemux()
   softFailReason.value = ''
-  remuxFailReason.value = ''
+  // remux 失败原因留给诊断区/data-remux-fail 读：同一版本回落重入 playSource 时
+  // 不清（清了一进 playSource 就把刚记下的中途/停滞原因抹掉），换版本才清。
+  if (remuxFailedFor.value !== source.Id) remuxFailReason.value = ''
   const v = verdict ?? probeDecodeSync(source)
   // 音频转码兜底（2026-12-08 用户亲点“开”）：只坏音频（画面能解）
   // 时，服务端转码源（HLS：画面原码 + AAC）优先于 wasm 软解——
@@ -2325,6 +2342,7 @@ async function destroySoft(): Promise<void> {
 
 /** 销毁 L1 remux 实例（切版本/失败回落/卸载时调用），失败不影响回落。 */
 async function destroyRemux(): Promise<void> {
+  resetRemuxStallWatch()
   try {
     remuxAbort?.abort()
   } catch {
@@ -2361,6 +2379,7 @@ async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<b
     ''
   if (!rawUrl) return false
   if (softHandle.value) await destroySoft()
+  remuxAttemptStartedAt = Date.now()
   armStallWatchResetForRemux()
   const abort = new AbortController()
   try {
@@ -2414,14 +2433,15 @@ async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<b
       pokeControls()
     }
     applyEffectiveRate()
+    // L1 remux 播后停滞看门狗（M4）：起播成功即武装（onVideoPlaying 也会补）
+    armRemuxStallWatch()
     return true
   } catch (e) {
     if (remuxAbort === abort) remuxStarting.value = false
     window.clearTimeout(probeTimer)
     if (abort.signal.aborted) return false
     const reason = e instanceof Error ? e.message : String(e)
-    console.warn('[remux] 起播失败，回落现有路径：', reason)
-    remuxFailReason.value = reason
+    noteRemuxFallback('start', reason)
     remuxFailedFor.value = source.Id
     // 清理可能残留的 src（createMseRemuxPlayer 内部已 teardown；这里只兜底）
     try {
@@ -2439,15 +2459,44 @@ async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<b
 /** 原生断流看门狗在 remux 起播前清掉，避免旧看门狗拿 videoEl 误判。 */
 function armStallWatchResetForRemux(): void {
   resetStallWatch()
+  resetRemuxStallWatch()
   nativeDriver?.cancel()
 }
 
+/**
+ * remux 回落记录（H1）：写阶段 + 原因（诊断区行 / data-remux-fail 属性），并打一条
+ * 精简结构化 console.warn（错误阶段、耗时、已拉取状态、UA 概要）。仓库里没有通用
+ * 客户端事件/日志上报接口；要服务端落库需另开后端接口，此处不新增。
+ */
+function noteRemuxFallback(stage: RemuxFailStage, reason: string): void {
+  remuxFailStage = stage
+  remuxFailReason.value = reason
+  const v = videoEl.value
+  const summary = summarizeRemuxFailure({
+    stage,
+    reason,
+    elapsedMs: remuxAttemptStartedAt > 0 ? Date.now() - remuxAttemptStartedAt : 0,
+    video: {
+      buffered: v ? v.buffered : null,
+      readyState: v ? v.readyState : undefined,
+      networkState: v ? v.networkState : undefined,
+      currentTime: v ? v.currentTime : NaN,
+      duration: v ? v.duration : NaN,
+    },
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  })
+  console.warn(`[remux] ${summary.text}`, summary.data)
+}
+
 /** L1 remux 播起来之后的中途失败：干净销毁并无缝回落到现有 libmedia / 原路由。 */
-async function onRemuxMidError(source: EmbyMediaSource, message: string): Promise<void> {
+async function onRemuxMidError(
+  source: EmbyMediaSource,
+  message: string,
+  stage: RemuxFailStage = 'mid',
+): Promise<void> {
   if (currentSource.value?.Id !== source.Id) return
   if (phase.value !== 'playing' && phase.value !== 'preparing') return
-  console.warn('[remux] 播放中失败，回落现有路径：', message)
-  remuxFailReason.value = message
+  noteRemuxFallback(stage, message)
   remuxFailedFor.value = source.Id
   const at =
     (Number.isFinite(videoEl.value?.currentTime) ? videoEl.value?.currentTime : 0) ||
@@ -3063,7 +3112,12 @@ function onVideoPlaying(): void {
 function armStallWatch(): void {
   if (stallWatchTimer !== undefined) return
   const v = videoEl.value
-  if (!v || softHandle.value || remuxActive.value) return
+  if (!v || softHandle.value) return
+  // L1 remux：不跑原生断流重连（remux 不重取直链），改走专门的 remux 停滞看门狗（M4）
+  if (remuxActive.value) {
+    armRemuxStallWatch()
+    return
+  }
   if (!stallProgressAt) {
     stallLastTime = v.currentTime || 0
     stallProgressAt = Date.now()
@@ -3096,6 +3150,72 @@ function resetStallWatch(): void {
     stallWatchTimer = undefined
   }
   stallProgressAt = 0
+}
+
+// ---------- L1 remux 播后停滞看门狗（M4） ----------
+// 旧 armStallWatch 在 remuxActive 时直接放弃，remux 播起来后中途僵住（数据不再
+// 推进但也不报错）没有任何抓手。这里另起一套：非暂停、未结束、未拖动/定位状态下
+// video.currentTime 连续 15 秒不前进 → 干净 onRemuxMidError 回落软解（附明确
+// remuxFailReason）。暂停/结束/销毁/拖动时清掉定时器，避免误判。
+const REMUX_STALL_MS = 15000
+const REMUX_STALL_TICK_MS = 3000
+let remuxStallTimer: number | undefined
+let remuxStallLastTime = 0
+let remuxStallSince = 0
+
+function resetRemuxStallWatch(): void {
+  if (remuxStallTimer !== undefined) {
+    window.clearInterval(remuxStallTimer)
+    remuxStallTimer = undefined
+  }
+  remuxStallSince = 0
+}
+
+function armRemuxStallWatch(): void {
+  if (remuxStallTimer !== undefined) return
+  if (!remuxActive.value || softHandle.value) return
+  const v = videoEl.value
+  if (!v) return
+  remuxStallLastTime = v.currentTime || 0
+  remuxStallSince = Date.now()
+  remuxStallTimer = window.setInterval(() => {
+    const el = videoEl.value
+    const source = currentSource.value
+    if (
+      !el ||
+      !remuxActive.value ||
+      !source ||
+      phase.value !== 'playing' ||
+      el.paused ||
+      el.ended
+    ) {
+      // 暂停 / 播完 / 切走 / 销毁：清掉定时器，等下次 playing 再武装
+      resetRemuxStallWatch()
+      return
+    }
+    if (
+      seeking.value ||
+      seekDragging.value ||
+      remuxSeeking.value ||
+      nativeSeeking.value ||
+      el.seeking
+    ) {
+      // 拖动/定位在飞时进度不动是正常的：重置计时
+      remuxStallLastTime = el.currentTime || 0
+      remuxStallSince = Date.now()
+      return
+    }
+    if (Math.abs(el.currentTime - remuxStallLastTime) > 0.25) {
+      // 前进都算有进展；一起看对齐向后跳也一样（abs 防倒退后被误判停滞）
+      remuxStallLastTime = el.currentTime
+      remuxStallSince = Date.now()
+      return
+    }
+    if (Date.now() - remuxStallSince < REMUX_STALL_MS) return
+    const stalledSec = Math.round(REMUX_STALL_MS / 1000)
+    resetRemuxStallWatch()
+    void onRemuxMidError(source, `remux 播放停滞超过 ${stalledSec}s`, 'stall')
+  }, REMUX_STALL_TICK_MS)
 }
 
 /** 断流/网络错误自动恢复：保留播放进度、重取直链、原进度续播。
@@ -3278,6 +3398,8 @@ function onPlayEvent(): void {
   applyEffectiveRate()
   reportStartIfNeeded()
   wtBroadcast('play')
+  // L1 remux 恢复播放：重新武装停滞看门狗（暂停时已清）
+  if (remuxActive.value) armRemuxStallWatch()
 }
 function onPauseEvent(): void {
   buffering.value = false
@@ -3285,12 +3407,14 @@ function onPauseEvent(): void {
   nativePausedAt = Date.now()
   isPaused.value = true
   stopFrameSync()
+  resetRemuxStallWatch()
   sendProgress(true)
   wtBroadcast('pause')
 }
 function onEnded(): void {
   buffering.value = false
   stopFrameSync()
+  resetRemuxStallWatch()
   sendStopped()
   // 播完了：断点记录作废，下次进同集从头开始。
   clearPlayResume()
@@ -3462,6 +3586,8 @@ function togglePlay(): void {
 }
 function onSeekInput(e: Event): void {
   if (wtGuestLocked.value) return
+  // 拖动中进度不动是正常的：先清 remux 停滞看门狗，提交后由 seek 落定重新武装
+  resetRemuxStallWatch()
   seeking.value = true
   const val = Number((e.target as HTMLInputElement).value)
   seekPreview.value = (val / 1000) * (duration.value || 0)
@@ -3483,8 +3609,14 @@ function onSeekCommit(e: Event): void {
   }
   const remux = remuxHandle.value
   if (remux) {
-    // L1 remux：abort 旧读取、重建目标附近的 MSE 封装（不用原生 seek 看门狗）
-    void remux.seek(target).catch(() => {})
+    // L1 remux：缓冲内廉价原生跳，缓冲外才 abort 旧读取、重建目标附近的 MSE 封装
+    resetRemuxStallWatch()
+    void remux
+      .seek(target)
+      .catch(() => {})
+      .then(() => {
+        if (remuxHandle.value) armRemuxStallWatch()
+      })
     seeking.value = false
     currentTime.value = target
     sendProgress(isPaused.value)
@@ -3561,7 +3693,13 @@ function seekBy(delta: number): void {
   if (soft) {
     void soft.seek(target).catch(() => {})
   } else if (remux) {
-    void remux.seek(target).catch(() => {})
+    resetRemuxStallWatch()
+    void remux
+      .seek(target)
+      .catch(() => {})
+      .then(() => {
+        if (remuxHandle.value) armRemuxStallWatch()
+      })
   } else if (v) {
     const driver = ensureNativeDriver()
     if (driver) driver.seekTo(target)
@@ -4201,6 +4339,7 @@ onUnmounted(() => {
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
   resetStallWatch()
+  resetRemuxStallWatch()
   stopDiagTimer()
   stopNoAudioWatch()
   stopFrameSync()

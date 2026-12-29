@@ -59,6 +59,10 @@ export interface PlaybackReportDeps {
  * 上报/断点用的当前播放位置：只有 videoEl 确实是当前播放后端时才读它的
  * currentTime；软解路（画布）下必须读 composable 自己的 currentTime，避免
  * 从原生切到软解后一直上报切换前的旧时间。
+ *
+ * videoEl.currentTime === 0 是合法位置（重开/从头播/刚跳回开头），照实上报 0，
+ * 不要因「t > 0 才信」而回退到可能残留旧值的 currentTime（否则服务端/断点
+ * 会被写成跳转前的秒数）。只有读到非有限数（NaN）才回退。
  */
 export function reportedPositionSeconds(
   videoEl: HTMLVideoElement | null | undefined,
@@ -67,7 +71,7 @@ export function reportedPositionSeconds(
 ): number {
   if (!videoActive || !videoEl) return currentTime
   const t = videoEl.currentTime
-  return Number.isFinite(t) && t > 0 ? t : currentTime
+  return Number.isFinite(t) ? t : currentTime
 }
 
 export function usePlaybackReport(deps: PlaybackReportDeps) {
