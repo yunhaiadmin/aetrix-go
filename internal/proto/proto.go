@@ -249,11 +249,16 @@ func authUser(r *http.Request) *readapi.User {
 // 最外层套 httpx.CORS 全局中间件（全站共用一份，见 internal/httpx）。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// patterns 收集全部已注册 pattern，供入口固定段大小写折叠
+	// （httpx.CanonicalRoutePath，官方客户端小写路径兼容）。
+	var patterns []string
 	both := func(rt route) {
+		patterns = append(patterns, "/emby"+rt.pattern, rt.pattern)
 		mux.HandleFunc("/emby"+rt.pattern, s.routeHandler(rt))
 		mux.HandleFunc(rt.pattern, s.routeHandler(rt))
 	}
 	embyOnly := func(rt route) {
+		patterns = append(patterns, "/emby"+rt.pattern)
 		mux.HandleFunc("/emby"+rt.pattern, s.routeHandler(rt))
 	}
 
@@ -282,6 +287,7 @@ func (s *Server) Handler() http.Handler {
 	both(route{"/quickconnect/info", getOnly(), false, s.handleQuickConnect})
 	both(route{"/Users/Public", getOnly(), false, s.handleUsersPublic})
 	// GET /emby 本体（api.emby_root）：只有 /emby 一条，无裸路径。
+	patterns = append(patterns, "/emby")
 	mux.HandleFunc("/emby", s.routeHandler(route{"/emby", getOnly(), false, s.handleEmbyRoot}))
 
 	// ---- A1 静态兼容面（需鉴权） ----
@@ -427,6 +433,12 @@ func (s *Server) Handler() http.Handler {
 							r.URL.Path = p
 							r.URL.RawPath = ""
 						}
+					}
+					// 固定段大小写折叠（官方客户端小写路径兼容，
+					// 参数段原样；精确命中零改动）。
+					if p := httpx.CanonicalRoutePath(patterns, r.URL.Path); p != r.URL.Path {
+						r.URL.Path = p
+						r.URL.RawPath = ""
 					}
 					mux.ServeHTTP(w, r)
 				}))))))))))

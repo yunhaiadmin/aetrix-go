@@ -247,7 +247,11 @@ func (s *Server) routeHandler(pattern string, h func(http.ResponseWriter, *http.
 // 形状的 404（标准库默认是纯文本 404，口径不同）。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// patterns 收集全部已注册 pattern，供入口固定段大小写折叠
+	// （httpx.CanonicalRoutePath，官方客户端小写路径兼容）。
+	var patterns []string
 	both := func(pattern string, h func(http.ResponseWriter, *http.Request, map[string]string)) {
+		patterns = append(patterns, "/emby"+pattern, pattern)
 		mux.HandleFunc("/emby"+pattern, s.routeHandler(pattern, h))
 		mux.HandleFunc(pattern, s.routeHandler(pattern, h))
 	}
@@ -300,6 +304,12 @@ func (s *Server) Handler() http.Handler {
 							r.URL.Path = p
 							r.URL.RawPath = ""
 						}
+					}
+					// 固定段大小写折叠（官方客户端小写路径兼容，
+					// 参数段原样；精确命中零改动）。
+					if p := httpx.CanonicalRoutePath(patterns, r.URL.Path); p != r.URL.Path {
+						r.URL.Path = p
+						r.URL.RawPath = ""
 					}
 					mux.ServeHTTP(w, r)
 				}))))))))
