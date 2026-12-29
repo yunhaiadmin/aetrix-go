@@ -6,6 +6,7 @@ package proto
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -452,7 +453,7 @@ func TestAudioTranscodePlaylistFMP4(t *testing.T) {
 		t.Fatalf("code=%d, want 200, body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	// 首分片等待认 .m4s（否则 20 秒后 503）；MAP 与分片行都改写
+	// 首分片等待认 .m4s（否则 60 秒后 503）；MAP 与分片行都改写
 	// 为带鉴权查询串的绝对地址，相对 MAP 不许漏出。
 	for _, want := range []string{
 		"seg-00000.m4s?audio_index=0",
@@ -675,5 +676,66 @@ func TestAudioTranscodePlaylistPreparingReturns503(t *testing.T) {
 	}
 	if got := rec.Header().Get("Retry-After"); got != "3" {
 		t.Errorf("Retry-After=%q, want 3", got)
+	}
+}
+
+// TestAudioTranscodeFirstSegmentWaitDefault 锁定首分片等待上限为 60 秒
+// （查漏补缺 P1-3）：4K 25Mbps 远端 MKV + DTS 首分片 20 秒内未必出得来，
+// 超时 503 而 iOS Safari 原生 <video> 路径不会重试，过早 503 即起播失败。
+func TestAudioTranscodeFirstSegmentWaitDefault(t *testing.T) {
+	if audioTranscodeFirstSegmentWait != 60*time.Second {
+		t.Fatalf("audioTranscodeFirstSegmentWait=%v, want 60s", audioTranscodeFirstSegmentWait)
+	}
+}
+
+// TestAudioTranscodePlaylistFailedJobPartialReturns502：ffmpeg 写出首分片
+// （playlist.m3u8 已落地）后中途异常退出，盘上留下无 #EXT-X-ENDLIST 的
+// 半截播放列表；持有任务指针的请求此时看任务已失败，必须回 502「转码
+// 失败：…」，不能把不会再生长的半截列表当 200 发出去。
+func TestAudioTranscodePlaylistFailedJobPartialReturns502(t *testing.T) {
+	s, user, it, dir := audioTranscodeRaceFixture(t, "guid-race-failed", "drive-race-failed")
+	fp := audioTranscodeFingerprint(it.GUID, 0, audioTranscodeSourceID(it))
+	raw := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg-00000.m4s\n"
+	if err := os.WriteFile(audioTranscodePlaylistPath(dir), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟窗口：处理函数已从 map 拿到 job 指针，随后 ffmpeg 中途失败。
+	audioTranscodeJobsMu.Lock()
+	job := audioTranscodeJobs[fp]
+	job.done = true
+	job.err = errors.New("ffmpeg: exit status 1")
+	audioTranscodeJobsMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-race-failed/audio-transcode.m3u8?audio_index=0", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodePlaylist(rec, req, user, it, 0)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code=%d, want 502, body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "转码失败") {
+		t.Errorf("body missing 转码失败: %s", rec.Body.String())
+	}
+}
+
+// TestAudioTranscodePlaylistFailedJobWithEndlistStill200：任务失败但盘上
+// 播放列表已带 #EXT-X-ENDLIST（完整收尾产物）时不受上一条拦截，照常 200。
+func TestAudioTranscodePlaylistFailedJobWithEndlistStill200(t *testing.T) {
+	s, user, it, dir := audioTranscodeRaceFixture(t, "guid-race-endlist", "drive-race-endlist")
+	fp := audioTranscodeFingerprint(it.GUID, 0, audioTranscodeSourceID(it))
+	raw := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg-00000.m4s\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(audioTranscodePlaylistPath(dir), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	audioTranscodeJobsMu.Lock()
+	job := audioTranscodeJobs[fp]
+	job.done = true
+	job.err = errors.New("ffmpeg: exit status 1")
+	audioTranscodeJobsMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-race-endlist/audio-transcode.m3u8?audio_index=0", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodePlaylist(rec, req, user, it, 0)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d, want 200, body=%s", rec.Code, rec.Body.String())
 	}
 }

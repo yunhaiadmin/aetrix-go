@@ -72,9 +72,13 @@ const audioTranscodeJobTimeout = 30 * time.Minute
 
 // audioTranscodeFirstSegmentWait 是播放列表请求等首分片的最长时
 // 间：ffmpeg 读到文件头 + 前几秒媒体后即出首分片，正常几秒内；
-// 超时返回 503，由前端重试（此时任务已在跑、缓存正在变热）。
-// 用 var 而非 const：单测可临时缩短等待上限，不真等 20 秒。
-var audioTranscodeFirstSegmentWait = 20 * time.Second
+// 4K 25Mbps 远端 MKV + DTS 等高码率慢源上，探测输入 + 写完首分片
+// （hls_time=6s）可能超过 20 秒（2026-12-30 查漏补缺 P1-3），故提到
+// 60 秒——iOS Safari 原生 <video> 路径没有 503 重试，过早 503 即
+// 起播失败。等待上限到仍不出才返回 503，由前端重试（此时任务已在
+// 跑、缓存正在变热）。
+// 用 var 而非 const：单测可临时缩短等待上限，不真等 60 秒。
+var audioTranscodeFirstSegmentWait = 60 * time.Second
 
 // ---- 开关 -----------------------------------------------------------------
 
@@ -577,7 +581,7 @@ func (s *Server) ensureAudioTranscodeJob(ctx context.Context, it *readapi.Item, 
 //
 // audioTranscodeGate 是 ffmpeg 并发闸（工程攻坚批 7）：同时运行的
 // 转码任务数有界，超限任务排队等待。排队期间播放列表请求走既有
-// 口径——等首分片 20 秒、超时 503「转码准备中，请稍后重试」前端
+// 口径——等首分片 60 秒、超时 503「转码准备中，请稍后重试」前端
 // 重试，不新增用户可见错误。limit 可热调：每个任务启动时现读
 // 配置（web_audio_transcode_max_concurrent），调大立即放行排队者，
 // 调小不打断在跑任务、只收紧后续放行。队列本身也有界，满了新
@@ -1017,7 +1021,7 @@ func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request,
 }
 
 // serveAudioTranscodePlaylist  serve 播放列表：任务未起则起任务；
-// 首分片未出时最多等 20 秒；分片行改写为带鉴权查询串的绝对地址
+// 首分片未出时最多等 60 秒；分片行改写为带鉴权查询串的绝对地址
 // （相对引用会丢查询串，鉴权随之丢失）。
 func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Request, user *readapi.User, it *readapi.Item, audioStreamIndex int) {
 	ctx := r.Context()
@@ -1060,6 +1064,17 @@ func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Requ
 		}
 		writeDetail(w, http.StatusBadGateway, "转码播放列表暂不可用")
 		return
+	}
+	// 播放列表就绪但任务已失败：ffmpeg 写出首分片（playlist.m3u8 原子
+	// 改名落地）后中途异常退出时，盘上留下的是无 #EXT-X-ENDLIST 的半截
+	// 播放列表，不会再生长。不能按 200 发出去（播放器会当作直播列表
+	// 一直等后续分片），与上面的失败分支同口径回 502「转码失败」。
+	// 任务仍在跑（未 done）或正常转完（ENDLIST 已写）不受影响。
+	if job != nil {
+		if done, jobErr := job.state(); done && jobErr != nil && !bytes.Contains(raw, []byte("#EXT-X-ENDLIST")) {
+			writeDetail(w, http.StatusBadGateway, "转码失败："+jobErr.Error())
+			return
+		}
 	}
 	s.noteAudioTranscodePlay(it, user)
 	body := rewriteAudioTranscodePlaylist(raw, s.audioTranscodeSegmentBase(r, it), r.URL.Query().Encode())
