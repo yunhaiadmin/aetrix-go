@@ -113,6 +113,9 @@ type fakeStore struct {
 	posters  map[int64][]string
 	backdrop map[int64]string
 	heroes   map[int64][]HeroCandidate
+	// posterCandidates 非 nil 时 PickPosterCandidates 直接返回它（带
+	// 真实 ItemID）；否则由 posters 推导（ItemID=0）。
+	posterCandidates map[int64][]HeroCandidate
 }
 
 func (f *fakeStore) LastRunDate(context.Context) (string, error) { return f.lastRun, nil }
@@ -136,6 +139,24 @@ func (f *fakeStore) PickPosters(_ context.Context, lib Library, limit int) ([]st
 		p = p[:limit]
 	}
 	return p, nil
+}
+func (f *fakeStore) PickPosterCandidates(_ context.Context, lib Library, limit int) ([]HeroCandidate, error) {
+	if cs, ok := f.posterCandidates[lib.ID]; ok {
+		if len(cs) > limit {
+			cs = cs[:limit]
+		}
+		return cs, nil
+	}
+	var out []HeroCandidate
+	for _, p := range f.posters[lib.ID] {
+		if p != "" {
+			out = append(out, HeroCandidate{Kind: HeroKindPoster, Source: p})
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 func (f *fakeStore) PickBackdrop(_ context.Context, lib Library) (string, error) {
 	return f.backdrop[lib.ID], nil

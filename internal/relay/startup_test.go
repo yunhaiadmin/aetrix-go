@@ -193,8 +193,8 @@ func TestScheduleStartupSingleFlight(t *testing.T) {
 		}
 		return true
 	}
-	h.scheduleStartup(id, meta, stream)
-	h.scheduleStartup(id, meta, stream) // 段 0 已被在途覆盖 → 让路
+	h.scheduleStartup(id, meta, stream, prefetchClassRegular)
+	h.scheduleStartup(id, meta, stream, prefetchClassRegular) // 段 0 已被在途覆盖 → 让路
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)
 	for idx := int64(0); idx < 4; idx++ {

@@ -248,3 +248,67 @@ func TestPgPickHeroCandidates(t *testing.T) {
 		t.Fatalf("lib30 limit=1 = %+v, %v; want only item 101", small, err)
 	}
 }
+
+// TestPgPickCandidatesTieBreakByID：静态库 last_scraped_at 并列、动态库
+// rank 并列时，排序以 id ASC 二级兜底，结果稳定不再抖动（hero 首选
+// 与指纹跟着排序变化）。
+func TestPgPickCandidatesTieBreakByID(t *testing.T) {
+	ctx := context.Background()
+	pool := heroTestPool(t)
+	dir := t.TempDir()
+	for _, name := range []string{"t301.jpg", "t302.jpg", "t303.jpg", "p501.jpg", "p502.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("img"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 插入顺序故意逆 id，且时间/rank 完全相同。
+	same := time.Now().Add(-time.Hour).Format(time.RFC3339)
+	stmts := []string{
+		`INSERT INTO emby_libraries (id, guid, name, kind, cover_template, cover_refresh_mode) VALUES
+			(40, 'g40', '静态并列横图', 'normal', 'poster', 'daily'),
+			(41, 'g41', '动态并列 rank', 'dynamic', 'poster', 'daily'),
+			(42, 'g42', '静态并列海报', 'normal', 'poster', 'daily')`,
+		`INSERT INTO emby_items (id, library_id, poster_path, primary_image_url, backdrop_path, backdrop_image_url, last_scraped_at) VALUES
+			(303, 40, NULL, NULL, '` + filepath.Join(dir, "t303.jpg") + `', NULL, '` + same + `'),
+			(301, 40, NULL, NULL, '` + filepath.Join(dir, "t301.jpg") + `', NULL, '` + same + `'),
+			(302, 40, NULL, NULL, '` + filepath.Join(dir, "t302.jpg") + `', NULL, '` + same + `'),
+			(403, 41, NULL, NULL, '` + filepath.Join(dir, "t303.jpg") + `', NULL, '` + same + `'),
+			(401, 41, NULL, NULL, '` + filepath.Join(dir, "t301.jpg") + `', NULL, '` + same + `'),
+			(402, 41, NULL, NULL, '` + filepath.Join(dir, "t302.jpg") + `', NULL, '` + same + `'),
+			(502, 42, '` + filepath.Join(dir, "p502.jpg") + `', NULL, NULL, NULL, '` + same + `'),
+			(501, 42, '` + filepath.Join(dir, "p501.jpg") + `', NULL, NULL, NULL, '` + same + `')`,
+		`INSERT INTO emby_dynamic_library_items (library_id, item_id, generation, rank) VALUES
+			(41, 403, 1, 0), (41, 401, 1, 0), (41, 402, 1, 0)`,
+	}
+	for _, q := range stmts {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	store := NewPgStore(pool)
+
+	// 静态库 40：横图候选按 id ASC 兜底 → 301,302,303（与插入顺序无关）。
+	cands, err := store.PickBackdropCandidates(ctx, Library{ID: 40, Kind: sp("normal")}, 10)
+	if err != nil {
+		t.Fatalf("PickBackdropCandidates(40): %v", err)
+	}
+	if len(cands) != 3 || cands[0].ItemID != 301 || cands[1].ItemID != 302 || cands[2].ItemID != 303 {
+		t.Fatalf("static tie-break order = %+v, want item ids 301,302,303", cands)
+	}
+	// 动态库 41：rank 并列时按 id ASC 兜底 → 401,402,403。
+	cands, err = store.PickBackdropCandidates(ctx, Library{ID: 41, Kind: sp("dynamic")}, 10)
+	if err != nil {
+		t.Fatalf("PickBackdropCandidates(41): %v", err)
+	}
+	if len(cands) != 3 || cands[0].ItemID != 401 || cands[1].ItemID != 402 || cands[2].ItemID != 403 {
+		t.Fatalf("dynamic tie-break order = %+v, want item ids 401,402,403", cands)
+	}
+	// 静态库 42：海报候选（PickPosterCandidates）同样 id ASC 兜底 → 501,502。
+	pc, err := store.PickPosterCandidates(ctx, Library{ID: 42, Kind: sp("normal")}, 10)
+	if err != nil {
+		t.Fatalf("PickPosterCandidates(42): %v", err)
+	}
+	if len(pc) != 2 || pc[0].ItemID != 501 || pc[1].ItemID != 502 {
+		t.Fatalf("poster tie-break order = %+v, want item ids 501,502", pc)
+	}
+}

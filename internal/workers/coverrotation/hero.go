@@ -129,11 +129,15 @@ func pickRoundHero(cands []HeroCandidate, used *heroUsage) HeroCandidate {
 
 // heroFingerprint 是拼贴封面渲染输入的稳定快照，序列化后取 sha256
 // 落库为 emby_libraries.cover_hero_fingerprint。
+//
+// 副标题不在指纹输入里：拼贴模板（templateCollage / composeCollage /
+// renderTextFallback）只排标题文字，副标题不参与渲染（见 render.go
+// requireFonts 「副标题在拼贴中不用」）；把副标题算进指纹只会在它变化
+// 时触发像素不变的重绘、换 ETag。
 type heroFingerprint struct {
 	Version   string `json:"v"`               // 渲染逻辑/几何/字体版本
 	Template  string `json:"tpl"`             // 固定 collage
 	Title     string `json:"title,omitempty"` // 展开后的标题文字
-	Subtitle  string `json:"sub,omitempty"`   // 展开后的副标题（拼贴不排字，保守计入）
 	Fonts     string `json:"fonts,omitempty"` // 字体文件 size+mtime 串
 	HeroKind  string `json:"hkind,omitempty"`
 	HeroItem  int64  `json:"hitem,omitempty"`
@@ -143,18 +147,18 @@ type heroFingerprint struct {
 }
 
 // HeroFingerprint 实现 Renderer：计算轮换路径（拼贴模板）的渲染输入
-// 指纹。标题口径与 RenderCover 一致（空则回退库名）。
+// 指纹。标题口径与 RenderCover 一致（空则回退库名）；副标题不进指纹
+// （拼贴模板不渲染副标题，只盯真正影响像素的输入）。
 func (fr *FileRenderer) HeroFingerprint(lib Library, hero HeroCandidate) string {
 	title := strVal(lib.CoverTitle)
 	if title == "" {
 		title = lib.Name
 	}
-	titleText, subText := fr.coverTexts(lib, title, strVal(lib.CoverSubtitle))
+	titleText, _ := fr.coverTexts(lib, title, "")
 	fp := heroFingerprint{
 		Version:  coverRenderVersion,
 		Template: CollageTemplate,
 		Title:    titleText,
-		Subtitle: subText,
 		Fonts:    fr.fonts.versionKey(),
 		HeroKind: hero.Kind,
 		HeroItem: hero.ItemID,

@@ -233,7 +233,10 @@ func (h *HotCache) scheduleWarmup(identity string, fetcher segmentFetcher, total
 }
 
 // runPrefetch 对齐 _hot_prefetch_run；policy 决定取数类别与本次并发
-// 上限（收窄任务在全局 pfSem 之下再套一层本地信号量，常规任务不限）。
+// 上限。并发分两层：全局 pfSem（cap=cfg.PrefetchConcurrency，所有预读
+// 与起播任务共用，在 fetchBlock 内占位）一直不变；policy.concurrency
+// 只在低于全局上限时于本任务内再套一层 localSem（收窄任务默认 1，
+// 即只收本任务，不把全局 pfSem 改成 1）。
 func (h *HotCache) runPrefetch(ctx context.Context, task *prefetchTask, rangeHeader string, fetcher segmentFetcher, window int64, takeover bool, policy prefetchPolicy) {
 	defer close(task.done)
 	defer func() { _ = recover() }() // 预读绝不外抛
@@ -319,6 +322,10 @@ func (h *HotCache) runPrefetch(ctx context.Context, task *prefetchTask, rangeHea
 	if conc <= 0 {
 		conc = defaultPrefetchConcurrency
 	}
+	// 两层信号量别混：global 是全局 pfSem 的容量（所有预读/起播任务
+	// 共用）；conc 只是本任务的并发上限。conc 低于 global 才建任务内
+	// localSem 收本任务的并发（收窄任务 conc=1 → localSem 容量 1），
+	// global/pfSem 本身仍保持 cfg.PrefetchConcurrency（默认 4）。
 	global := cap(h.pfSem)
 	if global > 0 && conc > global {
 		conc = global
@@ -595,7 +602,7 @@ func (rl *Relay) fetchDriveRangeStream(ctx context.Context, driveID, fileID, acc
 // 流式请求取 [0, StartupBytes)，逐段投递、逐段推进在途前沿；与
 // 预读共享并发信号量（pfSem）。段 0 已有在途取数覆盖时让路
 // （single-flight：写穿流/预读/另一个起播取数任一在途都不重复开流）。
-func (h *HotCache) scheduleStartup(identity string, meta *Meta, stream SegmentStreamFetcher) {
+func (h *HotCache) scheduleStartup(identity string, meta *Meta, stream SegmentStreamFetcher, class prefetchClass) {
 	window := alignDown(h.cfg.StartupBytes)
 	if window <= 0 || stream == nil {
 		return
@@ -612,16 +619,19 @@ func (h *HotCache) scheduleStartup(identity string, meta *Meta, stream SegmentSt
 	claim := h.ClaimSegments(identity, 0, lastSeg, true)
 	gen := h.CurrentGeneration(identity)
 	ctx, cancel := context.WithTimeout(context.Background(), startupFetchTimeout)
-	go h.runStartup(ctx, cancel, identity, stream, claim, winEnd, meta, gen, nil)
+	go h.runStartup(ctx, cancel, identity, stream, claim, winEnd, meta, gen, class, nil)
 }
 
 // runStartup 是起播取数的执行体（scheduleStartup 与
 // scheduleStartupCold 共用）：与预读共享并发信号量，逐段投递、
-// 逐段推进在途前沿。fillMeta 非 nil 时是冷启形态：meta 入参为
+// 逐段推进在途前沿。class 是触发本次起播的请求所属预读类别
+// （由 PrefetchPolicyFor 按 HasRemuxMarker / 有界小块 Range 判定），
+// 起播窗逐段记账进对应桶，避免 remux 标记请求的起播取数被错记成
+// prefetch_regular_*。fillMeta 非 nil 时是冷启形态：meta 入参为
 // nil，流的 onMeta 回填时经 fillMeta 登记 meta 并把代际切到回填
 // 后的值（以新代际为准）；回填被拒即中止本流（emit 在 meta 到手
 // 前不会被调用，万一被调用也立即中止——不落半截缓存）。
-func (h *HotCache) runStartup(ctx context.Context, cancel context.CancelFunc, identity string, stream SegmentStreamFetcher, claim *segClaim, winEnd int64, meta *Meta, gen int64, fillMeta func(m StreamMeta) (*Meta, int64, bool)) {
+func (h *HotCache) runStartup(ctx context.Context, cancel context.CancelFunc, identity string, stream SegmentStreamFetcher, claim *segClaim, winEnd int64, meta *Meta, gen int64, class prefetchClass, fillMeta func(m StreamMeta) (*Meta, int64, bool)) {
 	defer cancel()
 	defer claim.Release()
 	defer func() { _ = recover() }() // 起播取数绝不外抛
@@ -657,9 +667,10 @@ func (h *HotCache) runStartup(ctx context.Context, cancel context.CancelFunc, id
 		if !landed && h.SubmitSegment(identity, idx, seg, meta.TotalSize, gen) {
 			h.notePrefetchFetched()
 			h.notePrefetchBytes(int64(len(seg)))
-			// 起播大窗不属于收窄预读，按常规类别归账（与聚合口径守恒）。
-			h.notePrefetchFetchedClass(prefetchClassRegular)
-			h.notePrefetchBytesClass(prefetchClassRegular, int64(len(seg)))
+			// 类别与触发本次起播的请求一致（HasRemuxMarker / 有界小块
+			// Range 判定）：不按窗口大小臆测类别；未传/零值为 regular。
+			h.notePrefetchFetchedClass(class)
+			h.notePrefetchBytesClass(class, int64(len(seg)))
 			landed = true
 		}
 		if landed {
@@ -711,8 +722,8 @@ func (cs *coldStart) waitMeta(ctx context.Context, timeout time.Duration) *Meta 
 // 区间先按整窗请求，实际读取由取数器按 Content-Range 钳制
 // （小文件末段据此读满）。meta 已存在时回预置句柄（触发竞态的
 // 兜底）；段 0 已被他人在途取数覆盖且无冷启登记时回 nil（调用
-// 方回落既有路径）。
-func (h *HotCache) scheduleStartupCold(identity string, stream SegmentStreamFetcher) *coldStart {
+// 方回落既有路径）。class 随 runStartup 记账（同 scheduleStartup）。
+func (h *HotCache) scheduleStartupCold(identity string, stream SegmentStreamFetcher, class prefetchClass) *coldStart {
 	window := alignDown(h.cfg.StartupBytes)
 	if window <= 0 || stream == nil {
 		return nil
@@ -769,15 +780,16 @@ func (h *HotCache) scheduleStartupCold(identity string, stream SegmentStreamFetc
 				close(cs.ready)
 			}
 		}()
-		h.runStartup(ctx, cancel, identity, stream, claim, window, nil, gen, fill)
+		h.runStartup(ctx, cancel, identity, stream, claim, window, nil, gen, class, fill)
 	}()
 	return cs
 }
 
 // maybeStartupFetch 起播大窗触发（relay-startup-boost）：段 0 未
 // 落盘时调度 scheduleStartup。stream 为 nil（Drive 腿未注入）或
-// 窗口为 0 时不触发；绝不阻塞调用方。
-func (rl *Relay) maybeStartupFetch(identity string, stream SegmentStreamFetcher) {
+// 窗口为 0 时不触发；绝不阻塞调用方。class 是触发请求的预读类别
+// （policy.class，按 HasRemuxMarker / 有界小块 Range 判定）。
+func (rl *Relay) maybeStartupFetch(identity string, stream SegmentStreamFetcher, class prefetchClass) {
 	hot := rl.hot
 	if hot == nil || stream == nil || rl.cfg.StartupBytes <= 0 {
 		return
@@ -792,7 +804,7 @@ func (rl *Relay) maybeStartupFetch(identity string, stream SegmentStreamFetcher)
 	if hot.SegmentPresent(identity, meta, 0) {
 		return
 	}
-	hot.scheduleStartup(identity, meta, stream)
+	hot.scheduleStartup(identity, meta, stream, class)
 }
 
 // coldStartServe 冷启收敛出流（relay-startup-converge）：identity
@@ -823,7 +835,8 @@ func (rl *Relay) coldStartServe(ctx context.Context, w http.ResponseWriter, args
 		return false
 	}
 	deadline := time.Now().Add(rl.cfg.StartupWait)
-	cs := hot.scheduleStartupCold(identity, stream)
+	policy := rl.cfg.PrefetchPolicyFor(rangeHeader, args.Remux)
+	cs := hot.scheduleStartupCold(identity, stream, policy.class)
 	if cs == nil {
 		return false
 	}
@@ -840,7 +853,6 @@ func (rl *Relay) coldStartServe(ctx context.Context, w http.ResponseWriter, args
 			hot.AwaitSegments(ctx, identity, meta, first, last, rem)
 		}
 	}
-	policy := rl.cfg.PrefetchPolicyFor(rangeHeader, args.Remux)
 	return rl.tryHotCacheClass(w, identity, rangeHeader, args.MediaType, policy.class)
 }
 

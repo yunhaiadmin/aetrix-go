@@ -6,7 +6,9 @@
 // 验复用第 2 步 readapi 实现）。
 //
 // 路由：proto.Handler() 的全集（/emby 前缀与裸路径双注册），外加
-// GET /api/health（骨架同款存活体）。S3 起本服务执行用户数据写
+// GET /api/health（骨架同款存活体）、GET /__stats（进程内嵌 relay
+// 热缓存统计快照，运维只读；与 cmd/relay 的 /__stats 同口径，公网
+// nginx 不转发本路径）。S3 起本服务执行用户数据写
 // SQL（收藏/已看/评分/片段等，仅 S3 切片内的端点）；S4 起执行会话
 // 写 SQL（播放上报/进度/停止、会话列表与停播、登出吊销，仅 S4
 // 切片内的端点）；其余仍只读，另一写动作是 TMDB 剧集组/详情的磁盘
@@ -83,6 +85,11 @@ func main() {
 	})
 	// 信号预存内部口（worker → proto）：令牌未配时处理器恒 404。
 	mux.HandleFunc("POST /internal/prefetch", svc.PrefetchInternalHandler())
+	// 进程内嵌 relay 热缓存统计（只读运维口）：生产 /emby 取流全走
+	// 这里的内嵌 relay，独立 relay 进程没流量导致其 /__stats 恒 0。
+	// 外层 mux 不被公网 nginx 转发（nginx 只路由 /api/ 与协议段），
+	// 与 /internal/prefetch、cmd/relay 的 /__stats 同一暴露口径。
+	mux.HandleFunc("GET /__stats", svc.RelayStatsHandler())
 	mux.Handle("/", svc.Handler())
 
 	addr := cfg.Get("PROTO_GO_ADDR", "")
