@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -648,6 +649,8 @@ func (f *loginBodyFail) write(w http.ResponseWriter) {
 // parseLoginBody 对齐 FastAPI 0.162 对 `credentials: dict =
 // Body(...)` 的读取（routing.py 的 get_request_handler）：
 //   - 空体 → 422 missing；
+//   - Content-Type 为 application/x-www-form-urlencoded →
+//     官方客户端表单登录（Username/Pw，见 parseLoginForm）；
 //   - Content-Type 为 application/json / *+json → request.json()
 //     （CPython json.loads 对 bytes 先按 BOM 探测解码：UTF-8 BOM
 //     剥除；非法 UTF-8 → UnicodeDecodeError 不属 JSONDecodeError
@@ -668,6 +671,9 @@ func parseLoginBody(r *http.Request) (map[string]any, *loginBodyFail) {
 	}
 	if len(raw) == 0 {
 		return nil, &loginBodyFail{kind: "validation", errs: []validationError{missingBodyError()}}
+	}
+	if isFormContentType(r.Header.Get("Content-Type")) {
+		return parseLoginForm(raw)
 	}
 	if isJSONContentType(r.Header.Get("Content-Type")) {
 		b := raw
@@ -696,6 +702,55 @@ func parseLoginBody(r *http.Request) (map[string]any, *loginBodyFail) {
 	return nil, &loginBodyFail{kind: "validation", errs: []validationError{dictTypeError(string(raw))}}
 }
 
+// isFormContentType 判 application/x-www-form-urlencoded
+// （参数如 charset 不影响；media type 大小写不敏感）。
+func isFormContentType(ct string) bool {
+	media := strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
+	return strings.EqualFold(media, "application/x-www-form-urlencoded")
+}
+
+// parseLoginForm 解析官方 Emby 客户端手动登录的表单体
+// （Username/Pw，工单 #3：此前只收 JSON、表单回 422）。
+// 字段名大小写变体归一到 Username/Pw/password，精确写法优先；
+// 其余字段原名保留。解析失败（坏 % 转义）回 400 解析错误。
+func parseLoginForm(raw []byte) (map[string]any, *loginBodyFail) {
+	vals, err := url.ParseQuery(string(raw))
+	if err != nil {
+		return nil, &loginBodyFail{kind: "badrequest"}
+	}
+	creds := make(map[string]any, len(vals))
+	// 先落精确写法，再补大小写变体（不覆盖已落的精确值）。
+	for _, key := range []string{"Username", "Pw", "password"} {
+		if v, ok := vals[key]; ok && len(v) > 0 {
+			creds[key] = v[0]
+		}
+	}
+	for key, v := range vals {
+		if len(v) == 0 {
+			continue
+		}
+		switch {
+		case strings.EqualFold(key, "username"):
+			if _, ok := creds["Username"]; !ok {
+				creds["Username"] = v[0]
+			}
+		case strings.EqualFold(key, "pw"):
+			if _, ok := creds["Pw"]; !ok {
+				creds["Pw"] = v[0]
+			}
+		case strings.EqualFold(key, "password"):
+			if _, ok := creds["password"]; !ok {
+				creds["password"] = v[0]
+			}
+		default:
+			if _, ok := creds[key]; !ok {
+				creds[key] = v[0]
+			}
+		}
+	}
+	return creds, nil
+}
+
 // credPassword 是 credentials 里 Pw/password 折叠后的密码值：
 // Python `(credentials.get("Pw") or credentials.get("password")
 // or "")`——结果或为空串、或是真值（字符串或非字符串；非字符串
@@ -709,6 +764,11 @@ type credPassword struct {
 
 func extractCredPassword(creds map[string]any) credPassword {
 	v := creds["Pw"]
+	if !pyBool(v) {
+		// Password 为官方客户端表单/JSON 的大小写变体（兼容补位，
+		// 优先级在 Pw 与既有 password 之间）。
+		v = creds["Password"]
+	}
 	if !pyBool(v) {
 		v = creds["password"]
 	}
@@ -726,6 +786,9 @@ func extractCredPassword(creds map[string]any) credPassword {
 // AttributeError（crash=true，handler 回 500 纯文本）。
 func extractCredUsername(creds map[string]any) (string, bool) {
 	v := creds["Username"]
+	if !pyBool(v) {
+		v = creds["username"]
+	}
 	if !pyBool(v) {
 		return "", false
 	}
