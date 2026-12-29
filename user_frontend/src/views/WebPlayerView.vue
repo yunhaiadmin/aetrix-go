@@ -1999,6 +1999,10 @@ function applyRouteSub(): void {
   }
   const dft = item.value?.MediaSources?.[0]?.DefaultSubtitleStreamIndex
   if (dft != null && primarySub.value === null) primarySub.value = dft
+  // loadItem 异步回来时可能已在播（remux/原生都已起播）：预选轨刚定下来，
+  // 必须补装 cue，否则「已选字幕却不显示」（2026-12-30 真机：sub=2 预选、
+  // remux 起播后全程无字幕请求，手动换轨才触发装载）。
+  if (primarySub.value !== null && !softActive.value) void loadSubtitleCues()
 }
 
 // ---------- 起播 ----------
@@ -2286,6 +2290,11 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   // 切版本：旧的软解 / L1 remux 实例先停掉，新版本再按决策重建
   if (softHandle.value) await destroySoft()
   if (remuxActive.value) await destroyRemux()
+  // 字幕 cue 与起播并行预取：原生路 openSource、软解路 AVPlayer 注册
+  // 各有装载，唯独 L1 remux 路此前从不装载——预选字幕全程不显示
+  // （2026-12-30 真机）。内嵌轨首次抽取可达 ~20 秒，越早发越好；
+  // 最终走软解时叠层被 softActive 门住、多取一份走缓存，无害。
+  void loadSubtitleCues()
   softFailReason.value = ''
   // remux 失败原因留给诊断区/data-remux-fail 读：同一版本回落重入 playSource 时
   // 不清（清了一进 playSource 就把刚记下的中途/停滞原因抹掉），换版本才清。

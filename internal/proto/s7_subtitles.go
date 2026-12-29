@@ -474,6 +474,11 @@ func subCacheDir() string {
 	}
 	base := os.Getenv("EMBY_CACHE_DIR")
 	if base == "" {
+		// 抽取缓存必须落持久卷：/tmp 随容器重建清空，每次发版后
+		// 内嵌字幕都要重新抽取（真机实测 ~20 秒无字幕，2026-12-30）。
+		if st, err := os.Stat("/data"); err == nil && st.IsDir() {
+			return "/data/subs"
+		}
 		base = "/tmp/aetrix_cache"
 	}
 	return filepath.Join(base, "subs")

@@ -258,3 +258,28 @@ function reset() {
 }
 
 console.log(`\nplayerSubtitles: ${passed} passed`)
+
+// 8) 慢取提示 + 起播预取契约（2026-12-30 真机：remux 预选字幕不显示）
+{
+  reset()
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    await new Promise((r) => setTimeout(r, 1400))
+    return { ok: true, status: 200, text: async () => VTT_PRIMARY }
+  }
+  const t = make({ currentTime: 2 })
+  t.r.onPrimarySub(2)
+  await new Promise((r) => setTimeout(r, 1500))
+  check('slow: loading toast shown', t.toasts.includes('字幕加载中，稍等一下'), true)
+  check('slow: cues arrive after wait', t.r.sub1Text.value, '主字幕一')
+  globalThis.fetch = origFetch
+
+  const { readFileSync } = await import('node:fs')
+  const view = readFileSync(new URL('../src/views/WebPlayerView.vue', import.meta.url), 'utf8')
+  const playSource = view.slice(view.indexOf('async function playSource'), view.indexOf('async function destroySoft'))
+  check('contract: playSource prefetches cues (remux path)', playSource.includes('void loadSubtitleCues()'), true)
+  const applyRouteSub = view.slice(view.indexOf('function applyRouteSub'), view.indexOf('// ---------- 起播'))
+  check('contract: applyRouteSub reloads cues', applyRouteSub.includes('void loadSubtitleCues()'), true)
+}
+
+console.log(`\nplayerSubtitles: ${passed} passed (incl. slow/contract)`)
