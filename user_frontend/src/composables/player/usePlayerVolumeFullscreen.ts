@@ -75,6 +75,21 @@ export function usePlayerVolumeFullscreen(deps: PlayerVolumeFullscreenDeps) {
     pokeControls()
   }
 
+  /** 手势音量（竖滑右半屏）：直接写 <video>.volume 并同步镜像，>0 自动取消静音；
+   *  软解模式音频走 Web Audio，这里不动作（调用方在软解时只弹系统音量提示） */
+  function setVolume(next: number): void {
+    if (softActive.value) return
+    const v = videoEl.value
+    if (!v || !Number.isFinite(next)) return
+    const clamped = Math.min(1, Math.max(0, next))
+    v.volume = clamped
+    volume.value = clamped
+    if (clamped > 0 && v.muted) {
+      v.muted = false
+      muted.value = false
+    }
+  }
+
   /** 播放器整页是否处于全屏（fullscreenchange 回写） */
   const isFullscreen = ref(false)
   /** 当前是否处于全屏（浏览器整页全屏） */
@@ -249,6 +264,7 @@ export function usePlayerVolumeFullscreen(deps: PlayerVolumeFullscreenDeps) {
     onVolGrab,
     onVolRelease,
     onVolumeInput,
+    setVolume,
     onVolumeChange,
     toggleMute,
     nudgeVolume,
