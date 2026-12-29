@@ -154,13 +154,29 @@ function onScroll() {
   if (accum > 60) collapsed.value = true
   else if (accum < -24) collapsed.value = false
 }
-onMounted(() => {
+/* 滚动监听成对管理（2026-12-29 App 质感线 A）：KeepAlive 停用页面后底栏实例
+   还在、DOM 离树，但此前的 scroll 监听会一直在后台跟着页面滚动跑；停用时摘掉，
+   激活时用幂等的 bindScroll 重新挂上（首次挂载 onMounted + onActivated 双触发
+   也只挂一份），并同步 lastY 避免把停用期间的滚动量算成一次积量。 */
+let scrollBound = false
+function bindScroll() {
+  if (scrollBound) return
   lastY = window.scrollY
   window.addEventListener('scroll', onScroll, { passive: true })
+  scrollBound = true
+}
+function unbindScroll() {
+  if (!scrollBound) return
+  window.removeEventListener('scroll', onScroll)
+  scrollBound = false
+}
+onMounted(() => {
+  bindScroll()
   startSliderFlip()
 })
 onActivated(() => {
   isActive = true
+  bindScroll()
   if (wasDeactivated) {
     wasDeactivated = false
     startSliderFlip()
@@ -169,10 +185,11 @@ onActivated(() => {
 onDeactivated(() => {
   isActive = false
   wasDeactivated = true
+  unbindScroll()
   lastActiveIndex = displayedIndex
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('scroll', onScroll)
+  unbindScroll()
   isActive = false
   lastActiveIndex = displayedIndex
 })

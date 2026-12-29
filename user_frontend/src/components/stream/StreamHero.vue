@@ -11,7 +11,7 @@
  * 「立即播放」沿发现页现行口径：打开 PlayerSchemeSheet 选播放器，
  * 不做网页播放。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight } from 'lucide-vue-next'
 
 export interface StreamHeroItem {
@@ -31,6 +31,12 @@ const emit = defineEmits<{ play: [item: StreamHeroItem] }>()
 const index = ref(0)
 const current = computed(() => props.items[index.value] || null)
 let timer = 0
+/* 2026-12-29 App 质感线 A：保活页停轮播定时器 + 页面隐藏停表。
+   KeepAlive 切走（onDeactivated）或 document.hidden 时清掉 6s 轮播 interval，
+   回来 / 重新可见再按当前张续上（restart 重新计 6s）；非保活页离开走 onBeforeUnmount。
+   此前切走页签后 interval 仍在后台每 6s 改 index，保活页 DOM 虽离树但定时器照跑。 */
+let heroActive = true
+let pageVisible = true
 
 function go(i: number) {
   const n = props.items.length
@@ -38,17 +44,85 @@ function go(i: number) {
   index.value = ((i % n) + n) % n
   restart()
 }
-function restart() {
+function stopTimer() {
   window.clearInterval(timer)
-  if (props.items.length > 1) {
-    timer = window.setInterval(() => {
-      index.value = (index.value + 1) % props.items.length
-    }, 6000)
+  timer = 0
+}
+function restart() {
+  stopTimer()
+  if (!heroActive || !pageVisible || props.items.length <= 1) return
+  timer = window.setInterval(() => {
+    index.value = (index.value + 1) % props.items.length
+  }, 6000)
+}
+function onVisibilityChange() {
+  pageVisible = !document.hidden
+  if (pageVisible) restart()
+  else stopTimer()
+}
+
+/* ---------- 下一张 backdrop 静默预取（1600px）----------
+ * 自动轮播 6s 叠化时下一张图还没进缓存会露空白：当前张 load 后（@load）
+ * 或激活/挂载 1s 后，用 new Image() 静默预取下一张 backdrop。
+ * 地址来自首页 heroItems：backdrop 已由 backdropUrl(it, 1600) 按 1600px 档构造。
+ * 保活停用 / 卸载清掉 1s 延时定时器；页面隐藏时不预取。 */
+let prefetchTimer = 0
+let prefetchImg: HTMLImageElement | null = null
+let prefetchedSrc = ''
+
+function clearPrefetchTimer() {
+  if (prefetchTimer) {
+    window.clearTimeout(prefetchTimer)
+    prefetchTimer = 0
   }
 }
+function prefetchNextBackdrop() {
+  const n = props.items.length
+  if (n <= 1 || !heroActive || !pageVisible) return
+  const next = props.items[(index.value + 1) % n]
+  const src = next?.backdrop
+  if (!src) return
+  if (prefetchImg && prefetchedSrc === src) return
+  prefetchedSrc = src
+  const img = new Image()
+  img.decoding = 'async'
+  img.src = src
+  prefetchImg = img
+}
+function scheduleNextPrefetch(delay = 1000) {
+  clearPrefetchTimer()
+  if (!heroActive) return
+  prefetchTimer = window.setTimeout(() => {
+    prefetchTimer = 0
+    prefetchNextBackdrop()
+  }, delay)
+}
+
 watch(() => props.items.length, restart)
-onMounted(restart)
-onBeforeUnmount(() => window.clearInterval(timer))
+onMounted(() => {
+  heroActive = true
+  pageVisible = !document.hidden
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  restart()
+  scheduleNextPrefetch(1000)
+})
+onActivated(() => {
+  heroActive = true
+  pageVisible = !document.hidden
+  restart()
+  scheduleNextPrefetch(1000)
+})
+onDeactivated(() => {
+  heroActive = false
+  stopTimer()
+  clearPrefetchTimer()
+})
+onBeforeUnmount(() => {
+  heroActive = false
+  stopTimer()
+  clearPrefetchTimer()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 
 /* ---------- 触摸左右滑切换（友站口径）＋跟手微位移（线 C） ----------
  * 只认横滑：横向位移 ≥48px 且 ≥纵向位移 1.6 倍（角度判定），
@@ -164,6 +238,7 @@ function onBgError() {
         class="sh-bg"
         :style="bgDragStyle"
         draggable="false"
+        @load="prefetchNextBackdrop"
         @error="onBgError"
       />
       <div v-else :key="`${current.id}-empty`" class="sh-bg sh-bg--empty" :style="bgDragStyle"></div>
