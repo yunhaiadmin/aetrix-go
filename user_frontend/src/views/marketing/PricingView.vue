@@ -3,9 +3,12 @@
  * 官网定价（ax 换皮批 1）——说明书逐页对照表第 19 行、第 5 节③
  * 深色营销面外壳（悬浮胶囊导航 + 定价 Hero）+ 与站内订阅共用的单选对比表组件
  * （AxPlanCompare，官网版去掉结算栏，按钮「立即开通」跳登录后订阅）。
+ * 深化（2026-12-30 #8）：官网定价与站内订阅页同口径——线路分段
+ * （国际线路 / 国内直连，大类与价格倍率取 plans 接口 line_categories）、
+ * 四档显示名与年付 11 个月价均交由 AxPlanCompare 按线路渲染；
  * 套餐与价格全部走公开接口 paymentApi.plans() 实时读取，不写死任何价格。
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check } from 'lucide-vue-next'
 import AxNavPill, { type AxNavItem } from '@/components/ax/AxNavPill.vue'
@@ -32,6 +35,27 @@ const loading = ref(true)
 const failed = ref(false)
 const plans = ref<SubscriptionPlan[]>([])
 const plansEnabled = ref(true)
+/** 可购买线路大类（plans 接口 line_categories）：国内直连停用期间分段自动消失 */
+const lineCategories = ref<{ category: string; name: string; price_multiplier?: number }[]>([])
+const selectedLine = ref('')
+
+const lineOptions = computed(() => {
+  const cats = (lineCategories.value || []).filter((c) => c && c.category)
+  // 分段顺序照站内订阅页：国内直连在左、国际线路在右
+  const rank = (g: string) => (g === '国内直连' ? 0 : g === '国际线路' ? 1 : 2)
+  return [...cats].sort((a, b) => rank(a.category) - rank(b.category))
+})
+watch(lineOptions, (opts) => {
+  if (!opts.some((o) => o.category === selectedLine.value)) {
+    // 默认国际线路（与站内默认选套餐声明线路一致），没有则取首个分段
+    selectedLine.value = (opts.find((o) => o.category === '国际线路') ?? opts[0])?.category ?? ''
+  }
+}, { immediate: true })
+const lineMultiplier = computed(() => {
+  const hit = lineOptions.value.find((o) => o.category === selectedLine.value)
+  const m = hit?.price_multiplier
+  return typeof m === 'number' && Number.isFinite(m) && m > 0 ? m : 1
+})
 
 async function loadPlans() {
   loading.value = true
@@ -40,6 +64,7 @@ async function loadPlans() {
     const res = await paymentApi.plans()
     plans.value = res.plans || []
     plansEnabled.value = res.enabled !== false
+    lineCategories.value = res.line_categories ?? []
   } catch {
     failed.value = true
   } finally {
@@ -57,7 +82,11 @@ const includes = ['多设备同步观看', '无广告干扰', '4K · HDR 规格�
 const faqs = [
   {
     q: '套餐怎么开通？',
-    a: '注册账号并登录后，在站内订阅页选择套餐即可开通。官网价格由同一套餐配置实时读取，与站内完全一致。',
+    a: '注册账号并登录后，在站内订阅页选择线路与套餐即可开通。官网价格由同一套餐配置实时读取，与站内同源、价格一致；年付按 11 个月月价计价。',
+  },
+  {
+    q: '国际线路和国内直连有什么区别？',
+    a: '国际线路面向全球访问，电信、联通与海外网络推荐使用；国内直连仅中国移动网络可用，直连服务器不用挂梯子，价格按线路倍率上浮（现行为国际线路的 1.5 倍，以上方切换线路后的实时价格为准）。',
   },
   {
     q: '支持哪些客户端？',
@@ -69,7 +98,7 @@ const faqs = [
   },
   {
     q: '价格以后会变吗？',
-    a: '本页价格与站内订阅页同源、实时读取后台套餐配置；已开通的订阅在有效期内不受调价影响。',
+    a: '本页价格与站内订阅页同源、实时读取后台套餐配置，线路倍率与年付优惠同步生效；已开通的订阅在有效期内不受调价影响。',
   },
 ]
 const year = new Date().getFullYear()
@@ -113,7 +142,35 @@ const year = new Date().getFullYear()
       </div>
 
       <template v-else>
-        <AxPlanCompare :plans="plans" cta-text="立即开通" @select="onSelectPlan" />
+        <!-- 线路分段（2026-12-30）：大类与倍率取接口 line_categories，
+             两线以上才出分段（停用/旧后端不出），价格随切换实时重算 -->
+        <div v-if="lineOptions.length > 1" class="pricing-lines" role="tablist" aria-label="选择线路">
+          <button
+            v-for="opt in lineOptions"
+            :key="opt.category"
+            type="button"
+            role="tab"
+            class="pricing-lines__item"
+            :class="{ 'pricing-lines__item--on': opt.category === selectedLine }"
+            :aria-selected="opt.category === selectedLine"
+            @click="selectedLine = opt.category"
+          >{{ opt.category }}</button>
+        </div>
+        <p v-if="selectedLine === '国内直连'" class="pricing-line-tip">
+          国内直连仅中国移动网络可用，直连服务器不用挂梯子；电信、联通用户请选国际线路。
+        </p>
+        <p v-else-if="selectedLine === '国际线路'" class="pricing-line-tip">
+          国际线路面向全球访问，电信、联通及海外网络推荐使用。
+        </p>
+
+        <AxPlanCompare
+          :plans="plans"
+          :line-group="selectedLine"
+          :price-multiplier="lineMultiplier"
+          cta-text="立即开通"
+          @select="onSelectPlan"
+        />
+        <p class="pricing-billing-note">年付按 11 个月月价计价（等于送 1 个月）；月价随所选线路按倍率实时计算。</p>
 
         <p class="pricing-includes-title">所有套餐都包含</p>
         <ul class="pricing-includes">
@@ -279,6 +336,50 @@ const year = new Date().getFullYear()
   font-family: var(--ax-font-display);
   font-size: var(--ax-fs-title);
   font-weight: var(--ax-fw-bold);
+}
+
+/* 线路切换（2026-12-30 #8）：与站内订阅页同形（国内直连 / 国际线路） */
+.pricing-lines {
+  display: flex;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 20px;
+  padding: 3px;
+  border-radius: var(--ax-radius-pill);
+  background: var(--p-surface);
+  border: 1px solid var(--p-border);
+}
+.pricing-lines__item {
+  border: none;
+  background: transparent;
+  padding: 7px 18px;
+  border-radius: var(--ax-radius-pill);
+  font-family: var(--ax-font-sans);
+  font-size: var(--ax-fs-caption);
+  font-weight: var(--ax-fw-semibold);
+  color: var(--p-text-2);
+  cursor: pointer;
+}
+.pricing-lines__item--on {
+  /* 选中段反色胶囊（浅色：黑底白字；深色：白底黑字），与站内订阅页分段同口径 */
+  background: var(--p-text);
+  color: var(--p-surface);
+  box-shadow: var(--ax-shadow-soft);
+}
+.pricing-line-tip {
+  max-width: 560px;
+  margin: -8px auto 22px;
+  text-align: center;
+  font-size: var(--ax-fs-caption);
+  line-height: 1.6;
+  color: var(--p-text-2);
+}
+.pricing-billing-note {
+  margin: 18px auto 0;
+  text-align: center;
+  font-size: var(--ax-fs-aux);
+  color: var(--p-text-2);
 }
 .pricing-includes {
   list-style: none;
