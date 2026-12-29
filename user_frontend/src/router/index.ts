@@ -10,6 +10,7 @@ import { isPanelV4Enabled } from '@/composables/usePanelApi'
 // chunk 加载失败恢复：判定 / 计数 / 重试横条的唯一实现在 utils/chunkRecovery，
 // 路由错误、vite 预加载事件（main.ts）、视图内异步组件（RootView）三处共用。
 import { handleChunkLoadError, resetChunkRecoveryState } from '@/utils/chunkRecovery'
+import { installRoutePending } from '@/utils/routePending'
 // 片库访问态（账号卡 view_permission.granted）：空闲预取只对已开通用户跑
 // （stores/user 与 App.vue 早已静态引入本模块，不新增首屏依赖）
 import { getEmbyAccessState } from '@/api/emby'
@@ -451,6 +452,10 @@ const router = createRouter({
     },
   ],
 })
+
+// 弱网导航等待反馈（2026-12-29 晚「点了没反应」排查）：必须在其它 beforeEach
+// 之前注册，计时才覆盖得住守卫与懒加载路由组件解析的整段等待（见 utils/routePending）
+installRoutePending(router)
 
 // 路由守卫
 let initialized = false
