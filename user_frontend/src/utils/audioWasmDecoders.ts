@@ -109,6 +109,35 @@ export interface RemuxAudioTranscodePlan {
   sampleRate: number
 }
 
+/**
+ * 音频编码器探测缓存（低优先级稳健修复 · 编码器先探后载）：
+ * 同一目标编码/参数只问一次 WebCodecs AudioEncoder（canEncodeAudio），支持与
+ * 不支持都缓存。平台没有任何可用编码器时在加载 WASM 解码扩展（0.7–1.65 MB
+ * 独立分包）之前就判死回落，不白下分片。
+ */
+const encoderProbeCache = new Map<string, Promise<boolean>>()
+
+function probeAudioEncoder(
+  input: RemuxAudioDecisionInput,
+  codec: 'aac' | 'opus',
+  config: { numberOfChannels: number; sampleRate: number; bitrate: number },
+): Promise<boolean> {
+  const key = `${codec}:${config.numberOfChannels}:${config.sampleRate}:${config.bitrate}`
+  const hit = encoderProbeCache.get(key)
+  if (hit) return hit
+  const p = Promise.resolve()
+    .then(() => input.canEncodeAudio(codec, config))
+    .then((ok) => !!ok)
+    .catch(() => false)
+  encoderProbeCache.set(key, p)
+  return p
+}
+
+/** 仅测试用：清空音频编码器探测缓存（模拟新页面会话 / 换环境）。 */
+export function __resetRemuxAudioEncoderProbeCacheForTest(): void {
+  encoderProbeCache.clear()
+}
+
 export interface RemuxAudioDecision {
   /** 最终写进 SourceBuffer 的 video/mp4 mime */
   mime: string
@@ -135,6 +164,10 @@ function mseSupports(
  *   3. 否则仅当编码属于官方扩展（ac3/eac3/dts/truehd）时按需加载对应 WASM 解码器，
  *      再从 AAC → Opus 里挑一个「MSE 能播且平台能编码」的目标音轨转码；
  *   4. 其他情况（flac/opus/未知编码、无可用编码器、扩展加载失败）直接抛错 → 回落。
+ *
+ * 顺序（稳健修复 · 编码器先探后载）：先按优先级探测/缓存 WebCodecs 编码器
+ * （MSE 能播 + AudioEncoder 可编码），选出可用目标后才按需加载 WASM 解码扩展；
+ * 没有任何可用编码器时直接抛错，绝不白下 0.7–1.65 MB 的扩展分片。
  */
 export async function decideRemuxAudio(
   input: RemuxAudioDecisionInput,
@@ -154,43 +187,51 @@ export async function decideRemuxAudio(
   const ext = remuxAudioWasmExtension(audioCodecName)
   if (!ext) throw new Error(`浏览器 MSE 不支持 ${rawMime}`)
 
-  // 此刻才按需加载对应官方扩展（动态 import 独立分包）；失败错误向上抛，调用方回落
-  const loadDecoder = input.loadDecoder ?? loadAudioWasmDecoder
-  await loadDecoder(ext)
-
+  // 先探编码器（不先下扩展）：MSE 能播的目标 mime + 平台 AudioEncoder 真的可编码，
+  // 选中第一个可用目标才去加载 WASM 解码扩展。
   const tried: string[] = []
+  let chosen:
+    | {
+        target: (typeof REMUX_TRANSCODE_AUDIO_TARGETS)[number]
+        mime: string
+      }
+    | null = null
   for (const target of REMUX_TRANSCODE_AUDIO_TARGETS) {
     const mime = buildRemuxMime(videoCodecParam, target.codecParam)
     if (!check(mime)) {
       tried.push(`${target.codec}:mse`)
       continue
     }
-    let encodable = false
-    try {
-      encodable = await input.canEncodeAudio(target.codec, {
-        numberOfChannels: REMUX_TRANSCODE_NUMBER_OF_CHANNELS,
-        sampleRate: REMUX_TRANSCODE_SAMPLE_RATE,
-        bitrate: target.bitrate,
-      })
-    } catch {
-      encodable = false
-    }
+    const encodable = await probeAudioEncoder(input, target.codec, {
+      numberOfChannels: REMUX_TRANSCODE_NUMBER_OF_CHANNELS,
+      sampleRate: REMUX_TRANSCODE_SAMPLE_RATE,
+      bitrate: target.bitrate,
+    })
     if (!encodable) {
       tried.push(`${target.codec}:encoder`)
       continue
     }
-    return {
-      mime,
-      transcode: {
-        codec: target.codec,
-        codecParam: target.codecParam,
-        bitrate: target.bitrate,
-        numberOfChannels: REMUX_TRANSCODE_NUMBER_OF_CHANNELS,
-        sampleRate: REMUX_TRANSCODE_SAMPLE_RATE,
-      },
-    }
+    chosen = { target, mime }
+    break
   }
-  throw new Error(
-    `没有可用的音频转码编码器（AAC / Opus）${tried.length ? `：${tried.join(', ')}` : ''}`,
-  )
+  if (!chosen) {
+    throw new Error(
+      `没有可用的音频转码编码器（AAC / Opus）${tried.length ? `：${tried.join(', ')}` : ''}`,
+    )
+  }
+
+  // 编码器可用才按需加载对应官方扩展（动态 import 独立分包）；失败错误向上抛，调用方回落
+  const loadDecoder = input.loadDecoder ?? loadAudioWasmDecoder
+  await loadDecoder(ext)
+
+  return {
+    mime: chosen.mime,
+    transcode: {
+      codec: chosen.target.codec,
+      codecParam: chosen.target.codecParam,
+      bitrate: chosen.target.bitrate,
+      numberOfChannels: REMUX_TRANSCODE_NUMBER_OF_CHANNELS,
+      sampleRate: REMUX_TRANSCODE_SAMPLE_RATE,
+    },
+  }
 }

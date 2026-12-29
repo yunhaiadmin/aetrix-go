@@ -14,8 +14,10 @@
  *     扩展（@mediabunny/ac3|dts|truehd），解码为 PCM 后下混/重采样并转码成 AAC（次选
  *     MP4 内 Opus）封装进 fMP4；扩展加载/解码/编码任何失败都报错回落 libmedia；
  *   - SourceBuffer 单实例、按播放头做背压（超前 ~20 秒就暂停读取）；
- *   - seek：abort 旧 Conversion/Input、清理并重建 MediaSource/SourceBuffer，
+ *   - seek：目标已在当前缓冲区间内就直接设置 video.currentTime 走 MSE 廉价原生跳转
+ *     （不重建）；目标在缓冲外才 abort 旧 Conversion/Input、清理并重建 MediaSource/SourceBuffer，
  *     按 trim.start 从目标附近关键帧重新封装，SourceBuffer.timestampOffset 对齐原时间轴；
+ *     重建前若原为暂停态，重建后保持暂停（不无条件 play()）；
  *   - 任何网络/解封装/SourceBuffer 失败都抛明确原因：起播阶段 reject 由调用方路由
  *     回落 libmedia，播起来后经 hooks.onError 由调用方无缝回落。
  */
@@ -38,6 +40,9 @@ const REMUX_BUFFER_POLL_MS = 200
 const REMUX_MAX_CACHE_BYTES = 32 * 1024 * 1024
 const REMUX_MIN_FRAGMENT_DURATION_S = 1
 const REMUX_QUOTA_MAX_RETRIES = 3
+/** 配额不足腾挪时的安全窗口（秒）：当前播放点前 2 秒、后 10 秒内的缓冲绝不动 */
+export const REMUX_EVICT_KEEP_BEHIND_S = 2
+export const REMUX_EVICT_KEEP_AHEAD_S = 10
 
 export interface MseRemuxHooks {
   /** 播起来之后的中途失败（起播失败走 createMseRemuxPlayer reject）：回调后实例已销毁 */
@@ -133,6 +138,79 @@ export function isTimeBuffered(buffered: TimeRanges, time: number): boolean {
   return false
 }
 
+export interface EvictRange {
+  start: number
+  end: number
+}
+
+/**
+ * 配额不足时从 SourceBuffer 移除哪一段的安全策略（纯函数）：
+ *   1. 优先删「已播过去」的落后区间 [缓冲起点, 当前播放点 - 2s]；
+ *   2. 落后区间不足（播放点就在缓冲开头）时，只删远离当前播放点的尾部缓冲
+ *      [当前播放点 + 10s, 缓冲末尾]；
+ *   3. 两段都不够就返回 null —— 绝不碰当前播放点附近的区间。
+ * 旧 else 分支 sb.remove(0, end - 1) 会把正在播的起点区间一起删掉。
+ */
+export function evictRangeFor(
+  buffered: TimeRanges,
+  currentTime: number,
+  trimFallback = 0,
+): EvictRange | null {
+  if (!buffered || buffered.length === 0) return null
+  const firstStart = buffered.start(0)
+  const lastEnd = buffered.end(buffered.length - 1)
+  const raw = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : trimFallback
+  const cur = Number.isFinite(raw) ? Math.max(0, raw) : 0
+  // 播放点低于首段缓冲（如定位尚未生效）时以缓冲起点为锚，避免把未知位置前/后的数据删光
+  const anchor = cur < firstStart ? firstStart : Math.min(cur, lastEnd)
+  const keepBehind = anchor - REMUX_EVICT_KEEP_BEHIND_S
+  if (keepBehind > firstStart + 0.5) {
+    return { start: firstStart, end: keepBehind }
+  }
+  const tailFrom = anchor + REMUX_EVICT_KEEP_AHEAD_S
+  if (lastEnd - tailFrom > 1) {
+    return { start: tailFrom, end: lastEnd }
+  }
+  return null
+}
+
+/**
+ * 断言输出里的视频轨确实是无损拷贝（读 mediabunny OutputTrack.source）：
+ * copy.mode='preferred' 时，mediabunny 对不能拷贝的视频轨会悄悄改成「解码 +
+ * WebCodecs VideoEncoder 重编码」（source 变成 VideoSampleSource），客户端 CPU
+ * 与画质全崩；拷贝管线建的是 EncodedVideoPacketSource。
+ *   返回 true  = 输出视频轨全是 EncodedVideoPacketSource（无损拷贝）；
+ *   返回 false = 明确看到重编码源（VideoSampleSource / CanvasSource / 带 _encoder）；
+ *   返回 null  = 结构不认识/无法判断（不拿它判死，避免 mediabunny 升级误伤）。
+ */
+export function outputVideoTracksCopied(output: unknown): boolean | null {
+  try {
+    const tracks = (output as { tracks?: unknown } | null)?.tracks
+    if (!Array.isArray(tracks) || !tracks.length) return null
+    const videos = tracks.filter(
+      (t) => !!t && typeof t === 'object' && (t as { type?: unknown }).type === 'video',
+    )
+    if (!videos.length) return false
+    let sawUnknown = false
+    for (const t of videos) {
+      const src = (t as { source?: { constructor?: { name?: string } } }).source
+      if (!src || typeof src !== 'object') {
+        sawUnknown = true
+        continue
+      }
+      const name = src.constructor?.name || ''
+      if (name === 'EncodedVideoPacketSource') continue
+      if (name === 'VideoSampleSource' || name === 'CanvasSource' || '_encoder' in src) {
+        return false
+      }
+      sawUnknown = true
+    }
+    return sawUnknown ? null : true
+  } catch {
+    return null
+  }
+}
+
 function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message || e.name
   if (typeof e === 'string') return e
@@ -221,6 +299,7 @@ export function createMseRemuxPlayer(
     let generation = 0
     let started = false
     let startSettled = false
+    let wasPausedBeforeRebuild = false
     let mb: MediabunnyModule | null = null
     let input: MbInput | null = null
     let conversion: MbConversion | null = null
@@ -299,20 +378,13 @@ export function createMseRemuxPlayer(
       try {
         if (sb.updating) await waitForUpdateEnd(sb)
         if (stale(gen)) return
-        const keepFrom = Math.max(0, (video.currentTime || trimStart) - 2)
-        const start = sb.buffered.length ? sb.buffered.start(0) : 0
-        if (keepFrom > start + 0.5) {
-          const done = waitForUpdateEnd(sb)
-          sb.remove(start, keepFrom)
-          await done
-        } else {
-          const end = maxBufferedEnd(sb.buffered)
-          if (end > 0.5) {
-            const done = waitForUpdateEnd(sb)
-            sb.remove(0, Math.max(0, end - 1))
-            await done
-          }
-        }
+        // 安全腾挪：优先删已播落后区间，其次只删远离当前播放点的尾部；
+        // 没有可安全移除的区间就不动（交给下一次配额错误继续判）。
+        const range = evictRangeFor(sb.buffered, video.currentTime, trimStart)
+        if (!range) return
+        const done = waitForUpdateEnd(sb)
+        sb.remove(range.start, range.end)
+        await done
       } catch {
         /* 腾挪失败交给下一次 append 的配额错误继续判死 */
       }
@@ -420,15 +492,27 @@ export function createMseRemuxPlayer(
         source: src,
       })
       input = inp
+      // 快速连拖/取消后 stale：立刻 dispose 本次已建的 Input，不把读取器留给
+      // 已被下一代管线覆盖的闭包（防 Range 连接/解封装器泄漏）。
+      const bailIfStale = (): void => {
+        if (!stale(gen)) return
+        try {
+          inp.dispose()
+        } catch {
+          /* 已销毁 */
+        }
+        if (input === inp) input = null
+        throw new Error('已取消')
+      }
       const vTrack = await inp.getPrimaryVideoTrack()
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
       if (!vTrack) throw new Error('找不到视频轨')
       const aTrack = await inp.getPrimaryAudioTrack()
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
       const vCodec = await vTrack.getCodecParameterString()
       const aCodec = aTrack ? await aTrack.getCodecParameterString() : null
       const aCodecName = aTrack ? (await aTrack.getCodec()) || '' : ''
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
       if (!vCodec) throw new Error('视频编码参数缺失')
       if (aTrack && !aCodec) throw new Error('音频编码参数缺失')
       // 源容器可能不从 0 起算时间戳（MPEG-TS 常见首 PTS 1.4s；MKV 音频 priming 可略负）：
@@ -440,7 +524,7 @@ export function createMseRemuxPlayer(
       } catch {
         /* 取不到首时间按 0 处理 */
       }
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
 
       const w =
         typeof window !== 'undefined' ? (window as unknown as MseWindowLike) : ({} as MseWindowLike)
@@ -474,7 +558,7 @@ export function createMseRemuxPlayer(
           }),
         loadDecoder: loadAudioWasmDecoder,
       })
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
       const mime = audioDecision.mime
 
       if (!(durationTotal > 0)) {
@@ -485,7 +569,7 @@ export function createMseRemuxPlayer(
           /* 时长未知则靠 durationHint 或 endOfStream */
         }
       }
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
 
       const ms = new Ctor()
       mediaSource = ms
@@ -503,14 +587,28 @@ export function createMseRemuxPlayer(
         REMUX_SOURCE_OPEN_TIMEOUT_MS,
         'MediaSource 打开超时',
       )
+      const keepPaused = forSeek && wasPausedBeforeRebuild
       try {
         video.src = objectUrl
-        video.play().catch(() => {})
+        if (keepPaused) {
+          // 重建前是暂停态（用户暂停 / 一起看同步暂停）：保持暂停，不要无条件 play()
+          video.pause()
+        } else {
+          video.play().catch(() => {})
+        }
       } catch {
         /* 自动播放被拦由用户手势再启 */
       }
       await opened
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
+      if (keepPaused) {
+        try {
+          // 个别浏览器设 src 后会把 paused 复位：打开后再压一次，确保重建完成仍是暂停态
+          video.pause()
+        } catch {
+          /* 忽略 */
+        }
+      }
 
       let sb: SourceBuffer
       try {
@@ -586,11 +684,16 @@ export function createMseRemuxPlayer(
       } catch (e) {
         throw new Error(`初始化重封装失败：${errorMessage(e)}`)
       }
-      if (stale(gen)) throw new Error('已取消')
+      bailIfStale()
       conversion = conv
       if (!conv.isValid) throw new Error('没有可无损复制的轨道')
       if (!conv.utilizedTracks.some((t) => t.isVideoTrack())) {
         throw new Error('视频轨无法无损复制')
+      }
+      // copy='preferred' 只在音频转码时用：断言视频轨真的是无损拷贝，若被 mediabunny
+      // 悄悄改成重编码（VideoSampleSource）就主动报错回落软解，保住客户端性能和画质。
+      if (audioDecision.transcode && outputVideoTracksCopied(conv.output) === false) {
+        throw new Error('视频轨被转为重编码（预期无损拷贝）')
       }
       if (aTrack && !conv.utilizedTracks.some((t) => t.isAudioTrack())) {
         throw new Error(
@@ -730,11 +833,10 @@ export function createMseRemuxPlayer(
       if (!Number.isFinite(raw)) return
       const max = durationTotal > 0 ? durationTotal : Number.POSITIVE_INFINITY
       const target = Math.min(max, Math.max(0, raw))
-      if (
-        started &&
-        Math.abs(target - (video.currentTime || 0)) < 0.25 &&
-        isTimeBuffered(video.buffered, target)
-      ) {
+      // 廉价原生跳：目标已在当前 SourceBuffer 缓冲内（且没有在飞的重建）就直接设置
+      // video.currentTime，走 MSE 原生跳转，不再要求 |target - currentTime| < 0.25s，
+      // 也不强拆重建（不丢缓冲、不重建 MediaSource、不重新发 Range）。
+      if (started && !seekPending && isTimeBuffered(video.buffered, target)) {
         try {
           video.currentTime = target
         } catch {
@@ -742,6 +844,11 @@ export function createMseRemuxPlayer(
         }
         return
       }
+      // 重建前记住暂停态：原本暂停（用户暂停 / 一起看同步暂停）时重建后保持暂停，
+      // 不无条件 play()（旧行为暂停拖动会自动起播）。
+      // 只有上一笔重建已落定（!seekPending）才重新采样：快速连拖时上一笔已经
+      // load() 把 paused 复位成 true，不能把「播放中被拖了一下」误记成暂停意图。
+      if (!seekPending) wasPausedBeforeRebuild = !!video.paused
       const gen = ++generation
       clearSeekTimer()
       seekPending = true
@@ -757,8 +864,13 @@ export function createMseRemuxPlayer(
     }
 
     const handle: MseRemuxHandle = {
-      play: () => video.play(),
+      play: () => {
+        // 主动起播：更新重建后的暂停意图，不沿用上一笔拖动记下的暂停态
+        wasPausedBeforeRebuild = false
+        return video.play()
+      },
       pause: async () => {
+        wasPausedBeforeRebuild = true
         video.pause()
       },
       seek,
