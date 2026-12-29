@@ -13,6 +13,8 @@ const {
   GESTURE_DOUBLE_TAP_SEEK_SECONDS,
   GESTURE_HORIZONTAL_SECONDS_PER_PX,
   GESTURE_VERTICAL_RANGE_PX,
+  GESTURE_VERTICAL_RANGE_MIN_PX,
+  gestureVerticalRangePx,
   GESTURE_MAX_DIM_OPACITY,
   GESTURE_IGNORE_SELECTOR,
 } = await import('../src/composables/player/usePlayerGestures.ts')
@@ -59,7 +61,7 @@ function make(over = {}) {
     isLocked: () => state.locked,
     isGuestLocked: () => state.guest,
     isPaused: () => state.paused,
-    getViewport: () => VIEW,
+    getViewport: () => over.viewport || VIEW,
     getCurrentTime: () => state.t,
     getDuration: () => state.dur,
     isSoft: () => state.soft,
@@ -552,6 +554,32 @@ check(
   p.gestures.dispose()
   check('dispose 幂等：不重复恢复倍速', p.calls.rate, [2, null])
   g.dispose()
+}
+
+// ---- 12b) 竖滑量程按视口高度自适应（844×390 横屏约 195px，竖屏 390×844 仍 220px）----
+{
+  check('竖滑量程：竖屏 390×844 → 220（上限）', gestureVerticalRangePx(844), 220)
+  check('竖滑量程：横屏 844×390 → 195（视口高度一半）', gestureVerticalRangePx(390), 195)
+  check('竖滑量程：极矮视口不低于下限 140', [GESTURE_VERTICAL_RANGE_MIN_PX, gestureVerticalRangePx(160)], [140, 140])
+  check('竖滑量程：未知高度兜底 220', gestureVerticalRangePx(0), 220)
+
+  // 横屏手机（844×390）右半屏向上拖 195px（视口高度一半）→ 音量从 0 到 100%
+  const land = make({ vol: 0, viewport: { width: 844, height: 390 } })
+  const pidL = seq++
+  land.gestures.onPointerDown(ptr(600, 260, { pointerId: pidL }))
+  land.gestures.onPointerMove(ptr(600, 260 - gestureVerticalRangePx(390), { pointerId: pidL }))
+  check('横屏竖滑：拖满视口一半（195px）音量到 1', [near(land.state.vol, 1), land.gestures.hud.value?.main], [true, '100%'])
+  land.gestures.onPointerUp(ptr(600, 260 - gestureVerticalRangePx(390), { pointerId: pidL }))
+  land.gestures.dispose()
+
+  // 同手势竖屏（390×844）：量程仍 220px，拖 195px 只到 195/220
+  const port = make({ vol: 0 })
+  const pidP = seq++
+  port.gestures.onPointerDown(ptr(300, 500, { pointerId: pidP }))
+  port.gestures.onPointerMove(ptr(300, 500 - gestureVerticalRangePx(390), { pointerId: pidP }))
+  check('竖屏竖滑：量程仍 220（同 195px 未到满格）', near(port.state.vol, 195 / 220), true)
+  port.gestures.onPointerUp(ptr(300, 500 - gestureVerticalRangePx(390), { pointerId: pidP }))
+  port.gestures.dispose()
 }
 
 // ---- 13) usePlayerVolumeFullscreen.setVolume：非软解写 <video>.volume 并取消静音；软解不动作 ----
