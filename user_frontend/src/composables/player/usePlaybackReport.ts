@@ -47,6 +47,27 @@ export interface PlaybackReportDeps {
   getLineBase: () => string
   /** 路由 query（ms＝版本、at＝续播点） */
   getQuery: () => Record<string, unknown>
+  /**
+   * 当前画面是否由 videoEl 承载（原生 / L1 remux 为 true；软解画布在场为
+   * false）。切换播放后端后 videoEl.currentTime 会残留旧值，不能再拿它上报。
+   * 不传按 true 处理，兼容既有调用。
+   */
+  videoActive?: () => boolean
+}
+
+/**
+ * 上报/断点用的当前播放位置：只有 videoEl 确实是当前播放后端时才读它的
+ * currentTime；软解路（画布）下必须读 composable 自己的 currentTime，避免
+ * 从原生切到软解后一直上报切换前的旧时间。
+ */
+export function reportedPositionSeconds(
+  videoEl: HTMLVideoElement | null | undefined,
+  currentTime: number,
+  videoActive = true,
+): number {
+  if (!videoActive || !videoEl) return currentTime
+  const t = videoEl.currentTime
+  return Number.isFinite(t) && t > 0 ? t : currentTime
 }
 
 export function usePlaybackReport(deps: PlaybackReportDeps) {
@@ -60,6 +81,7 @@ export function usePlaybackReport(deps: PlaybackReportDeps) {
     playbackInfo,
     getLineBase,
     getQuery,
+    videoActive,
   } = deps
 
   let reportedPlayingFor = ''
@@ -68,7 +90,11 @@ export function usePlaybackReport(deps: PlaybackReportDeps) {
   function reportPayload() {
     return {
       itemId: item.value?.Id || itemId.value,
-      positionSeconds: videoEl.value?.currentTime || currentTime.value,
+      positionSeconds: reportedPositionSeconds(
+        videoEl.value,
+        currentTime.value,
+        videoActive ? videoActive() : true,
+      ),
       // 转码源走服务端音频转码（画面原码 + AAC，HLS）：上报给服务端的
       // PlayMethod 必须如实标 Transcode，服务端起播事件与统计按此口径
       // 记；其余源维持 DirectPlay。

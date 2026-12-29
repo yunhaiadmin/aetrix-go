@@ -94,6 +94,12 @@ export default defineConfig({
             // 构建，rollup 重打包会打断其内部 Worker 启动代码
             //（2026-11-15 实证）。它走 public/libmedia/ 静态托管 +
             // softDecode.ts 按 URL 动态加载，这里不给它留分包口子。
+            // L1 无损 remux 引擎（mediabunny）：必须独立成块、只经
+            // mseRemuxPlayer 的动态 import('mediabunny') 加载，绝不能并进
+            // vendor / 首屏 chunk（灰度开关关时零加载）。
+            if (id.includes('node_modules/mediabunny/')) {
+              return 'media-remux'
+            }
             // 其他第三方包
             return 'vendor'
           }

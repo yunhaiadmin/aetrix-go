@@ -191,7 +191,7 @@
          住就永远冻结（2026-11-25 实测事故）；落定自动消失，判失
          败走错误页（软解见 onSeekFailed、原生见驱动 onSeekFailed）。 -->
     <div
-      v-if="phase === 'playing' && (softSeeking || nativeSeeking)"
+      v-if="phase === 'playing' && (softSeeking || remuxSeeking || nativeSeeking)"
       class="wp-seeking"
       role="status"
       :title="seekGuardState"
@@ -207,7 +207,7 @@
          「正在定位」承担，不叠加。软解路径无等价事件，未接线。）
          线 C：中央换成环形星点加载（渐隐弧线＋呼吸光环） -->
     <div
-      v-if="phase === 'playing' && buffering && !softSeeking && !nativeSeeking"
+      v-if="phase === 'playing' && buffering && !softSeeking && !remuxSeeking && !nativeSeeking"
       class="wp-buffering"
       role="status"
       aria-label="正在缓冲"
@@ -681,6 +681,15 @@ import {
   decidePlayRoute,
   shouldRetrySoftOnNativeStall,
 } from '@/utils/playRoute'
+import {
+  canRemuxLossless,
+  detectRemuxCaps,
+  fetchRemuxEnabled,
+} from '@/utils/remuxSupport'
+import {
+  createMseRemuxPlayer,
+  type MseRemuxHandle,
+} from '@/utils/mseRemuxPlayer'
 import { playerErrorText } from '@/utils/playerErrorText'
 import {
   nextSeekRecovery,
@@ -895,6 +904,15 @@ const verdictCache = ref(new Map<string, DecodeVerdict>())
 // 才清掉它（retry 里）。
 const softEl = ref<HTMLDivElement | null>(null)
 const softHandle = ref<SoftPlayerHandle | null>(null)
+/** L1 无损 remux（MSE）实例（Phase 1 灰度，开关关时恒为 null） */
+const remuxHandle = ref<MseRemuxHandle | null>(null)
+const remuxStarting = ref(false)
+const remuxActive = computed(() => remuxHandle.value !== null || remuxStarting.value)
+const remuxSeeking = ref(false)
+/** 本版本 remux 起播/中途失败过：本次播放不再重试 remux，回落现有路径 */
+const remuxFailedFor = ref('')
+const remuxFailReason = ref('')
+let remuxAbort: AbortController | null = null
 /** 软解起播中标记：构造 AVPlayer 前就得亮出容器——它按容器尺寸初始化
  * 渲染器，display:none（0×0）下建出来只会黑屏（2026-11-15 实证） */
 const softStarting = ref(false)
@@ -1036,10 +1054,11 @@ function refreshDiag(): void {
   // 同步到 currentTime），seeking 读软解看门狗状态；管线行标明
   // 走的是 MSE 还是 wasm（第十一轮复测截图确认用）。
   const softOn = !!softHandle.value
+  const remuxOn = !!remuxHandle.value
   const clockSeconds = softOn ? currentTime.value : v.currentTime
-  const clockSeeking = softOn ? softSeeking.value : v.seeking
+  const clockSeeking = softOn ? softSeeking.value : remuxOn ? remuxSeeking.value : v.seeking
   const lines: string[] = [
-    `管线：${softOn ? (softPipeline.value === 'mse' ? 'MSE软解' : 'wasm软解') : lastPipelineLabel.value}`,
+    `管线：${softOn ? (softPipeline.value === 'mse' ? 'MSE软解' : 'wasm软解') : remuxOn ? 'L1 无损 remux（MSE）' : lastPipelineLabel.value}`,
     `错误：${videoErrorLabel(v.error)}`,
     `网络：${networkStateLabel(v.networkState)} / 就绪：${readyStateLabel(v.readyState)}`,
     `已缓冲：${formatTimeRanges(v.buffered)}`,
@@ -1110,8 +1129,10 @@ const lateRecovery = new LateRecoveryWatcher()
 /** 最近一次原生暂停开始的时刻（毫秒）：喂给观察器的 pausedAt；正在播为 null */
 let nativePausedAt: number | null = null
 
-/** 当前播放管线（写到 .wp-root 的 data-pipeline）：软解在场即 soft，否则 native */
-const pipelineKind = computed(() => (softActive.value ? 'soft' : 'native'))
+/** 当前播放管线（写到 .wp-root 的 data-pipeline）：软解 soft / L1 remux mse / 原生 native */
+const pipelineKind = computed(() =>
+  softActive.value ? 'soft' : remuxActive.value ? 'mse' : 'native',
+)
 const softFailedFor = ref('')
 /** 当前软解管线（诊断区用）：'mse' | 'wasm'，无软解实例时 '' */
 const softPipeline = ref<'mse' | 'wasm' | ''>('')
@@ -1518,6 +1539,9 @@ const {
   playbackInfo,
   getLineBase: () => lineBase.value,
   getQuery: () => route.query,
+  // 软解路（画布）下 videoEl 的 currentTime 会残留旧值：上报/断点切到 currentTime，
+  // 原生与 L1 remux 都走 videoEl（当前画面确实是它）。
+  videoActive: () => !softActive.value,
 })
 
 /**
@@ -2189,7 +2213,12 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
  * 选定版本后的统一入口：路由决策在 utils/playRoute 的纯函数里
  * （风险容器绝不以原生收尾），这里只按路由顺序执行每一步。
  */
+let playSourceToken = 0
 async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<void> {
+  // 每次起播尝试一个代号：异步等待（开关/remux 起播需数秒）期间若用户已切版本/切集，
+  // 旧一轮不许再继续执行后续路由步骤去抢新的播放器。
+  const runToken = ++playSourceToken
+  const staleRun = () => runToken !== playSourceToken || currentSource.value?.Id !== source.Id
   const verdict = verdictCache.value.get(source.Id)
   stopWait(false)
   // 用户/系统主动换源换版本：断流自动重连额度重新开始
@@ -2204,9 +2233,11 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   seekGuardState.value = 'idle'
   lateRecovery.reset()
   window.clearInterval(prepByteTimer)
-  // 切版本：旧的软解实例先停掉，新版本再按决策重建（软解/原生二选一）
+  // 切版本：旧的软解 / L1 remux 实例先停掉，新版本再按决策重建
   if (softHandle.value) await destroySoft()
+  if (remuxActive.value) await destroyRemux()
   softFailReason.value = ''
+  remuxFailReason.value = ''
   const v = verdict ?? probeDecodeSync(source)
   // 音频转码兜底（2026-12-08 用户亲点“开”）：只坏音频（画面能解）
   // 时，服务端转码源（HLS：画面原码 + AAC）优先于 wasm 软解——
@@ -2225,7 +2256,17 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
         )
       : null
   const mseSupported = probeMseSeekSupport(source).supported
-  const enabled = await fetchSoftDecodeEnabled()
+  // 软解开关与 L1 remux 灰度开关并行读（都只是 JSON 布尔，5s 超时按关）；
+  // remux 开关关时绝不碰 mediabunny chunk，行为与改造前逐字一致。
+  const [enabled, remuxEnabled] = await Promise.all([
+    fetchSoftDecodeEnabled(),
+    fetchRemuxEnabled(),
+  ])
+  if (staleRun()) return
+  const remuxCap =
+    remuxEnabled && remuxFailedFor.value !== source.Id
+      ? canRemuxLossless(source, detectRemuxCaps())
+      : { capable: false, reason: '' }
   const route = decidePlayRoute({
     container: source.Container || '',
     videoCodec: normalizeVideoCodec(videoStreamOf(source)?.Codec || ''),
@@ -2236,17 +2277,25 @@ async function playSource(source: EmbyMediaSource, atSeconds: number): Promise<v
     mseSeekSupported: mseSupported,
     is4k: softDecodeResolutionGate(source, true).blocked,
     hasTranscodeAlt: !!alt,
+    remuxEnabled,
+    remuxCapable: remuxCap.capable,
   })
   for (const step of route) {
+    if (staleRun()) return
     if (step === 'transcode-alt' && alt) {
       await openSource(alt, atSeconds)
       return
     }
+    if (step === 'remux' && (await startRemux(source, atSeconds))) return
+    if (staleRun()) return
     if (step === 'soft' && (await startSoftDecode(source, verdict!, atSeconds))) return
+    if (staleRun()) return
     if (step === 'soft-force' && (await startSoftDecode(source, v, atSeconds, { force: true }))) {
       return
     }
+    if (staleRun()) return
     if (step === 'mse-seek' && (await startMseSeekRoute(source, atSeconds))) return
+    if (staleRun()) return
     if (step === 'native') {
       await openSource(source, atSeconds)
       return
@@ -2272,6 +2321,140 @@ async function destroySoft(): Promise<void> {
   } catch {
     /* 销毁失败不影响回落 */
   }
+}
+
+/** 销毁 L1 remux 实例（切版本/失败回落/卸载时调用），失败不影响回落。 */
+async function destroyRemux(): Promise<void> {
+  try {
+    remuxAbort?.abort()
+  } catch {
+    /* 忽略 */
+  }
+  remuxAbort = null
+  const h = remuxHandle.value
+  remuxHandle.value = null
+  remuxStarting.value = false
+  remuxSeeking.value = false
+  if (!h) return
+  try {
+    await h.destroy()
+  } catch {
+    /* 销毁失败不影响回落 */
+  }
+}
+
+/**
+ * L1 无损 remux 起播（Phase 1）：mediabunny 动态分包只在这里按需加载。
+ * 成功返回 true（画面由自有 <video> + MSE 承载，音量/画中画/iOS 全屏/
+ * 倍速/一起看自然可用）；起播阶段失败先清理干净，返回 false 让路由继续
+ * 走原路（soft-force / soft / card）。
+ */
+async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<boolean> {
+  if (remuxFailedFor.value === source.Id) return false
+  const v = videoEl.value
+  if (!v) return false
+  // 取流地址与软解同一套中继裁决：优先同条目中继兄弟源，否则选中源原地址；
+  // 直链变体标记机械换中继变体（fetch 读不到跨源 302 直链）。
+  const rawUrl =
+    pickSoftRelayUrl(playbackInfo.value?.MediaSources, source.Id) ||
+    source.DirectStreamUrl ||
+    ''
+  if (!rawUrl) return false
+  if (softHandle.value) await destroySoft()
+  armStallWatchResetForRemux()
+  const abort = new AbortController()
+  try {
+    remuxAbort?.abort()
+  } catch {
+    /* 忽略 */
+  }
+  remuxAbort = abort
+  remuxStarting.value = true
+  lastPipelineLabel.value = '无损 remux'
+  phase.value = 'preparing'
+  prepStepIndex.value = 2
+  prepSlow.value = false
+  window.clearTimeout(probeTimer)
+  window.clearTimeout(probeTimer2)
+  probeTimer = window.setTimeout(() => {
+    if (phase.value === 'preparing' && !remuxHandle.value) prepSlow.value = true
+  }, 12000)
+  streamSign.value = streamSignFromUrl(rawUrl)
+  streamRanges.value = []
+  try {
+    const handle = await createMseRemuxPlayer({
+      video: v,
+      url: rawUrl,
+      startSeconds: atSeconds,
+      durationHint:
+        typeof source.RunTimeTicks === 'number' && source.RunTimeTicks > 0
+          ? source.RunTimeTicks / 10000000
+          : duration.value || 0,
+      signal: abort.signal,
+      hooks: {
+        onError: (message: string) => {
+          void onRemuxMidError(source, message)
+        },
+        onSeekingChange: (seeking: boolean) => {
+          remuxSeeking.value = seeking
+        },
+      },
+    })
+    if (abort.signal.aborted || remuxAbort !== abort || currentSource.value?.Id !== source.Id) {
+      await handle.destroy()
+      return false
+    }
+    remuxStarting.value = false
+    remuxHandle.value = handle
+    window.clearTimeout(probeTimer)
+    prepSlow.value = false
+    if (phase.value === 'preparing') {
+      phase.value = 'playing'
+      prepStepIndex.value = 3
+      pokeControls()
+    }
+    applyEffectiveRate()
+    return true
+  } catch (e) {
+    if (remuxAbort === abort) remuxStarting.value = false
+    window.clearTimeout(probeTimer)
+    if (abort.signal.aborted) return false
+    const reason = e instanceof Error ? e.message : String(e)
+    console.warn('[remux] 起播失败，回落现有路径：', reason)
+    remuxFailReason.value = reason
+    remuxFailedFor.value = source.Id
+    // 清理可能残留的 src（createMseRemuxPlayer 内部已 teardown；这里只兜底）
+    try {
+      if (v.src.startsWith('blob:')) {
+        v.removeAttribute('src')
+        v.load()
+      }
+    } catch {
+      /* 忽略 */
+    }
+    return false
+  }
+}
+
+/** 原生断流看门狗在 remux 起播前清掉，避免旧看门狗拿 videoEl 误判。 */
+function armStallWatchResetForRemux(): void {
+  resetStallWatch()
+  nativeDriver?.cancel()
+}
+
+/** L1 remux 播起来之后的中途失败：干净销毁并无缝回落到现有 libmedia / 原路由。 */
+async function onRemuxMidError(source: EmbyMediaSource, message: string): Promise<void> {
+  if (currentSource.value?.Id !== source.Id) return
+  if (phase.value !== 'playing' && phase.value !== 'preparing') return
+  console.warn('[remux] 播放中失败，回落现有路径：', message)
+  remuxFailReason.value = message
+  remuxFailedFor.value = source.Id
+  const at =
+    (Number.isFinite(videoEl.value?.currentTime) ? videoEl.value?.currentTime : 0) ||
+    currentTime.value ||
+    0
+  await destroyRemux()
+  await playSource(source, at)
 }
 
 /** 原生 <video> seek 看门狗驱动（utils/nativeSeek）：组件生命
@@ -2880,19 +3063,19 @@ function onVideoPlaying(): void {
 function armStallWatch(): void {
   if (stallWatchTimer !== undefined) return
   const v = videoEl.value
-  if (!v || softHandle.value) return
+  if (!v || softHandle.value || remuxActive.value) return
   if (!stallProgressAt) {
     stallLastTime = v.currentTime || 0
     stallProgressAt = Date.now()
   }
   stallWatchTimer = window.setInterval(() => {
     const el = videoEl.value
-    if (!el || softHandle.value || phase.value !== 'playing' || el.paused || el.ended) {
+    if (!el || softHandle.value || remuxActive.value || phase.value !== 'playing' || el.paused || el.ended) {
       resetStallWatch()
       return
     }
     // 定位在飞时进度不动是正常的，不算断流
-    if (seeking.value || nativeSeeking.value) {
+    if (seeking.value || remuxSeeking.value || nativeSeeking.value) {
       stallLastTime = el.currentTime || 0
       stallProgressAt = Date.now()
       return
@@ -2919,7 +3102,7 @@ function resetStallWatch(): void {
  *  返回 true 表示已经接手恢复（调用方不要再走报错页）。 */
 async function recoverNativeStream(reason: string): Promise<boolean> {
   if (stallReconnecting) return true
-  if (softHandle.value || !item.value) return false
+  if (softHandle.value || remuxActive.value || !item.value) return false
   const v = videoEl.value
   if (!v) return false
   resetStallWatch()
@@ -3120,6 +3303,9 @@ function onEnded(): void {
 async function onVideoError(): Promise<void> {
   const v = videoEl.value
   if (!v || phase.value === 'idle' || phase.value === 'loading') return
+  // L1 remux 的 video 元素错误由 mseRemuxPlayer 自己收口（起播 reject / 中途 onError），
+  // 不走原生重连或强制软解分支，避免双重回落。
+  if (remuxActive.value) return
   // 网络错误（MEDIA_ERR_NETWORK）：断流/直链过期，先按原进度自动
   // 重连（最多 2 次），接不住才往错误页走（2026-12-14 用户反馈
   // 「不太稳定」：以前一次断流就是黑屏报错）。
@@ -3295,6 +3481,17 @@ function onSeekCommit(e: Event): void {
     wtBroadcast('seek')
     return
   }
+  const remux = remuxHandle.value
+  if (remux) {
+    // L1 remux：abort 旧读取、重建目标附近的 MSE 封装（不用原生 seek 看门狗）
+    void remux.seek(target).catch(() => {})
+    seeking.value = false
+    currentTime.value = target
+    sendProgress(isPaused.value)
+    pokeControls()
+    wtBroadcast('seek')
+    return
+  }
   const v = videoEl.value
   if (!v) return
   // 原生 seek 归看门狗驱动管（utils/nativeSeek）：冷段卡住时亮
@@ -3356,12 +3553,15 @@ const {
 function seekBy(delta: number): void {
   if (wtGuestLocked.value) return
   const soft = softHandle.value
+  const remux = remuxHandle.value
   const v = videoEl.value
   const now = soft ? currentTime.value : v?.currentTime || currentTime.value
   const max = duration.value > 0 ? duration.value : Number.POSITIVE_INFINITY
   const target = Math.min(max, Math.max(0, now + delta))
   if (soft) {
     void soft.seek(target).catch(() => {})
+  } else if (remux) {
+    void remux.seek(target).catch(() => {})
   } else if (v) {
     const driver = ensureNativeDriver()
     if (driver) driver.seekTo(target)
@@ -3919,8 +4119,9 @@ watch(
       }
       clearReportedPlaying()
       stopProgressTimer()
-      // 切集：软解实例先停掉（新集按自己的版本重新决策）
+      // 切集：软解 / L1 remux 实例先停掉（新集按自己的版本重新决策）
       void destroySoft()
+      void destroyRemux()
       // 切集：断流自动重连额度与看门狗都重新算
       stallAttempts = 0
       resetStallWatch()
@@ -4011,6 +4212,7 @@ onUnmounted(() => {
   nativeDriver?.dispose()
   nativeDriver = null
   void destroySoft()
+  void destroyRemux()
   sendStopped()
 })
 </script>

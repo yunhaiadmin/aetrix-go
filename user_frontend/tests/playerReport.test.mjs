@@ -34,7 +34,7 @@ globalThis.window = {
 }
 
 const { ref } = await import('vue')
-const { usePlaybackReport } = await import('../src/composables/player/usePlaybackReport.ts')
+const { usePlaybackReport, reportedPositionSeconds } = await import('../src/composables/player/usePlaybackReport.ts')
 const api = await import('./stubs/playerReportApi.mjs')
 const RESUME_KEY = 'aetrix:play-resume'
 
@@ -61,6 +61,7 @@ function make(over = {}) {
     playbackInfo: ref(over.playbackInfo ?? null),
     getLineBase: () => over.lineBase ?? '',
     getQuery: () => query.value,
+    videoActive: over.videoActive,
   }
   const r = usePlaybackReport(deps)
   const setQuery = (q) => {
@@ -254,6 +255,40 @@ function reset() {
   deps.currentSource.value = { Id: 'b' }
   r.reportStartIfNeeded()
   check('reportStart: clear before re-arm', clearedIds, [intervals[0].id])
+}
+
+// 6) 切换播放后端（原生 ↔ 软解画布）：软解在场时不能再读 videoEl 残留的旧 currentTime
+{
+  reset()
+  let videoOn = true
+  const video = { currentTime: 120 }
+  const { r } = make({
+    item: { Id: 'it1' },
+    phase: 'playing',
+    currentTime: 300,
+    videoEl: video,
+    videoActive: () => videoOn,
+  })
+  r.sendProgress(false)
+  check('backend: native reads videoEl.currentTime', api.calls.progress[0].payload.positionSeconds, 120)
+
+  // 从原生切到软解：videoEl 停在 120 不再更新，软解时钟已到 300
+  videoOn = false
+  r.sendProgress(false)
+  check('backend: soft ignores stale videoEl time', api.calls.progress[1].payload.positionSeconds, 300)
+
+  // 再切回原生：应重新以 videoEl 为准
+  videoOn = true
+  video.currentTime = 181
+  r.sendProgress(false)
+  check('backend: back to native reads videoEl again', api.calls.progress[2].payload.positionSeconds, 181)
+
+  // 没有 videoActive（既有调用）保持旧行为；videoEl 未就绪/为 0 时仍兜底 currentTime
+  check('position helper: default active true', reportedPositionSeconds(video, 300), 181)
+  check('position helper: inactive → currentTime', reportedPositionSeconds(video, 300, false), 300)
+  check('position helper: null video → currentTime', reportedPositionSeconds(null, 300, true), 300)
+  check('position helper: zero video time → fallback', reportedPositionSeconds({ currentTime: 0 }, 42, true), 42)
+  check('position helper: NaN video time → fallback', reportedPositionSeconds({ currentTime: NaN }, 42, true), 42)
 }
 
 console.log(`\nplayerReport: ${passed} passed`)
