@@ -33,20 +33,19 @@ check('cny 零汇率', usdToCnyText(3.6, '0'), '')
 check('cny 负汇率', usdToCnyText(3.6, '-1'), '')
 check('cny 无金额', usdToCnyText(null, '6.8'), '')
 
-// 3. 卡片规格行移动端文案（桌面端对照表不动）
+// 3. 卡片规格行移动端文案（2026-12-30 行口径：月流量/适用人数）
 check(
-  '流量 家庭版补共享',
-  mobileSpecValue('流量', '1.5 TB/月', 2),
-  '1.5 TB/月 共享',
+  '月流量 家庭版补共享',
+  mobileSpecValue('月流量', '1.5 TB / 月', 2),
+  '1.5 TB / 月 · 共享',
 )
 check(
-  '流量 国际版不补',
-  mobileSpecValue('流量', '500 GB/月', 0),
-  '500 GB/月',
+  '月流量 国际版不补',
+  mobileSpecValue('月流量', '500 GB / 月', 0),
+  '500 GB / 月',
 )
-check('流量 缺失不补', mobileSpecValue('流量', '—', 2), '—')
-check('子账号 无改—', mobileSpecValue('子账号', '无', 0), '—')
-check('子账号 2个不动', mobileSpecValue('子账号', '2 个', 2), '2 个')
-check('下载不动', mobileSpecValue('下载', '支持', 2), '支持')
+check('月流量 缺失不补', mobileSpecValue('月流量', '—', 2), '—')
+check('适用人数不动', mobileSpecValue('适用人数', '个人独享', 0), '个人独享')
+check('离线下载不动', mobileSpecValue('离线下载', '支持', 2), '支持')
 
 console.log(`\n${passed} passed`)

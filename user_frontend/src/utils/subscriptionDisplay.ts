@@ -30,10 +30,9 @@ export function usdToCnyText(
 }
 
 /**
- * 移动端卡片规格行（友站对照，桌面端对照表不动）：
- * - 流量行：有子账号（sub_account_limit > 0）的套餐补 " 共享"（家庭版）；
- *   流量缺失 "—" 时不补；
- * - 子账号行：compareRows 里声明 0 的套餐显示 "无"，移动端改为 "—"（友站同款）。
+ * 移动端卡片规格行（友站对照，2026-12-30 行口径改月流量/适用人数）：
+ * - 月流量行：有子账号（sub_account_limit > 0）的套餐补 " · 共享"
+ *   （家庭版，照友站「1.465 TB / 月 · 共享」形态）；缺失 "—" 时不补。
  */
 export function mobileSpecValue(
   label: string,
@@ -41,13 +40,12 @@ export function mobileSpecValue(
   subAccountLimit: number | null | undefined,
 ): string {
   if (
-    label === '流量' &&
+    label === '月流量' &&
     cell !== '—' &&
     subAccountLimit != null &&
     subAccountLimit > 0
   ) {
-    return `${cell} 共享`
+    return `${cell} · 共享`
   }
-  if (label === '子账号' && cell === '无') return '—'
   return cell
 }

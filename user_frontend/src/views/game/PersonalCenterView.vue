@@ -328,6 +328,7 @@
     <ServerLinesSheet
       :open="linesSheetOpen"
       :card="accountCard"
+      :expired="isExpired"
       :dark="themeResolved === 'dark'"
       @close="linesSheetOpen = false"
       @refresh="loadOverview"

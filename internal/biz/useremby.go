@@ -943,6 +943,26 @@ type cardLine struct {
 	exhausted bool
 }
 
+// lineCategoryMatches 判定一条线路的大类是否在套餐声明内。
+// line_category 权益可声明多个大类（逗号/顿号分隔，如
+// 「国际线路,国内直连」＝同一订阅两条线路都能用，2026-12-30
+// 国内移动直连公布后用户亲令）；单值声明与旧口径一致；
+// 声明为空（无有效订阅）不过滤。
+func lineCategoryMatches(declared, category string) bool {
+	declared = strings.TrimSpace(declared)
+	if declared == "" {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(declared, func(r rune) bool {
+		return r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
+	}) {
+		if strings.TrimSpace(part) == category {
+			return true
+		}
+	}
+	return false
+}
+
 // cardLines 对齐 line_quota.card_lines：ensure 线路 → 只取启用
 // → 按大类过滤 → 逐条组装（is_primary = 过滤后首条）。
 func (s *Server) cardLines(ctx context.Context, realm *realmFullRow, category string) ([]*cardLine, error) {
@@ -959,7 +979,7 @@ func (s *Server) cardLines(ctx context.Context, realm *realmFullRow, category st
 		if cat == "" {
 			cat = defaultLineCategory
 		}
-		if category != "" && cat != category {
+		if !lineCategoryMatches(category, cat) {
 			continue
 		}
 		total, err := s.lineUsageTotal(ctx, nil, line.ID)

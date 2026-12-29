@@ -22,11 +22,18 @@
         <span v-if="amountUnit !== '¥' && amountUnit !== '$'" class="tw-amount__yen">{{ amountUnit }}</span>
       </p>
       <p class="tw-note">请在新窗口完成付款，支付成功后余额会自动到账。</p>
-      <div class="tw-deadline"><Clock :size="12" /> 请在 10 分钟之内完成付款</div>
+      <div class="tw-deadline"><Clock :size="12" /> 请在 {{ remainText }} 内完成付款</div>
       <div class="tw-qr-card">
         <canvas ref="qrCanvas" class="tw-qr" aria-label="支付二维码" />
       </div>
-      <button type="button" class="tw-defer" @click="emit('close')">稍后处理</button>
+      <a
+        v-if="payUrl"
+        class="btn-primary tw-pay"
+        :href="payUrl"
+        target="_blank"
+        rel="noopener noreferrer"
+      >前往支付</a>
+      <button type="button" class="tw-defer" @click="emit('close')">关闭</button>
     </template>
 
     <!-- 到账成功态 -->
@@ -50,7 +57,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Check, CircleAlert, Clock, Landmark, X } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
@@ -65,7 +72,9 @@ const props = withDefaults(defineProps<{
   creditUsd: string
   /** 支付跳转地址：二维码内容，只含 pay_url，不含任何令牌或用户信息 */
   payUrl: string
-}>(), { amountUnit: '¥' })
+  /** 付款截止墙钟（ms epoch）：实时倒计时用；缺省按 10 分钟静态文案 */
+  deadlineMs?: number
+}>(), { amountUnit: '¥', deadlineMs: 0 })
 
 const emit = defineEmits<{
   close: []
@@ -73,6 +82,23 @@ const emit = defineEmits<{
 }>()
 
 const qrCanvas = ref<HTMLCanvasElement | null>(null)
+
+/** 实时倒计时 mm:ss（截止墙钟由 TopupSheet 下发，与轮询超时同口径） */
+const nowMs = ref(Date.now())
+let tickTimer: number | null = null
+const remainText = computed(() => {
+  if (!props.deadlineMs) return '10 分钟'
+  const remain = Math.max(0, Math.ceil((props.deadlineMs - nowMs.value) / 1000))
+  const mm = String(Math.floor(remain / 60)).padStart(2, '0')
+  const ss = String(remain % 60).padStart(2, '0')
+  return `${mm}:${ss}`
+})
+onMounted(() => {
+  tickTimer = window.setInterval(() => { nowMs.value = Date.now() }, 1000)
+})
+onUnmounted(() => {
+  if (tickTimer !== null) window.clearInterval(tickTimer)
+})
 
 const failTitle = computed(() =>
   props.failKind === 'expired' ? '订单已过期' : props.failKind === 'timeout' ? '还在等付款' : '支付失败')
@@ -208,6 +234,20 @@ html[data-theme='light'] .tw-bank--bad { background: #f1e4ed; color: #c0392b; }
   cursor: pointer;
 }
 html[data-theme='light'] .tw-defer { background: #ffffff; color: #111111; }
+.tw-pay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 50px;
+  margin-top: 16px;
+  border-radius: 25px;
+  font-size: 15.5px;
+  font-weight: 700;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+.tw-pay + .tw-defer { margin-top: 12px; }
 .tw-retry { width: 100%; height: 50px; margin-top: 20px; border-radius: 25px; font-size: 15.5px; font-weight: 700; }
 .tw-retry + .tw-defer { margin-top: 12px; }
 </style>
