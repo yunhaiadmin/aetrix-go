@@ -171,12 +171,12 @@ export function usePlayerSubtitles(deps: PlayerSubtitlesDeps) {
     () => phase.value === 'playing' && controlsVisible.value && !locked.value,
   )
 
-  /** 字幕组的下边距：默认贴画面底部 8%；控制条出现时抬到条顶上方 12px。
-   * 横屏手机画面矮（约 390px），固定 17% 会让字幕沉进控制条，必须按实测
-   * 控制条高度算（2026-12-14 横屏验收发现）。 */
+  /** 字幕组的下边距：默认贴画面底部 6%（2026-12-30 真机缩小字号后更贴底）；
+   * 控制条出现时抬到条顶上方 12px。横屏手机画面矮（约 390px），固定 17%
+   * 会让字幕沉进控制条，必须按实测控制条高度算（2026-12-14 横屏验收发现）。 */
   const subsStyle = computed<Record<string, string>>(() => {
     const stageH = stageHeight.value
-    let bottom = stageH * 0.08
+    let bottom = stageH * 0.06
     if (barOn.value && barHeight.value > 0) {
       const overlap = stageBottomRel.value - barTopRel.value
       if (overlap > 0) bottom = Math.max(bottom, overlap + 12)

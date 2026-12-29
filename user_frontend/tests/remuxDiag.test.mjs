@@ -111,6 +111,19 @@ check(
   })
   check('summary: sub-second elapsed in ms', quick.text.includes('耗时 842ms'), true)
   check('summary: start stage label', quick.text.includes('remux 起播失败'), true)
+  // P1-4：结构化字段含 itemId / mediaSourceId（给了才出现，空则不上报）
+  const withIds = summarizeRemuxFailure({
+    stage: 'start',
+    reason: '起播超时（60s）',
+    elapsedMs: 60000,
+    itemId: 'item-abc',
+    mediaSourceId: 'src-1',
+    userAgent: CHROME_WIN_UA,
+  })
+  check('summary ids: data carries itemId', withIds.data.itemId, 'item-abc')
+  check('summary ids: data carries mediaSourceId', withIds.data.mediaSourceId, 'src-1')
+  check('summary ids: text carries item/source', withIds.text.includes('item item-abc · 源 src-1'), true)
+  check('summary ids: empty ids omitted from data', Object.keys(quick.data).includes('itemId'), false)
   check('summary: missing reason → 未知原因', summarizeRemuxFailure({ stage: 'mid', reason: '', elapsedMs: 0 }).reason, '未知原因')
   check('summary: negative elapsed clamped', summarizeRemuxFailure({ stage: 'mid', reason: 'x', elapsedMs: -5 }).elapsedMs, 0)
 }
@@ -131,16 +144,27 @@ check('diag line: stall', remuxFailDiagLine('remux 播放停滞超过 15s', 'sta
   )
   check(
     'H1: fallback summary via summarizeRemuxFailure + structured console.warn',
-    /function noteRemuxFallback\(stage: RemuxFailStage, reason: string\): void \{[\s\S]{0,1200}summarizeRemuxFailure\(\{[\s\S]{0,500}console\.warn\(`\[remux\] \$\{summary\.text\}`, summary\.data\)/.test(wpv),
+    /function noteRemuxFallback\(\s*stage: RemuxFailStage,\s*reason: string,\s*source\?: EmbyMediaSource \| null,\s*\): void \{[\s\S]{0,1600}summarizeRemuxFailure\(\{[\s\S]{0,700}console\.warn\(`\[remux\] \$\{summary\.text\}`, summary\.data\)/.test(wpv),
     true,
   )
-  check('H1: start failure records stage start', /noteRemuxFallback\('start', reason\)/.test(wpv), true)
+  // P1-4：结构化诊断日志包含 item/mediaSource/reason/elapsedMs
+  check(
+    'P1-4: fallback log carries itemId + mediaSourceId',
+    /summarizeRemuxFailure\(\{[\s\S]{0,400}itemId: itemId\.value[\s\S]{0,200}mediaSourceId: source\?\.Id/.test(wpv),
+    true,
+  )
+  check('P1-4: start failure records stage start with source', /noteRemuxFallback\('start', reason, source\)/.test(wpv), true)
   check(
     'H1: mid/stall failure passes stage to onRemuxMidError',
     /async function onRemuxMidError\(\s*source: EmbyMediaSource,\s*message: string,\s*stage: RemuxFailStage = 'mid',/.test(wpv) &&
-      /noteRemuxFallback\(stage, message\)/.test(wpv),
+      /noteRemuxFallback\(stage, message, source\)/.test(wpv),
     true,
   )
+  // P1-4：4K/高码率场景提示 + 音频转码动态放宽（mseRemuxPlayer）
+  check('P1-4: startRemux passes mediaHint', /mediaHint: remuxMediaHintOf\(source\)/.test(wpv), true)
+  const remuxSrc = readFileSync(new URL('../src/utils/mseRemuxPlayer.ts', import.meta.url), 'utf8')
+  check('P1-4: dynamic widen hook exists', /function widenStartTimeout\(/.test(remuxSrc), true)
+  check('P1-4: audio wasm pre-detection before decideRemuxAudio', /const audioNeedsWasm =[\s\S]{0,1500}decideRemuxAudio/.test(remuxSrc), true)
   check(
     'H1: fail reason kept for same failed source when fallback re-enters playSource',
     /if \(remuxFailedFor\.value !== source\.Id\) remuxFailReason\.value = ''/.test(wpv),

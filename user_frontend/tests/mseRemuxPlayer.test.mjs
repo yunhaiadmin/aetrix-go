@@ -16,6 +16,9 @@ const {
   evictRangeFor,
   outputVideoTracksCopied,
   loadMediabunny,
+  REMUX_START_TIMEOUT_MS,
+  REMUX_START_TIMEOUT_SLOW_MS,
+  resolveRemuxStartTimeoutMs,
 } = await import('../src/utils/mseRemuxPlayer.ts')
 
 let passed = 0
@@ -31,6 +34,48 @@ function ranges(list) {
     start: (i) => list[i][0],
     end: (i) => list[i][1],
   }
+}
+
+// 0) P1-4 起播超时按场景放宽：普通直通 30s；WASM 音频转码 / 4K / 高码率 → 60s
+{
+  check('start timeout: base 30s', REMUX_START_TIMEOUT_MS, 30000)
+  check('start timeout: slow 60s', REMUX_START_TIMEOUT_SLOW_MS, 60000)
+  check('timeout: empty scenario keeps 30s', resolveRemuxStartTimeoutMs(), 30000)
+  check(
+    'timeout: 1080p low bitrate direct stream keeps 30s',
+    resolveRemuxStartTimeoutMs({ width: 1920, height: 1080, bitrate: 8_000_000 }),
+    30000,
+  )
+  check(
+    'timeout: 4K height widens to 60s',
+    resolveRemuxStartTimeoutMs({ width: 3840, height: 2160, bitrate: 15_000_000 }),
+    60000,
+  )
+  check(
+    'timeout: 4K scope 3840x1600 (long edge) widens to 60s',
+    resolveRemuxStartTimeoutMs({ width: 3840, height: 1600, bitrate: 15_000_000 }),
+    60000,
+  )
+  check(
+    'timeout: high bitrate 1080p (>=20Mbps) widens to 60s',
+    resolveRemuxStartTimeoutMs({ width: 1920, height: 1080, bitrate: 20_000_000 }),
+    60000,
+  )
+  check(
+    'timeout: just under 20Mbps stays 30s',
+    resolveRemuxStartTimeoutMs({ width: 1920, height: 1080, bitrate: 19_999_999 }),
+    30000,
+  )
+  check(
+    'timeout: WASM audio transcode widens even 1080p low bitrate',
+    resolveRemuxStartTimeoutMs({ audioTranscode: true, width: 1920, height: 1080, bitrate: 5_000_000 }),
+    60000,
+  )
+  check(
+    'timeout: missing dims (null) stay 30s',
+    resolveRemuxStartTimeoutMs({ width: null, height: null, bitrate: null }),
+    30000,
+  )
 }
 
 // 1) fMP4 MSE mime 拼装

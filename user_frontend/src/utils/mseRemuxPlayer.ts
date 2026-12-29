@@ -21,7 +21,11 @@
  *   - 任何网络/解封装/SourceBuffer 失败都抛明确原因：起播阶段 reject 由调用方路由
  *     回落 libmedia，播起来后经 hooks.onError 由调用方无缝回落。
  */
-import { buildRemuxMime, withRemuxMarker } from './remuxSupport'
+import {
+  buildRemuxMime,
+  remuxAudioWasmExtension,
+  withRemuxMarker,
+} from './remuxSupport'
 import {
   decideRemuxAudio,
   loadAudioWasmDecoder,
@@ -32,6 +36,19 @@ import {
 export { buildRemuxMime }
 
 export const REMUX_START_TIMEOUT_MS = 30000
+/**
+ * P1-4：慢起播场景的放宽值。4K 高码率源 + 音频需要 WASM 解码转码
+ * （DTS / TrueHD / AC-3 / E-AC-3，先探测编码器、再动态下载 0.7–1.65 MB 的
+ * WASM 分片、初始化 Conversion、再等首块 fMP4 写进 SourceBuffer）时，
+ * 30s 过紧会把本来能播的片源误判超时回落 libmedia；命中慢场景放宽到 60s，
+ * 普通直通（1080p 及以下、音频原生拷贝）仍保持 30s。
+ */
+export const REMUX_START_TIMEOUT_SLOW_MS = 60000
+/** 4K 判定（显示尺寸）：长边 ≥ 3840 或高 ≥ 2160（宽银幕 3840×1600 也算 4K） */
+export const REMUX_4K_LONG_EDGE_PX = 3840
+export const REMUX_4K_HEIGHT_PX = 2160
+/** 高码率判定（bps）：≥ 20 Mbps（4K WEB-DL/REMUX 常见 25–80 Mbps）按慢源处理 */
+export const REMUX_SLOW_BITRATE_BPS = 20000000
 export const REMUX_SEEK_TIMEOUT_MS = 15000
 export const REMUX_SOURCE_OPEN_TIMEOUT_MS = 10000
 /** 缓冲超前上限（秒）：超过即背压暂停读取，既防内存膨胀，也收敛上游 Range 请求 */
@@ -43,6 +60,35 @@ const REMUX_QUOTA_MAX_RETRIES = 3
 /** 配额不足腾挪时的安全窗口（秒）：当前播放点前 2 秒、后 10 秒内的缓冲绝不动 */
 export const REMUX_EVICT_KEEP_BEHIND_S = 2
 export const REMUX_EVICT_KEEP_AHEAD_S = 10
+
+export interface RemuxStartScenario {
+  /** 音频轨需 WASM 解码后转码（DTS/TrueHD/AC-3/E-AC-3 且平台 MSE 解不了） */
+  audioTranscode?: boolean
+  width?: number | null
+  height?: number | null
+  bitrate?: number | null
+}
+
+/**
+ * 起播超时按场景取值（纯函数，单测直接引用）：
+ *   - 普通直通（无 WASM 音频转码、非 4K、非高码率）→ 30s；
+ *   - 音频需 WASM 转码 / 4K / 高码率（≥ 20 Mbps）→ 60s。
+ * 其它情况只要命中任一条慢场景就放宽，不叠加（不会超过 60s）。
+ */
+export function resolveRemuxStartTimeoutMs(scenario: RemuxStartScenario = {}): number {
+  if (scenario.audioTranscode) return REMUX_START_TIMEOUT_SLOW_MS
+  const w = Math.max(0, Number(scenario.width) || 0)
+  const h = Math.max(0, Number(scenario.height) || 0)
+  const bitrate = Math.max(0, Number(scenario.bitrate) || 0)
+  if (
+    Math.max(w, h) >= REMUX_4K_LONG_EDGE_PX ||
+    h >= REMUX_4K_HEIGHT_PX ||
+    bitrate >= REMUX_SLOW_BITRATE_BPS
+  ) {
+    return REMUX_START_TIMEOUT_SLOW_MS
+  }
+  return REMUX_START_TIMEOUT_MS
+}
 
 export interface MseRemuxHooks {
   /** 播起来之后的中途失败（起播失败走 createMseRemuxPlayer reject）：回调后实例已销毁 */
@@ -74,7 +120,14 @@ export interface CreateMseRemuxOptions {
   hooks?: MseRemuxHooks
   /** 外部取消（切源/切集/卸载）：销毁并让起播 promise 尽快 reject */
   signal?: AbortSignal
+  /** 显式指定起播超时（毫秒）：给了就固定用它，不再按场景自动放宽 */
   startTimeoutMs?: number
+  /**
+   * 调用方已从 PlaybackInfo / 媒体源知道的视频规格（宽高/总码率）：
+   * 开跑前就能判定 4K 高码率并直接按 60s 起表；音轨是否需 WASM 转码
+   * 要等管线里拿到真实轨信息后再动态放宽（见 widenStartTimeout）。
+   */
+  mediaHint?: { width?: number | null; height?: number | null; bitrate?: number | null }
   seekTimeoutMs?: number
 }
 
@@ -288,8 +341,22 @@ export function createMseRemuxPlayer(
 ): Promise<MseRemuxHandle> {
   const { video, hooks = {} } = options
   const url = withRemuxMarker(options.url)
-  const startTimeoutMs = options.startTimeoutMs ?? REMUX_START_TIMEOUT_MS
+  const explicitStartTimeoutMs =
+    typeof options.startTimeoutMs === 'number' &&
+    Number.isFinite(options.startTimeoutMs) &&
+    options.startTimeoutMs > 0
+      ? options.startTimeoutMs
+      : null
+  const hintScenario: RemuxStartScenario = {
+    width: options.mediaHint?.width,
+    height: options.mediaHint?.height,
+    bitrate: options.mediaHint?.bitrate,
+  }
+  let startTimeoutMs =
+    explicitStartTimeoutMs ?? resolveRemuxStartTimeoutMs(hintScenario)
   const seekTimeoutMs = options.seekTimeoutMs ?? REMUX_SEEK_TIMEOUT_MS
+  /** 本次起播尝试的起点：动态放宽时按「已耗时 + 总预算」重排截止时间 */
+  const attemptStartedAt = Date.now()
   let durationTotal = Math.max(0, Number(options.durationHint) || 0)
   const initialStart = Math.max(0, Number(options.startSeconds) || 0)
   let trimStart = initialStart
@@ -321,6 +388,36 @@ export function createMseRemuxPlayer(
         clearTimeout(startTimer)
         startTimer = null
       }
+    }
+
+    function armStartTimer(ms: number): void {
+      clearStartTimer()
+      startTimer = setTimeout(() => {
+        if (!startSettled) {
+          const sec = Math.max(1, Math.round(startTimeoutMs / 1000))
+          void fail(generation, new Error(`起播超时（${sec}s）`))
+        }
+      }, Math.max(0, Math.ceil(ms)))
+    }
+
+    /**
+     * P1-4：拿到真实轨信息后按场景放宽起播超时（只放宽不收窄）：
+     * 普通直通保持 30s；命中 WASM 音频转码 / 4K / 高码率时把总预算提到 60s，
+     * 截止时间仍从本次尝试起点算（已耗时计入，避免「已等 25s 再给 60s」翻倍）。
+     * 调用方显式给了 startTimeoutMs 时不动。
+     */
+    function widenStartTimeout(scenario: RemuxStartScenario): void {
+      if (startSettled || destroyed || explicitStartTimeoutMs !== null) return
+      const next = resolveRemuxStartTimeoutMs(scenario)
+      if (next <= startTimeoutMs) return
+      startTimeoutMs = next
+      const remaining = startTimeoutMs - (Date.now() - attemptStartedAt)
+      if (remaining <= 0) {
+        const sec = Math.max(1, Math.round(startTimeoutMs / 1000))
+        void fail(generation, new Error(`起播超时（${sec}s）`))
+        return
+      }
+      armStartTimer(remaining)
     }
 
     function clearSeekTimer(): void {
@@ -541,6 +638,39 @@ export function createMseRemuxPlayer(
             }
           : null
 
+      // P1-4：在真正进音频决策（可能动态下载 WASM 分片）与首块封装之前，
+      // 先按已探测到的轨道信息放宽起播超时：
+      //   - 音频编码属于 ac3/eac3/dts/truehd 且 MSE 原生解不了（要 WASM 转码）；
+      //   - 视频显示尺寸 4K 或总码率高（mediaHint，或直接问视频轨）。
+      if (!forSeek && !startSettled) {
+        const rawAudioMime = aCodec !== null ? buildRemuxMime(vCodec, aCodec) : null
+        const audioNeedsWasm =
+          rawAudioMime !== null &&
+          !(mseSupports ? mseSupports(rawAudioMime) : true) &&
+          !!remuxAudioWasmExtension(aCodecName)
+        let probedWidth: number | null = null
+        let probedHeight: number | null = null
+        try {
+          if (typeof vTrack.getDisplayHeight === 'function') {
+            const h = Number(await vTrack.getDisplayHeight())
+            if (Number.isFinite(h) && h > 0) probedHeight = h
+          }
+          if (typeof vTrack.getDisplayWidth === 'function') {
+            const wv = Number(await vTrack.getDisplayWidth())
+            if (Number.isFinite(wv) && wv > 0) probedWidth = wv
+          }
+        } catch {
+          /* 轨道尺寸探测失败不阻塞：退回调用方给的 mediaHint */
+        }
+        bailIfStale()
+        widenStartTimeout({
+          audioTranscode: audioNeedsWasm,
+          width: probedWidth ?? hintScenario.width,
+          height: probedHeight ?? hintScenario.height,
+          bitrate: hintScenario.bitrate,
+        })
+      }
+
       // Phase 2 音频决策（纯逻辑在 audioWasmDecoders.decideRemuxAudio）：
       // 原生可解 → 拷贝（不加载任何扩展）；仅当 MSE 解不了 ac3/eac3/dts/truehd 时，
       // 才在这里按需动态 import 对应官方 WASM 解码扩展并选 AAC/Opus 转码目标。
@@ -559,6 +689,13 @@ export function createMseRemuxPlayer(
         loadDecoder: loadAudioWasmDecoder,
       })
       bailIfStale()
+      // 兜底：决策结果确实是转码（比如上面预判没命中）时再放宽一次（幂等，只放宽）
+      if (!forSeek && audioDecision.transcode) {
+        widenStartTimeout({
+          ...hintScenario,
+          audioTranscode: true,
+        })
+      }
       const mime = audioDecision.mime
 
       if (!(durationTotal > 0)) {
@@ -901,9 +1038,7 @@ export function createMseRemuxPlayer(
     video.addEventListener('error', onVideoError)
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
-    startTimer = setTimeout(() => {
-      if (!startSettled) void fail(generation, new Error('起播超时'))
-    }, startTimeoutMs)
+    armStartTimer(startTimeoutMs)
 
     if (options.signal?.aborted) {
       onAbort()

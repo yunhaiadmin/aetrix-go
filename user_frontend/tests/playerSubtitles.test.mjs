@@ -242,19 +242,38 @@ function reset() {
   check('soft→native: reloaded', t.r.sub1Text.value, '主字幕一')
 }
 
-// 7) subsStyle：默认贴画面底 8%；控制条出现时抬到条顶上方 12px
+// 7) subsStyle：默认贴画面底 6%；控制条出现时抬到条顶上方 12px
 {
   reset()
   const t = make({ stageHeight: 500, barHeight: 0 })
-  check('style: default 8% of stage', t.r.subsStyle.value, { bottom: '40px' })
+  check('style: default 6% of stage', t.r.subsStyle.value, { bottom: '30px' })
   t.deps.controlsVisible.value = true
   t.deps.barHeight.value = 95
   check('style: lifted above bar (overlap 95 + 12)', t.r.subsStyle.value, { bottom: '107px' })
   t.deps.locked.value = true
-  check('style: locked → bar hidden, back to 8%', t.r.subsStyle.value, { bottom: '40px' })
+  check('style: locked → bar hidden, back to 6%', t.r.subsStyle.value, { bottom: '30px' })
   t.deps.locked.value = false
   t.deps.phase.value = 'preparing'
-  check('style: not playing → back to 8%', t.r.subsStyle.value, { bottom: '40px' })
+  check('style: not playing → back to 6%', t.r.subsStyle.value, { bottom: '30px' })
+}
+
+// 7b) 2026-12-30 真机「字幕太大了」：字号四档都按舞台高度 cqh 算（竖屏 219px ~ 13px）
+//     且无矩底底框（纯文字阴影）；四档都不能再只有 vh 写法（一选档打回大字号）
+{
+  const { readFileSync } = await import('node:fs')
+  const view = readFileSync(new URL('../src/views/WebPlayerView.vue', import.meta.url), 'utf8')
+  const cssBlock = view.slice(view.indexOf('.wp-sub1,\n.wp-sub2 {'), view.indexOf('.wp-soft .ASS-dialogue'))
+  check('sub css: base uses cqh clamp 13px', /\.wp-sub1,\s*\.wp-sub2 \{[\s\S]*?font-size: clamp\(13px, 5\.2cqh, 32px\);/.test(cssBlock), true)
+  check('sub css: no heavy box background', /background: transparent;/.test(cssBlock) && !/background: rgba\(0, 0, 0, 0\.55\)/.test(cssBlock), true)
+  check('sub css: tightened line-height 1.25', /line-height: 1\.25;/.test(cssBlock), true)
+  check('sub css: light text-shadow kept', /text-shadow:\s*\n?\s*0 1px 2px rgba\(0, 0, 0, 0\.95\)/.test(cssBlock), true)
+  const tiers = ['small .wp-sub1', 'small .wp-sub2', 'medium .wp-sub1', 'medium .wp-sub2', 'large .wp-sub1', 'large .wp-sub2']
+  for (const tier of tiers) {
+    const re = new RegExp(`\\.wp-cue-${tier.replace('.', '\\.')} \\{[\\s\\S]*?cqh[\\s\\S]*?\\}`)
+    check(`sub css: tier ${tier} has cqh size`, re.test(cssBlock), true)
+  }
+  check('sub css: subs layer closer to stage bottom (6%)', /\.wp-subs \{[\s\S]*?bottom: 6%;/.test(view), true)
+  check('sub css: portrait 390 fallback uses min(vh, vw)', /font-size: clamp\(12px, min\(4\.5vh, 3\.6vw\), 32px\);/.test(cssBlock), true)
 }
 
 console.log(`\nplayerSubtitles: ${passed} passed`)
