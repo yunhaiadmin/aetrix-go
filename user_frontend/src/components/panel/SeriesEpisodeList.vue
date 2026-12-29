@@ -228,6 +228,13 @@ const props = defineProps<{
   tmdbId: string | null
 }>()
 
+/** 已看状态变更（#9 双向同步）：逐集标记/移除、整季移除成功后通知父页。
+ *  delta = 已看集数净变化：+1 多一集已看、−1 少一集已看（只清进度未变已看时为 0）。
+ *  父页据此更新 UnplayedItemCount、主钮三态与 canRemoveRecord。 */
+const emit = defineEmits<{
+  (e: 'watched-change', payload: { delta: number; reason: 'toggle' | 'remove-episode' | 'remove-season' }): void
+}>()
+
 const toast = useToast()
 
 interface EpRow {
@@ -332,6 +339,8 @@ async function togglePlayed(row: EpRow) {
     await embyProtocol.setPlayed(row.item.Id, next)
     row.played = next
     if (row.item.UserData) row.item.UserData = { ...row.item.UserData, Played: next }
+    // #9：成功后才通知父页（失败不改计数）
+    emit('watched-change', { delta: next ? 1 : -1, reason: 'toggle' })
   } catch {
     /* 标记失败不打断浏览；状态保持原样 */
   } finally {
@@ -353,12 +362,15 @@ async function confirmRemoveEpisode() {
   epRemoveBusy.value = true
   try {
     await embyProtocol.setPlayed(row.item.Id, false)
+    const wasPlayed = !!row.played
     row.played = false
     if (row.item.UserData) {
       row.item.UserData = { ...row.item.UserData, Played: false, PlaybackPositionTicks: 0 }
     }
     epRemoveRow.value = null
     toast.success('观看记录已移除')
+    // #9：移除的是已看集才算已看集数 −1（只清进度仍是 0）
+    emit('watched-change', { delta: wasPlayed ? -1 : 0, reason: 'remove-episode' })
   } catch {
     toast.error('移除失败，请稍后再试')
   } finally {
@@ -397,10 +409,14 @@ async function confirmRemoveSeason() {
       rows.map((r) => embyProtocol.setPlayed(r.item!.Id, false)),
     )
     let failed = 0
+    let delta = 0
+    let succeeded = 0
     results.forEach((res, i) => {
       if (res.status === 'fulfilled') {
         const row = rows[i]
+        if (row.played) delta -= 1
         row.played = false
+        succeeded += 1
         if (row.item?.UserData) {
           row.item.UserData = { ...row.item.UserData, Played: false, PlaybackPositionTicks: 0 }
         }
@@ -411,6 +427,8 @@ async function confirmRemoveSeason() {
     seasonRemoveSec.value = null
     if (failed) toast.error(`有 ${failed} 集没移除成功，请稍后再试`)
     else toast.success('本季观看记录已移除')
+    // #9：按真正成功的集算净变化（原本已看的才算少一集已看；失败的不计入）
+    if (succeeded > 0) emit('watched-change', { delta, reason: 'remove-season' })
   } finally {
     seasonRemoveBusy.value = false
   }
@@ -620,6 +638,16 @@ async function doFill(): Promise<void> {
     fillBusy.value = false
   }
 }
+
+/** 反向同步（#9）：父页「移除观看记录」成功后后端已级联清空全部集记录，
+ *  这里把本地每行已看标记与断点一并复位（含「移除整季」钮的显隐），
+ *  不必等重新拉取季集。 */
+function resetWatched() {
+  for (const ep of episodes.value) {
+    if (ep.UserData) ep.UserData = { ...ep.UserData, Played: false, PlaybackPositionTicks: 0 }
+  }
+}
+defineExpose({ resetWatched })
 
 onMounted(() => {
   void loadAll()
@@ -986,9 +1014,10 @@ watch(
 /* 手机列表形态（批 C 参考站纯文字行）：集号为灰色大号纯文本
    （无圆圈底）、标题 20 粗、元数据行、每行「标记已观看」文字钮 */
 @media (max-width: 767px) {
-  /* 吸顶时叠在详情页播放行（top 8 + 高约 68）之下 */
+  /* 吸顶时叠在详情页播放行之下（#5：播放行 top = safe + 68、高 51，
+     底边 = safe + 119）→ 本条贴 safe + 126 */
   .ep-strip {
-    top: 80px;
+    top: calc(env(safe-area-inset-top, 0px) + 126px);
   }
   .ep-bignum {
     width: auto;
@@ -1001,6 +1030,8 @@ watch(
     padding: 13px 2px;
     /* 手机估高：上下 13＋集号 52＋底边线 1 */
     contain-intrinsic-size: auto 79px;
+    /* 跳转定位时让开吸顶播放行（底 safe + 119）＋集数条（50） */
+    scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 186px);
   }
 }
 </style>

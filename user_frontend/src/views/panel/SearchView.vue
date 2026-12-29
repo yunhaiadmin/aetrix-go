@@ -75,6 +75,11 @@ async function load(reset = true) {
   if (reset) {
     loading.value = true
     error.value = ''
+    /* #10：换词/换筛选先清旧结果与旧计数——弱网下新标题不配旧结果，
+       也不先闪一帧旧总数；分页「加载更多」（reset=false）不清，不闪烁 */
+    items.value = []
+    total.value = 0
+    hasMore.value = false
   } else {
     loadingMore.value = true
   }
@@ -221,7 +226,7 @@ watch([term, filter], () => void load(), { immediate: true })
             @click="filter = f.key"
           >{{ f.label }}</button>
         </div>
-        <p class="sv-count">共找到 {{ total }} 条结果</p>
+        <p class="sv-count">{{ loading ? '正在搜索…' : `共找到 ${total} 条结果` }}</p>
 
         <!-- 加载中不渲染占位（骨架已删，2026-11-18），空态须等加载落定才出 -->
         <div v-if="error" class="sv-note">
@@ -265,7 +270,7 @@ watch([term, filter], () => void load(), { immediate: true })
               </span>
             </RouterLink>
           </div>
-          <div class="sv-more">
+          <div v-if="!loading" class="sv-more">
             <button
               v-if="hasMore"
               type="button"
