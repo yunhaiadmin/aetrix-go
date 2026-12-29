@@ -117,7 +117,7 @@ func TestServePersonImageProxiesWhenNotLanded(t *testing.T) {
 	pool := personImagePool(t)
 	called := false
 	s := personImageServer(t, pool, stubOK(jpegBytes(t, 200, 200), &called))
-	resp, herr := s.servePersonImage(context.Background(), "未落盘演员", dimPtr(96), nil, "jpg")
+	resp, herr := s.servePersonImage(context.Background(), "未落盘演员", dimPtr(96), nil, "jpg", imagePolicy(false, true))
 	if herr != nil {
 		t.Fatalf("servePersonImage: %v（未落盘人物图不许直接 404）", herr)
 	}
@@ -147,7 +147,7 @@ func TestServePersonImageRemoteDead404(t *testing.T) {
 		}, nil
 	})
 	s := personImageServer(t, pool, rt)
-	_, herr := s.servePersonImage(context.Background(), "远端已死演员", dimPtr(96), nil, "jpg")
+	_, herr := s.servePersonImage(context.Background(), "远端已死演员", dimPtr(96), nil, "jpg", imagePolicy(false, true))
 	if herr == nil || herr.Status != 404 {
 		t.Fatalf("herr = %v, want 404", herr)
 	}
@@ -159,7 +159,7 @@ func TestServePersonImageNoImage404(t *testing.T) {
 	called := false
 	s := personImageServer(t, pool, stubOK(jpegBytes(t, 10, 10), &called))
 	for _, name := range []string{"无图演员", "不存在的人"} {
-		if _, herr := s.servePersonImage(context.Background(), name, dimPtr(96), nil, "jpg"); herr == nil || herr.Status != 404 {
+		if _, herr := s.servePersonImage(context.Background(), name, dimPtr(96), nil, "jpg", imagePolicy(false, true)); herr == nil || herr.Status != 404 {
 			t.Errorf("%s: herr = %v, want 404", name, herr)
 		}
 	}
@@ -181,7 +181,7 @@ func TestServePersonImageLandedServedFromDisk(t *testing.T) {
 	if err := os.WriteFile(local, jpegBytes(t, 200, 200), 0o644); err != nil {
 		t.Fatalf("write landed file: %v", err)
 	}
-	resp, herr := s.servePersonImage(context.Background(), "已落盘演员", dimPtr(96), nil, "jpg")
+	resp, herr := s.servePersonImage(context.Background(), "已落盘演员", dimPtr(96), nil, "jpg", imagePolicy(false, true))
 	if herr != nil {
 		t.Fatalf("servePersonImage: %v", herr)
 	}
