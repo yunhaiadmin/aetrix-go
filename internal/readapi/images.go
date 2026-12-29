@@ -36,6 +36,42 @@ type imgResp struct {
 	filePath     string
 }
 
+// 图片缓存头。
+//   - 公开媒体（匿名访客本就能通过 anonImageGate 取到的公开库条目图）
+//     用 public，允许 Cloudflare 等共享缓存按 URL 缓存（2026-12-29
+//     图片加载慢治本：此前一律 private，CF 恒 DYNAMIC 全部回源香港）；
+//   - 受限库图片 / 必须登录才能取的人物图、厂牌 Logo 仍用 private，
+//     只进浏览器私有缓存，绝不进共享缓存（URL 里可能带 api_key 凭据，
+//     私有库海报不能被 CDN 串给别人）。
+const (
+	imgCacheControlPublic  = "public, max-age=86400"
+	imgCacheControlPrivate = "private, max-age=86400"
+)
+
+// imgPolicy 是单次图片响应的缓存策略：cacheControl 决定能否进共享
+// 缓存；vary 仅在请求没带非空 format 参数时为 "Accept"——此时输出
+// 随 Accept 在 webp/jpg 间协商，必须声明 Vary: Accept 防 CDN 串格式；
+// 显式带了 format（webp/jpg 等）时输出与 Accept 无关，不发 Vary，
+// 让 CDN 可以放心缓存。
+type imgPolicy struct {
+	cacheControl string
+	vary         string
+}
+
+// imagePolicy 组装缓存策略：public=公开媒体可共享缓存，formatPinned=
+// 请求显式带非空 format 参数（输出格式已钉死）。
+func imagePolicy(public, formatPinned bool) imgPolicy {
+	cc := imgCacheControlPrivate
+	if public {
+		cc = imgCacheControlPublic
+	}
+	vary := ""
+	if !formatPinned {
+		vary = "Accept"
+	}
+	return imgPolicy{cacheControl: cc, vary: vary}
+}
+
 func notModified(r *http.Request, resp *imgResp) bool {
 	if resp.etag != "" {
 		if inm := r.Header.Get("If-None-Match"); inm != "" {
@@ -77,6 +113,9 @@ func (s *Server) emitImage(w http.ResponseWriter, r *http.Request, resp *imgResp
 		}
 		if resp.contentType != "" {
 			h.Set("Content-Type", resp.contentType)
+		}
+		if resp.vary != "" {
+			h.Set("Vary", resp.vary)
 		}
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -130,7 +169,7 @@ func fileValidators(st os.FileInfo) (etag, lastModified string) {
 }
 
 // serveImage 对齐 streaming.serve_image（FileResponse 路径）。
-func (s *Server) serveImage(path string) (*imgResp, *httpError) {
+func (s *Server) serveImage(path string, pol imgPolicy) (*imgResp, *httpError) {
 	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, errNotFound("Image not found")
@@ -147,13 +186,13 @@ func (s *Server) serveImage(path string) (*imgResp, *httpError) {
 	etag, lm := fileValidators(st)
 	return &imgResp{
 		status: 200, contentType: mediaType, etag: etag, lastModified: lm,
-		cacheControl: "private, max-age=86400", acceptRanges: true,
+		cacheControl: pol.cacheControl, vary: pol.vary, acceptRanges: true,
 		filePath: path,
 	}, nil
 }
 
 // serveThumbnail 对齐 image_store.serve_thumbnail（内存缓存 + 校验头）。
-func (s *Server) serveThumbnail(path string) (*imgResp, *httpError) {
+func (s *Server) serveThumbnail(path string, pol imgPolicy) (*imgResp, *httpError) {
 	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, errNotFound("Image not found")
@@ -167,7 +206,7 @@ func (s *Server) serveThumbnail(path string) (*imgResp, *httpError) {
 	if data := s.thumbCache.get(name); data != nil {
 		return &imgResp{
 			status: 200, contentType: mediaType, etag: etag, lastModified: lm,
-			cacheControl: "private, max-age=86400", vary: "Accept", body: data,
+			cacheControl: pol.cacheControl, vary: pol.vary, body: data,
 		}, nil
 	}
 	data, err := os.ReadFile(path)
@@ -177,12 +216,12 @@ func (s *Server) serveThumbnail(path string) (*imgResp, *httpError) {
 	s.thumbCache.put(name, data)
 	return &imgResp{
 		status: 200, contentType: mediaType, etag: etag, lastModified: lm,
-		cacheControl: "private, max-age=86400", vary: "Accept", body: data,
+		cacheControl: pol.cacheControl, vary: pol.vary, body: data,
 	}, nil
 }
 
 // serveSized 对齐 _serve_sized。
-func (s *Server) serveSized(src string, ew, eh *int, format string) (*imgResp, *httpError) {
+func (s *Server) serveSized(src string, ew, eh *int, format string, pol imgPolicy) (*imgResp, *httpError) {
 	sized := src
 	if ew != nil || eh != nil {
 		if st, err := os.Stat(src); err == nil && st.Mode().IsRegular() {
@@ -192,11 +231,11 @@ func (s *Server) serveSized(src string, ew, eh *int, format string) (*imgResp, *
 		}
 	}
 	if isThumbVariant(sized) {
-		return s.serveThumbnail(sized)
+		return s.serveThumbnail(sized, pol)
 	}
 	// 对齐 _serve_sized：变体名不是内容摘要名（is_thumb_variant 为
 	// 假）时回退发原图 src，而不是变体文件本身。
-	return s.serveImage(src)
+	return s.serveImage(src, pol)
 }
 
 // ---- 图片源链（api._image_chain / _first_image） ----
@@ -295,14 +334,16 @@ func (s *Server) anonImageGate(ctx context.Context, r *http.Request, item *Item,
 
 // ---- 人物图（_serve_person_image） ----
 
-func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int, format string) (*imgResp, *httpError) {
+// servePersonImage 下发人物图。人物图路由要求登录（get_emby_user），
+// 不属于匿名可取的公开媒体，pol.cacheControl 恒为 private。
+func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int, format string, pol imgPolicy) (*imgResp, *httpError) {
 	image, err := s.store.personImageByName(ctx, name)
 	if err != nil || image == "" || !(strings.HasPrefix(image, "http://") || strings.HasPrefix(image, "https://")) {
 		return nil, errNotFound("Image not found")
 	}
 	if local := s.landedPath(&image); local != "" {
 		if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() {
-			return s.serveSized(local, ew, eh, format)
+			return s.serveSized(local, ew, eh, format, pol)
 		}
 	}
 	// Go 只读偏差与条目图同口径（规格 §16）：人物图没有任何落盘
@@ -324,7 +365,7 @@ func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int,
 	}
 	return &imgResp{
 		status: 200, contentType: contentType,
-		cacheControl: "private, max-age=86400", body: body,
+		cacheControl: pol.cacheControl, vary: pol.vary, body: body,
 	}, nil
 }
 
@@ -336,10 +377,14 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 	imageType := params["type"]
 	ew := s.pickDim(qget(r, "maxWidth"), qget(r, "w"))
 	eh := s.pickDim(qget(r, "maxHeight"), qget(r, "h"))
+	formatParam := qget(r, "format")
 	imgFmt := "jpg"
-	if wantsWebp(qget(r, "format"), r.Header.Get("Accept")) {
+	if wantsWebp(formatParam, r.Header.Get("Accept")) {
 		imgFmt = "webp"
 	}
+	// format 非空时 wantsWebp 只看 format 字面、不再看 Accept，输出
+	// 格式已钉死；只有没传 format 时响应才随 Accept 变化（需要 Vary）。
+	formatPinned := formatParam != ""
 	anon := user == nil
 	if anon {
 		switch imageType {
@@ -372,6 +417,9 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 					return nil, &httpError{Status: 403, Detail: "Library not accessible"}
 				}
 			}
+			// 公开库封面对任何匿名访客都本可取到（anonImageGate 口径），
+			// 可进共享缓存；受限库保持 private。
+			libPol := imagePolicy(s.libraryPubliclyVisible(ctx, &lib.ID), formatPinned)
 			if lib.CoverPath != nil && *lib.CoverPath != "" {
 				coverAbs := *lib.CoverPath
 				if !filepath.IsAbs(coverAbs) {
@@ -379,7 +427,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 				}
 				coverAbs = filepath.Clean(coverAbs)
 				if st, err := os.Stat(coverAbs); err == nil && st.Mode().IsRegular() {
-					return s.serveSized(coverAbs, ew, eh, imgFmt)
+					return s.serveSized(coverAbs, ew, eh, imgFmt, libPol)
 				}
 				return nil, errNotFound("Image not found")
 			}
@@ -391,7 +439,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 						return nil, errNotFound("Item not found")
 					}
 				} else if derived.source == "svg" {
-					return svgResp(), nil
+					return svgResp(libPol.cacheControl), nil
 				}
 			}
 			if lib.Kind == "dynamic" {
@@ -402,7 +450,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 						return nil, errNotFound("Item not found")
 					}
 				} else if derived.source == "svg" {
-					return svgResp(), nil
+					return svgResp(libPol.cacheControl), nil
 				}
 			}
 		}
@@ -420,7 +468,8 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 					if anon {
 						return nil, &httpError{Status: 401, Detail: "Invalid access token"}
 					}
-					return s.servePersonImage(ctx, strVal(person.Name), ew, eh, imgFmt)
+					return s.servePersonImage(ctx, strVal(person.Name), ew, eh, imgFmt,
+						imagePolicy(false, formatPinned))
 				}
 			}
 		}
@@ -448,9 +497,11 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 		if perr != nil || status >= 400 {
 			return nil, errNotFound("Image not found")
 		}
+		// 厂牌 Logo 匿名 fail-closed（必须登录），不进共享缓存。
+		logoPol := imagePolicy(false, formatPinned)
 		return &imgResp{
 			status: 200, contentType: contentType,
-			cacheControl: "private, max-age=86400", body: body,
+			cacheControl: logoPol.cacheControl, vary: logoPol.vary, body: body,
 		}, nil
 	}
 	// —— 合成 facet 项（Genre/Studio）派生封面：借图条目落回
@@ -482,6 +533,10 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 	default:
 		return nil, errNotFound("Image not found")
 	}
+	// 公开库条目图 = 匿名访客本就能经 anonImageGate 取到的公开媒体 →
+	// 允许共享缓存；受限库条目图保持 private（URL 含 api_key，不能
+	// 让 CDN 缓存后串给别人）。
+	pol := imagePolicy(s.libraryPubliclyVisible(ctx, item.LibraryID), formatPinned)
 	kind := "Backdrop"
 	if imageType == "Primary" {
 		kind = "Primary"
@@ -493,7 +548,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		if local := s.landedPath(&src); local != "" {
 			if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() {
-				return s.serveSized(local, ew, eh, imgFmt)
+				return s.serveSized(local, ew, eh, imgFmt, pol)
 			}
 		}
 		// Go 只读偏差：不落盘本地化，直接代理（见规格 §16）。
@@ -513,20 +568,22 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 		}
 		return &imgResp{
 			status: 200, contentType: contentType,
-			cacheControl: "private, max-age=86400", body: body,
+			cacheControl: pol.cacheControl, vary: pol.vary, body: body,
 		}, nil
 	}
 	// 本地源。
 	if st, err := os.Stat(src); err != nil || !st.Mode().IsRegular() {
 		return nil, errNotFound("Image not found")
 	}
-	return s.serveSized(src, ew, eh, imgFmt)
+	return s.serveSized(src, ew, eh, imgFmt, pol)
 }
 
-func svgResp() *imgResp {
+// svgResp 返回虚拟/动态库的 SVG 占位封面：固定字节、不随 Accept
+// 或 format 变化，因此不带 Vary。
+func svgResp(cacheControl string) *imgResp {
 	return &imgResp{
 		status: 200, contentType: "image/svg+xml",
-		cacheControl: "private, max-age=86400", body: svgPlaceholderBytes,
+		cacheControl: cacheControl, body: svgPlaceholderBytes,
 	}
 }
 
@@ -572,11 +629,13 @@ func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request, param
 	_ = user
 	ew := s.pickDim(qget(r, "maxWidth"), qget(r, "w"))
 	eh := s.pickDim(qget(r, "maxHeight"), qget(r, "h"))
+	formatParam := qget(r, "format")
 	imgFmt := "jpg"
-	if wantsWebp(qget(r, "format"), r.Header.Get("Accept")) {
+	if wantsWebp(formatParam, r.Header.Get("Accept")) {
 		imgFmt = "webp"
 	}
-	resp, herr := s.servePersonImage(r.Context(), params["name"], ew, eh, imgFmt)
+	resp, herr := s.servePersonImage(r.Context(), params["name"], ew, eh, imgFmt,
+		imagePolicy(false, formatParam != ""))
 	if herr != nil {
 		s.fail(w, r, herr)
 		return

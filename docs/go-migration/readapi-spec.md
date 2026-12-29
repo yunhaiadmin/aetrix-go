@@ -486,6 +486,15 @@ user=None（无凭据）时 impl 抛的 HTTPException 除 429 外一律收敛 40
 4. **随机排序**：Random 分支结果本身随机，对拍只验形状与集合（want_total=false 的 HasMore 语义）。
 5. **unicode 数字 item_id**：Python `str.isdigit()` 对部分 Unicode 数字为真，Go 按 ASCII 数字判定
    （guid/演员 id 均为 ASCII，实际无差异）。
+6. **图片缓存头与 Vary（2026-12-29，图片加载慢治本）**：图片响应不再一律写死
+   `private, max-age=86400`。
+   - 公开媒体（`library_publicly_visible` 为真——匿名访客本可经 `anon_image_gate` 取到的公开库）：
+     条目图（含远程代理/本地变体）、库封面、虚拟/动态库 SVG 占位下发 `Cache-Control: public, max-age=86400`；
+   - 受限库条目图、人物图（`/Persons/...` 路由要求登录）、厂牌 Logo（匿名 fail-closed）保持
+     `private, max-age=86400`，不因 URL 带 `api_key` 而被 CDN 串给别人；
+   - 请求未带非空 `format` 参数时响应依赖 `Accept` 协商 webp/jpg → 带 `Vary: Accept`（200/304 均带）；
+     显式 `format=webp` / `format=jpg` 时输出格式已钉死（`wants_webp` 只看 `format` 字面），不发 Vary，
+     供 Cloudflare 等共享缓存安全命中。
 
 ## 17. 「不一致即 bug」判定清单
 1. 任一端点状态码/错误 detail 文案与 Python 不一致。

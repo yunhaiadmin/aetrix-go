@@ -349,7 +349,7 @@ func TestServeSizedLibraryCoverServesVariant(t *testing.T) {
 	t.Setenv("EMBY_IMAGE_DIR", dir)
 	s := testServer(t)
 	src := writeCoverImage(t, dir, "library-covers/550e8400-e29b-41d4-a716-446655440000.a1b2c3d4.jpg", 1920, 1080)
-	resp, herr := s.serveSized(src, dimPtr(600), nil, "jpg")
+	resp, herr := s.serveSized(src, dimPtr(600), nil, "jpg", imagePolicy(false, true))
 	if herr != nil {
 		t.Fatalf("serveSized: %v", herr)
 	}
@@ -382,7 +382,7 @@ func TestServeSizedLibraryCoverWebpRequestServesJpegVariant(t *testing.T) {
 	t.Setenv("EMBY_IMAGE_DIR", dir)
 	s := testServer(t)
 	src := writeCoverImage(t, dir, "library-covers/550e8400-e29b-41d4-a716-446655440000.a1b2c3d4.jpg", 1920, 1080)
-	resp, herr := s.serveSized(src, dimPtr(600), nil, "webp")
+	resp, herr := s.serveSized(src, dimPtr(600), nil, "webp", imagePolicy(false, true))
 	if herr != nil {
 		t.Fatalf("serveSized: %v", herr)
 	}
@@ -405,7 +405,7 @@ func TestServeSizedSha1PosterStillServesVariant(t *testing.T) {
 	t.Setenv("EMBY_IMAGE_DIR", dir)
 	s := testServer(t)
 	src := writeCoverImage(t, dir, "ab/abcdef0123456789abcdef0123456789abcdef01.jpg", 1920, 1080)
-	resp, herr := s.serveSized(src, dimPtr(600), nil, "jpg")
+	resp, herr := s.serveSized(src, dimPtr(600), nil, "jpg", imagePolicy(false, true))
 	if herr != nil {
 		t.Fatalf("serveSized: %v", herr)
 	}
