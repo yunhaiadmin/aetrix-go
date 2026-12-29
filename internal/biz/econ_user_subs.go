@@ -94,6 +94,13 @@ func (s *Server) hMySubscriptions(w http.ResponseWriter, r *http.Request, _ map[
 		o := newPyObj()
 		o.Set("id", sub.ID)
 		o.Set("plan_name", planName)
+		// 线路大类（订阅页默认分段/续费不误切线）：行内选择优先，
+		// 存量为空回缺省大类（国际线路）。
+		lineCat := s.subLineCategory(ctx, nil, sub.ID)
+		if lineCat == "" {
+			lineCat = defaultLineCategory
+		}
+		o.Set("line_category", lineCat)
 		o.Set("realm_id", intPtrOrNil(sub.RealmID))
 		o.Set("realm_name", realmName)
 		o.Set("start_date", pyISOPtr(sub.StartDate))

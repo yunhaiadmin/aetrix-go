@@ -948,7 +948,7 @@ func (s *Server) handleAudioTranscodeHLS(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	// 订阅门（与直放同级）：过期订阅不许继续用转码流；play_sign
 	// 的 TTL 另在 s7AuthItem 的签名校验里兜底。
-	if ge := s.ensurePlaybackAllowed(ctx, user); ge != nil {
+	if ge := s.ensurePlaybackAllowedReq(ctx, r, user); ge != nil {
 		writeS7Error(w, gateToS7(ge))
 		return
 	}

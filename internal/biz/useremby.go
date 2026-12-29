@@ -893,10 +893,9 @@ func (s *Server) categoryOfPlan(ctx context.Context, planID *int64) (string, err
 		return defaultLineCategory, nil
 	}
 	if text, ok := declared.(string); ok {
-		if text == "" {
-			return defaultLineCategory, nil
-		}
-		return text, nil
+		// 单值语义（2026-12-30 线路权益分开）：多值声明只取首段，
+		// 上一单「国际线路,国内直连」多值由此自动失效。
+		return singleLineCategory(text), nil
 	}
 	// 非字符串的真值声明：Python `declared or DEFAULT` 原样返回
 	// 该值；entitlements 实际只存字符串，这里按字符串化兜底。
@@ -915,6 +914,11 @@ func (s *Server) userLineCategory(ctx context.Context, user *webUser, realmID in
 		return "", err
 	}
 	if sub != nil {
+		// 订阅行所选大类优先（下单选线落行）；存量为空回落套餐
+		// 口径（=国际线路），不凭空加直连权益。
+		if cat := s.subLineCategory(ctx, nil, sub.ID); cat != "" {
+			return cat, nil
+		}
 		return s.categoryOfPlan(ctx, &sub.PlanID)
 	}
 	team, err := s.playEligibleTeam(ctx, nil, user.ID)
@@ -927,6 +931,9 @@ func (s *Server) userLineCategory(ctx context.Context, user *webUser, realmID in
 			return "", err
 		}
 		if anySub != nil {
+			if cat := s.subLineCategory(ctx, nil, anySub.ID); cat != "" {
+				return cat, nil
+			}
 			return s.categoryOfPlan(ctx, &anySub.PlanID)
 		}
 	}
@@ -943,24 +950,15 @@ type cardLine struct {
 	exhausted bool
 }
 
-// lineCategoryMatches 判定一条线路的大类是否在套餐声明内。
-// line_category 权益可声明多个大类（逗号/顿号分隔，如
-// 「国际线路,国内直连」＝同一订阅两条线路都能用，2026-12-30
-// 国内移动直连公布后用户亲令）；单值声明与旧口径一致；
-// 声明为空（无有效订阅）不过滤。
+// lineCategoryMatches 判定一条线路的大类是否在权益声明内。
+// 单值语义（2026-12-30 线路权益分开）：声明收敛为首段后等值
+// 比较；声明为空（无有效订阅）不过滤，线路弹层照常下发供
+// 未开通用户看（播放门禁另行把关）。
 func lineCategoryMatches(declared, category string) bool {
-	declared = strings.TrimSpace(declared)
-	if declared == "" {
+	if strings.TrimSpace(declared) == "" {
 		return true
 	}
-	for _, part := range strings.FieldsFunc(declared, func(r rune) bool {
-		return r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
-	}) {
-		if strings.TrimSpace(part) == category {
-			return true
-		}
-	}
-	return false
+	return singleLineCategory(declared) == category
 }
 
 // cardLines 对齐 line_quota.card_lines：ensure 线路 → 只取启用
