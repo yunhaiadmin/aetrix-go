@@ -194,3 +194,19 @@ func TestTLSBridgeAccessLogRedactSnippet(t *testing.T) {
 		}
 	}
 }
+
+// emby 灰云直连明文跳转守卫（2026-12-29）：map 判定 + server 级
+// 301 + ACME 放行三件套在位，删任一即红（直连 http 登录密码裸奔）。
+func TestNginxEmbyHTTPRedirect(t *testing.T) {
+	conf := readRepoFile(t, filepath.Join("docker", "nginx.conf"))
+	for _, want := range []string{
+		`map "$host:$http_x_forwarded_proto:$request_uri" $aetrix_emby_http_redirect`,
+		`acme-challenge/" 0;`,
+		"if ($aetrix_emby_http_redirect)",
+		"return 301 https://$host$request_uri;",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("nginx.conf missing emby http redirect piece %q", want)
+		}
+	}
+}
