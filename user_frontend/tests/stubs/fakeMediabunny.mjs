@@ -19,6 +19,9 @@ export const state = {
   duration: 120,
   /** 每次 await getPrimary*Track 的延迟（模拟 Range 读取慢） */
   trackDelayMs: 0,
+  /** 视频轨显示尺寸（getDisplayHeight/getDisplayWidth 返回；0 = 未知） */
+  videoDisplayHeight: 0,
+  videoDisplayWidth: 0,
   /** 平台编码器探测（canEncodeAudio） */
   canEncodeAudio: async () => true,
   /** Conversion.init 后 output 里视频轨的 source 形态 */
@@ -43,6 +46,8 @@ export function __resetState(over = {}) {
   state.hasAudio = true
   state.duration = 120
   state.trackDelayMs = 0
+  state.videoDisplayHeight = 0
+  state.videoDisplayWidth = 0
   state.canEncodeAudio = async () => true
   state.videoSourceMode = 'copy'
   state.chunksPerExecute = 1
@@ -81,6 +86,12 @@ class FakeTrack {
   }
   async getCodec() {
     return this.kind === 'video' ? 'avc' : state.audioCodecName
+  }
+  async getDisplayHeight() {
+    return this.kind === 'video' ? state.videoDisplayHeight : 0
+  }
+  async getDisplayWidth() {
+    return this.kind === 'video' ? state.videoDisplayWidth : 0
   }
 }
 

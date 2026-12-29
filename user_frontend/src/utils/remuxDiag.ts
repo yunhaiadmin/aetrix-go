@@ -8,6 +8,9 @@
  *
  * 仅前端可观测（console.warn + 诊断区文本 + data-remux-fail 属性）；仓库里没有
  * 通用客户端事件/日志上报接口，服务端落库需另开后端接口，不在这里擅自新增。
+ * 2026-12-30（P1-4）复核：后端仍无播放错误/客户端日志接收口；/emby/Sessions/Playing*
+ * 只消费标准 Emby 字段，未知字段不落库——仍只走结构化 console.warn。
+ * 结构化字段含 itemId / mediaSourceId（条目与媒体源 id，不含 URL/token）、reason、elapsedMs。
  */
 import {
   formatTimeRanges,
@@ -31,6 +34,10 @@ export interface RemuxFailInput {
   stage: RemuxFailStage
   reason: string
   elapsedMs: number
+  /** 条目 id（不是 URL/token；可为空，空则不上报字段） */
+  itemId?: string | null
+  /** 媒体源 id（EmbyMediaSource.Id，可为空） */
+  mediaSourceId?: string | null
   video?: RemuxFailVideoState | null
   userAgent?: string | null
 }
@@ -48,6 +55,8 @@ export interface RemuxFailSummary {
     stage: RemuxFailStage
     reason: string
     elapsedMs: number
+    itemId?: string
+    mediaSourceId?: string
     fetched: string
     ua: string
   }
@@ -102,10 +111,15 @@ export function summarizeRemuxFailure(input: RemuxFailInput): RemuxFailSummary {
     ? Math.max(0, Math.round(input.elapsedMs))
     : 0
   const reason = (input.reason || '未知原因').trim()
+  const itemId = (input.itemId || '').trim()
+  const mediaSourceId = (input.mediaSourceId || '').trim()
   const fetched = formatRemuxFetchedState(input.video)
   const ua = remuxUaSummary(input.userAgent)
-  const data = { stage: input.stage, reason, elapsedMs, fetched, ua }
-  const text = `remux ${stageLabel}：${reason} · 耗时 ${formatElapsed(elapsedMs)} · 已拉取 {${fetched}} · UA ${ua}`
+  const data: RemuxFailSummary['data'] = { stage: input.stage, reason, elapsedMs, fetched, ua }
+  if (itemId) data.itemId = itemId
+  if (mediaSourceId) data.mediaSourceId = mediaSourceId
+  const ids = `${itemId ? ` · item ${itemId}` : ''}${mediaSourceId ? ` · 源 ${mediaSourceId}` : ''}`
+  const text = `remux ${stageLabel}：${reason} · 耗时 ${formatElapsed(elapsedMs)}${ids} · 已拉取 {${fetched}} · UA ${ua}`
   return { ...data, text, data }
 }
 

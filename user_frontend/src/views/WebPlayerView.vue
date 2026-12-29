@@ -2421,6 +2421,32 @@ async function destroyRemux(): Promise<void> {
 }
 
 /**
+ * P1-4：从媒体源已知规格推送 remux 起播超时的场景提示（宽/高/总码率）。
+ * 4K（长边 ≥ 3840 或高 ≥ 2160）或总码率 ≥ 20 Mbps 时，mseRemuxPlayer 会把
+ * 起播超时从 30s 放宽到 60s；音轨需 WASM 转码的判定在它拿到真实轨信息后再放宽。
+ */
+function remuxMediaHintOf(source: EmbyMediaSource): {
+  width?: number | null
+  height?: number | null
+  bitrate?: number | null
+} {
+  const streams = Array.isArray(source.MediaStreams) ? source.MediaStreams : []
+  let width: number | null = null
+  let height: number | null = null
+  let streamBitrate: number | null = null
+  for (const s of streams) {
+    if ((s.Type || '').toLowerCase() !== 'video') continue
+    if (typeof s.Width === 'number' && s.Width > 0) width = s.Width
+    if (typeof s.Height === 'number' && s.Height > 0) height = s.Height
+    if (typeof s.BitRate === 'number' && s.BitRate > 0) streamBitrate = s.BitRate
+    break
+  }
+  const bitrate =
+    typeof source.Bitrate === 'number' && source.Bitrate > 0 ? source.Bitrate : streamBitrate
+  return { width, height, bitrate }
+}
+
+/**
  * L1 无损 remux 起播（Phase 1）：mediabunny 动态分包只在这里按需加载。
  * 成功返回 true（画面由自有 <video> + MSE 承载，音量/画中画/iOS 全屏/
  * 倍速/一起看自然可用）；起播阶段失败先清理干净，返回 false 让路由继续
@@ -2468,6 +2494,7 @@ async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<b
         typeof source.RunTimeTicks === 'number' && source.RunTimeTicks > 0
           ? source.RunTimeTicks / 10000000
           : duration.value || 0,
+      mediaHint: remuxMediaHintOf(source),
       signal: abort.signal,
       hooks: {
         onError: (message: string) => {
@@ -2500,7 +2527,7 @@ async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<b
     window.clearTimeout(probeTimer)
     if (abort.signal.aborted) return false
     const reason = e instanceof Error ? e.message : String(e)
-    noteRemuxFallback('start', reason)
+    noteRemuxFallback('start', reason, source)
     remuxFailedFor.value = source.Id
     // 清理可能残留的 src（createMseRemuxPlayer 内部已 teardown；这里只兜底）
     try {
@@ -2524,16 +2551,26 @@ function armStallWatchResetForRemux(): void {
 
 /**
  * remux 回落记录（H1）：写阶段 + 原因（诊断区行 / data-remux-fail 属性），并打一条
- * 精简结构化 console.warn（错误阶段、耗时、已拉取状态、UA 概要）。仓库里没有通用
- * 客户端事件/日志上报接口；要服务端落库需另开后端接口，此处不新增。
+ * 精简结构化 console.warn（错误阶段、条目/媒体源 id、耗时、已拉取状态、UA 概要）。
+ * 上报口子核查（2026-12-30，P1-4）：后端没有客户端事件/播放错误上报端点；
+ * /emby/Sessions/Playing[/Progress][/Stopped] 只消费标准 Emby 字段
+ * （ItemId / PositionTicks / PlayMethod / IsPaused / MediaSourceId / PlaySessionId），
+ * 未知字段不落库也不报错——把 remuxFailReason 硬塞进去既不生效还会污染会话/断点，
+ * 故不硬塞未知字段；结构化诊断日志 + data-remux-fail + 诊断区行就是当前全部可见面。
  */
-function noteRemuxFallback(stage: RemuxFailStage, reason: string): void {
+function noteRemuxFallback(
+  stage: RemuxFailStage,
+  reason: string,
+  source?: EmbyMediaSource | null,
+): void {
   remuxFailStage = stage
   remuxFailReason.value = reason
   const v = videoEl.value
   const summary = summarizeRemuxFailure({
     stage,
     reason,
+    itemId: itemId.value || item.value?.Id || '',
+    mediaSourceId: source?.Id || '',
     elapsedMs: remuxAttemptStartedAt > 0 ? Date.now() - remuxAttemptStartedAt : 0,
     video: {
       buffered: v ? v.buffered : null,
@@ -2555,7 +2592,7 @@ async function onRemuxMidError(
 ): Promise<void> {
   if (currentSource.value?.Id !== source.Id) return
   if (phase.value !== 'playing' && phase.value !== 'preparing') return
-  noteRemuxFallback(stage, message)
+  noteRemuxFallback(stage, message, source)
   remuxFailedFor.value = source.Id
   const at =
     (Number.isFinite(videoEl.value?.currentTime) ? videoEl.value?.currentTime : 0) ||
@@ -4620,15 +4657,22 @@ onUnmounted(() => {
   pointer-events: none;
   transition: opacity 0.08s linear;
 }
-/* 原生路字幕叠层（2026-12-14）：主/副两条文本各占一层，字号四档
-   （默认/小 0.75× / 中 1× / 大 1.35×）；叠层在 .wp-stage 内，竖直位置
+/* 原生路字幕叠层（2026-12-14，2026-12-30 真机缩小）：主/副两条文本各占一层，
+   字号四档（默认/小 0.75× / 中 1× / 大 1.35×）；叠层在 .wp-stage 内，竖直位置
    按播放状态换：控制条藏起时贴画面底（8%/16%），控制条出现时上台
-   （17%/25%）不压进度条与按钮——旧 ::cue 只有一条轨、字号/位置都控制
-   不了，16:9 满幅时字幕会沉到控制条底下（真机截图实证）。 */
+   （17%/25%）不压进度条与按钮。
+   2026-12-30 iPhone 竖屏真机反馈「字幕太大了，影响观感」：旧写法只有基础档
+   有 cqh 覆盖，四档的 small/medium/large 覆写仍只按 vh 算（3.3vh 在 844 高
+   手机上 ≈ 28px，small 档 2.5vh ≈ 21px），一选档就把 cqh 打回去；且厚重灰黑
+   矩形底框挡住画面。现统一改为：
+   - 字号优先按舞台高度 cqh（竖屏 16:9 画面高 ≈219px → 默认 13px，横屏 390px
+     → 20px，桌面 810px → 封顶 32px）；无容器查询时回落 min(vh, vw) 双维限制
+     （竖屏 390px 宽 → 14px，不会被 vh 撑大）；
+   - 去掉矩形底框，改纯文字阴影描边；行高收紧到 1.25。 */
 .wp-subs {
   position: absolute;
   left: 50%;
-  bottom: 8%;
+  bottom: 6%;
   transform: translateX(-50%);
   z-index: 9;
   width: max-content;
@@ -4636,48 +4680,55 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   pointer-events: none;
 }
 /* 控制条出现时的上抬距离由 subsStyle 按实测条高算（见 subsStyle） */
 .wp-sub1,
 .wp-sub2 {
   max-width: 100%;
-  padding: 1px 8px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.55);
+  padding: 0 2px;
+  background: transparent;
   color: #fff;
-  font-size: clamp(15px, 3.3vh, 32px);
-  /* 支持容器查询的浏览器按舞台高度算（竖屏手机 ≈13px、桌面 ≈32px） */
+  font-size: clamp(12px, min(4.5vh, 3.6vw), 32px);
+  /* 支持容器查询的浏览器按舞台高度算（竖屏手机 ≈13px、横屏 ≈20px、桌面 ≈32px） */
   font-size: clamp(13px, 5.2cqh, 32px);
-  line-height: 1.35;
+  line-height: 1.25;
   text-align: center;
   white-space: pre-wrap;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.95),
+    0 0 4px rgba(0, 0, 0, 0.85),
+    0 0 1px rgba(0, 0, 0, 0.9);
 }
 /* 副字幕略小一档（在 DOM 里排主字幕之上，两轨同显不重叠） */
 .wp-sub2 {
-  font-size: clamp(13px, 2.9vh, 28px);
+  font-size: clamp(11px, min(4vh, 3.1vw), 28px);
   font-size: clamp(12px, 4.6cqh, 28px);
 }
 .wp-cue-small .wp-sub1 {
-  font-size: clamp(11px, 2.5vh, 24px);
+  font-size: clamp(10px, min(3.4vh, 2.7vw), 24px);
+  font-size: clamp(11px, 3.9cqh, 24px);
 }
 .wp-cue-small .wp-sub2 {
-  font-size: clamp(10px, 2.2vh, 21px);
+  font-size: clamp(10px, min(3.1vh, 2.5vw), 21px);
+  font-size: clamp(10px, 3.4cqh, 21px);
 }
 .wp-cue-medium .wp-sub1 {
-  font-size: clamp(15px, 3.3vh, 32px);
+  font-size: clamp(12px, min(4.5vh, 3.6vw), 32px);
+  font-size: clamp(13px, 5.2cqh, 32px);
 }
 .wp-cue-medium .wp-sub2 {
-  font-size: clamp(13px, 2.9vh, 28px);
+  font-size: clamp(11px, min(4vh, 3.1vw), 28px);
   font-size: clamp(12px, 4.6cqh, 28px);
 }
 .wp-cue-large .wp-sub1 {
-  font-size: clamp(20px, 4.5vh, 43px);
+  font-size: clamp(16px, min(6vh, 4.9vw), 43px);
+  font-size: clamp(17px, 7cqh, 43px);
 }
 .wp-cue-large .wp-sub2 {
-  font-size: clamp(18px, 3.9vh, 38px);
+  font-size: clamp(15px, min(5.3vh, 4.3vw), 38px);
+  font-size: clamp(16px, 6.2cqh, 38px);
 }
 /* 软解字幕走 AVPlayer 的 ASS 渲染层（.ASS-dialogue），叠层规则对它
    无效：字号按同一组系数（0.72/1/1.35）映射为容器高度比例的扁平

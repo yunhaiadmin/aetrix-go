@@ -250,4 +250,105 @@ async function start(ctx, opts = {}) {
   ctx.restore()
 }
 
+// 7) P1-4 起播超时按场景放宽（真实流程：拦截长定时器看武装了多少毫秒）
+//    假定时器包装只拦 ≥ 1s 的长定时器（不真等 30/60s），其余照常走。
+{
+  async function captureLongStartDelays(setupOver, playerOpts) {
+    const ctx = setup({ chunksPerExecute: 0, ...setupOver })
+    const origSetTimeout = globalThis.setTimeout
+    const longDelays = []
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      // 10000 = MediaSource sourceopen 等待超时（REMUX_SOURCE_OPEN_TIMEOUT_MS），不是起播总预算
+      if (typeof ms === 'number' && ms >= 1000 && ms !== 10000) {
+        longDelays.push(ms)
+        return origSetTimeout(() => {}, 2 ** 30)
+      }
+      return origSetTimeout(fn, ms, ...args)
+    }
+    const ac = new AbortController()
+    let rejected = null
+    try {
+      const p = createMseRemuxPlayer({
+        video: ctx.video,
+        url: 'http://test.local/emby/Videos/v1/stream.mkv?MediaSourceId=v1',
+        startSeconds: 0,
+        durationHint: 120,
+        signal: ac.signal,
+        ...playerOpts,
+      }).catch((e) => {
+        rejected = e
+      })
+      await tick()
+      await tick()
+      await delay(40)
+      await tick()
+      ac.abort()
+      await p
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+      ctx.restore()
+    }
+    return { longDelays, rejected }
+  }
+
+  // 7a) 普通 1080p 直通：只武装 30s，不放宽
+  {
+    const { longDelays } = await captureLongStartDelays(
+      {},
+      { mediaHint: { width: 1920, height: 1080, bitrate: 8_000_000 } },
+    )
+    check('P1-4 plain direct: only 30s armed', longDelays, [30000])
+  }
+
+  // 7b) 调用方 mediaHint 已是 4K 高码率：开跑前直接武装 60s
+  {
+    const { longDelays } = await captureLongStartDelays(
+      {},
+      { mediaHint: { width: 3840, height: 2160, bitrate: 40_000_000 } },
+    )
+    check('P1-4 4K mediaHint: arms 60s from the start', longDelays, [60000])
+  }
+
+  // 7c) 音频需 WASM 转码（ac3 且 MSE 解不了）：探测到后动态从 30s 放宽到 60s（不翻倍）
+  {
+    const { longDelays } = await captureLongStartDelays(
+      {
+        audioCodecParam: 'ac-3',
+        audioCodecName: 'ac3',
+        mseSupport: (mime) => !mime.includes('ac-3'),
+      },
+      {},
+    )
+    check('P1-4 audio wasm: initial 30s then widened', longDelays.length >= 2, true)
+    check('P1-4 audio wasm: first arm 30s', longDelays[0], 30000)
+    check(
+      'P1-4 audio wasm: widened to ~60s (total budget, elapsed counted)',
+      longDelays[longDelays.length - 1] > 58000 && longDelays[longDelays.length - 1] <= 60000,
+      true,
+    )
+  }
+
+  // 7d) 无 mediaHint，但真实视频轨探到 4K：同样动态放宽到 60s
+  {
+    const { longDelays } = await captureLongStartDelays(
+      { videoDisplayHeight: 2160, videoDisplayWidth: 3840 },
+      {},
+    )
+    check('P1-4 probed 4K track: widened to ~60s', longDelays.length >= 2 && longDelays[longDelays.length - 1] > 58000 && longDelays[longDelays.length - 1] <= 60000, true)
+  }
+
+  // 7e) 调用方显式给 startTimeoutMs：固定用它，不自动放宽
+  {
+    const { longDelays } = await captureLongStartDelays(
+      {
+        audioCodecParam: 'ac-3',
+        audioCodecName: 'ac3',
+        mseSupport: (mime) => !mime.includes('ac-3'),
+      },
+      { mediaHint: { width: 3840, height: 2160, bitrate: 60_000_000 }, startTimeoutMs: 5000 },
+    )
+    check('P1-4 explicit startTimeoutMs fixed (no auto widen)', longDelays, [5000])
+  }
+}
+
 console.log(`\nmseRemuxPlayback: ${passed} passed`)

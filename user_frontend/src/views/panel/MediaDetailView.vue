@@ -1360,6 +1360,11 @@ watch(itemId, () => {
 .md-hero__fade {
   position: absolute;
   inset: 0;
+  /* P1-1（#545 视觉回归）：真图/预览图是 position: relative + z-index: 1（线 C 加入），
+     渐隐不抬层就会被图盖住——底部渐隐失效变硬切、手机端标题压在未渐隐图上。
+     压在图之上（z-index: 2），返回钮/顶部胶囊再抬一层在其上；渐隐层不吃点击。 */
+  z-index: 2;
+  pointer-events: none;
   background: linear-gradient(to bottom, transparent 30%, var(--ax-s-hero-fade) 98%);
 }
 /* 返回圆钮 48、白色毛玻璃
@@ -1381,7 +1386,8 @@ watch(itemId, () => {
   -webkit-backdrop-filter: var(--ax-glass-pill-filter);
   box-shadow: var(--ax-glass-pill-shadow);
   cursor: pointer;
-  z-index: 2;
+  /* 在渐隐层（z-index: 2）之上，始终可点 */
+  z-index: 3;
 }
 .md-type {
   margin: 10px 0 0;
