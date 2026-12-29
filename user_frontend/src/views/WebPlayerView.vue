@@ -6,9 +6,12 @@
     :data-pipeline="pipelineKind"
     :data-seek-guard="seekGuardState"
     :data-remux-fail="remuxFailReason"
-    @mousemove="pokeControls"
-    @touchstart.passive="pokeControls"
-    @pointerdown="onPlayerPointerDown"
+    @mousemove="onRootMouseMove"
+    @touchstart.passive="onRootTouchStart"
+    @pointerdown="onRootPointerDown"
+    @pointermove="handleGestureMove"
+    @pointerup="handleGestureUp"
+    @pointercancel="handleGestureCancel"
   >
     <!-- 画面舞台：尺寸=实际画面框（按视频宽高比 contain 居中），
          不是整个视口。字幕叠层（主/副）与软解 ASS 字幕层都以舞台为框，
@@ -63,6 +66,9 @@
         }"
       >{{ f.text }}</span>
     </div>
+    <!-- 手势模拟亮度蒙层（App 质感线 3）：竖滑左半屏调的是这层纯黑蒙层的
+         opacity（0–0.7），放在弹幕之上、字幕层之下，纯 opacity 变化不重排画面 -->
+    <div class="wp-dim" :style="{ opacity: dimOpacity }" aria-hidden="true" />
     <!-- 字幕叠层（原生路，2026-12-14 双字幕细节）：主/副两条文本各
          一层，按 currentTime 显示；原生 <video> 的 <track> 一次只能
          渲染一条、字号/位置也控制不了，所以原生路改由本层自绘（见
@@ -459,6 +465,34 @@
       </div>
     </template>
 
+    <!-- 手机端手势反馈层（App 质感线 3）：双击涟漪（纯 transform/opacity）
+         与横滑 / 竖滑 / 长按倍速共用的中央轻 HUD；不挡事件、不扰控制层 -->
+    <span
+      v-if="gestureRipple"
+      :key="gestureRipple.key"
+      class="wp-ripple"
+      :style="{ left: gestureRipple.left, top: gestureRipple.top }"
+      aria-hidden="true"
+    >
+      <span class="wp-ripple-disc">
+        <RotateCcw v-if="gestureRipple.kind === 'back'" :size="26" />
+        <RotateCw v-else-if="gestureRipple.kind === 'forward'" :size="26" />
+        <Play v-else-if="gestureRipple.kind === 'play'" :size="26" />
+        <Pause v-else :size="26" />
+      </span>
+      <span class="wp-ripple-text">{{ gestureRipple.text }}</span>
+    </span>
+    <Transition name="wp-hud">
+      <div v-if="gestureHud" class="wp-hud" aria-hidden="true">
+        <span v-if="gestureHud.label" class="wp-hud-label">{{ gestureHud.label }}</span>
+        <strong class="wp-hud-main">{{ gestureHud.main }}</strong>
+        <span v-if="gestureHud.sub" class="wp-hud-sub">{{ gestureHud.sub }}</span>
+        <span v-if="gestureHud.fill !== null" class="wp-hud-bar" aria-hidden="true">
+          <span class="wp-hud-fill" :style="{ transform: `scaleX(${gestureHud.fill})` }" />
+        </span>
+      </div>
+    </Transition>
+
     <!-- 不支持 / 出错 -->
     <div v-if="phase === 'unsupported' || phase === 'error'" class="wp-notice">
       <TriangleAlert :size="30" class="wp-notice-icon" />
@@ -757,6 +791,7 @@ import type {
 import { usePlaybackReport } from '@/composables/player/usePlaybackReport'
 import { usePlayerSubtitles } from '@/composables/player/usePlayerSubtitles'
 import { usePlayerVolumeFullscreen } from '@/composables/player/usePlayerVolumeFullscreen'
+import { usePlayerGestures } from '@/composables/player/usePlayerGestures'
 
 // 四个播放器弹层异步加载（F2 弹层异步化）：四张弹层（含 PlayerSheet 外壳）
 // 的 JS+CSS 占本视图旧 chunk 近四成，拆成独立异步分包后播放器本体 chunk 不再
@@ -3462,12 +3497,17 @@ async function onVideoError(): Promise<void> {
   failWithDiagnosis(source, '浏览器拒绝了这个视频流')
 }
 
-function onVideoTap(): void {
+function toggleControlsVisibility(): void {
   if (locked.value) return
-  if (phase.value === 'playing') {
-    controlsVisible.value = !controlsVisible.value
-    if (controlsVisible.value) pokeControls()
-  }
+  if (phase.value !== 'playing') return
+  controlsVisible.value = !controlsVisible.value
+  if (controlsVisible.value) pokeControls()
+}
+function onVideoTap(): void {
+  // 触屏点按已由手势状态机接管（延迟 260ms 判双击）：浏览器补发的 click 放行掉，
+  // 免得同一次点按把控制层切两次；桌面鼠标没有手势介入，仍走这里的即时切换
+  if (suppressGestureClick()) return
+  toggleControlsVisibility()
 }
 
 /** 软解画布点按：与原生 video 点按同一口径（切换控制层显隐）；
@@ -3597,52 +3637,49 @@ function onSeekCommit(e: Event): void {
   seekDragging.value = false
   const val = Number((e.target as HTMLInputElement).value)
   const target = (val / 1000) * (duration.value || 0)
+  seekTo(target)
+}
+/** 统一 seek（App 质感线 3 手势线接入）：软解 / L1 remux / 原生三管线共用。
+ *  poke=false 时由调用方（手势）自己维持控制层显隐，不顺手亮出控制条。 */
+function seekTo(target: number, poke = true): void {
+  if (wtGuestLocked.value) return
   const soft = softHandle.value
   if (soft) {
     void soft.seek(target).catch(() => {})
-    seeking.value = false
-    currentTime.value = target
-    sendProgress(isPaused.value)
-    pokeControls()
-    wtBroadcast('seek')
-    return
-  }
-  const remux = remuxHandle.value
-  if (remux) {
-    // L1 remux：缓冲内廉价原生跳，缓冲外才 abort 旧读取、重建目标附近的 MSE 封装
-    resetRemuxStallWatch()
-    void remux
-      .seek(target)
-      .catch(() => {})
-      .then(() => {
-        if (remuxHandle.value) armRemuxStallWatch()
-      })
-    seeking.value = false
-    currentTime.value = target
-    sendProgress(isPaused.value)
-    pokeControls()
-    wtBroadcast('seek')
-    return
-  }
-  const v = videoEl.value
-  if (!v) return
-  // 原生 seek 归看门狗驱动管（utils/nativeSeek）：冷段卡住时亮
-  // 「正在定位」、自动重试一次、仍无结果判失败上错误页，不许再
-  // 像旧行为那样把 currentTime 一设就不管、静默冻结。驱动缺席
-  // （元素未就绪）时回落旧行为直接设值。
-  const driver = ensureNativeDriver()
-  if (driver) driver.seekTo(target)
-  else {
-    try {
-      v.currentTime = target
-    } catch {
-      /* 不支持定位的流忽略 */
+  } else {
+    const remux = remuxHandle.value
+    if (remux) {
+      // L1 remux：缓冲内廉价原生跳，缓冲外才 abort 旧读取、重建目标附近的 MSE 封装；
+      // 先清停滞看门狗，落定后再武装，避免把在飞的 seek 误判成 15s 停滞
+      resetRemuxStallWatch()
+      void remux
+        .seek(target)
+        .catch(() => {})
+        .then(() => {
+          if (remuxHandle.value) armRemuxStallWatch()
+        })
+    } else {
+      const v = videoEl.value
+      if (!v) return
+      // 原生 seek 归看门狗驱动管（utils/nativeSeek）：冷段卡住时亮
+      // 「正在定位」、自动重试一次、仍无结果判失败上错误页，不许再
+      // 像旧行为那样把 currentTime 一设就不管、静默冻结。驱动缺席
+      // （元素未就绪）时回落旧行为直接设值。
+      const driver = ensureNativeDriver()
+      if (driver) driver.seekTo(target)
+      else {
+        try {
+          v.currentTime = target
+        } catch {
+          /* 不支持定位的流忽略 */
+        }
+      }
     }
   }
   seeking.value = false
   currentTime.value = target
   sendProgress(isPaused.value)
-  pokeControls()
+  if (poke) pokeControls()
   wtBroadcast('seek')
 }
 function toggleLock(): void {
@@ -3666,6 +3703,7 @@ const {
   onVolGrab,
   onVolRelease,
   onVolumeInput,
+  setVolume,
   onVolumeChange,
   toggleMute,
   nudgeVolume,
@@ -3685,36 +3723,93 @@ const {
 function seekBy(delta: number): void {
   if (wtGuestLocked.value) return
   const soft = softHandle.value
-  const remux = remuxHandle.value
   const v = videoEl.value
   const now = soft ? currentTime.value : v?.currentTime || currentTime.value
   const max = duration.value > 0 ? duration.value : Number.POSITIVE_INFINITY
   const target = Math.min(max, Math.max(0, now + delta))
+  seekTo(target)
+}
+
+// ---------- 手机端原生手势（App 质感线 3） ----------
+// 状态机在 composables/player/usePlayerGestures.ts；这里只做依赖接线。
+const isIOSDevice = detectDevice().platform === 'ios'
+/** 手势临时倍速（长按 2×）：软解走 soft.setRate(rate*2)，非软解写 playbackRate
+ *  （乘微调因子）；null 恢复基础倍速（原生回 applyEffectiveRate） */
+function applyTempRate(multiplier: number | null): void {
+  const soft = softHandle.value
   if (soft) {
-    void soft.seek(target).catch(() => {})
-  } else if (remux) {
-    resetRemuxStallWatch()
-    void remux
-      .seek(target)
-      .catch(() => {})
-      .then(() => {
-        if (remuxHandle.value) armRemuxStallWatch()
-      })
-  } else if (v) {
-    const driver = ensureNativeDriver()
-    if (driver) driver.seekTo(target)
-    else {
-      try {
-        v.currentTime = target
-      } catch {
-        /* 不支持定位的流忽略 */
-      }
-    }
+    soft.setRate(rate.value * (multiplier ?? 1))
+    return
   }
-  currentTime.value = target
-  sendProgress(isPaused.value)
+  if (multiplier === null) {
+    applyEffectiveRate()
+    return
+  }
+  const v = videoEl.value
+  if (!v) return
+  try {
+    v.playbackRate = rate.value * multiplier * currentMicroFactor()
+  } catch {
+    /* 个别流不支持调速，忽略 */
+  }
+}
+const {
+  dimOpacity,
+  hud: gestureHud,
+  ripple: gestureRipple,
+  onPointerDown: handleGestureDown,
+  onPointerMove: handleGestureMove,
+  onPointerUp: handleGestureUp,
+  onPointerCancel: handleGestureCancel,
+  suppressClick: suppressGestureClick,
+  isInteractive: isGestureInteractiveTarget,
+  dispose: disposePlayerGestures,
+} = usePlayerGestures({
+  isActive: () => phase.value === 'playing',
+  isLocked: () => locked.value,
+  isGuestLocked: () => wtGuestLocked.value,
+  isPaused: () => isPaused.value,
+  getViewport: () => ({
+    width: rootEl.value?.clientWidth || window.innerWidth || 1,
+    height: rootEl.value?.clientHeight || window.innerHeight || 1,
+  }),
+  getCurrentTime: () => currentTime.value,
+  getDuration: () => duration.value,
+  isSoft: () => softActive.value,
+  isIOS: () => isIOSDevice,
+  getRate: () => rate.value,
+  applyTempRate,
+  getVolume: () => {
+    const v = videoEl.value
+    return v && Number.isFinite(v.volume) ? v.volume : 1
+  },
+  setVolume,
+  // 手势 seek 不顺手唤醒控制条（由单击 / 点击控制层自己管显隐）
+  seekTo: (target) => seekTo(target, false),
+  togglePlay,
+  toggleControls: toggleControlsVisibility,
+  showToast,
+})
+/** 根节点 pointerdown：先走原有音频解锁入口（契约：首行 ensurePlaybackAudioSession），
+ *  再把同一事件交给手势状态机 */
+function onRootPointerDown(e: PointerEvent): void {
+  onPlayerPointerDown()
+  handleGestureDown(e)
+}
+/** 触屏 touchstart：只有落在交互控件（控制层等）上才顺手续亮控制条；
+ *  画面区点按由手势状态机接管（单击延迟 260ms 判双击），不在按下瞬间亮条 */
+function onRootTouchStart(e: TouchEvent): void {
+  if (isGestureInteractiveTarget(e.target)) pokeControls()
+}
+/** 桌面鼠标悬停续亮控制条：触屏点按 / 滑动后浏览器会补发兼容 mousemove
+ *  （Chrome 标 sourceCapabilities.firesTouchEvents），不拿它当桌面悬停——
+ *  触屏的控制层显隐由手势单击（延迟 260ms）自己管，否则一次点按会先亮再切 */
+function onRootMouseMove(e: MouseEvent): void {
+  if (suppressGestureClick()) return
+  const caps = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } })
+    .sourceCapabilities
+  if (caps?.firesTouchEvents) return
   pokeControls()
-  wtBroadcast('seek')
 }
 /** 关掉最上面的弹层（Esc）：有弹层就关，返回 true */
 function closeTopSheet(): boolean {
@@ -4323,6 +4418,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   stopWait(true)
+  disposePlayerGestures()
   document.body.style.overflow = ''
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibility)
@@ -4364,6 +4460,13 @@ onUnmounted(() => {
   background: #000;
   color: #fff;
   overflow: hidden;
+  overscroll-behavior: none;
+  /* 手机端手势区（App 质感线 3）：禁止滚动/回弹/长按选字与系统菜单，
+     触控全部由 pointer 手势状态机接管；不做任何 CSS 伪横屏旋转 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   font-family: inherit;
 }
 /* 中和全局 mobile.css 的老触控规则（≤768px 时 button/a 一律
@@ -4428,6 +4531,16 @@ onUnmounted(() => {
   width: 100% !important;
   height: 100% !important;
   object-fit: contain;
+}
+/* 手势模拟亮度蒙层（App 质感线 3）：纯黑叠层的 opacity 0–0.7 跟手变化，
+   在弹幕之上、字幕（z-index 9）之下 —— 压暗画面与弹幕，字幕不跟着暗 */
+.wp-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  background: #000;
+  pointer-events: none;
+  transition: opacity 0.08s linear;
 }
 /* 原生路字幕叠层（2026-12-14）：主/副两条文本各占一层，字号四档
    （默认/小 0.75× / 中 1× / 大 1.35×）；叠层在 .wp-stage 内，竖直位置
@@ -5686,7 +5799,182 @@ onUnmounted(() => {
   opacity: 0.75;
 }
 .wp-audio-blocked:active {
+  transform: translateX(-50%) scale(0.96);
   background: rgba(40, 40, 48, 0.96);
+}
+
+/* ---------- 手机端手势反馈（App 质感线 3，2026-12-29） ----------
+   中央轻 HUD（横滑预览目标时刻 / 竖滑亮度 / 音量 / 长按 2×）与双击
+   涟漪：纯 transform/opacity 动效，prefers-reduced-motion 时降级为静态。 */
+.wp-hud {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 26;
+  min-width: 118px;
+  max-width: calc(100% - 64px);
+  padding: 13px 22px 14px;
+  border-radius: 18px;
+  border: 1px solid var(--ax-glass-border);
+  background: var(--ax-glass-d);
+  backdrop-filter: var(--ax-glass-pill-filter);
+  -webkit-backdrop-filter: var(--ax-glass-pill-filter);
+  box-shadow: var(--ax-glass-pill-shadow);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  text-align: center;
+  pointer-events: none;
+}
+.wp-hud-enter-active,
+.wp-hud-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.wp-hud-enter-from,
+.wp-hud-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.94);
+}
+.wp-hud-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.62);
+  line-height: 1.2;
+}
+.wp-hud-main {
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.wp-hud-sub {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.78);
+  line-height: 1.2;
+}
+.wp-hud-bar {
+  width: 96px;
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.wp-hud-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: #fff;
+  transform-origin: left center;
+  transition: transform 0.06s linear;
+}
+.wp-ripple {
+  position: absolute;
+  z-index: 27;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  animation: wp-ripple-pop 0.62s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.wp-ripple-disc {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 1px solid var(--ax-glass-border);
+  background: var(--ax-glass-d);
+  backdrop-filter: var(--ax-glass-pill-filter);
+  -webkit-backdrop-filter: var(--ax-glass-pill-filter);
+  box-shadow: var(--ax-glass-pill-shadow);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.wp-ripple-text {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+@keyframes wp-ripple-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.72);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+  32% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.16);
+  }
+}
+
+/* 播放器内按钮轻量按压态（触屏与桌面统一）：只做缩放 / 提亮，不改布局；
+   .wp-lock 与 .wp-audio-blocked 自带居中位移（translate），单独保留 */
+.wp-back,
+.wp-together,
+.wp-lock,
+.wp-start-main,
+.wp-start-restart,
+.wp-notice-btn,
+.wp-icon,
+.wp-start-ring {
+  transition: transform 0.12s ease, filter 0.12s ease, background-color 0.12s ease;
+}
+.wp-back:active,
+.wp-together:active,
+.wp-start-main:active,
+.wp-start-restart:active,
+.wp-notice-btn:active,
+.wp-icon:active {
+  transform: scale(0.93);
+  filter: brightness(1.18);
+}
+.wp-icon:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.wp-lock:active {
+  transform: translateY(-50%) scale(0.92);
+  background: rgba(40, 40, 48, 0.94);
+}
+.wp-start-ring:active {
+  transform: scale(0.96);
+  filter: brightness(1.15);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-ripple {
+    animation: none;
+    opacity: 1;
+  }
+  .wp-hud-enter-active,
+  .wp-hud-leave-active,
+  .wp-dim,
+  .wp-hud-fill {
+    transition: none;
+  }
 }
 
 @media (max-width: 767px) {
