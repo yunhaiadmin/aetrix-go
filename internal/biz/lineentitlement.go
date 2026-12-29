@@ -61,11 +61,25 @@ func singleLineCategory(declared string) string {
 	return defaultLineCategory
 }
 
+// hasLineCategoryColumn 列是否存在（information_schema 查询在事务内
+// 不报错；直接 SELECT 缺失列会把整个事务打成 aborted，静默忽略
+// 也救不回来——履约事务里读大类必须先过这道）。
+func hasLineCategoryColumn(ctx context.Context, q bizcfg.Querier, table string) bool {
+	var ok bool
+	err := q.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		  WHERE table_name = $1 AND column_name = 'line_category')`, table).Scan(&ok)
+	return err == nil && ok
+}
+
 // subLineCategory 读订阅行所选大类；列未建/为空回 ""（调用方回落
 // 套餐口径）。读失败同样回 ""，不把账号卡打挂。
 func (s *Server) subLineCategory(ctx context.Context, q bizcfg.Querier, subID int64) string {
 	if q == nil {
 		q = s.pool
+	}
+	if !hasLineCategoryColumn(ctx, q, "user_subscriptions") {
+		return ""
 	}
 	var cat *string
 	err := q.QueryRow(ctx,
@@ -83,6 +97,9 @@ func (s *Server) subLineCategory(ctx context.Context, q bizcfg.Querier, subID in
 func (s *Server) orderLineCategory(ctx context.Context, q bizcfg.Querier, orderID int64) string {
 	if q == nil {
 		q = s.pool
+	}
+	if !hasLineCategoryColumn(ctx, q, "subscription_orders") {
+		return ""
 	}
 	var cat *string
 	err := q.QueryRow(ctx,
@@ -102,6 +119,9 @@ func (s *Server) setSubLineCategory(ctx context.Context, q bizcfg.Querier, subID
 	if q == nil {
 		q = s.pool
 	}
+	if !hasLineCategoryColumn(ctx, q, "user_subscriptions") {
+		return
+	}
 	_, _ = q.Exec(ctx,
 		`UPDATE user_subscriptions SET line_category = $2 WHERE id = $1`,
 		subID, category)
@@ -111,6 +131,9 @@ func (s *Server) setSubLineCategory(ctx context.Context, q bizcfg.Querier, subID
 func (s *Server) setOrderLineCategory(ctx context.Context, q bizcfg.Querier, orderID int64, category string) {
 	if q == nil {
 		q = s.pool
+	}
+	if !hasLineCategoryColumn(ctx, q, "subscription_orders") {
+		return
 	}
 	_, _ = q.Exec(ctx,
 		`UPDATE subscription_orders SET line_category = $2 WHERE id = $1`,
