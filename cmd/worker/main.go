@@ -370,6 +370,11 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
+		// hero 指纹列幂等建回（dbx.EnsureColumns 预检到已存在时不执行
+		// DDL；失败只记日志、不挡启动）。
+		if err := coverrotation.EnsureSchema(ctx, pool); err != nil {
+			log.Warn("worker cover_daily_rotation schema ensure failed", "error", err)
+		}
 		rcfg := coverrotation.ConfigFromEnv(cfg)
 		sup.Register(coverrotation.New(
 			rcfg,

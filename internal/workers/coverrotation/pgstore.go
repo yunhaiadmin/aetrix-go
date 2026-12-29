@@ -8,8 +8,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 )
+
+// coverFingerprintColumnDDL 是 hero 指纹列的幂等建列语句（与
+// deploy/migrations/20261229_cover_hero_fingerprint.sql 逐字一致）。
+const coverFingerprintColumnDDL = `ALTER TABLE emby_libraries
+	ADD COLUMN IF NOT EXISTS cover_hero_fingerprint text`
+
+// EnsureSchema 幂等建 coverrotation 需要的列（emby_libraries.
+// cover_hero_fingerprint）。worker 启动时调用一次（cmd/worker/main.go
+// 与 itemproj.EnsureIndexes 同位置）；dbx.EnsureColumns 先查系统目录、
+// 列已存在则不执行 DDL（不取表锁），缺失才跑带 IF NOT EXISTS 的
+// ALTER。失败由调用方只记日志不挡启动。
+func EnsureSchema(ctx context.Context, q dbx.Querier) error {
+	_, err := dbx.EnsureColumns(ctx, q, "emby_libraries",
+		[]string{"cover_hero_fingerprint"}, coverFingerprintColumnDDL)
+	return err
+}
 
 // PgStore 是 Store 的 PG 实现。
 type PgStore struct {
@@ -38,14 +55,15 @@ func (s *PgStore) SetLastRunDate(ctx context.Context, day string) error {
 
 const libraryCols = `id, guid, name, collection_type, kind,
 	cover_path, cover_template, cover_title, cover_subtitle,
-	cover_source, cover_refresh_mode, COALESCE(cover_auto_regen,false)`
+	cover_source, cover_refresh_mode, COALESCE(cover_auto_regen,false),
+	cover_hero_fingerprint`
 
 func scanLibrary(row pgx.Row) (*Library, error) {
 	var lib Library
 	err := row.Scan(&lib.ID, &lib.GUID, &lib.Name, &lib.CollectionType,
 		&lib.Kind, &lib.CoverPath, &lib.CoverTemplate, &lib.CoverTitle,
 		&lib.CoverSubtitle, &lib.CoverSource, &lib.CoverRefreshMode,
-		&lib.CoverAutoRegen)
+		&lib.CoverAutoRegen, &lib.CoverHeroFingerprint)
 	if err != nil {
 		return nil, err
 	}
@@ -101,19 +119,22 @@ func usableSource(v *string) (string, bool) {
 	return "", false
 }
 
-// pickFromRows 是选图的共用筛法：逐行按候选列顺序取第一个可用来源，
-// 凑满 limit 即停（与 Python pick_* 的逐行 break 口径一致）。
-func pickFromRows(rows pgx.Rows, limit int) []string {
+// scanHeroCandidates 是选图的共用筛法：逐行按候选列顺序取第一个可用
+// 来源，凑满 limit 即停（与 Python pick_* 的逐行 break 口径一致）。
+// 查询多取的是 (id, 首选列, 备选列)；返回带条目 id 的候选供同轮去重
+// 与 hero 指纹使用。
+func scanHeroCandidates(rows pgx.Rows, kind string, limit int) ([]HeroCandidate, error) {
 	defer rows.Close()
-	var picked []string
+	var picked []HeroCandidate
 	for rows.Next() {
+		var id int64
 		var first, second *string
-		if err := rows.Scan(&first, &second); err != nil {
+		if err := rows.Scan(&id, &first, &second); err != nil {
 			continue
 		}
 		for _, cand := range []*string{first, second} {
 			if src, ok := usableSource(cand); ok {
-				picked = append(picked, src)
+				picked = append(picked, HeroCandidate{ItemID: id, Kind: kind, Source: src})
 				break
 			}
 		}
@@ -121,86 +142,123 @@ func pickFromRows(rows pgx.Rows, limit int) []string {
 			break
 		}
 	}
-	return picked
+	return picked, rows.Err()
 }
 
-// PickPosters 取海报来源：动态库（kind='dynamic'）走成员快照
-// （当前代＋rank 序），静态库按 last_scraped_at 倒序取最新入库。
-// limit 是目标张数；查询多取 max(limit*4, 20) 行再筛（Python 同口径）。
-func (s *PgStore) PickPosters(ctx context.Context, lib Library, limit int) ([]string, error) {
+// PickPosterCandidates 取该库海报候选（带条目 id）：动态库走成员
+// 快照（当前代＋rank 序），静态库按 last_scraped_at 倒序。limit 是
+// 目标张数；查询多取 max(limit*4, 20) 行再筛（Python 同口径）。
+func (s *PgStore) PickPosterCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
+	if limit <= 0 {
+		limit = 1
+	}
 	fetch := limit * 4
 	if fetch < 20 {
 		fetch = 20
 	}
-	if strVal(lib.Kind) == "dynamic" {
-		gen, ok, err := s.currentDynamicGeneration(ctx, lib.ID)
-		if err != nil || !ok {
-			return nil, err
-		}
-		rows, err := s.pool.Query(ctx, `
-			SELECT i.poster_path, i.primary_image_url
-			FROM emby_dynamic_library_items d
-			JOIN emby_items i ON i.id = d.item_id
-			WHERE d.library_id = $1 AND d.generation = $2
-			ORDER BY d.rank ASC LIMIT $3`, lib.ID, gen, fetch)
-		if err != nil {
-			return nil, err
-		}
-		return pickFromRows(rows, limit), nil
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT poster_path, primary_image_url
-		FROM emby_items
-		WHERE library_id = $1 AND last_scraped_at IS NOT NULL
-		  AND (poster_path IS NOT NULL OR primary_image_url IS NOT NULL)
-		ORDER BY last_scraped_at DESC LIMIT $2`, lib.ID, fetch)
-	if err != nil {
-		return nil, err
-	}
-	return pickFromRows(rows, limit), nil
-}
-
-// PickBackdrop 取横图来源（poster/backdrop 两列口径与 Python
-// pick_recent_backdrop / pick_dynamic_library_backdrop 一致）：取
-// 20 行内第一个可用者；无 → ""。
-func (s *PgStore) PickBackdrop(ctx context.Context, lib Library) (string, error) {
 	var rows pgx.Rows
 	var err error
 	if strVal(lib.Kind) == "dynamic" {
 		gen, ok, gerr := s.currentDynamicGeneration(ctx, lib.ID)
 		if gerr != nil || !ok {
-			return "", gerr
+			return nil, gerr
 		}
 		rows, err = s.pool.Query(ctx, `
-			SELECT i.backdrop_path, i.backdrop_image_url
+			SELECT i.id, i.poster_path, i.primary_image_url
 			FROM emby_dynamic_library_items d
 			JOIN emby_items i ON i.id = d.item_id
 			WHERE d.library_id = $1 AND d.generation = $2
-			ORDER BY d.rank ASC LIMIT 20`, lib.ID, gen)
+			ORDER BY d.rank ASC LIMIT $3`, lib.ID, gen, fetch)
 	} else {
 		rows, err = s.pool.Query(ctx, `
-			SELECT backdrop_path, backdrop_image_url
+			SELECT id, poster_path, primary_image_url
+			FROM emby_items
+			WHERE library_id = $1 AND last_scraped_at IS NOT NULL
+			  AND (poster_path IS NOT NULL OR primary_image_url IS NOT NULL)
+			ORDER BY last_scraped_at DESC LIMIT $2`, lib.ID, fetch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return scanHeroCandidates(rows, HeroKindPoster, limit)
+}
+
+// PickPosters 取海报来源（顺序与 PickPosterCandidates 一致）。
+func (s *PgStore) PickPosters(ctx context.Context, lib Library, limit int) ([]string, error) {
+	cands, err := s.PickPosterCandidates(ctx, lib, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.Source)
+	}
+	return out, nil
+}
+
+// backdropCandidateWindow 是旧 PickBackdrop 的候选窗口（原 LIMIT 20
+// 口径不变）；轮换路径用 heroCandidatesPerLib 更大的窗口给同轮跨库
+// 去重留顺延余地。
+const backdropCandidateWindow = 20
+
+// PickBackdropCandidates 取该库横图候选（带条目 id）：动态库按成员
+// rank 序，静态库按 last_scraped_at 倒序；poster/backdrop 两列口径与
+// Python pick_recent_backdrop / pick_dynamic_library_backdrop 一致。
+func (s *PgStore) PickBackdropCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
+	if limit <= 0 {
+		limit = backdropCandidateWindow
+	}
+	var rows pgx.Rows
+	var err error
+	if strVal(lib.Kind) == "dynamic" {
+		gen, ok, gerr := s.currentDynamicGeneration(ctx, lib.ID)
+		if gerr != nil || !ok {
+			return nil, gerr
+		}
+		rows, err = s.pool.Query(ctx, `
+			SELECT i.id, i.backdrop_path, i.backdrop_image_url
+			FROM emby_dynamic_library_items d
+			JOIN emby_items i ON i.id = d.item_id
+			WHERE d.library_id = $1 AND d.generation = $2
+			ORDER BY d.rank ASC LIMIT $3`, lib.ID, gen, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, backdrop_path, backdrop_image_url
 			FROM emby_items
 			WHERE library_id = $1 AND last_scraped_at IS NOT NULL
 			  AND (backdrop_path IS NOT NULL OR backdrop_image_url IS NOT NULL)
-			ORDER BY last_scraped_at DESC LIMIT 20`, lib.ID)
+			ORDER BY last_scraped_at DESC LIMIT $2`, lib.ID, limit)
 	}
 	if err != nil {
+		return nil, err
+	}
+	return scanHeroCandidates(rows, HeroKindBackdrop, limit)
+}
+
+// PickBackdrop 取横图来源：窗口内第一个可用者；无 → ""。
+func (s *PgStore) PickBackdrop(ctx context.Context, lib Library) (string, error) {
+	cands, err := s.PickBackdropCandidates(ctx, lib, backdropCandidateWindow)
+	if err != nil || len(cands) == 0 {
 		return "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var first, second *string
-		if err := rows.Scan(&first, &second); err != nil {
-			return "", err
-		}
-		for _, cand := range []*string{first, second} {
-			if src, ok := usableSource(cand); ok {
-				return src, nil
-			}
-		}
+	return cands[0].Source, nil
+}
+
+// PickHeroCandidates 取本轮拼贴 hero 的有序候选：有横图则取横图（按
+// 优先序），一张可用横图都没有才回落海报候选（与旧口径「无横图时用
+// 第一张海报」一致，只是多给了顺延候选）。
+func (s *PgStore) PickHeroCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
+	if limit <= 0 {
+		limit = heroCandidatesPerLib
 	}
-	return "", rows.Err()
+	backdrops, err := s.PickBackdropCandidates(ctx, lib, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(backdrops) > 0 {
+		return backdrops, nil
+	}
+	return s.PickPosterCandidates(ctx, lib, limit)
 }
 
 // currentDynamicGeneration 复刻 _current_dynamic_generation：当前
@@ -219,11 +277,11 @@ func (s *PgStore) currentDynamicGeneration(ctx context.Context, libraryID int64)
 	return *gen, true, nil
 }
 
-// SaveCover 写回封面：同一事务里先读旧 cover_path 再更新
-// cover_path + cover_source='generated'（与 Python
-// _write_generated_cover 的字段写回一致；提交成功后旧文件清理由
-// 调用方做）。
-func (s *PgStore) SaveCover(ctx context.Context, id int64, relPath string) (string, error) {
+// SaveCover 写回封面：同一事务里先读旧 cover_path 再更新 cover_path
+// + cover_source='generated' + cover_hero_fingerprint（与 Python
+// _write_generated_cover 的字段写回一致，另加 hero 指纹；提交成功后
+// 旧文件清理由调用方做）。指纹为空写 NULL。
+func (s *PgStore) SaveCover(ctx context.Context, id int64, relPath, heroFingerprint string) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -235,9 +293,15 @@ func (s *PgStore) SaveCover(ctx context.Context, id int64, relPath string) (stri
 	if err != nil {
 		return "", err
 	}
+	var fp *string
+	if heroFingerprint != "" {
+		fp = &heroFingerprint
+	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE emby_libraries SET cover_path = $1, cover_source = 'generated' WHERE id = $2`,
-		relPath, id); err != nil {
+		`UPDATE emby_libraries
+		 SET cover_path = $1, cover_source = 'generated', cover_hero_fingerprint = $2
+		 WHERE id = $3`,
+		relPath, fp, id); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {

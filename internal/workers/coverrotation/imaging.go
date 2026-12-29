@@ -1,6 +1,7 @@
 package coverrotation
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	imagedraw "image/draw"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/errgroup"
@@ -459,6 +461,12 @@ type fontLoader struct {
 	scriptFont   *sfnt.Font
 	scriptLoaded bool
 	scriptFaces  map[int]font.Face
+
+	// version / verLoaded：三档字体文件的版本串（size＋mtime），进
+	// 拼贴框架缓存键与 hero 指纹；懒算一次，字体文件被替换时自动
+	// 让缓存/指纹失配。
+	version   string
+	verLoaded bool
 }
 
 type faceKey struct {
@@ -563,6 +571,33 @@ func (l *fontLoader) availableScript() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.fontScriptLocked() != nil
+}
+
+// versionKey 返回当前三档字体文件的版本串（按查找目录顺序取首个存在
+// 的文件，记 name@size:mtimeUnixNano；缺失记 none）。字体文件被替换
+// 后版本串变，框架缓存键与 hero 指纹随之失效、重新出图。结果懒算
+// 一次（字体解析本身也只做一次，运行中换字体需重启才生效，同口径）。
+func (l *fontLoader) versionKey() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.verLoaded {
+		return l.version
+	}
+	l.verLoaded = true
+	parts := make([]string, 0, 3)
+	for _, name := range []string{"NotoSansSC-Bold.ttf", "NotoSansSC-Regular.ttf", "GreatVibes-Regular.ttf"} {
+		id := name + "@none"
+		for _, dir := range l.dirs {
+			p := filepath.Join(dir, name)
+			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+				id = fmt.Sprintf("%s@%d:%d", name, fi.Size(), fi.ModTime().UnixNano())
+				break
+			}
+		}
+		parts = append(parts, id)
+	}
+	l.version = strings.Join(parts, "|")
+	return l.version
 }
 
 // faceScript 取指定字号的手写体 Face；字体不可用返回 nil。

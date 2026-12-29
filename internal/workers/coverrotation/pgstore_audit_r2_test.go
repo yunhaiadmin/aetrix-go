@@ -22,7 +22,7 @@ const auditR2LibrarySchema = `
 		collection_type text, kind text, cover_path text,
 		cover_template text, cover_title text, cover_subtitle text,
 		cover_source text, cover_refresh_mode text,
-		cover_auto_regen boolean);
+		cover_auto_regen boolean, cover_hero_fingerprint text);
 	INSERT INTO emby_libraries
 		(id, guid, name, collection_type, kind, cover_auto_regen)
 	VALUES (1, 'g-r2', '动态库', 'movies', 'dynamic', NULL);`

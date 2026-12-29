@@ -60,6 +60,12 @@ var Templates = []string{"poster", "visual", "filmstrip", "collage"}
 // 15 个库的封面全部切到该模板（见 RenderCover）。
 const CollageTemplate = "collage"
 
+// coverRenderVersion 是封面渲染逻辑版本：任何会改变输出像素的改动
+// （拼贴几何/配色常量、字体排版、模板逻辑）都必须递增它，让旧的框架
+// 缓存键与旧的 hero 指纹失配、自动重绘。2026-12-29 加框架缓存与指纹
+// 跳过时定为第一版。
+const coverRenderVersion = "cover-render-v1"
+
 // DefaultTemplate 是非法模板时的回退（Python DEFAULT_TEMPLATE）。
 const DefaultTemplate = "poster"
 
@@ -103,7 +109,9 @@ func RenderText(text, libraryName, mediaType string, year int) string {
 
 // FileRenderer 是默认 Renderer：从本地文件/远程 URL 取图、拼图、
 // 编码 WebP。本地来源图的解码结果进程内缓存（同一批库共享海报时
-// 不重复解码）；字体 Face 由 fontLoader 缓存。
+// 不重复解码）；字体 Face 由 fontLoader 缓存；拼贴模板的固定框架图层
+// （深色底＋奶油撕边＋胶带＋白斜线＋右侧文字块）也进程内缓存（见
+// frame.go），每日重绘只剩 hero 解码/缩放/贴入与 WebP 编码。
 type FileRenderer struct {
 	cfg    Config
 	fonts  *fontLoader
@@ -111,6 +119,13 @@ type FileRenderer struct {
 	now    func() time.Time
 	log    *slog.Logger
 	cache  *srcCache
+
+	// frames 是拼贴框架前景层缓存（按库/标题/版本分键、有界并发安全）。
+	frames     *collageFrameCache
+	framesOnce sync.Once
+	// base 是与库无关的拼贴底与固定蒙版（懒建一次，只读并发共享）。
+	base     *collageBase
+	baseOnce sync.Once
 }
 
 // NewFileRenderer 建默认渲染器。
@@ -122,6 +137,7 @@ func NewFileRenderer(cfg Config) *FileRenderer {
 		now:    time.Now,
 		log:    slog.Default().With("runner", "cover_daily_rotation"),
 		cache:  newSrcCache(),
+		frames: newCollageFrameCache(collageFrameCacheMaxBytes),
 	}
 }
 
@@ -197,6 +213,8 @@ func (fr *FileRenderer) RenderCover(ctx context.Context, store Store, lib Librar
 // RenderCoverCustom 复刻 render_cover_bytes：模板/标题/副标题由调用
 // 方给定（标题不回退库名，空标题即无字渲染）；拼不出图返回 nil；
 // 标题/副标题非空而字体不可用时返回 ErrFontUnavailable。
+// 管理端手动强制生成（hCoverPreview/hCoverRender/hCoverRegenerate）走
+// 这里，不经过指纹跳过，永远无条件重绘。
 func (fr *FileRenderer) RenderCoverCustom(ctx context.Context, store Store,
 	lib Library, template, title, subtitle string) ([]byte, error) {
 	if !validTemplate(template) {
@@ -205,44 +223,136 @@ func (fr *FileRenderer) RenderCoverCustom(ctx context.Context, store Store,
 	return fr.renderWith(ctx, store, lib, template, title, subtitle)
 }
 
+// RenderCoverWithHero 是轮换路径：用调用方已按同轮去重选定的 hero
+// 渲染拼贴封面，返回实际用上的 hero（hero 打不开回落到海报、或完全
+// 无图走纯文字兜底时返回实际来源，无图时为零值）。
+func (fr *FileRenderer) RenderCoverWithHero(ctx context.Context, store Store,
+	lib Library, hero HeroCandidate) ([]byte, HeroCandidate, error) {
+	title := strVal(lib.CoverTitle)
+	if title == "" {
+		title = lib.Name
+	}
+	return fr.renderWithHero(ctx, store, lib, CollageTemplate, title, strVal(lib.CoverSubtitle), &hero)
+}
+
+// coverTexts 按渲染年份把标题/副标题模板展开成最终文字（指纹与渲染
+// 共用同一口径，避免两处漂移）。
+func (fr *FileRenderer) coverTexts(lib Library, title, subtitle string) (string, string) {
+	year := fr.now().Year()
+	return RenderText(title, lib.Name, strVal(lib.CollectionType), year),
+		RenderText(subtitle, lib.Name, strVal(lib.CollectionType), year)
+}
+
 func (fr *FileRenderer) renderWith(ctx context.Context, store Store,
 	lib Library, template, title, subtitle string) ([]byte, error) {
+	data, _, err := fr.renderWithHero(ctx, store, lib, template, title, subtitle, nil)
+	return data, err
+}
+
+// renderWithHero 是 renderWith 的通用版：forced 非空（轮换路径）时用
+// 已选定的 hero 作首选图源（打不开再回落第一张海报），forced 为空
+// 保持旧口径自选（RenderCover / RenderCoverCustom）。
+func (fr *FileRenderer) renderWithHero(ctx context.Context, store Store,
+	lib Library, template, title, subtitle string, forced *HeroCandidate) ([]byte, HeroCandidate, error) {
+	var used HeroCandidate
+	if template == CollageTemplate {
+		return fr.renderCollageRotation(ctx, store, lib, title, subtitle, forced)
+	}
 	need := templatePosterCount
-	switch template {
-	case "filmstrip":
+	if template == "filmstrip" {
 		need = templateFilmstripCount
-	case CollageTemplate:
-		need = 1 // 拼贴只取 1 张海报（横图缺失时的备用 hero）
 	}
 	posters, err := store.PickPosters(ctx, lib, need)
 	if err != nil {
-		return nil, err
+		return nil, used, err
 	}
 	var backdrop string
-	// 拼贴即使无海报也要取横图（横图就是 hero）；旧模板无海报
-	// 时不取横图（反正拼不出图）。
-	if template != "filmstrip" && (len(posters) > 0 || template == CollageTemplate) {
+	if template != "filmstrip" && len(posters) > 0 {
 		backdrop, err = store.PickBackdrop(ctx, lib)
 		if err != nil {
-			return nil, err
+			return nil, used, err
 		}
-		if backdrop == "" && len(posters) > 0 {
+		if backdrop == "" {
 			backdrop = posters[0]
 		}
 	}
-	year := fr.now().Year()
-	titleText := RenderText(title, lib.Name, strVal(lib.CollectionType), year)
-	subText := RenderText(subtitle, lib.Name, strVal(lib.CollectionType), year)
+	titleText, subText := fr.coverTexts(lib, title, subtitle)
 	if err := fr.requireFonts(template, titleText, subText); err != nil {
-		return nil, err
+		return nil, used, err
 	}
-	data := fr.renderCollage(ctx, posters, backdrop, template, titleText, subText)
-	if data == nil && template == CollageTemplate {
+	return fr.renderCollage(ctx, posters, backdrop, template, titleText, subText), used, nil
+}
+
+// renderCollageRotation 是拼贴轮换路径的唯一实现：确定有序 hero 候选
+// （forced 优先；否则横图优先、海报兜底），打开第一张可用图，用框架
+// 缓存合成封面；无图（或取消）走同设计语言的纯文字兜底，不返回 nil。
+func (fr *FileRenderer) renderCollageRotation(ctx context.Context, store Store,
+	lib Library, title, subtitle string, forced *HeroCandidate) ([]byte, HeroCandidate, error) {
+	var used HeroCandidate
+	var heroCands []HeroCandidate
+	if forced != nil {
+		if forced.Source != "" {
+			heroCands = append(heroCands, *forced)
+		}
+	} else {
+		posters, err := store.PickPosters(ctx, lib, 1)
+		if err != nil {
+			return nil, used, err
+		}
+		backdrop, err := store.PickBackdrop(ctx, lib)
+		if err != nil {
+			return nil, used, err
+		}
+		if backdrop != "" {
+			heroCands = append(heroCands, HeroCandidate{Kind: HeroKindBackdrop, Source: backdrop})
+		}
+		for _, p := range posters {
+			if p != "" {
+				heroCands = append(heroCands, HeroCandidate{Kind: HeroKindPoster, Source: p})
+			}
+		}
+	}
+	titleText, subText := fr.coverTexts(lib, title, subtitle)
+	if err := fr.requireFonts(CollageTemplate, titleText, subText); err != nil {
+		return nil, used, err
+	}
+	heroImg := fr.openHero(ctx, heroCands, &used)
+	if heroImg == nil && forced != nil {
+		// 强制 hero 打不开（文件缺失/远端 404）：回落第一张海报，与旧
+		// 口径「横图打不开再试海报」一致。
+		posters, err := store.PickPosters(ctx, lib, 1)
+		if err != nil {
+			return nil, HeroCandidate{}, err
+		}
+		var posterCands []HeroCandidate
+		for _, p := range posters {
+			if p != "" {
+				posterCands = append(posterCands, HeroCandidate{Kind: HeroKindPoster, Source: p})
+			}
+		}
+		heroImg = fr.openHero(ctx, posterCands, &used)
+	}
+	if heroImg == nil || ctx.Err() != nil {
 		// 拼贴无图可贴（无海报＋无横图／图打不开）：同设计语言的
 		// 纯文字兜底，不返回 nil；旧模板仍返回 nil（失败保旧）。
-		return fr.renderTextFallback(titleText), nil
+		return fr.renderTextFallback(titleText), HeroCandidate{}, nil
 	}
-	return data, nil
+	canvas := fr.composeCollage(heroImg, lib.frameOwner(), titleText)
+	return fr.encodeCover(canvas), used, nil
+}
+
+// openHero 依次打开候选图源，返回第一张能打开的并把它记入 used。
+func (fr *FileRenderer) openHero(ctx context.Context, cands []HeroCandidate, used *HeroCandidate) image.Image {
+	for _, c := range cands {
+		if c.Source == "" {
+			continue
+		}
+		if img := fr.openSource(ctx, c.Source); img != nil {
+			*used = c
+			return img
+		}
+	}
+	return nil
 }
 
 // ErrFontUnavailable 模板需要排字但 NotoSansSC 字体加载失败。
@@ -374,52 +484,26 @@ var collageTape = color.NRGBA{238, 241, 246, 112}
 // 撕边／胶带／斜线／文字几何逐项对齐）；Go 的 rand 与 Python
 // random 的抖动值不同，只保证同分布与确定性，不逐像素复刻样张。
 // 锐化增强（PIL Sharpness 1.12）无 Go 等价实现，略过。
+//
+// 与库相关的框架前景层（胶带＋斜线＋文字块）走 collageForeground
+// 进程内缓存；与库无关的底/蒙版只建一次（frame.go）。匿名调用（直接
+// 测 renderCollage）owner 为空。
 func (fr *FileRenderer) templateCollage(ctx context.Context, posters []string, backdrop string, titleText, subText string) []byte {
-	var hero image.Image
+	var cands []HeroCandidate
 	if backdrop != "" {
-		hero = fr.openSource(ctx, backdrop)
+		cands = append(cands, HeroCandidate{Kind: HeroKindBackdrop, Source: backdrop})
 	}
-	if hero == nil {
-		for _, p := range posters {
-			if p == "" {
-				continue
-			}
-			if hero = fr.openSource(ctx, p); hero != nil {
-				break
-			}
+	for _, p := range posters {
+		if p != "" {
+			cands = append(cands, HeroCandidate{Kind: HeroKindPoster, Source: p})
 		}
 	}
-	if hero == nil {
+	var used HeroCandidate
+	hero := fr.openHero(ctx, cands, &used)
+	if hero == nil || ctx.Err() != nil {
 		return nil
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
-	canvas := image.NewRGBA(image.Rect(0, 0, CanvasW, CanvasH))
-	fillAll(canvas, collageNavy)
-
-	// 锯齿边按生成器的调用顺序消费随机数（图区右、图区底、
-	// 外圈右、外圈底），再先画奶油带、后贴照片。
-	rnd := mathrand.New(mathrand.NewSource(collageSeed))
-	photoPoly := collagePhotoPoly(rnd)
-	outerPoly := collageOuterPoly(rnd)
-
-	creamMask := polyMask(CanvasW, CanvasH, outerPoly)
-	draw.DrawMask(canvas, canvas.Bounds(), image.NewUniform(collageCream), image.Point{}, creamMask, image.Point{}, draw.Over)
-	fitted := coverFit(toOpaque(hero), 1080, 1080, 0.42)
-	photoMask := polyMask(CanvasW, CanvasH, photoPoly)
-	draw.DrawMask(canvas, canvas.Bounds(), fitted, image.Point{}, photoMask, image.Point{}, draw.Over)
-
-	// 胶带（半透明灰白，末端 5 点锯齿）→ 顶左 8 条白斜线。
-	tapeMask := polyMask(CanvasW, CanvasH, collageTapePoly())
-	draw.DrawMask(canvas, canvas.Bounds(), image.NewUniform(collageTape), image.Point{}, tapeMask, image.Point{}, draw.Over)
-	slashMask := polyMask(CanvasW, CanvasH, collageSlashPolys()...)
-	draw.DrawMask(canvas, canvas.Bounds(), image.NewUniform(color.RGBA{255, 255, 255, 255}), image.Point{}, slashMask, image.Point{}, draw.Over)
-
-	// 右侧文字块（副标题不用）。
-	word, end := collageWord(titleText)
-	drawCollageTextBlock(canvas, fr.fonts, collageTextCX, titleText, word, end)
-	return fr.encodeCover(canvas)
+	return fr.encodeCover(fr.composeCollage(hero, "", titleText))
 }
 
 // renderTextFallback 是拼贴模板的无图兜底：同款深色底＋同一套

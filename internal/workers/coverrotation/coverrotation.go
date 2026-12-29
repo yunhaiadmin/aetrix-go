@@ -120,6 +120,9 @@ type Library struct {
 	CoverSource      *string
 	CoverRefreshMode *string
 	CoverAutoRegen   bool
+	// CoverHeroFingerprint 是上次轮换成功出图时的 hero 指纹（可为空：
+	// 老数据/手动写入未录）；与本轮候选指纹一致且封面文件仍在 → 跳过。
+	CoverHeroFingerprint *string
 }
 
 func strVal(p *string) string {
@@ -182,9 +185,13 @@ type Store interface {
 	PickPosters(ctx context.Context, lib Library, limit int) ([]string, error)
 	// PickBackdrop 取该库可用的横图来源；无 → ""。
 	PickBackdrop(ctx context.Context, lib Library) (string, error)
-	// SaveCover 在一个事务里把 cover_path/cover_source 写回并返回
-	// 旧 cover_path（"" = 原来没有）。
-	SaveCover(ctx context.Context, id int64, relPath string) (string, error)
+	// PickHeroCandidates 取该库本轮可用作拼贴 hero 的有序候选：有横图
+	// 则全为横图（按优先序），无横图时回落海报；每项带条目 id 与
+	// 图源，供 RunBatch 同轮跨库去重与 hero 指纹使用。
+	PickHeroCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error)
+	// SaveCover 在一个事务里把 cover_path/cover_source/hero 指纹写回并
+	// 返回旧 cover_path（"" = 原来没有）。
+	SaveCover(ctx context.Context, id int64, relPath, heroFingerprint string) (string, error)
 }
 
 // Renderer 是渲染一侧的全部需求（便于单测替换）。
@@ -193,6 +200,14 @@ type Renderer interface {
 	// 不决定版式）；无图库走纯文字兜底，不返回 nil。旧模板的
 	// RenderCoverCustom 无图仍返回 nil。
 	RenderCover(ctx context.Context, store Store, lib Library) ([]byte, error)
+	// RenderCoverWithHero 是轮换路径：用 RunBatch 已按同轮去重选定
+	// 的 hero 渲染拼贴封面，并返回实际用上的 hero（hero 打不开回落
+	// 海报/纯文字兜底时给实际来源，无图时为零值）。
+	RenderCoverWithHero(ctx context.Context, store Store, lib Library, hero HeroCandidate) ([]byte, HeroCandidate, error)
+	// HeroFingerprint 计算渲染输入指纹（hero 图源＋大小/mtime＋标题/
+	// 模板/几何与字体版本）；与库上记录的指纹一致且封面文件仍在时，
+	// 轮换直接跳过重绘（不写新文件、不改 cover_path、不动 mtime）。
+	HeroFingerprint(lib Library, hero HeroCandidate) string
 }
 
 // Stats 是一轮的计数（与日志行同键）。
@@ -295,8 +310,9 @@ func selectLibraries(libs []Library, maxLibs int) []Library {
 }
 
 // RunBatch 跑一轮每日换组。未到期 → Due=false 直接返回；到期则选库、
-// 渲染、写回，最后（哪怕 0 个库入选）写日期标记——与 Python
-// run_daily_rotation 的顺序逐项一致。
+// 按 id 升序顺序规划每库 hero（同轮跨库去重）、并发渲染、写回，最后
+// （哪怕 0 个库入选）写日期标记——与 Python run_daily_rotation 的顺序
+// 逐项一致。
 func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 	var res Stats
 	r.counters.Inc("rounds")
@@ -318,14 +334,34 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 	selected := selectLibraries(libs, r.cfg.MaxLibsPerRun)
 	res.Selected = len(selected)
 
+	// 同轮 hero 去重：按选库顺序（id 升序）顺序取候选并分配，保证多个
+	// 库碰到同一条目时确定性顺延（第一个库拿首选，第二个库拿下一个
+	// 不同条目），不因并发顺序而飘。取候选出错只让该库计 failed，不
+	// 阻断其它库。
+	type plannedTask struct {
+		lib  Library
+		hero HeroCandidate
+		err  error
+	}
+	plans := make([]plannedTask, len(selected))
+	used := newHeroUsage()
+	for i, lib := range selected {
+		cands, perr := r.store.PickHeroCandidates(ctx, lib, heroCandidatesPerLib)
+		if perr != nil {
+			plans[i] = plannedTask{lib: lib, err: fmt.Errorf("pick hero candidates: %w", perr)}
+			continue
+		}
+		plans[i] = plannedTask{lib: lib, hero: pickRoundHero(cands, used)}
+	}
+
 	var limiter *tokenbucket.Limiter
 	if r.cfg.MinIntervalSec > 0 {
 		limiter = tokenbucket.New(1/r.cfg.MinIntervalSec, 1)
 	}
 	tasks := make([]func(ctx context.Context) error, len(selected))
 	outcomes := make([]string, len(selected))
-	for i, lib := range selected {
-		i, lib := i, lib
+	for i := range plans {
+		i := i
 		tasks[i] = func(ctx context.Context) error {
 			if limiter != nil {
 				if err := limiter.Wait(ctx); err != nil {
@@ -333,7 +369,13 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 					return nil
 				}
 			}
-			outcomes[i] = r.processLibrary(ctx, lib.ID)
+			if plans[i].err != nil {
+				r.log.Warn("cover rotation plan failed",
+					"library_id", plans[i].lib.ID, "error", plans[i].err)
+				outcomes[i] = "failed"
+				return nil
+			}
+			outcomes[i] = r.processLibrary(ctx, plans[i].lib.ID, plans[i].hero)
 			return nil
 		}
 	}
@@ -382,7 +424,13 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 // processLibrary 渲染并写回一个库，返回 rendered / failed / skipped。
 // 执行时重读库行再判一次（Python 队列 worker 的第二道闸）：库没了、
 // 样式被清、手传封面后来居上 → skipped，不动任何东西。
-func (r *Runner) processLibrary(ctx context.Context, id int64) string {
+//
+// 指纹跳过：本轮 hero 指纹与库上记录的 cover_hero_fingerprint 一致、
+// 且 cover_path 文件仍在 → skipped，不写新随机文件名、不更新
+// cover_path、不动文件 mtime（Views ETag 不变，Emby 客户端零重拉）。
+// 管理端手动强制生成走 RenderCoverCustom/RenderCoverWithHero，不经过
+// 这里，不受跳过逻辑影响。
+func (r *Runner) processLibrary(ctx context.Context, id int64, hero HeroCandidate) string {
 	lib, err := r.store.GetLibrary(ctx, id)
 	if err != nil {
 		r.log.Warn("cover rotation reload library failed", "library_id", id, "error", err)
@@ -391,7 +439,16 @@ func (r *Runner) processLibrary(ctx context.Context, id int64) string {
 	if lib == nil || strVal(lib.CoverTemplate) == "" || HasManualCover(*lib) {
 		return "skipped"
 	}
-	data, err := r.renderer.RenderCover(ctx, r.store, *lib)
+
+	wantFP := r.renderer.HeroFingerprint(*lib, hero)
+	if strVal(lib.CoverHeroFingerprint) == wantFP &&
+		coverFileExists(r.cfg.ImageDir, strVal(lib.CoverPath)) {
+		r.log.Debug("cover rotation skipped: hero fingerprint unchanged",
+			"library_id", id, "hero_item", hero.ItemID, "hero_kind", hero.Kind)
+		return "skipped"
+	}
+
+	data, used, err := r.renderer.RenderCoverWithHero(ctx, r.store, *lib, hero)
 	if err != nil {
 		r.log.Warn("cover rotation render failed", "library_id", id, "error", err)
 		return "failed"
@@ -406,7 +463,13 @@ func (r *Runner) processLibrary(ctx context.Context, id int64) string {
 		r.log.Warn("cover rotation write file failed", "library_id", id, "error", err)
 		return "failed"
 	}
-	old, err := r.store.SaveCover(ctx, id, rel)
+	fp := wantFP
+	if used != hero {
+		// hero 打不开、实际用了海报兜底/纯文字：记实际用上的来源指纹，
+		// 下一轮候选不一样会再试一次（失败源恢复或海报变了都能跟上）。
+		fp = r.renderer.HeroFingerprint(*lib, used)
+	}
+	old, err := r.store.SaveCover(ctx, id, rel, fp)
 	if err != nil {
 		// 与 Python 同口径：文件已落盘、DB 提交失败 → 新文件成孤儿，
 		// 不回删（Python _write_generated_cover 后 commit 失败亦然）。
