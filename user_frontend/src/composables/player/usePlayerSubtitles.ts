@@ -125,6 +125,14 @@ export function usePlayerSubtitles(deps: PlayerSubtitlesDeps) {
     const sIdx = secondarySub.value
     const pTrack = textSubtitleTrack(pIdx)
     const sTrack = sIdx !== null && sIdx !== pIdx ? textSubtitleTrack(sIdx) : null
+    // 内嵌轨首次抽取可达 ~20 秒：慢取时明说在加载，别让用户以为没选上
+    // （2026-12-30 真机「已经选了字幕，没有显示」）。缓存命中不弹。
+    const slowTimer =
+      pTrack || sTrack
+        ? setTimeout(() => {
+            if (token === subLoadToken) showToast('字幕加载中，稍等一下')
+          }, 1200)
+        : null
     const [pc, sc] = await Promise.all([
       pTrack
         ? fetchSubtitleCues(pTrack).catch((): null => null)
@@ -133,6 +141,7 @@ export function usePlayerSubtitles(deps: PlayerSubtitlesDeps) {
         ? fetchSubtitleCues(sTrack).catch((): null => null)
         : Promise.resolve([] as SubtitleCue[]),
     ])
+    if (slowTimer) clearTimeout(slowTimer)
     if (token !== subLoadToken) return
     if (pc === null) {
       primaryCues.value = []
