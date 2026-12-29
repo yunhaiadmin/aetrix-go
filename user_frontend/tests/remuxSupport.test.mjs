@@ -1,4 +1,4 @@
-// Phase 1 L1 无损 remux 能力判定 / 灰度开关单测。
+// Phase 1 L1 无损 remux 能力判定 / 灰度开关 + Phase 2 音轨方案（copy/transcode）单测。
 // 运行：cd user_frontend && node --experimental-strip-types tests/remuxSupport.test.mjs
 import { register } from 'node:module'
 import assert from 'node:assert'
@@ -10,11 +10,17 @@ const {
   canRemuxLossless,
   videoRemuxable,
   audioRemuxable,
+  audioRemuxMode,
+  hasTranscodableAudioTarget,
+  remuxAudioWasmExtension,
+  buildRemuxMime,
   defaultAudioStreamOf,
   withRemuxMarker,
   fetchRemuxEnabled,
   __resetRemuxEnabledCache,
   REMUX_CONTAINERS,
+  REMUX_AUDIO_WASM_EXTENSIONS,
+  REMUX_TRANSCODE_AUDIO_TARGETS,
 } = await import('../src/utils/remuxSupport.ts')
 
 let passed = 0
@@ -25,8 +31,12 @@ function check(name, actual, expected) {
 }
 
 // ---- 平台能力桩 ----
-function capsFrom(isTypeSupported, mseApi = 'MediaSource') {
-  return { mseApi, isTypeSupported: (mime) => !!isTypeSupported(mime) }
+function capsFrom(isTypeSupported, mseApi = 'MediaSource', hasAudioEncoder = true) {
+  return {
+    mseApi,
+    isTypeSupported: (mime) => !!isTypeSupported(mime),
+    hasAudioEncoder,
+  }
 }
 // Safari（iOS 17.1+ ManagedMediaSource）：H.264/HEVC + AAC/AC-3/E-AC-3，MP4 内 MP3 不支持
 const safariTypes = (mime) => {
@@ -47,6 +57,23 @@ const chromeTypes = (mime) => {
   return false
 }
 const chromeCaps = capsFrom(chromeTypes, 'MediaSource')
+// Chrome
+const chromeNoEncoderCaps = capsFrom(chromeTypes, 'MediaSource', false)
+// Chrome 桌面 Linux 实测：MSE 支持 AAC + Opus，但只有 Opus 编码器（AAC 编码器不缺，见 decideRemuxAudio 单测）
+const chromeLinuxTypes = (mime) => {
+  if (mime.includes('avc1')) return true
+  if (mime.includes('mp4a.40')) return true
+  if (mime.includes('codecs="opus"') || mime.includes(', opus')) return true
+  return false
+}
+// Safari 18 及以下：有 ManagedMediaSource，但没有 WebCodecs AudioEncoder
+const safariNoEncoderCaps = capsFrom(safariTypes, 'ManagedMediaSource', false)
+// 平台 MSE 既不会拷 AC-3/E-AC-3、也不认 AAC/Opus（例如极简 WebView）：转码出口全无
+const noTranscodeTargetTypes = (mime) => {
+  if (mime.includes('avc1')) return true
+  return false
+}
+const noTranscodeTargetCaps = capsFrom(noTranscodeTargetTypes, 'MediaSource')
 
 function src(over = {}) {
   return {
@@ -77,6 +104,10 @@ function src(over = {}) {
   const none = detectRemuxCaps({})
   check('caps: no MSE api', none.mseApi, '')
   check('caps: no MSE isTypeSupported false', none.isTypeSupported('video/mp4'), false)
+  check('caps: no AudioEncoder in env → false', none.hasAudioEncoder, false)
+  const withEnc = detectRemuxCaps({ AudioEncoder: function AudioEncoder() {} })
+  check('caps: AudioEncoder function detected', withEnc.hasAudioEncoder, true)
+  check('caps: AudioEncoder non-function → false', detectRemuxCaps({ AudioEncoder: {} }).hasAudioEncoder, false)
 
   const throwing = detectRemuxCaps({
     MediaSource: { isTypeSupported: () => { throw new Error('boom') } },
@@ -128,15 +159,57 @@ function src(over = {}) {
   check('audio: mp3 Chrome ok', audioRemuxable({ Type: 'Audio', Codec: 'mp3' }, chromeCaps), true)
   check('audio: ac3 Safari ok', audioRemuxable({ Type: 'Audio', Codec: 'ac3' }, safariCaps), true)
   check('audio: eac3 Safari ok', audioRemuxable({ Type: 'Audio', Codec: 'eac3' }, safariCaps), true)
-  check('audio: ac3 Chrome → fallback libmedia', audioRemuxable({ Type: 'Audio', Codec: 'ac3' }, chromeCaps), false)
-  check('audio: eac3 Chrome → fallback libmedia', audioRemuxable({ Type: 'Audio', Codec: 'eac3' }, chromeCaps), false)
+  check('audio: ac3 Chrome not natively copyable', audioRemuxable({ Type: 'Audio', Codec: 'ac3' }, chromeCaps), false)
+  check('audio: eac3 Chrome not natively copyable', audioRemuxable({ Type: 'Audio', Codec: 'eac3' }, chromeCaps), false)
 
   // FLAC：即使 MSE/WebCodecs 声称支持也不进 L1 白名单（Safari AudioDecoder 误报 true）
   const lyingCaps = capsFrom(() => true, 'ManagedMediaSource')
-  check('audio: flac never in L1 whitelist', audioRemuxable({ Type: 'Audio', Codec: 'flac' }, lyingCaps), false)
-  check('audio: dts never in L1 whitelist', audioRemuxable({ Type: 'Audio', Codec: 'dts' }, lyingCaps), false)
-  check('audio: truehd never in L1 whitelist', audioRemuxable({ Type: 'Audio', Codec: 'truehd' }, lyingCaps), false)
-  check('audio: opus never in L1 whitelist', audioRemuxable({ Type: 'Audio', Codec: 'opus' }, lyingCaps), false)
+  check('audio: flac never natively copyable', audioRemuxable({ Type: 'Audio', Codec: 'flac' }, lyingCaps), false)
+  check('audio: dts never natively copyable', audioRemuxable({ Type: 'Audio', Codec: 'dts' }, lyingCaps), false)
+  check('audio: truehd never natively copyable', audioRemuxable({ Type: 'Audio', Codec: 'truehd' }, lyingCaps), false)
+  check('audio: opus never natively copyable', audioRemuxable({ Type: 'Audio', Codec: 'opus' }, lyingCaps), false)
+
+  // Phase 2 扩展映射：ac3/eac3→ac3、dts（含 dca/dtshd 归一）→dts、truehd→truehd；其余 ''
+  check('wasm ext: ac3', remuxAudioWasmExtension('ac3'), 'ac3')
+  check('wasm ext: eac3', remuxAudioWasmExtension('eac3'), 'ac3')
+  check('wasm ext: dts', remuxAudioWasmExtension('dts'), 'dts')
+  check('wasm ext: dca alias → dts', remuxAudioWasmExtension('dca'), 'dts')
+  check('wasm ext: dtshd alias → dts', remuxAudioWasmExtension('dtshd'), 'dts')
+  check('wasm ext: truehd', remuxAudioWasmExtension('truehd'), 'truehd')
+  check('wasm ext: aac none', remuxAudioWasmExtension('aac'), '')
+  check('wasm ext: flac none', remuxAudioWasmExtension('flac'), '')
+  check('wasm ext map keys', Object.keys(REMUX_AUDIO_WASM_EXTENSIONS).sort(), ['ac3', 'dts', 'eac3', 'truehd'])
+
+  // 音频方案矩阵：原生可拷 copy；Chrome 上的 ac3/eac3/dts/truehd 走 transcode；flac/opus 仍 unsupported
+  check('mode: none → copy', audioRemuxMode(undefined, chromeCaps), 'copy')
+  check('mode: aac Chrome → copy', audioRemuxMode({ Type: 'Audio', Codec: 'aac' }, chromeCaps), 'copy')
+  check('mode: ac3 Safari → copy', audioRemuxMode({ Type: 'Audio', Codec: 'ac3' }, safariCaps), 'copy')
+  check('mode: eac3 Safari → copy', audioRemuxMode({ Type: 'Audio', Codec: 'eac3' }, safariCaps), 'copy')
+  check('mode: ac3 Chrome → transcode', audioRemuxMode({ Type: 'Audio', Codec: 'ac3' }, chromeCaps), 'transcode')
+  check('mode: eac3 Chrome → transcode', audioRemuxMode({ Type: 'Audio', Codec: 'eac3' }, chromeCaps), 'transcode')
+  check('mode: dts Chrome → transcode', audioRemuxMode({ Type: 'Audio', Codec: 'dts' }, chromeCaps), 'transcode')
+  check('mode: truehd Chrome → transcode', audioRemuxMode({ Type: 'Audio', Codec: 'truehd' }, chromeCaps), 'transcode')
+  check('mode: dts Safari 26 (AudioEncoder) → transcode', audioRemuxMode({ Type: 'Audio', Codec: 'dts' }, safariCaps), 'transcode')
+  check('mode: truehd Safari 26 (AudioEncoder) → transcode', audioRemuxMode({ Type: 'Audio', Codec: 'truehd' }, safariCaps), 'transcode')
+  check('mode: dts Safari 18 (no AudioEncoder) → unsupported', audioRemuxMode({ Type: 'Audio', Codec: 'dts' }, safariNoEncoderCaps), 'unsupported')
+  check('mode: ac3 Chrome no AudioEncoder → unsupported', audioRemuxMode({ Type: 'Audio', Codec: 'ac3' }, chromeNoEncoderCaps), 'unsupported')
+  check('mode: ac3 Chrome no transcode target → unsupported', audioRemuxMode({ Type: 'Audio', Codec: 'ac3' }, noTranscodeTargetCaps), 'unsupported')
+  check('mode: flac Chrome → unsupported', audioRemuxMode({ Type: 'Audio', Codec: 'flac' }, chromeCaps), 'unsupported')
+  check('mode: opus Chrome → unsupported', audioRemuxMode({ Type: 'Audio', Codec: 'opus' }, chromeCaps), 'unsupported')
+  check('mode: aac unknown codec → unsupported', audioRemuxMode({ Type: 'Audio', Codec: '' }, chromeCaps), 'unsupported')
+
+  // 转码出口判据：有 AudioEncoder 且 MSE 认 AAC（首选）或 Opus（Chrome Linux）之一
+  check('target: chrome has target', hasTranscodableAudioTarget(chromeCaps), true)
+  check('target: chrome Linux (aac+opus mse) has target', hasTranscodableAudioTarget(capsFrom(chromeLinuxTypes)), true)
+  check('target: safari has target', hasTranscodableAudioTarget(safariCaps), true)
+  check('target: no AudioEncoder → false', hasTranscodableAudioTarget(chromeNoEncoderCaps), false)
+  check('target: no aac/opus in MSE → false', hasTranscodableAudioTarget(noTranscodeTargetCaps), false)
+  check('target: undefined AudioEncoder treated unknown (true)', hasTranscodableAudioTarget({ mseApi: 'MediaSource', isTypeSupported: chromeTypes }), true)
+  check('targets: aac first then opus', REMUX_TRANSCODE_AUDIO_TARGETS.map((t) => t.codec), ['aac', 'opus'])
+
+  // mime 拼装（buildRemuxMime 已迁 remuxSupport，mseRemuxPlayer 仍二次导出）
+  check('mime: video + audio', buildRemuxMime('avc1.64001F', 'mp4a.40.2'), 'video/mp4; codecs="avc1.64001F, mp4a.40.2"')
+  check('mime: video only', buildRemuxMime('hvc1.2.4.L150.B0', null), 'video/mp4; codecs="hvc1.2.4.L150.B0"')
 }
 
 // 3) canRemuxLossless 路由矩阵（Safari vs Chrome、不支持音频回落）
@@ -160,6 +233,7 @@ function src(over = {}) {
   )
   check('mkv h264 eac3 Safari capable', safariEac3.capable, true)
 
+  // Phase 2：Chrome 上 eac3 不再回落 → 走按需 @mediabunny/ac3 转码
   const chromeEac3 = canRemuxLossless(
     src({
       MediaStreams: [
@@ -169,9 +243,46 @@ function src(over = {}) {
     }),
     chromeCaps,
   )
-  check('mkv h264 eac3 Chrome fallback', chromeEac3.capable, false)
-  check('mkv h264 eac3 Chrome reason', chromeEac3.reason, 'audio-unsupported')
+  check('mkv h264 eac3 Chrome capable (transcode)', chromeEac3.capable, true)
+  check('mkv h264 eac3 Chrome reason', chromeEac3.reason, '')
   check('mkv h264 eac3 Chrome audio codec', chromeEac3.audioCodec, 'eac3')
+  check('mkv h264 eac3 Chrome audioMode', chromeEac3.audioMode, 'transcode')
+  check('mkv h264 eac3 Chrome audioExtension', chromeEac3.audioExtension, 'ac3')
+
+  // Safari 原生可拷 AC-3/E-AC-3 → copy，不加载扩展
+  check('mkv h264 eac3 Safari audioMode copy', safariEac3.audioMode, 'copy')
+  check('mkv h264 eac3 Safari audioExtension empty', safariEac3.audioExtension, '')
+  check('mkv h264 aac Safari audioMode copy', mk().audioMode, 'copy')
+
+  const audioOnly = (codec) =>
+    src({
+      MediaStreams: [
+        { Index: 0, Type: 'Video', Codec: 'h264' },
+        { Index: 1, Type: 'Audio', Codec: codec },
+      ],
+    })
+  const chromeAc3 = canRemuxLossless(audioOnly('ac3'), chromeCaps)
+  check('mkv h264 ac3 Chrome capable (transcode)', chromeAc3.capable, true)
+  check('mkv h264 ac3 Chrome audioExtension ac3', chromeAc3.audioExtension, 'ac3')
+  const chromeDts = canRemuxLossless(audioOnly('dts'), chromeCaps)
+  check('mkv h264 dts Chrome capable (transcode)', chromeDts.capable, true)
+  check('mkv h264 dts Chrome audioMode', chromeDts.audioMode, 'transcode')
+  check('mkv h264 dts Chrome audioExtension dts', chromeDts.audioExtension, 'dts')
+  const chromeTruehd = canRemuxLossless(audioOnly('truehd'), chromeCaps)
+  check('mkv h264 truehd Chrome capable (transcode)', chromeTruehd.capable, true)
+  check('mkv h264 truehd Chrome audioExtension truehd', chromeTruehd.audioExtension, 'truehd')
+
+  // 旧 Safari（无 AudioEncoder）：dts/truehd 明确回落，AC-3/E-AC-3 仍原生拷贝
+  const safariOldDts = canRemuxLossless(audioOnly('dts'), safariNoEncoderCaps)
+  check('mkv h264 dts Safari 18 fallback', safariOldDts.capable, false)
+  check('mkv h264 dts Safari 18 reason', safariOldDts.reason, 'audio-unsupported')
+  check('mkv h264 dts Safari 18 audioExtension cleared', safariOldDts.audioExtension, '')
+  check('mkv h264 eac3 Safari 18 still copy', canRemuxLossless(audioOnly('eac3'), safariNoEncoderCaps).capable, true)
+
+  // 无转码出口（无 AAC/Opus）时 ac3 仍 audio-unsupported
+  const noTargetAc3 = canRemuxLossless(audioOnly('ac3'), noTranscodeTargetCaps)
+  check('mkv h264 ac3 no target fallback', noTargetAc3.capable, false)
+  check('mkv h264 ac3 no target reason', noTargetAc3.reason, 'audio-unsupported')
 
   const hevcChrome = canRemuxLossless(
     src({
@@ -246,11 +357,17 @@ function src(over = {}) {
   check('default audio: missing default → first', defaultAudioStreamOf(streams, 99)?.Index, 1)
   check('default audio: none → undefined', defaultAudioStreamOf([{ Index: 0, Type: 'Video', Codec: 'h264' }], 1), undefined)
 
-  // 默认音轨是 aac 时即使另有一条 dts 也走 L1；默认轨是 dts 时回落
+  // 默认音轨是 aac 时即使另有一条 dts 也走 L1 拷贝；默认轨是 dts 时：
+  // Safari 26+（有 AudioEncoder）走 dts 扩展转码，旧 Safari 无 AudioEncoder 才回落
   const mixed = src({ MediaStreams: streams, DefaultAudioStreamIndex: 1 })
   check('default audio aac → capable', canRemuxLossless(mixed, safariCaps).capable, true)
+  check('default audio aac → copy despite other dts', canRemuxLossless(mixed, safariCaps).audioMode, 'copy')
   const dtsDefault = src({ MediaStreams: streams, DefaultAudioStreamIndex: 2 })
-  check('default audio dts → fallback', canRemuxLossless(dtsDefault, safariCaps).reason, 'audio-unsupported')
+  const dtsDefaultSafari = canRemuxLossless(dtsDefault, safariCaps)
+  check('default audio dts Safari 26 → transcode dts', dtsDefaultSafari.capable, true)
+  check('default audio dts Safari 26 extension', dtsDefaultSafari.audioExtension, 'dts')
+  check('default audio dts Safari 18 → fallback', canRemuxLossless(dtsDefault, safariNoEncoderCaps).reason, 'audio-unsupported')
+  check('default audio dts Chrome → transcode dts', canRemuxLossless(dtsDefault, chromeCaps).audioExtension, 'dts')
 }
 
 // 5) withRemuxMarker：保留 query/hash、相对地址保持相对、已有 mse 覆盖为 1、幂等

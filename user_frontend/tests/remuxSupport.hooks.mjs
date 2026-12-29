@@ -1,5 +1,6 @@
-// node 模块定制钩子：remuxSupport.ts 对 './decodeSupport' 与 mseRemuxPlayer.ts
-// 对 './remuxSupport' 的无后缀相对导入补全 .ts（与 tests/softDecode.hooks.mjs 同法）。
+// node 模块定制钩子：remuxSupport.ts 对 './decodeSupport'，mseRemuxPlayer.ts /
+// audioWasmDecoders.ts 对 './remuxSupport' / './audioWasmDecoders' 的无后缀相对导入
+// 补全 .ts（与 tests/softDecode.hooks.mjs 同法）。
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 
@@ -18,10 +19,20 @@ export async function resolve(specifier, context, nextResolve) {
   }
   if (
     specifier === './remuxSupport' &&
-    parent.endsWith('/src/utils/mseRemuxPlayer.ts')
+    (parent.endsWith('/src/utils/mseRemuxPlayer.ts') ||
+      parent.endsWith('/src/utils/audioWasmDecoders.ts'))
   ) {
     return {
       url: pathToFileURL(path.join(UTILS, 'remuxSupport.ts')).href,
+      shortCircuit: true,
+    }
+  }
+  if (
+    specifier === './audioWasmDecoders' &&
+    parent.endsWith('/src/utils/mseRemuxPlayer.ts')
+  ) {
+    return {
+      url: pathToFileURL(path.join(UTILS, 'audioWasmDecoders.ts')).href,
       shortCircuit: true,
     }
   }

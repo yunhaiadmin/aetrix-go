@@ -8,14 +8,26 @@
  *     `import type` 与 loadMediabunny() 里的动态 import，灰度关时零字节加载；
  *   - 同一时刻只有一条在途 Range（UrlSource parallelism:1），URL 自动追加 ?mse=1
  *     命中 Phase 0 后端预读收窄；
- *   - 只拷贝不转码（Conversion copy.mode='forced'），无法无损复制的轨道直接报错回落；
+ *   - 视频轨只拷贝不转码（Conversion copy.mode='forced'），无法无损复制的轨道直接报错回落；
+ *   - 音频轨（Phase 2）：平台 MSE 原生可解（AAC/MP3、Safari 的 AC-3/E-AC-3）原样拷贝；
+ *     解不了且属 AC-3/E-AC-3、DTS、TrueHD 时，才按需动态 import 对应官方 WASM 解码
+ *     扩展（@mediabunny/ac3|dts|truehd），解码为 PCM 后下混/重采样并转码成 AAC（次选
+ *     MP4 内 Opus）封装进 fMP4；扩展加载/解码/编码任何失败都报错回落 libmedia；
  *   - SourceBuffer 单实例、按播放头做背压（超前 ~20 秒就暂停读取）；
  *   - seek：abort 旧 Conversion/Input、清理并重建 MediaSource/SourceBuffer，
  *     按 trim.start 从目标附近关键帧重新封装，SourceBuffer.timestampOffset 对齐原时间轴；
  *   - 任何网络/解封装/SourceBuffer 失败都抛明确原因：起播阶段 reject 由调用方路由
  *     回落 libmedia，播起来后经 hooks.onError 由调用方无缝回落。
  */
-import { withRemuxMarker } from './remuxSupport'
+import { buildRemuxMime, withRemuxMarker } from './remuxSupport'
+import {
+  decideRemuxAudio,
+  loadAudioWasmDecoder,
+  type RemuxAudioDecision,
+} from './audioWasmDecoders'
+
+// Phase 1 起就是 mseRemuxPlayer 的公开导出（测试直接引用），实现迁到 remuxSupport 共用。
+export { buildRemuxMime }
 
 export const REMUX_START_TIMEOUT_MS = 30000
 export const REMUX_SEEK_TIMEOUT_MS = 15000
@@ -94,11 +106,6 @@ export async function loadMediabunny(): Promise<MediabunnyModule> {
     })
   }
   return mediabunnyPromise
-}
-
-export function buildRemuxMime(videoCodecString: string, audioCodecString?: string | null): string {
-  const codecs = audioCodecString ? `${videoCodecString}, ${audioCodecString}` : videoCodecString
-  return `video/mp4; codecs="${codecs}"`
 }
 
 /** 当前播放位置到所在缓冲段末尾的超前秒数（无缓冲/已越过缓冲为 0）。 */
@@ -420,9 +427,10 @@ export function createMseRemuxPlayer(
       if (stale(gen)) throw new Error('已取消')
       const vCodec = await vTrack.getCodecParameterString()
       const aCodec = aTrack ? await aTrack.getCodecParameterString() : null
+      const aCodecName = aTrack ? (await aTrack.getCodec()) || '' : ''
       if (stale(gen)) throw new Error('已取消')
       if (!vCodec) throw new Error('视频编码参数缺失')
-      const mime = buildRemuxMime(vCodec, aCodec)
+      if (aTrack && !aCodec) throw new Error('音频编码参数缺失')
       // 源容器可能不从 0 起算时间戳（MPEG-TS 常见首 PTS 1.4s；MKV 音频 priming 可略负）：
       // 对外时间轴统一按「媒体首时间 = 0」归一，seek/trim 时把首时间偏移加回源时间轴。
       let baseTimestamp = 0
@@ -438,9 +446,36 @@ export function createMseRemuxPlayer(
         typeof window !== 'undefined' ? (window as unknown as MseWindowLike) : ({} as MseWindowLike)
       const Ctor = w.ManagedMediaSource || w.MediaSource
       if (!Ctor) throw new Error('浏览器不支持 MediaSource')
-      if (Ctor.isTypeSupported && !Ctor.isTypeSupported(mime)) {
-        throw new Error(`浏览器 MSE 不支持 ${mime}`)
-      }
+      const mseSupports =
+        typeof Ctor.isTypeSupported === 'function'
+          ? (candidate: string): boolean => {
+              try {
+                return !!Ctor.isTypeSupported?.(candidate)
+              } catch {
+                return false
+              }
+            }
+          : null
+
+      // Phase 2 音频决策（纯逻辑在 audioWasmDecoders.decideRemuxAudio）：
+      // 原生可解 → 拷贝（不加载任何扩展）；仅当 MSE 解不了 ac3/eac3/dts/truehd 时，
+      // 才在这里按需动态 import 对应官方 WASM 解码扩展并选 AAC/Opus 转码目标。
+      // 扩展加载失败 / 无可用编码器 / 编码不支持 → 抛错 → 起播 reject → 路由回落 libmedia。
+      const audioDecision: RemuxAudioDecision = await decideRemuxAudio({
+        videoCodecParam: vCodec,
+        audioCodecParam: aCodec,
+        audioCodecName: aCodecName,
+        isTypeSupported: mseSupports,
+        canEncodeAudio: (codec, cfg) =>
+          mod.canEncodeAudio(codec, {
+            numberOfChannels: cfg.numberOfChannels,
+            sampleRate: cfg.sampleRate,
+            quality: new mod.Quality({ bitrate: cfg.bitrate }),
+          }),
+        loadDecoder: loadAudioWasmDecoder,
+      })
+      if (stale(gen)) throw new Error('已取消')
+      const mime = audioDecision.mime
 
       if (!(durationTotal > 0)) {
         try {
@@ -526,15 +561,28 @@ export function createMseRemuxPlayer(
       output = out
 
       let conv: MbConversion
+      const convOptions: import('mediabunny').ConversionOptions = {
+        input: inp,
+        output: out,
+        tracks: 'primary',
+        trim: { start: trim + baseTimestamp },
+        // 纯拷贝（Phase 1 行为）保持 forced：任何一条轨无法拷贝就直接失败回落；
+        // 仅音频转码时改 preferred：视频在 MP4 输出下满足无损拷贝条件（supportsTimestampedMediaData
+        // + negativeTimestampSupport='full'、无任何变换选项）不会被转码，音轨因显式指定目标
+        // codec/声道/采样率而强制转码。
+        copy: { mode: audioDecision.transcode ? 'preferred' : 'forced' },
+        showWarnings: false,
+      }
+      if (audioDecision.transcode) {
+        convOptions.audio = {
+          codec: audioDecision.transcode.codec,
+          numberOfChannels: audioDecision.transcode.numberOfChannels,
+          sampleRate: audioDecision.transcode.sampleRate,
+          quality: new mod.Quality({ bitrate: audioDecision.transcode.bitrate }),
+        }
+      }
       try {
-        conv = await mod.Conversion.init({
-          input: inp,
-          output: out,
-          tracks: 'primary',
-          trim: { start: trim + baseTimestamp },
-          copy: { mode: 'forced' },
-          showWarnings: false,
-        })
+        conv = await mod.Conversion.init(convOptions)
       } catch (e) {
         throw new Error(`初始化重封装失败：${errorMessage(e)}`)
       }
@@ -545,7 +593,9 @@ export function createMseRemuxPlayer(
         throw new Error('视频轨无法无损复制')
       }
       if (aTrack && !conv.utilizedTracks.some((t) => t.isAudioTrack())) {
-        throw new Error('音频轨无法无损复制')
+        throw new Error(
+          audioDecision.transcode ? '音频轨无法转码封装' : '音频轨无法无损复制',
+        )
       }
 
       if (forSeek) {

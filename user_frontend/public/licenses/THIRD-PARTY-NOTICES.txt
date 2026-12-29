@@ -20,3 +20,42 @@ decoder files under /wasm/, which are listed in
    and closed-source projects, requires that the license and copyright
    notices are retained, and requires that modifications to mediabunny's
    own covered files, if distributed, be published under MPL-2.0.
+
+2. @mediabunny/ac3
+   Version: 1.66.8 (exact pin in user_frontend/package.json; peer-depends on mediabunny)
+   Files: bundled into a lazily-loaded JavaScript chunk (media-audio-ac3-*.js),
+   loaded on demand ONLY when the L1 remux path meets an AC-3 or E-AC-3 audio
+   track that the browser's MSE cannot decode natively (e.g. Chromium on desktop).
+   License: Mozilla Public License 2.0 (MPL-2.0)
+   Source: https://github.com/Vanilagy/mediabunny (npm package @mediabunny/ac3)
+   Full license text: /licenses/mediabunny-MPL-2.0.txt (same MPL-2.0 text).
+   The package embeds a size-optimized WebAssembly build of FFmpeg's AC-3 /
+   E-AC-3 codecs (libavcodec, LGPL-2.1-or-later); its FFmpeg license notice and
+   LGPL-2.1 text are published at /licenses/mediabunny-audio-ffmpeg-LICENSE.md
+   and /licenses/mediabunny-audio-ffmpeg-LGPL-2.1.txt. No source files of the
+   package or FFmpeg were modified.
+
+3. @mediabunny/dts
+   Version: 1.66.8 (exact pin in user_frontend/package.json; peer-depends on mediabunny)
+   Files: bundled into a lazily-loaded JavaScript chunk (media-audio-dts-*.js),
+   loaded on demand ONLY when the L1 remux path meets a DTS audio track that the
+   browser's MSE cannot decode natively.
+   License: Mozilla Public License 2.0 (MPL-2.0)
+   Source: https://github.com/Vanilagy/mediabunny (npm package @mediabunny/dts)
+   Full license text: /licenses/mediabunny-MPL-2.0.txt (same MPL-2.0 text).
+   Embeds an FFmpeg WebAssembly build (DTS codecs, libavcodec, LGPL-2.1-or-later);
+   FFmpeg notice and LGPL-2.1 text: /licenses/mediabunny-audio-ffmpeg-LICENSE.md
+   and /licenses/mediabunny-audio-ffmpeg-LGPL-2.1.txt. Used unmodified.
+
+4. @mediabunny/truehd
+   Version: 1.66.8 (exact pin in user_frontend/package.json; peer-depends on mediabunny)
+   Files: bundled into a lazily-loaded JavaScript chunk (media-audio-truehd-*.js),
+   loaded on demand ONLY when the L1 remux path meets a Dolby TrueHD audio track
+   that the browser's MSE cannot decode natively.
+   License: Mozilla Public License 2.0 (MPL-2.0)
+   Source: https://github.com/Vanilagy/mediabunny (npm package @mediabunny/truehd)
+   Full license text: /licenses/mediabunny-MPL-2.0.txt (same MPL-2.0 text).
+   Embeds an FFmpeg WebAssembly build (TrueHD codec, libavcodec,
+   LGPL-2.1-or-later); FFmpeg notice and LGPL-2.1 text:
+   /licenses/mediabunny-audio-ffmpeg-LICENSE.md and
+   /licenses/mediabunny-audio-ffmpeg-LGPL-2.1.txt. Used unmodified.

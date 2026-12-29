@@ -4,7 +4,7 @@
       <p class="au-eyebrow licenses-eyebrow">Aetrix</p>
       <h1 class="licenses-title">开源许可</h1>
       <p class="licenses-note">
-        本站网页播放器在浏览器无法硬解某个编码时，会用本站自编的 LGPL 解码器（WebAssembly）在网页内软解兜底；另在开启无损重封装播放时使用 mediabunny（MPL-2.0）把远程 MKV/TS 无损封装为浏览器可硬解的 fMP4。相关第三方许可说明与许可全文见下方链接。
+        本站网页播放器在浏览器无法硬解某个编码时，会用本站自编的 LGPL 解码器（WebAssembly）在网页内软解兜底；另在开启无损重封装播放时使用 mediabunny（MPL-2.0）把远程 MKV/TS 无损封装为浏览器可硬解的 fMP4，并按需加载其官方音频解码扩展 @mediabunny/ac3、@mediabunny/dts、@mediabunny/truehd（均 MPL-2.0，内含 FFmpeg LGPL-2.1+ WebAssembly）把浏览器解不了的 AC-3/E-AC-3、DTS、TrueHD 音轨解码转码后封装播放。相关第三方许可说明与许可全文见下方链接。
       </p>
       <ul class="licenses-list">
         <li>
@@ -14,10 +14,16 @@
           <a href="/wasm/COPYING.LGPLv3" target="_blank" rel="noopener">LGPLv3 全文</a>
         </li>
         <li>
-          <a href="/licenses/THIRD-PARTY-NOTICES.txt" target="_blank" rel="noopener">第三方许可说明（网页播放器媒体库 · mediabunny MPL-2.0）</a>
+          <a href="/licenses/THIRD-PARTY-NOTICES.txt" target="_blank" rel="noopener">第三方许可说明（网页播放器媒体库 · mediabunny 及音频扩展 MPL-2.0）</a>
         </li>
         <li>
-          <a href="/licenses/mediabunny-MPL-2.0.txt" target="_blank" rel="noopener">MPL-2.0 全文（mediabunny）</a>
+          <a href="/licenses/mediabunny-MPL-2.0.txt" target="_blank" rel="noopener">MPL-2.0 全文（mediabunny、@mediabunny/ac3、@mediabunny/dts、@mediabunny/truehd）</a>
+        </li>
+        <li>
+          <a href="/licenses/mediabunny-audio-ffmpeg-LICENSE.md" target="_blank" rel="noopener">FFmpeg 许可说明（音频扩展内嵌 WebAssembly · LGPL-2.1+）</a>
+        </li>
+        <li>
+          <a href="/licenses/mediabunny-audio-ffmpeg-LGPL-2.1.txt" target="_blank" rel="noopener">LGPL-2.1 全文（FFmpeg）</a>
         </li>
       </ul>
     </div>

@@ -67,7 +67,7 @@ function ranges(list) {
   check('buffered: before start false', isTimeBuffered(b, -1), false)
 }
 
-// 3) 源码契约：mediabunny 只许动态 import；灰度关时绝不加载
+// 3) 源码契约：mediabunny / 音频扩展只许动态 import；灰度关时绝不加载
 {
   const src = readFileSync(new URL('../src/utils/mseRemuxPlayer.ts', import.meta.url), 'utf8')
   check('remuxPlayer: dynamic import mediabunny present', /import\(\s*['"]mediabunny['"]\s*\)/.test(src), true)
@@ -89,7 +89,13 @@ function ranges(list) {
   ].every((m) => src.includes(m)), true)
   check('remuxPlayer: URL marker applied', src.includes('withRemuxMarker(options.url)'), true)
   check('remuxPlayer: single in-flight Range (parallelism 1)', /parallelism:\s*1/.test(src), true)
-  check('remuxPlayer: copy is forced lossless', /copy:\s*\{\s*mode:\s*'forced'\s*\}/.test(src), true)
+  check(
+    'remuxPlayer: copy forced for pure remux, preferred only for audio transcode',
+    /copy:\s*\{\s*mode:\s*audioDecision\.transcode\s*\?\s*'preferred'\s*:\s*'forced'\s*\}/.test(src),
+    true,
+  )
+  check('remuxPlayer: Phase 2 audio plan decided via decideRemuxAudio', src.includes('decideRemuxAudio('), true)
+  check('remuxPlayer: Phase 2 decoder loader injected lazily', src.includes('loadDecoder: loadAudioWasmDecoder'), true)
   check('remuxPlayer: fragmented mp4 output', /fastStart:\s*'fragmented'/.test(src), true)
   check('remuxPlayer: normalizes non-zero container start timestamp (TS)', src.includes('getFirstTimestamp') && src.includes('trim + baseTimestamp'), true)
   check('remuxPlayer: seek abort/teardown present', src.includes('teardownPipeline') && src.includes('c.cancel()'), true)
