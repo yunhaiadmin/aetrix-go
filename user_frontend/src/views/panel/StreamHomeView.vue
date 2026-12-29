@@ -1108,6 +1108,7 @@ onActivated(() => {
   margin-top: 18px;
   padding: 0 clamp(16px, 5vw, 96px) 8px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   /* 两端渐隐：与海报横滑行同口径（mask 淡出到页面底色） */
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%);

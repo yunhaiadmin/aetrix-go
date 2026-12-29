@@ -325,6 +325,7 @@ onMounted(() => {
   gap: 8px;
   margin-bottom: 6px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 .as-filters::-webkit-scrollbar { display: none; }

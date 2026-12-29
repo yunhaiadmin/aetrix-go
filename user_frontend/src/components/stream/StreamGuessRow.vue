@@ -56,6 +56,7 @@ function onPosterError(id: string) {
   display: flex;
   gap: 10px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 .sg__row::-webkit-scrollbar {
@@ -70,7 +71,10 @@ function onPosterError(id: string) {
   text-decoration: none;
   color: var(--ax-s-text);
   /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈，
-     第二批的 0.97 :active scale 已撤，不许再加 */
+     第二批的 0.97 :active scale 已撤，不许再加。
+     2026-12-29 质感线 2：只补 -webkit-touch-callout: none 防长按弹 iOS
+     保存图片菜单（仍不禁选字、不加任何缩放/透明度按压反馈）。 */
+  -webkit-touch-callout: none;
 }
 .sg__poster {
   width: 84px;

@@ -1153,6 +1153,7 @@ onUnmounted(() => {
   display: flex;
   gap: 12px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   padding-bottom: 16px;
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -1482,6 +1483,7 @@ onUnmounted(() => {
   display: flex;
   gap: 6px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   padding: 0 16px 12px;
   scrollbar-width: none;
   -ms-overflow-style: none;

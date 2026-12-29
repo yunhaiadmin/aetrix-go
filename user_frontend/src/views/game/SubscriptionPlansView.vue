@@ -1135,6 +1135,7 @@ onBeforeUnmount(() => {
   background: var(--ax-l-seg-bg);
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   isolation: isolate;
 }
 /* 滑动指示器（微动效线 B）：独立胶囊，transform + 实测尺寸驱动，

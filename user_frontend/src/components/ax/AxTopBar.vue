@@ -179,6 +179,16 @@ const themeLabel = computed(() => {
     min-width: 0;
     color: inherit;
     text-decoration: none;
+    /* 2026-12-29 质感线 2：返回链接克制的按压反馈（左缘为原点，轻微缩+压暗；
+       走 ax 按压令牌，reduced-motion 下由全局 0.01ms 压时长） */
+    transform-origin: left center;
+    transition:
+      transform var(--ax-press-dur) var(--ax-ease-spring),
+      opacity var(--ax-dur-micro) var(--ax-ease-standard);
+  }
+  .ax-topbar--sub .ax-topbar__back:active {
+    transform: scale(var(--ax-press-scale));
+    opacity: 0.62;
   }
   .ax-topbar__back-title {
     font-size: 16px;

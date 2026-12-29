@@ -1856,6 +1856,7 @@ watch(itemId, () => {
   gap: 24px;
   margin-top: 18px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   padding-bottom: 4px;
   /* 两端渐隐：与首页横滑行同口径（mask 淡出到页面底色）；卡窄，渐隐带也窄 */

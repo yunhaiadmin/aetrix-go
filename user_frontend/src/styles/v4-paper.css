@@ -401,6 +401,13 @@ html:not([data-theme='light']) .v4-tabbar a.on { color: #ffffff; }
   justify-content: center;
   align-items: center;
   position: relative;
+  /* 2026-12-29 质感线 2：柔和按压态——独立 scale 属性，不与指示点/异动作打架；
+     走 ax 按压令牌（0.97 / micro 0.15s / spring），全局 a:active 已排除 .v4-tabbar a，
+     不会叠成双重缩小 */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
+}
+.v4-tabbar a:active {
+  scale: var(--ax-press-scale);
 }
 .v4-tabbar a .ic {
   display: flex;
@@ -409,12 +416,9 @@ html:not([data-theme='light']) .v4-tabbar a.on { color: #ffffff; }
   margin-bottom: 2px;
   color: inherit;
 }
-/* 激活态：DESIGN.md 唯一彩色深青 #016a71（字 + 指示点，全站统一口径） */
-.v4-tabbar a.on {
-  color: #016a71;
-  font-weight: 500;
-}
-.v4-tabbar a.on::after {
+/* 指示点：常驻伪元素，未激活时透明并缩到 0.4，激活时淡入放大；
+   过渡走 ax 令牌（旧规则只在 .on 上凭空长出，切换无任何过渡） */
+.v4-tabbar a::after {
   content: '';
   position: absolute;
   left: 50%;
@@ -424,6 +428,21 @@ html:not([data-theme='light']) .v4-tabbar a.on { color: #ffffff; }
   margin-left: -2px;
   border-radius: 50%;
   background: #016a71;
+  opacity: 0;
+  transform: scale(0.4);
+  pointer-events: none;
+  transition:
+    opacity var(--ax-press-dur) var(--ax-ease-standard),
+    transform var(--ax-press-dur) var(--ax-ease-spring);
+}
+/* 激活态：DESIGN.md 唯一彩色深青 #016a71（字 + 指示点，全站统一口径） */
+.v4-tabbar a.on {
+  color: #016a71;
+  font-weight: 500;
+}
+.v4-tabbar a.on::after {
+  opacity: 1;
+  transform: scale(1);
 }
 
 /* 桌面端（≥769px）：底部坞不渲染，导航只留顶栏（DESIGN.md v1.1 已裁定） */
