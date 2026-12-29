@@ -24,6 +24,9 @@ export interface DanmakuWindow {
   enabled: boolean
   max_text_length: number
   min_interval_seconds: number
+  /** 外部弹幕源还在后台填充：本次 items 非最终结果，须短间隔
+   *  重试同一时间窗（旧后端无此字段时按 false） */
+  external_pending?: boolean
   items: DanmakuItem[]
 }
 
