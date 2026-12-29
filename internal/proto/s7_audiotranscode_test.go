@@ -545,3 +545,135 @@ func TestAudioTranscodePlaylistTraffic(t *testing.T) {
 		t.Errorf("playlist bytes not counted, local=%d", got)
 	}
 }
+
+// ---- 播放列表就绪判定与首分片竞态（2026-12-30 捕风追影 4K 案） ----------------
+
+// audioTranscodeRaceFixture 摆一个「ffmpeg 正在跑、首分片文件已建出但
+// playlist.m3u8 尚未写」的现场：内存里注册运行中任务（ensureAudioTranscodeJob
+// 直接复用、不会真起 ffmpeg），磁盘上只有 seg-00000.m4s 与 init.mp4。
+// 返回的任务目录与清理逻辑由调用方兜底。
+func audioTranscodeRaceFixture(t *testing.T, guid, driveID string) (*Server, *readapi.User, *readapi.Item, string) {
+	t.Helper()
+	t.Setenv("EMBY_CACHE_DIR", t.TempDir())
+	s := audioTranscodeTrafficServer(t)
+	user := &readapi.User{ID: 7}
+	it := &readapi.Item{GUID: guid, DriveFileID: strPtr(driveID)}
+	fp := audioTranscodeFingerprint(guid, 0, audioTranscodeSourceID(it))
+	dir := audioTranscodeJobDir(fp)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	job := &audioTranscodeJob{fingerprint: fp, dir: dir, startedAt: time.Now()}
+	audioTranscodeJobsMu.Lock()
+	audioTranscodeJobs[fp] = job
+	audioTranscodeJobsMu.Unlock()
+	t.Cleanup(func() {
+		audioTranscodeJobsMu.Lock()
+		delete(audioTranscodeJobs, fp)
+		audioTranscodeJobsMu.Unlock()
+	})
+	if err := os.WriteFile(filepath.Join(dir, "seg-00000.m4s"), []byte("partial-segment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init.mp4"), []byte("init"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return s, user, it, dir
+}
+
+func TestAudioTranscodePlaylistReady(t *testing.T) {
+	dir := t.TempDir()
+	if audioTranscodePlaylistReady(dir) {
+		t.Errorf("missing playlist: ready=true, want false")
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(audioTranscodePlaylistPath(dir), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"空文件", "", false},
+		{"只有头没有分片行", "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI=\"init.mp4\"\n", false},
+		{"TS 分片就绪", "#EXTM3U\n#EXTINF:6.0,\nseg-00000.ts\n", true},
+		{"fMP4 分片就绪", "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg-00000.m4s\n", true},
+		{"非 m3u8 垃圾内容", "garbage\nseg-00000.m4s\n", false},
+	}
+	for _, c := range cases {
+		write(c.body)
+		if got := audioTranscodePlaylistReady(dir); got != c.want {
+			t.Errorf("%s: ready=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestAudioTranscodePlaylistWaitsForPlaylistNotSegment 回归 2026-12-30
+// 《捕风追影》4K（HEVC 10bit 25Mbps 远端 MKV + DTS）：首分片文件先于
+// 播放列表出现时，处理函数必须等到 playlist.m3u8 落地再回 200，不能
+// 抢在空盘上回 502「转码播放列表暂不可用」（iOS Safari 拿到 502 直接挂掉）。
+func TestAudioTranscodePlaylistWaitsForPlaylistNotSegment(t *testing.T) {
+	prevWait := audioTranscodeFirstSegmentWait
+	audioTranscodeFirstSegmentWait = 5 * time.Second
+	t.Cleanup(func() { audioTranscodeFirstSegmentWait = prevWait })
+
+	s, user, it, dir := audioTranscodeRaceFixture(t, "guid-race-fmp4", "drive-race")
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-race-fmp4/audio-transcode.m3u8?audio_index=0", nil)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		s.serveAudioTranscodePlaylist(rec, req, user, it, 0)
+		close(done)
+	}()
+	// 案发瞬间：seg-00000.m4s 已在、playlist.m3u8 未写，处理函数必须继续等，
+	// 不能立刻回 502。
+	select {
+	case <-done:
+		t.Fatalf("returned before playlist existed: code=%d body=%s", rec.Code, rec.Body.String())
+	case <-time.After(700 * time.Millisecond):
+	}
+	// ffmpeg 首分片收尾、播放列表原子改名落地。
+	raw := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg-00000.m4s\n"
+	if err := os.WriteFile(audioTranscodePlaylistPath(dir), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not return after playlist appeared")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"seg-00000.m4s?audio_index=0",
+		"init.mp4?audio_index=0",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("playlist missing %q:\n%s", want, body)
+		}
+	}
+}
+
+// TestAudioTranscodePlaylistPreparingReturns503：首分片一直没出（慢源），
+// 到等待上限回 503 + Retry-After（让播放器/前端按既有口径重试），而不是 502。
+func TestAudioTranscodePlaylistPreparingReturns503(t *testing.T) {
+	prevWait := audioTranscodeFirstSegmentWait
+	audioTranscodeFirstSegmentWait = 150 * time.Millisecond
+	t.Cleanup(func() { audioTranscodeFirstSegmentWait = prevWait })
+
+	s, user, it, _ := audioTranscodeRaceFixture(t, "guid-race-wait", "drive-race-wait")
+	req := httptest.NewRequest(http.MethodGet, "/emby/Videos/guid-race-wait/audio-transcode.m3u8?audio_index=0", nil)
+	rec := httptest.NewRecorder()
+	s.serveAudioTranscodePlaylist(rec, req, user, it, 0)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code=%d, want 503, body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Retry-After"); got != "3" {
+		t.Errorf("Retry-After=%q, want 3", got)
+	}
+}

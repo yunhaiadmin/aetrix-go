@@ -70,10 +70,11 @@ const audioTranscodeCacheMaxBytes = int64(5) << 30
 // 的音频转码 + 远端读也在分钟级；30 分钟只防挂死，不参与正常流程）。
 const audioTranscodeJobTimeout = 30 * time.Minute
 
-// audioTranscodeFirstSegmentWait 是播放列表请求等首个分片的最长时
+// audioTranscodeFirstSegmentWait 是播放列表请求等首分片的最长时
 // 间：ffmpeg 读到文件头 + 前几秒媒体后即出首分片，正常几秒内；
 // 超时返回 503，由前端重试（此时任务已在跑、缓存正在变热）。
-const audioTranscodeFirstSegmentWait = 20 * time.Second
+// 用 var 而非 const：单测可临时缩短等待上限，不真等 20 秒。
+var audioTranscodeFirstSegmentWait = 20 * time.Second
 
 // ---- 开关 -----------------------------------------------------------------
 
@@ -460,6 +461,44 @@ func audioTranscodeJobDir(fingerprint string) string {
 
 func audioTranscodePlaylistPath(dir string) string {
 	return filepath.Join(dir, "playlist.m3u8")
+}
+
+// audioTranscodePlaylistReady 判定播放列表是否已经可供播放：文件可读、
+// 以 #EXTM3U 开头，且至少含一条 .ts / .m4s 分片行。
+//
+// 不能拿「分片文件存在」当就绪信号：ffmpeg 的 HLS 封装在首包到来时就
+// 建出 seg-00000.*（fMP4 还有 init.mp4），但 playlist.m3u8 要等首分片
+// （hls_time=6s）写完后由 playlist.m3u8.tmp 原子改名才出现。慢源（4K
+// 高码率远端 MKV）上 ffmpeg 探测/读首分片耗时超过 500ms 轮询间隔，只
+// 盯分片会在播放列表落地前读到空盘、误回 502「转码播放列表暂不可用」
+// （2026-12-30《捕风追影》4K 案：6.5s 时 seg-00000.m4s 刚建、playlist
+// 尚未写，iOS Safari 直接报错）。就绪即代表首分片已完整落盘，放行不会
+// 让播放器拿到半截分片。
+func audioTranscodePlaylistReady(dir string) bool {
+	raw, err := os.ReadFile(audioTranscodePlaylistPath(dir))
+	if err != nil {
+		return false
+	}
+	return audioTranscodePlaylistBodyReady(raw)
+}
+
+// audioTranscodePlaylistBodyReady 是 audioTranscodePlaylistReady 的纯
+// 字节版（也用于已读出内容后的二次确认）。
+func audioTranscodePlaylistBodyReady(raw []byte) bool {
+	text := string(raw)
+	if !strings.HasPrefix(text, "#EXTM3U") {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasSuffix(line, ".ts") || strings.HasSuffix(line, ".m4s") {
+			return true
+		}
+	}
+	return false
 }
 
 func audioTranscodeFingerprintPath(dir string) string {
@@ -987,24 +1026,22 @@ func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Requ
 		writeDetail(w, http.StatusBadGateway, "转码启动失败："+err.Error())
 		return
 	}
-	// 等首分片：ffmpeg 读到文件头 + 前几秒即出；20 秒还不出，
-	// 任务大概率卡在远端读上，先回 503 让播放器重试（任务继续跑）。
-	// 分片后缀按磁盘实际出现识别：.ts（H.264）或 .m4s（HEVC fMP4）。
+	// 等播放列表就绪（不能只等分片文件出现：ffmpeg 会先建出
+	// seg-00000.*，首分片写完才写出 playlist.m3u8，见
+	// audioTranscodePlaylistReady 注释）：ffmpeg 读到文件头 + 前几秒
+	// 即出首分片；等待上限到了还不出，任务大概率卡在远端读上，先回
+	// 503 让播放器重试（任务继续跑）。
 	deadline := time.Now().Add(audioTranscodeFirstSegmentWait)
-	for {
-		entries, _ := filepath.Glob(filepath.Join(dir, "seg-*.ts"))
-		if len(entries) == 0 {
-			entries, _ = filepath.Glob(filepath.Join(dir, "seg-*.m4s"))
-		}
-		if len(entries) > 0 {
+	for !audioTranscodePlaylistReady(dir) {
+		if job == nil {
+			// 磁盘缓存路径（audioTranscodeCacheComplete 已校验 ENDLIST）：
+			// 没有在跑的任务会再写文件，别空等到超时。
 			break
 		}
-		if job != nil {
-			// 任务已结束（成功应有分片；无分片则下方的播放列表读取
-			// 会报 502，不在这里空等满 20 秒）。
-			if done, _ := job.state(); done {
-				break
-			}
+		// 任务已结束（成功应已有播放列表；失败则下方按 jobErr 回
+		// 502，不在这里空等满等待上限）。
+		if done, _ := job.state(); done {
+			break
 		}
 		if time.Now().After(deadline) {
 			w.Header().Set("Retry-After", "3")
@@ -1014,7 +1051,7 @@ func (s *Server) serveAudioTranscodePlaylist(w http.ResponseWriter, r *http.Requ
 		time.Sleep(500 * time.Millisecond)
 	}
 	raw, err := os.ReadFile(audioTranscodePlaylistPath(dir))
-	if err != nil || len(raw) == 0 {
+	if err != nil || !audioTranscodePlaylistBodyReady(raw) {
 		if job != nil {
 			if done, jobErr := job.state(); done && jobErr != nil {
 				writeDetail(w, http.StatusBadGateway, "转码失败："+jobErr.Error())
