@@ -277,7 +277,7 @@ async function onLogout() {
      z 30：压过各页粘性头（≤20），低于页内菜单/遮罩（40+）与底坞（65）。 */
   position: fixed;
   top: calc(env(safe-area-inset-top, 0px) + 20px);
-  right: 16px;
+  right: max(16px, env(safe-area-inset-right, 0px));
   z-index: 30;
   display: none;
 }

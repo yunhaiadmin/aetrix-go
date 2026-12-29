@@ -224,9 +224,8 @@ export default {
   z-index: var(--neo-z-modal, 100);
   overflow-y: auto;
   display: flex;
-  padding: 1rem;
-  /* Safe Area 支持 */
-  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  /* Safe Area 支持：四边都让位（全屏/横屏弹窗不顶进刘海、不压 Home 条） */
+  padding: max(1rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px)) max(1rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
 }
 
 .modal-container--centered {
@@ -251,8 +250,8 @@ export default {
   box-shadow: var(--ax-bevel-in), var(--ax-bevel-ring), var(--modal-glass-shadow);
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 2rem);
-  max-height: calc(100dvh - 2rem); /* R27：移动端地址栏收放高度不跳 */
+  max-height: calc(100vh - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); /* R27：移动端地址栏收放高度不跳 */
 }
 
 /* ==================== 尺寸变体 ==================== */

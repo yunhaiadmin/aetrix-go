@@ -366,8 +366,9 @@ html[data-theme='light'] {
 .v4-tabbar {
   position: fixed;
   bottom: calc(10px + env(safe-area-inset-bottom));
-  left: 12px;
-  right: 12px;
+  /* 横屏刘海侧安全区（竖屏恒为 0，无副作用） */
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   margin: 0 auto;
   width: auto;
   max-width: min(430px, 100vw);

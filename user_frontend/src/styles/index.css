@@ -83,6 +83,18 @@ body {
   -webkit-tap-highlight-color: transparent;  /* 点击高亮交给自己的按下态 */
 }
 
+/* ==================== PWA standalone 壳质感（2026-12-29） ====================
+   独立窗口（主屏幕 App）里页面贴边铺满，iOS/Android 的橡皮筋回弹会把壳外
+   露出来；只在 display-mode: standalone 下关掉纵向回弹，普通 Safari / Chrome
+   的下拉刷新与页面滚动完全不受影响（页内滚动容器不在此列，仍可滚动）。
+   注：页面内容不设 user-select: none、不禁长按，保留复制/选字。 */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+}
+
 /* 图片永远不撑破容器（海报 / 图标都是外链，尺寸不可控） */
 img,
 svg,

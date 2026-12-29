@@ -296,7 +296,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px clamp(16px, 5vw, 96px) 0;
+  /* iPad/横屏 standalone 下让位顶部状态栏与两侧刘海（竖屏/普通浏览器 env 为 0） */
+  padding: calc(14px + env(safe-area-inset-top, 0px)) max(clamp(16px, 5vw, 96px), env(safe-area-inset-right, 0px)) 0 max(clamp(16px, 5vw, 96px), env(safe-area-inset-left, 0px));
   pointer-events: none;
 }
 .stream-topbar > * {
@@ -579,7 +580,7 @@ a.st-tool {
 }
 @media (max-width: 767px) {
   .stream-topbar {
-    padding: 10px 12px 0;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
   }
   /* 手机：左胶囊只留标志 + 当前四项压缩（底部玻璃导航承担主导航，顶栏不重复占位） */
   .st-nav-item {
@@ -591,7 +592,7 @@ a.st-tool {
     position: absolute;
     left: 12px;
     right: 12px;
-    top: 10px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
   }
   /* 触屏没有键盘：隐藏「/」角标 */
   .st-tool__kbd {

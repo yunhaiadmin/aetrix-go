@@ -182,8 +182,9 @@ function submitSearch() {
     align-items: flex-end;
     gap: 10px; /* 2026-12-14 截图量：胶囊与搜索圆间距约 10px */
     position: fixed;
-    left: 12px;
-    right: 12px;
+    /* 横屏刘海侧安全区（竖屏恒为 0，无副作用） */
+    left: calc(12px + env(safe-area-inset-left, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px));
     bottom: calc(env(safe-area-inset-bottom) + 10px);
     z-index: 65;
   }
