@@ -15,6 +15,9 @@ import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
 import { usePanelStore } from '@/stores/panel'
 import { refreshEmbyBaseUrl, getEmbyAccessState, useEmbyAccessEpoch } from '@/api/emby'
+// 导航方向（2026-12-29 App 质感线 1）：push=forward / popstate=back / 冷启动=none，
+// 由 router/index.ts 在导航落定前写好，这里只读来做方向转场
+import { useNavDirection } from '@/router'
 
 /* ===== 全局壳按需异步（首屏轻量化）=====
    AppHeader / AxTopBar / PanelTabbar / AxAccountDock / TgBindModal 此前随入口
@@ -222,6 +225,9 @@ const viewCacheKey = computed(
 )
 
 const router = useRouter()
+const navDirection = useNavDirection()
+/* /play 沉浸页转场只淡入不位移（黑底播放器整块横滑违和，2026-12-29 质感线 1） */
+const isPlayRoute = computed(() => route.name === 'web-player')
 
 let lastTgNotify = 0
 function onTgNotBound(e: Event) {
@@ -339,7 +345,12 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'is-subscribe': isSubscribePage }" :data-area="isAccountArea ? 'account' : isStreamArea ? 'stream' : 'other'">
+  <div
+    class="app-shell"
+    :class="{ 'is-subscribe': isSubscribePage }"
+    :data-area="isAccountArea ? 'account' : isStreamArea ? 'stream' : 'other'"
+    :data-nav-dir="isPlayRoute ? 'fade' : navDirection"
+  >
     <AppHeader v-if="showHeader" />
     <AxTopBar v-if="showChrome && isAccountArea" :title="accountBarTitle" :back-to="accountBarBackTo" />
     <RouterView v-slot="{ Component }">
@@ -414,18 +425,41 @@ watch(
    移除，现闸门手机分支改 cloneVNode 克隆直出（渲染产物不变），
    离场类正常挂载、双向逐帧实证通过（见 AxAccountShellGate 文件
    头）；账号区离场另按实测形态走 blur＋淡出（见下方专用规则，
-   0.45s 长淡入的重影教训仍由 0.3s 上限守住）。 ===== */
+   0.45s 长淡入的重影教训仍由 0.3s 上限守住）。
+   2026-12-29 App 质感线 1（转场手感）：
+   - 离场压到 0.12s（入场仍 0.2s，out-in 空档总额 0.4s → 0.32s），
+     router/index.ts 的 PAGE_LEAVE_MS 与此同步；
+   - 按导航方向加轻微水平位移（forward +8px 从右入、back -8px 从左入），
+     只动独立 translate 属性与 opacity，不碰各页根元素自身的 transform；
+   - /play 沉浸页（data-nav-dir='fade'）只淡入不位移；
+   - 账号区 0.3s blur 离场保持原样不拉长。 ===== */
 .page-enter-active {
   transition:
     opacity var(--ax-dur-base) var(--ax-ease-standard),
     translate var(--ax-dur-base) var(--ax-ease-standard);
+  /* 转场期间关闭浏览器的滚动锚定（Chrome overflow-anchor）：push 置顶 /
+     返回恢复后新页异步内容插入时，不会被「锚」着把滚动位置拽下去
+     （2026-12-29 无头 Chromium 实测：开着锚定时置顶后会被拽回页面底部） */
+  overflow-anchor: none;
 }
 .page-enter-from {
   opacity: 0;
   translate: 0 6px;
 }
+/* 方向位移：前进从右 +8px 滑入，后退从左 -8px 滑入（无方向/冷启动保留 6px 上浮） */
+.app-shell[data-nav-dir='forward'] .page-enter-from {
+  translate: 8px 0;
+}
+.app-shell[data-nav-dir='back'] .page-enter-from {
+  translate: -8px 0;
+}
+/* 沉浸播放页只淡入不位移 */
+.app-shell[data-nav-dir='fade'] .page-enter-from {
+  translate: none;
+}
 .page-leave-active {
-  transition: opacity var(--ax-dur-base) var(--ax-ease-standard);
+  /* 离场 0.12s（与 router/index.ts 的 PAGE_LEAVE_MS 同步） */
+  transition: opacity 0.12s var(--ax-ease-standard);
 }
 .page-leave-to {
   opacity: 0;
@@ -458,6 +492,9 @@ watch(
   .page-leave-active,
   .app-shell[data-area='account'] .page-leave-active {
     transition: none;
+  }
+  .app-shell[data-nav-dir] .page-enter-from {
+    translate: none;
   }
 }
 </style>

@@ -1,3 +1,10 @@
+<script lang="ts">
+/* 跨页重挂滑块 FLIP 的模块级状态（2026-12-29 App 质感线 1）：
+   <script setup> 顶层是 per-instance 的，必须放在普通 <script> 里才是
+   真正的模块级——记录上一次真正展示的页签索引，供新挂载/重激活的底栏读作 FLIP 起点。 */
+let lastActiveIndex: number | null = null
+</script>
+
 <script setup lang="ts">
 /**
  * StreamBottomNav —— 手机版底部导航（批 3，存档末节源码实证）
@@ -12,7 +19,7 @@
  * 页签集合是片库面自己的导航（与全局 PanelTabbar 的五项主导航不是同一套，
  * 片库面路由下 App.vue 不再渲染 PanelTabbar，避免双坞并存）。
  */
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { CalendarDays, Clapperboard, Heart, Search, Tv } from 'lucide-vue-next'
 import StreamGuessRow from './StreamGuessRow.vue'
@@ -74,6 +81,65 @@ const activeIndex = computed(() => {
 
 /* 详情/搜索页不属于任何页签时滑块回首页位（与顶栏口径一致） */
 
+/* ===== 跨页重挂滑块 FLIP（2026-12-29 App 质感线 1）=====
+   底栏挂在各页自己的 StreamShell 内，切页时整条底栏随页重挂/激活，
+   滑块此前每次都是直接落位。模块级 lastActiveIndex 记上一次真正展示的页签：
+   组件挂载 / keep-alive 激活时先把滑块渲染在旧位，强制一次布局后下一帧
+   再切到当前 activeIndex，让 .sbn-slider 的 transform 0.6s 过渡把这段差演成
+   丝滑「滑过去」；离开时记下本页最后展示的页签。 === */
+/* 本实例所属页面路径（keep-alive 缓存实例只认自己的页） */
+const ownPath = route.path
+const sliderEl = ref<HTMLElement | null>(null)
+/* 滑块实际位置（可能与 activeIndex 不同：FLIP 起始帧先落在上一页签） */
+const initialFrom = lastActiveIndex
+const hasFlipStart = initialFrom !== null && initialFrom !== activeIndex.value
+const sliderIndex = ref(hasFlipStart ? initialFrom : activeIndex.value)
+/* FLIP 起始帧禁用过渡（.sbn-slider--instant）：先把滑块瞬时摆到上一页签位，
+   等它真正上屏后再移除本类、切到当前页签，让 0.6s transform 过渡演成滑动 */
+const sliderInstant = ref(hasFlipStart)
+/* 本实例是否处于激活展示态（keep-alive 停用后为 false） */
+let isActive = true
+/* keep-alive 首次挂载时 onMounted 与 onActivated 会连续触发两次：
+   只在「曾被停用后再激活」时重新起 FLIP，避免第二次调用把起始帧直接抹掉 */
+let wasDeactivated = false
+/* 本实例最后一次真正展示的页签索引（离开时写回 lastActiveIndex） */
+let displayedIndex = activeIndex.value
+
+function startSliderFlip() {
+  const target = activeIndex.value
+  const from = lastActiveIndex
+  displayedIndex = target
+  lastActiveIndex = target
+  if (from === null || from === target) {
+    sliderInstant.value = false
+    sliderIndex.value = target
+    return
+  }
+  sliderInstant.value = true
+  sliderIndex.value = from
+  /* nextTick 等 DOM 落到旧位；读一次布局强制落定，再用双 rAF 保证旧位真正
+     上屏（离场 transitionend 与 rAF 同帧时单 rAF 会在首绘前就改掉
+     transform，过渡不会触发）后才开过渡切向当前页签。 */
+  void nextTick(() => {
+    void sliderEl.value?.getBoundingClientRect()
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        sliderInstant.value = false
+        sliderIndex.value = target
+      })
+    })
+  })
+}
+
+/* 停留本页期间的页签变化（同页内链接等）直接跟随；其他页的变动不碰本实例 */
+watch(activeIndex, (i) => {
+  if (!isActive || route.path !== ownPath) return
+  displayedIndex = i
+  sliderInstant.value = false
+  sliderIndex.value = i
+  lastActiveIndex = i
+})
+
 /* 滚动收起（友站录屏 f111–f116：下滚底栏收成站标圆钮＋搜索圆钮，
    回滚恢复；停留是否自动恢复录屏未演清，推定只靠回滚/点按恢复） */
 const collapsed = ref(false)
@@ -91,8 +157,25 @@ function onScroll() {
 onMounted(() => {
   lastY = window.scrollY
   window.addEventListener('scroll', onScroll, { passive: true })
+  startSliderFlip()
 })
-onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
+onActivated(() => {
+  isActive = true
+  if (wasDeactivated) {
+    wasDeactivated = false
+    startSliderFlip()
+  }
+})
+onDeactivated(() => {
+  isActive = false
+  wasDeactivated = true
+  lastActiveIndex = displayedIndex
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onScroll)
+  isActive = false
+  lastActiveIndex = displayedIndex
+})
 watch(() => route.path, () => { collapsed.value = false; accum = 0 })
 function onTabClick(e: MouseEvent) {
   if (collapsed.value) { e.preventDefault(); collapsed.value = false; accum = 0 }
@@ -118,8 +201,10 @@ function submitSearch() {
   <nav class="sbn" :class="{ 'sbn--collapsed': collapsed }" aria-label="片库导航（手机）">
     <div class="sbn-main">
       <span
+        ref="sliderEl"
         class="sbn-slider"
-        :style="{ transform: `translateX(${activeIndex * 100}%)` }"
+        :class="{ 'sbn-slider--instant': sliderInstant }"
+        :style="{ transform: `translateX(${sliderIndex * 100}%)` }"
         aria-hidden="true"
       ></span>
       <RouterLink
@@ -236,6 +321,10 @@ function submitSearch() {
   /* 滑动时长（2026-12-04 晚实测对齐）：选中胶囊点按后约 0.63s
      内滑动到位（上界），由 0.28s 收正至 0.6s */
   transition: transform 0.6s var(--ax-ease-pop);
+}
+/* 跨页重挂 FLIP 的起始帧：瞬时落位不带动画（随后移除本类触发 0.6s 过渡） */
+.sbn-slider--instant {
+  transition: none;
 }
 .sbn-tab {
   position: relative;
