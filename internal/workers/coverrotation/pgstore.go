@@ -148,6 +148,8 @@ func scanHeroCandidates(rows pgx.Rows, kind string, limit int) ([]HeroCandidate,
 // PickPosterCandidates 取该库海报候选（带条目 id）：动态库走成员
 // 快照（当前代＋rank 序），静态库按 last_scraped_at 倒序。limit 是
 // 目标张数；查询多取 max(limit*4, 20) 行再筛（Python 同口径）。
+// 静态库 last_scraped_at / 动态库 rank 并列时按 id ASC 二级排序兜底，
+// 消除同权值行的输出顺序抖动（hero 候选顺序/指纹跟着抖）。
 func (s *PgStore) PickPosterCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
 	if limit <= 0 {
 		limit = 1
@@ -168,14 +170,14 @@ func (s *PgStore) PickPosterCandidates(ctx context.Context, lib Library, limit i
 			FROM emby_dynamic_library_items d
 			JOIN emby_items i ON i.id = d.item_id
 			WHERE d.library_id = $1 AND d.generation = $2
-			ORDER BY d.rank ASC LIMIT $3`, lib.ID, gen, fetch)
+			ORDER BY d.rank ASC, i.id ASC LIMIT $3`, lib.ID, gen, fetch)
 	} else {
 		rows, err = s.pool.Query(ctx, `
 			SELECT id, poster_path, primary_image_url
 			FROM emby_items
 			WHERE library_id = $1 AND last_scraped_at IS NOT NULL
 			  AND (poster_path IS NOT NULL OR primary_image_url IS NOT NULL)
-			ORDER BY last_scraped_at DESC LIMIT $2`, lib.ID, fetch)
+			ORDER BY last_scraped_at DESC, id ASC LIMIT $2`, lib.ID, fetch)
 	}
 	if err != nil {
 		return nil, err
@@ -204,6 +206,7 @@ const backdropCandidateWindow = 20
 // PickBackdropCandidates 取该库横图候选（带条目 id）：动态库按成员
 // rank 序，静态库按 last_scraped_at 倒序；poster/backdrop 两列口径与
 // Python pick_recent_backdrop / pick_dynamic_library_backdrop 一致。
+// 同样以 id ASC 作二级排序，消除并列权值时 PickBackdrop / hero 首选的抖动。
 func (s *PgStore) PickBackdropCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
 	if limit <= 0 {
 		limit = backdropCandidateWindow
@@ -220,14 +223,14 @@ func (s *PgStore) PickBackdropCandidates(ctx context.Context, lib Library, limit
 			FROM emby_dynamic_library_items d
 			JOIN emby_items i ON i.id = d.item_id
 			WHERE d.library_id = $1 AND d.generation = $2
-			ORDER BY d.rank ASC LIMIT $3`, lib.ID, gen, limit)
+			ORDER BY d.rank ASC, i.id ASC LIMIT $3`, lib.ID, gen, limit)
 	} else {
 		rows, err = s.pool.Query(ctx, `
 			SELECT id, backdrop_path, backdrop_image_url
 			FROM emby_items
 			WHERE library_id = $1 AND last_scraped_at IS NOT NULL
 			  AND (backdrop_path IS NOT NULL OR backdrop_image_url IS NOT NULL)
-			ORDER BY last_scraped_at DESC LIMIT $2`, lib.ID, limit)
+			ORDER BY last_scraped_at DESC, id ASC LIMIT $2`, lib.ID, limit)
 	}
 	if err != nil {
 		return nil, err

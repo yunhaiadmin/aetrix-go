@@ -63,8 +63,11 @@ const (
 	prefetchConcurrencyMax     = 16
 	// 预读收窄（Phase 0）：显式标记（?mse=1 / X-Aetrix-Client: web-player）
 	// 或开启小 Range 自动收窄时，把跨请求预读窗口/并发收窄到以下默认值。
-	// 128MB→16MB（8 倍）且并发 4→1，避免 remux 引擎的 6MB 级有界 Range
-	// 触发 128MB 后台预读放大；默认完全不改未标记请求的既有口径。
+	// 窗口 128MB→16MB（8 倍）；并发只收「单个收窄任务内的 localSem」
+	// 4→1（见 prefetch.go runPrefetch），全局共享的 pfSem 仍是
+	// PrefetchConcurrency（默认 4，所有预读/起播任务共用），并未改成 1。
+	// 目的：避免 remux 引擎的 6MB 级有界 Range 触发 128MB 后台预读
+	// 放大；默认完全不改未标记请求的既有口径。
 	defaultPrefetchNarrowBytes        = 16 << 20
 	prefetchNarrowBytesCeil           = 256 << 20
 	defaultPrefetchNarrowConcurrency  = 1

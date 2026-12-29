@@ -183,6 +183,10 @@ type Store interface {
 	// PickPosters 取该库可用的海报来源（本地路径或 http(s) URL），
 	// 静态库按 last_scraped_at 倒序、动态库按成员 rank 序。
 	PickPosters(ctx context.Context, lib Library, limit int) ([]string, error)
+	// PickPosterCandidates 取该库可用的海报候选（带条目 id，顺序与
+	// PickPosters 一致）；hero 打不开回退海报时靠它保留真实 ItemID，
+	// 避免指纹里 hero_item=0 导致下一轮必然失配。
+	PickPosterCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error)
 	// PickBackdrop 取该库可用的横图来源；无 → ""。
 	PickBackdrop(ctx context.Context, lib Library) (string, error)
 	// PickHeroCandidates 取该库本轮可用作拼贴 hero 的有序候选：有横图

@@ -51,6 +51,12 @@ func (s *safeStore) PickPosters(ctx context.Context, lib Library, limit int) ([]
 	return s.inner.PickPosters(ctx, lib, limit)
 }
 
+func (s *safeStore) PickPosterCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inner.PickPosterCandidates(ctx, lib, limit)
+}
+
 func (s *safeStore) PickBackdrop(ctx context.Context, lib Library) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

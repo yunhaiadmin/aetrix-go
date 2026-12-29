@@ -150,8 +150,8 @@ func TestScheduleStartupColdFillAndSingleFlight(t *testing.T) {
 		}
 		return true
 	}
-	cs1 := h.scheduleStartupCold(id, stream)
-	cs2 := h.scheduleStartupCold(id, stream)
+	cs1 := h.scheduleStartupCold(id, stream, prefetchClassRegular)
+	cs2 := h.scheduleStartupCold(id, stream, prefetchClassRegular)
 	if cs1 == nil || cs1 != cs2 {
 		t.Fatal("concurrent cold triggers must share one handle (single-flight)")
 	}
@@ -173,7 +173,7 @@ func TestScheduleStartupColdFillAndSingleFlight(t *testing.T) {
 		t.Fatalf("stream calls=%d, want 1", got)
 	}
 	// meta 已存在 → 预置句柄，不再开流。
-	cs3 := h.scheduleStartupCold(id, stream)
+	cs3 := h.scheduleStartupCold(id, stream, prefetchClassRegular)
 	if cs3 == nil || cs3.waitMeta(context.Background(), 0) == nil {
 		t.Fatal("existing meta should resolve immediately")
 	}
@@ -188,7 +188,7 @@ func TestScheduleStartupColdDiesBeforeMeta(t *testing.T) {
 	stream := func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 		return false // 源站先死：从未回传 meta
 	}
-	cs := h.scheduleStartupCold(id, stream)
+	cs := h.scheduleStartupCold(id, stream, prefetchClassRegular)
 	if cs == nil {
 		t.Fatal("handle nil")
 	}
@@ -213,7 +213,7 @@ func TestScheduleStartupColdRejectsHTML(t *testing.T) {
 		accepted.Store(onMeta(StreamMeta{Total: total, ContentType: "text/html; charset=utf-8"}))
 		return false
 	}
-	cs := h.scheduleStartupCold(id, stream)
+	cs := h.scheduleStartupCold(id, stream, prefetchClassRegular)
 	if cs == nil {
 		t.Fatal("handle nil")
 	}

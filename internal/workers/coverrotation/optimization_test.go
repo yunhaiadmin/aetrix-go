@@ -779,10 +779,47 @@ func TestHeroFingerprintFields(t *testing.T) {
 	if fr.HeroFingerprint(libTitle, hero) == fp2 {
 		t.Fatal("fingerprint must change when rendered title changes")
 	}
-	// 副标题变 → 指纹变（保守重绘）。
+	// 副标题变 → 指纹不变：拼贴模板不渲染副标题（templateCollage /
+	// composeCollage / renderTextFallback 只吃 titleText），不应触发
+	// 像素不变的重绘。
 	libSub := lib
 	libSub.CoverSubtitle = sp("{type}")
-	if fr.HeroFingerprint(libSub, hero) == fp2 {
-		t.Fatal("fingerprint must change when subtitle changes")
+	if fr.HeroFingerprint(libSub, hero) != fp2 {
+		t.Fatal("fingerprint must not change when subtitle changes (collage does not render subtitle)")
+	}
+}
+
+// TestRenderCollageRotationForcedHeroFallbackKeepsItemID：强制 hero 打
+// 不开回退第一张海报时，实际用上的候选必须保留真实 ItemID（不是 0），
+// 否则落库指纹 hero_item=0，与下一轮候选的指纹必然失配、每天重复
+// 渲染换 ETag。
+func TestRenderCollageRotationForcedHeroFallbackKeepsItemID(t *testing.T) {
+	dir := t.TempDir()
+	poster := writeTestJPEG(t, dir, "p1.jpg", 500, 750, 5)
+	store := &fakeStore{
+		posterCandidates: map[int64][]HeroCandidate{
+			16: {{ItemID: 4242, Kind: HeroKindPoster, Source: poster}},
+		},
+	}
+	ct := "tvshows"
+	lib := Library{ID: 16, GUID: "g16", Name: "热门剧集", CollectionType: &ct,
+		CoverTemplate: sp("collage"), CoverTitle: sp("{library}")}
+	cfg := testConfig(t)
+	cfg.ImageDir = t.TempDir()
+	cfg.FontDir = repoFontDir(t)
+	fr := NewFileRenderer(cfg)
+	broken := HeroCandidate{ItemID: 101, Kind: HeroKindBackdrop, Source: filepath.Join(dir, "missing-backdrop.jpg")}
+	data, used, err := fr.RenderCoverWithHero(context.Background(), store, lib, broken)
+	if err != nil || len(data) == 0 {
+		t.Fatalf("RenderCoverWithHero fallback: data=%d err=%v", len(data), err)
+	}
+	if used.ItemID != 4242 || used.Kind != HeroKindPoster || used.Source != poster {
+		t.Fatalf("used hero = %+v, want poster candidate item=4242 source=%q", used, poster)
+	}
+	// 同一张海报带/不带 ItemID 的指纹必须不同（证明 hero_item 真的进了
+	// 指纹输入）：保留真实 ItemID 才能与下一轮候选指纹对齐。
+	withoutID := HeroCandidate{Kind: HeroKindPoster, Source: poster}
+	if fr.HeroFingerprint(lib, used) == fr.HeroFingerprint(lib, withoutID) {
+		t.Fatal("fallback fingerprint must include real hero item id")
 	}
 }

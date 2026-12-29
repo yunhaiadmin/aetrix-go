@@ -432,7 +432,7 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 			if mountPrefetch {
 				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader, policy)
 			}
-			rl.maybeStartupFetch(identity, startupStream)
+			rl.maybeStartupFetch(identity, startupStream, policy.class)
 			timing.hot = "cold"
 			return timing, nil
 		}
@@ -445,7 +445,7 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 			if mountPrefetch {
 				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader, policy)
 			}
-			rl.maybeStartupFetch(identity, startupStream)
+			rl.maybeStartupFetch(identity, startupStream, policy.class)
 			timing.hot = "hit"
 			return timing, nil
 		}
@@ -548,7 +548,7 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 		// 起播大窗与跨请求预读提前到与出流并发调度（不再等本次
 		// 响应流完）：起播窗逐段落盘、预读窗随后接续
 		// （relay-startup-boost；调度本身有 single-flight 兜底）。
-		rl.maybeStartupFetch(identity, startupStream)
+		rl.maybeStartupFetch(identity, startupStream, policy.class)
 		if mountPrefetch {
 			rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader, policy)
 		}

@@ -319,16 +319,12 @@ func (fr *FileRenderer) renderCollageRotation(ctx context.Context, store Store,
 	heroImg := fr.openHero(ctx, heroCands, &used)
 	if heroImg == nil && forced != nil {
 		// 强制 hero 打不开（文件缺失/远端 404）：回落第一张海报，与旧
-		// 口径「横图打不开再试海报」一致。
-		posters, err := store.PickPosters(ctx, lib, 1)
+		// 口径「横图打不开再试海报」一致。用带条目 id 的候选口取海报，
+		// 保留真实 ItemID（而不是 0），否则实际用上的 hero 指纹 hero_item
+		// 必为 0，与下一轮候选的指纹失配、每天重复渲染换 ETag。
+		posterCands, err := store.PickPosterCandidates(ctx, lib, 1)
 		if err != nil {
 			return nil, HeroCandidate{}, err
-		}
-		var posterCands []HeroCandidate
-		for _, p := range posters {
-			if p != "" {
-				posterCands = append(posterCands, HeroCandidate{Kind: HeroKindPoster, Source: p})
-			}
 		}
 		heroImg = fr.openHero(ctx, posterCands, &used)
 	}

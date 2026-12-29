@@ -73,8 +73,7 @@ func validateCoverTemplate(raw *string) (string, *httpError) {
 			return v, nil
 		}
 	}
-	return "", &httpError{Status: http.StatusBadRequest, Detail:
-		"封面样式必须是 " + strings.Join(coverTemplates, "、") + " 之一"}
+	return "", &httpError{Status: http.StatusBadRequest, Detail: "封面样式必须是 " + strings.Join(coverTemplates, "、") + " 之一"}
 }
 
 // payloadStr 取 dict 里的字符串字段（非字符串按 Python 的
@@ -281,11 +280,7 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	if subtitle != "" {
 		subtitleVal = &subtitle
 	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE emby_libraries
-		SET cover_path=$2, cover_source='generated', cover_template=$3,
-		    cover_title=$4, cover_subtitle=$5, updated_at=now()
-		WHERE id=$1`, libID, relative, template, titleVal, subtitleVal); err != nil {
+	if err := s.persistManualCoverRender(ctx, libID, relative, template, titleVal, subtitleVal); err != nil {
 		s.acctSecDetail(w, err)
 		return
 	}
@@ -304,6 +299,33 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	}
 	out.Set("media_type", coverrotation.HumanMediaType(ct))
 	writeJSON(w, http.StatusOK, out)
+}
+
+// persistManualCoverRender 是 hCoverRender（管理端手动重绘）的落库语句：
+// 写回新封面路径/样式/标题文字，并把 cover_hero_fingerprint 置 NULL。
+// 该列（#518）记录上次轮换成功出图时的 hero 输入指纹；手动重绘不再
+// 对应轮换的输入快照，若不清掉，下一轮轮换可能误判指纹一致而跳过
+// 重绘（或按旧指纹错误跳过），故手动落库一律清空。
+func (s *Server) persistManualCoverRender(ctx context.Context, libID int64, relative, template string, titleVal, subtitleVal *string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE emby_libraries
+		SET cover_path=$2, cover_source='generated', cover_template=$3,
+		    cover_title=$4, cover_subtitle=$5, updated_at=now(),
+		    cover_hero_fingerprint = NULL
+		WHERE id=$1`, libID, relative, template, titleVal, subtitleVal)
+	return err
+}
+
+// persistManualCoverRegenerate 是 hCoverRegenerate（按已存样式重新
+// 生成）的落库语句：写回新封面路径并置空 cover_hero_fingerprint
+// （同 persistManualCoverRender）。
+func (s *Server) persistManualCoverRegenerate(ctx context.Context, libID int64, relative string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE emby_libraries
+		SET cover_path=$2, cover_source='generated', updated_at=now(),
+		    cover_hero_fingerprint = NULL
+		WHERE id=$1`, libID, relative)
+	return err
 }
 
 func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -341,10 +363,7 @@ func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params
 		s.acctSecDetail(w, err)
 		return
 	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE emby_libraries
-		SET cover_path=$2, cover_source='generated', updated_at=now()
-		WHERE id=$1`, libID, relative); err != nil {
+	if err := s.persistManualCoverRegenerate(ctx, libID, relative); err != nil {
 		s.acctSecDetail(w, err)
 		return
 	}
