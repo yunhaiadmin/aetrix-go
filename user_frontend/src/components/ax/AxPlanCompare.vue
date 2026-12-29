@@ -11,6 +11,7 @@
 import { computed, ref, watch } from 'vue'
 import AxButton from './AxButton.vue'
 import type { SubscriptionPlan } from '@/api/economy'
+import { planDisplayName, trimPrice } from '@/utils/subscriptionDisplay'
 
 const props = withDefaults(
   defineProps<{
@@ -22,8 +23,13 @@ const props = withDefaults(
     modelValue?: number | null
     /** 规格行扩展（如订阅页的权益行，由调用方按后端权益表生成） */
     extraSpecRows?: (plan: SubscriptionPlan) => string[]
+    /** 当前线路大类（国际线路 / 国内直连…）：套餐显示名、线路标注、价格倍率随它走；
+        不传（空串）时按后端套餐原名与基价展示（旧后端/夹具兼容） */
+    lineGroup?: string
+    /** 线路大类价格倍率（plans 接口 line_categories 下发；国内直连 1.5，缺省 1） */
+    priceMultiplier?: number
   }>(),
-  { ctaText: '立即开通', showRealm: true, modelValue: undefined, extraSpecRows: undefined },
+  { ctaText: '立即开通', showRealm: true, modelValue: undefined, extraSpecRows: undefined, lineGroup: '', priceMultiplier: 1 },
 )
 
 const emit = defineEmits<{
@@ -53,6 +59,32 @@ function specRows(plan: SubscriptionPlan): string[] {
   for (const f of plan.features ?? []) rows.push(f)
   return rows
 }
+
+/* ---------- 线路大类与计价（2026-12-30 官网定价与国际/国内直连对齐） ----------
+   与站内订阅页同一口径：月价 = 套餐月价（后端下发）× 线路倍率，
+   年付 = 11 × 月价（送 1 个月）；国内直连下套餐名映射为移动直连版/
+   移动家庭版（planDisplayName），不硬编码价格与倍率、倍率取接口值。 */
+const lineLabel = computed(() => (props.lineGroup || '').trim())
+const multiplier = computed(() => {
+  if (!lineLabel.value) return 1
+  const m = props.priceMultiplier
+  return typeof m === 'number' && Number.isFinite(m) && m > 0 ? m : 1
+})
+function round2(n: number): number {
+  return Math.round(n * 100) / 100
+}
+function monthlyOf(plan: SubscriptionPlan): number {
+  const base = plan.monthly_price != null
+    ? plan.monthly_price
+    : plan.price / (plan.base_months ?? Math.max(1, Math.round(plan.duration_days * 12 / 365)))
+  return round2(base * multiplier.value)
+}
+function annualOf(plan: SubscriptionPlan): number {
+  return round2(monthlyOf(plan) * 11)
+}
+function nameOf(plan: SubscriptionPlan): string {
+  return planDisplayName(plan.name, lineLabel.value, plan.entitlements?.sub_account_limit)
+}
 </script>
 
 <template>
@@ -73,14 +105,15 @@ function specRows(plan: SubscriptionPlan): string[] {
 
       <div class="ax-plans__head">
         <span class="ax-plans__radio" :class="{ 'ax-plans__radio--on': plan.id === selectedId }" aria-hidden="true" />
-        <span class="ax-plans__name">{{ plan.name }}</span>
+        <span class="ax-plans__name">{{ nameOf(plan) }}</span>
       </div>
-      <p v-if="showRealm && (plan.line_name || plan.realm_name)" class="ax-plans__realm">{{ plan.line_name || plan.realm_name }}</p>
+      <p v-if="showRealm && (lineLabel || plan.line_name || plan.realm_name)" class="ax-plans__realm">{{ lineLabel || plan.line_name || plan.realm_name }}</p>
 
       <p class="ax-plans__price">
-        <span class="ax-plans__price-num">${{ plan.price }}</span>
-        <span class="ax-plans__price-per">/ {{ plan.duration_days }} 天</span>
+        <span class="ax-plans__price-num">${{ trimPrice(monthlyOf(plan)) }}</span>
+        <span class="ax-plans__price-per">/ 月</span>
       </p>
+      <p class="ax-plans__annual">年付 ${{ trimPrice(annualOf(plan)) }}（11 个月价）</p>
       <p v-if="plan.description" class="ax-plans__desc">{{ plan.description }}</p>
 
       <ul class="ax-plans__specs">
@@ -205,6 +238,12 @@ function specRows(plan: SubscriptionPlan): string[] {
 .ax-plans__price-per {
   font-size: var(--ax-fs-caption);
   color: var(--ax-l-text-3);
+}
+.ax-plans__annual {
+  margin: 0;
+  font-size: var(--ax-fs-caption);
+  color: var(--ax-l-text-3);
+  font-variant-numeric: tabular-nums;
 }
 .ax-plans__desc {
   margin: 4px 0 0;

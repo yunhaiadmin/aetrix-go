@@ -111,7 +111,7 @@
                   class="sub-btn sub-btn--primary"
                   :disabled="orderBusy || !walletEnabled || plan.purchase_enabled === false"
                   @click="buyPlan(plan)"
-                >升级</button>
+                >{{ crossLineFor(plan) ? '切换线路' : '升级' }}</button>
               </div>
             </div>
           </div>
@@ -368,12 +368,21 @@
         </div>
         <div class="cfm-row">
           <span>包含线路</span>
-          <b>{{ selectedLine }}{{ selectedLine === '国内直连' ? '（仅中国移动网络可用）' : '' }}</b>
+          <!-- 跨线路同档：原线路 → 新线路 明标，不让用户以为只是续费 -->
+          <b v-if="crossLineFrom" class="cfm-line-switch">
+            <span class="cfm-line-switch__from">{{ crossLineFrom }}</span>
+            <span class="cfm-line-switch__arrow" aria-hidden="true">→</span>
+            <span class="cfm-line-switch__to">{{ selectedLine }}{{ selectedLine === '国内直连' ? '（仅中国移动网络可用）' : '' }}</span>
+          </b>
+          <b v-else>{{ selectedLine }}{{ selectedLine === '国内直连' ? '（仅中国移动网络可用）' : '' }}</b>
         </div>
         <div class="cfm-row">
           <span>切换类型</span>
           <b>{{ switchTypeText }}</b>
         </div>
+        <p v-if="crossLineFrom" class="cfm-line-note" role="note">
+          确认后订阅线路将由「{{ crossLineFrom }}」切换为「{{ selectedLine }}」{{ selectedLine === '国内直连' ? '（仅中国移动网络可用）' : '' }}。
+        </p>
         <div class="cfm-row">
           <span>当前账户余额</span>
           <b>{{ moneyText(walletBalance) }}</b>
@@ -540,12 +549,115 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
 
+// === subscriptionLineLogic 开始 ===
+/**
+ * 订阅线路/当前状态纯逻辑（node 单测按标记段抽取真执行，见
+ * tests/subscriptionLineState.test.mjs）。只放纯函数、不摸 DOM、不引
+ * 外部标识符；口径：
+ * - 有效订阅只认 status === 'active'（到期前最后 24 小时后端 days_left
+ *   归 0，但订阅仍在有效期内，不能再拿 days_left > 0 当门槛）；
+ * - 订阅行线路大类空值按「国际线路」规范化（与后端
+ *   GET /api/user/subscriptions 口径一致）；
+ * - 「当前」= 档名 + 服 + 线路大类三重一致（防止国内直连/国际线路
+ *   两个 Tab 同时给同档套餐标「当前」，2026-12-30 用户真机截图）；
+ * - 跨线路同档 = 同档名同服但线路大类不同 → 主钮「切换到{目标线路}」、
+ *   确认弹窗「切换线路」并标原线路 → 新线路。 */
+interface SubLineLike {
+  plan_name?: string | null
+  realm_id?: number | null
+  line_category?: string | null
+  status?: string | null
+  end_date?: string | null
+}
+interface PlanLineLike {
+  name?: string | null
+  realm_id?: number | null
+}
+/** 订阅行线路大类（空值/纯空白回「国际线路」） */
+function normLineCategory(line?: string | null): string {
+  const t = (line ?? '').trim()
+  return t || '国际线路'
+}
+/** 有效订阅：只认 status === 'active'（days_left 归 0 仍有效） */
+function isLiveSub(s: SubLineLike | null | undefined): boolean {
+  return !!s && s.status === 'active'
+}
+/** 多条有效订阅里取 end_date 最新的一条；无有效订阅返回 null */
+function latestActiveSubscription<T extends SubLineLike>(subs: T[]): T | null {
+  const live = (subs || []).filter((s) => isLiveSub(s))
+  if (!live.length) return null
+  const sorted = [...live].sort((a, b) =>
+    String(b.end_date || '').localeCompare(String(a.end_date || '')))
+  return sorted[0]
+}
+/** 有效订阅（多条时优先所选线路，其次 end_date 最新）；无则 null */
+function pickActiveSubscription<T extends SubLineLike>(
+  subs: T[],
+  selectedLine?: string | null,
+): T | null {
+  const live = (subs || []).filter((s) => isLiveSub(s))
+  if (!live.length) return null
+  const want = normLineCategory(selectedLine)
+  const sorted = [...live].sort((a, b) =>
+    String(b.end_date || '').localeCompare(String(a.end_date || '')))
+  return sorted.find((s) => normLineCategory(s.line_category) === want) ?? sorted[0]
+}
+/** 同档名 + 同服（任一 realm_id 缺省不拦） */
+function samePlanRealm(
+  sub: SubLineLike | null | undefined,
+  plan: PlanLineLike | null | undefined,
+): boolean {
+  if (!sub || !plan) return false
+  if (sub.plan_name !== plan.name) return false
+  if (sub.realm_id != null && plan.realm_id != null && sub.realm_id !== plan.realm_id) return false
+  return true
+}
+/** 套餐是否为所选线路下的「当前订阅」：档名 + 服 + 线路大类三重一致 */
+function isCurrentPlan(
+  sub: SubLineLike | null | undefined,
+  plan: PlanLineLike | null | undefined,
+  selectedLine?: string | null,
+): boolean {
+  if (!samePlanRealm(sub, plan)) return false
+  return normLineCategory(sub?.line_category) === normLineCategory(selectedLine)
+}
+/** 跨线路同档（同档名同服、线路大类不同）→ 目标线路名；否则 null */
+function crossLineTarget(
+  sub: SubLineLike | null | undefined,
+  plan: PlanLineLike | null | undefined,
+  selectedLine?: string | null,
+): string | null {
+  if (!samePlanRealm(sub, plan)) return null
+  const to = normLineCategory(selectedLine)
+  return normLineCategory(sub?.line_category) !== to ? to : null
+}
+/** 确认弹窗「切换类型」：跨线路同档恒为切换线路；quote 未回显示「计算中…」不猜升级 */
+function switchKindLabel(opts: {
+  quoteLoaded: boolean
+  quoteFailed?: boolean
+  switchType?: string | null
+  crossLine?: boolean
+  hasActive?: boolean
+}): string {
+  if (opts.crossLine) return '切换线路'
+  if (!opts.quoteLoaded) return opts.quoteFailed ? '—' : '计算中…'
+  const t = (opts.switchType || '').trim()
+  if (t === 'renew') return '续费'
+  if (t === 'line_switch' || t === 'switch_line' || t === 'line') return '切换线路'
+  if (t === 'switch') return '升级套餐'
+  if (t === 'new') return '新开通'
+  return opts.hasActive ? '—' : '新开通'
+}
+// === subscriptionLineLogic 结束 ===
+
 /* ---------- 线路切换与套餐选择（2026-12-30 国内移动直连补齐） ----------
-   分段 = 账号卡真实下发的线路大类（与概览线路弹层/测速页同一真源
-   loadPlayLines）：国内直连（移动直连）/ 国际线路（主线路）。
-   同一订阅两条线路都能用——套餐与价格不随切换变化，切换只改说明
-   与「包含线路」展示。线路接口拿不到时回退套餐 line_name 一组，
-   不虚构不存在的线路。默认选套餐声明的线路（国际线路）。 */
+   分段 = 可购买线路大类（plans 接口 line_categories 为真源，回退
+   loadPlayLines 账号卡 / 套餐 line_name 一组，不虚构不存在的线路）：
+   国内直连（移动直连）/ 国际线路（主线路）。
+   一条订阅只含所选大类（linegate 校验）：同档套餐本体不变，显示名
+   随大类改名（移动直连版/移动家庭版）、价格随大类倍率
+   （line_categories.price_multiplier，国内直连 1.5）变；默认选现行
+   订阅大类（续费不误切线），无订阅选国际线路。 */
 const lineGroups = ref<string[]>([])
 const lineNamesByGroup = ref<Record<string, string>>({})
 /** 大类价格倍率（plans 接口下发，服务端计价为准；国内直连 1.5） */
@@ -566,12 +678,17 @@ const lineOptions = computed(() => {
 const selectedLine = ref('')
 watch(lineOptions, (opts) => {
   if (!opts.some((o) => o.value === selectedLine.value)) {
-    // 默认选现行订阅大类（续费不误切线），无订阅选套餐声明线路
-    const cur = mySubs.value.find((x) => x.status === 'active' && x.days_left > 0)
+    // 默认选现行订阅大类（续费不误切线）：多条 active 取 end_date 最新；
+    // 无订阅选套餐声明线路（国际线路优先），都没有回落首个分段
+    const cur = latestActiveSubscription(mySubs.value)
     const planLine = cur?.line_category
       || (plans.value[0] ? lineLabel(plans.value[0]) : '')
+    const target = normLineCategory(planLine)
     selectedLine.value =
-      opts.find((o) => o.value === planLine)?.value ?? opts[0]?.value ?? ''
+      opts.find((o) => o.value === target)?.value
+      ?? opts.find((o) => o.value === '国际线路')?.value
+      ?? opts[0]?.value
+      ?? ''
   }
 }, { immediate: true })
 /** 线路说明（按我方实际写；未知大类不编文案，整行不渲染） */
@@ -612,16 +729,25 @@ const selectedPlan = computed(
   () => realmPlans.value.find((p) => p.id === selectedPlanId.value) ?? null,
 )
 
-/* ---------- 当前订阅 ---------- */
-const activeSub = computed(
-  () => mySubs.value.find((s) => s.status === 'active' && s.days_left > 0) ?? null,
+/* ---------- 当前订阅 ----------
+   有效订阅只认 status === 'active'（到期前最后 24 小时 days_left 归 0
+   仍有效，2026-12-30 #3/#14）；多条 active 时优先所选线路、其次
+   end_date 最新。当前 / 跨线路判定走 subscriptionLineLogic 纯逻辑段。 */
+const activeSub = computed<MySubscription | null>(
+  () => pickActiveSubscription(mySubs.value, selectedLine.value),
 )
 function isCurrent(plan: SubscriptionPlan): boolean {
-  const s = activeSub.value
-  if (!s || s.plan_name !== plan.name) return false
-  if (s.realm_id != null && plan.realm_id != null && s.realm_id !== plan.realm_id) return false
-  return true
+  return isCurrentPlan(activeSub.value, plan, selectedLine.value)
 }
+/** 跨线路同档时的目标线路名（同档名同服、线路大类不同）；非跨线路为 null */
+function crossLineFor(plan: SubscriptionPlan | null): string | null {
+  return crossLineTarget(activeSub.value, plan, selectedLine.value)
+}
+/** 当前所选套餐的跨线路目标线路（空串＝非跨线路） */
+const crossLineTargetLine = computed(() => crossLineFor(selectedPlan.value) ?? '')
+/** 跨线路切换时的原线路（activeSub 所属大类）；非跨线路为空串 */
+const crossLineFrom = computed(() =>
+  crossLineTargetLine.value ? normLineCategory(activeSub.value?.line_category) : '')
 watch(realmPlans, (list) => {
   if (!list.some((p) => p.id === selectedPlanId.value)) {
     const cur = list.find((p) => isCurrent(p))
@@ -845,6 +971,8 @@ const compareRows = computed(() => {
 
 /* ---------- 试算（与下单同一口径，带 months） ---------- */
 const quote = ref<CouponQuote | null>(null)
+/** 最近一次试算失败（回包前「计算中…」，失败后显示「—」不再假装还在算） */
+const quoteFailed = ref(false)
 const couponInput = ref('')
 const appliedCoupon = ref('')
 const couponError = ref('')
@@ -858,6 +986,7 @@ async function refreshQuote() {
     return
   }
   const token = ++quoteToken
+  quoteFailed.value = false
   try {
     const q = await couponApi.quote({
       code: appliedCoupon.value,
@@ -868,9 +997,11 @@ async function refreshQuote() {
     })
     if (token !== quoteToken) return
     quote.value = q
+    quoteFailed.value = false
   } catch (err) {
     if (token !== quoteToken) return
     quote.value = null
+    quoteFailed.value = true
     if (appliedCoupon.value) {
       appliedCoupon.value = ''
       couponError.value = '这张券不适用于当前选择，已移除'
@@ -901,6 +1032,7 @@ async function applyCoupon() {
     }
     appliedCoupon.value = q.code || code
     quote.value = q
+    quoteFailed.value = false
     couponInput.value = ''
     toast.success('优惠券已应用，下单自动抵扣')
   } catch (err) {
@@ -918,6 +1050,10 @@ function clearCoupon() {
 
 watch([selectedPlanId, months, selectedLine], () => {
   couponError.value = ''
+  // 换档/换月数/换线路后旧试算（切换类型、抵扣额）不再适用：清空等待
+  // 新回包，确认弹窗在回包前显示「计算中…」（不拿旧值、不猜「升级套餐」）
+  quote.value = null
+  quoteFailed.value = false
   void refreshQuote()
 })
 
@@ -934,7 +1070,6 @@ const couponCutLabel = computed(() => {
   return '优惠'
 })
 const switchCredit = computed(() => Math.max(0, quote.value?.switch_credit ?? 0))
-const switchType = computed(() => quote.value?.switch_type ?? (activeSub.value ? 'switch' : 'new'))
 const payableTotal = computed<number | null>(() => {
   if (quote.value?.payable_amount != null) return quote.value.payable_amount
   if (quote.value) return quote.value.paid_amount
@@ -962,11 +1097,13 @@ const balanceShortfall = computed(() => {
 const balanceAfter = computed(() =>
   payableTotal.value == null ? 0 : round2(walletBalance.value - payableTotal.value),
 )
-const switchTypeText = computed(() => {
-  if (switchType.value === 'renew') return '续费'
-  if (switchType.value === 'switch') return '升级套餐'
-  return '新开通'
-})
+const switchTypeText = computed(() => switchKindLabel({
+  quoteLoaded: !!quote.value,
+  quoteFailed: quoteFailed.value,
+  switchType: quote.value?.switch_type,
+  crossLine: !!crossLineTargetLine.value,
+  hasActive: !!activeSub.value,
+}))
 /** 所选套餐所属服的购买开关（后端逐项下发）：未下发按可购处理（兼容旧后端/夹具） */
 const planPurchasable = computed(
   () => selectedPlan.value?.purchase_enabled !== false,
@@ -976,6 +1113,9 @@ const ctaText = computed(() => {
   const plan = selectedPlan.value
   if (!plan || !activeSub.value) return '开通'
   if (isCurrent(plan)) return '续费'
+  // 跨线路同档（同档名、线路大类不同）：不是续费也不是升级，明确写切换到哪条线
+  const target = crossLineFor(plan)
+  if (target) return `切换到${target}`
   if (plan.name.includes('家庭')) return '升级至家庭版'
   return '升级'
 })
@@ -1024,7 +1164,7 @@ async function confirmBuy() {
     toast.success(
       res.replayed
         ? '这次购买已经生效过了，没有重复扣款'
-        : `已开通「${res.plan_name}」，到期 ${res.end_date ? res.end_date.slice(0, 10) : ''}`,
+        : `已开通「${planDisplayName(res.plan_name, selectedLine.value, plan.entitlements?.sub_account_limit)}」，到期 ${res.end_date ? res.end_date.slice(0, 10) : ''}`,
     )
     confirmOpen.value = false
     /* 开通后立刻刷新片库访问态/登录用户信息/订阅 store：回到片库面时门禁
@@ -1164,14 +1304,27 @@ onBeforeUnmount(() => {
   font-family: var(--ax-font-sans);
   -webkit-font-smoothing: antialiased;
 }
+/* 页头吸顶（2026-12-30 #4）：手机端本页不挂全局顶栏（App.vue is-subscribe），
+   此前 .sub-head 非 sticky，下滑时段胶囊与说明文字直接撞进 iPhone 状态栏。
+   现改为 sticky 贴顶＋顶部安全区垫高＋苹果风毛玻璃（与全站 AxTopBar 同款
+   rgba 底＋blur(18px) saturate(170%)），玻璃底色跟深浅两态，内容从下面
+   滑过也不撞状态栏，返回钮随时可点。 */
 .sub-head {
+  position: sticky;
+  top: 0;
+  z-index: 50;
   max-width: 760px;
   margin: 0 auto;
-  padding: calc(14px + env(safe-area-inset-top)) 16px 6px;
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;
   display: flex;
   align-items: center;
   gap: 10px;
+  background: rgba(248, 248, 248, 0.82);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  border-bottom: 1px solid var(--ax-l-divider);
 }
+html:not([data-theme='light']) .sub-head { background: rgba(9, 9, 11, 0.8); }
 .sub-back {
   flex: 0 0 auto;
   width: 38px;
@@ -1904,6 +2057,7 @@ onBeforeUnmount(() => {
   color: #111111;
   font-size: 16px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: transform var(--ax-press-dur) var(--ax-ease-spring), opacity 0.12s ease;
 }
@@ -1922,6 +2076,17 @@ onBeforeUnmount(() => {
 .sub-sub { display: none; }
 @media (min-width: 769px) {
   .sub-head, .sub-body { max-width: 1000px; }
+  /* 桌面在用户中心壳内（全局顶栏 sticky 高 --utb-h），页头不吸顶不再叠玻璃；
+     粘住会钻到顶栏底下。手机端吸顶玻璃不在此断点生效。 */
+  .sub-head,
+  html:not([data-theme='light']) .sub-head {
+    position: static;
+    padding: 14px 16px 6px;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-bottom: none;
+  }
   .sub-body { padding-bottom: 40px; }
   .sub-title { font-size: 36px; }
   .sub-sub {
@@ -2067,6 +2232,27 @@ onBeforeUnmount(() => {
   color: var(--ax-l-text-2);
 }
 .cfm-row b { color: var(--ax-l-text); font-weight: 600; }
+/* 跨线路切换：原线路 → 新线路（目标线加粗高亮） */
+.cfm-line-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.cfm-line-switch__from { color: var(--ax-l-text-2); font-weight: 500; }
+.cfm-line-switch__arrow { color: var(--ax-l-text-3); font-weight: 500; }
+.cfm-line-switch__to { color: var(--ax-l-text); font-weight: 700; }
+.cfm-line-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(224, 123, 57, 0.35);
+  background: rgba(224, 123, 57, 0.1);
+  color: #a85a10;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
 .cfm-row--cut b { color: #e07b39; }
 .cfm-row--total {
   border-top: 1px solid rgba(128, 128, 140, 0.25);
@@ -2106,6 +2292,11 @@ html:not([data-theme='light']) .sub-page {
   --ax-l-seg-bg: #1b1c1e;
   --ax-l-input-bg: #242526;
   --ax-l-active: #2d2d2f;
+}
+html:not([data-theme='light']) .cfm-line-note {
+  color: #f0a35e;
+  border-color: rgba(240, 163, 94, 0.4);
+  background: rgba(240, 163, 94, 0.12);
 }
 html:not([data-theme='light']) .plan-card--on { box-shadow: var(--ax-shadow-card-d); }
 html:not([data-theme='light']) .sub-norefund {
