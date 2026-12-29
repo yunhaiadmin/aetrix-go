@@ -18,6 +18,9 @@ import { refreshEmbyBaseUrl, getEmbyAccessState, useEmbyAccessEpoch } from '@/ap
 // 导航方向（2026-12-29 App 质感线 1）：push=forward / popstate=back / 冷启动=none，
 // 由 router/index.ts 在导航落定前写好，这里只读来做方向转场
 import { useNavDirection } from '@/router'
+// 弱网导航等待反馈（2026-12-29 晚排查）：懒加载路由 chunk 在弱网/断网瞬间挂起时，
+// 旧页还在、界面全无反馈会像「点了没反应」；超过阈值才显示顶部细进度条与慢网重试
+import { retryPendingNavigation, useRoutePending } from '@/utils/routePending'
 
 /* ===== 全局壳按需异步（首屏轻量化）=====
    AppHeader / AxTopBar / PanelTabbar / AxAccountDock / TgBindModal 此前随入口
@@ -228,6 +231,7 @@ const router = useRouter()
 const navDirection = useNavDirection()
 /* /play 沉浸页转场只淡入不位移（黑底播放器整块横滑违和，2026-12-29 质感线 1） */
 const isPlayRoute = computed(() => route.name === 'web-player')
+const routePending = useRoutePending()
 
 let lastTgNotify = 0
 function onTgNotBound(e: Event) {
@@ -369,6 +373,16 @@ watch(
     <PanelTabbar v-if="showChrome && !isAccountArea && !isStreamArea" />
     <AxAccountDock v-if="showChrome && isAccountArea && !isSubscribePage" />
     <Toast :messages="messages" @remove="remove" />
+    <!-- 弱网导航等待反馈（utils/routePending）：挂起 >150ms 才出顶部 3px 细条，
+         不挡点击（pointer-events:none）；>8s 才出带重试的小胶囊（都是临时候态，
+         不是骨架屏 / 转圈屏） -->
+    <div v-if="routePending.slow" class="nav-pending" role="progressbar" aria-label="页面加载中">
+      <span class="nav-pending__bar" aria-hidden="true"></span>
+    </div>
+    <div v-if="routePending.stuck" class="nav-stuck" role="alert">
+      <span class="nav-stuck__text">网络较慢，仍在加载…</span>
+      <button type="button" class="nav-stuck__retry" @click="retryPendingNavigation">重试</button>
+    </div>
     <!-- 全局 TG 绑定自动弹窗：新用户注册后自动弹出，已绑定不弹；
          只在真正要弹时才挂载（defineAsyncComponent + v-if），否则连 chunk 都不取 -->
     <TgBindModal v-if="showGlobalTgBind" v-model="showGlobalTgBind" @bound="handleGlobalTgBound" />
@@ -489,6 +503,90 @@ watch(
 @media (max-width: 768px) {
   .app-shell.is-subscribe :deep(.ax-topbar) {
     display: none;
+  }
+}
+
+/* ===== 弱网导航等待反馈（2026-12-29 晚「点了没反应」排查）=====
+   导航挂起（懒加载路由 chunk 在弱网/断网瞬间挂起）时给一个不挡手的等待态：
+   - .nav-pending：顶部 3px 细条（独立 translate 无限循环，不透明度从 1 起所以
+     不属入场淡入、不受防重影守卫限制），pointer-events:none 绝不拦点击；
+   - .nav-stuck：超过 8s 才出现的慢网小胶囊，位置与 versionGuard 更新提示
+     （底部安全区 +84px）对齐，落在底栏上方，z-index 950 高于更新胶囊（900）。 ===== */
+.nav-pending {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 950;
+  height: 3px;
+  padding-top: env(safe-area-inset-top, 0px);
+  box-sizing: content-box;
+  overflow: hidden;
+  pointer-events: none;
+}
+.nav-pending__bar {
+  display: block;
+  width: 38%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--au-primary, #e8a84a);
+  animation: nav-pending-slide 1.1s var(--ax-ease-standard) infinite;
+}
+@keyframes nav-pending-slide {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(280%);
+  }
+}
+.nav-stuck {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+  transform: translateX(-50%);
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+  background: var(--au-bg-soft, #11100e);
+  border: 1px solid var(--au-border, rgba(245, 235, 220, 0.08));
+  color: var(--au-text, #f3ede4);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+.nav-stuck__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nav-stuck__retry {
+  flex: none;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--au-primary, #e8a84a);
+  color: var(--au-bg-soft, #11100e);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: scale var(--ax-press-dur, 0.15s) var(--ax-ease-spring, ease-out);
+}
+.nav-stuck__retry:active {
+  scale: var(--ax-press-scale, 0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-pending__bar {
+    animation: none;
+    width: 100%;
+  }
+  .nav-stuck__retry {
+    transition: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
