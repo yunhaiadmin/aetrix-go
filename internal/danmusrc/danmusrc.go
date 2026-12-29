@@ -115,32 +115,43 @@ func cacheKey(base string, itemID int64) string {
 
 // FetchBounded 是起播路径的取弹幕口径：缓存命中立即回；未命中
 // 只等 wait 这么久，超时先回空（站内弹幕照常下发），外部源的
-// 匹配+取弹幕转后台单飞继续跑、结果进缓存——网页播放器下一片
-// 窗口请求、第三方下一次请求即命中。外部源慢（实测 6 秒级）
-// 绝不许拖住起播。wait<=0 时不等待、只触发后台填充。
+// 匹配+取弹幕转后台单飞继续跑、结果进缓存。外部源慢（实测
+// 匹配+取弹幕合计 4 秒级）绝不许拖住起播。wait<=0 时不等待、
+// 只触发后台填充。
 func (s *Source) FetchBounded(ctx context.Context, item Item, wait time.Duration) []Comment {
+	comments, _ := s.FetchBoundedState(ctx, item, wait)
+	return comments
+}
+
+// FetchBoundedState 同 FetchBounded，另回 pending：true 表示外部
+// 源还在后台填充、本次回的不是最终结果，调用方（网页播放器）
+// 必须短间隔重试同一时间窗——2026-12-30 实测首窗因 1.2 秒
+// 有界等待超时回空、前端又不重试首窗，用户前两分钟看不到
+// 任何弹幕。缓存命中（含已确认的空结果）pending=false，
+// 不许让前端对真无弹幕的条目无限重试。
+func (s *Source) FetchBoundedState(ctx context.Context, item Item, wait time.Duration) ([]Comment, bool) {
 	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
 	if base == "" || (item.Type != "movie" && item.Type != "episode") {
-		return nil
+		return nil, false
 	}
 	key := cacheKey(base, item.ID)
 	if comments, hit := cacheGet(key); hit {
-		return comments
+		return comments, false
 	}
 	done := s.startFetch(base, key, item)
 	if wait <= 0 {
-		return nil
+		return nil, true
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-done:
-		comments, _ := cacheGet(key)
-		return comments
+		comments, hit := cacheGet(key)
+		return comments, !hit
 	case <-timer.C:
-		return nil
+		return nil, true
 	case <-ctx.Done():
-		return nil
+		return nil, true
 	}
 }
 

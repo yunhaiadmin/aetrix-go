@@ -713,9 +713,15 @@ func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	// 外部弹幕源合并下发：同窗外部条目与站内条目按时间轴合并；
-	// 源匹配不到/故障时 fetchExternalDanmaku 静默为空，只剩站内。
+	// 源匹配不到/故障时静默为空，只剩站内。external_pending=true
+	// 表示外部源还在后台填充（有界等待超时），本次不是最终结果，
+	// 前端须短间隔重试同一时间窗（2026-12-30 首窗回空不重试，
+	// 用户前两分钟无弹幕）。
+	externalPending := false
 	if info := s.danmuItemByGUIDOrID(ctx, params["item_guid"]); info != nil {
-		for _, c := range danmusrc.Window(s.fetchExternalDanmaku(ctx, info), start, end) {
+		external, pending := s.fetchExternalDanmakuState(ctx, info)
+		externalPending = pending
+		for _, c := range danmusrc.Window(external, start, end) {
 			out := newPyObj()
 			out.Set("id", externalDanmakuID(c))
 			out.Set("position_seconds", pyNumOfFloat(c.Position))
@@ -740,6 +746,7 @@ func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params
 	out.Set("enabled", true)
 	out.Set("max_text_length", st.maxTextLength)
 	out.Set("min_interval_seconds", st.minInterval)
+	out.Set("external_pending", externalPending)
 	out.Set("items", items)
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1357,12 +1364,20 @@ func (s *Server) danmuItemByGUIDOrID(ctx context.Context, ref string) *danmuItem
 }
 
 func (s *Server) fetchExternalDanmaku(ctx context.Context, item *danmuItemInfo) []danmusrc.Comment {
+	comments, _ := s.fetchExternalDanmakuState(ctx, item)
+	return comments
+}
+
+// fetchExternalDanmakuState 同 fetchExternalDanmaku，另回 pending
+// （外部源后台填充中、本次非最终结果）。外部源关/未配置时
+// pending=false，前端不重试。
+func (s *Server) fetchExternalDanmakuState(ctx context.Context, item *danmuItemInfo) ([]danmusrc.Comment, bool) {
 	if !s.danmuExternalEnabled(ctx) {
-		return nil
+		return nil, false
 	}
 	base := s.danmuExternalURL(ctx)
 	if base == "" {
-		return nil
+		return nil, false
 	}
 	src := &danmusrc.Source{
 		BaseURL: base,
@@ -1372,9 +1387,10 @@ func (s *Server) fetchExternalDanmaku(ctx context.Context, item *danmuItemInfo) 
 	if item.seriesID != nil {
 		seriesName = s.usernameOfItem(ctx, *item.seriesID)
 	}
-	// 起播路径有界等待：外部源慢先回站内弹幕，后台填充缓存，
-	// 下一窗口请求即命中（外部源实测 6 秒级，不许拖起播）。
-	return src.FetchBounded(ctx, danmusrc.Item{
+	// 起播路径有界等待：外部源慢先回站内弹幕并标 pending，
+	// 后台填充缓存，前端短间隔重试同一窗即命中（外部源实测
+	// 匹配+取弹幕 4 秒级，不许拖起播、也不许首窗丢弹幕）。
+	return src.FetchBoundedState(ctx, danmusrc.Item{
 		ID: item.id, Type: item.itemType, Name: item.name,
 		Year: item.year, FilePath: item.filePath, Size: item.size,
 		DurationTicks: item.durationTicks, SeriesName: seriesName,
