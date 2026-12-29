@@ -1,7 +1,10 @@
 <template>
   <AxAccountLayout>
     <div class="ax-shell-scope wallet-page">
-      <h1 class="w-title">钱包</h1>
+      <div class="w-head">
+        <h1 class="w-title">钱包</h1>
+        <RouterLink class="w-service" to="/game/requests">联系客服</RouterLink>
+      </div>
 
       <!-- 余额区（移动端去白卡裸排，见文件末尾 @media 块） -->
       <section class="w-balance-card" aria-label="账户余额">
@@ -10,6 +13,14 @@
           <p class="w-balance">${{ balance }}</p>
           <button type="button" class="btn-primary w-recharge" @click="onRecharge">充值</button>
         </div>
+      </section>
+      <!-- 充值与余额说明提示卡（照友站钱包页，2026-12-30 补齐） -->
+      <section class="w-tip" aria-label="充值与余额说明">
+        <p class="w-tip__title">充值与余额说明</p>
+        <p class="w-tip__body">
+          余额以美元计，可用于订阅与流量；充值到账后不支持退款，首次使用建议先小额体验。
+          兑换码兑换后即时存入余额。充值或到账有问题，点右上角「联系客服」提交工单。
+        </p>
       </section>
       <p v-if="!walletEnabled && !loading" class="w-alert" role="alert">
         钱包功能暂未开启，余额相关操作不可用，请联系服主。
@@ -422,7 +433,43 @@ onMounted(() => {
    与友站截图的深色形态同值（卡 #17181a / 输入 #242526 / 边 #26262a）。 */
 .wallet-page { padding-bottom: 40px; }
 
+/* 页头行：标题＋联系客服胶囊（照友站钱包页，指向站内工单页） */
+.w-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .w-title { margin: 6px 0 0; font-size: 36px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
+.w-service {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper-card);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+/* 充值与余额说明提示卡 */
+.w-tip {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--paper-card);
+  border: 1px solid var(--line);
+}
+.w-tip__title { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink); }
+.w-tip__body {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink2);
+}
 
 /* 余额卡（桌面端保留；移动端去卡裸排，见文件末尾 @media 块） */
 .w-balance-card {

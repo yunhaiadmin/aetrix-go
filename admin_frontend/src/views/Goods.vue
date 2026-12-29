@@ -56,8 +56,9 @@ const planForm = ref({
   // backend/entitlements.py 的注册表为准，保存时服务端 validate 是最终裁判
   ent_seek: null as number | null,
   ent_concurrent: null as number | null,
-  // 线路大类（字符串权益 line_category）：买这个套餐的用户只看这个
-  // 大类的线路；缺省「国际线路」，与线路管理的大类同一词表
+  // 线路大类（字符串权益 line_category）：买这个套餐的用户看这些
+  // 大类的线路，可逗号分隔多个（如「国际线路,国内直连」同一订阅
+  // 两条线路都能用）；缺省「国际线路」，与线路管理的大类同一词表
   ent_line_category: '国际线路',
 })
 
@@ -87,7 +88,7 @@ function buildPlanEntitlements(f: { ent_seek: number | null; ent_concurrent: num
 
 /** 线路大类候选：预置两类 + 全站线路已在用的大类（与线路管理同一词表） */
 const lineCategoryOptions = computed(() => {
-  const seen = new Set<string>(['国际线路', '国内线路'])
+  const seen = new Set<string>(['国际线路', '国内直连', '国际线路,国内直连'])
   for (const r of realm.realms) {
     for (const l of r.lines ?? []) {
       const c = (l.category || '').trim()
@@ -344,7 +345,7 @@ onMounted(load)
             <el-option v-for="c in lineCategoryOptions" :key="c" :label="c" :value="c" />
           </el-select>
           <p class="field-help">
-            买了这个套餐的用户，用户端只显示这个大类的线路（大类在「线路管理」里给线路标注，词表与这里共用）。留空 = 按缺省大类「国际线路」。
+            买了这个套餐的用户，用户端显示这些大类的线路（大类在「线路管理」里给线路标注，词表与这里共用）；多个大类用逗号分隔，如「国际线路,国内直连」。留空 = 按缺省大类「国际线路」。
           </p>
         </el-form-item>
         <p class="field-help">

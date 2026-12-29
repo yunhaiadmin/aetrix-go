@@ -69,11 +69,13 @@ export interface ServerLinesCard {
   realms?: ServerLinesRealm[]
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   card: ServerLinesCard | null
   dark: boolean
-}>()
+  /** 订阅已过期：红字提示且不显示线路地址（照友站过期态） */
+  expired?: boolean
+}>(), { expired: false })
 
 const emit = defineEmits<{ close: []; refresh: [] }>()
 
@@ -251,7 +253,12 @@ onBeforeUnmount(() => {
             <RefreshCw :size="16" aria-hidden="true" />
           </button>
         </div>
-        <div v-if="groups.length" class="sls-groups">
+        <div v-if="expired" class="sls-expired" role="alert">
+          <p class="sls-expired__title">订阅已过期</p>
+          <p class="sls-expired__sub">续费后即可恢复查看线路地址。</p>
+          <RouterLink class="sls-expired__link" to="/game/account/subscribe" @click="emit('close')">去续费</RouterLink>
+        </div>
+        <div v-else-if="groups.length" class="sls-groups">
           <div v-for="g in groups" :key="g.key" class="sls-group-block">
             <p v-if="g.title" class="sls-group-name">
               {{ g.title }}
@@ -298,6 +305,13 @@ onBeforeUnmount(() => {
             <span class="sls-link__main">
               <span class="sls-link__name">配置教程</span>
               <span class="sls-link__sub">添加服务器与登录步骤</span>
+            </span>
+            <ArrowUpRight :size="18" class="sls-link__chev" aria-hidden="true" />
+          </RouterLink>
+          <RouterLink class="sls-link" to="/game/speedtest" @click="emit('close')">
+            <span class="sls-link__main">
+              <span class="sls-link__name">线路测速</span>
+              <span class="sls-link__sub">测一下哪条线路更快</span>
             </span>
             <ArrowUpRight :size="18" class="sls-link__chev" aria-hidden="true" />
           </RouterLink>
@@ -566,6 +580,30 @@ onBeforeUnmount(() => {
 }
 .sls-copy:active {
   opacity: 0.8;
+}
+.sls-expired {
+  padding: 14px 0 6px;
+}
+.sls-expired__title {
+  margin: 0;
+  font-size: var(--ax-fs-body);
+  font-weight: var(--ax-fw-bold);
+  color: #d92d20;
+}
+.sls-expired__sub {
+  margin: 6px 0 0;
+  font-size: var(--ax-fs-caption);
+  line-height: 1.6;
+  color: var(--sls-sub);
+}
+.sls-expired__link {
+  display: inline-flex;
+  margin-top: 10px;
+  font-size: var(--ax-fs-caption);
+  font-weight: var(--ax-fw-semibold);
+  color: var(--sls-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .sls-empty {
   margin: 0;

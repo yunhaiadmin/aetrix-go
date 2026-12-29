@@ -9,9 +9,48 @@
       @focusin="onSheetFocusIn"
       @focusout="onSheetFocusOut"
     >
-      <template v-if="phase === 'form'">
+      <!-- 第 1 步：充值前确认（照友站两步充值，2026-12-30 补齐）：
+           三条须知 + 5 秒倒计时，读完才能继续；文案按我方口径 -->
+      <template v-if="phase === 'notice'">
       <div class="tp-head">
-        <h3 class="tp-title">账户充值</h3>
+        <h3 class="tp-title">充值前确认 <span class="tp-step">1/2</span></h3>
+        <button type="button" class="tp-close" aria-label="关闭" @click="close">
+          <X :size="20" />
+        </button>
+      </div>
+      <div class="tp-notices">
+        <section class="tp-notice">
+          <p class="tp-notice__title">虚拟服务不支持退款</p>
+          <p class="tp-notice__body">会员开通后不支持退款，首次使用建议先按月体验，确认能正常播放再大额充值。</p>
+        </section>
+        <section class="tp-notice">
+          <p class="tp-notice__title">线路提示</p>
+          <p class="tp-notice__body">
+            国内移动网络可用「国内直连（移动直连）」入口直连；电信、联通与海外网络暂走国际线路。
+            不确定选哪条，可以先<RouterLink class="tp-notice__link" to="/game/speedtest" @click="close">测速</RouterLink>再决定。
+          </p>
+        </section>
+        <section class="tp-notice">
+          <p class="tp-notice__title">设备与客户端</p>
+          <p class="tp-notice__body">
+            老旧电视或盒子解码性能不足时可能卡顿、偏色，请先确认设备支持。
+            <RouterLink class="tp-notice__link" to="/game/install" @click="close">支持的客户端</RouterLink>
+          </p>
+        </section>
+      </div>
+      <AxButton
+        variant="primary"
+        block
+        :dark="themeResolved === 'dark'"
+        class="tp-confirm"
+        :disabled="noticeLeft > 0"
+        @click="phase = 'form'"
+      >{{ noticeLeft > 0 ? `请仔细阅读（${noticeLeft}s）` : '我已知晓，继续充值' }}</AxButton>
+      </template>
+
+      <template v-else-if="phase === 'form'">
+      <div class="tp-head">
+        <h3 class="tp-title">账户充值 <span v-if="info?.enabled" class="tp-step">2/2</span></h3>
         <button type="button" class="tp-close" aria-label="关闭" @click="close">
           <X :size="20" />
         </button>
@@ -143,6 +182,7 @@
             <PayMethodIcon v-if="m === 'alipay' || m === 'wxpay'" :method="m" />
             <span v-else class="tp-method__badge" :class="`tp-method__badge--${m}`" aria-hidden="true">{{ methodBadge(m) }}</span>
             <span class="tp-method__name">{{ methodLabel(m) }}</span>
+            <span class="tp-method__fee">{{ methodFeeText(m) }}</span>
           </button>
         </div>
         </template>
@@ -185,6 +225,7 @@
             <CryptoBrandIcon v-if="coinIcon(o.asset)" :icon="coinIcon(o.asset)" />
             <span v-else class="tp-method__badge" :class="`tp-method__badge--${o.asset}`" aria-hidden="true">{{ coinBadge(o.asset) }}</span>
             <span class="tp-method__name">{{ assetLabel(o.asset) }}</span>
+            <span class="tp-method__fee">免手续费</span>
           </button>
         </div>
         </template>
@@ -212,6 +253,7 @@
         :amount-unit="payUnit"
         :credit-usd="creditUsd"
         :pay-url="payUrl"
+        :deadline-ms="pollDeadlineMs"
         @close="close"
         @retry="retryTopup"
       />
@@ -251,6 +293,7 @@
  * 到账/失败/10 分钟超时；paid 即停轮询并通知钱包页刷新余额。
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { X } from 'lucide-vue-next'
 import { walletApi, type CryptoPayOption, type WalletTopupInfo } from '@/api/wallet'
 import { useTheme } from '@/composables/useTheme'
@@ -291,7 +334,25 @@ const sheetRef = ref<HTMLElement | null>(null)
 const inputFocused = ref(false)
 
 /** 等待屏状态机：form 表单 / waiting 等付款 / paid 到账 / failed 失败 */
-type WaitPhase = 'form' | 'waiting' | 'paid' | 'failed'
+type WaitPhase = 'notice' | 'form' | 'waiting' | 'paid' | 'failed'
+/** 第 1 步须知倒计时（秒）：打开弹层起 5 秒，读完才能继续 */
+const noticeLeft = ref(0)
+let noticeTimer: number | null = null
+function startNoticeCountdown() {
+  stopNoticeCountdown()
+  noticeLeft.value = 5
+  noticeTimer = window.setInterval(() => {
+    noticeLeft.value -= 1
+    if (noticeLeft.value <= 0) stopNoticeCountdown()
+  }, 1000)
+}
+function stopNoticeCountdown() {
+  if (noticeTimer !== null) {
+    window.clearInterval(noticeTimer)
+    noticeTimer = null
+  }
+  if (noticeLeft.value < 0) noticeLeft.value = 0
+}
 type WaitFailKind = 'failed' | 'expired' | 'timeout'
 const phase = ref<WaitPhase>('form')
 const failKind = ref<WaitFailKind>('failed')
@@ -311,6 +372,8 @@ const POLL_MS = 3000
 const POLL_TIMEOUT_MS = 10 * 60 * 1000
 const pollTimer = ref<number | null>(null)
 let pollDeadline = 0
+/** 等待屏实时倒计时用（与 pollDeadline 同值，响应式下发） */
+const pollDeadlineMs = ref(0)
 let alive = true
 
 function stopPolling() {
@@ -378,6 +441,7 @@ function startPolling() {
   stopPolling()
   if (!alive || !props.open || !orderNo.value) return
   pollDeadline = Date.now() + POLL_TIMEOUT_MS
+  pollDeadlineMs.value = pollDeadline
   pollTimer.value = window.setInterval((): void => {
     void pollOnce()
   }, POLL_MS)
@@ -386,6 +450,7 @@ function startPolling() {
 
 onUnmounted(() => {
   alive = false
+  stopNoticeCountdown()
   stopPolling()
   window.clearTimeout(amountPulseTimer)
   cancelAnimationFrame(amountPulseRaf)
@@ -602,7 +667,15 @@ watch(
       inputFocused.value = false
       // 重开即全新一单：阶段回表单、订单状态清掉、轮询停掉
       stopPolling()
-      phase.value = 'form'
+      // 两步充值：已开通在线充值时先过须知步，未开通直接表单诚实提示
+      if (props.info?.enabled) {
+        phase.value = 'notice'
+        startNoticeCountdown()
+      } else {
+        phase.value = 'form'
+        stopNoticeCountdown()
+        noticeLeft.value = 0
+      }
       failKind.value = 'failed'
       orderNo.value = ''
       payCny.value = ''
@@ -644,8 +717,15 @@ function focusCustom() {
 }
 
 function close() {
+  stopNoticeCountdown()
   stopPolling()
   emit('close')
+}
+
+/** 支付方式手续费文案（费率全读 info 下发，与预览同一口径） */
+function methodFeeText(m: string): string {
+  const bp = resolveTopupFeeBp(props.info, m, false)
+  return bp > 0 ? `手续费 ${formatFeeBpPct(bp)}%` : '免手续费'
 }
 
 /** 「重新充值」：回表单重下一单，金额保留（用户只用再点一次确认） */
@@ -789,6 +869,44 @@ html[data-theme='light'] .tp-sheet {
   justify-content: space-between;
 }
 .tp-title { margin: 0; font-size: 24px; font-weight: 800; }
+.tp-step {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tq-dim);
+  vertical-align: 2px;
+}
+/* 第 1 步须知卡 */
+.tp-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+.tp-notice {
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--tq-border);
+  background: var(--tq-card);
+}
+.tp-notice__title { margin: 0; font-size: 15px; font-weight: 700; }
+.tp-notice__body {
+  margin: 5px 0 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--tq-dim);
+}
+.tp-notice__link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tp-method__fee {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--tq-dim);
+  font-variant-numeric: tabular-nums;
+}
 .tp-close {
   display: inline-flex;
   align-items: center;

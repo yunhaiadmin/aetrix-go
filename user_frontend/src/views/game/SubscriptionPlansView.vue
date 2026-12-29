@@ -47,32 +47,36 @@
 
       <div v-else class="sub-layout">
         <div class="sub-main">
-        <!-- 线路分组切换（照友站 f039）：浅灰胶囊＋选中段白底轻阴影；
-             数据驱动常显（2026-12-08 批 B 第 10 项）：套餐按线路（服）名
-             分组，有几组显示几组；只有国际线路一组时只显示该组，
-             不虚构“国内优化线路”选项（只开国际线路为产品定版） -->
-        <div ref="realmSegRef" class="sub-seg" role="tablist" aria-label="选择线路">
-          <!-- 滑动指示器（微动效线 B）：独立胶囊，弹性跟随选中段 -->
-          <span
-            class="sub-seg__thumb"
-            :class="{ 'sub-seg__thumb--ready': realmThumbReady }"
-            :style="{
-              width: `${realmThumbWidth}px`,
-              height: `${realmThumbHeight}px`,
-              transform: `translate3d(${realmThumbX}px, ${realmThumbY}px, 0)`,
-            }"
-            aria-hidden="true"
-          ></span>
-          <button
-            v-for="opt in realmOptions"
-            :key="opt.value"
-            type="button"
-            role="tab"
-            class="sub-seg__item"
-            :class="{ 'sub-seg__item--on': opt.value === selectedRealm }"
-            :aria-selected="opt.value === selectedRealm"
-            @click="selectedRealm = opt.value"
-          >{{ opt.label }}</button>
+        <!-- 线路切换（照友站订阅页形态，2026-12-30 用户亲令补国内移动直连）：
+             分段 = 账号卡真实下发的线路大类（国内直连 / 国际线路），
+             同一订阅两条线路都能用、套餐与价格不随切换变化，切换只改
+             说明文案与套餐卡「包含线路」；线路接口拿不到时回退套餐
+             line_name 一组，不虚构不存在的线路 -->
+        <div class="sub-line-head">
+          <div ref="realmSegRef" class="sub-seg" role="tablist" aria-label="选择线路">
+            <!-- 滑动指示器（微动效线 B）：独立胶囊，弹性跟随选中段 -->
+            <span
+              class="sub-seg__thumb"
+              :class="{ 'sub-seg__thumb--ready': realmThumbReady }"
+              :style="{
+                width: `${realmThumbWidth}px`,
+                height: `${realmThumbHeight}px`,
+                transform: `translate3d(${realmThumbX}px, ${realmThumbY}px, 0)`,
+              }"
+              aria-hidden="true"
+            ></span>
+            <button
+              v-for="opt in lineOptions"
+              :key="opt.value"
+              type="button"
+              role="tab"
+              class="sub-seg__item"
+              :class="{ 'sub-seg__item--on': opt.value === selectedLine }"
+              :aria-selected="opt.value === selectedLine"
+              @click="selectedLine = opt.value"
+            >{{ opt.label }}</button>
+          </div>
+          <p v-if="lineDesc" class="sub-line-desc">{{ lineDesc }}</p>
         </div>
 
         <!-- 桌面端两列对照表（2026-12-08 批 B 第 10 项，≥769px 显示）：
@@ -127,21 +131,22 @@
             <div class="plan-card__head">
               <span class="plan-radio" :class="{ 'plan-radio--on': plan.id === selectedPlanId }" aria-hidden="true"></span>
               <span class="plan-card__name">{{ plan.name }}</span>
-              <span v-if="isCurrent(plan)" class="plan-current">当前</span>
-              <span class="plan-card__pricebox">
-                <!-- 价格写法（2026-12-08 移动端全量 pass 第一批 P3）：
-                     移动端 "USD 1.2/月 / 年付 USD 13.2"、桌面端保持
-                     "$1.20/月 / 年付 $13.20"，两档各渲染一份、按断点切换
-                     （卡片列表桌面端 display:none，双写只为桌面 DOM 一字不动） -->
-                <span class="plan-card__price">
-                  <span class="plan-card__price--std">${{ fmtPrice(monthlyOf(plan)) }}<small> / 月</small></span>
-                  <span class="plan-card__price--usd">USD {{ trimPrice(monthlyOf(plan)) }}<small> / 月</small></span>
-                </span>
-                <span class="plan-card__annual">
-                  <span class="plan-card__annual--std">年付 ${{ fmtPrice(listPriceFor(plan, 12)) }}</span>
-                  <span class="plan-card__annual--usd">年付 USD {{ trimPrice(listPriceFor(plan, 12)) }}</span>
-                </span>
+              <span class="plan-badges">
+                <span class="plan-badge">{{ planBadge(plan) }}</span>
+                <span v-if="isCurrent(plan)" class="plan-badge plan-badge--on">当前</span>
+                <span v-else-if="plan.id === selectedPlanId" class="plan-badge plan-badge--on">已选</span>
               </span>
+            </div>
+            <!-- 价格块（照友站 2026-12-30 录屏）：USD 小字＋大字月价在
+                 档名下方左对齐，年付行带「比月付少」差额（年付＝11×月价，
+                 差额即一个月月价，前端同口径展示） -->
+            <div class="plan-card__pricebox">
+              <span class="plan-card__price">
+                <span class="plan-card__usd">USD</span>
+                <span class="plan-card__amount">{{ trimPrice(monthlyOf(plan)) }}</span>
+                <small> / 月</small>
+              </span>
+              <span class="plan-card__annual">年付 USD {{ trimPrice(listPriceFor(plan, 12)) }} · 比月付少 ${{ trimPrice(monthlyOf(plan)) }}</span>
             </div>
             <div class="plan-specs">
               <div v-for="row in compareRows" :key="row.label" class="plan-spec">
@@ -219,8 +224,15 @@
           <p class="sub-dur__hint">年付按 11 个月计价，等于送 1 个月<template v-if="promo?.active">；跨年活动期年卡再送 {{ promo.annual_bonus_days }} 天</template></p>
         </section>
 
-        <!-- 优惠码（照友站 f036 页内形态）：接现有 coupon 试算口，与下单同一套口径 -->
+        <!-- 不退款提示（照友站订阅页橙色提示条，2026-12-30 补齐） -->
+        <p class="sub-norefund" role="note">
+          <ShieldAlert :size="16" aria-hidden="true" />
+          <span>会员开通后不支持退款，首次使用建议先按月体验。</span>
+        </p>
+
+        <!-- 优惠码（照友站页内形态）：接现有 coupon 试算口，与下单同一套口径 -->
         <div v-if="couponEnabled" class="sub-coupon">
+          <p class="sub-coupon__label">优惠码（可选）</p>
           <div class="sub-coupon__row">
             <label class="sub-coupon__box">
               <Tag :size="16" aria-hidden="true" />
@@ -228,7 +240,7 @@
                 v-model="couponInput"
                 class="sub-coupon__input"
                 type="text"
-                placeholder="优惠码（可选）"
+                placeholder="输入优惠码，预览时核对"
                 aria-label="优惠码（可选）"
                 maxlength="64"
                 autocomplete="off"
@@ -255,6 +267,24 @@
           <p v-else-if="couponError" class="sub-coupon__err">{{ couponError }}</p>
         </div>
 
+        <!-- 所有线路与套餐均包含（照友站订阅页下半段，2026-12-30 补齐；
+             文案按我方定版：第三方客户端弹幕由用户自填 API，服务端不供） -->
+        <section class="sub-included" aria-label="所有线路与套餐均包含">
+          <h2 class="sub-included__title">所有线路与套餐均包含</h2>
+          <p class="sub-included__sub">全系核心功能完整开放，不按档位区分；价格以美元计。</p>
+          <div class="sub-included__list">
+            <article v-for="item in INCLUDED_ITEMS" :key="item.title" class="sub-included__card">
+              <span class="sub-included__icon" aria-hidden="true">
+                <component :is="item.icon" :size="20" />
+              </span>
+              <span class="sub-included__text">
+                <b>{{ item.title }}</b>
+                <span>{{ item.body }}</span>
+              </span>
+            </article>
+          </div>
+        </section>
+
         </div>
 
         <!-- 独立结算卡（2026-12-08 批 B 第 10 项）：订单概要＋结算明细＋主钮；
@@ -264,7 +294,7 @@
           <section class="sub-order" aria-label="订单概要">
             <h2 class="sub-order__title">订单概要</h2>
             <p v-if="selectedPlan" class="sub-order__line">
-              {{ selectedPlan.name }} · {{ months }} 个月 {{ moneyText(payableTotal) }} {{ cycleText }} · {{ selectedRealm }}
+              {{ selectedPlan.name }} · {{ months }} 个月 {{ moneyText(payableTotal) }} {{ cycleText }} · {{ selectedLine }}
             </p>
             <!-- 结算明细（周期／抵扣／余额；原页内小字行，移入结算卡） -->
             <section v-if="selectedPlan" class="sub-summary" aria-label="结算明细">
@@ -315,10 +345,10 @@
       <div class="sub-sticky__inner">
         <div class="sub-sticky__left">
           <span class="sub-sticky__name">{{ selectedPlan.name }} · {{ months }} 个月</span>
-          <span class="sub-sticky__total"><span :key="String(payableTotal)" class="sub-sticky__amount">{{ moneyText(payableTotal) }}</span><s v-if="savedTotal > 0">{{ moneyText(listTotal) }}</s></span>
-          <!-- 人民币换算行（2026-12-08 移动端全量 pass 第一批 P3）：
-               汇率取钱包接口下发的生效汇率 topup.usd2cny，取不到整行不渲染 -->
-          <span v-if="cnyLine" class="sub-sticky__cny">{{ cnyLine }}</span>
+          <span class="sub-sticky__total"><span :key="String(payableTotal)" class="sub-sticky__amount">{{ moneyText(payableTotal) }}</span><s v-if="savedTotal > 0">{{ moneyText(listTotal) }}</s>
+          <!-- 人民币换算（照友站吸底栏同行小字）：汇率取钱包接口下发的
+               生效汇率 topup.usd2cny，取不到不渲染、不编数 -->
+          <span v-if="cnyLine" class="sub-sticky__cny">{{ cnyLine }}</span></span>
         </div>
         <button
           type="button"
@@ -366,6 +396,10 @@
         </div>
         <p v-if="balanceAfter < 0" class="cfm-warn" role="alert">余额不足，还差 ${{ fmtPrice(-balanceAfter) }}</p>
         <p v-if="confirmError" class="cfm-warn" role="alert">{{ confirmError }}</p>
+        <p class="sub-norefund sub-norefund--modal" role="note">
+          <ShieldAlert :size="16" aria-hidden="true" />
+          <span>会员开通后不支持退款。</span>
+        </p>
       </div>
       <template #footer>
         <button type="button" class="cfm-btn cfm-btn--ghost" :disabled="orderBusy" @click="confirmOpen = false">返回修改</button>
@@ -417,7 +451,10 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Tag } from 'lucide-vue-next'
+import {
+  ChevronLeft, Tag, ShieldAlert, Sparkles, MessagesSquare,
+  MonitorSmartphone, Gauge,
+} from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
 import AxButton from '@/components/ax/AxButton.vue'
 import AxModal from '@/components/ax/AxModal.vue'
@@ -440,6 +477,32 @@ import { subscriptionApi, type MySubscription } from '@/api'
 import { refreshEmbyAccessCard } from '@/api/emby'
 import { useUserStore } from '@/stores/user'
 import { useSubscriptionStore } from '@/stores/subscription'
+import { loadPlayLines } from '@/composables/usePlayLines'
+
+/** 「所有线路与套餐均包含」四卡（文案按我方定版，弹幕第三方口径：
+    服务端不向第三方供弹幕，用户在用户中心取专属 API 自行接入） */
+const INCLUDED_ITEMS = [
+  {
+    icon: Sparkles,
+    title: '4K · HDR · 杜比视界',
+    body: '全平台无广告高画质直出，支持网页端在线播放及 Emby / Infuse 等第三方客户端。',
+  },
+  {
+    icon: MessagesSquare,
+    title: '弹幕 & 弹幕 API',
+    body: '网页播放器支持弹幕；订阅后可在用户中心获取专属弹幕 API，接入支持弹幕的第三方播放器自行设置。',
+  },
+  {
+    icon: MonitorSmartphone,
+    title: '多设备登录与云端同步',
+    body: '支持多台设备登录，电视、电脑、平板与手机间实时同步片单与播放进度。',
+  },
+  {
+    icon: Gauge,
+    title: '线路测速与社区支持',
+    body: '内置多节点测速工具辅助选线，配套 Telegram 社区与工单客服支持。',
+  },
+]
 
 const toast = useToast()
 const router = useRouter()
@@ -473,29 +536,56 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
 
-/* ---------- 线路（服）与套餐选择 ---------- */
-// 分组按线路展示名走（line_name，后端按服配置下发，如「国际线路」）；
-// 未配线路名时后端已回退为服名，前端再兜底一层。服名本身（realm_name）
-// 只作回退，不拿它当分组名覆盖线路名。
+/* ---------- 线路切换与套餐选择（2026-12-30 国内移动直连补齐） ----------
+   分段 = 账号卡真实下发的线路大类（与概览线路弹层/测速页同一真源
+   loadPlayLines）：国内直连（移动直连）/ 国际线路（主线路）。
+   同一订阅两条线路都能用——套餐与价格不随切换变化，切换只改说明
+   与「包含线路」展示。线路接口拿不到时回退套餐 line_name 一组，
+   不虚构不存在的线路。默认选套餐声明的线路（国际线路）。 */
+const lineGroups = ref<string[]>([])
+const lineNamesByGroup = ref<Record<string, string>>({})
 function lineLabel(p: SubscriptionPlan): string {
   return p.line_name || p.realm_name || '默认'
 }
-const realmOptions = computed(() => {
-  const names = [...new Set(plans.value.map((p) => lineLabel(p)))]
-  return names.map((n) => ({ value: n, label: n }))
+const lineOptions = computed(() => {
+  const groups = lineGroups.value.length
+    ? [...lineGroups.value]
+    : [...new Set(plans.value.map((p) => lineLabel(p)))]
+  // 照友站分段顺序：国内直连在左、国际线路在右，其余大类按数据序跟后
+  const rank = (g: string) => (g === '国内直连' ? 0 : g === '国际线路' ? 1 : 2)
+  groups.sort((a, b) => rank(a) - rank(b))
+  return groups.map((n) => ({ value: n, label: n }))
 })
-const selectedRealm = ref('')
-watch(realmOptions, (opts) => {
-  if (!opts.some((o) => o.value === selectedRealm.value)) {
-    selectedRealm.value = opts[0]?.value ?? ''
+const selectedLine = ref('')
+watch(lineOptions, (opts) => {
+  if (!opts.some((o) => o.value === selectedLine.value)) {
+    const planLine = plans.value[0] ? lineLabel(plans.value[0]) : ''
+    selectedLine.value =
+      opts.find((o) => o.value === planLine)?.value ?? opts[0]?.value ?? ''
   }
 }, { immediate: true })
-const realmPlans = computed(() => {
-  const realm = selectedRealm.value || realmOptions.value[0]?.value || '默认'
-  return [...plans.value]
-    .filter((p) => lineLabel(p) === realm)
-    .sort((a, b) => a.duration_days - b.duration_days || a.price - b.price)
+/** 线路说明（按我方实际写；未知大类不编文案，整行不渲染） */
+const lineDesc = computed(() => {
+  const name = lineNamesByGroup.value[selectedLine.value]
+  if (selectedLine.value === '国内直连') {
+    return `面向中国移动网络${name ? `，${name}入口` : ''}直连服务器，不用挂梯子。`
+  }
+  if (selectedLine.value === '国际线路') {
+    return '面向全球访问，海外与电信、联通网络推荐使用。'
+  }
+  return ''
 })
+/** 套餐列表不随线路切换变化（同一订阅两条线路都能用） */
+const realmPlans = computed(() =>
+  [...plans.value].sort(
+    (a, b) => a.duration_days - b.duration_days || a.price - b.price,
+  ),
+)
+/** 套餐卡徽标：有子账号权益 = 家庭共享，否则个人方案（数据驱动） */
+function planBadge(plan: SubscriptionPlan): string {
+  const raw = plan.entitlements?.sub_account_limit
+  return typeof raw === 'number' && raw > 0 ? '家庭共享' : '个人方案'
+}
 const selectedPlanId = ref<number | null>(null)
 const selectedPlan = computed(
   () => realmPlans.value.find((p) => p.id === selectedPlanId.value) ?? null,
@@ -557,7 +647,7 @@ const {
   width: realmThumbWidth,
   height: realmThumbHeight,
   ready: realmThumbReady,
-} = useSegSlider(realmSegRef, () => selectedRealm.value, '[aria-selected="true"]')
+} = useSegSlider(realmSegRef, () => selectedLine.value, '[aria-selected="true"]')
 const capsRef = ref<HTMLElement | null>(null)
 const {
   x: capsThumbX,
@@ -704,23 +794,26 @@ function specValue(
 const compareRows = computed(() => {
   const list = realmPlans.value
   return [
-    { label: '流量', cells: list.map((p) => trafficText(p)) },
+    { label: '月流量', cells: list.map((p) => trafficText(p)) },
+    // 适用人数：读套餐权益 sub_account_limit；声明 N>0 显示
+    // 「主账号 + N 个子账号」、声明 0 显示「个人独享」、未声明「—」
+    {
+      label: '适用人数',
+      cells: list.map((p) => {
+        const n = subAccountLimitOf(p)
+        return n == null ? '—' : n > 0 ? `主账号 + ${n} 个子账号` : '个人独享'
+      }),
+    },
     {
       label: '登录设备',
       cells: list.map(() => (deviceLimit.value > 0 ? `${deviceLimit.value} 台` : '不限')),
     },
-    // 子账号：读套餐权益 sub_account_limit（子账号单登记/消费）；未声明
-    // 显示「—」、声明 0 显示「无」、声明 N 显示「N 个」，不编造
+    { label: '离线下载', cells: list.map(() => (downloadAllowed.value ? '支持' : '不支持')) },
+    // 包含线路随顶部线路切换走（同一订阅两条线路都能用）
     {
-      label: '子账号',
-      cells: list.map((p) => {
-        const raw = p.entitlements?.sub_account_limit
-        const n = typeof raw === 'number' ? raw : null
-        return n == null ? '—' : n > 0 ? `${n} 个` : '无'
-      }),
+      label: '包含线路',
+      cells: list.map((p) => selectedLine.value || p.line_name || p.realm_name || '标准线路'),
     },
-    { label: '下载', cells: list.map(() => (downloadAllowed.value ? '支持' : '不支持')) },
-    { label: '线路', cells: list.map((p) => p.line_name || p.realm_name || '标准线路') },
   ]
 })
 
@@ -931,29 +1024,42 @@ async function loadAll() {
       await new Promise((r) => setTimeout(r, 1800))
     }
     plans.value = [
-      { id: 1, name: '夹具甲', description: null, price: 10, duration_days: 30, monthly_price: 10, base_months: 1, features: null, entitlements: { monthly_traffic_bytes: 500 * 1024 ** 3 }, is_popular: false, realm_name: '线路甲' },
-      { id: 2, name: '夹具乙', description: null, price: 30, duration_days: 30, monthly_price: 30, base_months: 1, features: null, entitlements: { monthly_traffic_bytes: 1500 * 1024 ** 3 }, is_popular: false, realm_name: '线路甲' },
-      { id: 3, name: '夹具丙', description: null, price: 20, duration_days: 30, monthly_price: 20, base_months: 1, features: null, entitlements: null, is_popular: false, realm_name: '线路乙' },
+      { id: 1, name: 'Global 国际版', description: null, price: 1.2, duration_days: 30, monthly_price: 1.2, base_months: 1, features: null, entitlements: { monthly_traffic_bytes: 500 * 1024 ** 3, sub_account_limit: 0 }, is_popular: false, realm_name: '默认服', line_name: '国际线路' },
+      { id: 2, name: 'Global 家庭版', description: null, price: 3.6, duration_days: 30, monthly_price: 3.6, base_months: 1, features: null, entitlements: { monthly_traffic_bytes: 1536 * 1024 ** 3, sub_account_limit: 2 }, is_popular: false, realm_name: '默认服', line_name: '国际线路' },
     ]
+    lineGroups.value = ['国际线路', '国内直连']
+    lineNamesByGroup.value = { '国际线路': '主线路', '国内直连': '移动直连' }
     plansEnabled.value = true
     walletEnabled.value = true
     couponEnabled.value = true
     deviceLimit.value = 10
     downloadAllowed.value = true
     walletBalance.value = 0
+    topupInfo.value = { usd2cny: '6.68' } as WalletTopupInfo
     loading.value = false
     return
   }
   loading.value = true
   loadError.value = false
-  const [pls, subs, cpCfg, wal] = await Promise.allSettled([
-    // realm_id=0 拉全部服套餐：线路分组胶囊靠返回的 realm_name 分组，
-    // 不传参后端只回当前服、永远只有一组，胶囊永不渲染（2026-11-15 接线）
+  const [pls, subs, cpCfg, wal, playLines] = await Promise.allSettled([
     paymentApi.plans(0),
     subscriptionApi.getMine(),
     couponApi.config(),
     walletApi.get(),
+    // 线路分段真源：账号卡下发的线路大类（国内直连/国际线路）
+    loadPlayLines(),
   ])
+  if (playLines.status === 'fulfilled') {
+    const groups: string[] = []
+    const names: Record<string, string> = {}
+    for (const l of playLines.value.lines) {
+      if (!l.group) continue
+      if (!groups.includes(l.group)) groups.push(l.group)
+      if (!names[l.group]) names[l.group] = l.name
+    }
+    lineGroups.value = groups
+    lineNamesByGroup.value = names
+  }
   if (pls.status === 'fulfilled') {
     plans.value = pls.value.plans || []
     promo.value = pls.value.promo ?? null
@@ -1126,6 +1232,13 @@ onBeforeUnmount(() => {
 }
 
 /* 线路分段（友站 f039：浅灰胶囊高约 40（含 3px 内边距）、段高 34、选中白底轻阴影） */
+.sub-line-head { display: flex; flex-direction: column; align-items: flex-start; }
+.sub-line-desc {
+  margin: 10px 2px 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ax-l-text-2);
+}
 .sub-seg {
   position: relative;
   display: flex;
@@ -1161,14 +1274,14 @@ onBeforeUnmount(() => {
 .sub-seg__item {
   position: relative;
   z-index: 1;
-  flex: 1 1 0;
+  flex: 0 0 auto;
   border: none;
   background: transparent;
   color: var(--ax-l-text-2);
   border-radius: 999px;
-  height: 34px;
-  min-height: 34px; /* 压过全站移动端 button{min-height:44px}，照友站胶囊高 34 */
-  padding: 0 14px;
+  height: 36px;
+  min-height: 36px; /* 压过全站移动端 button{min-height:44px}，照友站胶囊高 */
+  padding: 0 20px;
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
@@ -1185,20 +1298,24 @@ onBeforeUnmount(() => {
 .plan-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 14px;
 }
 .plan-card {
   border-radius: 20px;
-  padding: 16px 17px 14px;
+  padding: 18px 18px 8px;
   cursor: pointer;
-  /* 未选卡同样给卡片底色与圆角（2026-12-08 批 B 移动端小项）；
-     选中态只剩单选圈区分，.plan-card--on 规则随之删除 */
-  background: var(--ax-l-surface);
-  box-shadow: var(--ax-shadow-card-l);
+  border: 1px solid transparent;
+  /* 照友站 2026-12-30 录屏：选中白卡＋发丝边，未选浅灰卡底 */
+  background: var(--ax-l-seg-bg);
   /* 微动效线 B：按压弹性回弹 + 选中档价格淡入滚动感 */
   transition: transform 0.26s var(--ax-ease-spring), box-shadow 0.22s ease;
 }
 .plan-card:active { transform: scale(0.985); }
+.plan-card--on {
+  background: var(--ax-l-surface);
+  border-color: var(--ax-l-border);
+  box-shadow: var(--ax-shadow-card-l);
+}
 .plan-card--on .plan-card__price {
   animation: sub-price-in 0.34s var(--ax-ease-pop) both;
 }
@@ -1243,80 +1360,96 @@ onBeforeUnmount(() => {
   100% { transform: scale(1); }
 }
 .plan-card__name {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--ax-l-text);
   line-height: 1.3;
 }
-.plan-current {
+.plan-badges {
   flex: 0 0 auto;
-  margin-top: 3px;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 1px;
+}
+.plan-badge {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 5px 10px;
   border-radius: 999px;
-  background: var(--ax-rainbow-fill, linear-gradient(100deg, #2f8fe0, #c46c90 55%, #f2a45a));
-  color: #fff;
+  border: 1px solid var(--ax-l-border);
+  color: var(--ax-l-text-2);
+  white-space: nowrap;
+}
+.plan-badge--on {
+  background: var(--ax-l-seg-bg);
+  color: var(--ax-l-text);
+  font-weight: 600;
 }
 .plan-card__pricebox {
-  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  min-width: 0;
+  gap: 3px;
+  margin-top: 10px;
 }
 .plan-card__price {
-  font-size: 29px;
-  font-weight: var(--ax-fw-extrabold);
-  letter-spacing: -0.03em;
-  line-height: 1.05;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   color: var(--ax-l-text);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.plan-card__price small {
+.plan-card__usd {
   font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.plan-card__amount {
+  font-size: 40px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+.plan-card__price small {
+  font-size: 14px;
   font-weight: 500;
-  letter-spacing: 0;
   color: var(--ax-l-text-3);
 }
 .plan-card__annual {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ax-l-text-3);
   font-variant-numeric: tabular-nums;
 }
-/* 价格 USD 写法只在移动端显示（2026-12-08 移动端全量 pass 第一批 P3）：
-   默认隐藏，≤768px 才与 $ 写法互换；桌面端 DOM 与可见文本一字不动 */
-.plan-card__price--usd,
-.plan-card__annual--usd { display: none; }
 /* 页头前往流媒体钮只在移动端显示（同批 P3 第 6 项）：默认隐藏，
    ≤768px 才出现；桌面端顶栏与页头一字不动 */
 .sub-head__watch { display: none; }
 .plan-specs {
-  margin-top: 13px;
-  padding-top: 12px;
-  border-top: 1px solid var(--ax-l-divider);
+  margin-top: 14px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
 }
 .plan-spec {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--ax-l-divider);
 }
 .plan-spec__label {
-  flex: 0 0 64px;
-  font-size: 13px;
+  flex: 0 0 auto;
+  font-size: 14px;
   color: var(--ax-l-text-2);
 }
 .plan-spec__value {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
   color: var(--ax-l-text);
+  text-align: right;
 }
 
 /* 时长（友站 f036：页内平铺；滑杆浅灰轨＋白拇指黑描边，禁止黑轨） */
@@ -1528,7 +1661,84 @@ onBeforeUnmount(() => {
   color: var(--ax-l-text-3);
 }
 
-/* 优惠码（友站 f036：圆角输入框＋应用钮同行） */
+/* 不退款橙色提示条（照友站订阅页） */
+.sub-norefund {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(224, 123, 57, 0.35);
+  background: rgba(224, 123, 57, 0.1);
+  color: #a85a10;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.sub-norefund svg { flex: 0 0 auto; }
+.sub-norefund--modal { margin-top: 6px; }
+
+/* 所有线路与套餐均包含（照友站订阅页下半段四卡） */
+.sub-included__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.01em;
+  color: var(--ax-l-text);
+}
+.sub-included__sub {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ax-l-text-2);
+}
+.sub-included__list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+.sub-included__card {
+  display: flex;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--ax-l-seg-bg);
+}
+.sub-included__icon {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--ax-l-surface);
+  color: var(--ax-l-text);
+}
+.sub-included__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sub-included__text b {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ax-l-text);
+}
+.sub-included__text span {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ax-l-text-2);
+}
+
+/* 优惠码（友站页内形态：标签＋圆角输入框＋应用钮同行） */
+.sub-coupon__label {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--ax-l-text-2);
+}
 .sub-coupon__row { display: flex; gap: 8px; }
 .sub-coupon__box {
   flex: 1;
@@ -1638,6 +1848,12 @@ onBeforeUnmount(() => {
   animation: sub-num-in 0.3s var(--ax-ease-pop) both;
 }
 .sub-sticky__total s { font-size: 12.5px; font-weight: 500; color: var(--ax-l-text-3); }
+.sub-sticky__cny {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ax-l-text-2);
+  font-variant-numeric: tabular-nums;
+}
 .sub-sticky__cta {
   flex: 0 0 auto;
   height: 46px;
@@ -1769,7 +1985,6 @@ onBeforeUnmount(() => {
    时长胶囊 flex:1（约 77×38）→ 定宽约 63×42；
    吸底主钮 46px → 40px；结算卡内主钮隐藏（仍走吸底栏） */
 @media (max-width: 768px) {
-  .plan-card__price { font-size: 24px; }
   .sub-cap { flex: none; width: 63px; height: 42px; min-height: 42px; }
   .sub-sticky__cta { height: 40px; }
   .sub-order__cta { display: none; }
@@ -1790,18 +2005,6 @@ onBeforeUnmount(() => {
     background: var(--ax-l-surface);
     color: var(--ax-l-text);
     font-weight: 600;
-  }
-  /* 价格写法 $1.20/月 → USD 1.2/月、年付 $13.20 → 年付 USD 13.2 */
-  .plan-card__price--std,
-  .plan-card__annual--std { display: none; }
-  .plan-card__price--usd,
-  .plan-card__annual--usd { display: inline; }
-  /* “当前”彩虹小牌徽标 → 灰色小字（字号沿用 11px，只去徽标形态） */
-  .plan-current {
-    background: transparent;
-    color: var(--ax-l-text-2);
-    padding: 2px 0;
-    font-weight: 500;
   }
   /* 页头补前往流媒体钮（与返回＋标题同一行，照友站顶栏） */
   .sub-head__watch { display: inline-flex; }
@@ -1865,6 +2068,12 @@ html:not([data-theme='light']) .sub-page {
   --ax-l-active: #2d2d2f;
 }
 html:not([data-theme='light']) .plan-card--on { box-shadow: var(--ax-shadow-card-d); }
+html:not([data-theme='light']) .sub-norefund {
+  color: #f0a35e;
+  border-color: rgba(240, 163, 94, 0.4);
+  background: rgba(240, 163, 94, 0.12);
+}
+html:not([data-theme='light']) .sub-included__icon { background: #2d2d2f; }
 html:not([data-theme='light']) .sub-back:active { background: rgba(255, 255, 255, 0.08); }
 html:not([data-theme='light']) .sub-coupon__box,
 html:not([data-theme='light']) .sub-coupon__apply { background: #111214; }
