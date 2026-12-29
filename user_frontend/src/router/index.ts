@@ -1,3 +1,4 @@
+import { readonly, ref } from 'vue'
 import { createRouter, createWebHistory, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 // 外观缺省/解析与 useTheme、index.html 预套用脚本共用同一口径（缺省 light）
@@ -12,16 +13,109 @@ import { handleChunkLoadError, resetChunkRecoveryState } from '@/utils/chunkReco
 
 const panelV4 = isPanelV4Enabled()
 
+/* ===== 导航方向与列表滚动记忆（2026-12-29 App 质感线 1）=====
+   方向（供 App.vue 转场加前进/后退水平位移）：
+   - vue-router 4 把每条历史记录的位置写在 history.state.position：
+     Push 时 +1，popstate 时浏览器已把 state 换成目标条目；
+   - popstate 监听器先于导航守卫记下目标 position，beforeEach 里与上一页
+     position（lastHistoryPosition）比较即得 back / forward；
+   - 非 pop 的常规跳转（Push）为 forward；冷启动首跳（from 未匹配路由）为 none。
+   滚动记忆：
+   - 离场时在 beforeEach 记 from.fullPath -> window.scrollY（上限 60 条 FIFO，
+     防长会话无限增长）；
+   - 返回导航（back）若 vue-router 没给 savedPosition，用该记录兜底恢复；
+   - out-in 转场期间旧页还在（或新页尚未挂上），立即滚动会被夹回 0——
+     统一等离场空档结束（与 App.vue 的离场时长同步）再滚。 */
+export type NavDirection = 'forward' | 'back' | 'none'
+const navDirection = ref<NavDirection>('none')
+/** 轻量响应方向：App.vue 消费它给页面转场分前进/后退 */
+export function useNavDirection() {
+  return readonly(navDirection)
+}
+
+const SCROLL_MEMORY_MAX = 60
+const scrollMemory = new Map<string, number>()
+
+/* 与 App.vue 的 .page-leave-active 时长同步：普通页离场 0.12s、账号区 blur
+   离场 0.3s（不拉长）；再多留一点等 Vue 卸下旧页、挂上新页。 */
+const PAGE_LEAVE_MS = 120
+const ACCOUNT_LEAVE_MS = 300
+const LEAVE_SETTLE_BUFFER_MS = 48
+
+let lastHistoryPosition: number | null = null
+let pendingPop = false
+let pendingPopPosition: number | null = null
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('popstate', () => {
+    pendingPop = true
+    pendingPopPosition = readHistoryPosition()
+  })
+}
+
+function readHistoryPosition(): number | null {
+  const state = window.history.state as { position?: number } | null
+  return typeof state?.position === 'number' ? state.position : null
+}
+
+function rememberScroll(fullPath: string, y: number) {
+  if (!fullPath) return
+  scrollMemory.delete(fullPath)
+  scrollMemory.set(fullPath, Math.max(0, Math.round(y)))
+  while (scrollMemory.size > SCROLL_MEMORY_MAX) {
+    const oldest = scrollMemory.keys().next().value
+    if (oldest === undefined) break
+    scrollMemory.delete(oldest)
+  }
+}
+
+/* 与 App.vue 的 isAccountArea 同口径：账号区离场走 0.3s blur，其余 0.12s */
+function isAccountAreaPath(path: string): boolean {
+  return path.startsWith('/game') || path === '/wallet' || path === '/user/events'
+}
+
+function waitMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  // R28：处理站内 hash 跳转（锚点滚动）
-  scrollBehavior(to, _from, savedPosition) {
-    if (savedPosition) return savedPosition
+  /* R28：处理站内 hash 跳转（锚点滚动）
+     2026-12-29 质感线 1：
+     - 锚点：维持平滑滚动；
+     - popstate 的 savedPosition：等 out-in 离场空档结束、新页挂上后再恢复；
+     - 返回（back）且滚动记忆里有 to.fullPath：同样等转场落定后恢复；
+     - 其余 Push 跳转：显式置顶 { left: 0, top: 0 }（同样等离场落定，旧页
+       不会在淡出半途被拽回顶部）。 */
+  scrollBehavior(to, from, savedPosition) {
+    // 冷启动首跳或同 path 仅 query 变化不跑页面转场，无需等待
+    const runsTransition = from.matched.length > 0 && from.path !== to.path
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const gap = !runsTransition || reduce
+      ? 0
+      : (isAccountAreaPath(to.path) ? ACCOUNT_LEAVE_MS : PAGE_LEAVE_MS) + LEAVE_SETTLE_BUFFER_MS
     if (to.hash) {
-      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      return { el: to.hash, behavior: reduce ? 'auto' : 'smooth' }
+      // R28：站内锚点维持平滑滚动；跨页 hash 也等新页挂上再滚（out-in 期间元素还不在 DOM）
+      return waitMs(gap).then(() => ({
+        el: to.hash,
+        behavior: reduce ? ('auto' as const) : ('smooth' as const),
+      }))
     }
-    return undefined
+    const restore = (top: number, left = 0) => waitMs(gap).then(() => ({ left, top }))
+    // popstate 的 savedPosition：等 out-in 离场空档结束、新页挂上后再恢复（避免旧页移出时被夹回 0）
+    if (savedPosition) {
+      return waitMs(gap).then(() => ({ left: savedPosition.left ?? 0, top: savedPosition.top ?? 0 }))
+    }
+    // 返回（back）且滚动记忆里有 to.fullPath：同样等转场落定后恢复
+    if (navDirection.value === 'back') {
+      const remembered = scrollMemory.get(to.fullPath)
+      if (remembered !== undefined) return restore(remembered)
+    }
+    // 其余 Push 跳转：显式置顶 { left: 0, top: 0 }
+    return restore(0)
   },
   routes: [
     {
@@ -355,8 +449,30 @@ const router = createRouter({
 // 路由守卫
 let initialized = false
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   const userStore = useUserStore()
+
+  // 离场滚动记忆：只记已匹配过路由的旧页（冷启动首跳的 from 是空壳）
+  if (from.matched.length > 0) {
+    rememberScroll(from.fullPath, window.scrollY)
+  }
+
+  // 本次导航方向（App.vue 转场与 scrollBehavior 共用；必须在导航落定前写好）
+  if (from.matched.length === 0) {
+    navDirection.value = 'none'
+  } else if (pendingPop) {
+    pendingPop = false
+    const target = pendingPopPosition
+    pendingPopPosition = null
+    navDirection.value =
+      target !== null && lastHistoryPosition !== null && target !== lastHistoryPosition
+        ? target < lastHistoryPosition
+          ? 'back'
+          : 'forward'
+        : 'none'
+  } else {
+    navDirection.value = 'forward'
+  }
 
   if (!initialized) {
     userStore.init()
@@ -467,7 +583,12 @@ router.onError((err: unknown) => {
 router.afterEach((_to, _from, failure) => {
   // 只认成功导航：vue-router 对失败导航同样触发 afterEach，失败时清计数
   // 会把刚累积的刷新预算误清掉（见 utils/chunkRecovery 文件头）。
-  if (!failure) resetChunkRecoveryState()
+  if (!failure) {
+    // 记下当前历史条目的 position，供下一次 popstate 比较前进/后退
+    const pos = readHistoryPosition()
+    if (pos !== null) lastHistoryPosition = pos
+    resetChunkRecoveryState()
+  }
 })
 
 // 关键路由预取：用户登录后大概率会去我的（/game/account），空闲时预加载对应 chunk
