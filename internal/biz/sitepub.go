@@ -53,6 +53,14 @@ func (s *Server) hSiteWebSoftdecode(w http.ResponseWriter, r *http.Request, _ ma
 	writeJSON(w, http.StatusOK, out)
 }
 
+// hSiteWebRemux 是网页 remux 播放器灰度开关的公开只读端点（Phase 0）：
+// 结构对齐 /api/site/web-softdecode（{"enabled": bool}），默认 false。
+func (s *Server) hSiteWebRemux(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	out := newPyObj()
+	out.Set("enabled", s.webRemuxEnabled(r.Context()))
+	writeJSON(w, http.StatusOK, out)
+}
+
 func drawerFallback() *PyObj {
 	out := newPyObj()
 	nav := []any{}

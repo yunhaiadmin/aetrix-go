@@ -120,7 +120,7 @@ func isStartRangeHeader(rangeHeader string) bool {
 // 在途等待/上游连接/首字节总耗时 + 热缓存结果。只记起播段，
 // 量级可控；不记 URL/身份原文。
 func (rl *Relay) logFirstByte(ctx context.Context, args MountArgs, rangeHeader string,
-	cw *relayCountingWriter, outcome relayStreamOutcome, start time.Time) {
+	cw *relayCountingWriter, outcome relayStreamOutcome, start time.Time, class prefetchClass) {
 	if args.suppressOutcomeLog || cw.firstByteAt.IsZero() || !isStartRangeHeader(rangeHeader) {
 		return
 	}
@@ -141,6 +141,7 @@ func (rl *Relay) logFirstByte(ctx context.Context, args MountArgs, rangeHeader s
 		"redirects", outcome.redirects,
 		"first_byte_ms", cw.firstByteAt.Sub(start).Milliseconds(),
 		"status", cw.status,
+		"req_class", class.String(),
 	}
 	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
 		logArgs = append(logArgs, "request_id", rid)
@@ -151,7 +152,7 @@ func (rl *Relay) logFirstByte(ctx context.Context, args MountArgs, rangeHeader s
 // logServeOutcome 打一条取流 outcome 行。suppress 时不打（Drive
 // SA failover 的中间尝试由 ServeDrive 记 retry/final，避免双记）。
 func (rl *Relay) logServeOutcome(ctx context.Context, args MountArgs, rangeHeader string,
-	cw *relayCountingWriter, outcome relayStreamOutcome, err error, start time.Time) {
+	cw *relayCountingWriter, outcome relayStreamOutcome, err error, start time.Time, class prefetchClass) {
 	if args.suppressOutcomeLog {
 		return
 	}
@@ -169,7 +170,12 @@ func (rl *Relay) logServeOutcome(ctx context.Context, args MountArgs, rangeHeade
 		"bytes", cw.bytes,
 		"duration_ms", time.Since(start).Milliseconds(),
 		"range", rangeHeader != "",
+		"req_class", class.String(),
+		"remux", args.Remux,
 		"hot_identity", args.HotIdentity != "" || (args.Drive != nil && args.Drive.HotIdentity != ""),
+	}
+	if n, ok := boundedRangeLen(rangeHeader); ok {
+		logArgs = append(logArgs, "bounded_range_bytes", n)
 	}
 	if rid := httpx.RequestIDFromContext(ctx); rid != "" {
 		logArgs = append(logArgs, "request_id", rid)

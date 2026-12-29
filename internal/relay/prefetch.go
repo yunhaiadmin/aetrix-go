@@ -20,6 +20,124 @@ import (
 // 失败回 nil。
 type segmentFetcher func(ctx context.Context, start, end int64) []byte
 
+// ---------------------------------------------------------------------------
+// 预读收窄策略（Phase 0）
+// ---------------------------------------------------------------------------
+
+// prefetchClass 是后台预读请求类别：仅 regular / small_range 两值，
+// 供 Stats 低基数拆分与日志 req_class 使用（零高基数标签）。
+type prefetchClass int
+
+const (
+	prefetchClassRegular prefetchClass = iota
+	prefetchClassSmallRange
+)
+
+func (c prefetchClass) String() string {
+	if c == prefetchClassSmallRange {
+		return "small_range"
+	}
+	return "regular"
+}
+
+// prefetchPolicy 是一次请求的后台预读策略（窗口、并发、类别、是否收窄）。
+type prefetchPolicy struct {
+	class       prefetchClass
+	window      int64
+	concurrency int
+	narrow      bool
+	reason      string // "" | "marked" | "small_range"
+}
+
+// HasRemuxMarker 识别网页 remux 引擎的显式请求标记：
+//   - query ?mse=1 / ?mse=true（推荐：不触发 CORS 预检；play_sign 只签
+//     uid/exp/sign，不校验额外 query 字段，追加它不影响验签）；
+//   - 请求头 X-Aetrix-Client: web-player（网页播放器既有标记头，
+//     CORS Allow-Headers 已包含它；取流请求若带它同按 remux 处理）。
+func HasRemuxMarker(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.URL != nil {
+		v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mse")))
+		if v == "1" || v == "true" {
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Aetrix-Client")), "web-player")
+}
+
+// boundedRangeLen 取单段有界 Range（bytes=A-B，两端均显式给出）的长度；
+// 无 Range、开放尾（bytes=A-）、后缀（bytes=-N）、多段与畸形均回 false。
+// 不依赖文件总长（预读调度在 meta 之前判定，元信息只用于窗口钳制）。
+func boundedRangeLen(rangeHeader string) (int64, bool) {
+	spec := strings.TrimSpace(rangeHeader)
+	if spec == "" || !strings.HasPrefix(strings.ToLower(spec), "bytes=") {
+		return 0, false
+	}
+	spec = strings.TrimSpace(spec[len("bytes="):])
+	if strings.Contains(spec, ",") || strings.Count(spec, "-") != 1 {
+		return 0, false
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	a, b := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	if a == "" || b == "" {
+		return 0, false
+	}
+	start, ok1 := parsePyIntLoose(a)
+	end, ok2 := parsePyIntLoose(b)
+	if !ok1 || !ok2 || start < 0 || end < start {
+		return 0, false
+	}
+	return end - start + 1, true
+}
+
+// boundedSmallRange 判定有界小块 Range：单段有界且长度 <= maxBytes。
+func boundedSmallRange(rangeHeader string, maxBytes int64) bool {
+	if maxBytes <= 0 {
+		return false
+	}
+	n, ok := boundedRangeLen(rangeHeader)
+	return ok && n > 0 && n <= maxBytes
+}
+
+// PrefetchPolicyFor 判定本次请求的后台预读策略（Phase 0）：
+//   - 显式标记（marked）且 RELAY_HOT_CACHE_PREFETCH_NARROW_ENABLED 开：
+//     收窄（窗口 PrefetchNarrowBytes、并发 PrefetchNarrowConcurrency、
+//     类别 small_range）；
+//   - 未标记且 RELAY_HOT_CACHE_PREFETCH_SMALL_RANGE_ENABLED 开，且 Range
+//     为有界小块（<= PrefetchSmallRangeMaxBytes）：同样收窄；
+//   - 其余：维持常规 PrefetchBytes / PrefetchConcurrency（默认旧口径）。
+//
+// 窗口 0 = 不触发后台预读（安全关）。零值 Config 的收窄开关为关，
+// 既有测试/自定义 Config 不设新字段时行为不变。
+func (cfg Config) PrefetchPolicyFor(rangeHeader string, marked bool) prefetchPolicy {
+	regular := prefetchPolicy{
+		class: prefetchClassRegular, window: cfg.PrefetchBytes,
+		concurrency: cfg.PrefetchConcurrency,
+	}
+	if !cfg.PrefetchNarrowEnabled {
+		return regular
+	}
+	reason := ""
+	if marked {
+		reason = "marked"
+	} else if cfg.PrefetchSmallRangeEnabled && boundedSmallRange(rangeHeader, cfg.PrefetchSmallRangeMaxBytes) {
+		reason = "small_range"
+	}
+	if reason == "" {
+		return regular
+	}
+	conc := cfg.PrefetchNarrowConcurrency
+	if conc <= 0 {
+		conc = defaultPrefetchNarrowConcurrency
+	}
+	return prefetchPolicy{
+		class: prefetchClassSmallRange, window: cfg.PrefetchNarrowBytes,
+		concurrency: conc, narrow: true, reason: reason,
+	}
+}
+
 // StreamMeta 是流式取数在响应头到达（206 已确认）时经 onMeta 钩子
 // 回传的元信息：Content-Range 解析出的文件总长与校验器。
 type StreamMeta struct {
@@ -58,15 +176,20 @@ type prefetchTask struct {
 
 // schedulePrefetch 对齐 _schedule_hot_prefetch：未启用/窗口为 0/无
 // meta/在途任务达上限 → 不挂。windowOverride>0 时用它（预热）。
-func (h *HotCache) schedulePrefetch(identity, rangeHeader string, fetcher segmentFetcher, windowOverride int64, takeover bool) {
+// policy 携带 Phase 0 的收窄口径：窗口/并发/类别（常规或 small_range）。
+func (h *HotCache) schedulePrefetch(identity, rangeHeader string, fetcher segmentFetcher, windowOverride int64, takeover bool, policy prefetchPolicy) {
 	if !h.Enabled() {
 		return
 	}
 	window := windowOverride
 	if window <= 0 {
-		window = h.cfg.PrefetchBytes
+		window = policy.window
 	}
-	if alignDown(window) <= 0 {
+	window = alignDown(window)
+	if window <= 0 {
+		return
+	}
+	if cap(h.pfSem) <= 0 {
 		return
 	}
 	if h.GetMeta(identity) == nil {
@@ -80,7 +203,7 @@ func (h *HotCache) schedulePrefetch(identity, rangeHeader string, fetcher segmen
 	h.pfMu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	task := &prefetchTask{identity: identity, cancel: cancel, done: make(chan struct{})}
-	go h.runPrefetch(ctx, task, rangeHeader, fetcher, alignDown(window), takeover)
+	go h.runPrefetch(ctx, task, rangeHeader, fetcher, window, takeover, policy)
 }
 
 // scheduleWarmup 对齐 schedule_warmup_prefetch：锚点恒为字节 0、
@@ -102,11 +225,16 @@ func (h *HotCache) scheduleWarmup(identity string, fetcher segmentFetcher, total
 			return
 		}
 	}
-	h.schedulePrefetch(identity, "bytes=0-", fetcher, window, false)
+	// 预热恒为常规类别（window 由 WarmupBytes 覆盖）。
+	policy := h.cfg.PrefetchPolicyFor("bytes=0-", false)
+	policy.class = prefetchClassRegular
+	policy.narrow = false
+	h.schedulePrefetch(identity, "bytes=0-", fetcher, window, false, policy)
 }
 
-// runPrefetch 对齐 _hot_prefetch_run。
-func (h *HotCache) runPrefetch(ctx context.Context, task *prefetchTask, rangeHeader string, fetcher segmentFetcher, window int64, takeover bool) {
+// runPrefetch 对齐 _hot_prefetch_run；policy 决定取数类别与本次并发
+// 上限（收窄任务在全局 pfSem 之下再套一层本地信号量，常规任务不限）。
+func (h *HotCache) runPrefetch(ctx context.Context, task *prefetchTask, rangeHeader string, fetcher segmentFetcher, window int64, takeover bool, policy prefetchPolicy) {
 	defer close(task.done)
 	defer func() { _ = recover() }() // 预读绝不外抛
 	meta := h.GetMeta(task.identity)
@@ -180,12 +308,39 @@ func (h *HotCache) runPrefetch(ctx context.Context, task *prefetchTask, rangeHea
 		pos = fend + 1
 	}
 	blocks = h.subtractClaimed(task.identity, blocks)
+	if len(blocks) == 0 {
+		return
+	}
+	h.notePrefetchTrigger(policy.class)
+	conc := policy.concurrency
+	if conc <= 0 {
+		conc = h.cfg.PrefetchConcurrency
+	}
+	if conc <= 0 {
+		conc = defaultPrefetchConcurrency
+	}
+	global := cap(h.pfSem)
+	if global > 0 && conc > global {
+		conc = global
+	}
+	var localSem chan struct{}
+	if global > 0 && conc < global {
+		localSem = make(chan struct{}, conc)
+	}
 	var wg sync.WaitGroup
 	for _, b := range blocks {
 		wg.Add(1)
 		go func(bpos, bfend int64) {
 			defer wg.Done()
-			h.fetchBlock(ctx, task.identity, meta, bpos, bfend, gen, fetcher)
+			if localSem != nil {
+				select {
+				case localSem <- struct{}{}:
+					defer func() { <-localSem }()
+				case <-ctx.Done():
+					return
+				}
+			}
+			h.fetchBlock(ctx, task.identity, meta, bpos, bfend, gen, fetcher, policy.class)
 		}(b[0], b[1])
 	}
 	wg.Wait()
@@ -193,7 +348,7 @@ func (h *HotCache) runPrefetch(ctx context.Context, task *prefetchTask, rangeHea
 
 // fetchBlock 对齐 _hot_prefetch_run 内的 _fetch_block：取数前后双验
 // 代际；取得整块才切段投递，不全只丢该块。
-func (h *HotCache) fetchBlock(ctx context.Context, identity string, meta *Meta, bpos, bfend, gen int64, fetcher segmentFetcher) {
+func (h *HotCache) fetchBlock(ctx context.Context, identity string, meta *Meta, bpos, bfend, gen int64, fetcher segmentFetcher, class prefetchClass) {
 	if h.CurrentGeneration(identity) != gen {
 		return
 	}
@@ -241,6 +396,8 @@ func (h *HotCache) fetchBlock(ctx context.Context, identity string, meta *Meta, 
 			if h.SubmitSegment(identity, idx, chunk, total, gen) {
 				h.notePrefetchFetched()
 				h.notePrefetchBytes(int64(len(chunk)))
+				h.notePrefetchFetchedClass(class)
+				h.notePrefetchBytesClass(class, int64(len(chunk)))
 			}
 		}
 		off += exp
@@ -500,6 +657,9 @@ func (h *HotCache) runStartup(ctx context.Context, cancel context.CancelFunc, id
 		if !landed && h.SubmitSegment(identity, idx, seg, meta.TotalSize, gen) {
 			h.notePrefetchFetched()
 			h.notePrefetchBytes(int64(len(seg)))
+			// 起播大窗不属于收窄预读，按常规类别归账（与聚合口径守恒）。
+			h.notePrefetchFetchedClass(prefetchClassRegular)
+			h.notePrefetchBytesClass(prefetchClassRegular, int64(len(seg)))
 			landed = true
 		}
 		if landed {
@@ -680,23 +840,25 @@ func (rl *Relay) coldStartServe(ctx context.Context, w http.ResponseWriter, args
 			hot.AwaitSegments(ctx, identity, meta, first, last, rem)
 		}
 	}
-	return rl.tryHotCache(w, identity, rangeHeader, args.MediaType)
+	policy := rl.cfg.PrefetchPolicyFor(rangeHeader, args.Remux)
+	return rl.tryHotCacheClass(w, identity, rangeHeader, args.MediaType, policy.class)
 }
 
-// scheduleMountPrefetch 对齐 _schedule_mount_hot_prefetch。
-func (rl *Relay) scheduleMountPrefetch(identity, rawurl string, forward http.Header, rangeHeader string) {
+// scheduleMountPrefetch 对齐 _schedule_mount_hot_prefetch；policy 由
+// serveMount 按请求标记 + Range 判定（Phase 0 收窄）。
+func (rl *Relay) scheduleMountPrefetch(identity, rawurl string, forward http.Header, rangeHeader string, policy prefetchPolicy) {
 	if rl.hot == nil {
 		return
 	}
 	fetcher := func(ctx context.Context, start, end int64) []byte {
 		return rl.fetchMountRange(ctx, rawurl, forward, start, end)
 	}
-	rl.hot.schedulePrefetch(identity, rangeHeader, fetcher, 0, true)
+	rl.hot.schedulePrefetch(identity, rangeHeader, fetcher, 0, true, policy)
 }
 
 // scheduleDrivePrefetch 对齐 _schedule_drive_hot_prefetch（accessToken
-// 空 = SA 腿、fetcher 现取凭据）。
-func (rl *Relay) scheduleDrivePrefetch(driveID, fileID, accessToken string, r *http.Request) {
+// 空 = SA 腿、fetcher 现取凭据）；marked 为网页 remux 显式标记。
+func (rl *Relay) scheduleDrivePrefetch(driveID, fileID, accessToken string, r *http.Request, marked bool) {
 	if rl.hot == nil {
 		return
 	}
@@ -704,7 +866,9 @@ func (rl *Relay) scheduleDrivePrefetch(driveID, fileID, accessToken string, r *h
 	fetcher := func(ctx context.Context, start, end int64) []byte {
 		return rl.fetchDriveRange(ctx, driveID, fileID, accessToken, start, end)
 	}
-	rl.hot.schedulePrefetch(identity, r.Header.Get("Range"), fetcher, 0, true)
+	rangeHeader := r.Header.Get("Range")
+	policy := rl.cfg.PrefetchPolicyFor(rangeHeader, marked)
+	rl.hot.schedulePrefetch(identity, rangeHeader, fetcher, 0, true, policy)
 }
 
 // ScheduleMountWarmup 对齐 schedule_mount_warmup（PlaybackInfo 预热的

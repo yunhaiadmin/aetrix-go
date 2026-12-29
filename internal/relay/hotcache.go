@@ -52,6 +52,18 @@ type hotStats struct {
 	PrefetchHitRequests atomic.Int64
 	PrefetchHitSegments atomic.Int64
 	PrefetchCapDrops    atomic.Int64
+	// Phase 0 预读类别拆分（低基数两桶 regular / small_range）：
+	// 触发次数、取回分段数/字节、预存取数命中（转正）请求/分段。
+	PrefetchRegularTriggers       atomic.Int64
+	PrefetchRegularFetched        atomic.Int64
+	PrefetchRegularBytes          atomic.Int64
+	PrefetchRegularHitRequests    atomic.Int64
+	PrefetchRegularHitSegments    atomic.Int64
+	PrefetchSmallRangeTriggers    atomic.Int64
+	PrefetchSmallRangeFetched     atomic.Int64
+	PrefetchSmallRangeBytes       atomic.Int64
+	PrefetchSmallRangeHitRequests atomic.Int64
+	PrefetchSmallRangeHitSegments atomic.Int64
 }
 
 // Stats 是进程内统计快照，键与 Python stats() 一致。
@@ -72,6 +84,19 @@ type Stats struct {
 	PrefetchHitRequests int64 `json:"prefetch_hit_requests"`
 	PrefetchHitSegments int64 `json:"prefetch_hit_segments"`
 	PrefetchCapDrops    int64 `json:"prefetch_cap_drops"`
+	// Phase 0 预读类别拆分：prefetch_regular_* 常规大流、
+	// prefetch_small_range_* 有界小块 Range / 显式标记收窄路径；
+	// 命中率可按 hit_segments/fetched 或 hit_requests/triggers 计算。
+	PrefetchRegularTriggers       int64 `json:"prefetch_regular_triggers"`
+	PrefetchRegularFetched        int64 `json:"prefetch_regular_fetched"`
+	PrefetchRegularBytes          int64 `json:"prefetch_regular_bytes"`
+	PrefetchRegularHitRequests    int64 `json:"prefetch_regular_hit_requests"`
+	PrefetchRegularHitSegments    int64 `json:"prefetch_regular_hit_segments"`
+	PrefetchSmallRangeTriggers    int64 `json:"prefetch_small_range_triggers"`
+	PrefetchSmallRangeFetched     int64 `json:"prefetch_small_range_fetched"`
+	PrefetchSmallRangeBytes       int64 `json:"prefetch_small_range_bytes"`
+	PrefetchSmallRangeHitRequests int64 `json:"prefetch_small_range_hit_requests"`
+	PrefetchSmallRangeHitSegments int64 `json:"prefetch_small_range_hit_segments"`
 }
 
 // MaxBytesStore 是 SystemConfig 字符串读口（relay_hot_cache_max_bytes）。
@@ -221,6 +246,17 @@ func (h *HotCache) Stats() Stats {
 		PrefetchHitRequests: h.stats.PrefetchHitRequests.Load(),
 		PrefetchHitSegments: h.stats.PrefetchHitSegments.Load(),
 		PrefetchCapDrops:    h.stats.PrefetchCapDrops.Load(),
+
+		PrefetchRegularTriggers:       h.stats.PrefetchRegularTriggers.Load(),
+		PrefetchRegularFetched:        h.stats.PrefetchRegularFetched.Load(),
+		PrefetchRegularBytes:          h.stats.PrefetchRegularBytes.Load(),
+		PrefetchRegularHitRequests:    h.stats.PrefetchRegularHitRequests.Load(),
+		PrefetchRegularHitSegments:    h.stats.PrefetchRegularHitSegments.Load(),
+		PrefetchSmallRangeTriggers:    h.stats.PrefetchSmallRangeTriggers.Load(),
+		PrefetchSmallRangeFetched:     h.stats.PrefetchSmallRangeFetched.Load(),
+		PrefetchSmallRangeBytes:       h.stats.PrefetchSmallRangeBytes.Load(),
+		PrefetchSmallRangeHitRequests: h.stats.PrefetchSmallRangeHitRequests.Load(),
+		PrefetchSmallRangeHitSegments: h.stats.PrefetchSmallRangeHitSegments.Load(),
 	}
 }
 
@@ -240,6 +276,45 @@ func (h *HotCache) notePrefetchBlock(fetchMs int64) {
 	h.stats.PrefetchFetchMs.Add(fetchMs)
 }
 func (h *HotCache) notePrefetchBytes(n int64) { h.stats.PrefetchBytes.Add(n) }
+
+// notePrefetchTrigger 记一次实际拉起取数块的后台预读触发（按类别）。
+func (h *HotCache) notePrefetchTrigger(class prefetchClass) {
+	if class == prefetchClassSmallRange {
+		h.stats.PrefetchSmallRangeTriggers.Add(1)
+		return
+	}
+	h.stats.PrefetchRegularTriggers.Add(1)
+}
+
+// notePrefetchFetchedClass / notePrefetchBytesClass 按类别记预读落盘
+// 分段数与字节（与聚合 prefetch_fetched / prefetch_bytes 并行累加）。
+func (h *HotCache) notePrefetchFetchedClass(class prefetchClass) {
+	if class == prefetchClassSmallRange {
+		h.stats.PrefetchSmallRangeFetched.Add(1)
+		return
+	}
+	h.stats.PrefetchRegularFetched.Add(1)
+}
+
+func (h *HotCache) notePrefetchBytesClass(class prefetchClass, n int64) {
+	if class == prefetchClassSmallRange {
+		h.stats.PrefetchSmallRangeBytes.Add(n)
+		return
+	}
+	h.stats.PrefetchRegularBytes.Add(n)
+}
+
+// notePrefetchHitClass 按请求类别记一次预存取数命中转正（仅 promoted>0
+// 时调用；请求数 +1、转正分段数 +promoted）。
+func (h *HotCache) notePrefetchHitClass(class prefetchClass, promoted int64) {
+	if class == prefetchClassSmallRange {
+		h.stats.PrefetchSmallRangeHitRequests.Add(1)
+		h.stats.PrefetchSmallRangeHitSegments.Add(promoted)
+		return
+	}
+	h.stats.PrefetchRegularHitRequests.Add(1)
+	h.stats.PrefetchRegularHitSegments.Add(promoted)
+}
 
 // ---------------------------------------------------------------------------
 // 身份代际（_GEN 的移植）

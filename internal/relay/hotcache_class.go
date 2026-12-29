@@ -237,8 +237,16 @@ func (h *HotCache) PrefetchBytesTotal() int64 {
 // NoteServed 是真播命中后的转正口：[firstSeg, lastSeg] 内原属
 // prefetch 类的段转 played，并计 PrefetchHitSegments /
 // PrefetchHitRequests（一次调用 = 一次命中请求）。全 played 区间
-// 调用无副作用（除一次 map 查）。
+// 调用无副作用（除一次 map 查）。默认按常规大流类别归账；按请求
+// 类别拆分走 NoteServedClass。
 func (h *HotCache) NoteServed(identity string, firstSeg, lastSeg int64) {
+	h.NoteServedClass(identity, firstSeg, lastSeg, prefetchClassRegular)
+}
+
+// NoteServedClass 是带请求类别的转正口（Phase 0）：除聚合计数外，
+// 再按 class（regular / small_range）记预存取数命中请求数与分段数，
+// 供命中率拆分（hit_segments/fetched 或 hit_requests/triggers）。
+func (h *HotCache) NoteServedClass(identity string, firstSeg, lastSeg int64, class prefetchClass) {
 	if identity == "" || lastSeg < firstSeg {
 		return
 	}
@@ -265,6 +273,7 @@ func (h *HotCache) NoteServed(identity string, firstSeg, lastSeg int64) {
 	if promoted > 0 {
 		h.stats.PrefetchHitSegments.Add(promoted)
 		h.stats.PrefetchHitRequests.Add(1)
+		h.notePrefetchHitClass(class, promoted)
 	}
 }
 
