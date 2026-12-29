@@ -36,7 +36,8 @@ import StreamRow from '@/components/stream/StreamRow.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
 import EventsEntryCapsule from '@/components/ax/EventsEntryCapsule.vue'
 import AxFavBurst from '@/components/ax/AxFavBurst.vue'
-import { posterBlurHashOf } from '@/utils/blurhash'
+import { blurHashDataUrl, posterBlurHashOf } from '@/utils/blurhash'
+import { forgetDetailPreview, getDetailPreview, type DetailPreview } from '@/utils/detailPreview'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
 import { useSubscriptionStore } from '@/stores/subscription'
@@ -87,6 +88,39 @@ const poster = computed(() => (item.value ? posterUrl(item.value, 440) : ''))
 const posterInitial = computed(() => (item.value?.Name || '').trim().charAt(0) || 'A')
 const backdrop = computed(() => (item.value ? backdropUrl(item.value, 1600) : ''))
 
+/* ---------- 「秒进」预览（线 C，2026-12-29） ----------
+ * 从海报卡点进来时，卡片已把标题/元信息/评分/海报/blurhash 记入内存缓存。
+ * 真实 item 未返回、仍在 loading、且预览 id 匹配当前路由 id 时，先用它
+ * 渲染 hero 区（blurhash 铺底 + 已有海报 + 标题/元信息）——只显示卡片已有
+ * 字段，绝不虚构已看完/续看/集数等任何状态；真实数据到达即整体切换，
+ * 失败照常走错误态，切条目/卸载时清掉。 */
+const preview = computed<DetailPreview | null>(() => {
+  if (item.value || !loading.value) return null
+  return getDetailPreview(itemId.value)
+})
+/** 上一次路由里的条目 id：切条目时用来清旧条目的预览（watch(itemId) 里已是新 id） */
+let lastDetailId = itemId.value
+const previewMeta = computed(() => {
+  const p = preview.value
+  if (!p) return ''
+  const parts: string[] = []
+  if (p.meta) parts.push(p.meta)
+  if (typeof p.rating === 'number' && p.rating > 0) parts.push(`★ ${p.rating.toFixed(1)}`)
+  return parts.join(' · ')
+})
+const previewBlur = computed(() =>
+  preview.value?.blurHash ? blurHashDataUrl(preview.value.blurHash) : null,
+)
+const previewInitial = computed(() => (preview.value?.title || '').trim().charAt(0) || 'A')
+/** 预览海报加载失败（卡片同图 404）：hero 与海报卡一起回落占位，不留裂图 */
+const previewImgBroken = ref(false)
+function onPreviewImgError() {
+  previewImgBroken.value = true
+}
+watch(preview, () => {
+  previewImgBroken.value = false
+})
+
 /* ---------- 顶图二段兜底（FE-15，与 StreamHero imgStage 同口径） ----------
  * 顶图先 backdrop（无 backdrop 时用 poster 兜底），失败换 poster，
  * 再失败落空态 div，不留破图区；切条目在 load() 里复位。 */
@@ -101,10 +135,34 @@ const heroSrc = computed(() => {
   }
   return ''
 })
+/** Hero 底图（线 C）：条目海报 BlurHash 铺底，真图解码完成前不留黑块 */
+const heroBlur = computed(() => {
+  const hash = item.value ? posterBlurHashOf(item.value) : null
+  return hash ? blurHashDataUrl(hash) : null
+})
+/** Hero 真图柔和淡入（线 C）：@load 后等 img.decode()，完成才置 loaded（0.3s）；
+ * 换图/降级换源/换条目用 token 作废进行中的 decode，旧图回来不许点亮新图 */
+const heroLoaded = ref(false)
+let heroLoadToken = 0
+async function onHeroLoad(ev: Event) {
+  const token = ++heroLoadToken
+  const el = ev.target as HTMLImageElement | null
+  if (el && typeof el.decode === 'function') {
+    try {
+      await el.decode()
+    } catch {
+      /* decode 不可用或解码失败：照常淡入 */
+    }
+  }
+  if (token !== heroLoadToken) return
+  heroLoaded.value = true
+}
 /** 有图但顶图全失败：海报卡不再按「与顶图重复」连带隐藏，
     改由海报卡自己的 @error/占位兜底（FE-15） */
 const heroBroken = computed(() => !!(backdrop.value || poster.value) && !heroSrc.value)
 function onHeroError() {
+  heroLoadToken += 1
+  heroLoaded.value = false
   heroStage.value += 1
 }
 const isSeries = computed(() => item.value?.Type === 'Series')
@@ -623,11 +681,14 @@ async function load() {
   errorDesc.value = ''
   posterBroken.value = false
   heroStage.value = 0
+  heroLoaded.value = false
+  heroLoadToken += 1
   overviewExpanded.value = false
   try {
     const it = await embyProtocol.getItem(itemId.value)
     if (my !== loadSeq) return
     item.value = it
+    forgetDetailPreview(itemId.value)
     void loadRecommendations(item.value, my)
     void loadResume(my)
     void loadFollowState(my)
@@ -635,6 +696,7 @@ async function load() {
   } catch (err) {
     if (my !== loadSeq) return
     item.value = null
+    forgetDetailPreview(itemId.value)
     applyLoadError(err)
   } finally {
     if (my === loadSeq) loading.value = false
@@ -745,8 +807,11 @@ watch(
 )
 onBeforeUnmount(() => {
   setStreamNavHidden(false)
+  forgetDetailPreview(itemId.value)
 })
 watch(itemId, () => {
+  forgetDetailPreview(lastDetailId)
+  lastDetailId = itemId.value
   item.value = null
   recommendations.value = []
   brokenCastAvatars.value = new Set()
@@ -798,16 +863,49 @@ watch(itemId, () => {
         </div>
       </div>
     </template>
+    <!-- 秒进预览（线 C）：从海报卡点进来的瞬间真实 item 还在路上——
+         先用卡片已有字段铺 hero（blurhash 铺底 + 已有海报 + 标题/元信息），
+         只渲染真实存在的数据，不伪造已看完/续看/集数等状态；
+         真实数据一到就整体切到下面的正片页，失败照常走错误态。 -->
+    <template v-else-if="preview">
+      <div class="md-hero md-hero--preview">
+        <img v-if="previewBlur" :src="previewBlur" alt="" aria-hidden="true" class="md-hero__img md-hero__img--blur" />
+        <img v-if="preview.image && !previewImgBroken" :src="preview.image" alt="" class="md-hero__img md-hero__img--preview" @error="onPreviewImgError" />
+        <div v-else-if="!previewBlur" class="md-hero__img md-hero__img--empty" aria-hidden="true"></div>
+        <div class="md-hero__fade" aria-hidden="true"></div>
+        <button type="button" class="md-back" aria-label="返回" @click="goBack">
+          <ArrowLeft :size="20" />
+        </button>
+        <DetailTopPill @close="goBack" />
+      </div>
+      <div class="md-wrap md-preview">
+        <h1 class="md-title">{{ preview.title }}</h1>
+        <div class="md-main">
+          <div class="md-poster md-poster--dup">
+            <img v-if="preview.image && !previewImgBroken" :src="preview.image" :alt="preview.title" class="md-poster__img" @error="onPreviewImgError" />
+            <span v-else class="md-poster__fallback" aria-hidden="true">{{ previewInitial }}</span>
+          </div>
+          <div class="md-info">
+            <div class="md-meta-row">
+              <p v-if="previewMeta" class="md-meta">{{ previewMeta }}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
     <!-- 加载中不渲染占位（骨架屏已按用户口径删除，2026-11-18），数据到位直接出 -->
     <template v-else-if="item">
       <!-- 剧照带 Hero：桌面高约 340 渐隐；移动端全幅 backdrop 大图
            （2026-11-14 用户截图亲点友站形态）：高约 40vh、底部渐隐入
            页底，类型/片名/信息行叠在渐隐尾上，无海报卡 -->
       <div class="md-hero">
+        <!-- 底图（线 C）：条目海报 BlurHash 铺底，真图解码完成前不留空白 -->
+        <img v-if="heroBlur" :src="heroBlur" alt="" aria-hidden="true" class="md-hero__img md-hero__img--blur" />
         <!-- 无 backdrop 的条目用海报图兜底当顶图，避免顶图带空白；
-             顶图失败二段降级（FE-15）：先换 poster，再失败落空态 -->
-        <img v-if="heroSrc" :src="heroSrc" alt="" class="md-hero__img" @error="onHeroError" />
-        <div v-else-if="backdrop || poster" class="md-hero__img md-hero__img--empty" aria-hidden="true"></div>
+             顶图失败二段降级（FE-15）：先换 poster，再失败落空态；
+             真图 load → decode() 后 opacity 0→1 柔和淡入（0.3s，线 C） -->
+        <img v-if="heroSrc" :key="heroSrc" :src="heroSrc" alt="" class="md-hero__img md-hero__img--hero" :class="{ 'md-hero__img--in': heroLoaded }" @load="onHeroLoad" @error="onHeroError" />
+        <div v-else-if="(backdrop || poster) && !heroBlur" class="md-hero__img md-hero__img--empty" aria-hidden="true"></div>
         <div class="md-hero__fade" aria-hidden="true"></div>
         <button type="button" class="md-back" aria-label="返回" @click="goBack">
           <ArrowLeft :size="20" />
@@ -1233,6 +1331,27 @@ watch(itemId, () => {
   height: 100%;
   object-fit: cover;
   object-position: center 22%;
+}
+/* 底图（线 C）：BlurHash 铺底，位于真图之下（真图没到位/解码中先看模糊轮廓） */
+.md-hero__img--blur {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+/* 真图：load → decode() 完成后从 opacity 0 柔和淡入（0.3s，线 C） */
+.md-hero__img--hero {
+  position: relative;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.3s var(--ax-ease-standard);
+}
+.md-hero__img--in {
+  opacity: 1;
+}
+/* 秒进预览的 hero 海报（卡片已有图，通常命中同一个缓存）：直接亮，不再等淡入 */
+.md-hero__img--preview {
+  position: relative;
+  z-index: 1;
 }
 /* 顶图全失败的空态（FE-15）：只留剧照带底色，不出破图 */
 .md-hero__img--empty {
