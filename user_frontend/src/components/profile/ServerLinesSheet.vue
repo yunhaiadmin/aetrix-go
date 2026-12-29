@@ -457,7 +457,7 @@ onBeforeUnmount(() => {
 .sls-group-sub {
   font-size: var(--ax-fs-caption, 12px);
   font-weight: 400;
-  color: var(--ax-text-muted, #8a8f98);
+  color: var(--sls-sub);
 }
 .sls-group-block:first-child .sls-group-name {
   margin-top: 2px;
