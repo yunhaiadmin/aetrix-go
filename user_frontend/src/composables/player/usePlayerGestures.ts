@@ -30,6 +30,19 @@ export const GESTURE_EDGE_GUARD_PX = 28
 export const GESTURE_DOUBLE_TAP_SEEK_SECONDS = 10
 export const GESTURE_HORIZONTAL_SECONDS_PER_PX = 0.25
 export const GESTURE_VERTICAL_RANGE_PX = 220
+/** 竖滑量程下限：横屏矮视口不再低到难拖 */
+export const GESTURE_VERTICAL_RANGE_MIN_PX = 140
+/** 竖滑量程：视口高度的一半，夹在 [140, 220]（844×390 横屏约 195px，竖屏 844 高取满 220px） */
+export function gestureVerticalRangePx(viewportHeight: number): number {
+  const h =
+    Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : GESTURE_VERTICAL_RANGE_PX * 2
+  return Math.max(
+    GESTURE_VERTICAL_RANGE_MIN_PX,
+    Math.min(GESTURE_VERTICAL_RANGE_PX, Math.round(h * 0.5)),
+  )
+}
 export const GESTURE_MAX_DIM_OPACITY = 0.7
 export const GESTURE_RIPPLE_MS = 620
 
@@ -147,6 +160,7 @@ export function usePlayerGestures(deps: PlayerGestureDeps) {
   let horizontalBlocked = false
   let verticalSide: 'left' | 'right' = 'left'
   let verticalBlocked = false
+  let verticalRange = GESTURE_VERTICAL_RANGE_PX
   let startVolume = 1
   let startDim = 0
   let startSeekTime = 0
@@ -215,7 +229,7 @@ export function usePlayerGestures(deps: PlayerGestureDeps) {
   function updateVertical(dyPx: number): void {
     if (verticalSide === 'left') {
       const pct = clamp(
-        brightnessPct(startDim) - (dyPx / GESTURE_VERTICAL_RANGE_PX) * 100,
+        brightnessPct(startDim) - (dyPx / verticalRange) * 100,
         0,
         100,
       )
@@ -223,7 +237,7 @@ export function usePlayerGestures(deps: PlayerGestureDeps) {
       showBrightnessHud(pct)
       return
     }
-    const vol = clamp(startVolume - dyPx / GESTURE_VERTICAL_RANGE_PX, 0, 1)
+    const vol = clamp(startVolume - dyPx / verticalRange, 0, 1)
     deps.setVolume(vol)
     showVolumeHud(vol)
   }
@@ -245,6 +259,7 @@ export function usePlayerGestures(deps: PlayerGestureDeps) {
     const width = vp.width > 0 ? vp.width : 1
     verticalSide = startX < width / 2 ? 'left' : 'right'
     verticalBlocked = false
+    verticalRange = gestureVerticalRangePx(vp.height)
     if (verticalSide === 'left') {
       startDim = dimLevel.value
       showBrightnessHud(brightnessPct(startDim))

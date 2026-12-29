@@ -134,4 +134,11 @@ scrollers.forEach(([name, path, sel], i) => {
     bodies.length > 0 && bodies.some((b) => /overscroll-behavior-x:\s*contain/.test(b)))
 })
 
+/* ---------- 9. StreamTopbar：触屏横屏隐藏「/」快捷键角标 ---------- */
+const streamTopbar = stripCssComments(read('../src/components/stream/StreamTopbar.vue'))
+const kbdTouch = streamTopbar.match(/@media\s*\(hover:\s*none\)\s*and\s*\(pointer:\s*coarse\)\s*\{([\s\S]*?)\n\}/)
+check('K1 StreamTopbar (hover: none) and (pointer: coarse) 下 .st-tool__kbd display: none（触摸横屏不显 / 角标）',
+  !!kbdTouch && /\.st-tool__kbd\s*\{[^}]*display:\s*none/.test(kbdTouch[1]) &&
+    ruleBodies(streamTopbar, '\\.st-tool__kbd').some((b) => /display:\s*inline-flex/.test(b)))
+
 console.log(`\nALL PASS (${passed} checks)`)

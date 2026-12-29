@@ -380,6 +380,10 @@ watch(
   min-height: 100vh;
   min-height: 100dvh;   /* 移动端地址栏收放时高度不跳 */
   background: var(--au-bg);
+  /* 前进转场 .page-enter-from translate 8px 0 期间宽于视口，clip 掉这 8px
+     横向溢出，避免桌面 1440 宽闪出横向滚动条；overflow-x: clip 不建滚动
+     容器、不影响 sticky 顶栏 */
+  overflow-x: clip;
 }
 
 /* 异步壳占位（见 script 顶部 HeaderSlot / TopBarSlot）：高度与真实壳根节点同口径。
