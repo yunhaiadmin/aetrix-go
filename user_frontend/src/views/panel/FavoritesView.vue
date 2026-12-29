@@ -274,14 +274,30 @@ function pickTab(t: FavTab) {
   tabPicked.value = true
   tab.value = t
 }
-const seriesCount = computed(() => items.value.filter((x) => x.type === 'series').length)
-const movieCount = computed(() => items.value.filter((x) => x.type === 'movie').length)
+
+// === D-11 favKindOf 开始 ===
+/* 收藏归类（#11）：从 Emby / Infuse 收藏的单集（episode）与整季（season）
+   与剧集（series）同属「剧集」——否则这两种 type 既不计进任何页签、
+   也被 filteredItems 滤掉，在收藏页凭空消失。
+   纯函数：tests 抽取本段真执行，勿改段首/段尾标记、勿在本段引用段外变量。 */
+function favKindOf(type: string): 'series' | 'movie' | 'other' {
+  if (type === 'series' || type === 'season' || type === 'episode') return 'series'
+  if (type === 'movie') return 'movie'
+  return 'other'
+}
+// === D-11 favKindOf 结束 ===
+
+/** 剧集页签计数＝series + season + episode（与统计行「影视作品」同源） */
+const seriesCount = computed(() => items.value.filter((x) => favKindOf(x.type) === 'series').length)
+const movieCount = computed(() => items.value.filter((x) => favKindOf(x.type) === 'movie').length)
 /** 统计行「影视作品」总数：与页签计数同源（剧集＋电影），不另开取数口径 */
 const mediaCount = computed(() => seriesCount.value + movieCount.value)
 const peopleCount = computed(() => peopleItems.value.length)
-const filteredItems = computed(() =>
-  tab.value === 'people' ? [] : items.value.filter((x) => x.type === tab.value),
-)
+const filteredItems = computed(() => {
+  if (tab.value === 'people') return []
+  const want = tab.value
+  return items.value.filter((x) => favKindOf(x.type) === want)
+})
 
 onMounted(() => {
   if (import.meta.env.VITE_FIXTURE === '1') {

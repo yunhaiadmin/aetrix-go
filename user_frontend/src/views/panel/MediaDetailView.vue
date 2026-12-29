@@ -57,6 +57,9 @@ const error = ref('')
 const errorKind = ref<StreamLoadErrorKind>('none')
 const errorDesc = ref('')
 const item = ref<EmbyItem | null>(null)
+/** 剧集列表句柄（#9 反向同步）：父页「移除观看记录」成功后调 resetWatched() 清每行已看 */
+type EpisodeListHandle = { resetWatched: () => void }
+const episodeListRef = ref<EpisodeListHandle | null>(null)
 const posterBroken = ref(false)
 /** 演职头像加载失败名单（与全站 brokenThumbs 同模式）：命中后回落姓名首字，永远不露浏览器破图图标 */
 const brokenCastAvatars = ref<ReadonlySet<string>>(new Set())
@@ -194,8 +197,8 @@ const metaParts = computed(() => {
 
 /** 门户续看条目（按条目 id 匹配）：给播放钮与续看胶囊提供季/集/集名 */
 const resumeEntry = ref<PortalResumeItem | null>(null)
-async function loadResume(my: number) {
-  resumeEntry.value = null
+async function loadResume(my: number, keepUntilLoad = false) {
+  if (!keepUntilLoad) resumeEntry.value = null
   try {
     const res = await embyApi.getResume(50)
     if (my !== loadSeq) return
@@ -314,6 +317,49 @@ const canRemoveRecord = computed(() => {
   return false
 })
 
+// === D-9 nextUnplayedCount 开始 ===
+/* 剧集页头「未看集数」同步（#9）：剧集列表逐集标记/移除、整季移除成功后，
+   父页按净变化 delta（+1 多一集已看、−1 少一集已看）更新 UnplayedItemCount，
+   clamp 在 [0, 总集数]；总集数未知时只保底 ≥ 0。
+   纯函数：tests 抽取本段真执行，勿改段首/段尾标记、勿在本段引用段外变量。 */
+function nextUnplayedCount(input: {
+  unplayed: number | null | undefined
+  played: boolean
+  total: number
+  delta: number
+}): number {
+  let base: number
+  if (typeof input.unplayed === 'number') base = input.unplayed
+  else base = input.played && input.total > 0 ? 0 : input.total
+  let next = Math.max(0, base - input.delta)
+  if (input.total > 0) next = Math.min(input.total, next)
+  return next
+}
+// === D-9 nextUnplayedCount 结束 ===
+
+/** 剧集列表 → 页头双向同步（#9）：子组件 emit 的已看净变化落回剧行
+ *  UserData（UnplayedItemCount / Played），从而驱动 seriesWatchedCount →
+ *  playButtonKind / playLabel 与 canRemoveRecord；再刷新续看点
+ *  （被标记/移除的可能正是续看中的那一集；保留旧值直到回包，不闪烁）。 */
+function onEpisodeWatchedChange(payload: { delta: number }) {
+  const it = item.value
+  if (!it || !isSeries.value) return
+  const total = it.RecursiveItemCount || 0
+  const unplayed = nextUnplayedCount({
+    unplayed: it.UserData?.UnplayedItemCount,
+    played: !!it.UserData?.Played,
+    total,
+    delta: payload.delta,
+  })
+  // 就地写入（同步回 2 分钟条目缓存）：若只给 item.value 换新对象，缓存里仍是旧计数
+  it.UserData = {
+    ...it.UserData,
+    UnplayedItemCount: unplayed,
+    Played: total > 0 ? unplayed === 0 : !!it.UserData?.Played,
+  }
+  void loadResume(loadSeq, true)
+}
+
 /** 续看/状态行是否渲染（移动端构成，见模板 .md-resume-row）：
     续看文本、已看完、观看记录、追剧入口任一在场即渲染；
     桌面端本行只承续看文本（状态与副钮仍在动作行）。 */
@@ -335,6 +381,8 @@ async function removeWatchRecord() {
     }
     item.value = { ...it, UserData: mergedUd }
     resumeEntry.value = null
+    // #9 反向同步：后端已级联清掉全部集记录，通知剧集列表把每行已看状态复位
+    if (isSeries.value) episodeListRef.value?.resetWatched()
     removeOpen.value = false
     toast.success('观看记录已移除')
     void loadResume(loadSeq)
@@ -1126,7 +1174,12 @@ watch(itemId, () => {
           <h2 class="md-sec-title">
             剧集列表 <span v-if="item.ChildCount" class="md-sec-sub">{{ item.ChildCount }}季</span>
           </h2>
-          <SeriesEpisodeList :series-id="item.Id" :tmdb-id="tmdbId" />
+          <SeriesEpisodeList
+            ref="episodeListRef"
+            :series-id="item.Id"
+            :tmdb-id="tmdbId"
+            @watched-change="onEpisodeWatchedChange"
+          />
         </section>
 
         <!-- 字幕与弹幕（FE-14）：字幕摘要卡（与播放弹层同源，
@@ -2309,10 +2362,13 @@ watch(itemId, () => {
   .md-tail {
     height: 120px;
   }
-  /* 播放行吸顶（录屏 f03 形态）：毛玻璃条常驻顶部（手机已无顶栏） */
+  /* 播放行吸顶（录屏 f03 形态）：毛玻璃条常驻顶部（手机已无顶栏）。
+     #5：顶边让开状态栏（safe-area）并贴在右上 DetailTopPill 之下——
+     胶囊 top = safe+20、高 40（底 = safe+60），本条贴 safe+68：
+     不压状态栏、不与胶囊重叠、不被胶囊拦截点击，三个钮全可点 */
   .md-actions {
     position: sticky;
-    top: 8px;
+    top: calc(env(safe-area-inset-top, 0px) + 68px);
     z-index: 8;
     gap: 14px;
     margin-top: 14px;
