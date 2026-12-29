@@ -118,6 +118,29 @@ has('src/views/marketing/LandingView.vue', /\.landing-nav\s*\{[^}]*padding-top:\
 has('src/views/marketing/LandingView.vue', /\.m-nav\s*\{[^}]*top:\s*calc\(16px \+ env\(safe-area-inset-top[\s\S]*?left:\s*calc\(12px \+ env\(safe-area-inset-left[\s\S]*?right:\s*calc\(12px \+ env\(safe-area-inset-right/, 'S11 落地页手机顶栏顶/侧安全区')
 has('src/views/marketing/PricingView.vue', /\.pricing-nav\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top/, 'S12 定价页胶囊导航顶部安全区')
 
+/* ---------- 5b. 片库首页无 Hero 空态/错误态让位右上浮动胶囊 ---------- */
+// 背景：/library 首页默认不垫顶（Hero 通顶、浮胶囊压 Hero），但空库/整页错误
+// 时没有 Hero，空态文案直接顶到右上 DetailTopPill 下面被压住（390×844 实拍）。
+// 口径：无 Hero 时整块 .sl-content 垫 safe-area + 64；有 Hero 时不垫。
+const home = read('src/views/panel/StreamHomeView.vue')
+check('L1 片库首页 .sl-content 按 !heroItems.length 挂 sl-content--no-hero',
+  /<div class="sl-content"\s+:class="\{ 'sl-content--no-hero': !heroItems\.length \}">/.test(home))
+check('L2 手机端（≤767px）.sl-content--no-hero 垫顶 = calc(env(safe-area-inset-top, 0px) + 64px)（随刘海高度自适应）',
+  /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?\.sl-content--no-hero\s*\{[^}]*padding-top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*64px\)/.test(home))
+check('L3 无 Hero 手机端 .sl-error 上外边距收为 24px（不再叠 60px 把空态推得过低）',
+  /\.sl-content--no-hero\s+\.sl-error\s*\{[^}]*margin-top:\s*24px/.test(home))
+check('L4 撤掉 .sl-events:first-child 局部垫顶（空活动 div 会被 :empty 隐藏而失效，留着还会与整块垫顶叠加）',
+  !/\.sl-content\s*>\s*\.sl-events:first-child\s*\{/.test(home))
+{
+  const pill = read('src/components/panel/DetailTopPill.vue')
+  const topOff = Number((pill.match(/top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*(\d+)px\)/) || [])[1])
+  const padY = Number((pill.match(/\.dtp\s*\{[^}]*padding:\s*(\d+)px/) || [])[1])
+  const btnH = Number((pill.match(/\.dtp__btn\s*\{[^}]*height:\s*(\d+)px/) || [])[1])
+  const pillBottom = topOff + padY * 2 + btnH + 2 // 上下边框各 1px
+  check(`L5 胶囊底边 = safe + ${pillBottom}px < 留存 64px（零重叠余量 ${64 - pillBottom}px）`,
+    topOff === 20 && padY === 3 && btnH === 32 && pillBottom < 64)
+}
+
 /* ---------- 6. standalone 壳质感（克制范围：无 SW、不禁选字） ---------- */
 const css = read('src/styles/index.css')
 check('C1 全局已去 iOS 点击高亮', /-webkit-tap-highlight-color:\s*transparent/.test(css))

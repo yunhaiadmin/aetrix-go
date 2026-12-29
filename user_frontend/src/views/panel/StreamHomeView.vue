@@ -852,7 +852,7 @@ onActivated(() => {
     <!-- 加载中不渲染任何占位（骨架屏已按用户口径删除，2026-11-18）：
          五条腿各自数据到位各自出，失败给行级重试（不挡其他行） -->
     <AxPullRefresh :on-refresh="refreshForPull">
-    <div class="sl-content">
+    <div class="sl-content" :class="{ 'sl-content--no-hero': !heroItems.length }">
       <StreamHero v-if="heroItems.length" :items="heroItems" @play="onHeroPlay" />
       <div v-else-if="heroStatus === 'error' && !showFatalError" class="sl-rowerror">
         <span>推荐内容加载失败</span>
@@ -1076,10 +1076,17 @@ onActivated(() => {
 .sl-events:empty {
   display: none;
 }
-/* 无 Hero 时胶囊成为首子节点：手机端让开右上悬浮胶囊（安全区＋64px） */
+/* 无 Hero（整页空态/错误态、仅分区行等）时内容从页顶起排：手机端整块让开
+   右上悬浮胶囊（DetailTopPill：安全区 + 20 上距 + 40 胶囊 + 4 间隙 = 64px），
+   空态文案、行级错误、活动胶囊都不会被压住。有 Hero 时 Hero 通顶、浮胶囊
+   压在 Hero 上，不垫任何额外留白（正常片库内容不丢一像素）。 */
 @media (max-width: 767px) {
-  .sl-content > .sl-events:first-child {
+  .sl-content--no-hero {
     padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
+  }
+  /* 空态已整体让开胶囊，不再叠桌面档 60px 上外边距，留 24px 呼吸感 */
+  .sl-content--no-hero .sl-error {
+    margin-top: 24px;
   }
 }
 .sl-continue {
