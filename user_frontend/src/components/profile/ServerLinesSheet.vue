@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
         <div v-else-if="groups.length" class="sls-groups">
           <div v-for="g in groups" :key="g.key" class="sls-group-block">
             <p v-if="g.title" class="sls-group-name">
-              {{ g.title }}
+              {{ g.title }}<span v-if="g.title === '国内直连'" class="sls-group-sub">仅中国移动网络可用，电信、联通请用国际线路</span>
             </p>
             <div class="sls-lines">
               <div v-for="line in g.lines" :key="line.key" class="sls-line" :class="{ 'sls-line--off': line.exhausted }">
@@ -453,6 +453,11 @@ onBeforeUnmount(() => {
   font-size: var(--ax-fs-body);
   font-weight: var(--ax-fw-bold);
   color: var(--sls-text);
+}
+.sls-group-sub {
+  font-size: var(--ax-fs-caption, 12px);
+  font-weight: 400;
+  color: var(--sls-sub);
 }
 .sls-group-block:first-child .sls-group-name {
   margin-top: 2px;

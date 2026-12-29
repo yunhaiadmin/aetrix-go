@@ -26,7 +26,7 @@
         <section class="tp-notice">
           <p class="tp-notice__title">线路提示</p>
           <p class="tp-notice__body">
-            国内移动网络可用「国内直连（移动直连）」入口直连；电信、联通与海外网络暂走国际线路。
+            「国内直连（移动直连）」仅中国移动网络可用；电信、联通用户请选国际线路，不要购买移动直连版。
             不确定选哪条，可以先<RouterLink class="tp-notice__link" to="/game/speedtest" @click="close">测速</RouterLink>再决定。
           </p>
         </section>

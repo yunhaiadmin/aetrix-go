@@ -275,7 +275,7 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request,
 	}
 
 	// 付费墙（第一层）。
-	if ge := s.ensurePlaybackAllowed(ctx, user); ge != nil {
+	if ge := s.ensurePlaybackAllowedReq(ctx, r, user); ge != nil {
 		vs.failGate(ge)
 		return
 	}

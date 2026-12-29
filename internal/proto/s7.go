@@ -454,7 +454,7 @@ func (s *Server) handleSubtitle(w http.ResponseWriter, r *http.Request,
 	}
 	ctx := r.Context()
 	// DV-2：字幕只过付费墙第一层，不过资格门第二层。
-	if ge := s.ensurePlaybackAllowed(ctx, user); ge != nil {
+	if ge := s.ensurePlaybackAllowedReq(ctx, r, user); ge != nil {
 		writeS7Error(w, gateToS7(ge))
 		return
 	}
@@ -524,7 +524,7 @@ func (s *Server) handleItemFile(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	if ge := s.ensurePlaybackAllowed(ctx, user); ge != nil {
+	if ge := s.ensurePlaybackAllowedReq(ctx, r, user); ge != nil {
 		writeS7Error(w, gateToS7(ge))
 		return
 	}
@@ -542,7 +542,7 @@ func (s *Server) handleItemDownload(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	if ge := s.ensurePlaybackAllowed(ctx, user); ge != nil {
+	if ge := s.ensurePlaybackAllowedReq(ctx, r, user); ge != nil {
 		writeS7Error(w, gateToS7(ge))
 		return
 	}

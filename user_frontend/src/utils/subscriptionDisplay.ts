@@ -34,6 +34,28 @@ export function usdToCnyText(
  * - 月流量行：有子账号（sub_account_limit > 0）的套餐补 " · 共享"
  *   （家庭版，照友站「1.465 TB / 月 · 共享」形态）；缺失 "—" 时不补。
  */
+/**
+ * 套餐显示名随线路切换（2026-12-30 用户拍板）：同一订阅两条线路
+ * 都能用、套餐本体不变，但切到「国内直连」时再叫「Global 国际版」
+ * 自相矛盾——国内下改叫「移动直连版 / 移动家庭版」，国际线路下
+ * 保持原名。能力化口径：按线路大类映射、档位按子账号权益推导
+ * （sub_account_limit > 0 = 家庭档，与套餐卡徽标同一判据），
+ * 不硬编码套餐 ID；权益缺失时回退看原名是否含「家庭」；
+ * 未知线路大类一律原名，不虚构叫法。下单/计价仍用套餐本体，
+ * 本函数只管展示。
+ */
+export function planDisplayName(
+  name: string,
+  lineGroup: string | null | undefined,
+  subAccountLimit: number | string | null | undefined,
+): string {
+  if (lineGroup !== '国内直连') return name
+  const limit = subAccountLimit == null ? null : Number(subAccountLimit)
+  const family =
+    limit != null && Number.isFinite(limit) ? limit > 0 : name.includes('家庭')
+  return family ? '移动家庭版' : '移动直连版'
+}
+
 export function mobileSpecValue(
   label: string,
   cell: string,

@@ -971,6 +971,18 @@ func (s *Server) handleAuthenticateByName(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// 线路入口鉴权（2026-12-30 线路权益分开）：密码验过后、发令牌
+	// 前判入口大类与订阅大类，国际版连国内直连入口直接失效。
+	if ge := s.lineGateError(ctx, r, &readapi.User{ID: user.id, IsStaff: user.isStaff}); ge != nil {
+		if rerr := s.recordLoginEvent(ctx, &user.id, user.username, ip, agent, false,
+			"line_category_mismatch", ge.Detail); rerr != nil {
+			writeText(w, http.StatusInternalServerError, "Internal Server Error")
+			return
+		}
+		writeErrorMessage(w, http.StatusForbidden, "LineCategoryMismatch", ge.Detail)
+		return
+	}
+
 	issued, err := s.issueToken(ctx, user, r, ip)
 	if err != nil {
 		var blErr *playerBlacklistedError

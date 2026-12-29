@@ -1215,6 +1215,8 @@ export interface MySubscription {
   status: string
   auto_renew: boolean
   days_left: number
+  /** 订阅所选线路大类（国际线路/国内直连，存量回国际线路） */
+  line_category?: string
 }
 
 /** 订阅记录一行：订单行用下单时的 item_name 快照；发放行（兑换/授予）金额为 null */

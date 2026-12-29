@@ -392,6 +392,21 @@ func (s *Server) hEconPaymentPlans(w http.ResponseWriter, r *http.Request, _ map
 	dl, _ := s.downloadAllowed(ctx, s.pool, scopeVal)
 	out.Set("download_allowed", dl)
 	out.Set("plans", planObjs)
+	// 线路大类全量下发（订阅页分段真源）：只含启用线路的大类，
+	// 国内直连停用期间分段自动消失、不留残留入口；与账号卡按
+	// 权益过滤的线路清单是两回事（这里是可购买的大类目录）。
+	if cats, cerr := s.activeLineCategories(ctx); cerr == nil {
+		catObjs := []any{}
+		for _, c := range cats {
+			co := newPyObj()
+			co.Set("category", c[0])
+			co.Set("name", c[1])
+			mult, _ := s.linePriceMultiplier(ctx, c[0]).Float64()
+			co.Set("price_multiplier", mult)
+			catObjs = append(catObjs, co)
+		}
+		out.Set("line_categories", catObjs)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -721,7 +736,7 @@ func (s *Server) switchCredit(ctx context.Context, userID int64, plan *planRow) 
 // priceSubscriptionPurchase 对齐 economy._price_subscription_purchase
 // 的试算子集（quote 端点消费的字段）。错误以 *httpError 带出。
 func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
-	plan *planRow, couponCode string, months int64) (map[string]any, *httpError) {
+	plan *planRow, couponCode string, months int64, lineCategory string) (map[string]any, *httpError) {
 	// normalize_months
 	normMonths := months
 	if normMonths <= 0 {
@@ -733,7 +748,7 @@ func (s *Server) priceSubscriptionPurchase(ctx context.Context, userID int64,
 	if normMonths > 12 {
 		normMonths = 12
 	}
-	monthly := planMonthlyPrice(plan)
+	monthly := s.applyLineMultiplier(ctx, planMonthlyPrice(plan), lineCategory)
 	var listPrice string
 	{
 		mr, _ := ratParse(monthly)
@@ -807,6 +822,7 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 		reqStrField("kind"),
 		intField("item_id", 0, false),
 		intField("months", 0, true),
+		defStrField("line_category", "", 0, 80),
 	})
 	months := intFieldVal(fields, "months", 0)
 	monthsErrSeen := false
@@ -907,7 +923,8 @@ func (s *Server) hEconCouponQuote(w http.ResponseWriter, r *http.Request, _ map[
 		plan, err := scanPlan(s.pool.QueryRow(ctx,
 			`SELECT `+planCols+` FROM subscription_plans WHERE id = $1`, itemID))
 		if err == nil && plan != nil {
-			price, herr := s.priceSubscriptionPurchase(ctx, u.ID, plan, code, months)
+			price, herr := s.priceSubscriptionPurchase(ctx, u.ID, plan, code, months,
+				strFieldVal(fields, "line_category"))
 			if herr != nil {
 				writeDetail(w, herr.Status, herr.Detail)
 				return

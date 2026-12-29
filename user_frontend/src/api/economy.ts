@@ -313,7 +313,7 @@ export const couponApi = {
   config: () =>
     api.get<never, { enabled: boolean }>('/api/user/economy/payment/coupon/config'),
   /** 试算：POST 以免优惠码进访问日志/浏览器历史；code 可空＝按自动权益口径试算 */
-  quote: (data: { code: string; kind: 'subscription'; item_id: number; months?: number }) =>
+  quote: (data: { code: string; kind: 'subscription'; item_id: number; months?: number; line_category?: string }) =>
     api.post<never, CouponQuote>('/api/user/economy/payment/coupon/quote', data),
 }
 
@@ -331,7 +331,7 @@ export const paymentApi = {
   methods: () => api.get<never, PaymentMethod[]>('/api/user/economy/payment/methods'),
   // realmId 传 0 = 拉全部服套餐（后端按 realm 分组下发 realm_name）；不传只回当前服
   plans: (realmId?: number) =>
-    api.get<never, { enabled: boolean; wallet_purchase_enabled?: boolean; plans: SubscriptionPlan[]; device_limit?: number; download_allowed?: boolean; promo?: PromoInfo }>(
+    api.get<never, { enabled: boolean; wallet_purchase_enabled?: boolean; plans: SubscriptionPlan[]; device_limit?: number; download_allowed?: boolean; promo?: PromoInfo; line_categories?: { category: string; name: string; price_multiplier?: number }[] }>(
       '/api/user/economy/payment/plans',
       realmId != null ? { params: { realm_id: realmId } } : undefined,
     ),

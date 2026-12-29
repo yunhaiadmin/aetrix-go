@@ -173,7 +173,7 @@ async function loadLines() {
           seen.add(url)
           if (l.quota_exhausted) continue
           const group = (l.category || '').trim() || r.name
-          rows.push(makeOption(group ? `${group} · ${l.name}` : l.name, url))
+          rows.push(makeOption(group ? `${group}${group === '国内直连' ? '（仅中国移动网络可用）' : ''} · ${l.name}` : l.name, url))
         }
         continue
       }

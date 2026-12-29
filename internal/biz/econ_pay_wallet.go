@@ -1147,6 +1147,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		{Name: "plan_id", Kind: KindInt},
 		intField("months", 0, true),
 		defStrField("coupon_code", "", 0, 64),
+		defStrField("line_category", "", 0, 80),
 		strField("idempotency_key", 1, 60),
 	})
 	if !ok {
@@ -1175,6 +1176,14 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	couponCode, _ := fields["coupon_code"].(string)
 	idemRaw, _ := fields["idempotency_key"].(string)
+	// 线路权益分开：下单所选大类（没带则继承现行订阅/缺省国际）。
+	_ = s.ensureLineCategoryColumns(ctx)
+	lineCategory, lineErr := s.resolvePurchaseLineCategory(ctx, u.ID,
+		fields["line_category"].(string))
+	if lineErr != "" {
+		writeDetail(w, http.StatusBadRequest, lineErr)
+		return
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -1216,7 +1225,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		writeDetail(w, http.StatusNotFound, "套餐不存在")
 		return
 	}
-	price, perr := s.pricePurchaseFull(ctx, u.ID, plan, couponCode, months)
+	price, perr := s.pricePurchaseFull(ctx, u.ID, plan, couponCode, months, lineCategory)
 	if perr != nil {
 		writeDetail(w, perr.Status, perr.Detail)
 		return
@@ -1293,6 +1302,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		writeInternalError(w, "pay_subscription_insert_subscription_orders_failed")
 		return
 	}
+	s.setOrderLineCategory(ctx, tx, order.ID, lineCategory)
 	if price.Credit != nil {
 		tag, err := tx.Exec(ctx,
 			`UPDATE exchange_discount_credits SET status = 'used',
@@ -1365,6 +1375,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	out.Set("replayed", false)
 	out.Set("order_id", orderID)
 	out.Set("plan_name", plan.Name)
+	out.Set("line_category", lineCategory)
 	out.Set("paid_amount", decMoney2(price.PayableAmount))
 	out.Set("list_price", decMoney2(price.ListPrice))
 	out.Set("discount_amount", decMoney2(price.DiscountAmount))

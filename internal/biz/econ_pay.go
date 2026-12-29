@@ -162,7 +162,7 @@ type priceResult struct {
 // 两者共用 couponQuote / couponCompute / bestDiscountCredit /
 // switchCredit 原子件，不另起计价实现）。
 func (s *Server) pricePurchaseFull(ctx context.Context, userID int64,
-	plan *planRow, couponCode string, months int64) (*priceResult, *httpError) {
+	plan *planRow, couponCode string, months int64, lineCategory string) (*priceResult, *httpError) {
 	normMonths := months
 	if normMonths <= 0 {
 		normMonths = planBaseMonths(plan)
@@ -173,7 +173,7 @@ func (s *Server) pricePurchaseFull(ctx context.Context, userID int64,
 	if normMonths > 12 {
 		normMonths = 12
 	}
-	monthly := planMonthlyPrice(plan)
+	monthly := s.applyLineMultiplier(ctx, planMonthlyPrice(plan), lineCategory)
 	var listPrice string
 	{
 		mr, _ := ratParse(monthly)
@@ -399,6 +399,19 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 			return nil, err
 		}
 	}
+	// 线路大类：订单选择优先，没带继承现行订阅（换档关旧行也不丢），
+	// 都没有回套餐口径（存量=国际线路）。
+	fulfillCategory := s.orderLineCategory(ctx, tx, order.ID)
+	if fulfillCategory == "" && current != nil {
+		fulfillCategory = s.subLineCategory(ctx, tx, current.ID)
+	}
+	if fulfillCategory == "" {
+		if cat, cerr := s.categoryOfPlan(ctx, &plan.ID); cerr == nil {
+			fulfillCategory = singleLineCategory(cat)
+		} else {
+			fulfillCategory = defaultLineCategory
+		}
+	}
 	sub, err := s.grantSubscription(ctx, tx, order.UserID, plan, grantDays+promoBonus, plan.RealmID)
 	if err != nil {
 		s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
@@ -425,6 +438,7 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 			"stage", "link_subscription", "error", err)
 		return nil, err
 	}
+	s.setSubLineCategory(ctx, tx, sub.ID, fulfillCategory)
 	order.SubscriptionID = &sub.ID
 	dg := grantDays
 	order.DaysGranted = &dg
@@ -687,6 +701,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 		{Name: "item_id", Kind: KindInt, Optional: true},
 		defStrField("payment_method", "alipay", 0, -1),
 		defStrField("coupon_code", "", 0, -1),
+		defStrField("line_category", "", 0, 80),
 		intField("months", 0, true),
 	})
 	if !ok {
@@ -756,7 +771,14 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 		return
 	}
 	couponCode, _ := fields["coupon_code"].(string)
-	price, pherr := s.pricePurchaseFull(ctx, u.ID, plan, couponCode, months)
+	_ = s.ensureLineCategoryColumns(ctx)
+	lineCategory, lineErr := s.resolvePurchaseLineCategory(ctx, u.ID,
+		fields["line_category"].(string))
+	if lineErr != "" {
+		writeDetail(w, http.StatusBadRequest, lineErr)
+		return
+	}
+	price, pherr := s.pricePurchaseFull(ctx, u.ID, plan, couponCode, months, lineCategory)
 	if pherr != nil {
 		writeDetail(w, pherr.Status, pherr.Detail)
 		return
@@ -783,6 +805,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 		writeInternalError(w, "payment_create_order_insert_subscription_orders_failed")
 		return
 	}
+	s.setOrderLineCategory(ctx, tx, orderPK, lineCategory)
 	if price.Credit != nil {
 		tag, err := tx.Exec(ctx,
 			`UPDATE exchange_discount_credits SET status = 'used', used_order_id = $2
