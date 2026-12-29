@@ -15,10 +15,11 @@
     字节数之和（渲染阻塞）；
   - 最大单 chunk = dist/assets 下体积最大的单个 JS / CSS 文件（含懒加载块，
     防止把巨型单文件从首屏挪进懒路由就当优化——用户点进去还是要下）。
-    例外：经登记的「超大懒加载引擎块」（LAZY_CHUNK_BUDGETS，目前只有用户端
-    L1 无损 remux 的 media-remux-*.js = mediabunny，灰度开关关时零加载）
-    不进通用「最大单 JS」，另有独立基线与上限（2026-12-29 实测 828,470 B →
-    900,000 B）；首屏 JS/CSS 上限绝不放宽。
+    例外：经登记的「超大懒加载引擎块」（LAZY_CHUNK_BUDGETS，用户端 L1 无损
+    remux 的 media-remux-*.js = mediabunny，以及 Phase 2 按需音频 WASM 解码
+    扩展 media-audio-ac3-*.js / media-audio-dts-*.js / media-audio-truehd-*.js；
+    四者均为动态 import 分包，灰度开关关 / 普通 AAC/MP4 播放时零加载）不进
+    通用「最大单 JS」，各自另有独立基线与上限；首屏 JS/CSS 上限绝不放宽。
 
 阈值：以 2026-12-29 main `3c6bf4f7`（step158）本地真实构建产物体积为基线，
 预留约 10~15% 余量并取整到 5,000 B 档，正常迭代不误报，又能拦住量级回归
@@ -86,12 +87,20 @@ BUDGETS: dict[str, Budget] = {
     ),
 }
 
-# 超大懒加载引擎块单列预算：{前端: {文件名前缀: (基线字节, 上限字节)}}。
+# 超大懒加载引擎块单列预算：{前端: {文件名前缀: (显示标签, 基线字节, 上限字节)}}。
 # media-remux-*.js = mediabunny（MPL-2.0）独立懒加载分包：vite.config.ts 的
 # media-remux 手动分包 + mseRemuxPlayer 的严格动态 import，开关关时零加载。
-LAZY_CHUNK_BUDGETS: dict[str, dict[str, tuple[int, int]]] = {
+# media-audio-ac3/dts/truehd-*.js = Phase 2 官方音频 WASM 解码扩展（均 MPL-2.0：
+# @mediabunny/ac3|dts|truehd）各自独立懒加载分包：只在 L1 remux 选中该片且碰到
+# 浏览器 MSE 解不了的对应音轨（ac3/eac3、dts、truehd）时才由 audioWasmDecoders
+# 动态 import，普通 AAC/MP4 与开关关时零加载。基线为 2026-12-29 本地真实构建
+# 实测字节数，上限按 ~+10% 取整到 5,000 B 档，只防异常膨胀、绝不放宽首屏。
+LAZY_CHUNK_BUDGETS: dict[str, dict[str, tuple[str, int, int]]] = {
     "user_frontend": {
-        "media-remux-": (828_470, 900_000),
+        "media-remux-": ("懒加载remux", 828_470, 900_000),
+        "media-audio-ac3-": ("懒加载ac3", 1_178_345, 1_300_000),
+        "media-audio-dts-": ("懒加载dts", 1_655_952, 1_825_000),
+        "media-audio-truehd-": ("懒加载truehd", 735_790, 810_000),
     },
 }
 
@@ -204,12 +213,12 @@ def check_frontend(name: str, budget: Budget) -> None:
 
     # 超大懒加载引擎块的独立预算（不进上面的通用最大单 JS；缺文件时不报错，
     # 方便未来下线 mediabunny 后自然移除这条登记）。
-    for prefix, (baseline, limit) in exempt_prefixes.items():
+    for prefix, (label, baseline, limit) in exempt_prefixes.items():
         matches = [p for p in all_js if p.name.startswith(prefix)]
         if not matches:
             continue
         for p in matches:
-            report("懒加载remux", p.stat().st_size, limit, baseline, f"  ← {p.name}")
+            report(label, p.stat().st_size, limit, baseline, f"  ← {p.name}")
 
 
 def main() -> int:

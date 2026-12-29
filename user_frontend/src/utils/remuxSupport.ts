@@ -1,14 +1,20 @@
 /**
- * L1 无损 remux（MSE）能力判定与灰度开关（Phase 1）。
+ * L1 remux（MSE）能力判定与灰度开关（Phase 1 无损拷贝 + Phase 2 按需音频 WASM 转码）。
  *
  * 设计口径（评估报告 §5「三层自动路由」）：
  *   - 决策是纯函数，只依赖源元数据 + MSE isTypeSupported 探测结果，node 可直接单测；
- *   - 只做「浏览器原生可解」的编码拷贝：容器 MKV/TS + 视频 H.264 / 浏览器 MSE 可解 HEVC
- *     + 音频 AAC /（平台 MSE 支持时的）AC-3、E-AC-3、MP3；
- *   - Phase 2 才接音频 WASM 扩展的 Chrome AC-3/EAC-3/DTS/TrueHD/FLAC/Opus 一律放行
- *     回落现有 libmedia 软解，避免无声；尤其不盲信 Safari 上
- *     AudioDecoder.isConfigSupported('flac') 的误报 true —— 本文件根本不问 AudioDecoder，
- *     只用 MSE isTypeSupported + 真解安全白名单。
+ *   - 视频：容器 MKV/TS + 视频 H.264 / 浏览器 MSE 可解 HEVC，只做无损拷贝；
+ *   - 音频分两种方案（Phase 1 + Phase 2）：
+ *       * copy：平台 MSE 原生可解（AAC / MP3 / Safari 的 AC-3、E-AC-3）→ 原样拷贝进 fMP4；
+ *       * transcode：平台解不了、但属于官方 WASM 解码扩展覆盖的编码
+ *         （AC-3/E-AC-3 → @mediabunny/ac3，DTS → @mediabunny/dts，TrueHD → @mediabunny/truehd，
+ *         均 MPL-2.0）→ 仅在 L1 选中该片且碰到该音轨时按需动态加载扩展，解码为 PCM 后
+ *         下混/重采样并转码成 AAC（次选 MP4 内 Opus）进 fMP4；
+ *   - 其余音频（FLAC/Opus/MP2/PCM 等）仍放行回落现有 libmedia 软解，避免无声；尤其不盲信
+ *     Safari 上 AudioDecoder.isConfigSupported('flac') 的误报 true —— 本文件根本不问
+ *     AudioDecoder，只用 MSE isTypeSupported + 真解安全白名单；
+ *   - 转码需要 WebCodecs AudioEncoder（旧 Safari 没有）：没有 AudioEncoder 时直接判不可行，
+ *     交给现有回落路径，不在运行时白试一次。
  *   - 灰度开关 GET /api/site/web-remux（{"enabled": boolean}）：照 web-softdecode 的方式
  *     页面级缓存 + 5 秒超时，任何异常静默按 false；false 时调用方绝不加载 mediabunny。
  */
@@ -26,6 +32,8 @@ export interface RemuxCaps {
   mseApi: MseApiName
   /** 平台 isTypeSupported（异常一律 false） */
   isTypeSupported: (mime: string) => boolean
+  /** 是否有 WebCodecs AudioEncoder（Phase 2 音频转码需要；旧 Safari 无，undefined 视为未知/可用） */
+  hasAudioEncoder?: boolean
 }
 
 interface MseCtorLike {
@@ -35,6 +43,7 @@ interface MseCtorLike {
 export interface MseEnvLike {
   ManagedMediaSource?: MseCtorLike
   MediaSource?: MseCtorLike
+  AudioEncoder?: unknown
 }
 
 /** 探测当前环境可用的 MSE 接口与 isTypeSupported；env 仅供单测注入。 */
@@ -54,8 +63,11 @@ export function detectRemuxCaps(env?: MseEnvLike): RemuxCaps {
     : hasChecker(w.MediaSource)
       ? w.MediaSource
       : null
+  const enc = (env as MseEnvLike | undefined)?.AudioEncoder ??
+    (w as MseEnvLike).AudioEncoder
+  const hasAudioEncoder = typeof enc === 'function'
   if (!checker) {
-    return { mseApi, isTypeSupported: () => false }
+    return { mseApi, isTypeSupported: () => false, hasAudioEncoder }
   }
   const isTypeSupported = (mime: string): boolean => {
     try {
@@ -64,7 +76,7 @@ export function detectRemuxCaps(env?: MseEnvLike): RemuxCaps {
       return false
     }
   }
-  return { mseApi, isTypeSupported }
+  return { mseApi, isTypeSupported, hasAudioEncoder }
 }
 
 /** 允许进 L1 无损 remux 的容器（mediabunny 可读、封装成 fMP4 后浏览器可播）。 */
@@ -74,12 +86,43 @@ export const REMUX_CONTAINERS = new Set(['mkv', 'ts', 'm2ts'])
 export const REMUX_VIDEO_CODECS = new Set(['h264', 'hevc'])
 
 /**
- * L1 可拷贝的音频编码（白名单，不看 AudioDecoder）：
+ * L1 可原生拷贝的音频编码（白名单，不看 AudioDecoder）：
  *   - aac/mp3：MP4 族常见，仍需平台 MSE 明确答复支持；
- *   - ac3/eac3：仅平台 MSE 支持时（Safari），Chrome 不支持则回落 libmedia；
- *   - FLAC/Opus/DTS/TrueHD 等：留给 Phase 2 / 现行 libmedia，这里一律 false。
+ *   - ac3/eac3：仅平台 MSE 支持时（Safari）原样拷贝；Chrome 等不支持时改走
+ *     Phase 2 的 @mediabunny/ac3 转码方案（见 audioRemuxMode）；
+ *   - FLAC/Opus/DTS/TrueHD 等不在拷贝白名单里。
  */
 export const REMUX_AUDIO_COPY_CODECS = new Set(['aac', 'mp3', 'ac3', 'eac3'])
+
+/**
+ * Phase 2 按需音频 WASM 解码扩展映射（编码 → 需要动态 import 的官方扩展包）：
+ *   - ac3/eac3 → @mediabunny/ac3；dts → @mediabunny/dts；truehd → @mediabunny/truehd。
+ * 三个包均为 MPL-2.0，包内 FFmpeg WASM 为 LGPL-2.1+。
+ */
+export type RemuxAudioExtension = 'ac3' | 'dts' | 'truehd'
+export const REMUX_AUDIO_WASM_EXTENSIONS: Record<string, RemuxAudioExtension> = {
+  ac3: 'ac3',
+  eac3: 'ac3',
+  dts: 'dts',
+  truehd: 'truehd',
+}
+
+/** 归一化音频编码（ac3/eac3/dca/dtshd…）→ 需要的官方扩展；其余返回 ''。 */
+export function remuxAudioWasmExtension(codec: string): RemuxAudioExtension | '' {
+  return REMUX_AUDIO_WASM_EXTENSIONS[normalizeAudioCodec(codec)] ?? ''
+}
+
+/**
+ * 音频转码目标候选（按优先级，均为 MP4 容器可封装、MSE 可解码的音频）：
+ *   - AAC-LC (`mp4a.40.2`)：Chrome/Edge/Safari 26+ 均支持编码与 MSE 播放，首选；
+ *   - Opus in MP4 (`opus`)：Chrome 桌面 Linux 等没有 AAC 编码器的环境仍有 Opus 编码器。
+ */
+export const REMUX_TRANSCODE_AUDIO_TARGETS = [
+  { codec: 'aac', codecParam: 'mp4a.40.2', bitrate: 192_000 },
+  { codec: 'opus', codecParam: 'opus', bitrate: 128_000 },
+] as const
+
+export type RemuxAudioMode = 'copy' | 'transcode' | 'unsupported'
 
 export type RemuxReason =
   | ''
@@ -96,6 +139,10 @@ export interface RemuxCapability {
   reason: RemuxReason
   videoCodec: string
   audioCodec: string
+  /** 音频方案：copy=原样拷贝；transcode=按需加载 WASM 解码扩展后转码进 fMP4（无音轨记 copy） */
+  audioMode: 'copy' | 'transcode'
+  /** audioMode==='transcode' 时对应按需加载的官方扩展 */
+  audioExtension: RemuxAudioExtension | ''
 }
 
 /** 默认音频轨：DefaultAudioStreamIndex 命中优先，否则第一条音频轨（与 decodeSupport 探测口径一致）。 */
@@ -180,9 +227,36 @@ export function audioRemuxable(
 }
 
 /**
- * 当前源能否走 L1 无损 remux：容器 + 视频 + 默认音轨三项全部满足「浏览器原生可解」。
- * 任意一项不在安全面（含 Chrome 上的 AC-3/EAC-3、任何平台的 FLAC/DTS/TrueHD）都返回
- * capable=false，由调用方按原路由回落 libmedia/提示卡。
+ * 平台是否有任何一条可行的音频转码出口（同步粗判，真正选 AAC 还是 Opus 在
+ * mseRemuxPlayer 里按 canEncodeAudio 运行时决定）：
+ *   - 需要 WebCodecs AudioEncoder（旧 Safari 18 及以下没有 → 直接不可行，交给 libmedia）；
+ *   - MSE 至少要能播 AAC (`mp4a.40.2`) 或 MP4 内 Opus (`opus`) 之一。
+ */
+export function hasTranscodableAudioTarget(caps: RemuxCaps): boolean {
+  if (caps.hasAudioEncoder === false) return false
+  return REMUX_TRANSCODE_AUDIO_TARGETS.some((t) =>
+    caps.isTypeSupported(`audio/mp4; codecs="${t.codecParam}"`),
+  )
+}
+
+/** 默认音轨的 L1 方案：原生可拷贝 → copy；官方扩展覆盖且平台能转码 → transcode；其余 unsupported。 */
+export function audioRemuxMode(
+  as: DecodeStreamLike | undefined | null,
+  caps: RemuxCaps,
+): RemuxAudioMode {
+  if (!as) return 'copy'
+  const ac = normalizeAudioCodec(as.Codec)
+  if (!ac) return 'unsupported'
+  if (audioRemuxable(as, caps)) return 'copy'
+  if (REMUX_AUDIO_WASM_EXTENSIONS[ac] && hasTranscodableAudioTarget(caps)) return 'transcode'
+  return 'unsupported'
+}
+
+/**
+ * 当前源能否走 L1 remux：容器 + 视频（硬件解码面）+ 默认音轨（原生拷贝或 Phase 2
+ * WASM 解码转码）三项全部可行。FLAC/Opus/MP2/PCM 等未接扩展的音频、或平台没有
+ * 可用转码出口（无 AudioEncoder / MSE 不认 AAC、Opus）返回 capable=false，由调用方
+ * 按原路由回落 libmedia/提示卡。
  */
 export function canRemuxLossless(
   source: DecodeSourceLike,
@@ -194,10 +268,20 @@ export function canRemuxLossless(
   const as = defaultAudioStreamOf(streams, source.DefaultAudioStreamIndex)
   const videoCodec = normalizeVideoCodec(vs?.Codec)
   const audioCodec = as ? normalizeAudioCodec(as?.Codec) : ''
+  const audioMode: RemuxAudioMode = as ? audioRemuxMode(as, caps) : 'copy'
+  const audioExtension =
+    audioMode === 'transcode' ? REMUX_AUDIO_WASM_EXTENSIONS[audioCodec] ?? '' : ''
   const result = (
     capable: boolean,
     reason: RemuxReason,
-  ): RemuxCapability => ({ capable, reason, videoCodec, audioCodec })
+  ): RemuxCapability => ({
+    capable,
+    reason,
+    videoCodec,
+    audioCodec,
+    audioMode: capable ? (audioMode === 'transcode' ? 'transcode' : 'copy') : 'copy',
+    audioExtension: capable ? audioExtension : '',
+  })
 
   if (!caps.mseApi) return result(false, 'no-mse-api')
   if (!REMUX_CONTAINERS.has(container)) return result(false, 'container')
@@ -205,8 +289,14 @@ export function canRemuxLossless(
   if (!vs) return result(false, 'no-video')
   if (!REMUX_VIDEO_CODECS.has(videoCodec)) return result(false, 'video-codec')
   if (!videoRemuxable(vs, caps)) return result(false, 'video-unsupported')
-  if (as && !audioRemuxable(as, caps)) return result(false, 'audio-unsupported')
+  if (as && audioMode === 'unsupported') return result(false, 'audio-unsupported')
   return result(true, '')
+}
+
+/** 拼 MSE SourceBuffer 的 mime：video/mp4; codecs="v, a"（无音轨时只列视频）。 */
+export function buildRemuxMime(videoCodecString: string, audioCodecString?: string | null): string {
+  const codecs = audioCodecString ? `${videoCodecString}, ${audioCodecString}` : videoCodecString
+  return `video/mp4; codecs="${codecs}"`
 }
 
 /**

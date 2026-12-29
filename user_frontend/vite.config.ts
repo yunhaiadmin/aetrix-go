@@ -80,6 +80,15 @@ export default defineConfig({
       output: {
         // 手动分包策略
         manualChunks: (id) => {
+          // Vite 动态 import 预加载助手（虚拟模块）：所有懒加载 chunk 共享的小运行时。
+          // 不显式收口时 Rollup 会把它塞进第一个手动分包（media-audio-ac3），入口与
+          // WebPlayerView 就变成静态依赖 1.1MB 的音频扩展，首屏被拖下来（预算守卫实测
+          // 2026-12-29：index.html modulepreload 出现 media-remux / media-audio-ac3）。
+          // 归到已在首屏的 vue-vendor 里：入口与各扩展静态依赖的仍是首屏块，媒体块
+          // 保持纯动态加载，首屏 JS 仅多 16 B 的模块包装开销（204,669 → 204,685）。
+          if (id.includes('vite/preload-helper')) {
+            return 'vue-vendor'
+          }
           // node_modules 包
           if (id.includes('node_modules')) {
             // Vue 核心
@@ -99,6 +108,19 @@ export default defineConfig({
             // vendor / 首屏 chunk（灰度开关关时零加载）。
             if (id.includes('node_modules/mediabunny/')) {
               return 'media-remux'
+            }
+            // Phase 2 按需音频 WASM 解码扩展（均 MPL-2.0，各自独立懒加载分包，
+            // 只经 audioWasmDecoders 的动态 import() 加载；普通 AAC/MP4 与开关关时零加载）。
+            // 必须排在通用 vendor 之前，且不能并进 media-remux（否则首进 L1 就会
+            // 把三个音频扩展一起拉下来）。
+            if (id.includes('node_modules/@mediabunny/ac3/')) {
+              return 'media-audio-ac3'
+            }
+            if (id.includes('node_modules/@mediabunny/dts/')) {
+              return 'media-audio-dts'
+            }
+            if (id.includes('node_modules/@mediabunny/truehd/')) {
+              return 'media-audio-truehd'
             }
             // 其他第三方包
             return 'vendor'
