@@ -11,6 +11,9 @@ import { isPanelV4Enabled } from '@/composables/usePanelApi'
 // 路由错误、vite 预加载事件（main.ts）、视图内异步组件（RootView）三处共用。
 import { handleChunkLoadError, resetChunkRecoveryState } from '@/utils/chunkRecovery'
 import { installRoutePending } from '@/utils/routePending'
+// 片库访问态（账号卡 view_permission.granted）：空闲预取只对已开通用户跑
+// （stores/user 与 App.vue 早已静态引入本模块，不新增首屏依赖）
+import { getEmbyAccessState } from '@/api/emby'
 
 const panelV4 = isPanelV4Enabled()
 
@@ -599,12 +602,115 @@ router.afterEach((_to, _from, failure) => {
   }
 })
 
-// 关键路由预取：用户登录后大概率会去我的（/game/account），空闲时预加载对应 chunk
-//（2026-10-13 旧页面清理：ProfileView 已删；2026-11-06 个人中心重做：/game/account 改指 PersonalCenterView）
-if (typeof requestIdleCallback !== 'undefined') {
-  requestIdleCallback(() => {
-    import('@/views/game/PersonalCenterView.vue')
-  }, { timeout: 3000 })
+/* ===== 路由空闲预取（2026-12-29 App 质感线 A）=====
+   iPhone 实机教训：此前只在 requestIdleCallback 里预取 PersonalCenterView，
+   iOS Safari 不支持该 API，导致 iPhone 上这段预取从未跑过。
+   现改为 setTimeout 为主（首次路由就绪、首屏画完后 1.8s，落在 1.5–2.5s 区间），
+   requestIdleCallback 仅在支持的浏览器里当可选加速（先到先跑）；两者共用
+   idlePrefetchFinished 闩锁，全程只触发一轮。
+   执行时再判条件，不满足就静默跳过：
+   - 已登录（userStore.isLoggedIn 或 localStorage.access_token）；
+   - 有片库访问权（getEmbyAccessState() === 'granted'；访问态 unknown 时最多再等 3 拍）；
+   - 非省流量（connection.saveData）且非 2g/3g/slow-2g（connection.effectiveType）。
+   预热的 6 个视图本来就是路由懒加载分包，这里只走运行时 import()，不新增静态依赖，
+   首屏预算零增长；加载失败静默（chunkRecovery 只管真实导航的失败恢复）。 */
+const IDLE_PREFETCH_DELAY_MS = 1800
+const IDLE_PREFETCH_RETRY_MS = 1200
+const IDLE_PREFETCH_MAX_RETRIES = 3
+const IDLE_PREFETCH_SLOW_NETS = ['slow-2g', '2g', '3g']
+const IDLE_PREFETCH_ROUTES = [
+  () => import('@/views/panel/MediaDetailView.vue'),
+  () => import('@/views/panel/LibraryBrowseView.vue'),
+  () => import('@/views/panel/SearchView.vue'),
+  () => import('@/views/panel/ChaseCalendarView.vue'),
+  () => import('@/views/panel/FavoritesView.vue'),
+  () => import('@/views/game/PersonalCenterView.vue'),
+]
+
+type NetworkConnectionLike = { saveData?: boolean; effectiveType?: string }
+
+let idlePrefetchFinished = false
+let idlePrefetchTimer: number | undefined
+let idlePrefetchRetries = 0
+
+function isSlowOrSaveDataNetwork(): boolean {
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { connection?: NetworkConnectionLike })
+      : null
+  const conn = nav?.connection
+  if (!conn) return false
+  if (conn.saveData) return true
+  return !!conn.effectiveType && IDLE_PREFETCH_SLOW_NETS.includes(conn.effectiveType)
 }
+
+function runIdlePrefetch(): void {
+  if (idlePrefetchFinished) return
+  let loggedIn = false
+  try {
+    loggedIn = useUserStore().isLoggedIn || !!localStorage.getItem('access_token')
+  } catch {
+    loggedIn = false
+  }
+  // 未登录不占闩锁：本次 SPA 会话里登录后，下一次导航落定会重新排期
+  if (!loggedIn) return
+  if (isSlowOrSaveDataNetwork()) {
+    idlePrefetchFinished = true
+    return
+  }
+  const access = getEmbyAccessState()
+  if (access === 'denied') {
+    idlePrefetchFinished = true
+    return
+  }
+  if (access !== 'granted') {
+    if (idlePrefetchRetries < IDLE_PREFETCH_MAX_RETRIES) {
+      idlePrefetchRetries += 1
+      idlePrefetchTimer = window.setTimeout(() => {
+        idlePrefetchTimer = undefined
+        runIdlePrefetch()
+      }, IDLE_PREFETCH_RETRY_MS)
+    } else {
+      idlePrefetchFinished = true
+    }
+    return
+  }
+  idlePrefetchFinished = true
+  for (const load of IDLE_PREFETCH_ROUTES) {
+    void load().catch(() => {})
+  }
+}
+
+function scheduleIdlePrefetch(): void {
+  if (idlePrefetchFinished || idlePrefetchTimer !== undefined) return
+  idlePrefetchTimer = window.setTimeout(() => {
+    idlePrefetchTimer = undefined
+    runIdlePrefetch()
+  }, IDLE_PREFETCH_DELAY_MS)
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+    }
+  ).requestIdleCallback
+  if (typeof ric === 'function') {
+    ric(() => {
+      if (idlePrefetchTimer !== undefined) {
+        window.clearTimeout(idlePrefetchTimer)
+        idlePrefetchTimer = undefined
+      }
+      runIdlePrefetch()
+    }, { timeout: 3000 })
+  }
+}
+
+if (typeof window !== 'undefined') {
+  void router.isReady().then(() => {
+    scheduleIdlePrefetch()
+  })
+}
+// 停在第 1 页未登录、之后在 SPA 内登录成功 / 进到片库面时补排一次
+router.afterEach((_to, _from, failure) => {
+  if (!failure) scheduleIdlePrefetch()
+})
 
 export default router
