@@ -57,8 +57,9 @@ const activeTo = computed(() => (route.path === '/game/account' ? '/game/account
     display: flex;
     justify-content: center;
     position: fixed;
-    left: 12px;
-    right: 12px;
+    /* 横屏刘海侧安全区（竖屏恒为 0，无副作用） */
+    left: calc(12px + env(safe-area-inset-left, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px));
     bottom: calc(env(safe-area-inset-bottom) + 10px);
     z-index: 65;
     pointer-events: none;

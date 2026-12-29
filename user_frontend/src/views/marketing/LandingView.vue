@@ -972,6 +972,8 @@ const year = new Date().getFullYear()
   left: 0;
   right: 0;
   z-index: 50;
+  /* standalone 下胶囊导航整体让位状态栏（普通 Safari env 为 0） */
+  padding-top: env(safe-area-inset-top, 0px);
 }
 /* ---------- 首屏透明顶栏（2026-12-14 学习规格） ----------
    scrollY === 0 时整条胶囊完全透明：无底色、无描边、无毛玻璃——背景光束从
@@ -2423,9 +2425,9 @@ const year = new Date().getFullYear()
   .landing-nav { display: none; }
   .m-nav {
     position: fixed;
-    top: 16px;
-    left: 12px;
-    right: 12px;
+    top: calc(16px + env(safe-area-inset-top, 0px));
+    left: calc(12px + env(safe-area-inset-left, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px));
     z-index: 70;
     display: flex;
     align-items: center;

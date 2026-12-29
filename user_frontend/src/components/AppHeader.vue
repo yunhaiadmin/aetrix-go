@@ -442,7 +442,8 @@ onBeforeUnmount(() => {
   z-index: 1;
   max-width: 1080px;
   margin: 0 auto;
-  padding: 0 1.25rem;
+  /* 横屏刘海侧安全区（竖屏左右恒为 0，无副作用） */
+  padding: 0 max(1.25rem, env(safe-area-inset-right, 0px)) 0 max(1.25rem, env(safe-area-inset-left, 0px));
   min-height: 62px;
   display: flex;
   align-items: center;
@@ -713,7 +714,7 @@ onBeforeUnmount(() => {
   .header-container {
     flex-wrap: wrap;
     min-height: 0;
-    padding: 0.5625rem 1rem 0;
+    padding: 0.5625rem max(1rem, env(safe-area-inset-right, 0px)) 0 max(1rem, env(safe-area-inset-left, 0px));
     gap: 0.5rem;
   }
 

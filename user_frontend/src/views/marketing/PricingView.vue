@@ -178,6 +178,8 @@ const year = new Date().getFullYear()
   left: 0;
   right: 0;
   z-index: 50;
+  /* standalone 下胶囊导航整体让位状态栏（普通 Safari env 为 0） */
+  padding-top: env(safe-area-inset-top, 0px);
 }
 .eyebrow {
   margin: 0 0 18px;

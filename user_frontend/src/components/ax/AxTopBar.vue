@@ -97,7 +97,8 @@ const themeLabel = computed(() => {
   justify-content: space-between;
   gap: 12px;
   height: calc(var(--utb-h) + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 16px 0;
+  /* 顶部刘海 ＋ 横屏两侧刘海都有让位（竖屏左右恒为 0） */
+  padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
   box-sizing: border-box;
   /* 玻璃底：半透（底色取自本面页底、同色无缝，见 ax-topbar.css 口径注）
      + blur/saturate + 顶部内高光。2026-11-15 颜色对齐单：去掉外柔影——

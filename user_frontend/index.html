@@ -15,10 +15,23 @@
     <meta name="description" content="Aetrix —— 自建影音媒体服务平台：在线播放、多服订阅与客户端接入。">
     <link rel="icon" href="/favicon.ico">
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-    <link rel="manifest" href="/manifest.webmanifest">
-    <!-- 保存到桌面（PWA / iOS 主屏幕）：图标与独立窗口形态 -->
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+    <!-- PWA 清单：/manifest.json 与 /manifest.webmanifest 内容逐字节一致。
+         这里指向 .json 是因为生产 nginx 未给 .webmanifest 登记 MIME（实发
+         application/octet-stream + nosniff），而 .json 走 nginx 自带 mime.types
+         的 application/json，Chrome/Safari 都按清单解析；等 nginx 补上
+         application/manifest+json 后可切回规范扩展名。 -->
+    <link rel="manifest" href="/manifest.json">
+    <!-- 保存到桌面（PWA / iOS 主屏幕）：图标与独立窗口形态。
+         iOS 固定探测站点根目录的 /apple-touch-icon*.png（含 -precomposed 与分尺寸），
+         全部文件放在 public/ 根，由 dist 直接静态提供（dev/preview 同样生效）。 -->
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-180x180.png">
+    <link rel="apple-touch-icon" sizes="167x167" href="/apple-touch-icon-167x167.png">
+    <link rel="apple-touch-icon" sizes="152x152" href="/apple-touch-icon-152x152.png">
+    <link rel="apple-touch-icon" sizes="120x120" href="/apple-touch-icon-120x120.png">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <meta name="apple-mobile-web-app-capable" content="yes">
+    <!-- Chrome 130+ 认标准名并警告 apple- 前缀已弃用，两条并存兼容新旧内核 -->
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Aetrix">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <!-- 标题衬线字：perf 优化（2026-10-13）移除了 Google Fonts 外链。
