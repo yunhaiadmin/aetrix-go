@@ -16,6 +16,7 @@ import { RouterLink } from 'vue-router'
 import { Clapperboard } from 'lucide-vue-next'
 import { blurHashDataUrl } from '@/utils/blurhash'
 import { sameImageUrl } from '@/utils/imageUrl'
+import { detailPreviewIdOf, rememberDetailPreview } from '@/utils/detailPreview'
 import { useInView } from '@/composables/useInView'
 
 const props = withDefaults(
@@ -41,9 +42,6 @@ const props = withDefaults(
   { meta: '', rating: null, duration: '', isNew: false, image: '', imageSrcset: '', imageSizes: '', blurHash: null, size: 'row' },
 )
 
-/** 占位图 data URL（解码结果在 utils 层按哈希缓存） */
-const placeholder = computed(() => blurHashDataUrl(props.blurHash))
-
 /**
  * 真按需加载（2026-12-29）：海报框进入视口附近（useInView 提前量）才挂载
  * 图片 src，离屏只显示 blurhash / 底色占位、不发请求。
@@ -52,16 +50,65 @@ const placeholder = computed(() => blurHashDataUrl(props.blurHash))
 const posterEl = ref<HTMLElement | null>(null)
 const inView = useInView(posterEl)
 
+/** 占位图 data URL（解码结果在 utils 层按哈希缓存）。
+ * 线 C（2026-12-29）：仅当 inView 为真才解码 BlurHash——离屏卡片只留
+ * --ax-s-card-soft 底色，不建 <canvas>、不跑 toDataURL('image/png')。 */
+const placeholder = computed(() => (inView.value ? blurHashDataUrl(props.blurHash) : null))
+
 /** 图片加载失败（个别条目图 404 等）：撤下 img 换占位，不留浏览器裂图图标 */
 const broken = ref(false)
 /** 图片加载完成标记：未完成时 opacity 0，完成后淡入（批 B） */
 const loaded = ref(false)
+/** 进行中的 load→decode 令牌：换图/卸载/出错时 +1，作废旧图的 decode 回调 */
+let loadToken = 0
+const imgEl = ref<HTMLImageElement | null>(null)
+
+/** 真图 @load：先等浏览器 decode() 完成再淡入（线 C，2026-12-29）——
+ * 解码与淡入错开，避免在大图解码那一帧硬切出来。decode 不可用/失败
+ * 照常淡入；换图竞态（旧图 decode 回来不许点亮新图）用 token + sameImageUrl 守卫。 */
+async function onImgLoad() {
+  const token = ++loadToken
+  const url = props.image
+  const el = imgEl.value
+  if (el && typeof el.decode === 'function') {
+    try {
+      await el.decode()
+    } catch {
+      /* decode 不可用或解码失败：照常淡入 */
+    }
+  }
+  if (token !== loadToken) return
+  if (!sameImageUrl(props.image, url)) return
+  loaded.value = true
+}
+
+function onImgError() {
+  loadToken += 1
+  loaded.value = false
+  broken.value = true
+}
+
+/** 点海报进详情：顺手把卡片已有字段记入内存预览（「秒进」线 C）——
+ * 不改 to 类型、不动路由 state，只供 MediaDetailView 在真实数据到达前铺 hero。 */
+function onCardClick() {
+  const id = detailPreviewIdOf(props.to)
+  if (!id) return
+  rememberDetailPreview(id, {
+    title: props.title,
+    meta: props.meta,
+    rating: props.rating,
+    image: props.image,
+    blurHash: props.blurHash,
+  })
+}
+
 watch(
   () => props.image,
   (next, prev) => {
     // 2026-12-29：只是参数顺序 / 空白差异（规范化后同一张图）就不复位，
     // 否则响应式重算出等价 URL 会把已加载的图打回 blurhash 闪一下。
     if (sameImageUrl(next, prev)) return
+    loadToken += 1
     broken.value = false
     loaded.value = false
   },
@@ -69,11 +116,12 @@ watch(
 </script>
 
 <template>
-  <RouterLink class="sp-card" :class="`sp-card--${size}`" :to="to">
+  <RouterLink class="sp-card" :class="`sp-card--${size}`" :to="to" @click="onCardClick">
     <span ref="posterEl" class="sp-poster">
       <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" />
-      <!-- 真按需加载：inView 才挂 src；可见的前几张直接 eager 赋 src 优先抢带宽 -->
-      <img v-if="image && inView && !broken" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="eager" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="loaded = true" @error="broken = true" />
+      <!-- 真按需加载：inView 才挂 src；可见的前几张直接 eager 赋 src 优先抢带宽；
+           load → decode() 完成后再淡入（线 C） -->
+      <img v-if="image && inView && !broken" ref="imgEl" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="eager" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="onImgLoad" @error="onImgError" />
       <Clapperboard v-else-if="!image || broken" :size="30" :stroke-width="1.5" class="sp-fallback" aria-hidden="true" />
       <!-- 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
            字底距海报底边 8.7；仅移动端行卡显示（.sp-badge 桌面端 display:none） -->
@@ -112,6 +160,11 @@ watch(
 .sp-card--row {
   flex: 0 0 260px;
   width: 260px;
+  /* 横滑吸附闭环（线 C）：StreamRow 的 .sr-track 已有 scroll-snap-type: x proximity，
+     这里补卡片侧冒位。scroll-margin-inline-start 与 .sr-track 的左右内边距同式，
+     让卡片吸附在内容左缘（内边距）而不是贴到滚动口最左边把首张卡切进渐隐遮罩。 */
+  scroll-snap-align: start;
+  scroll-margin-inline-start: clamp(16px, 5vw, 96px);
 }
 .sp-card--grid {
   width: 100%;
@@ -207,6 +260,8 @@ watch(
     /* 友站行卡 160 宽（本站 152）；横向间距 12 走 StreamRow 的 track gap */
     flex-basis: 160px;
     width: 160px;
+    /* 手机 .sr-track 左右内边距 16，吸附位同步（见上） */
+    scroll-margin-inline-start: 16px;
     /* 白盒子 → 裸图（B）：行卡去白底、去边框、去圆角裁切 */
     background: transparent;
     border: 0;
