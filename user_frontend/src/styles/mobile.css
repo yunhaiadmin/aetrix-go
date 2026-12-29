@@ -2,12 +2,20 @@
 
 /* ==================== 全局按下态（Neo-Noir 2.0） ==================== */
 @media (hover: none) {
-  /* 所有可交互元素按下态 - 统一缩放比例 */
-  button:active,
-  a:active,
+  /* 所有可交互元素按下态 - 统一缩放比例。
+     2026-12-29 质感线 2 收窄（不要放宽）：
+     - 海报卡类（.sp-card / .sg__card / .sl-ccard / .md-cast__person / .fv-link）
+       按 2026-12-04 实测口径「卡片按压无缩放、无亮度变化，不许再加」；
+     - 已自带独立 scale 按压反馈的元素（StreamBottomNav 的 .sbn-tab / .sbn-search-btn、
+       v4 底栏 .v4-tabbar a、长按钮 .ax-hold、库设置页 .ls-move）不再叠加全局
+       transform: scale，避免双重缩小（.sbn-tab 原先叠成约 0.95）。
+     :where() 权重为 0，:not() 不抬高选择器权重，.btn:active 等既有规则优先级不变。
+     按压令牌统一走 ax（--ax-press-scale / --ax-press-dur / --ax-ease-spring）。 */
+  button:active:not(:where(.sbn-search-btn, .ls-move, .ax-hold)),
+  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .v4-tabbar a)),
   .btn:active {
-    transform: scale(var(--neo-scale-press, 0.98));
-    transition: transform var(--neo-duration-fast, 150ms) var(--neo-ease-default, cubic-bezier(0.4, 0, 0.2, 1));
+    transform: scale(var(--ax-press-scale));
+    transition: transform var(--ax-press-dur) var(--ax-ease-spring);
   }
 
   /* 禁用态不缩放 */
@@ -198,18 +206,16 @@
 
 /* ==================== 触摸反馈（Neo-Noir 2.0） ==================== */
 @media (hover: none) and (pointer: coarse) {
-  button,
-  a,
-  .card,
-  .clickable {
-    -webkit-tap-highlight-color: var(--au-primary-mid);
-  }
+  /* 点击高亮保持透明：index.css（body）与 aurora.css（html）已设 transparent。
+     2026-12-29 质感线 2 删除此处 button/a/.card 的 --au-primary-mid 覆盖——
+     它把 iOS 灰亮换成半透明品牌色，与「点击高亮交给自己的按下态」冲突，
+     安卓 Chrome 上每次点按钮闪一层色。 */
 
-  button:active,
-  a:active,
+  button:active:not(:where(.sbn-search-btn, .ls-move, .ax-hold)),
+  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .v4-tabbar a)),
   .card:active {
     opacity: 0.8;
-    transform: scale(var(--neo-scale-press, 0.98));
+    transform: scale(var(--ax-press-scale));
   }
 
   /* 移除悬停效果 */
@@ -223,13 +229,13 @@
   /* 按钮按下态 */
   .btn:active,
   .btn-primary:active {
-    transform: scale(var(--neo-scale-press, 0.98));
+    transform: scale(var(--ax-press-scale));
     opacity: 0.85;
-    transition: transform 0.1s ease, opacity 0.1s ease;
+    transition: transform var(--ax-press-dur) var(--ax-ease-spring), opacity var(--ax-press-dur) var(--ax-ease-spring);
   }
 
-  /* 链接按下态 */
-  a:active {
+  /* 链接按下态（同上排除禁缩放卡片与自带 scale 的底栏页签，别给它们再压暗） */
+  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .v4-tabbar a)) {
     opacity: 0.7;
   }
 
@@ -244,12 +250,8 @@
     background: rgba(255, 255, 255, 0.15);
   }
 
-  /* 输入框聚焦态 */
-  input:focus,
-  select:focus,
-  textarea:focus {
-    transform: scale(0.99);
-  }
+  /* 2026-12-29 质感线 2：删除 input/select/textarea:focus 的 transform: scale(0.99)
+     ——一聚焦整框抖一下，且与聚焦描边无关；聚焦态只留描边/光晕。 */
 }
 
 /* ==================== 安全区域适配（Neo-Noir 2.0 统一规范） ==================== */
@@ -304,7 +306,9 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
-    transform: none !important;
+    /* 2026-12-29 质感线 2：删掉原先的 transform: none !important——它会把全站
+       33 处靠 translateX(-50%) 居中的浮层（弹层/提示/底栏滑块等）拽偏。
+       index.css 已用 0.01ms 统一压时长与延迟，无须（也不能）清空 transform。 */
   }
 }
 

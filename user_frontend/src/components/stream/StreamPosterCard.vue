@@ -90,7 +90,10 @@ watch(
   border-radius: 0;
   overflow: visible;
   /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈（实测尺寸/
-     位置/亮度全不变），第二批的 0.97 :active scale 已撤，不许再加 */
+     位置/亮度全不变），第二批的 0.97 :active scale 已撤，不许再加。
+     2026-12-29 质感线 2：只补 -webkit-touch-callout: none 防长按弹 iOS
+     保存图片菜单（仍不禁选字、不加任何缩放/透明度按压反馈）。 */
+  -webkit-touch-callout: none;
 }
 .sp-card--row {
   flex: 0 0 260px;

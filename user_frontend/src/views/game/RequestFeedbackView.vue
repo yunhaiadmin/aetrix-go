@@ -1068,7 +1068,7 @@ onMounted(() => {
 }
 .rf-statchips {
   display: flex; gap: 4px; max-width: 100%;
-  overflow-x: auto; scrollbar-width: none;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
 }
 .rf-statchips::-webkit-scrollbar { display: none; }
 .rf-statchip {

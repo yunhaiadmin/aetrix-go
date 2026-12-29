@@ -1846,7 +1846,7 @@ onMounted(() => {
   font-size: var(--ax-fs-caption);
   color: var(--tm-text-2);
 }
-.tm-table-wrap { overflow-x: auto; }
+.tm-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
 .tm-table {
   width: 100%;
   min-width: 640px;
