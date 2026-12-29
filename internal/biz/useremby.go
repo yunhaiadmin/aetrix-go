@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/bizcfg"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
@@ -863,11 +864,17 @@ const defaultLineCategory = "国际线路"
 // categoryOfPlan 对齐 line_quota._category_of_plan：套餐不存在
 // 或未声明 → ""（对应 Python None）；声明为空 → 缺省大类。
 func (s *Server) categoryOfPlan(ctx context.Context, planID *int64) (string, error) {
+	return s.categoryOfPlanQ(ctx, s.pool, planID)
+}
+
+// categoryOfPlanQ 是 categoryOfPlan 的 Querier 版（可为事务，
+// 避免事务内另走连接池）。
+func (s *Server) categoryOfPlanQ(ctx context.Context, q bizcfg.Querier, planID *int64) (string, error) {
 	if planID == nil {
 		return "", nil
 	}
 	var entitlements *string
-	err := s.pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT entitlements FROM subscription_plans WHERE id = $1`, *planID).
 		Scan(&entitlements)
 	if err == pgx.ErrNoRows {

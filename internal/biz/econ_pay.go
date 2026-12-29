@@ -149,6 +149,8 @@ type priceResult struct {
 	PayableAmount        string // 券后价 − 抵扣（实付）
 	SwitchCredit         string
 	SwitchType           string
+	SwitchReason         string // new / renew / plan / line
+	LineSwitch           bool   // 同套餐仅换线路
 	Months               int64
 	MonthlyPrice         string
 	Days                 int64
@@ -224,12 +226,14 @@ func (s *Server) pricePurchaseFull(ctx context.Context, userID int64,
 			res.Credit = credit
 		}
 	}
-	creditText, switchType, err := s.switchCredit(ctx, userID, plan)
+	creditText, switchType, switchReason, lineSwitch, err := s.switchCredit(ctx, userID, plan, lineCategory)
 	if err != nil {
 		return nil, &httpError{Status: 500, Detail: "服务器内部错误"}
 	}
 	res.SwitchCredit = creditText
 	res.SwitchType = switchType
+	res.SwitchReason = switchReason
+	res.LineSwitch = lineSwitch
 	{
 		pr, _ := ratParse(res.PaidAmount)
 		cr, _ := ratParse(creditText)
@@ -389,16 +393,6 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 		}
 		promoBonus, promoSource = promoBonusDecision(promoCfgNow, now, grantDays, elig, used)
 	}
-	if current != nil && (current.PlanID == nil || *current.PlanID != plan.ID) {
-		if _, err := tx.Exec(ctx,
-			`UPDATE user_subscriptions SET end_date = $2, updated_at = $2 WHERE id = $1`,
-			current.ID, now); err != nil {
-			s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
-				"order_id", order.OrderID, "user_id", order.UserID,
-				"stage", "close_current_sub", "error", err)
-			return nil, err
-		}
-	}
 	// 线路大类：订单选择优先，没带继承现行订阅（换档关旧行也不丢），
 	// 都没有回套餐口径（存量=国际线路）。
 	fulfillCategory := s.orderLineCategory(ctx, tx, order.ID)
@@ -406,10 +400,31 @@ func (s *Server) fulfillOrder(ctx context.Context, tx pgx.Tx, order *subOrderRow
 		fulfillCategory = s.subLineCategory(ctx, tx, current.ID)
 	}
 	if fulfillCategory == "" {
-		if cat, cerr := s.categoryOfPlan(ctx, &plan.ID); cerr == nil {
+		if cat, cerr := s.categoryOfPlanQ(ctx, tx, &plan.ID); cerr == nil &&
+			strings.TrimSpace(cat) != "" {
 			fulfillCategory = singleLineCategory(cat)
 		} else {
 			fulfillCategory = defaultLineCategory
+		}
+	}
+	fulfillCategory = singleLineCategory(fulfillCategory)
+	// 当前订阅线路（存量空 line_category 按国际线路规范化），用于
+	// 判定是否「同套餐换线路」：线路权益分开后不能再顺延同一订阅
+	// 行并覆盖线路，需关旧行、新开目标线路订阅行。
+	currentCategory := ""
+	if current != nil {
+		currentCategory = s.subLineCategoryOrDefault(ctx, tx, current.ID, current.PlanID)
+	}
+	samePlan := current != nil && current.PlanID != nil && *current.PlanID == plan.ID
+	lineSwitch := current != nil && samePlan && currentCategory != fulfillCategory
+	if current != nil && (!samePlan || lineSwitch) {
+		if _, err := tx.Exec(ctx,
+			`UPDATE user_subscriptions SET end_date = $2, updated_at = $2 WHERE id = $1`,
+			current.ID, now); err != nil {
+			s.paymentLog(ctx, slog.LevelError, "订阅履约失败",
+				"order_id", order.OrderID, "user_id", order.UserID,
+				"stage", "close_current_sub", "error", err)
+			return nil, err
 		}
 	}
 	sub, err := s.grantSubscription(ctx, tx, order.UserID, plan, grantDays+promoBonus, plan.RealmID)
@@ -784,7 +799,11 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 		return
 	}
 	orderID := newOrderID()
-	itemName := "订阅购买 - " + plan.Name
+	// 落单展示名按线路大类：国内直连叫「移动直连版 / 移动家庭版」
+	// （与前端 planDisplayName 同口径），国际线路保持套餐原名。
+	displayName := planDisplayName(plan.Name, lineCategory, plan.Entitlements)
+	orderItemName := displayName
+	payItemName := "订阅购买 - " + displayName
 	now := shanghaiNowNaive()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -799,7 +818,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 		  discount_amount, payment_method, status, days_granted, created_at)
 		 VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric,
 		  $8, 'pending', $9, $10) RETURNING id`,
-		orderID, u.ID, plan.ID, plan.Name, price.PayableAmount,
+		orderID, u.ID, plan.ID, orderItemName, price.PayableAmount,
 		price.ListPrice, price.DiscountAmount, method, price.Days, now).Scan(&orderPK)
 	if err != nil {
 		writeInternalError(w, "payment_create_order_insert_subscription_orders_failed")
@@ -843,7 +862,7 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	payURL := buildPayURL(gateway, [][2]string{
 		{"pid", pid}, {"type", method}, {"out_trade_no", orderID},
 		{"notify_url", notifyURL}, {"return_url", returnURL},
-		{"name", itemName}, {"money", price.PayableAmount},
+		{"name", payItemName}, {"money", price.PayableAmount},
 	}, key)
 	if _, err := tx.Exec(ctx,
 		`UPDATE subscription_orders SET payment_url = $2 WHERE id = $1`,
@@ -865,6 +884,10 @@ func (s *Server) hPaymentCreateOrder(w http.ResponseWriter, r *http.Request, _ m
 	out.Set("member_discount_amount", decFloat(price.MemberDiscountAmount))
 	out.Set("coupon_code", price.CouponCode)
 	out.Set("exchange_discount_pct", exchangePctOf(price))
+	out.Set("line_category", lineCategory)
+	out.Set("switch_type", price.SwitchType)
+	out.Set("switch_reason", price.SwitchReason)
+	out.Set("line_switch", price.LineSwitch)
 	out.Set("pay_url", payURL)
 	out.Set("message", "订单已创建，正在跳转支付")
 	writeJSON(w, http.StatusOK, out)

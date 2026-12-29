@@ -784,6 +784,10 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 	// （end_date < now，窗口外补偿路径）履约从 now 起新开，天数
 	// 仍按旧到期日算、最多多给约 3 天（窗口宽），不另行处理。
 	days := monthsGrantDays(*sub.EndDate, months)
+	// 自动续费落单展示名随订阅线路大类（存量空 line_category 按
+	// 国际线路规范化）：国内直连叫「移动直连版 / 移动家庭版」。
+	lineCategory := s.subLineCategoryOrDefault(ctx, tx, sub.ID, sub.PlanID)
+	itemName := planDisplayName(plan.Name, lineCategory, plan.Entitlements)
 	balance, err := s.walletBalance(ctx, tx, user.ID)
 	if err != nil {
 		return s.renewSkipped(sub, renewReasonBalanceLookupFailed, true, err)
@@ -799,7 +803,7 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 			  created_at)
 			 VALUES ($1, $2, $3, $4, $5, $5, 0, 'auto_renew', 'closed',
 			  $6, $7)`,
-			orderID, user.ID, plan.ID, plan.Name, price, days, now)
+			orderID, user.ID, plan.ID, itemName, price, days, now)
 		if err != nil {
 			return s.renewSkipped(sub, renewReasonClosedOrderFailed, true, err)
 		}
@@ -838,14 +842,14 @@ func (s *Server) renewOne(ctx context.Context, sub *subRow, now time.Time) (stri
 		  created_at)
 		 VALUES ($1, $2, $3, $4, $5, $5, 0, 'auto_renew', 'pending',
 		  $6, $7) RETURNING id`,
-		orderID, user.ID, plan.ID, plan.Name, price, days, now).Scan(&newOrderID)
+		orderID, user.ID, plan.ID, itemName, price, days, now).Scan(&newOrderID)
 	if err != nil {
 		return s.renewSkipped(sub, renewReasonOrderInsertFailed, true, err)
 	}
 	daysPtr := days
 	order := &subOrderRow{
 		ID: newOrderID, OrderID: orderID, UserID: user.ID,
-		PlanID: plan.ID, ItemName: &plan.Name, Amount: price,
+		PlanID: plan.ID, ItemName: &itemName, Amount: price,
 		Status: "pending", DaysGranted: &daysPtr,
 	}
 	pending, err := s.fulfillOrder(ctx, tx, order)

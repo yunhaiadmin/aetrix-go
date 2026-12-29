@@ -1230,6 +1230,9 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		writeDetail(w, perr.Status, perr.Detail)
 		return
 	}
+	// 展示名按线路大类：国内直连落「移动直连版 / 移动家庭版」
+	// （与前端 planDisplayName 同口径），国际线路保持套餐原名。
+	displayName := planDisplayName(plan.Name, lineCategory, plan.Entitlements)
 	balanceText, err := s.walletBalance(ctx, tx, u.ID)
 	if err != nil {
 		writeInternalError(w, "pay_subscription_wallet_balance_failed")
@@ -1246,7 +1249,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	}
 	var debitEntry *walletLedgerRow
 	if paidRat != nil && paidRat.Sign() > 0 {
-		note := fmt.Sprintf("余额购买订阅「%s」", plan.Name)
+		note := fmt.Sprintf("余额购买订阅「%s」", displayName)
 		ref := orderID
 		entry, _, derr := s.walletDebitFull(ctx, tx, u.ID, price.PayableAmount,
 			"subscription_purchase", &ref, &note, nil, key, false)
@@ -1276,7 +1279,7 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 		debitEntry = entry
 	}
 	now := shanghaiNowNaive()
-	itemName := plan.Name
+	itemName := displayName
 	payMethod := "wallet"
 	order := &subOrderRow{
 		OrderID:        orderID,
@@ -1374,13 +1377,15 @@ func (s *Server) hPaySubscription(w http.ResponseWriter, r *http.Request, _ map[
 	out.Set("ok", true)
 	out.Set("replayed", false)
 	out.Set("order_id", orderID)
-	out.Set("plan_name", plan.Name)
+	out.Set("plan_name", itemName)
 	out.Set("line_category", lineCategory)
 	out.Set("paid_amount", decMoney2(price.PayableAmount))
 	out.Set("list_price", decMoney2(price.ListPrice))
 	out.Set("discount_amount", decMoney2(price.DiscountAmount))
 	out.Set("switch_credit", decMoney2(price.SwitchCredit))
 	out.Set("switch_type", price.SwitchType)
+	out.Set("switch_reason", price.SwitchReason)
+	out.Set("line_switch", price.LineSwitch)
 	out.Set("months", price.Months)
 	out.Set("balance_after", decMoney2(balanceAfter))
 	out.Set("subscription_id", intPtrOrNil(order.SubscriptionID))
