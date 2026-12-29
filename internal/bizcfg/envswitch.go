@@ -70,6 +70,7 @@ var PanelRemovedSwitches = map[string]string{
 	"wallet_refund_to_balance":          "WALLET_REFUND_TO_BALANCE",
 	"wallet_topup_rate_manual_override": "WALLET_TOPUP_RATE_MANUAL_OVERRIDE",
 	"web_softdecode_enabled":            "WEB_SOFTDECODE_ENABLED",
+	"web_remux_enabled":                 "WEB_REMUX_ENABLED",
 }
 
 // SwitchEnvValue 对齐 store.switch_env_value：键在表内且 env

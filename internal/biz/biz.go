@@ -716,6 +716,8 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"PUT"}, "/api/admin/privacy-policy/content", s.hAdminPrivacyPut)
 	r.Handle([]string{"GET"}, "/api/admin/softdecode/config", s.hAdminSoftdecodeGet)
 	r.Handle([]string{"PUT"}, "/api/admin/softdecode/config", s.hAdminSoftdecodePut)
+	r.Handle([]string{"GET"}, "/api/admin/remux/config", s.hAdminRemuxGet)
+	r.Handle([]string{"PUT"}, "/api/admin/remux/config", s.hAdminRemuxPut)
 	r.Handle([]string{"GET"}, "/api/homepage/sections/order", s.hHomepageOrderGet)
 	r.Handle([]string{"PUT"}, "/api/homepage/sections/order", s.hHomepageOrderPut)
 
@@ -843,6 +845,7 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/site/branding", s.hSiteBranding)
 	r.Handle([]string{"GET"}, "/api/site/plugins", s.hSitePlugins)
 	r.Handle([]string{"GET"}, "/api/site/web-softdecode", s.hSiteWebSoftdecode)
+	r.Handle([]string{"GET"}, "/api/site/web-remux", s.hSiteWebRemux)
 	r.Handle([]string{"GET"}, "/api/site/drawer", s.hSiteDrawer)
 	r.Handle([]string{"GET"}, "/api/site/privacy-policy", s.hSitePrivacyPolicy)
 	r.Handle([]string{"GET"}, "/api/site/landing", s.hSiteLanding)

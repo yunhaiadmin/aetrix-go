@@ -61,20 +61,29 @@ const (
 	defaultPrefetchConcurrency = 4
 	prefetchConcurrencyMin     = 1
 	prefetchConcurrencyMax     = 16
-	defaultWarmupBytes         = SegmentSize // PlaybackInfo 预热只拉最小一段（1MiB，省下载额度；env 可调大）
-	warmupBytesCeil            = 128 << 20
-	defaultStartupBytes        = 16 << 20 // 起播大窗 16MB（relay-startup-boost）
-	startupBytesCeil           = 128 << 20
-	defaultStartupWaitMS       = 4000 // 起播合并等待上限（relay-startup-boost）
-	startupWaitMSCeil          = 30000
-	prefetchMaxTasks           = 16
-	writeQueueSize             = 128
-	generationDictCeil         = 4096
-	generationIdleTTLSeconds   = 3600.0
-	evictTargetPercent         = 95
-	maxRedirects               = 5
-	pinCacheTTLSeconds         = 300.0
-	hotCacheMaxBytesConfigKey  = "relay_hot_cache_max_bytes"
+	// 预读收窄（Phase 0）：显式标记（?mse=1 / X-Aetrix-Client: web-player）
+	// 或开启小 Range 自动收窄时，把跨请求预读窗口/并发收窄到以下默认值。
+	// 128MB→16MB（8 倍）且并发 4→1，避免 remux 引擎的 6MB 级有界 Range
+	// 触发 128MB 后台预读放大；默认完全不改未标记请求的既有口径。
+	defaultPrefetchNarrowBytes        = 16 << 20
+	prefetchNarrowBytesCeil           = 256 << 20
+	defaultPrefetchNarrowConcurrency  = 1
+	defaultPrefetchSmallRangeMaxBytes = 8 << 20 // 有界小块 Range 判定上限 8MiB
+	prefetchSmallRangeMaxBytesCeil    = 256 << 20
+	defaultWarmupBytes                = SegmentSize // PlaybackInfo 预热只拉最小一段（1MiB，省下载额度；env 可调大）
+	warmupBytesCeil                   = 128 << 20
+	defaultStartupBytes               = 16 << 20 // 起播大窗 16MB（relay-startup-boost）
+	startupBytesCeil                  = 128 << 20
+	defaultStartupWaitMS              = 4000 // 起播合并等待上限（relay-startup-boost）
+	startupWaitMSCeil                 = 30000
+	prefetchMaxTasks                  = 16
+	writeQueueSize                    = 128
+	generationDictCeil                = 4096
+	generationIdleTTLSeconds          = 3600.0
+	evictTargetPercent                = 95
+	maxRedirects                      = 5
+	pinCacheTTLSeconds                = 300.0
+	hotCacheMaxBytesConfigKey         = "relay_hot_cache_max_bytes"
 	// 信号预存（预见层第三层）子额度：prefetch 类在盘总字节上限，
 	// 与总上限同款 SystemConfig 热读；默认同为 20GiB（即默认不额外
 	// 限制，收紧靠配置），0=停写预存。
@@ -105,6 +114,16 @@ type Config struct {
 	// relay-startup-boost 新增，Python 侧无对应键。
 	StartupBytes int64
 	StartupWait  time.Duration
+	// 预读收窄（Phase 0）：显式标记请求与有界小块 Range 的收窄策略。
+	// NarrowEnabled 是显式标记路径总开关（默认开；标记只来自 Phase 1
+	// remux 引擎，旧客户端不带，故默认开也零旧流量影响）；
+	// SmallRangeEnabled 是未标记小 Range 的自动识别开关（默认关，
+	// 避免误伤现有 libmedia 的 5MiB 顺序读与 Emby 客户端）。
+	PrefetchNarrowEnabled      bool
+	PrefetchSmallRangeEnabled  bool
+	PrefetchSmallRangeMaxBytes int64
+	PrefetchNarrowBytes        int64
+	PrefetchNarrowConcurrency  int
 
 	// 连接池（streaming.py 的 httpx Limits 口径，两池独立）
 	MountMaxConns   int
@@ -212,16 +231,21 @@ func LoadConfig(c *config.Config) Config {
 	}
 
 	return Config{
-		HotCacheEnabled:        envx.FlagStrict(c.Get("RELAY_HOT_CACHE_ENABLED", ""), true),
-		HotCacheDir:            c.Get("RELAY_HOT_CACHE_DIR", defaultHotCacheDir),
-		HotCacheMinFreeBytes:   uint64(envx.Int64(c.Get("RELAY_HOT_CACHE_MIN_FREE_BYTES", ""), defaultMinFreeBytes, 0, minFreeBytesCeil)),
-		HotCachePartialEnabled: envx.FlagStrict(c.Get("RELAY_HOT_CACHE_PARTIAL_ENABLED", ""), true),
-		PrefetchBytes:          alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_BYTES", ""), defaultPrefetchBytes, 0, prefetchBytesCeil)),
-		PrefetchFetchBytes:     alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_FETCH_BYTES", ""), defaultPrefetchFetchBytes, SegmentSize, prefetchFetchBytesCeil)),
-		PrefetchConcurrency:    envx.Int(c.Get("RELAY_HOT_CACHE_PREFETCH_CONCURRENCY", ""), defaultPrefetchConcurrency, prefetchConcurrencyMin, prefetchConcurrencyMax),
-		WarmupBytes:            alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_WARMUP_BYTES", ""), defaultWarmupBytes, 0, warmupBytesCeil)),
-		StartupBytes:           alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_STARTUP_BYTES", ""), defaultStartupBytes, 0, startupBytesCeil)),
-		StartupWait:            time.Duration(envx.Int(c.Get("RELAY_HOT_CACHE_STARTUP_WAIT_MS", ""), defaultStartupWaitMS, 0, startupWaitMSCeil)) * time.Millisecond,
+		HotCacheEnabled:            envx.FlagStrict(c.Get("RELAY_HOT_CACHE_ENABLED", ""), true),
+		HotCacheDir:                c.Get("RELAY_HOT_CACHE_DIR", defaultHotCacheDir),
+		HotCacheMinFreeBytes:       uint64(envx.Int64(c.Get("RELAY_HOT_CACHE_MIN_FREE_BYTES", ""), defaultMinFreeBytes, 0, minFreeBytesCeil)),
+		HotCachePartialEnabled:     envx.FlagStrict(c.Get("RELAY_HOT_CACHE_PARTIAL_ENABLED", ""), true),
+		PrefetchBytes:              alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_BYTES", ""), defaultPrefetchBytes, 0, prefetchBytesCeil)),
+		PrefetchFetchBytes:         alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_FETCH_BYTES", ""), defaultPrefetchFetchBytes, SegmentSize, prefetchFetchBytesCeil)),
+		PrefetchConcurrency:        envx.Int(c.Get("RELAY_HOT_CACHE_PREFETCH_CONCURRENCY", ""), defaultPrefetchConcurrency, prefetchConcurrencyMin, prefetchConcurrencyMax),
+		WarmupBytes:                alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_WARMUP_BYTES", ""), defaultWarmupBytes, 0, warmupBytesCeil)),
+		StartupBytes:               alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_STARTUP_BYTES", ""), defaultStartupBytes, 0, startupBytesCeil)),
+		StartupWait:                time.Duration(envx.Int(c.Get("RELAY_HOT_CACHE_STARTUP_WAIT_MS", ""), defaultStartupWaitMS, 0, startupWaitMSCeil)) * time.Millisecond,
+		PrefetchNarrowEnabled:      envx.FlagStrict(c.Get("RELAY_HOT_CACHE_PREFETCH_NARROW_ENABLED", ""), true),
+		PrefetchSmallRangeEnabled:  envx.FlagStrict(c.Get("RELAY_HOT_CACHE_PREFETCH_SMALL_RANGE_ENABLED", ""), false),
+		PrefetchSmallRangeMaxBytes: envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_SMALL_RANGE_MAX_BYTES", ""), defaultPrefetchSmallRangeMaxBytes, 0, prefetchSmallRangeMaxBytesCeil),
+		PrefetchNarrowBytes:        alignDown(envx.Int64(c.Get("RELAY_HOT_CACHE_PREFETCH_NARROW_BYTES", ""), defaultPrefetchNarrowBytes, 0, prefetchNarrowBytesCeil)),
+		PrefetchNarrowConcurrency:  envx.Int(c.Get("RELAY_HOT_CACHE_PREFETCH_NARROW_CONCURRENCY", ""), defaultPrefetchNarrowConcurrency, prefetchConcurrencyMin, prefetchConcurrencyMax),
 
 		MountMaxConns:   mountMax,
 		MountKeepalive:  mountKeep,

@@ -592,6 +592,11 @@ var Schemas = map[string]map[string]Spec{
 	"web_softdecode": {
 		"web_softdecode_enabled": BoolSpec(),
 	},
+	// Phase 0 网页 remux 播放器灰度开关（默认关，零行为变化；
+	// 管理端 /api/admin/remux/config 与公开读口 /api/site/web-remux）。
+	"web_remux": {
+		"web_remux_enabled": BoolSpec(),
+	},
 	"danmaku": {
 		"danmaku_enabled":              BoolSpec(),
 		"danmaku_blocked_words":        StrSpec(),

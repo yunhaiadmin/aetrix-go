@@ -362,6 +362,36 @@ Range）。上游 403/404/410 的连带动作见第 6 节。
   5 开流，与 relay-startup-boost 前后两轮一致（零回退）。生产
   口径预期再省约 1.8s，待部署后实测复核。
 
+### 预读收窄（Phase 0，2026-12-29；Go 侧新增，Python 无对应行为，不进第 14 节判定清单）
+
+背景：网页 remux 引擎（Phase 1 L1/L2 MSE 播放器）每次起播/seek 发
+一条 ~6MB 的有界 Range 并主动 abort 旧请求；旧口径下每条这类请求
+miss 都会拉起 128MB / 32MB 块 / 4 并发的后台预读，造成上游流量放
+大。Phase 0 按请求类别收窄后台预读（起播大窗与流内预读不变）：
+
+- 请求类别判定（`relay.PrefetchPolicyFor`）：显式标记（query
+  `?mse=1|true` 或请求头 `X-Aetrix-Client: web-player`，由
+  `relay.HasRemuxMarker` 识别；`play_sign` 只签 uid/exp/sign，不校验
+  额外 query 字段）优先；其次（可开关）未标记的单段有界小块 Range
+  （`bytes=A-B` 两端显式给出且长度 ≤ 阈值；无 Range、开放尾
+  `bytes=A-`、后缀 `bytes=-N`、多段/畸形都算常规）。类别只有
+  `regular` 与 `small_range` 两个值（零高基数标签）。
+- 收窄口径：`RELAY_HOT_CACHE_PREFETCH_NARROW_ENABLED`（默认 **true**，
+  显式标记路径总开关；旧客户端不带标记，默认开也零旧流量影响）、
+  `RELAY_HOT_CACHE_PREFETCH_SMALL_RANGE_ENABLED`（默认 **false**，未
+  标记小 Range 自动收窄开关，避免误伤现行 libmedia 5MiB 顺序读）、
+  `RELAY_HOT_CACHE_PREFETCH_SMALL_RANGE_MAX_BYTES`（默认 **8MiB**）、
+  `RELAY_HOT_CACHE_PREFETCH_NARROW_BYTES`（默认 **16MiB**、整段对齐、
+  0=不预读）、`RELAY_HOT_CACHE_PREFETCH_NARROW_CONCURRENCY`（默认
+  **1**，在全局 PrefetchConcurrency 内再套本地信号量）。常规请求维
+  持原 128MB / 4 并发口径不变；开关关即回常规。
+- 观测：Stats 增低基数两桶字段 `prefetch_{regular,small_range}_`
+  `{triggers,fetched,bytes,hit_requests,hit_segments}`（与聚合
+  `prefetch_*` 并行累加，命中率可取 hit_segments/fetched 或
+  hit_requests/triggers）；取流日志（首字节行与 outcome 行）带
+  `req_class=regular|small_range`、outcome 行带 `remux` 与有界 Range
+  的 `bounded_range_bytes`。
+
 ## 11. 流内预读（Drive 腿）
 
 - 只对 Drive 腿生效：env `STREAM_RELAY_PREFETCH_CHUNKS` 默认 3

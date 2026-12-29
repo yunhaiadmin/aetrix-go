@@ -2128,3 +2128,86 @@ func (s *Server) hAdminSoftdecodePut(w http.ResponseWriter, r *http.Request, _ m
 	out.Set("enabled", s.softdecodeEnabled(ctx))
 	writeJSON(w, http.StatusOK, out)
 }
+
+// ---- 网页 remux 播放器开关（Phase 0 灰度；admin_remux） ----
+
+// webRemuxEnabled 是 Phase 0 灰度开关读取口径：默认 false（无行/空值/
+// 非法值都按关），只有精确 "true" 才算开；env WEB_REMUX_ENABLED 经
+// PanelRemovedSwitches 叠加优先。结构与 softdecodeEnabled 一致。
+func (s *Server) webRemuxEnabled(ctx context.Context) bool {
+	v := s.cfg.ReadValueWithEnv(ctx, s.pool, "web_remux_enabled", "false")
+	return v == "true"
+}
+
+func (s *Server) hAdminRemuxGet(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	if _, herr := s.currentAdmin(r.Context(), r); herr != nil {
+		writeDetail(w, herr.Status, herr.Detail)
+		return
+	}
+	out := newPyObj()
+	out.Set("enabled", s.webRemuxEnabled(r.Context()))
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) hAdminRemuxPut(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	admin, herr := s.currentAdmin(r.Context(), r)
+	if herr != nil {
+		writeDetail(w, herr.Status, herr.Detail)
+		return
+	}
+	body, ok := parseModelBody(w, r)
+	if !ok {
+		return
+	}
+	fields, ok2 := validateFields(w, body, []fieldSpec{
+		boolField("enabled", false),
+	})
+	if !ok2 {
+		return
+	}
+	enabled, _ := fields["enabled"].(bool)
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		writeCodedError(w, http.StatusInternalServerError, "admin_remux_put_tx_begin_failed", "保存失败")
+		return
+	}
+	defer tx.Rollback(ctx)
+	saved, err := s.cfg.SaveConfig(ctx, tx, "web_remux",
+		[]bizcfg.KeyValue{{Key: "web_remux_enabled", Value: enabled}},
+		map[string]string{"web_remux_enabled": "网页 remux 播放器灰度开关（Phase 1 无损 remux，默认关）"})
+	if err != nil {
+		var ve *bizcfg.ValueError
+		if errors.As(err, &ve) {
+			writeDetail(w, http.StatusBadRequest, ve.Msg)
+			return
+		}
+		writeCodedError(w, http.StatusInternalServerError, "admin_remux_put_save_config_failed", "保存失败")
+		return
+	}
+	// 审计 details 的 enabled 是回读值（提交后同事务读）。
+	back := s.cfg.ReadValues(ctx, tx,
+		[]string{"web_remux_enabled"},
+		map[string]string{"web_remux_enabled": "false"})["web_remux_enabled"] == "true"
+	details := newPyObj()
+	savedArr := []any{}
+	for _, k := range saved {
+		savedArr = append(savedArr, k)
+	}
+	details.Set("keys", savedArr)
+	details.Set("enabled", back)
+	tt := "system"
+	ip := clientIP(r)
+	if err := s.core.Audit.Write(ctx, tx, &admin.ID, "remux_update_config",
+		&tt, nil, details, &ip); err != nil {
+		writeCodedError(w, http.StatusInternalServerError, "admin_remux_put_audit_write_failed", "保存失败")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeCodedError(w, http.StatusInternalServerError, "admin_remux_put_tx_commit_failed", "保存失败")
+		return
+	}
+	out := newPyObj()
+	out.Set("enabled", s.webRemuxEnabled(ctx))
+	writeJSON(w, http.StatusOK, out)
+}

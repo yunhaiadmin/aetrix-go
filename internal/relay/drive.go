@@ -25,6 +25,9 @@ type DriveArgs struct {
 	MaxAttempts int
 	// OnFinalURL 透传给 ServeMount 的同名钩子（S7 描述符落存）。
 	OnFinalURL func(string)
+	// Remux 标记本次取流来自网页 remux 引擎（透传给 MountArgs 与
+	// scheduleDrivePrefetch，Phase 0 预读收窄与日志分类用）。
+	Remux bool
 }
 
 // failoverStatuses 对齐 _RELAY_SA_FAILOVER_STATUSES。
@@ -78,13 +81,14 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			Headers:     hdr,
 			MediaType:   args.MediaType,
 			OnFinalURL:  args.OnFinalURL,
+			Remux:       args.Remux,
 			Drive:       &DriveLeg{CacheKey: "", HotIdentity: identity},
 			StartupStream: func(ctx context.Context, start, end int64, onMeta func(m StreamMeta) bool, emit func(idx int64, seg []byte) bool) bool {
 				return rl.fetchDriveRangeStream(ctx, args.DriveID, args.FileID, args.AccessToken, start, end, onMeta, emit)
 			},
 		})
 		if err == nil {
-			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, args.AccessToken, r)
+			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, args.AccessToken, r, args.Remux)
 		}
 		return err
 	}
@@ -125,6 +129,7 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 			Headers:        hdr,
 			MediaType:      args.MediaType,
 			OnFinalURL:     args.OnFinalURL,
+			Remux:          args.Remux,
 			SniffQuotaPage: true,
 			Drive:          &DriveLeg{CacheKey: "relay:" + args.DriveID + ":" + args.FileID, HotIdentity: identity},
 			// 中间尝试与终局由 logDriveOutcome 记，避免与
@@ -136,7 +141,7 @@ func (rl *Relay) ServeDrive(ctx context.Context, w http.ResponseWriter, r *http.
 		})
 		if err == nil {
 			rl.logDriveOutcome(ctx, args, attempt, total, nil, true)
-			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, "", r)
+			rl.scheduleDrivePrefetch(args.DriveID, args.FileID, "", r, args.Remux)
 			return nil
 		}
 		var quotaErr *QuotaPageError

@@ -22,6 +22,17 @@ import (
 
 var startRangeRe = regexp.MustCompile(`(?i)^bytes=(\d+)-`)
 
+// isWebRemuxStreamRequest 识别网页 remux 引擎（Phase 1 L1/L2 MSE 播放器）
+// 的取流标记：query ?mse=1 / mse=true（不触发 CORS 预检；play_sign 只签
+// uid/exp/sign，不校验额外 query 字段，追加它不影响验签）或既有网页
+// 播放器头 X-Aetrix-Client: web-player（CORS Allow-Headers 已包含）。
+// 命中后 relay 按 Phase 0 收窄策略执行后台预读（窗口 128MB→16MB、
+// 并发 4→1），并把请求记为 req_class=small_range；第三方客户端不带
+// 标记，行为零变化。识别逻辑收敛在 relay.HasRemuxMarker。
+func isWebRemuxStreamRequest(r *http.Request) bool {
+	return relay.HasRemuxMarker(r)
+}
+
 // isStartRange 对齐 traffic_gate.is_start_range。
 func isStartRange(rangeHeader string) bool {
 	text := strings.TrimSpace(rangeHeader)

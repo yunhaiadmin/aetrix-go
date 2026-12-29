@@ -658,6 +658,7 @@ func (s *Server) serveMountRelayProc(ctx context.Context, w http.ResponseWriter,
 		Drive:          driveLeg,
 		OnPickcodeDead: onPickcodeDead,
 		OnFinalURL:     func(u string) { out.FinalURL = u },
+		Remux:          isWebRemuxStreamRequest(r),
 	})
 	return s.finishRelayOutcome(ctx, w, tc, cw, out, err), err
 }
@@ -678,6 +679,7 @@ func (s *Server) serveDriveRelayProc(ctx context.Context, w http.ResponseWriter,
 		RotateOnQuota: rotateOnQuota,
 		MaxAttempts:   maxAttempts,
 		OnFinalURL:    func(u string) { out.FinalURL = u },
+		Remux:         isWebRemuxStreamRequest(r),
 	})
 	res := s.finishRelayOutcome(ctx, w, tc, cw, out, err)
 	if err != nil {

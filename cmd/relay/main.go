@@ -151,6 +151,7 @@ func main() {
 			Headers:     forwardHeaders(r),
 			MediaType:   mediaType,
 			HotIdentity: q.Get("identity"),
+			Remux:       relay.HasRemuxMarker(r),
 		})
 		if err != nil {
 			renderRelayError(w, err)
@@ -170,6 +171,7 @@ func main() {
 			AccessToken:   r.Header.Get("X-Relay-Byos-Token"),
 			RotateOnQuota: q.Get("rotate_on_quota") != "0" && q.Get("rotate_on_quota") != "false",
 			MaxAttempts:   maxAttempts,
+			Remux:         relay.HasRemuxMarker(r),
 		})
 		if err != nil {
 			renderRelayError(w, err)

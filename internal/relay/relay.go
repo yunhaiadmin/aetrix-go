@@ -67,6 +67,10 @@ type MountArgs struct {
 	// ResolveMS 是调用方路径查询（resolvePlayTarget）耗时毫秒，
 	// 只进首字节分段计时日志；0 = 未测/不适用。
 	ResolveMS int64
+	// Remux 标记本次取流来自网页 remux 引擎（proto 从 ?mse=1 或
+	// X-Aetrix-Client: web-player 识别，见 HasRemuxMarker）：后台预读
+	// 按收窄策略执行（Phase 0），日志 req_class=small_range。
+	Remux bool
 }
 
 // TokenSource 是 Drive 凭据读口（get_token_for_drive / drive_auth 的
@@ -134,7 +138,13 @@ func (rl *Relay) HotCache() *HotCache { return rl.hot }
 // 热缓存命中出流（_try_hot_cache_response 的移植）
 // ---------------------------------------------------------------------------
 
+// tryHotCache 是常规大流类别的命中出流包装（兼容既有调用/测试）。
 func (rl *Relay) tryHotCache(w http.ResponseWriter, identity, rangeHeader, mediaType string) bool {
+	return rl.tryHotCacheClass(w, identity, rangeHeader, mediaType, prefetchClassRegular)
+}
+
+// tryHotCacheClass 按请求类别（regular / small_range）记预存取数命中。
+func (rl *Relay) tryHotCacheClass(w http.ResponseWriter, identity, rangeHeader, mediaType string, class prefetchClass) bool {
 	hot := rl.hot
 	if hot == nil || !hot.Enabled() || hot.MaxBytes() <= 0 {
 		return false
@@ -152,14 +162,14 @@ func (rl *Relay) tryHotCache(w http.ResponseWriter, identity, rangeHeader, media
 		rl.writeCacheBody(w, reader, meta, start, end, rangeHeader != "", mediaType)
 		hot.NoteHit(end - start + 1)
 		// 信号预存命中转正：服务区间内的 prefetch 类段转 played 并计数。
-		hot.NoteServed(identity, start/SegmentSize, end/SegmentSize)
+		hot.NoteServedClass(identity, start/SegmentSize, end/SegmentSize, class)
 		return true
 	}
 	if rangeHeader != "" && rl.cfg.HotCachePartialEnabled && !RangeIsSuffix(rangeHeader) {
 		if reader, coveredEnd := hot.OpenCoveredPrefix(identity, meta, start, end); reader != nil {
 			rl.writeCacheBody(w, reader, meta, start, coveredEnd, true, mediaType)
 			hot.NotePartial(coveredEnd - start + 1)
-			hot.NoteServed(identity, start/SegmentSize, coveredEnd/SegmentSize)
+			hot.NoteServedClass(identity, start/SegmentSize, coveredEnd/SegmentSize, class)
 			return true
 		}
 	}
@@ -369,13 +379,15 @@ func isQuotaPage(status int, contentType string, first []byte) bool {
 func (rl *Relay) ServeMount(ctx context.Context, w http.ResponseWriter, r *http.Request, args MountArgs) error {
 	start := time.Now()
 	cw := &relayCountingWriter{ResponseWriter: w}
-	outcome, err := rl.serveMount(ctx, cw, r, args)
-	rl.logFirstByte(ctx, args, r.Header.Get("Range"), cw, outcome, start)
-	rl.logServeOutcome(ctx, args, r.Header.Get("Range"), cw, outcome, err, start)
+	rangeHeader := r.Header.Get("Range")
+	policy := rl.cfg.PrefetchPolicyFor(rangeHeader, args.Remux)
+	outcome, err := rl.serveMount(ctx, cw, r, args, policy)
+	rl.logFirstByte(ctx, args, rangeHeader, cw, outcome, start, policy.class)
+	rl.logServeOutcome(ctx, args, rangeHeader, cw, outcome, err, start, policy.class)
 	return err
 }
 
-func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.Request, args MountArgs) (relayStreamOutcome, error) {
+func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.Request, args MountArgs, policy prefetchPolicy) (relayStreamOutcome, error) {
 	forward := args.Headers.Clone()
 	if forward == nil {
 		forward = http.Header{}
@@ -418,7 +430,7 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 		// 回落下面的既有路径（relay-startup-converge）。
 		if rl.coldStartServe(ctx, w, args, identity, rangeHeader, startupStream) {
 			if mountPrefetch {
-				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader, policy)
 			}
 			rl.maybeStartupFetch(identity, startupStream)
 			timing.hot = "cold"
@@ -429,9 +441,9 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 		awaitStart := time.Now()
 		rl.awaitInflightSegments(ctx, identity, rangeHeader)
 		timing.awaitMS = time.Since(awaitStart).Milliseconds()
-		if rl.tryHotCache(w, identity, rangeHeader, args.MediaType) {
+		if rl.tryHotCacheClass(w, identity, rangeHeader, args.MediaType, policy.class) {
 			if mountPrefetch {
-				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+				rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader, policy)
 			}
 			rl.maybeStartupFetch(identity, startupStream)
 			timing.hot = "hit"
@@ -538,7 +550,7 @@ func (rl *Relay) serveMount(ctx context.Context, w http.ResponseWriter, r *http.
 		// （relay-startup-boost；调度本身有 single-flight 兜底）。
 		rl.maybeStartupFetch(identity, startupStream)
 		if mountPrefetch {
-			rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader)
+			rl.scheduleMountPrefetch(identity, args.UpstreamURL, forward, rangeHeader, policy)
 		}
 		// 本流覆盖分段登记为渐进在途：并发 Range 可合并等待本流
 		// 逐段投递的字节，不必另开上游流。
