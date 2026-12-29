@@ -20,6 +20,7 @@ import StreamShell from '@/components/stream/StreamShell.vue'
 import StreamHero, { type StreamHeroItem } from '@/components/stream/StreamHero.vue'
 import StreamRow from '@/components/stream/StreamRow.vue'
 import StreamPosterCard from '@/components/stream/StreamPosterCard.vue'
+import StreamLazyImg from '@/components/stream/StreamLazyImg.vue'
 import { posterBlurHashOf } from '@/utils/blurhash'
 import PlayerSchemeSheet from '@/components/panel/PlayerSchemeSheet.vue'
 import AxPullRefresh from '@/components/ax/AxPullRefresh.vue'
@@ -879,11 +880,10 @@ onActivated(() => {
             :to="{ name: 'media-detail', params: { id: m.id } }"
           >
             <span class="sl-ccard__thumb">
-              <img
+              <StreamLazyImg
                 v-if="resumeImage(m) && !brokenResumeThumbs.has(m.id)"
                 :src="resumeImage(m)"
                 alt=""
-                loading="lazy"
                 @error="brokenResumeThumbs.add(m.id)"
               />
               <Clapperboard
@@ -940,11 +940,10 @@ onActivated(() => {
             :to="{ name: 'media-detail', params: { id: m.SeriesId || m.Id } }"
           >
             <span class="sl-ccard__thumb">
-              <img
+              <StreamLazyImg
                 v-if="nextUpImage(m) && !brokenNextUpThumbs.has(m.Id)"
                 :src="nextUpImage(m)"
                 alt=""
-                loading="lazy"
                 @error="brokenNextUpThumbs.add(m.Id)"
               />
               <Clapperboard

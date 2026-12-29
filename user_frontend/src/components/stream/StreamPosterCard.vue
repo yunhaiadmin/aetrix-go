@@ -15,6 +15,8 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Clapperboard } from 'lucide-vue-next'
 import { blurHashDataUrl } from '@/utils/blurhash'
+import { sameImageUrl } from '@/utils/imageUrl'
+import { useInView } from '@/composables/useInView'
 
 const props = withDefaults(
   defineProps<{
@@ -42,13 +44,24 @@ const props = withDefaults(
 /** 占位图 data URL（解码结果在 utils 层按哈希缓存） */
 const placeholder = computed(() => blurHashDataUrl(props.blurHash))
 
+/**
+ * 真按需加载（2026-12-29）：海报框进入视口附近（useInView 提前量）才挂载
+ * 图片 src，离屏只显示 blurhash / 底色占位、不发请求。
+ * 原先只靠原生 loading="lazy"，WebKit 提前量约 3 屏，首页一屏能拉上百张。
+ */
+const posterEl = ref<HTMLElement | null>(null)
+const inView = useInView(posterEl)
+
 /** 图片加载失败（个别条目图 404 等）：撤下 img 换占位，不留浏览器裂图图标 */
 const broken = ref(false)
 /** 图片加载完成标记：未完成时 opacity 0，完成后淡入（批 B） */
 const loaded = ref(false)
 watch(
   () => props.image,
-  () => {
+  (next, prev) => {
+    // 2026-12-29：只是参数顺序 / 空白差异（规范化后同一张图）就不复位，
+    // 否则响应式重算出等价 URL 会把已加载的图打回 blurhash 闪一下。
+    if (sameImageUrl(next, prev)) return
     broken.value = false
     loaded.value = false
   },
@@ -57,10 +70,11 @@ watch(
 
 <template>
   <RouterLink class="sp-card" :class="`sp-card--${size}`" :to="to">
-    <span class="sp-poster">
+    <span ref="posterEl" class="sp-poster">
       <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" />
-      <img v-if="image && !broken" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="lazy" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="loaded = true" @error="broken = true" />
-      <Clapperboard v-else :size="30" :stroke-width="1.5" class="sp-fallback" aria-hidden="true" />
+      <!-- 真按需加载：inView 才挂 src；可见的前几张直接 eager 赋 src 优先抢带宽 -->
+      <img v-if="image && inView && !broken" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="eager" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="loaded = true" @error="broken = true" />
+      <Clapperboard v-else-if="!image || broken" :size="30" :stroke-width="1.5" class="sp-fallback" aria-hidden="true" />
       <!-- 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
            字底距海报底边 8.7；仅移动端行卡显示（.sp-badge 桌面端 display:none） -->
       <span v-if="isNew" class="sp-badge">今日上线</span>

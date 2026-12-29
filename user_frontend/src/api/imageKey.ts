@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue'
+import { canonicalImageUrl } from '../utils/imageUrl.ts'
 
 /**
  * 网页端图片用的 Emby api_key 持有者（PA-036）。
@@ -59,12 +60,13 @@ export function getEmbyApiKey(): string {
   return embyApiKeyRef.value
 }
 
-/** 给一条图片地址补 api_key 查询参数（已有 api_key 或手里没 key 时原样返回） */
+/**
+ * 给一条图片地址补 api_key 查询参数（已有 api_key 或手里没 key 时原样返回）。
+ * 2026-12-29 起统一走 canonicalImageUrl：条目图参数顺序固定为
+ * maxWidth → format=webp → api_key，与 imageUrl() 完全同串（不再同图两套 URL）。
+ */
 export function withImageKey(url: string): string {
-  const key = embyApiKeyRef.value
-  if (!url || !key || url.includes('api_key=')) return url
-  const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}api_key=${encodeURIComponent(key)}`
+  return canonicalImageUrl(url, { apiKey: embyApiKeyRef.value || undefined })
 }
 
 /**
@@ -74,12 +76,10 @@ export function withImageKey(url: string): string {
  * 是裸地址、不带尺寸，列表/海报墙按原图直出，一张几百 KB；卡片实际只显示
  * 几十到一百多 px，按展示尺寸取档后体积差一个量级。其它地址（外链、
  * 合集拼贴图等自有路由）语义未知，一律原样返回；地址已带 maxWidth 时
- * 尊重既有档位不覆盖。只补尺寸参数，不碰 api_key 等鉴权口径。
+ * 尊重既有档位不覆盖。参数顺序与 format=webp 口径同 canonicalImageUrl。
  */
 export function withImageWidth(url: string, maxWidth: number): string {
   if (!url || !(maxWidth > 0)) return url
   if (!url.includes('/Items/') || !url.includes('/Images/')) return url
-  if (/[?&]maxWidth=/.test(url)) return url
-  const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}maxWidth=${Math.round(maxWidth)}`
+  return canonicalImageUrl(url, { maxWidth })
 }

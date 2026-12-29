@@ -16,7 +16,8 @@
  */
 import { ref, shallowRef } from 'vue'
 import api from '@/api'
-import { embyApiKeyRef, getEmbyApiKey, setEmbyApiKey, withImageKey, withImageWidth } from '@/api/imageKey'
+import { embyApiKeyRef, getEmbyApiKey, setEmbyApiKey } from '@/api/imageKey'
+import { canonicalImageUrl } from '@/utils/imageUrl'
 import { EMBY_UNAUTHORIZED_CODE, isEmbyProtocol401 } from '@/utils/embyAccess'
 import type { HttpRequestConfig } from '@/utils/http'
 
@@ -704,12 +705,13 @@ export function imageUrl(itemId: string, kind: 'Primary' | 'Backdrop' | 'Thumb',
   // URL 里的 api_key 带凭据——拼的是账号卡下发的专用 Emby token，不是门户
   // JWT（H2 的「JWT 不进 URL」仍然成立）。token 进日志 / 历史 / Referer 的
   // 暴露面已向用户明示并接受；key 由后端轮换、前端响应式重拼地址。
-  const params: string[] = []
-  if (maxWidth > 0) params.push(`maxWidth=${maxWidth}`)
-  const key = embyApiKeyRef.value
-  if (key) params.push(`api_key=${encodeURIComponent(key)}`)
-  const q = params.length ? `?${params.join('&')}` : ''
-  return `${embyBaseRef.value}/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}${q}`
+  // 2026-12-29：参数顺序 / format=webp 统一由 canonicalImageUrl 决定
+  // （maxWidth → format=webp → api_key），与 imageAuthUrl() 完全同串。
+  const url = `${embyBaseRef.value}/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}`
+  return canonicalImageUrl(url, {
+    maxWidth: maxWidth > 0 ? maxWidth : undefined,
+    apiKey: embyApiKeyRef.value || undefined,
+  })
 }
 
 /**
@@ -723,7 +725,13 @@ export function imageUrl(itemId: string, kind: 'Primary' | 'Backdrop' | 'Thumb',
  * 不传（默认 0）时行为与旧版逐字一致。
  */
 export function imageAuthUrl(url: string, maxWidth = 0): string {
-  return withImageWidth(withImageKey(withEmbyBase(url)), maxWidth)
+  // 2026-12-29：与 imageUrl() 共用 canonicalImageUrl（同一套参数顺序 +
+  // format=webp），同一张海报经门户裸地址与 Emby 直拼两条路径得到同一串 URL，
+  // 浏览器缓存命中，不再重复下载 / loaded 复位闪烁。
+  return canonicalImageUrl(withEmbyBase(url), {
+    maxWidth: maxWidth > 0 ? maxWidth : undefined,
+    apiKey: embyApiKeyRef.value || undefined,
+  })
 }
 
 /**
