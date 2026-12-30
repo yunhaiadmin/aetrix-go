@@ -3,7 +3,7 @@
     <div class="ax-shell-scope wallet-page">
       <div class="w-head">
         <h1 class="w-title">钱包</h1>
-        <RouterLink class="w-service" to="/game/requests">联系客服</RouterLink>
+        <a v-if="supportUrl" class="w-service" :href="supportUrl" target="_blank" rel="noopener noreferrer">联系客服</a>
       </div>
 
       <!-- 余额区（移动端去白卡裸排，见文件末尾 @media 块） -->
@@ -225,7 +225,7 @@
  * /wallet?topup=1（充值）——进页时识别参数，刷新余额并提示到账结果。
  */
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { ChevronDown, RefreshCw } from 'lucide-vue-next'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
 import AxCopyButton from '@/components/ax/AxCopyButton.vue'
@@ -239,6 +239,8 @@ import {
   type WalletLedgerRow,
   type WalletTopupInfo,
 } from '@/api/wallet'
+import { fetchTgBotUsername } from '@/api/site'
+import { supportBotUrl } from '@/utils/supportBot'
 import { useToast } from '@/composables/useToast'
 import { useSegSlider } from '@/composables/useSegSlider'
 import { toUserMessage } from '@/utils/toUserMessage'
@@ -250,6 +252,8 @@ const loading = ref(true)
 const loadError = ref(false)
 const balance = ref('0.00')
 const walletEnabled = ref(true)
+/* 联系客服跳 Bot 客服系统（与官网抽屉同链接）；Bot 未配置时不渲染胶囊 */
+const supportUrl = ref('')
 
 /* ---------- 在线充值 ---------- */
 const topupOpen = ref(false)
@@ -413,6 +417,7 @@ function onRecharge() {
 
 
 onMounted(() => {
+  void fetchTgBotUsername().then(name => { supportUrl.value = supportBotUrl(name) })
   void loadWallet()
   void loadGiftCodes()
   // 支付回调落点（economy.return_url = /wallet?paid=1）：进页即刷新
@@ -433,7 +438,7 @@ onMounted(() => {
    与友站截图的深色形态同值（卡 #17181a / 输入 #242526 / 边 #26262a）。 */
 .wallet-page { padding-bottom: 40px; }
 
-/* 页头行：标题＋联系客服胶囊（照友站钱包页，指向站内工单页） */
+/* 页头行：标题＋联系客服胶囊（照友站钱包页，跳 Bot 客服系统 src_support） */
 .w-head {
   display: flex;
   align-items: center;
