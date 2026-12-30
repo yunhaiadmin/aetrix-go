@@ -372,6 +372,53 @@ func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int,
 
 // ---- 条目图 impl（media_routes._item_image_impl） ----
 
+// 公开库图片尺寸封顶口径（2026-12-30 档位收口 + 匿名/登录统一）：
+//   - Primary（竖版海报）：≤600。列表/搜索/详情卡片展示宽度 ≤320 CSS px
+//     （2x 屏 600 档正好覆盖 300px 卡宽），详情/首页回退海报 440/1080 也只需
+//     600 档；再大只会白付 CF 流量。
+//   - Backdrop（横版背景）：≤1280。与 EMBY_THUMB_WIDTHS 阶梯最大档一致
+//     （前端 1600 请求本就被 snapWidth 压到 1280），宽屏 hero 足够。
+//   - 其它类型（Thumb/Art/Logo）保持既有口径：不给缺省宽度，只做阶梯吸附。
+//
+// 公开库图片响应带 public, max-age=86400 进 Cloudflare 共享缓存；以前只对
+// 匿名请求封顶，同一 URL 谁先预热就缓存谁的尺寸（匿名 600 / 登录原图 800+），
+// 造成串档。现在公开库无论匿名还是登录都走同一封顶 + 同一阶梯，同一 URL
+// 必定得到同一份字节。受限库图片是 private 不进共享缓存，保持既有逻辑。
+const (
+	publicPrimaryImageMaxWidth  = 600
+	publicBackdropImageMaxWidth = 1280
+)
+
+// publicImageWidth 返回公开库图片的统一宽度：缺省给封顶档（Primary 600 /
+// Backdrop 1280），显式请求超封顶压回封顶值，最后吸附到 EMBY_THUMB_WIDTHS
+// 阶梯（同 resizedVariant 的 snapWidth 口径），保证匿名与登录同 URL 同尺寸。
+func (s *Server) publicImageWidth(imageType string, ew *int) *int {
+	if ew == nil {
+		switch imageType {
+		case "Primary":
+			v := publicPrimaryImageMaxWidth
+			return &v
+		case "Backdrop":
+			v := publicBackdropImageMaxWidth
+			return &v
+		default:
+			return nil
+		}
+	}
+	v := *ew
+	switch imageType {
+	case "Primary":
+		if v > publicPrimaryImageMaxWidth {
+			v = publicPrimaryImageMaxWidth
+		}
+	case "Backdrop":
+		if v > publicBackdropImageMaxWidth {
+			v = publicBackdropImageMaxWidth
+		}
+	}
+	return s.snapWidth(&v)
+}
+
 func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *User) (*imgResp, *httpError) {
 	ctx := r.Context()
 	itemID := params["id"]
@@ -387,20 +434,6 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 	// 格式已钉死；只有没传 format 时响应才随 Accept 变化（需要 Vary）。
 	formatPinned := formatParam != ""
 	anon := user == nil
-	if anon {
-		switch imageType {
-		case "Primary":
-			if ew == nil || *ew > 600 {
-				v := 600
-				ew = &v
-			}
-		case "Backdrop":
-			if ew == nil || *ew > 1280 {
-				v := 1280
-				ew = &v
-			}
-		}
-	}
 	dc := s.newDtoCtx(ctx, user)
 
 	// —— 库封面分支（仅 Primary） ——
@@ -419,8 +452,14 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 				}
 			}
 			// 公开库封面对任何匿名访客都本可取到（anonImageGate 口径），
-			// 可进共享缓存；受限库保持 private。
-			libPol := imagePolicy(s.libraryPubliclyVisible(ctx, &lib.ID), formatPinned)
+			// 可进共享缓存；受限库保持 private。公开库封面的尺寸封顶口径
+			// 同样匿名/登录一致（见 publicImageWidth）。
+			libPublic := s.libraryPubliclyVisible(ctx, &lib.ID)
+			libPol := imagePolicy(libPublic, formatPinned)
+			libEw := ew
+			if libPublic {
+				libEw = s.publicImageWidth("Primary", ew)
+			}
 			if lib.CoverPath != nil && *lib.CoverPath != "" {
 				coverAbs := *lib.CoverPath
 				if !filepath.IsAbs(coverAbs) {
@@ -428,7 +467,7 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 				}
 				coverAbs = filepath.Clean(coverAbs)
 				if st, err := os.Stat(coverAbs); err == nil && st.Mode().IsRegular() {
-					return s.serveSized(coverAbs, ew, eh, imgFmt, libPol)
+					return s.serveSized(coverAbs, libEw, eh, imgFmt, libPol)
 				}
 				return nil, errNotFound("Image not found")
 			}
@@ -537,7 +576,13 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 	// 公开库条目图 = 匿名访客本就能经 anonImageGate 取到的公开媒体 →
 	// 允许共享缓存；受限库条目图保持 private（URL 含 api_key，不能
 	// 让 CDN 缓存后串给别人）。
-	pol := imagePolicy(s.libraryPubliclyVisible(ctx, item.LibraryID), formatPinned)
+	public := s.libraryPubliclyVisible(ctx, item.LibraryID)
+	pol := imagePolicy(public, formatPinned)
+	if public {
+		// 公开库图片进 CF 共享缓存，同一 URL 的尺寸必须与请求者登录态无关：
+		// 统一套用 publicImageWidth 封顶 + 阶梯吸附（匿名/登录一致）。
+		ew = s.publicImageWidth(imageType, ew)
+	}
 	kind := "Backdrop"
 	if imageType == "Primary" {
 		kind = "Primary"
@@ -557,7 +602,10 @@ func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *
 		if perr != nil || status >= 400 {
 			return nil, errNotFound("Image not found")
 		}
-		if anon {
+		if public {
+			// 公开库远程图同样按统一封顶缩图（匿名/登录一致，避免同一 URL
+			// 一份是原图一份是缩略图写进 CF）；受限库仅登录可见不进共享缓存，
+			// 保持既有原图代理口径。
 			if shrunk, ok := s.shrinkImageBytes(body, ew, imgFmt); ok {
 				body = shrunk
 				if imgFmt == "webp" {
