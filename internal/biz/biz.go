@@ -91,6 +91,13 @@ type Server struct {
 
 	parity bool // 对拍内省端点开关（env BIZ_PARITY=1，缺省关）
 
+	// listenReady / listenOnce：Bootstrap 排队的非阻塞启动期 DDL
+	// ensure（CONCURRENTLY 索引 / 触发器）等 MarkListening（cmd/biz
+	// 监听就绪）后才在后台 goroutine 执行，不再挡 listen 关键路径
+	// （2026-12-30 step179 40P01 死锁后把 biz 启动拖慢 34 秒）。
+	listenReady chan struct{}
+	listenOnce  sync.Once
+
 	// S3 求片面：进程配置（SetEnvConfig 注入）与 seeksvc 端点集
 	// 懒构造。
 	envCfg   *config.Config
@@ -140,14 +147,15 @@ func New(pool *pgxpool.Pool, log *slog.Logger, secret string) *Server {
 		log = slog.Default()
 	}
 	s := &Server{
-		pool:       pool,
-		log:        log,
-		secret:     []byte(secret),
-		revokedJTI: newRevokedSet(),
-		revokedFam: newRevokedSet(),
-		limiter:    webauth.NewSlidingLimiter(),
-		lockout:    webauth.NewLockoutGuard(),
-		parity:     os.Getenv("BIZ_PARITY") == "1",
+		pool:        pool,
+		log:         log,
+		secret:      []byte(secret),
+		revokedJTI:  newRevokedSet(),
+		revokedFam:  newRevokedSet(),
+		limiter:     webauth.NewSlidingLimiter(),
+		lockout:     webauth.NewLockoutGuard(),
+		parity:      os.Getenv("BIZ_PARITY") == "1",
+		listenReady: make(chan struct{}),
 	}
 	s.validator = &webauth.Validator{
 		Secret:     s.secret,
@@ -270,30 +278,19 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureSearchGramFunctions(ctx); err != nil {
 		s.log.Warn("biz search gram functions ensure failed", "error", err)
 	}
-	// 2026-12-09 日历数据落地 W4：日历改按 premiere_date 分组，
-	// 区间扫描的索引幂等建回（与 ensureSearchGramFunctions 同口径）。
-	if err := s.ensureCalendarPremiereIndex(ctx); err != nil {
-		s.log.Warn("biz calendar premiere index ensure failed", "error", err)
-	}
-	// 2026-12-26 /api/health 探针计数聚合：部分覆盖索引幂等建回
-	// （单条 FILTER 聚合走 Index Only Scan；同上尽力口径）。
-	if err := s.ensureProbeCountsIndex(ctx); err != nil {
-		s.log.Warn("biz probe counts index ensure failed", "error", err)
-	}
-	// 2026-12-30 enrich 状态分布计数窄部分索引幂等建回（同上尽力口径）。
-	if err := s.ensureEnrichCountsIndex(ctx); err != nil {
-		s.log.Warn("biz enrich counts index ensure failed", "error", err)
-	}
+	// 2026-12-09 日历数据落地 W4（ensureCalendarPremiereIndex）、
+	// 2026-12-26 探针计数索引（ensureProbeCountsIndex）、2026-12-30
+	// enrich 状态分布索引（ensureEnrichCountsIndex）、人物读路径索引
+	// （ensurePeopleIndexes）、tvdb_id 索引与 /Items/Counts 物化触发器
+	// （countsagg.Ensure）属于非阻塞必需的 CONCURRENTLY 索引/触发器
+	// ensure：全部挪到 listen 就绪后的后台 goroutine（见
+	// deferredDDLEnsures），Bootstrap 同步段只留请求 SQL 直接依赖的
+	// 列/表 ensure（目录预检，毫秒级）。
 	// 2026-12-09 日历数据落地 W5：未播出集占位行标记列幂等建回
 	// （同上尽力口径；本列被 biz/readapi/worker/scan 多处 SQL
 	// 引用，列须在新代码运行前存在——各二进制启动时各自建回）。
 	if err := s.ensureAnnouncedColumn(ctx); err != nil {
 		s.log.Warn("biz announced column ensure failed", "error", err)
-	}
-	// 2026-12-11 TVDB 真查到：tvdb_id 列＋btree 索引幂等建回
-	// （AnyProviderIdEquals=Tvdb.<id> 走索引等值匹配；同上尽力口径）。
-	if err := s.ensureTvdbIDColumn(ctx); err != nil {
-		s.log.Warn("biz tvdb_id column ensure failed", "error", err)
 	}
 	// 2026-12-11 充值赠金：订单赠金快照列幂等建回（同上尽力口径）。
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
@@ -312,17 +309,6 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureStreamDolbyColumns(ctx); err != nil {
 		s.log.Warn("biz stream dolby columns ensure failed", "error", err)
 	}
-	// 2026-12-11 工程攻坚批 5：人物读路径覆盖索引幂等建回
-	// （/Persons 分页下推＋管理端人物两路分组；同上尽力口径）。
-	if err := s.ensurePeopleIndexes(ctx); err != nil {
-		s.log.Warn("biz people indexes ensure failed", "error", err)
-	}
-	// 2026-12-11 工程攻坚批 6b：/Items/Counts 物化聚合表＋
-	// 触发器幂等建回（同上尽力口径；读侧物化不可用时回落
-	// 旧现算，功能不丢）。
-	if err := countsagg.Ensure(ctx, s.pool); err != nil {
-		s.log.Warn("biz counts agg ensure failed", "error", err)
-	}
 	// 2026-12-09 列表投影 PR-1：浏览投影四张表＋算法版本键幂等建回
 	// （同上尽力口径；本单影子投影，建表不接读路径）。
 	if err := s.ensureBrowseProjectionTables(ctx); err != nil {
@@ -336,6 +322,9 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	synced, loaded := s.host.Bootstrap(ctx, startTasks)
 	s.log.Info("biz plugins bootstrapped",
 		"synced", synced, "loaded", loaded, "start_tasks", startTasks)
+	// 非阻塞启动期 DDL ensure 进后台排队：等 cmd/biz 监听就绪
+	// （MarkListening）后逐项执行（各自 recover＋结构化日志）。
+	go s.runDeferredDDL(ctx, s.deferredDDLEnsures())
 	// S4：TG poller 随任务角色启动（对齐 Python scheduler 的
 	// start_tg_bot_poller：进程内只启一次、token 未配置不启）。
 	// API 角色（startTasks=false）不拉 poller，避免双进程双拉
@@ -358,6 +347,81 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 
 // Shutdown 停调度器（worker 角色）。
 func (s *Server) Shutdown() { s.host.Scheduler.Stop() }
+
+// startupEnsure 是一项启动期 DDL ensure（name 用于结构化日志）。
+type startupEnsure struct {
+	name string
+	fn   func(context.Context) error
+}
+
+// deferredDDLEnsures 列出非阻塞必需的启动期 DDL：CONCURRENTLY 索引与
+// 触发器 ensure。它们在 listen 就绪前不会被执行（读侧在索引就绪前
+// 最多慢一点，/api/health 与正常请求不受影响）；列/表 ensure 仍留在
+// Bootstrap 同步段，因为请求 SQL 直接引用它们。
+func (s *Server) deferredDDLEnsures() []startupEnsure {
+	return []startupEnsure{
+		{"calendar_premiere_index", s.ensureCalendarPremiereIndex},
+		{"probe_counts_index", s.ensureProbeCountsIndex},
+		{"enrich_counts_index", s.ensureEnrichCountsIndex},
+		// tvdb_id 列本身由 readapi / worker enrich 启动 ensure（同列级
+		// 幂等建回）；biz 这侧顺带建的 btree 索引是纯加速的
+		// CONCURRENTLY 索引，与列一起挪到 listen 之后。
+		{"tvdb_id_column_and_index", s.ensureTvdbIDColumn},
+		{"people_indexes", s.ensurePeopleIndexes},
+		// /Items/Counts 物化聚合表＋语句级触发器（哈希门未变时只做
+		// 系统目录核实，完全跳过 DROP/CREATE TRIGGER）。
+		{"counts_agg_triggers", func(ctx context.Context) error { return countsagg.Ensure(ctx, s.pool) }},
+	}
+}
+
+// MarkListening 标记 HTTP 监听已就绪：放行 Bootstrap 排队的后台
+// 非阻塞 DDL ensure。可重复调用（幂等）。
+func (s *Server) MarkListening() {
+	s.listenOnce.Do(func() {
+		if s.listenReady != nil {
+			close(s.listenReady)
+		}
+	})
+}
+
+// runDeferredDDL 等 listen 就绪（或 ctx 取消）后依次执行后台 DDL
+// ensure。单项失败只记结构化日志（尽力口径与原来一致），不影响
+// 其余项与进程存活。
+func (s *Server) runDeferredDDL(ctx context.Context, ensures []startupEnsure) {
+	select {
+	case <-s.listenReady:
+	case <-ctx.Done():
+		s.log.Warn("biz deferred ddl skipped before listen ready", "error", ctx.Err())
+		return
+	}
+	s.log.Info("biz deferred ddl started", "ensures", len(ensures))
+	for _, en := range ensures {
+		s.runDeferredEnsure(ctx, en)
+	}
+	s.log.Info("biz deferred ddl finished", "ensures", len(ensures))
+}
+
+// runDeferredEnsure 执行单项后台 ensure：panic 回收＋结构化日志
+// （成功 info、失败 warn、panic error，都带 ensure 名与耗时毫秒）。
+func (s *Server) runDeferredEnsure(ctx context.Context, en startupEnsure) {
+	start := time.Now()
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("biz deferred ddl panic",
+				"ensure", en.name, "panic", r,
+				"elapsed_ms", time.Since(start).Milliseconds())
+		}
+	}()
+	err := en.fn(ctx)
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		s.log.Warn("biz deferred ddl ensure failed",
+			"ensure", en.name, "error", err, "elapsed_ms", elapsed)
+		return
+	}
+	s.log.Info("biz deferred ddl ensure done",
+		"ensure", en.name, "elapsed_ms", elapsed)
+}
 
 // Handler 返回全部 biz 路由。
 func (s *Server) Handler() http.Handler {

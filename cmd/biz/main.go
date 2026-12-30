@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -69,11 +70,20 @@ func main() {
 	svc := biz.New(pool, log, secret)
 	svc.SetDBTracer(dbTracer)
 	svc.SetEnvConfig(cfg)
+	// 同步段只剩请求 SQL 直接依赖的列/表 ensure（目录预检，毫秒级）；
+	// CONCURRENTLY 索引/触发器 ensure 已排入后台，等 MarkListening 后
+	// 才执行，不再挡 listen（2026-12-30 step179 死锁后 biz 启动曾拖慢 34 秒）。
 	svc.Bootstrap(context.Background(), cfg.Get("BIZ_START_TASKS", "") == "1")
 
 	addr := cfg.Get("BIZ_GO_ADDR", "")
 	if addr == "" {
 		addr = ":18084"
+	}
+	// 先绑定再起 Serve；MarkListening 在 Serve 已就位后放行后台 DDL。
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Error("listen", "error", err)
+		os.Exit(1)
 	}
 	srv := &http.Server{
 		Addr:              addr,
@@ -85,11 +95,12 @@ func main() {
 
 	go func() {
 		log.Info("biz listening", "addr", addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("serve", "error", err)
 			os.Exit(1)
 		}
 	}()
+	svc.MarkListening()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)

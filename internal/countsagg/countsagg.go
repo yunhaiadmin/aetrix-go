@@ -32,10 +32,13 @@ package countsagg
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // TableDDL 是两张物化表。存档见
@@ -194,6 +197,17 @@ CREATE TRIGGER trg_item_counts_del
 	FOR EACH STATEMENT EXECUTE FUNCTION item_counts_sync_del();`
 }
 
+// DDLVersionKey 是函数/触发器 DDL（FuncDDL）在 system_configs 里记录
+// 的已应用版本哈希键（SHA256，见 dbx.DDLVersionHash）。
+const DDLVersionKey = "startup_ddl_hash:countsagg_funcs"
+
+// FuncDDL 建出的对象名：版本哈希未变时用来轻量核实它们确实还在
+// （被手工删掉/回滚后仍会重放 DDL 而不是盲信哈希）。
+var (
+	ddlTriggerNames = []string{"trg_item_counts_ins", "trg_item_counts_upd", "trg_item_counts_del"}
+	ddlFuncNames    = []string{"item_counts_sync_ins()", "item_counts_sync_upd()", "item_counts_sync_del()", "item_counts_rebuild()"}
+)
+
 // Ensure 幂等建表/函数/触发器；表新建或
 // COUNTS_AGG_REBUILD=1 时全量重建。重建在事务内先锁
 // emby_items 写（SHARE ROW EXCLUSIVE）再回填，避免回填
@@ -201,8 +215,28 @@ CREATE TRIGGER trg_item_counts_del
 // 一次全表聚合（生产约 0.5 秒），只在首次建表/强制
 // 重建时发生。失败返回错误，调用方只记日志（读侧回落
 // 旧现算）。
+//
+// 2026-12-30 启动期 DDL 死锁根治：
+//   - 整个 ensure 包在 dbx.WithStartupDDLLockConn 的会话级 advisory lock
+//     里跨进程串行，不再与 enrich 认领组的触发器 DDL 互抢
+//     emby_items 锁（step179 生产 40P01）；事务就开在这条持锁连接
+//     上（不另向池借第二条连接，避免等待者占满池时自锁）；
+//   - FuncDDL 的文本哈希记在 system_configs（DDLVersionKey）：哈希
+//     未变且函数/触发器经系统目录核实都在时，完全跳过 DROP/CREATE
+//     TRIGGER 与 CREATE OR REPLACE FUNCTION（旧实现每次启动无条件
+//     执行，事务内对 emby_items 取 AccessExclusiveLock，是新旧镜像
+//     滚动重启时抢锁死锁的根源）。
 func Ensure(ctx context.Context, pool *pgxpool.Pool) error {
-	tx, err := pool.Begin(ctx)
+	return dbx.WithStartupDDLLockConn(ctx, pool, func(ctx context.Context, conn *pgxpool.Conn) error {
+		if conn == nil {
+			return errors.New("countsagg: nil pool")
+		}
+		return ensureLocked(ctx, conn)
+	})
+}
+
+func ensureLocked(ctx context.Context, conn *pgxpool.Conn) error {
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -220,8 +254,21 @@ func Ensure(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := tx.Exec(ctx, TableDDL); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, FuncDDL()); err != nil {
-		return err
+	funcDDL := FuncDDL()
+	hash := dbx.DDLVersionHash(funcDDL)
+	if !dbx.DDLVersionApplied(ctx, tx, DDLVersionKey, hash, func(ctx context.Context, q dbx.Querier) (bool, error) {
+		trgOK, err := dbx.TriggersPresent(ctx, q, "emby_items", ddlTriggerNames)
+		if err != nil || !trgOK {
+			return false, err
+		}
+		return dbx.FunctionsPresent(ctx, q, ddlFuncNames)
+	}) {
+		if _, err := tx.Exec(ctx, funcDDL); err != nil {
+			return err
+		}
+		if err := dbx.SaveDDLVersion(ctx, tx, DDLVersionKey, hash); err != nil {
+			return err
+		}
 	}
 	if !existed || os.Getenv("COUNTS_AGG_REBUILD") == "1" {
 		if _, err := tx.Exec(ctx,
