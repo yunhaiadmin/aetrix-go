@@ -84,8 +84,15 @@ func (s *PgStore) FollowNext(ctx context.Context, limit int) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// ResumeRows 是继续观看档的原始行（窗由规划层算）。
-func (s *PgStore) ResumeRows(ctx context.Context, limit int) ([]resumeRow, error) {
+// ResumeRows 是继续观看档的原始行（窗由规划层算）。since 非零时
+// 只收 last_played_at >= since 的近期活跃条目：线上 294 条未看完
+// 记录里 24h 内真播过仅 10 条，旧口径按 last_played_at 降序取前 37
+// 条会把 8 天前弃看的僵尸条目每 15 分钟反复预热（0 命中）。
+func (s *PgStore) ResumeRows(ctx context.Context, limit int, since time.Time) ([]resumeRow, error) {
+	var sinceArg any
+	if !since.IsZero() {
+		sinceArg = since
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.item_id, d.playback_position_ticks,
 			COALESCE(i.duration_ticks, 0),
@@ -98,8 +105,9 @@ func (s *PgStore) ResumeRows(ctx context.Context, limit int) ([]resumeRow, error
 		 AND i.file_path LIKE 'mount://%'
 		 AND COALESCE(i.drive_file_id, '') <> ''
 		WHERE d.played = false AND d.playback_position_ticks > 0
+		  AND ($2::timestamp IS NULL OR d.last_played_at >= $2::timestamp)
 		ORDER BY d.last_played_at DESC NULLS LAST
-		LIMIT $1`, limit)
+		LIMIT $1`, limit, sinceArg)
 	if err != nil {
 		return nil, err
 	}

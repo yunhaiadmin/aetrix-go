@@ -504,29 +504,26 @@ func (s *Server) collectAndCacheHealth(ctx context.Context, ttl float64) (agg *h
 	return agg
 }
 
-// probeHealthCounts 一次聚合读四类探测状态计数。原实现逐状态发 4 条
-// 独立 count(*)（每条对 41.8 万行 emby_items 各扫一遍，生产实测
-// 250–285ms × 4），叠加 probeStatusSnapshot 的再一次 GROUP BY 后，
-// /api/health 缓存失效刷新耗时 1.5–2.0s，把 15 秒一次、2 秒超时的
-// 容器健康探针逼到 context canceled（启动日日志实证）。改成单条
-// FILTER 聚合，配合 idx_item_probe_counts 部分索引走 Index Only Scan。
-// 失败时保留原告警文案口径（返回全 0，不拖垮健康检查）。
+// probeHealthCounts 一次读四类探测状态计数。历史上曾逐状态发 4 条
+// 独立 count(*)（每条对 41.8 万行 emby_items 各扫一遍），后改单条
+// FILTER 聚合 + idx_item_probe_counts；2026-12-30 起与
+// probeStatusSnapshot / adminpanel.healthLevel 共用同一份带短 TTL
+// 缓存的 probe_status 分布（同 movie/episode 口径，一次 GROUP BY
+// 供三个调用点复用）。失败时保留原告警文案口径（返回全 0，不拖垮
+// 健康检查）。
 func (s *Server) probeHealthCounts(ctx context.Context) (done, degraded, noDur, failed int64) {
 	if s.pool == nil {
 		return 0, 0, 0, 0
 	}
-	if err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE probe_status = 'done'),
-		       count(*) FILTER (WHERE probe_status = 'degraded'),
-		       count(*) FILTER (WHERE probe_status = 'probed_no_duration'),
-		       count(*) FILTER (WHERE probe_status = 'failed')
-		FROM emby_items
-		WHERE item_type IN ('movie','episode') AND deleted_at IS NULL AND merged_into_id IS NULL`).
-		Scan(&done, &degraded, &noDur, &failed); err != nil {
+	// 与 probeStatusSnapshot / adminpanel.healthLevel 共用同一份带短
+	// TTL 缓存的 probe_status 分布（item_type 默认 movie/episode 同口径），
+	// 不再在健康刷新里单独跑一条 FILTER 聚合。
+	counts, err := s.probeStatusCounts(ctx, []string{"movie", "episode"})
+	if err != nil {
 		s.log.Warn("health probe count read failed", "error", err)
 		return 0, 0, 0, 0
 	}
-	return done, degraded, noDur, failed
+	return counts["done"], counts["degraded"], counts["probed_no_duration"], counts["failed"]
 }
 
 // probeCountsIndexDDL 是 /api/health 探针计数聚合的部分覆盖索引。

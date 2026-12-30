@@ -12,8 +12,13 @@
 //     跳过；候选顺序处理（并发 1 ≤ 上限 2）。
 //   - 每日预存字节上限（system_configs 热读）：达上限当天停，跨日
 //     按 Asia/Shanghai 日期自动清零（台账键存「日期|已用字节」）。
+//   - 防稳态空转：同一条目预热/确认已缓存后进入冷却窗口
+//     （PREFETCH_ITEM_COOLDOWN_SEC，默认 6h）不再重复送 proto；继续观看
+//     只收 24h 内真播过的（PREFETCH_RESUME_ACTIVE_HOURS）；热门档只在
+//     近 6h 有真实起播时预热且每轮最多 3 条（PREFETCH_HOT_ACTIVE_HOURS
+//     / PREFETCH_HOT_BATCH）。
 //   - 单条失败只记账不重试，下一轮再说；整轮结构化日志汇总
-//     候选数/实存数/字节/跳过原因分布。
+//     候选数/冷却跳过数/实存数/字节/跳过原因分布。
 package prefetch
 
 import (
@@ -28,6 +33,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
@@ -49,6 +55,24 @@ const (
 	defaultResumeWindowSegs = 8
 	defaultDailyBytes       = 20 << 30 // 20GiB/日（保守默认，与子额度同量级）
 	dailyBytesCeil          = 1000000000000000
+
+	// 稳态止血（2026-12-30，step178 实测 10h：67 个条目各预热 ~40
+	// 次、真实拉取 664 MiB、prefetch 命中 0）：
+	//   - 同一条目冷却窗口内只送一次 proto，避免每轮 15 分钟反复
+	//     解析/拉取（热缓存满时预存段会被真播段挤掉、下轮又重拉）；
+	//   - 继续观看只收近期真播过的条目（线上 294 条续播里 24h 内仅
+	//     10 条，按 last_played_at 排序选的前 37 条里有 8 天前的僵尸）；
+	//   - 热门新片只在近几小时有真实起播时才预热（无人看时纯空转）。
+	defaultItemCooldownSec    = 21600.0 // 6h
+	itemCooldownSecMin        = 0.0
+	itemCooldownSecMax        = 7 * 86400.0
+	defaultResumeActiveHours  = 24.0
+	defaultHotActiveHours     = 6.0
+	activityWindowHoursMax    = 24.0 * 30
+	defaultHotBatch           = 3
+	hotBatchMax               = 50
+	cooldownMapSoftCap        = 4096
+	cooldownMapSweepThreshold = 8192
 )
 
 // Config 是本工人的全部旋钮（env）。
@@ -59,6 +83,11 @@ type Config struct {
 	Batch         int     // PREFETCH_BATCH，默认 40，钳 1-500
 	BusyPlays5Min int     // PREFETCH_BUSY_PLAYS_5MIN，默认 5，钳 0-100000（0=关此闸）
 	LoadRatio     float64 // PREFETCH_LOAD_RATIO，默认 0.7，钳 0.05-10
+
+	ItemCooldown time.Duration // PREFETCH_ITEM_COOLDOWN_SEC，默认 6h，钳 0-7d（0=关冷却）
+	ResumeActive time.Duration // PREFETCH_RESUME_ACTIVE_HOURS，默认 24h，钳 0-720h（0=不限）
+	HotActive    time.Duration // PREFETCH_HOT_ACTIVE_HOURS，默认 6h，钳 0-720h（0=不限）
+	HotBatch     int           // PREFETCH_HOT_BATCH，默认 3，钳 0-50（0=关热门档）
 }
 
 // ConfigFromEnv 从进程配置读旋钮。
@@ -74,6 +103,14 @@ func ConfigFromEnv(cfg *config.Config) Config {
 	c.Batch = int(envx.FloatRange(cfg.Get("PREFETCH_BATCH", ""), 40, 1, 500))
 	c.BusyPlays5Min = int(envx.FloatRange(cfg.Get("PREFETCH_BUSY_PLAYS_5MIN", ""), 5, 0, 100000))
 	c.LoadRatio = envx.FloatRange(cfg.Get("PREFETCH_LOAD_RATIO", ""), 0.7, 0.05, 10)
+	c.ItemCooldown = time.Duration(envx.FloatRange(cfg.Get("PREFETCH_ITEM_COOLDOWN_SEC", ""),
+		defaultItemCooldownSec, itemCooldownSecMin, itemCooldownSecMax) * float64(time.Second))
+	c.ResumeActive = time.Duration(envx.FloatRange(cfg.Get("PREFETCH_RESUME_ACTIVE_HOURS", ""),
+		defaultResumeActiveHours, 0, activityWindowHoursMax) * float64(time.Hour))
+	c.HotActive = time.Duration(envx.FloatRange(cfg.Get("PREFETCH_HOT_ACTIVE_HOURS", ""),
+		defaultHotActiveHours, 0, activityWindowHoursMax) * float64(time.Hour))
+	c.HotBatch = int(envx.FloatRange(cfg.Get("PREFETCH_HOT_BATCH", ""),
+		defaultHotBatch, 0, hotBatchMax))
 	return c
 }
 
@@ -99,7 +136,9 @@ type resumeRow struct {
 type Store interface {
 	RecentPlayStarts(ctx context.Context, minutes int) (int, error)
 	FollowNext(ctx context.Context, limit int) ([]int64, error)
-	ResumeRows(ctx context.Context, limit int) ([]resumeRow, error)
+	// ResumeRows 取未看完的继续观看行；since 非零时只收 last_played_at
+	// 不早于 since 的近期活跃条目（零值=不限）。
+	ResumeRows(ctx context.Context, limit int, since time.Time) ([]resumeRow, error)
 	HotItems(ctx context.Context, limit int) ([]int64, error)
 	SysGet(ctx context.Context, key, def string) string
 	SysSet(ctx context.Context, key, value, description string) error
@@ -119,6 +158,10 @@ type Runner struct {
 	client   *http.Client
 	log      *slog.Logger
 	counters *workers.Counters
+
+	cooldownMu sync.Mutex
+	cooldown   map[int64]time.Time // item_id → 上次送 proto 成功/确认已缓存的时刻
+	nowFn      func() time.Time    // 测试注入时钟；nil = time.Now
 }
 
 // New 建工人。
@@ -132,6 +175,7 @@ func New(cfg Config, store Store, log *slog.Logger) *Runner {
 		client:   &http.Client{Timeout: 150 * time.Second},
 		log:      log.With("runner", "prefetch"),
 		counters: workers.NewCounters(),
+		cooldown: map[int64]time.Time{},
 	}
 }
 
@@ -160,6 +204,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	r.log.Info("prefetch round",
 		"candidates", stats.candidates,
 		"tier1", stats.perTier[1], "tier2", stats.perTier[2], "tier3", stats.perTier[3],
+		"cooldown_skipped", stats.cooldownSkipped,
 		"stored", stats.stored, "fetched_bytes", stats.fetchedBytes,
 		"daily_used_bytes", stats.dailyUsed, "daily_cap_bytes", stats.dailyCap,
 		"reasons", stats.reasons)
@@ -167,14 +212,15 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 }
 
 type roundStats struct {
-	skipped      string
-	candidates   int
-	perTier      map[int]int
-	stored       int
-	fetchedBytes int64
-	dailyUsed    int64
-	dailyCap     int64
-	reasons      map[string]int
+	skipped         string
+	candidates      int
+	cooldownSkipped int
+	perTier         map[int]int
+	stored          int
+	fetchedBytes    int64
+	dailyUsed       int64
+	dailyCap        int64
+	reasons         map[string]int
 }
 
 // round 是一轮的完整流程：闲置闸 → 档位开关/日额度 → 候选 →
@@ -203,9 +249,10 @@ func (r *Runner) round(ctx context.Context) roundStats {
 		st.skipped = "daily_cap"
 		return st
 	}
-	// 候选（三档优先级，跨档按条目去重）。
-	cands := r.collect(ctx)
+	// 候选（三档优先级，跨档按条目去重；冷却窗口内的条目不再送 proto）。
+	cands, cooled := r.collect(ctx)
 	st.candidates = len(cands)
+	st.cooldownSkipped = cooled
 	for _, c := range cands {
 		st.perTier[c.Tier]++
 	}
@@ -227,6 +274,11 @@ func (r *Runner) round(ctx context.Context) roundStats {
 			st.fetchedBytes += res.FetchedBytes
 			dailyUsed += res.FetchedBytes
 		}
+		// 预取落盘或已确认在盘：进入冷却窗口，窗口内不再重复预热；
+		// 失败（fetch_failed / proto_error 等）不进冷却、下轮可重试。
+		if res.FetchedSegs > 0 || reason == "already_cached" {
+			r.notePrefetched(c.ItemID)
+		}
 	}
 	st.dailyUsed = dailyUsed
 	if st.fetchedBytes > 0 {
@@ -240,10 +292,12 @@ func (r *Runner) round(ctx context.Context) roundStats {
 	return st
 }
 
-// collect 按档位开关与剩余批量收候选。
-func (r *Runner) collect(ctx context.Context) []Candidate {
+// collect 按档位开关、近期活跃门控、冷却窗口与剩余批量收候选；
+// 返回值第二项是被冷却窗口挡下的候选数（观测用）。
+func (r *Runner) collect(ctx context.Context) ([]Candidate, int) {
 	remaining := r.cfg.Batch
 	seen := map[int64]bool{}
+	coolSkipped := 0
 	var out []Candidate
 	add := func(cands []Candidate) {
 		for _, c := range cands {
@@ -251,6 +305,10 @@ func (r *Runner) collect(ctx context.Context) []Candidate {
 				return
 			}
 			if seen[c.ItemID] {
+				continue
+			}
+			if r.inCooldown(c.ItemID) {
+				coolSkipped++
 				continue
 			}
 			seen[c.ItemID] = true
@@ -268,20 +326,91 @@ func (r *Runner) collect(ctx context.Context) []Candidate {
 	if sysOn(r.store.SysGet(ctx, KeyResumeEnabled, "")) && remaining > 0 {
 		windowSegs := sysInt(r.store.SysGet(ctx, KeyResumeWindow, ""),
 			defaultResumeWindowSegs, 1, 256)
-		if rows, err := r.store.ResumeRows(ctx, remaining); err == nil {
+		var since time.Time
+		if r.cfg.ResumeActive > 0 {
+			// last_played_at 是 naive UTC（与写入方 now() 一致），截止时刻也取 UTC。
+			since = r.now().UTC().Add(-r.cfg.ResumeActive)
+		}
+		if rows, err := r.store.ResumeRows(ctx, remaining, since); err == nil {
 			add(planResumes(rows, windowSegs, remaining))
 		} else {
 			r.log.Warn("prefetch resume query failed", "error", err)
 		}
 	}
-	if sysOn(r.store.SysGet(ctx, KeyHotEnabled, "")) && remaining > 0 {
-		if ids, err := r.store.HotItems(ctx, remaining); err == nil {
-			add(planHeads(ids, 3, remaining))
-		} else {
-			r.log.Warn("prefetch hot query failed", "error", err)
+	// 热门新片档最投机：还需「近 HotActive 小时内有真实起播」
+	// （无人观看的时段整档跳过），且每轮最多 HotBatch 条。
+	if sysOn(r.store.SysGet(ctx, KeyHotEnabled, "")) && remaining > 0 && r.cfg.HotBatch > 0 {
+		if r.hotWindowActive(ctx) {
+			lim := remaining
+			if r.cfg.HotBatch < lim {
+				lim = r.cfg.HotBatch
+			}
+			if ids, err := r.store.HotItems(ctx, lim); err == nil {
+				add(planHeads(ids, 3, lim))
+			} else {
+				r.log.Warn("prefetch hot query failed", "error", err)
+			}
 		}
 	}
-	return out
+	return out, coolSkipped
+}
+
+func (r *Runner) now() time.Time {
+	if r.nowFn != nil {
+		return r.nowFn()
+	}
+	return time.Now()
+}
+
+// hotWindowActive 判断热门档门控：HotActive<=0 时不设限；否则要求近
+// HotActive 小时内有真实起播（读失败按无活跃、整档跳过——预存是闲时
+// 投机活，宁可不干也不空转）。
+func (r *Runner) hotWindowActive(ctx context.Context) bool {
+	if r.cfg.HotActive <= 0 {
+		return true
+	}
+	minutes := int(r.cfg.HotActive / time.Minute)
+	if minutes < 1 {
+		minutes = 1
+	}
+	n, err := r.store.RecentPlayStarts(ctx, minutes)
+	return err == nil && n > 0
+}
+
+// inCooldown 判断条目是否仍在冷却窗口内。
+func (r *Runner) inCooldown(itemID int64) bool {
+	if r.cfg.ItemCooldown <= 0 {
+		return false
+	}
+	r.cooldownMu.Lock()
+	defer r.cooldownMu.Unlock()
+	at, ok := r.cooldown[itemID]
+	return ok && r.now().Sub(at) < r.cfg.ItemCooldown
+}
+
+// notePrefetched 记一条候选已预热（或已确认在缓存），进入冷却窗口。
+// 表按上限剪枝，防长期运行无限增长。
+func (r *Runner) notePrefetched(itemID int64) {
+	if r.cfg.ItemCooldown <= 0 {
+		return
+	}
+	r.cooldownMu.Lock()
+	defer r.cooldownMu.Unlock()
+	if r.cooldown == nil {
+		r.cooldown = map[int64]time.Time{}
+	}
+	now := r.now()
+	if len(r.cooldown) >= cooldownMapSweepThreshold {
+		for id, at := range r.cooldown {
+			if now.Sub(at) >= r.cfg.ItemCooldown {
+				delete(r.cooldown, id)
+			}
+		}
+		if len(r.cooldown) > cooldownMapSoftCap {
+			r.cooldown = map[int64]time.Time{}
+		}
+	}
+	r.cooldown[itemID] = now
 }
 
 // callProto 调 proto 内部口预取一条候选；任何传输/协议失败回
