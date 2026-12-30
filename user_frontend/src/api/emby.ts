@@ -701,24 +701,24 @@ export function backdropUrl(item: EmbyItem, maxWidth = 1280): string {
  * Thumb：服务端按横版背景图（Backdrop 链）出图，用作海报缺失时的兜底。
  */
 export function imageUrl(itemId: string, kind: 'Primary' | 'Backdrop' | 'Thumb', maxWidth = 0): string {
-  // PA-036（口径翻转，用户 2026-11-02 定夺）：图片端点已加鉴权，<img> 只能靠
-  // URL 里的 api_key 带凭据——拼的是账号卡下发的专用 Emby token，不是门户
-  // JWT（H2 的「JWT 不进 URL」仍然成立）。token 进日志 / 历史 / Referer 的
-  // 暴露面已向用户明示并接受；key 由后端轮换、前端响应式重拼地址。
-  // 2026-12-29：参数顺序 / format=webp 统一由 canonicalImageUrl 决定
-  // （maxWidth → format=webp → api_key），与 imageAuthUrl() 完全同串。
+  // 2026-12-30 治本：同源图片鉴权改由 HttpOnly Cookie 承担（后端账号卡
+  // 下发，Path=/emby，<img> 同源请求自动携带），网页端图片 URL 不再拼
+  // api_key —— 公开库图全站共享同一份 Cloudflare 缓存，URL 也不再进
+  // 日志 / 历史 / CF 缓存键。参数顺序 / format=webp 统一由 canonicalImageUrl
+  // 决定（maxWidth → format=webp → 其余），与 imageAuthUrl() 完全同串。
+  // 仅跨源部署（EA 在别的域名，浏览器不会带本域 Cookie）才回退旧口径。
   const url = `${embyBaseRef.value}/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}`
   return canonicalImageUrl(url, {
     maxWidth: maxWidth > 0 ? maxWidth : undefined,
-    apiKey: embyApiKeyRef.value || undefined,
+    apiKey: isCrossOriginUrl(url) ? embyApiKeyRef.value || undefined : undefined,
   })
 }
 
 /**
- * 给后端下发的图片地址补 EA 前缀 + api_key：门户接口给的 poster_url 是
- * 不带凭据的相对地址（/emby/Items/{guid}/Images/Primary），渲染前要过
- * 三道：①补 EA 前缀（见 withEmbyBase）；②PA-036 后图片端点已鉴权，
- * 必须补 api_key，否则收藏 / 心愿单的海报全部 401。
+ * 给后端下发的图片地址补 EA 前缀并规范化：门户接口给的 poster_url 是
+ * 相对地址（/emby/Items/{guid}/Images/Primary），渲染前补 EA 前缀（见
+ * withEmbyBase）；同源图片靠浏览器自动携带的 HttpOnly Cookie 鉴权，
+ * URL 不再拼 api_key（2026-12-30 治本）；仅跨源部署回退旧口径补 api_key。
  *
  * maxWidth > 0 时同时补尺寸档位：poster_url 是裸地址、服务端按原图出图，
  * 列表/海报墙按卡片展示尺寸传档（见 withImageWidth），别整页拉原图。
@@ -728,10 +728,21 @@ export function imageAuthUrl(url: string, maxWidth = 0): string {
   // 2026-12-29：与 imageUrl() 共用 canonicalImageUrl（同一套参数顺序 +
   // format=webp），同一张海报经门户裸地址与 Emby 直拼两条路径得到同一串 URL，
   // 浏览器缓存命中，不再重复下载 / loaded 复位闪烁。
-  return canonicalImageUrl(withEmbyBase(url), {
+  const abs = withEmbyBase(url)
+  return canonicalImageUrl(abs, {
     maxWidth: maxWidth > 0 ? maxWidth : undefined,
-    apiKey: embyApiKeyRef.value || undefined,
+    apiKey: isCrossOriginUrl(abs) ? embyApiKeyRef.value || undefined : undefined,
   })
+}
+
+/** 图片地址是否跨源（与当前页面不同 origin）。同源走 Cookie，跨源回退 api_key。 */
+function isCrossOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined' || !window.location) return false
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin
+  } catch {
+    return false
+  }
 }
 
 /**

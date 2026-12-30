@@ -467,11 +467,52 @@ func newTokenPlaintext() (string, error) {
 // 20 字节随机 → 40 位小写 hex；协议面 issue_token 共用）。
 func NewTokenPlaintext() (string, error) { return newTokenPlaintext() }
 
+// reusableWebPortalToken 找该用户已有、未吊销、可用且剩余有效期 >24h
+// （永久行视为可复用）的 aetrix-web-portal 行，并由 (userID, rowID) 确定性
+// 复算出当时签发的那把明文返回（库里只存 SHA256 摘要；旧随机令牌行复算
+// 对不上摘要则跳过）。
+func (s *Server) reusableWebPortalToken(ctx context.Context, q interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, userID int64, now time.Time) (string, bool, error) {
+	rows, err := q.Query(ctx,
+		`SELECT id, token, expires_at FROM emby_api_tokens
+		 WHERE user_id = $1 AND device_id = $2 AND is_revoked = false
+		 ORDER BY id DESC`, userID, webPortalDeviceID)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var stored string
+		var exp *time.Time
+		if err := rows.Scan(&id, &stored, &exp); err != nil {
+			return "", false, err
+		}
+		// 已过期或剩余 <=24h：不复用（留给下面轮换续期）。
+		if exp != nil && !exp.After(now.Add(webPortalReuseMinRemaining)) {
+			continue
+		}
+		cand := webauth.WebPortalTokenPlaintext(s.secret, userID, id)
+		if hashTokenHex(cand) == stored {
+			return cand, true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	return "", false, nil
+}
+
 // rotateWebPortalToken 对齐 auth.rotate_web_portal_token：
 // currentKey 非空且对得上该用户未吊销的专用行、token_is_usable、
-// 剩余有效期 > 24h（永久行视为可复用）→ 原样返回；否则吊销该
-// 用户全部未吊销专用行并签发新行。不走 issue_token（无设备
-// 登记/黑名单）。返回明文。
+// 剩余有效期 > 24h（永久行视为可复用）→ 原样返回。
+//
+// 2026-12-30 修复：currentKey 缺失/对不上时不再「吊销全部+新建」——
+// 只要已有未吊销、剩余 >24h 的 aetrix-web-portal 行，就复算同一把明文
+// 直接复用返回（多端/多上下文读卡拿到同一把，不互踢、不写爆令牌表）；
+// 只有没有可复用行时才吊销旧行并签发新行。新行令牌由 (userID, rowID)
+// 经 HMAC 确定性派生（库里只存摘要），以后任何端都能被复算复用。
 func (s *Server) rotateWebPortalToken(ctx context.Context, userID int64, currentKey string) (string, error) {
 	now := nowWall()
 	if currentKey != "" {
@@ -496,28 +537,51 @@ func (s *Server) rotateWebPortalToken(ctx context.Context, userID int64, current
 			return "", err
 		}
 	}
-	tokenValue, err := newTokenPlaintext()
-	if err != nil {
+	if key, ok, err := s.reusableWebPortalToken(ctx, s.store.pool, userID, now); err != nil {
 		return "", err
+	} else if ok {
+		return key, nil
 	}
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
+	// 同一账号并发轮换串行化：锁住用户行，拿到锁后再查一次可复用行。
+	var lockedID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM web_users WHERE id = $1 FOR UPDATE`, userID).Scan(&lockedID); err != nil && err != pgx.ErrNoRows {
+		return "", err
+	}
+	if key, ok, err := s.reusableWebPortalToken(ctx, tx, userID, now); err != nil {
+		return "", err
+	} else if ok {
+		return key, nil
+	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE emby_api_tokens SET is_revoked = true
 		 WHERE user_id = $1 AND device_id = $2 AND is_revoked = false`,
 		userID, webPortalDeviceID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx,
+	placeholder, err := newTokenPlaintext()
+	if err != nil {
+		return "", err
+	}
+	var newID int64
+	if err := tx.QueryRow(ctx,
 		`INSERT INTO emby_api_tokens
 			(token, user_id, device_id, app_name, app_version, last_ip,
 			 created_at, last_used_at, is_revoked, expires_at)
-		 VALUES ($1, $2, $3, $4, '1.0', NULL, $5, $5, false, $6)`,
-		hashTokenHex(tokenValue), userID, webPortalDeviceID, webPortalAppName,
-		now, s.tokenExpiryDefault()); err != nil {
+		 VALUES ($1, $2, $3, $4, '1.0', NULL, $5, $5, false, $6)
+		 RETURNING id`,
+		"pending-"+placeholder, userID, webPortalDeviceID, webPortalAppName,
+		now, s.tokenExpiryDefault()).Scan(&newID); err != nil {
+		return "", err
+	}
+	tokenValue := webauth.WebPortalTokenPlaintext(s.secret, userID, newID)
+	if _, err := tx.Exec(ctx,
+		`UPDATE emby_api_tokens SET token = $1 WHERE id = $2`,
+		hashTokenHex(tokenValue), newID); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,24 +1,25 @@
 /**
- * Emby 图片 URL 的统一构造与规范化（2026-12-29 前端真按需加载与统一图片 URL）。
+ * Emby 图片 URL 的统一构造与规范化。
  *
- * 线上实测同一张海报曾由两条路径拼出两套参数顺序：
- *   posterUrl()    → ?maxWidth=520&api_key=…
- *   imageAuthUrl() → ?api_key=…&maxWidth=520
- * 浏览器按 URL 全串做缓存键，同一张图被当成两张重复下载（实测 11 张 / 727 KB），
- * 且地址一变 StreamPosterCard 就把 loaded 复位、从真图闪回 blurhash。
+ * 2026-12-29 前端真按需加载与统一图片 URL：同一张海报曾由两条路径拼出两套参数
+ * 顺序（posterUrl ?maxWidth&api_key=… / imageAuthUrl ?api_key&maxWidth），浏览器按
+ * URL 全串做缓存键导致重复下载与闪烁；统一成同一套确定性参数顺序。
  *
- * 本模块把所有条目图（路径含 /Items/{id}/Images/）收成同一套确定性参数顺序：
- *   ?maxWidth=<宽>&format=webp&api_key=<key>[&其余参数按名排序]
- * format=webp 固定补上：后端 readapi 对带 maxWidth 的请求统一落 jpg 变体
- * （resizedVariant 强制 jpg，Content-Type 照实写），不受影响；URL 口径统一后
- * 浏览器 / CDN 缓存同键，不再同图两串。
+ * 2026-12-30 治本：网页端图片鉴权改为同源 HttpOnly Cookie（后端 /api 账号卡下发，
+ * Path=/emby、HttpOnly、SameSite=Lax，HTTPS 带 Secure），<img> 同源请求自动携带；
+ * **图片 URL 不再附带 api_key**，公开库图片全站共享同一份 Cloudflare 边缘缓存。
+ * 条目图固定口径：
+ *   ?maxWidth=<宽>&format=webp[&其余参数按名排序]
+ * 若输入 URL 上残留了旧的 api_key（例如历史地址或后端下发的旧串），一律剥掉。
  *
- * 非条目图地址（外链图床、合集拼贴等自有路由）语义未知，不加 format / maxWidth，
- * 仅在缺 api_key 时按旧口径补上。
+ * 例外：跨源部署（EA 在另一个域名，浏览器不会带本域 Cookie）由调用方显式传入
+ * opts.apiKey 走旧口径回退（api_key 排在 format 之后），保证分离部署不裂图；
+ * 同源网页端调用方（emby.ts）不传 apiKey。
  */
 
 export interface ImageUrlOptions {
   maxWidth?: number
+  /** 仅跨源（分离部署到别的域名）时显式传入；同源网页端不传 = URL 不带 api_key */
   apiKey?: string
 }
 
@@ -30,6 +31,12 @@ interface RawParam {
 /** 条目图路由判定：与旧 withImageWidth 的守卫同口径（路径含 /Items/ 与 /Images/） */
 export function isEmbyItemImage(url: string): boolean {
   return url.includes('/Items/') && url.includes('/Images/')
+}
+
+/** Emby 图片路由判定（条目图或人物图等 /Images/ 路径，同源请求靠 Cookie 鉴权） */
+export function isEmbyImageUrl(url: string): boolean {
+  const path = url.split('#')[0].split('?')[0]
+  return path.includes('/Images/') && (path.includes('/Items/') || path.includes('/Persons/') || path.startsWith('/emby/'))
 }
 
 function splitUrl(raw: string): { path: string; params: RawParam[]; hash: string } {
@@ -74,17 +81,24 @@ function compareParams(a: RawParam, b: RawParam): number {
 /**
  * 把一条图片地址规整成统一的确定性形态。
  *
- * - 条目图：参数固定按 maxWidth → format → api_key → 其余（按名排序）排列；
- *   format 恒为 webp；既有 maxWidth / api_key（原样编码值）优先，缺省才用 opts 补。
- *   既有 maxWidth 优先是旧 withImageWidth「尊重既有档位不覆盖」的口径。
- * - 非条目图：原样返回（缺 api_key 且给了 opts.apiKey 时补在末尾）。
+ * - 条目图：参数固定按 maxWidth → format=webp → [跨源回退时的 api_key] → 其余（按名排序）；
+ *   format 恒为 webp；既有 maxWidth（原样编码值）优先，缺省用 opts.maxWidth。
+ *   **同源网页端不传 opts.apiKey → 任何 api_key 参数都被剥掉**（靠 HttpOnly Cookie 鉴权）。
+ * - 其它 Emby 图片（如人物图 /Persons/.../Images/...）：只剥掉/回退 api_key，不加 format / maxWidth。
+ * - 外部图床（TMDB 等）：原样返回，绝不拼 api_key。
  */
 export function canonicalImageUrl(rawUrl: string, opts: ImageUrlOptions = {}): string {
   if (!rawUrl) return ''
   const { path, params, hash } = splitUrl(rawUrl)
+
   if (!isEmbyItemImage(path)) {
-    if (!opts.apiKey || findParam(params, 'api_key') !== undefined) return rawUrl
-    return joinUrl(path, [...params, { key: 'api_key', value: encodeURIComponent(opts.apiKey) }], hash)
+    if (!isEmbyImageUrl(path)) return rawUrl
+    // 非条目图的 Emby 图片（人物图等）：同源走 Cookie 剥 api_key；跨源回退补 api_key。
+    const rest = params.filter((p) => p.key !== 'api_key')
+    if (opts.apiKey && findParam(params, 'api_key') === undefined) {
+      rest.push({ key: 'api_key', value: encodeURIComponent(opts.apiKey) })
+    }
+    return joinUrl(path, rest, hash)
   }
 
   const existingWidth = findParam(params, 'maxWidth')
@@ -96,12 +110,14 @@ export function canonicalImageUrl(rawUrl: string, opts: ImageUrlOptions = {}): s
       : optWidth > 0
         ? String(optWidth)
         : ''
-  const apiKey = findParam(params, 'api_key') ?? (opts.apiKey ? encodeURIComponent(opts.apiKey) : '')
 
   const ordered: RawParam[] = []
   if (width) ordered.push({ key: 'maxWidth', value: width })
   ordered.push({ key: 'format', value: 'webp' })
-  if (apiKey) ordered.push({ key: 'api_key', value: apiKey })
+  if (opts.apiKey) {
+    const apiKey = findParam(params, 'api_key') ?? encodeURIComponent(opts.apiKey)
+    if (apiKey) ordered.push({ key: 'api_key', value: apiKey })
+  }
   const rest = params
     .filter((p) => p.key !== 'maxWidth' && p.key !== 'format' && p.key !== 'api_key')
     .sort(compareParams)

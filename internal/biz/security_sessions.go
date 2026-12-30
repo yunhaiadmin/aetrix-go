@@ -1,6 +1,11 @@
 package biz
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
+)
 
 // 账号安全面的会话四端点（列表 / 锁定 / 重命名 / 吊销）：薄胶水，
 // 服务层实现留在 internal/biz/securitysvc.go（biz 自身状态）。
@@ -99,6 +104,18 @@ func (s *Server) hSessionRevoke(w http.ResponseWriter, r *http.Request, params m
 	if !done {
 		writeDetail(w, 404, "会话不存在")
 		return
+	}
+	// 吊销的是当前浏览器自己的网页会话（或网页专用图片令牌所在设备）时，
+	// 本浏览器的图片鉴权 Cookie 一并清除。
+	if tok, ok := bearerToken(r); ok {
+		if payload := s.jwtDecode(tok, "access"); payload != nil {
+			if fid, _ := payload["fid"].(string); fid != "" && params["session_id"] == "web:"+fid {
+				webauth.ClearImageCookie(w, r)
+			}
+		}
+	}
+	if sid := strings.TrimSpace(params["session_id"]); sid == "device:"+webPortalDeviceIDBiz {
+		webauth.ClearImageCookie(w, r)
 	}
 	out := newPyObj()
 	out.Set("revoked", true)

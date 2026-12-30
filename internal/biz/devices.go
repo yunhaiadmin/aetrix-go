@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/playsign"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件是 api/user.py 的设备/诊断小面（G2）：emby/devices
@@ -182,6 +183,10 @@ func (s *Server) hEmbyDeviceDelete(w http.ResponseWriter, r *http.Request, param
 	if !done {
 		writeDetail(w, 404, "设备不存在")
 		return
+	}
+	// 移除的是网页专用图片鉴权令牌所在设备：本浏览器里的图片鉴权 Cookie 一并清除。
+	if params["device_id"] == webPortalDeviceIDBiz {
+		webauth.ClearImageCookie(w, r)
 	}
 	out := newPyObj()
 	out.Set("success", true)

@@ -248,6 +248,8 @@ func (s *Server) hAdminChangePassword(w http.ResponseWriter, r *http.Request, _ 
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("message", "密码修改成功")
+	// 改密已吊销全部 Emby 令牌；图片鉴权 Cookie 一并清除。
+	webauth.ClearImageCookie(w, r)
 	writeJSON(w, 200, out)
 }
 
@@ -302,6 +304,7 @@ func (s *Server) hAdminLogout(w http.ResponseWriter, r *http.Request, _ map[stri
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("message", "已登出")
+	webauth.ClearImageCookie(w, r)
 	writeJSON(w, 200, out)
 }
 

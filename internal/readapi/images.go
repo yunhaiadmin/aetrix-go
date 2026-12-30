@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件对齐 image_routes.py + media_routes.py 的图片下发三端点。
@@ -604,18 +605,37 @@ func (s *Server) virtualSeasonSeries(ctx context.Context, guid string) *Item {
 
 func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.optionalUser(r.Context(), r)
+	staleCookie := false
 	if herr != nil {
-		s.fail(w, r, herr)
-		return
+		if !imageCookieOnly(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			s.fail(w, r, herr)
+			return
+		}
+		// 2026-12-30 治本：唯一凭据是图片 HttpOnly Cookie 但过期/被吊销。
+		// 公开库图片仍按匿名取（不让陈旧 Cookie 把全站公开海报打成 401）；
+		// 同时下发清除失效 Cookie。受限库图片在下面保留 401（不收敛 404）。
+		staleCookie = true
+		webauth.ClearImageCookie(w, r)
+		user = nil
 	}
 	resp, herr := s.itemImageImpl(r, params, user)
 	if herr != nil {
-		// 无凭据时外层收敛 404（F5-C），429 除外。
-		if user == nil && herr.Status != 429 {
+		// 无凭据时外层收敛 404（F5-C），429 除外；过期 Cookie 请求受限图
+		// 保留 401（安全红线：401 no-store，不缓存）。
+		if user == nil && herr.Status != 429 && !(staleCookie && herr.Status == 401) {
 			herr = errNotFound("Image not found")
 		}
+		// 错误响应不缓存（全站 SecurityHeaders 中间件也会 setdefault no-store，
+		// 这里显式写一份，直调 handler 的单测也得到同一口径）。
+		w.Header().Set("Cache-Control", "no-store")
 		s.fail(w, r, herr)
 		return
+	}
+	if staleCookie {
+		// 本响应带 Set-Cookie 清陈旧 Cookie，不让共享缓存（CF）把带 Set-Cookie
+		// 的这次响应存下来；下一次无 Cookie 的匿名请求即可正常进 public 缓存。
+		resp.cacheControl = imgCacheControlPrivate
 	}
 	s.emitImage(w, r, resp)
 }
@@ -623,6 +643,11 @@ func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params 
 func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request, params map[string]string) {
 	user, herr := s.requireUser(r.Context(), r)
 	if herr != nil {
+		if imageCookieOnly(r) {
+			// 失效 Cookie 顺手下发清除，下次请求不再带陈旧凭据。
+			webauth.ClearImageCookie(w, r)
+		}
+		w.Header().Set("Cache-Control", "no-store")
 		s.fail(w, r, herr)
 		return
 	}
@@ -637,6 +662,7 @@ func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request, param
 	resp, herr := s.servePersonImage(r.Context(), params["name"], ew, eh, imgFmt,
 		imagePolicy(false, formatParam != ""))
 	if herr != nil {
+		w.Header().Set("Cache-Control", "no-store")
 		s.fail(w, r, herr)
 		return
 	}
