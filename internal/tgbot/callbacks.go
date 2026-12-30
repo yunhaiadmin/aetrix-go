@@ -20,6 +20,8 @@ func (b *Bot) HandleCallback(ctx context.Context, callbackQuery map[string]any) 
 		b.handleFamilyCallback(ctx, callbackQuery)
 	case strings.HasPrefix(data, "support:"):
 		b.handleSupportCallback(ctx, callbackQuery)
+	case strings.HasPrefix(data, "adminreply:"):
+		b.handleAdminReplyCallback(ctx, callbackQuery)
 	case strings.HasPrefix(data, "ticket:"):
 		b.handleTicketCallback(ctx, callbackQuery)
 	case strings.HasPrefix(data, "menu:"):

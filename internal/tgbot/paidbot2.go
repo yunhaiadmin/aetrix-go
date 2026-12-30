@@ -280,7 +280,7 @@ func (b *Bot) consumeTicketFollowup(ctx context.Context, tgID int64, text string
 		detail = string(r[:100]) + "…"
 	}
 	if b.Sender != nil {
-		staffText := fmt.Sprintf("🎫 工单有新追问\n用户 %s 在工单 #%d 追问：%s", username, st.ticketID, detail)
+		staffText := fmt.Sprintf("🎫 工单有新追问\n用户 %s 在工单 #%d 追问：%s", escHTML(username), st.ticketID, escHTML(detail))
 		if rows, err := b.Pool.Query(ctx,
 			`SELECT telegram_id FROM web_users
 			  WHERE is_staff = true AND is_active = true AND telegram_id IS NOT NULL`); err == nil {
@@ -298,7 +298,7 @@ func (b *Bot) consumeTicketFollowup(ctx context.Context, tgID int64, text string
 				bctx := context.WithoutCancel(ctx)
 				safego.Go(b.log(), "tgbot-ticket-followup-notify", func() {
 					for _, cid := range staffChats {
-						sender.SendMessage(bctx, cid, staffText, nil, nil)
+						sender.SendMessageFull(bctx, cid, staffText, adminReplyMarkup(st.ticketID, 0), nil, nil)
 					}
 				})
 			}
