@@ -684,6 +684,7 @@ import {
 import {
   canPlayHlsNatively,
   findAudioTranscodeAlt,
+  isAudioTranscodeSource,
   isHlsUrl,
 } from '@/utils/audioTranscode'
 import { detectDevice } from '@/utils/deviceDetect'
@@ -762,11 +763,6 @@ import {
   type StreamSign,
 } from '@/utils/videoDiag'
 import { prepStatusText as prepStatusTextFor, PREP_DECODER_HINT } from '@/utils/prepStatus'
-import {
-  chapterAt,
-  chapterSegments,
-  chapterTickOffsets,
-} from '@/utils/chapters'
 import { clearPlayResume } from '@/utils/playResume'
 import {
   resolveSpecSource,
@@ -799,6 +795,16 @@ import { usePlaybackReport } from '@/composables/player/usePlaybackReport'
 import { usePlayerSubtitles } from '@/composables/player/usePlayerSubtitles'
 import { usePlayerVolumeFullscreen } from '@/composables/player/usePlayerVolumeFullscreen'
 import { usePlayerGestures } from '@/composables/player/usePlayerGestures'
+import { usePlayerTimeline } from '@/composables/player/usePlayerTimeline'
+import { usePlayerWatchTogetherSync } from '@/composables/player/usePlayerWatchTogetherSync'
+import { usePlayerKeyboard } from '@/composables/player/usePlayerKeyboard'
+import {
+  classifyRemuxFailure,
+  mediaErrorReason,
+  reportPlayerClientError,
+  type PlayerTelemetryEvent,
+  type PlayerTelemetryPipeline,
+} from '@/api/playerTelemetry'
 
 // 四个播放器弹层异步加载（F2 弹层异步化）：四张弹层（含 PlayerSheet 外壳）
 // 的 JS+CSS 占本视图旧 chunk 近四成，拆成独立异步分包后播放器本体 chunk 不再
@@ -820,18 +826,6 @@ const PlayerSettingsSheet = defineAsyncComponentWithChunkRecovery(
 const PlayerTogetherSheet = defineAsyncComponentWithChunkRecovery(
   () => import('@/components/player/PlayerTogetherSheet.vue'),
 )
-import {
-  useWatchTogether,
-  type WtSnapshot,
-  type WtState,
-} from '@/composables/useWatchTogether'
-import {
-  decideWtDrift,
-  loadWtSyncParams,
-  saveWtSyncParams,
-  wtTargetPosition,
-  type WtSyncParams,
-} from '@/utils/wtSyncParams'
 import { useUserStore } from '@/stores/user'
 import {
   loadLocalPlayerPrefs,
@@ -1309,242 +1303,58 @@ function clearPendingMetaSeek(): void {
 }
 let lastVideoErrorAt = 0
 
-// ---------- 一起看 ----------
-// 通道只传控制事件与进度，取流仍走本页自己的 PlaybackInfo（各自
-// 账号的签名链路），见 composables/useWatchTogether.ts 的红线说明。
+// ---------- 当前登录用户（模板 :self-id 与一起看房主变更判定用） ----------
 const userStore = useUserStore()
 const selfUserId = computed(() => userStore.user?.id ?? 0)
-const wtJoinCode = computed(() =>
-  String(route.query.wt || '').trim().toUpperCase(),
-)
-let wtSuppressUntil = 0
-let wtPendingAlign: { position: number; playing: boolean; at: number } | null =
-  null
-let wtStateTimer: number | undefined
-// 同步参数（G-192~G-199）：本机播放行为，本地持久化、不广播
-const wtSyncParams = ref<WtSyncParams>(loadWtSyncParams())
-let wtLastAnchor: WtState | null = null
-let wtCorrecting = false
-let wtRateHeld = false
-let wtAlignTimer: number | undefined
-
-const wt = useWatchTogether({
-  onCreated: () => {
-    showToast('一起看已创建，把链接发给朋友')
-  },
-  onJoined: (snap: WtSnapshot) => {
-    wtLastAnchor = snap.state
-    wtPendingAlign = {
-      position: snap.state.position,
-      playing: snap.state.playing,
-      at: Date.now(),
-    }
-    togetherOpen.value = false
-    showToast('已加入一起看，正在对齐进度')
-    if (phase.value === 'idle') void start(false)
-    else if (phase.value === 'playing') wtConsumeAlign()
-  },
-  onEvent: (e) => {
-    if (phase.value !== 'playing' && phase.value !== 'preparing') return
-    const v = videoEl.value
-    if (!v) return
-    wtSuppressUntil = Date.now() + 900
-    const who = e.from_username || '同伴'
-    if (e.event === 'seek') {
-      wtSafeSeek(e.position)
-      showToast(`${who} 跳到了 ${formatClock(e.position)}`)
-    } else if (e.event === 'play') {
-      // 硬对齐阈值走同步参数「直接对齐」（G-196，取代旧写死 2.5 秒）
-      if (
-        Math.abs((v.currentTime || 0) - e.position) >
-        wtSyncParams.value.directMs / 1000
-      ) {
-        wtSafeSeek(e.position)
-      }
-      void v.play().catch(() => {})
-      showToast(`${who} 继续播放`)
-    } else if (e.event === 'pause') {
-      v.pause()
-      showToast(`${who} 暂停了`)
-    }
-  },
-  onSync: (s) => {
-    if (phase.value !== 'playing') return
-    const v = videoEl.value
-    if (!v) return
-    // 锚点只存最新一份：纠偏判定在 wtEvaluateDrift 里按同步参数
-    // 分段处理（G-194~G-197），自查定时器（G-198）共用同一判定
-    wtLastAnchor = s
-    if (s.playing && v.paused) {
-      wtSuppressUntil = Date.now() + 900
-      void v.play().catch(() => {})
-    } else if (!s.playing && !v.paused) {
-      wtSuppressUntil = Date.now() + 900
-      v.pause()
-    }
-    wtEvaluateDrift()
-  },
-  onMemberJoined: (m) => {
-    showToast(`${m.username || '朋友'} 加入了一起看`)
-  },
-  onMemberLeft: () => {
-    showToast('有成员退出了一起看')
-  },
-  onHostChanged: (hostId) => {
-    if (hostId === selfUserId.value) showToast('房主转给了你')
-  },
-  onEnded: (reason) => {
-    wtPendingAlign = null
-    wtResetSyncEngine()
-    showToast(reason === 'disconnected' ? '一起看连接断了' : '一起看已结束')
-  },
-  onError: (message) => {
-    showToast(message)
-  },
-})
-const {
-  inRoom: wtInRoom,
-  isHost: wtIsHost,
-  code: wtCode,
-  members: wtMembers,
-  busy: wtBusy,
-  lastError: wtError,
-} = wt
-
-const wtInviteLink = computed(() =>
-  wtCode.value
-    ? `${window.location.origin}/play/${itemId.value}?wt=${wtCode.value}`
-    : '',
-)
-
-/** 房主独控（G-189）：在房且非房主时，播放/暂停/拖动不可操作，
- *  本地播放由同步引擎跟随房主；音量/退出等个人操作不受影响 */
-const wtGuestLocked = computed(() => wtInRoom.value && !wtIsHost.value)
-
-function wtSafeSeek(pos: number): void {
-  const v = videoEl.value
-  if (!v || !Number.isFinite(pos)) return
-  try {
-    v.currentTime = Math.max(0, pos)
-  } catch {
-    /* 不支持定位的流忽略 */
-  }
-}
-
-/** 同步引擎代管倍速：与用户手动倍速（onRate）分开记账，离房时归还 */
-function wtSetRate(r: number): void {
-  const v = videoEl.value
-  if (!v || !Number.isFinite(r) || r <= 0) return
-  wtRateHeld = true
-  if (Math.abs((v.playbackRate || 1) - r) > 0.001) {
-    try {
-      v.playbackRate = r
-    } catch {
-      /* 个别流不支持调速，忽略 */
-    }
-  }
-}
-
-/**
- * 成员侧一次纠偏判定（G-194~G-198）：锚点到达与周期自查共用。
- * 差 ≤开始纠偏不动；开始纠偏~直接对齐走倍速微调，收敛到结束纠偏
- * 以内恢复锚点倍速（迟滞对）；超直接对齐直接 seek 硬对齐。
- */
-function wtEvaluateDrift(): void {
-  const anchor = wtLastAnchor
-  const v = videoEl.value
-  if (!anchor || !v || phase.value !== 'playing') return
-  if (wtIsHost.value) return
-  if (!anchor.playing) {
-    // 房主暂停：本地跟停由 onSync 处理，这里只收掉纠偏倍速
-    if (wtCorrecting) {
-      wtCorrecting = false
-      wtSetRate(anchor.rate || 1)
-    }
-    return
-  }
-  if (v.paused) return
-  const target = wtTargetPosition(anchor, Date.now())
-  const diffMs = (target - (v.currentTime || 0)) * 1000
-  const d = decideWtDrift({
-    diffMs,
-    correcting: wtCorrecting,
-    params: wtSyncParams.value,
-    baseRate: anchor.rate || 1,
-  })
-  wtCorrecting = d.correcting
-  if (d.action === 'seek') {
-    wtSuppressUntil = Date.now() + 900
-    wtSetRate(d.rate)
-    wtSafeSeek(target)
-  } else if (d.action === 'rate' || d.action === 'restore') {
-    wtSetRate(d.rate)
-  }
-}
-
-/** 离房/结束：停纠偏，倍速还给用户自己的播放偏好 */
-function wtResetSyncEngine(): void {
-  if (wtRateHeld) wtSetRate(rate.value)
-  wtRateHeld = false
-  wtCorrecting = false
-  wtLastAnchor = null
-}
-
-/** 成员周期自查定时器（G-198）：间隔随同步参数，应用设置后即时重建 */
-function wtRestartAlignTimer(): void {
-  window.clearInterval(wtAlignTimer)
-  wtAlignTimer = window.setInterval(() => {
-    if (wtInRoom.value && !wtIsHost.value) wtEvaluateDrift()
-  }, wtSyncParams.value.intervalMs)
-}
-
-/** 「应用设置」（G-199）：保存本地持久化并即时生效 */
-function onApplyWtSyncParams(p: WtSyncParams): void {
-  wtSyncParams.value = saveWtSyncParams(p)
-  wtRestartAlignTimer()
-  wtEvaluateDrift()
-}
-
-function wtConsumeAlign(): void {
-  const pending = wtPendingAlign
-  if (!pending) return
-  wtPendingAlign = null
-  const v = videoEl.value
-  if (!v) return
-  const elapsed = pending.playing ? (Date.now() - pending.at) / 1000 : 0
-  wtSuppressUntil = Date.now() + 900
-  wtSafeSeek(pending.position + elapsed)
-  if (!pending.playing) v.pause()
-}
-
-/** 本地控制动作往房间广播；刚应用完远端事件的抑制窗内不回声 */
-function wtBroadcast(kind: 'play' | 'pause' | 'seek'): void {
-  if (!wtInRoom.value) return
-  if (Date.now() < wtSuppressUntil) return
-  const v = videoEl.value
-  wt.sendEvent(
-    kind,
-    v?.currentTime || currentTime.value,
-    kind === 'seek' ? !isPaused.value : undefined,
-  )
-}
-
-function onWtLeave(): void {
-  wt.leave()
-  wtResetSyncEngine()
-  togetherOpen.value = false
-}
-
-function onWtDissolve(): void {
-  wt.dissolve()
-  wtResetSyncEngine()
-  togetherOpen.value = false
-  showToast('一起看已结束')
-}
 
 // ---------- 基础派生 ----------
 
 const itemId = computed(() => String(route.params.id || ''))
+
+// ---------- 一起看 ----------
+// 通道只传控制事件与进度，取流仍走本页自己的 PlaybackInfo（各自账号的
+// 签名链路），见 composables/useWatchTogether.ts 的红线说明；同步策略
+// （锚点/纠偏/广播/房主独控/入住对齐）已拆到 composables/player/usePlayerWatchTogetherSync.ts
+// （线 5）；这里只注入播放器上下文并把同名绑定接回模板（模板绑定零改动）。
+const wtJoinCode = computed(() =>
+  String(route.query.wt || '').trim().toUpperCase(),
+)
+const {
+  wt,
+  wtInRoom,
+  wtIsHost,
+  wtCode,
+  wtMembers,
+  wtBusy,
+  wtError,
+  wtInviteLink,
+  wtGuestLocked,
+  wtSyncParams,
+  wtBroadcast,
+  wtConsumeAlign,
+  onApplyWtSyncParams,
+  onWtLeave,
+  onWtDissolve,
+  pendingStartSeconds,
+  leaveForItemSwitch,
+  startSyncTimers,
+  dispose: disposeWatchTogether,
+} = usePlayerWatchTogetherSync({
+  itemId,
+  joinCode: wtJoinCode,
+  selfUserId,
+  videoEl,
+  phase,
+  isPaused,
+  currentTime,
+  rate,
+  togetherOpen,
+  showToast,
+  formatClock,
+  requestStart: () => {
+    void start(false)
+  },
+})
 const backdropSrc = computed(() => (item.value ? backdropUrl(item.value, 1280) : ''))
 const isEpisode = computed(() => item.value?.Type === 'Episode')
 
@@ -1666,46 +1476,39 @@ const chromeVisible = computed(
   () => phase.value !== 'playing' || (controlsVisible.value && !locked.value),
 )
 
-const progressPermille = computed(() => {
-  const t = seeking.value ? seekPreview.value : currentTime.value
-  if (!duration.value) return 0
-  return Math.min(1000, Math.round((t / duration.value) * 1000))
+// 进度条时间轴（进度千分比 / 章节分段与刻度 / 悬停与拖动气泡）已拆到
+// composables/player/usePlayerTimeline.ts（线 5）；这里只注入播放器上下文并把
+// 同名 ref / computed / 动作接回模板与其余逻辑（模板绑定零改动）。
+const {
+  progressPermille,
+  progressRatio,
+  progressPct,
+  chaptersSource,
+  chapters,
+  chapterTicks,
+  hoverPct,
+  hoverChapter,
+  seekDragging,
+  chapterTip,
+  timeTip,
+  chapterAriaText,
+  onProgressHover,
+  onProgressLeave,
+} = usePlayerTimeline({
+  currentSource,
+  playbackInfo,
+  item,
+  getQuery: () => route.query,
+  duration,
+  currentTime,
+  seeking,
+  seekPreview,
+  pickSource,
+  formatClock,
 })
-/* 进度条自绘层（线 C）：fill 用 scaleX(0–1) 走合成层，圆点定位用百分比。
-   旧版由 JS 拼 background 渐变画轨（progressBackground），悬停/拖动无法
-   平滑加粗；现改成 .wp-track / .wp-thumb 两个独立层，原生 range 只留命中。 */
-const progressRatio = computed(() => progressPermille.value / 1000)
-const progressPct = computed(() => progressPermille.value / 10)
 
-/* ---------- 章节分段（四项细节 #2） ---------- */
-
-/** 章节数据源：正在播的版本 → PlaybackInfo 选定源 → 条目首源。
- * 章节是 MediaSource 级字段（后端 readapi.chaptersForItem 下发，
- * 还包含片头/片尾标记），未起播时也能从条目详情拿到分段。 */
-const chaptersSource = computed<EmbyMediaSource | null>(() => {
-  if (currentSource.value) return currentSource.value
-  const info = playbackInfo.value
-  const picked = info
-    ? pickSource(info, String(route.query.ms || '') || undefined)
-    : null
-  return picked ?? item.value?.MediaSources?.[0] ?? null
-})
-/** 章节分段（只含 MarkerType=Chapter；无章节数据时为空数组） */
-const chapters = computed(() =>
-  chapterSegments(
-    chaptersSource.value?.Chapters,
-    duration.value || ticksToSeconds(item.value?.RunTimeTicks),
-  ),
-)
-const chapterTicks = computed(() =>
-  chapterTickOffsets(chapters.value, duration.value),
-)
-/** 进度条悬停位置（百分比 0–100 与对应时刻）：章节气泡与时刻气泡共用；
- * 无章节时 hoverPct 也照样更新（时刻码气泡要跟随） */
-const hoverPct = ref<number | null>(null)
-const hoverChapter = ref<{ pct: number; time: number } | null>(null)
-/** 按下进度条（尚未产生 input 的瞬间也算拖动）：用于加厚轨道/放大圆点 */
-const seekDragging = ref(false)
+/** 按下进度条（尚未产生 input 的瞬间也算拖动）：加厚轨道/放大圆点；
+ *  同时清 remux 停滞看门狗（落定后由 seek 路径重新武装） */
 function onSeekGrab(): void {
   if (wtGuestLocked.value) return
   seekDragging.value = true
@@ -1714,58 +1517,6 @@ function onSeekGrab(): void {
 }
 function onSeekRelease(): void {
   seekDragging.value = false
-}
-const chapterTip = computed<{ left: string; title: string; at: string } | null>(() => {
-  if (!chapters.value.length || !duration.value) return null
-  // 拖动中优先显示拖动点所在章节（手机没有鼠标悬停）
-  const base = seeking.value
-    ? { pct: (seekPreview.value / duration.value) * 100, time: seekPreview.value }
-    : hoverChapter.value
-  if (!base) return null
-  const seg = chapterAt(chapters.value, base.time)
-  if (!seg) return null
-  return {
-    left: `${Math.min(94, Math.max(6, base.pct)).toFixed(3)}%`,
-    title: `第 ${seg.index} 章 · ${seg.title}`,
-    at: formatClock(base.time),
-  }
-})
-/* 无章节时的时刻码气泡（线 C）：悬停看预览时刻、按住/拖动看 seek 目标时刻。
- * 有章节时气泡由 chapterTip 承担（已含章节名＋时刻），不叠两枚。*/
-const timeTip = computed<{ left: string; at: string } | null>(() => {
-  if (!duration.value || chapters.value.length) return null
-  const dragging = seeking.value || seekDragging.value
-  if (dragging) {
-    const t = seeking.value ? seekPreview.value : currentTime.value
-    const pct = Math.min(100, Math.max(0, (t / duration.value) * 100))
-    return { left: `${Math.min(97, Math.max(3, pct)).toFixed(2)}%`, at: formatClock(t) }
-  }
-  if (hoverPct.value !== null) {
-    return {
-      left: `${Math.min(97, Math.max(3, hoverPct.value)).toFixed(2)}%`,
-      at: formatClock((hoverPct.value / 100) * duration.value),
-    }
-  }
-  return null
-})
-/** 进度条的读屏值：带当前章节名（无章节时退回普通时刻） */
-const chapterAriaText = computed(() => {
-  const now = formatClock(currentTime.value)
-  const seg = chapterAt(chapters.value, currentTime.value)
-  return seg ? `${now}，${seg.title}` : now
-})
-function onProgressHover(e: MouseEvent): void {
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  if (!rect.width) return
-  const pct = ((e.clientX - rect.left) / rect.width) * 100
-  const clamped = Math.min(100, Math.max(0, pct))
-  hoverPct.value = clamped
-  if (!chapters.value.length || !duration.value) return
-  hoverChapter.value = { pct: clamped, time: (clamped / 100) * duration.value }
-}
-function onProgressLeave(): void {
-  hoverChapter.value = null
-  hoverPct.value = null
 }
 
 const subtitleTracks = computed<SubtitleTrackOption[]>(() => {
@@ -2179,12 +1930,7 @@ async function start(restart: boolean): Promise<void> {
     decodeAlt.value = null
     await probeAllSources(info.MediaSources)
     // 一起看晚入者优先对齐房间进度（按快照时间戳外推），盖过本地续播点
-    const wtStartAt = wtPendingAlign
-      ? wtPendingAlign.position +
-        (wtPendingAlign.playing
-          ? (Date.now() - wtPendingAlign.at) / 1000
-          : 0)
-      : null
+    const wtStartAt = pendingStartSeconds()
     await playSource(
       source,
       wtStartAt ?? (startedFromResume ? resumeSeconds.value : 0),
@@ -2226,6 +1972,14 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   }, 12000)
   probeTimer2 = window.setTimeout(() => {
     if (phase.value === 'preparing' && v.readyState < 1) {
+      // 客户端失败诊断（线 5）：原生路 30 秒起播超时（音频转码兜底路单独标 pipeline）
+      reportPlayerFailure({
+        pipeline: isAudioTranscodeSource(source) ? 'audio_transcode' : 'native',
+        event: 'start_timeout',
+        reason: '视频数据迟迟没到',
+        mediaSourceId: source.Id,
+        elapsedMs: lastOpenAt > 0 ? Date.now() - lastOpenAt : 0,
+      })
       failWithDiagnosis(source, '视频数据迟迟没到')
     }
   }, 30000)
@@ -2582,6 +2336,15 @@ function noteRemuxFallback(
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
   })
   console.warn(`[remux] ${summary.text}`, summary.data)
+  // 客户端失败诊断（线 5）：remux 回落 / 起播超时 / 15s 停滞 / 音频 WASM 解码扩展加载失败
+  // 归到对应 event 报一条结构化服务端日志（同 (itemId,event,reason) 每页只报一次，失败静默）。
+  reportPlayerFailure({
+    pipeline: 'remux',
+    event: classifyRemuxFailure(stage, reason),
+    reason,
+    mediaSourceId: source?.Id || '',
+    elapsedMs: remuxAttemptStartedAt > 0 ? Date.now() - remuxAttemptStartedAt : 0,
+  })
 }
 
 /** L1 remux 播起来之后的中途失败：干净销毁并无缝回落到现有 libmedia / 原路由。 */
@@ -2714,6 +2477,8 @@ async function startSoftPlayerInstance(
 ): Promise<boolean> {
   const container = softEl.value
   if (!container) return false
+  // 本次软解起播尝试开始时刻（客户端失败诊断的 elapsedMs 从这里算）
+  const softAttemptStartedAt = Date.now()
   // 先停掉原生 video（切版本时它可能还在播旧源），再建软解实例
   videoEl.value?.pause()
   // 切软解：原生 seek 看门狗若有在飞 seek，一并取消
@@ -2840,6 +2605,17 @@ async function startSoftPlayerInstance(
           // 失败原因先记下（起播中/中途都记）：回落提示卡要带这句人话，
           // 不许再静默吞掉（2026-11-15 软解无声卡死教训）。
           softFailReason.value = humanizeSoftError(message)
+          // 客户端失败诊断（线 5）：软解起播失败（原始错误带 timeout 归起播超时，
+          // 其余归 fatal media error）与播起来之后的中途失败各报一条；仍属当前源才报。
+          if (currentSource.value?.Id === source.Id) {
+            reportPlayerFailure({
+              pipeline: 'softdecode',
+              event: !started && /timeout/i.test(message) ? 'start_timeout' : 'media_error',
+              reason: message,
+              mediaSourceId: source.Id,
+              elapsedMs: Date.now() - softAttemptStartedAt,
+            })
+          }
           // 起播中的失败由调用方（playSource）决定回落，这里只处理
           // 播起来之后的中途失败：销毁实例、按调用方收口，只一次。
           if (!started) return
@@ -3544,6 +3320,15 @@ async function onVideoError(): Promise<void> {
   window.clearInterval(prepByteTimer)
   const source = currentSource.value
   if (!source) return
+  // 客户端失败诊断（线 5）：走到这里就是拦不住的 fatal media error（800ms 迟报 / 已有
+  // 可播数据的旧资源错误已在上方放行）——报一条带 MEDIA_ERR code/message 的记录。
+  reportPlayerFailure({
+    pipeline: isAudioTranscodeSource(source) ? 'audio_transcode' : 'native',
+    event: 'media_error',
+    reason: mediaErrorReason(v.error),
+    mediaSourceId: source.Id,
+    elapsedMs: lastOpenAt > 0 ? Date.now() - lastOpenAt : 0,
+  })
   // 原生报源不支持（code=4）：探测结论已被真错误证伪（探测说能播、
   // 实际播不了，2026-12-11 真机 2160p HEVC MP4 一案）——不直接上
   // 错误页，先强制试一次软解（4K 走 MSE 试播、不过则 4K 提示卡，
@@ -3646,6 +3431,22 @@ function openSettings(view: 'main' | 'versions' | 'episodes' | 'speed'): void {
 // ---------- 上报 ----------
 // 进度上报（起播 / 15 秒心跳 / 停止）已拆到 composables/player/usePlaybackReport.ts（F2），
 // 与本地断点续播同处一个 composable（resumeSeconds 等见「基础派生」处接入）。
+
+/** 客户端失败诊断上报（线 5）：同源 POST /api/user/player/client-error（api/playerTelemetry）。
+ *  服务端只打一条结构化 slog.Warn 并回 204（不落库）；同 (itemId,event,reason) 每次页面
+ *  会话只报一次，失败静默，绝不打断播放或回落。 */
+function reportPlayerFailure(input: {
+  pipeline: PlayerTelemetryPipeline
+  event: PlayerTelemetryEvent
+  reason?: string | null
+  mediaSourceId?: string | null
+  elapsedMs?: number | null
+}): void {
+  reportPlayerClientError({
+    ...input,
+    itemId: itemId.value || item.value?.Id || '',
+  })
+}
 
 // ---------- 控制 ----------
 
@@ -3871,32 +3672,6 @@ function onRootMouseMove(e: MouseEvent): void {
     .sourceCapabilities
   if (caps?.firesTouchEvents) return
   pokeControls()
-}
-/** 关掉最上面的弹层（Esc）：有弹层就关，返回 true */
-function closeTopSheet(): boolean {
-  if (danmakuOpen.value) {
-    danmakuOpen.value = false
-    return true
-  }
-  if (subtitleOpen.value) {
-    subtitleOpen.value = false
-    return true
-  }
-  if (settingsOpen.value) {
-    settingsOpen.value = false
-    return true
-  }
-  if (togetherOpen.value) {
-    togetherOpen.value = false
-    return true
-  }
-  return false
-}
-function isTypingTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null
-  if (!el) return false
-  const tag = el.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true
 }
 function onDanmakuSettings(s: DanmakuSettings): void {
   danmaku.value = s
@@ -4360,89 +4135,30 @@ async function onPip(): Promise<void> {
 
 // ---------- 生命周期 ----------
 
-function onKeydown(e: KeyboardEvent): void {
-  // 输入框里的按键归输入框（弹幕/搜索框等），不抢
-  if (isTypingTarget(e.target)) return
-  // 字幕延迟微调：Ctrl − / Ctrl +（含 ⌘；0.1 秒步进，与面板 stepper 同源）
-  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-    if (e.key === '-' || e.key === '_') {
-      e.preventDefault()
-      nudgeSubtitleDelay(-100)
-      return
-    }
-    if (e.key === '+' || e.key === '=') {
-      e.preventDefault()
-      nudgeSubtitleDelay(100)
-      return
-    }
-  }
-  if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey) {
-    if (closeTopSheet()) {
-      e.preventDefault()
-      return
-    }
-  }
-  if (e.altKey || e.ctrlKey || e.metaKey) return
-  if (phase.value !== 'playing') return
-  const v = videoEl.value
-  if (!v && !softHandle.value) return
-  switch (e.key) {
-    case ' ':
-      e.preventDefault()
-      togglePlay()
-      break
-    case 'k':
-    case 'K':
-      e.preventDefault()
-      togglePlay()
-      break
-    case 'm':
-    case 'M':
-      e.preventDefault()
-      toggleMute()
-      break
-    case 'f':
-    case 'F':
-      e.preventDefault()
-      void toggleFullscreen()
-      break
-    case 'c':
-    case 'C':
-      e.preventDefault()
-      if (subtitleOpen.value) subtitleOpen.value = false
-      else openSubtitles()
-      break
-    case 'd':
-    case 'D':
-      if (!danmakuSiteOn.value) return
-      e.preventDefault()
-      if (danmakuOpen.value) danmakuOpen.value = false
-      else openDanmaku()
-      break
-    case 'ArrowRight':
-      e.preventDefault()
-      if (e.shiftKey) {
-        if (nextEpisode.value) goEpisode(nextEpisode.value)
-      } else seekBy(10)
-      break
-    case 'ArrowLeft':
-      e.preventDefault()
-      if (e.shiftKey) {
-        if (prevEpisode.value) goEpisode(prevEpisode.value)
-      } else seekBy(-10)
-      break
-    case 'ArrowUp':
-      e.preventDefault()
-      nudgeVolume(0.05)
-      break
-    case 'ArrowDown':
-      e.preventDefault()
-      nudgeVolume(-0.05)
-      break
-    default:
-      break
-  }
-}
+// 桌面键盘快捷键（字幕延迟微调 / Esc 关弹层 / 空格·K·M·F·C·D·←→↑↓）已拆到
+// composables/player/usePlayerKeyboard.ts（线 5）；这里只注入动作并可把 onKeydown
+// 接回 document 监听（onMounted 挂、onUnmounted 摘，位置不变）。
+const { onKeydown } = usePlayerKeyboard({
+  phase,
+  videoEl,
+  softHandle,
+  danmakuSiteOn,
+  danmakuOpen,
+  subtitleOpen,
+  settingsOpen,
+  togetherOpen,
+  nextEpisode,
+  prevEpisode,
+  nudgeSubtitleDelay,
+  togglePlay,
+  toggleMute,
+  toggleFullscreen,
+  openSubtitles,
+  openDanmaku,
+  seekBy,
+  goEpisode,
+  nudgeVolume,
+})
 function onVisibility(): void {
   if (document.hidden) {
     sendProgress(isPaused.value)
@@ -4461,10 +4177,7 @@ watch(
   () => route.params.id,
   (id) => {
     if (id) {
-      if (wtInRoom.value) {
-        wt.leave()
-        showToast('已切换条目，退出了一起看')
-      }
+      leaveForItemSwitch()
       clearReportedPlaying()
       stopProgressTimer()
       // 切集：软解 / L1 remux 实例先停掉（新集按自己的版本重新决策）
@@ -4521,15 +4234,8 @@ onMounted(() => {
     // 邀请链接带 ?wt=房间码 打开时自动入房（服务端逐人过播放门禁）
     if (wtJoinCode.value) wt.joinRoom(wtJoinCode.value)
   })
-  // 房主锚点：每 10 秒把当前进度/播放态对齐给全房，成员据此纠偏
-  wtStateTimer = window.setInterval(() => {
-    const v = videoEl.value
-    if (wtInRoom.value && wtIsHost.value && phase.value === 'playing' && v) {
-      wt.sendState(v.currentTime || 0, !v.paused, v.playbackRate || 1)
-    }
-  }, 10000)
-  // 成员自查：按同步参数「自动对齐间隔」拿最新锚点外推自查（G-198）
-  wtRestartAlignTimer()
+  // 一起看：房主锚点（每 10 秒对齐全房）+ 成员自查定时器
+  startSyncTimers()
 })
 onUnmounted(() => {
   stopWait(true)
@@ -4555,10 +4261,8 @@ onUnmounted(() => {
   stopNoAudioWatch()
   stopFrameSync()
   stopProgressTimer()
-  window.clearInterval(wtStateTimer)
-  window.clearInterval(wtAlignTimer)
+  disposeWatchTogether()
   resetDanmakuData()
-  wt.dispose()
   nativeDriver?.dispose()
   nativeDriver = null
   void destroySoft()
