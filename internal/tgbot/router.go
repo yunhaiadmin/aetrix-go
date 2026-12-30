@@ -426,10 +426,16 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 		return
 	}
 	text := strings.TrimSpace(jStr(msg, "text"))
+	chat := jMap(msg, "chat")
 	if text == "" {
+		// 媒体消息（截图/视频/文件）：仅人工客服描述态消费，其余照旧忽略。
+		if !isGroupChat(chat) {
+			if tgID, ok := tgIDOf(jMap(msg, "from")); ok {
+				b.consumeSupportDescribe(ctx, tgID, msg)
+			}
+		}
 		return
 	}
-	chat := jMap(msg, "chat")
 	cid, hasChat := jInt(chat, "id")
 	if !hasChat || cid == 0 {
 		return
@@ -463,6 +469,9 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 	// 第二批：工单追问——详情卡挂起的 pending 态消费下一条私聊非命令文本
 	// （6 位绑定码优先、命令优先；只对私聊生效；无 pending 态时不消费）。
 	if !inGroup {
+		if tgID, ok := tgIDOf(tgUser); ok && b.consumeSupportDescribe(ctx, tgID, msg) {
+			return
+		}
 		if tgID, ok := tgIDOf(tgUser); ok && b.consumeTicketFollowup(ctx, tgID, text) {
 			return
 		}

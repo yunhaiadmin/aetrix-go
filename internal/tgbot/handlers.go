@@ -328,6 +328,9 @@ func (b *Bot) HandleStart(ctx context.Context, tgUser map[string]any, chatID int
 	if !isPrivate {
 		return pairReply(GroupStartText(), b.MainMarkup(ctx, webUser, false))
 	}
+	if isSupportStartArg(args) {
+		return b.startSupportFlow(ctx, tgID, chatID)
+	}
 	var text string
 	if webUser != nil {
 		text = MainCardText(tgUser, webUser)
