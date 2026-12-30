@@ -466,6 +466,8 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"GET"}, "/api/user/network-info", s.hNetworkInfo)
 	r.Handle([]string{"GET"}, "/api/user/player-preferences", s.hPlayerPrefsGet)
 	r.Handle([]string{"PUT"}, "/api/user/player-preferences", s.hPlayerPrefsPut)
+	// 网页播放器客户端失败诊断上报（仅一条结构化 slog.Warn + 204，零 DB 写入；见 player_client_error.go）。
+	r.Handle([]string{"POST"}, "/api/user/player/client-error", s.hPlayerClientError)
 	r.Handle([]string{"GET"}, "/api/play/items/{item_id}/status", s.hPlayStatus)
 
 	// A4 管理端登录 + A5 免登录链接 + A6 锁定配置 + admins。
