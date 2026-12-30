@@ -8,6 +8,7 @@ const {
   parseServerTime,
   resolvePromo,
   countdownParts,
+  daysLeftPhrase,
   derivePersona,
   extendExpiry,
   cheapestAnnualValue,
@@ -142,6 +143,7 @@ const mkSub = (over = {}) => ({
   check('active 优先：取生效订阅', p.activeSub?.id, 2)
 }
 // #3 到期前最后 24 小时：status=active + days_left=0 + end_date 仍未来 → 仍是有效会员
+// 且归入临期（expiringSoon / returnState=expiring），不再落回普通有效会员丢掉回归礼提示
 {
   const p = derivePersona([
     mkSub({ status: 'active', days_left: 0, end_date: '2026-12-31 20:00:00' }),
@@ -150,7 +152,47 @@ const mkSub = (over = {}) => ({
   check('最后 24h 仍取到 activeSub', p.activeSub?.status, 'active')
   check('最后 24h 到期日展示', p.activeEndLabel, '2026.12.31')
   check('最后 24h 不是回归资格', p.returnEligible, false)
+  check('最后 24h（days_left=0 仍有效）归入临期', p.expiringSoon, true)
+  check('最后 24h returnState=expiring', p.returnState, 'expiring')
+  check('最后 24h activeDaysLeft=0', p.activeDaysLeft, 0)
 }
+// 临期上边界：days_left=30 仍临期、31 不算临期
+{
+  const p30 = derivePersona([
+    mkSub({ status: 'active', days_left: 30, end_date: '2027-01-30 12:00:00' }),
+  ], NOW)
+  check('恰好 30 天 expiringSoon', p30.expiringSoon, true)
+  check('恰好 30 天 returnState=expiring', p30.returnState, 'expiring')
+}
+// days_left 异常/缺失：按 end_date 与 now 的剩余天数兜底（floor 同后端口径）
+{
+  const pBad = derivePersona([
+    mkSub({ status: 'active', days_left: 'x', end_date: '2027-02-15 00:00:00' }),
+  ], NOW)
+  check('days_left 非数按 end_date 兜底', pBad.activeDaysLeft, 45)
+  check('days_left 非数兜底 45 天不临期', pBad.expiringSoon, false)
+  check('days_left 非数兜底 returnState=member', pBad.returnState, 'member')
+}
+{
+  const pMissing = derivePersona([
+    mkSub({ status: 'active', days_left: undefined, end_date: undefined }),
+  ], NOW)
+  check('days_left/end_date 全缺按 0 归临期', pMissing.expiringSoon, true)
+  check('days_left/end_date 全缺 activeDaysLeft=0', pMissing.activeDaysLeft, 0)
+}
+// 非会员 activeDaysLeft 恒为 null
+{
+  check('回归用户 activeDaysLeft=null', derivePersona([mkSub({ end_date: '2026-12-21 12:00:00' })], NOW).activeDaysLeft, null)
+  check('新朋友 activeDaysLeft=null', derivePersona([], NOW).activeDaysLeft, null)
+}
+// 剩余天数文案：0 天不写「还剩 0 天」
+check('剩余 0 天文案', daysLeftPhrase(0), '不足 1 天')
+check('剩余 1 天文案', daysLeftPhrase(1), '还剩 1 天')
+check('剩余 12 天文案', daysLeftPhrase(12), '还剩 12 天')
+check('剩余 30 天文案', daysLeftPhrase(30), '还剩 30 天')
+check('剩余天数空值文案', daysLeftPhrase(null), '不足 1 天')
+check('剩余天数负数文案', daysLeftPhrase(-3), '不足 1 天')
+check('剩余天数字符串文案', daysLeftPhrase('7'), '还剩 7 天')
 // #3 陈旧 active（status=active 但 end_date 已过）不误判为会员
 {
   const p = derivePersona([

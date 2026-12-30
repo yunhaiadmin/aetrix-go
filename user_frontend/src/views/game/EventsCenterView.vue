@@ -458,7 +458,7 @@ import { walletApi, type WalletInfo } from '@/api/wallet'
 import { useSubscriptionStore } from '@/stores/subscription'
 import { useEventsPromo } from '@/composables/useEventsPromo'
 import {
-  cheapestAnnualValue, countdownParts, derivePersona, extendExpiry, resolvePromo,
+  cheapestAnnualValue, countdownParts, daysLeftPhrase, derivePersona, extendExpiry, resolvePromo,
 } from '@/utils/eventsPromo'
 
 const subStore = useSubscriptionStore()
@@ -539,7 +539,6 @@ const personaCopy = computed<PersonaCopy>(() => {
   const a = st.annualDays
   const r = st.returnDays
   const i = st.inviteDays
-  const daysLeft = Number(p.activeSub?.days_left ?? 0)
 
   if (p.kind === 'member') {
     const end = p.activeEndLabel
@@ -548,7 +547,7 @@ const personaCopy = computed<PersonaCopy>(() => {
       return {
         tag: '会员即将到期',
         title: `到期前续年卡，多拿 ${a} 天`,
-        line: `当前有效期至 ${end}（还剩 ${daysLeft} 天）${newEnd ? `；同档续费年卡（365 天 + 加赠 ${a} 天）后，新到期日延长至 ${newEnd}` : ''}。`,
+        line: `当前有效期至 ${end}（${daysLeftPhrase(p.activeDaysLeft)}）${newEnd ? `；同档续费年卡（365 天 + 加赠 ${a} 天）后，新到期日延长至 ${newEnd}` : ''}。`,
         note: `到期后 30 天内续费任意档还可享回归礼 +${r} 天；年卡礼与回归礼不叠加，按较高一档发放（年卡 +${a} 天更优）；更换套餐从支付日起重新计算。`,
         cta: '续费年卡',
         dateLabel: newEnd,
@@ -722,8 +721,7 @@ const returnCopy = computed(() => {
     return '本次活动的回归续费礼已使用，活动期每人仅 1 次；续年卡仍可享年卡加赠。'
   }
   if (p.returnState === 'expiring') {
-    const d = p.activeSub?.days_left ?? 0
-    return `你的会员还剩 ${d} 天到期；到期后 30 天内续费可解锁回归礼 +${r} 天（年卡 +${a} 天更优，现在续年卡直接享）。`
+    return `你的会员${daysLeftPhrase(p.activeDaysLeft)}到期；到期后 30 天内续费可解锁回归礼 +${r} 天（年卡 +${a} 天更优，现在续年卡直接享）。`
   }
   if (p.returnState === 'member') {
     return `回归礼面向到期后 30 天内回归的用户；你当前是有效会员，现在续年卡直接享 +${a} 天，无需等回归礼。`
