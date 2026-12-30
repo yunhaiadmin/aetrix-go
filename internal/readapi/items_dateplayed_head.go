@@ -11,10 +11,6 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/dedup"
 )
 
-// errSeriesKeyMissing 是 playedSiblings 在系列行缺失时返回的哨兵
-// 错误：组无法确定，调用方 fail-closed 回落原分支。
-var errSeriesKeyMissing = errors.New("readapi: series key missing")
-
 // playedHeadHits 是 DatePlayed 头部快路径的接管计数（可观测性：快路径
 // 是否真的在触发形态下接管，而非静默回落原分支）。
 var playedHeadHits atomic.Int64
@@ -55,9 +51,12 @@ func resetPlayedHeadHitsForTests() {
 //     （P 空、全库都是 U）与 Filters=IsUnplayed（P= played=false 且
 //     last_played_at 非空的行；U 为其余满足未播条件的行）都走这套。
 //
-// 任一环节不可用（查询失败、同组关系无法确定、扫描/组数超预算、已播行
-// 过多）一律回落原分支，结果逐字不变。总数口径：EnableTotalRecordCount
-// 关时总数 = 本页条数，HasMore 由 P/U 是否还有下一条主记录决定。
+// 任一环节不可用（查询失败、扫描/组数超预算、已播行过多）一律回落
+// 原分支，结果逐字不变。剧集的系列行缺失不再算“组无法确定”：live
+// dedupGroups 会按 __raw__|<series_id> 成键，快路径逐字复现（见
+// episodeGroupKey）。总数口径：EnableTotalRecordCount 关时总数 = 本页
+// 条数，HasMore 由 P/U 是否还有下一条主记录决定；EnableTotalRecordCount
+// 开时总数由 datePlayedHeadTotal 从投影状态表取（见该函数注释）。
 //
 // 去重等价性：已播段直接复用 dedupPrimaryIDs；未播段每组的候选成员
 // 由 playedSiblings 按与 dedupGroups 逐字同口径的组键（movie/series
@@ -91,9 +90,7 @@ func datePlayedHeadOverGroupBudget(start, limit, playedRows int) bool {
 }
 
 // playedGroupKey 返回候选行在 live 去重中的组键（与 dedupKeepIDs
-// 逐字同口径），ok=false 表示该行不参与分组（单件组，无需找同组）
-// 或组无法确定（剧集的系列行不在 skm 里——调用方须 fail-closed
-// 回落原分支，不得按单件组处理）。
+// 逐字同口径），ok=false 表示该行不参与分组（单件组，无需找同组）。
 func playedGroupKey(r *candRow, skm map[int64]string) (string, bool) {
 	switch {
 	case r.ItemType == "movie" || r.ItemType == "series":
@@ -103,19 +100,29 @@ func playedGroupKey(r *candRow, skm map[int64]string) (string, bool) {
 		}
 		return k, true
 	case r.ItemType == "episode":
-		skey := "__raw__|0"
-		if r.SeriesID != nil {
-			v, ok := skm[*r.SeriesID]
-			if !ok {
-				return "", false
-			}
-			skey = v
-		}
-		return "episode|" + skey + "|" + strconv.FormatInt(intVal(r.SeasonNumber), 10) +
-			"|" + strconv.FormatInt(intVal(r.EpisodeNumber), 10), true
+		return episodeGroupKey(r, skm), true
 	default:
 		return "", false
 	}
+}
+
+// episodeGroupKey 返回剧集候选在 dedupGroups 里的组键（逐字同口径）：
+// 系列键＋季＋集。系列行在 skm 里缺失时（系列行已被清理/从未落库），
+// live dedupGroups 按 __raw__|<series_id> 回落成键（不是单件组，也不是
+// 失败）——这里必须逐字复现，否则快路径会对含此类行的请求 fail-closed
+// 永久回落原分支（生产实测 CapyPlayer Limit=1 轮询 6/6 全部回落 2.6–3.1s）。
+func episodeGroupKey(r *candRow, skm map[int64]string) string {
+	skey := "__raw__|0"
+	if r.SeriesID != nil {
+		sid := *r.SeriesID
+		if v, ok := skm[sid]; ok {
+			skey = v
+		} else {
+			skey = "__raw__|" + strconv.FormatInt(sid, 10)
+		}
+	}
+	return "episode|" + skey + "|" + strconv.FormatInt(intVal(r.SeasonNumber), 10) +
+		"|" + strconv.FormatInt(intVal(r.EpisodeNumber), 10)
 }
 
 // maxWherePlaceholder 返回 where 引用过的最大占位符序号。where 只
@@ -186,21 +193,21 @@ func (s *Server) playedSiblings(ctx context.Context, r *candRow, skm map[int64]s
 	where string, baseArgs []any) ([]*candRow, error) {
 	switch {
 	case r.ItemType == "movie" || r.ItemType == "series":
+		lib, typ := intVal(r.LibraryID), r.ItemType
 		if tmdb := strings.TrimSpace(strVal(r.TmdbID)); tmdb != "" {
-			lib, typ := intVal(r.LibraryID), r.ItemType
 			return s.sibRows(ctx, where, baseArgs, func(a *sibArgs) string {
-				return "i.library_id = " + a.ph(lib) +
+				return numPred(a, "i.library_id", lib) +
 					" AND i.item_type = " + a.ph(typ) +
-					" AND i.tmdb_id = " + a.ph(tmdb)
+					" AND TRIM(i.tmdb_id) = " + a.ph(tmdb)
 			}, nil)
 		}
 		norm := normalizeName(strVal(r.Name))
 		if norm == "" {
 			return nil, nil
 		}
-		lib, typ, year := intVal(r.LibraryID), r.ItemType, intVal(r.ProductionYear)
+		year := intVal(r.ProductionYear)
 		return s.sibRows(ctx, where, baseArgs, func(a *sibArgs) string {
-			return "i.library_id = " + a.ph(lib) +
+			return numPred(a, "i.library_id", lib) +
 				" AND i.item_type = " + a.ph(typ) +
 				" AND " + numPred(a, "i.production_year", year)
 		}, func(c *candRow) bool {
@@ -219,8 +226,10 @@ func (s *Server) playedSiblings(ctx context.Context, r *candRow, skm map[int64]s
 		}
 		skey, ok := skm[*r.SeriesID]
 		if !ok {
-			// 系列行缺失：组无法确定，fail-closed 由调用方回落。
-			return nil, errSeriesKeyMissing
+			// 系列行缺失：与 live dedupGroups 同口径按 __raw__|<sid>
+			// 成键，同组行 = 同 series_id、同季同集的剧集（下面
+			// __raw__ 分支），不再 fail-closed。
+			skey = "__raw__|" + strconv.FormatInt(*r.SeriesID, 10)
 		}
 		if strings.HasPrefix(skey, "__raw__|") {
 			sid := *r.SeriesID
@@ -258,9 +267,10 @@ func (s *Server) playedSiblings(ctx context.Context, r *candRow, skm map[int64]s
 // findDuplicateIDs 同法；键取不到时回单系列行本身）。
 func (s *Server) siblingSeriesIDs(ctx context.Context, libID *int64, tmdb, name *string, year *int64) ([]int64, error) {
 	if tmdb := strings.TrimSpace(strVal(tmdb)); tmdb != "" {
-		rows, err := s.store.pool.Query(ctx,
-			`SELECT id FROM emby_items WHERE library_id = $1 AND item_type = 'series' AND tmdb_id = $2`,
-			intVal(libID), tmdb)
+		a := &sibArgs{}
+		q := `SELECT id FROM emby_items WHERE ` + numPred(a, "library_id", intVal(libID)) +
+			` AND item_type = 'series' AND TRIM(tmdb_id) = ` + a.ph(tmdb)
+		rows, err := s.store.pool.Query(ctx, q, a.args...)
 		if err != nil {
 			return nil, err
 		}
@@ -280,11 +290,11 @@ func (s *Server) siblingSeriesIDs(ctx context.Context, libID *int64, tmdb, name 
 		return nil, nil
 	}
 	y := intVal(year)
-	rows, err := s.store.pool.Query(ctx,
-		`SELECT id, name, production_year FROM emby_items
-		  WHERE library_id = $1 AND item_type = 'series'
-		    AND (production_year = $2 OR (production_year IS NULL AND $2 = 0))`,
-		intVal(libID), y)
+	a := &sibArgs{}
+	q := `SELECT id, name, production_year FROM emby_items WHERE ` +
+		numPred(a, "library_id", intVal(libID)) +
+		` AND item_type = 'series' AND ` + numPred(a, "production_year", y)
+	rows, err := s.store.pool.Query(ctx, q, a.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +392,7 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 	var pSeq []int64
 	var unionIDs []int64
 	if len(played) > 0 {
-		// 2. 系列键表；任一已播剧集的系列行缺失 → 组无法确定，回落。
+		// 2. 系列键表；系列行缺失的行走 __raw__|<series_id> 键（同 live）。
 		needSeries := map[int64]bool{}
 		for _, r := range played {
 			if r.ItemType == "episode" && r.SeriesID != nil {
@@ -393,13 +403,8 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 		if err != nil {
 			return nil, false, false
 		}
-		for _, r := range played {
-			if r.ItemType == "episode" && r.SeriesID != nil {
-				if _, ok := skm[*r.SeriesID]; !ok {
-					return nil, false, false
-				}
-			}
-		}
+		// 系列行缺失的行由 episodeGroupKey / playedSiblings 按 live
+		// dedupGroups 的 __raw__|<series_id> 键处理，不在此 fail-closed。
 		// 3. 逐 distinct 组取同组候选行，与已播行并集后走同一去重。
 		seenGroup := map[string]bool{}
 		union := append([]*candRow(nil), played...)
@@ -544,10 +549,7 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 			if r.LibraryID != nil && offLibs[*r.LibraryID] {
 				winner = r.ID
 			} else {
-				key, grouped, err := unplayedGroupKey(r, skmCache)
-				if err != nil {
-					return nil, false, false
-				}
+				key, grouped := unplayedGroupKey(r, skmCache)
 				if !grouped {
 					winner = r.ID
 				} else if w, hit := resolved[key]; hit {
@@ -616,29 +618,20 @@ func (s *Server) fetchUnplayedCandBatch(ctx context.Context, candWhere string, c
 }
 
 // unplayedGroupKey 返回未播段候选行的去重组键（与 dedupGroups 同
-// 口径）：grouped=false 表示该行自成单件组（主记录即自身）；系列行
-// 缺失返回 errSeriesKeyMissing（组无法确定，调用方 fail-closed）。
-func unplayedGroupKey(r *candRow, skm map[int64]string) (key string, grouped bool, err error) {
+// 口径）：grouped=false 表示该行自成单件组（主记录即自身）；剧集
+// 统一经 episodeGroupKey（含系列行缺失的 raw 键回落）。
+func unplayedGroupKey(r *candRow, skm map[int64]string) (key string, grouped bool) {
 	switch {
 	case r.ItemType == "movie" || r.ItemType == "series":
 		k, ok := dedupKeyFor(r.LibraryID, r.ItemType, r.TmdbID, r.Name, r.ProductionYear)
 		if !ok {
-			return "", false, nil
+			return "", false
 		}
-		return k, true, nil
+		return k, true
 	case r.ItemType == "episode":
-		skey := "__raw__|0"
-		if r.SeriesID != nil {
-			v, ok := skm[*r.SeriesID]
-			if !ok {
-				return "", false, errSeriesKeyMissing
-			}
-			skey = v
-		}
-		return "episode|" + skey + "|" + strconv.FormatInt(intVal(r.SeasonNumber), 10) +
-			"|" + strconv.FormatInt(intVal(r.EpisodeNumber), 10), true, nil
+		return episodeGroupKey(r, skm), true
 	default:
-		return "", false, nil
+		return "", false
 	}
 }
 

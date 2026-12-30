@@ -218,8 +218,8 @@ func TestPlayedDatePlayedHeadEquivalence(t *testing.T) {
 
 // TestPlayedGroupKey 钉 playedGroupKey 与 dedupKeepIDs 的组键口径逐字
 // 一致：movie/series 按 dedupKeyFor（tmdb 键优先、否则归一化名＋年），
-// episode 按系列键＋季＋集（无系列行时为 __raw__|0），season 及
-// 其余类型不参与分组。
+// episode 按系列键＋季＋集（无系列 id 时为 __raw__|0，系列行缺失时
+// 为 __raw__|<series_id>），season 及其余类型不参与分组。
 func TestPlayedGroupKey(t *testing.T) {
 	skm := map[int64]string{1001: "lib2|series|tmdb|s1tmdb"}
 	cases := []struct {
@@ -241,10 +241,10 @@ func TestPlayedGroupKey(t *testing.T) {
 			t.Errorf("%s: playedGroupKey = (%q,%v), want (%q,%v)", c.name, key, ok, c.key, c.ok)
 		}
 	}
-	// episode 的系列行不在 skm 里：组无法确定，调用方须 fail-closed
-	//（此处 playedGroupKey 返回 ok=false，调用方据此回落原分支）。
-	if key, ok := playedGroupKey(&candRow{ID: 7, ItemType: "episode", SeriesID: ip(9999), SeasonNumber: ip(1), EpisodeNumber: ip(1)}, skm); ok || key != "" {
-		t.Errorf("missing series: playedGroupKey = (%q,%v), want (\"\",false)", key, ok)
+	// episode 的系列行不在 skm 里：与 live dedupGroups 同口径回落
+	// __raw__|<series_id> 组键（不再 fail-closed）。
+	if key, ok := playedGroupKey(&candRow{ID: 7, ItemType: "episode", SeriesID: ip(9999), SeasonNumber: ip(1), EpisodeNumber: ip(1)}, skm); !ok || key != "episode|__raw__|9999|1|1" {
+		t.Errorf("missing series: playedGroupKey = (%q,%v), want (\"episode|__raw__|9999|1|1\",true)", key, ok)
 	}
 }
 

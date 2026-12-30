@@ -159,10 +159,16 @@ func (s *Server) dedupCacheStat(ctx context.Context, field string) {
 	// 异步计数：RedisMini 每调用新建 TCP 连接，同步计数让命中
 	// 路径也付拨号往返（miss 路径付三次）。计数是观测口，
 	// 最终一致即可，不许给主链路添堵。
+	// TTL 必须为正：RedisMini.Incr 在键首次创建（INCR 返回 1）时发
+	// EXPIRE key ttl 秒，ttl=0 会把刚建好的计数键立刻删掉——低频计数
+	// （played_head_hits/misses 每 50–70 分钟才 +1）永远读不到键，高频
+	// 计数只因并发 INCR 抢在 EXPIRE 前把值顶成 >1 才“幸存”。7 天
+	// 滚动窗口既保留观测口径，也让低频键可见。
+	const statsTTLSec = 7 * 24 * 3600
 	safego.Go(s.log, "readapi-dedup-cache-stat", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		_, _ = s.statsRedis.Incr(ctx, "items:list:stats:"+field, 0)
+		_, _ = s.statsRedis.Incr(ctx, "items:list:stats:"+field, statsTTLSec)
 	})
 }
 

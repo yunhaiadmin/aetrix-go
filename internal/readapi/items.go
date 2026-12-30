@@ -926,54 +926,106 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// Limit=1&IncludeItemTypes=Movie,Episode 正落此格，原先每次全量排序
 	// 32.7 万行 2.5–2.9s）＋SortBy=DatePlayed 单键（Descending/Ascending
 	// 均可）＋无搜索/无 id 集/无 facet、用户态过滤为空，或仅 Filters=IsUnplayed
-	// （生产 yumilo 形态），且 EnableTotalRecordCount 关（总数须全量现算，
-	// 快路径给不出）。已播段（last_played_at 非空）由 UMD 小表驱动；未播段
-	//（含零已播：整库皆为未播段）按主键 i.id 升序分段快取组主记录；原分支
-	// 在此形态下生产 130 次调用均值 3.8s、慢查询 1.5–2s。任一环节不可用时
-	// 回落下方原分支，结果逐字不变。
+	// （生产 yumilo 形态）。EnableTotalRecordCount 关时直接出页；开时仅
+	// 显式类型 ⊆ {movie, episode} 且无用户态过滤可从投影状态表取精确总数
+	// （datePlayedHeadTotal），其余形态回落。已播段（last_played_at 非空）
+	// 由 UMD 小表驱动；未播段（含零已播：整库皆为未播段）按主键 i.id 升序
+	// 分段快取组主记录；原分支在此形态下生产 130 次调用均值 3.8s、慢查询
+	// 1.5–2s。任一环节不可用时回落下方原分支，结果逐字不变。
+	// 另有 SortBy=DatePlayed,SortName 降序多键（生产 Noctra/iOS 形态，
+	// EnableTotalRecordCount=true）走投影页＋投影总数分支（见
+	// datePlayedSortNameProjPage），任一门不过回落。
 	// 范围用户（allowed 非空）亦可接管：baseWhere 原样复用，范围、
 	// 货架门均与 live 同口径。
 	headExplicitTypesOK := !explicitTypes
+	headTypes := map[string]bool{}
 	if explicitTypes {
 		mapped := mapTypes(includeTypes)
 		headExplicitTypesOK = len(mapped) > 0
 		for _, t := range mapped {
+			headTypes[t] = true
 			if t != "movie" && t != "episode" {
 				headExplicitTypesOK = false
-				break
 			}
 		}
 	}
 	// 用户态过滤：空或不含 IsUnplayed 以外的项（Filters=IsUnplayed /
 	// IsUnplayed=true 归一后的唯一键 isunplayed）。
 	headFiltersOK := len(filters) == 0 || (len(filters) == 1 && filters["isunplayed"])
-	if projLibID == nil && !hasParent && recursive && headExplicitTypesOK && !randomSort &&
+	// EnableTotalRecordCount 开时只有显式类型 ⊆ {movie, episode} 且无
+	// 用户态过滤才能从投影状态表取精确总数（见 datePlayedHeadTotal）；
+	// 其余形态门控直接放行原分支。
+	headTotalTypesOK := explicitTypes && len(headTypes) > 0
+	for t := range headTypes {
+		if t != "movie" && t != "episode" {
+			headTotalTypesOK = false
+		}
+	}
+	headWantTotalOK := !wantTotal || (len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0)
+	headCommonOK := projLibID == nil && !hasParent && recursive && headExplicitTypesOK && !randomSort &&
 		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
 		search == "" && len(ids) == 0 && !hasProv &&
 		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
 		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
-		len(ratingValues) == 0 && len(tagNames) == 0 && headFiltersOK &&
-		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" &&
-		dynamicJoin == "" && !dynamicRankOrder && !wantTotal {
-		if pageIDs, hasMore, ok := s.datePlayedFastPage(ctx, user, headBaseWhere, b.args, start, limit, desc, filters["isunplayed"]); ok {
-			playedHeadHits.Add(1)
-			s.dedupCacheStat(ctx, "played_head_hits")
-			page := make([]*Item, 0, len(pageIDs))
-			if len(pageIDs) > 0 {
-				byID, err := s.store.itemsByIDs(ctx, pageIDs)
-				if err != nil {
-					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
-				}
-				for _, id := range pageIDs {
-					if it := byID[id]; it != nil {
-						page = append(page, it)
-					}
+		len(ratingValues) == 0 && len(tagNames) == 0 &&
+		dynamicJoin == "" && !dynamicRankOrder
+	// emitHeadPage 回取本页宽行并组装响应；wantTotal 时 total 由调用方
+	// 给出（投影总数）且不带 HasMore，否则与 live 同口径 total=本页条数。
+	emitHeadPage := func(pageIDs []int64, total int64, hasMore bool) (M, *httpError) {
+		page := make([]*Item, 0, len(pageIDs))
+		if len(pageIDs) > 0 {
+			byID, err := s.store.itemsByIDs(ctx, pageIDs)
+			if err != nil {
+				return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
+			}
+			for _, id := range pageIDs {
+				if it := byID[id]; it != nil {
+					page = append(page, it)
 				}
 			}
-			hm := hasMore
-			res := buildResult(page, int64(len(pageIDs)), &hm)
+		}
+		if wantTotal {
+			res := buildResult(page, total, nil)
 			s.fillListMediaSources(ctx, r, user, dc, res)
 			return res, nil
+		}
+		hm := hasMore
+		res := buildResult(page, int64(len(pageIDs)), &hm)
+		s.fillListMediaSources(ctx, r, user, dc, res)
+		return res, nil
+	}
+	if headCommonOK && headFiltersOK &&
+		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" && headWantTotalOK {
+		pageIDs, hasMore, ok := s.datePlayedFastPage(ctx, user, headBaseWhere, b.args, start, limit, desc, filters["isunplayed"])
+		var headTotal int64
+		if ok && wantTotal {
+			headTotal, ok = s.datePlayedHeadTotal(ctx, headTypes["movie"], headTypes["episode"])
+		}
+		if ok {
+			playedHeadHits.Add(1)
+			s.dedupCacheStat(ctx, "played_head_hits")
+			if res, herr := emitHeadPage(pageIDs, headTotal, hasMore); herr == nil {
+				return res, nil
+			}
+			return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
+		}
+		playedHeadMisses.Add(1)
+		s.dedupCacheStat(ctx, "played_head_misses")
+	} else if headCommonOK && desc && len(sortBy) == 2 &&
+		strings.TrimSpace(sortBy[0]) == "DatePlayed" && strings.TrimSpace(sortBy[1]) == "SortName" &&
+		len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0 {
+		// 多键形态（生产 Noctra/iOS：SortBy=DatePlayed,SortName 降序＋
+		// EnableTotalRecordCount=true）：页与总数都走投影（见
+		// datePlayedSortNameProjPage）；任一门不过返回 ok=false 回落原分支。
+		pageIDs, headTotal, hasMore, ok := s.datePlayedSortNameProjPage(ctx, user.ID, start, limit,
+			wantTotal, headTypes["movie"], headTypes["episode"])
+		if ok {
+			playedHeadHits.Add(1)
+			s.dedupCacheStat(ctx, "played_head_hits")
+			if res, herr := emitHeadPage(pageIDs, headTotal, hasMore); herr == nil {
+				return res, nil
+			}
+			return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
 		}
 		playedHeadMisses.Add(1)
 		s.dedupCacheStat(ctx, "played_head_misses")
