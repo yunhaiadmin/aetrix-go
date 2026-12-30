@@ -995,21 +995,9 @@ func enrichEnabledEnv() bool {
 // runtime 无本地线程时读缓存键 rb:aetrix:probe:status（CacheManager 的 rb: 前缀）（source="worker"）。
 func (s *Server) probeStatusSnapshot(ctx context.Context, light bool) *PyObj {
 	counts := map[string]int64{}
-	{
-		rows, err := s.pool.Query(ctx,
-			`SELECT COALESCE(probe_status,'unknown'), count(*) FROM emby_items
-			 WHERE deleted_at IS NULL AND merged_into_id IS NULL
-			 AND item_type = ANY($1)
-			 GROUP BY probe_status`, probeItemTypes())
-		if err == nil {
-			for rows.Next() {
-				var st string
-				var n int64
-				if err := rows.Scan(&st, &n); err == nil {
-					counts[st] += n
-				}
-			}
-			rows.Close()
+	if s.pool != nil {
+		if c, err := s.probeStatusCounts(ctx, probeItemTypes()); err == nil {
+			counts = c
 		}
 	}
 	var retrying, stale int64
@@ -1081,6 +1069,41 @@ func (s *Server) probeStatusSnapshot(ctx context.Context, light bool) *PyObj {
 		out.Set("eta_hours", nil)
 	}
 	return out
+}
+
+// probeStatusCounts 是 probeStatusSnapshot / probeHealthCounts /
+// adminpanel.healthLevel 共用的探测状态分布计数（可见口径 + 给定条目
+// 类型，NULL 归 "unknown"）。走短 TTL 缓存；SQL 直接按 probe_status
+// 分组（不包 COALESCE），与 idx_item_probe_counts 部分索引同口径。
+func (s *Server) probeStatusCounts(ctx context.Context, types []string) (map[string]int64, error) {
+	sorted := append([]string(nil), types...)
+	sort.Strings(sorted)
+	key := "probe_status:" + strings.Join(sorted, ",")
+	return s.loadCachedStatusCounts(ctx, key, func(ctx context.Context) (map[string]int64, error) {
+		rows, err := s.pool.Query(ctx, `
+SELECT probe_status, count(*)
+FROM emby_items
+WHERE `+visibleItems+` AND item_type = ANY($1)
+GROUP BY probe_status`, sorted)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[string]int64{}
+		for rows.Next() {
+			var st *string
+			var n int64
+			if err := rows.Scan(&st, &n); err != nil {
+				return nil, err
+			}
+			k := "unknown"
+			if st != nil {
+				k = *st
+			}
+			out[k] += n
+		}
+		return out, rows.Err()
+	})
 }
 
 // enrichWorkerSnapshot 对齐 health_report._enrich_worker_snapshot：

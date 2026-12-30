@@ -29,6 +29,28 @@ const libraryEarliestIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ite
   ON emby_items (library_id, item_type, date_added)
   WHERE ` + libraryEarliestPredicate
 
+// libraryEarliestSQL 是每库最早入库时间查询（与旧写法
+// `SELECT MIN(date_added) ... AND item_type IN ('movie','series') AND deleted_at IS NULL`
+// 结果等价，单测用真库逐库对拍）。为什么不用 MIN 聚合：线上实测
+// MIN 时 planner 常放弃部分索引、改沿 idx_item_added(date_added, item_type)
+// 从最早日期起深扫再逐行过滤 library_id（影库单次 50ms、无 movie/series
+// 的库 1.2–1.8s）；而 (library_id, item_type, date_added) 对每个
+// item_type 各取 ORDER BY date_added LIMIT 1 是一次索引尖峰查找，
+// 两分支各 <0.1ms（线上 EXPLAIN 实测 0.36ms）。
+// 分支里的 item_type 用字面量 'movie'/'series' 与部分索引 WHERE 逐字
+// 对齐；ORDER BY date_added ASC 默认 NULLS LAST，空库/全 NULL 得 NULL，
+// 与 MIN 忽略 NULL 的口径一致。
+const libraryEarliestSQL = `
+		SELECT MIN(d) FROM (
+			(SELECT date_added AS d FROM emby_items
+				WHERE library_id = $1 AND item_type = 'movie' AND deleted_at IS NULL
+				ORDER BY date_added ASC LIMIT 1)
+			UNION ALL
+			(SELECT date_added AS d FROM emby_items
+				WHERE library_id = $1 AND item_type = 'series' AND deleted_at IS NULL
+				ORDER BY date_added ASC LIMIT 1)
+		) e`
+
 // EnsureIndexes 幂等建列表投影部分索引（工人启动时调用一次；
 // dbx.EnsureIndex 预检 + CONCURRENTLY，索引已存在且 valid 时不执行
 // DDL；失败由调用方只记日志、不挡启动）。
@@ -162,9 +184,7 @@ func (s *PgStore) Rebuild(ctx context.Context) (Stats, error) {
 			}
 		}
 		var earliest *time.Time
-		err := tx.QueryRow(ctx, `
-			SELECT MIN(date_added) FROM emby_items
-			WHERE library_id = $1 AND `+libraryEarliestPredicate, lib.ID).Scan(&earliest)
+		err := tx.QueryRow(ctx, libraryEarliestSQL, lib.ID).Scan(&earliest)
 		if err != nil {
 			return Stats{}, err
 		}

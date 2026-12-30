@@ -2,8 +2,13 @@ package prefetch
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -169,12 +174,17 @@ func TestCandidateQueriesOnScratchPG(t *testing.T) {
 			(200, 'movie', NULL, NULL, NULL, 'mount://1/m.mkv', 'fid200', 104857600, 360000000000, 9.1, now() - interval '1 day', NULL, NULL),
 			(201, 'movie', NULL, NULL, NULL, 'mount://1/n.mkv', 'fid201', 104857600, 360000000000, 5.0, now() - interval '1 day', NULL, NULL),
 			-- 老片 202：入库超过 14 天，不进热门档。
-			(202, 'movie', NULL, NULL, NULL, 'mount://1/o.mkv', 'fid202', 104857600, 360000000000, 9.9, now() - interval '30 days', NULL, NULL);
+			(202, 'movie', NULL, NULL, NULL, 'mount://1/o.mkv', 'fid202', 104857600, 360000000000, 9.9, now() - interval '30 days', NULL, NULL),
+			-- 僵尸续播 203：8 天前看过一次，再未回来。
+			(203, 'movie', NULL, NULL, NULL, 'mount://1/p.mkv', 'fid203', 104857600, 360000000000, 4.0, now() - interval '30 days', NULL, NULL);
 		INSERT INTO emby_series_follows VALUES (1, 7, 100, 'active');
 		INSERT INTO emby_user_media_data VALUES
 			(1, 7, 101, 360000000000, 360000000000, true, now()),
 			-- 200 看了一半：续播档（同时也是热门档，靠 collect 去重分档）。
-			(2, 7, 200, 180000000000, 360000000000, false, now());`)
+			(2, 7, 200, 180000000000, 360000000000, false, now()),
+			-- 203 看了一半但 8 天未动：近期活跃门控应把它挡掉。
+			(3, 7, 203, 180000000000, 360000000000, false, now() - interval '8 days');
+		INSERT INTO emby_play_start_events (created_at) VALUES (now()), (now() - interval '2 hours');`)
 	if err != nil {
 		t.Fatalf("setup schema: %v", err)
 	}
@@ -188,16 +198,31 @@ func TestCandidateQueriesOnScratchPG(t *testing.T) {
 		t.Errorf("FollowNext = %v, want [102] (next unwatched episode)", follow)
 	}
 
-	resumes, err := store.ResumeRows(ctx, 10)
+	resumes, err := store.ResumeRows(ctx, 10, time.Time{})
 	if err != nil {
 		t.Fatalf("ResumeRows: %v", err)
 	}
-	if len(resumes) != 1 || resumes[0].ItemID != 200 {
-		t.Fatalf("ResumeRows = %+v, want one row for item 200", resumes)
+	if len(resumes) != 2 || resumes[0].ItemID != 200 || resumes[1].ItemID != 203 {
+		t.Fatalf("ResumeRows（不限活跃）= %+v, want items [200 203] (recent first)", resumes)
+	}
+	// 近期活跃门控：24 小时内真播过的只剩 200，8 天前的 203 被挡。
+	recentOnly, err := store.ResumeRows(ctx, 10, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("ResumeRows(since): %v", err)
+	}
+	if len(recentOnly) != 1 || recentOnly[0].ItemID != 200 {
+		t.Fatalf("ResumeRows(since 24h) = %+v, want only item 200", recentOnly)
+	}
+	// 无活跃起播窗口内计数 0，2 小时前那次计入。
+	if n, _ := store.RecentPlayStarts(ctx, 5); n != 1 {
+		t.Errorf("RecentPlayStarts(5m) = %d, want 1", n)
+	}
+	if n, _ := store.RecentPlayStarts(ctx, 180); n != 2 {
+		t.Errorf("RecentPlayStarts(180m) = %d, want 2", n)
 	}
 	planned := planResumes(resumes, 8, 10)
-	if len(planned) != 1 || planned[0].FirstSeg != 48 || planned[0].LastSeg != 55 {
-		t.Errorf("planned resume = %+v, want item 200 window [48,55]", planned)
+	if len(planned) != 2 || planned[0].ItemID != 200 || planned[0].FirstSeg != 48 || planned[0].LastSeg != 55 {
+		t.Errorf("planned resume = %+v, want item 200 window [48,55] (then 203)", planned)
 	}
 
 	hot, err := store.HotItems(ctx, 10)
@@ -206,5 +231,147 @@ func TestCandidateQueriesOnScratchPG(t *testing.T) {
 	}
 	if len(hot) != 2 || hot[0] != 200 || hot[1] != 201 {
 		t.Errorf("HotItems = %v, want [200 201] (rating order, old item excluded)", hot)
+	}
+}
+
+// ---- 稳态预热门控（冷却/近期活跃/热门活跃闸）单测 ----
+
+type fakePrefetchStore struct {
+	plays       int
+	resumes     []resumeRow
+	hot         []int64
+	hotLimits   []int
+	resumeSince time.Time
+	resumeCalls int
+}
+
+func (f *fakePrefetchStore) RecentPlayStarts(context.Context, int) (int, error) { return f.plays, nil }
+func (f *fakePrefetchStore) FollowNext(context.Context, int) ([]int64, error)   { return nil, nil }
+func (f *fakePrefetchStore) ResumeRows(_ context.Context, _ int, since time.Time) ([]resumeRow, error) {
+	f.resumeCalls++
+	f.resumeSince = since
+	return f.resumes, nil
+}
+func (f *fakePrefetchStore) HotItems(_ context.Context, limit int) ([]int64, error) {
+	f.hotLimits = append(f.hotLimits, limit)
+	return f.hot, nil
+}
+func (f *fakePrefetchStore) SysGet(_ context.Context, _ string, def string) string { return def }
+func (f *fakePrefetchStore) SysSet(context.Context, string, string, string) error  { return nil }
+
+func newPrefetchTestServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"fetched_segs": 8, "fetched_bytes": 8 << 20, "reason": "ok",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+func TestPrefetchCooldownStopsRepeatedWarmup(t *testing.T) {
+	const size = 100 * relay.SegmentSize
+	const dur = 36000 * 10000000
+	srv, calls := newPrefetchTestServer(t)
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	store := &fakePrefetchStore{
+		resumes: []resumeRow{{ItemID: 42, PositionTicks: 18000 * 10000000, DurationTicks: dur, SizeBytes: size}},
+		hot:     []int64{500, 501},
+	}
+	r := New(Config{
+		ProtoURL: srv.URL, IntervalSec: 900, Batch: 40, BusyPlays5Min: 5, LoadRatio: 10,
+		ItemCooldown: 6 * time.Hour, ResumeActive: 24 * time.Hour, HotActive: 6 * time.Hour, HotBatch: 3,
+	}, store, nil)
+	r.nowFn = func() time.Time { return now }
+	// 第一轮：1 条续播候选被预热（无真实起播 → 热门档被门控跳过）。
+	st := r.round(context.Background())
+	if st.candidates != 1 || calls.Load() != 1 {
+		t.Fatalf("round1 candidates=%d protoCalls=%d, want 1/1", st.candidates, calls.Load())
+	}
+	if len(store.hotLimits) != 0 {
+		t.Fatalf("无起播时热门档不应被查询，hotLimits=%v", store.hotLimits)
+	}
+	if store.resumeSince.IsZero() || !store.resumeSince.Equal(now.Add(-24*time.Hour)) {
+		t.Fatalf("resume since = %v, want %v", store.resumeSince, now.Add(-24*time.Hour))
+	}
+	// 第二轮（15 分钟后）：同一条目仍在冷却窗口，不再送 proto。
+	now = now.Add(15 * time.Minute)
+	st = r.round(context.Background())
+	if st.candidates != 0 || st.cooldownSkipped != 1 || calls.Load() != 1 {
+		t.Fatalf("round2 candidates=%d cooled=%d protoCalls=%d, want 0/1/1", st.candidates, st.cooldownSkipped, calls.Load())
+	}
+	// 冷却过期（>6h）后允许重新预热一次。
+	now = now.Add(6*time.Hour + time.Minute)
+	st = r.round(context.Background())
+	if st.candidates != 1 || calls.Load() != 2 {
+		t.Fatalf("round3 candidates=%d protoCalls=%d, want 1/2", st.candidates, calls.Load())
+	}
+}
+
+func TestPrefetchHotTierNeedsRecentActivityAndCap(t *testing.T) {
+	const size = 100 * relay.SegmentSize
+	const dur = 36000 * 10000000
+	srv, calls := newPrefetchTestServer(t)
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	store := &fakePrefetchStore{
+		plays:   1, // 近期有起播 → 热门档放行
+		resumes: []resumeRow{{ItemID: 42, PositionTicks: 18000 * 10000000, DurationTicks: dur, SizeBytes: size}},
+		hot:     []int64{500, 501, 502, 503, 504},
+	}
+	r := New(Config{
+		ProtoURL: srv.URL, Batch: 40, BusyPlays5Min: 5, LoadRatio: 10,
+		ItemCooldown: 6 * time.Hour, ResumeActive: 24 * time.Hour, HotActive: 6 * time.Hour, HotBatch: 3,
+	}, store, nil)
+	r.nowFn = func() time.Time { return now }
+	st := r.round(context.Background())
+	if len(store.hotLimits) != 1 || store.hotLimits[0] != 3 {
+		t.Fatalf("hot limit = %v, want [3]（热门档每轮上限 HotBatch）", store.hotLimits)
+	}
+	// 1 续播 + 3 热门 = 4 条均被预热（batch 远未满）。
+	if st.candidates != 4 || calls.Load() != 4 {
+		t.Fatalf("candidates=%d protoCalls=%d, want 4/4", st.candidates, calls.Load())
+	}
+	// 下一轮：全部在冷却内，0 调用。
+	now = now.Add(15 * time.Minute)
+	st = r.round(context.Background())
+	if st.candidates != 0 || calls.Load() != 4 {
+		t.Fatalf("round2 candidates=%d protoCalls=%d, want 0/4", st.candidates, calls.Load())
+	}
+	if st.cooldownSkipped != 4 {
+		t.Fatalf("round2 cooldownSkipped=%d, want 4", st.cooldownSkipped)
+	}
+}
+
+func TestPrefetchConfigGatingDefaults(t *testing.T) {
+	c := Config{ItemCooldown: 6 * time.Hour}
+	r := New(c, &fakePrefetchStore{}, nil)
+	r.nowFn = func() time.Time { return time.Unix(1000, 0) }
+	if r.inCooldown(1) {
+		t.Fatal("未预热条目不应在冷却窗口")
+	}
+	r.notePrefetched(1)
+	if !r.inCooldown(1) {
+		t.Fatal("预热后应进入冷却窗口")
+	}
+	if r.inCooldown(2) {
+		t.Fatal("其它条目不应受冷却影响")
+	}
+	// 冷却关闭（0）时永不冷却。
+	r2 := New(Config{ItemCooldown: 0}, &fakePrefetchStore{}, nil)
+	r2.notePrefetched(1)
+	if r2.inCooldown(1) {
+		t.Fatal("ItemCooldown=0 应关闭冷却")
+	}
+	// 热门活跃窗关闭（0）时直接放行。
+	r3 := New(Config{HotActive: 0}, &fakePrefetchStore{plays: 0}, nil)
+	if !r3.hotWindowActive(context.Background()) {
+		t.Fatal("HotActive=0 应放行热门档")
+	}
+	r4 := New(Config{HotActive: 6 * time.Hour}, &fakePrefetchStore{plays: 0}, nil)
+	if r4.hotWindowActive(context.Background()) {
+		t.Fatal("HotActive>0 且无起播时应跳过热门档")
 	}
 }

@@ -10,10 +10,12 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
@@ -666,23 +668,136 @@ func (s *Server) hEnrichTuningSave(w http.ResponseWriter, r *http.Request, _ map
 
 const visibleItems = `deleted_at IS NULL AND merged_into_id IS NULL`
 
-func (s *Server) statusCounts(ctx context.Context, column string) (*PyObj, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT COALESCE(`+column+`, 'unknown'), count(id)
-FROM emby_items WHERE `+visibleItems+` GROUP BY 1`)
+// ---- 状态分布计数（probe_status / enrich_status）短 TTL 缓存 ----
+//
+// 线上 pg_stat_statements（step178）：probe_status 分组计数累计 19.2
+// 万次、均值 256ms（合计 49,158s），enrich_status 分组计数 19.2 万次、
+// 均值 192ms（合计 36,826s）——健康聚合、管理端总览与进度页各自轮询，
+// 同一份分布被反复全表 GROUP BY。它们是展示/积压告警用的近似计数，
+// 不需要同秒精确；所有调用点共一份进程内短 TTL 缓存（默认 60s，与
+// 健康聚合与 probe worker 自身快照缓存同量级；ADMIN_STATUS_COUNTS_TTL_SEC
+// 可调，<=0 关闭），把全表扫描压到每 TTL 一次。查询也去掉了
+// SELECT/GROUP BY 上的 COALESCE，直接按索引列分组，NULL 归 "unknown"
+// 在 Go 侧合并。
+const defaultStatusCountsTTLSeconds = 60.0
+
+func statusCountsCacheTTL() time.Duration {
+	sec := envx.Float(os.Getenv("ADMIN_STATUS_COUNTS_TTL_SEC"), defaultStatusCountsTTLSeconds)
+	if sec <= 0 {
+		return 0
+	}
+	return time.Duration(sec * float64(time.Second))
+}
+
+type statusCountsCacheEntry struct {
+	at   time.Time
+	vals map[string]int64
+}
+
+func cloneStatusCounts(in map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// resetStatusCountsCache 清空状态计数缓存（单测用）。
+func (s *Server) resetStatusCountsCache() {
+	s.statusCountsCacheMu.Lock()
+	s.statusCountsCacheEntries = nil
+	s.statusCountsCacheMu.Unlock()
+}
+
+// loadCachedStatusCounts 带短 TTL 缓存读取一份状态分布计数；查询
+// 失败不写缓存、原样返回错误。零值 Server 可用（懒初始化 map）。
+func (s *Server) loadCachedStatusCounts(ctx context.Context, key string,
+	load func(context.Context) (map[string]int64, error)) (map[string]int64, error) {
+	ttl := statusCountsCacheTTL()
+	if ttl > 0 {
+		s.statusCountsCacheMu.Lock()
+		if e, ok := s.statusCountsCacheEntries[key]; ok && time.Since(e.at) < ttl {
+			vals := cloneStatusCounts(e.vals)
+			s.statusCountsCacheMu.Unlock()
+			return vals, nil
+		}
+		s.statusCountsCacheMu.Unlock()
+	}
+	vals, err := load(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := newPyObj()
-	for rows.Next() {
-		var status string
-		var n int64
-		if rows.Scan(&status, &n) == nil {
-			out.WithKV(status, n)
+	if ttl > 0 {
+		s.statusCountsCacheMu.Lock()
+		if s.statusCountsCacheEntries == nil {
+			s.statusCountsCacheEntries = map[string]statusCountsCacheEntry{}
 		}
+		s.statusCountsCacheEntries[key] = statusCountsCacheEntry{at: time.Now(), vals: cloneStatusCounts(vals)}
+		s.statusCountsCacheMu.Unlock()
 	}
-	return out, rows.Err()
+	return vals, nil
+}
+
+// statusColumnCounts 按某一状态列（内部常量列名，如 enrich_status）
+// 分组计数可见条目；NULL 归 "unknown"，带短 TTL 缓存。
+func (s *Server) statusColumnCounts(ctx context.Context, column string) (map[string]int64, error) {
+	return s.loadCachedStatusCounts(ctx, column, func(ctx context.Context) (map[string]int64, error) {
+		rows, err := s.pool.Query(ctx, `
+SELECT `+column+`, count(*)
+FROM emby_items WHERE `+visibleItems+` GROUP BY 1`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[string]int64{}
+		for rows.Next() {
+			var status *string
+			var n int64
+			if err := rows.Scan(&status, &n); err != nil {
+				return nil, err
+			}
+			k := "unknown"
+			if status != nil {
+				k = *status
+			}
+			out[k] += n
+		}
+		return out, rows.Err()
+	})
+}
+
+func (s *Server) statusCounts(ctx context.Context, column string) (*PyObj, error) {
+	vals, err := s.statusColumnCounts(ctx, column)
+	if err != nil {
+		return nil, err
+	}
+	out := newPyObj()
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out.WithKV(k, vals[k])
+	}
+	return out, nil
+}
+
+// enrichCountsIndexDDL 是 enrich_status 分布计数的窄部分索引：只带
+// enrich_status 一列，418k 可见行的索引体积远小于既有覆盖索引
+// idx_item_enrich_claim_cover（后者带 15 个 INCLUDE 列，线上 EXPLAIN
+// 扫它要 3.1 万 buffer、均值 192ms）。谓词与 visibleItems 逐字一致。
+// 存档见 deploy/migrations/20261230_item_enrich_counts_index.sql，
+// 两处须同步。
+const enrichCountsIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_enrich_counts
+  ON emby_items (enrich_status)
+  WHERE ` + visibleItems
+
+// ensureEnrichCountsIndex 幂等建 enrich 状态计数部分索引（biz 启动时
+// 建一次，失败只记日志不挡启动，与 ensureProbeCountsIndex 同口径）。
+func (s *Server) ensureEnrichCountsIndex(ctx context.Context) error {
+	_, err := dbx.EnsureIndex(ctx, s.pool, "idx_item_enrich_counts", enrichCountsIndexDDL)
+	return err
 }
 
 // enrichNoneReschedulableNowSQL 是 enrich-none-stats 的
@@ -859,27 +974,21 @@ func (s *Server) hEnrichProgress(w http.ResponseWriter, r *http.Request, _ map[s
 		s.acctSecDetail(w, err)
 		return
 	}
-	// probe 分布：按 PROBE_ITEM_TYPES 过滤后合并
-	probeTypes := probeItemTypes()
+	// probe 分布：按 PROBE_ITEM_TYPES 过滤后合并（ProbeStatusCounts 与
+	// 健康聚合/管理端总览共用短 TTL 缓存的 probe_status 分布）。
 	probeCounts := newPyObj()
-	{
-		rows, qerr := s.pool.Query(ctx, `
-SELECT COALESCE(probe_status, 'unknown'), count(id)
-FROM emby_items
-WHERE `+visibleItems+` AND item_type = ANY($1)
-GROUP BY 1`, probeTypes)
-		if qerr != nil {
-			s.acctSecDetail(w, qerr)
-			return
+	if probeDist, qerr := s.probeStatusCounts(ctx, probeItemTypes()); qerr == nil {
+		keys := make([]string, 0, len(probeDist))
+		for k := range probeDist {
+			keys = append(keys, k)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var status string
-			var n int64
-			if rows.Scan(&status, &n) == nil {
-				probeCounts.WithKV(status, n)
-			}
+		sort.Strings(keys)
+		for _, k := range keys {
+			probeCounts.WithKV(k, probeDist[k])
 		}
+	} else {
+		s.acctSecDetail(w, qerr)
+		return
 	}
 	var retrying int64
 	if err := s.pool.QueryRow(ctx, `

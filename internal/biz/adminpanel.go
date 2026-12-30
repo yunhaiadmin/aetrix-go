@@ -288,23 +288,11 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 			bump("warn")
 		}
 	}
-	// probe 失败率
+	// probe 失败率：复用 probeHealthCounts（内部走 probe_status 分布
+	// 共享短 TTL 缓存；旧写法逐状态 4 条 count(*) 每次 4 次索引扫描，
+	// 线上累计 13.9 万次、均值 70ms）。
 	{
-		count := func(status string) int64 {
-			var n int64
-			if err := s.pool.QueryRow(ctx,
-				`SELECT count(*) FROM emby_items
-				 WHERE item_type IN ('movie','episode') AND probe_status=$1
-				 AND deleted_at IS NULL AND merged_into_id IS NULL`,
-				status).Scan(&n); err != nil {
-				s.log.Warn("health probe count read failed", "status", status, "error", err)
-			}
-			return n
-		}
-		done := count("done")
-		degraded := count("degraded")
-		noDur := count("probed_no_duration")
-		failed := count("failed")
+		done, degraded, noDur, failed := s.probeHealthCounts(ctx)
 		total := done + degraded + noDur + failed
 		if total >= 20 {
 			ratio := float64(failed) / float64(total)

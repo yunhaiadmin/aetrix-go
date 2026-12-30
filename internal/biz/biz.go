@@ -127,6 +127,11 @@ type Server struct {
 	// 读计数）与告警求值引擎进程内状态。
 	dbTracer   *dbtrace.Tracer
 	alertState alertEngineState
+
+	// probe_status / enrich_status 状态分布计数的进程内短 TTL 缓存
+	// （见 adminenrich.go loadCachedStatusCounts；零值可用）。
+	statusCountsCacheMu      sync.Mutex
+	statusCountsCacheEntries map[string]statusCountsCacheEntry
 }
 
 // New 组装全部组件。secret 为门户 JWT 的 SECRET_KEY（与 Python 同值）。
@@ -274,6 +279,10 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	// （单条 FILTER 聚合走 Index Only Scan；同上尽力口径）。
 	if err := s.ensureProbeCountsIndex(ctx); err != nil {
 		s.log.Warn("biz probe counts index ensure failed", "error", err)
+	}
+	// 2026-12-30 enrich 状态分布计数窄部分索引幂等建回（同上尽力口径）。
+	if err := s.ensureEnrichCountsIndex(ctx); err != nil {
+		s.log.Warn("biz enrich counts index ensure failed", "error", err)
 	}
 	// 2026-12-09 日历数据落地 W5：未播出集占位行标记列幂等建回
 	// （同上尽力口径；本列被 biz/readapi/worker/scan 多处 SQL

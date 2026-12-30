@@ -41,17 +41,32 @@ func TestLibraryEarliestIndexDDLMatchesMigrationArchive(t *testing.T) {
 			t.Fatalf("libraryEarliestIndexDDL 缺少 %q: %s", want, ddl)
 		}
 	}
-	// 重建查询必须复用同一谓词常量（分开写会漂移、退不回索引）。
+	// 重建查询必须复用同一谓词常量（分开写会漂移、退不回索引）；
+	// 最早入库查询（libraryEarliestSQL）为走索引尖峰查找按 item_type
+	// 拆成两条 ORDER BY date_added LIMIT 1，字面量须与部分索引 WHERE
+	// 的 'movie'/'series' 逐字一致。
 	src, err := os.ReadFile("pgstore.go")
 	if err != nil {
 		t.Fatalf("read pgstore.go: %v", err)
 	}
 	text := string(src)
-	if n := strings.Count(text, "libraryEarliestPredicate"); n < 4 {
-		t.Fatalf("libraryEarliestPredicate 引用次数 = %d，want >= 4（常量 + 索引 DDL + MIN/COUNT 两处查询）", n)
+	if n := strings.Count(text, "libraryEarliestPredicate"); n < 3 {
+		t.Fatalf("libraryEarliestPredicate 引用次数 = %d，want >= 3（常量 + 索引 DDL + 实时计数查询）", n)
 	}
 	if strings.Contains(text, "WHERE library_id = $1 AND item_type IN ('movie','series')") {
 		t.Fatal("重建查询仍内联旧谓词字面量，应改用 libraryEarliestPredicate 常量")
+	}
+	for _, want := range []string{
+		"item_type = 'movie' AND deleted_at IS NULL",
+		"item_type = 'series' AND deleted_at IS NULL",
+		"ORDER BY date_added ASC LIMIT 1",
+	} {
+		if !strings.Contains(normalizeSQL(libraryEarliestSQL), want) {
+			t.Fatalf("libraryEarliestSQL 缺少 %q: %s", want, normalizeSQL(libraryEarliestSQL))
+		}
+	}
+	if strings.Contains(normalizeSQL(libraryEarliestSQL), "item_type IN (") {
+		t.Fatal("libraryEarliestSQL 不应再用 IN 聚合，按 item_type 分支各取 LIMIT 1 才能命中部分索引")
 	}
 }
 
@@ -119,11 +134,9 @@ func TestEnsureIndexesLibraryEarliestIndex(t *testing.T) {
 		t.Fatalf("索引已存在时不应重建：oid %d -> %d", oidBefore, oidAfter)
 	}
 
-	// 重建 MIN(date_added) 查询（与 Rebuild 同一 SQL 与谓词常量）必须
-	// 命中该部分索引。
-	rows, err := pool.Query(ctx, `EXPLAIN (FORMAT TEXT)
-		SELECT MIN(date_added) FROM emby_items
-		WHERE library_id = $1 AND `+libraryEarliestPredicate, int64(7))
+	// 最早入库查询（与 Rebuild 同一 SQL）的两条分支都必须命中部分
+	// 索引，且不得回落到 idx_item_added 深扫。
+	rows, err := pool.Query(ctx, `EXPLAIN (FORMAT TEXT) `+libraryEarliestSQL, int64(7))
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
@@ -137,7 +150,30 @@ func TestEnsureIndexesLibraryEarliestIndex(t *testing.T) {
 	rows.Close()
 	joined := strings.Join(plan, "\n")
 	if !strings.Contains(joined, "idx_item_lib_type_added") {
-		t.Fatalf("MIN(date_added) EXPLAIN 未命中 idx_item_lib_type_added:\n%s", joined)
+		t.Fatalf("最早入库查询 EXPLAIN 未命中 idx_item_lib_type_added:\n%s", joined)
+	}
+	if strings.Contains(joined, "idx_item_added") {
+		t.Fatalf("最早入库查询 EXPLAIN 仍走 idx_item_added 深扫:\n%s", joined)
+	}
+	if n := strings.Count(joined, "idx_item_lib_type_added"); n < 2 {
+		t.Fatalf("最早入库查询两条 item_type 分支应各自命中部分索引（got %d 次）:\n%s", n, joined)
+	}
+
+	// 结果等价：与旧 MIN(date_added) 写法逐库对拍（含无 movie/series
+	// 的库与软删库）。夹具里 15 个库均有 movie/series，另造 16 号空库。
+	for _, libID := range []int64{1, 7, 15, 16} {
+		var oldMin, newMin *time.Time
+		if err := pool.QueryRow(ctx, `
+			SELECT MIN(date_added) FROM emby_items
+			WHERE library_id = $1 AND `+libraryEarliestPredicate, libID).Scan(&oldMin); err != nil {
+			t.Fatalf("old MIN lib %d: %v", libID, err)
+		}
+		if err := pool.QueryRow(ctx, libraryEarliestSQL, libID).Scan(&newMin); err != nil {
+			t.Fatalf("new earliest lib %d: %v", libID, err)
+		}
+		if (oldMin == nil) != (newMin == nil) || (oldMin != nil && !oldMin.Equal(*newMin)) {
+			t.Fatalf("lib %d 最早入库不等价: old=%v new=%v", libID, oldMin, newMin)
+		}
 	}
 }
 
