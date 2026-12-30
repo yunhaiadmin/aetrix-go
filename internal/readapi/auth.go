@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
+	"github.com/yunhaiadmin/aetrix-go/internal/webauth"
 )
 
 // 本文件对齐 backend/emby_server/auth.py 的令牌校验（与现行逐字一致，
@@ -47,10 +48,11 @@ func parseEmbyAuthorization(raw string) map[string]string {
 // bearerToken 委托 httpx 唯一实现（批 13a 合一）。
 func bearerToken(r *http.Request) string { return httpx.BearerTokenTrimmed(r) }
 
-// tokenCandidates 按 Python 的尝试顺序给出候选令牌原文（去重保序）：
+// nonCookieTokenCandidates 是请求头 / 查询参数里的候选令牌原文（去重保序）：
 // Bearer → X-Emby-Token / X-MediaBrowser-Token →
 // X-Emby-Authorization 的 Token 字段 → api_key 查询参数。
-func tokenCandidates(r *http.Request) []string {
+// 第三方 Emby 客户端（Infuse/VidHub/SenPlayer 等）走这一组，口径不变。
+func nonCookieTokenCandidates(r *http.Request) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
@@ -72,10 +74,40 @@ func tokenCandidates(r *http.Request) []string {
 	return out
 }
 
+// tokenCandidates 按 Python 的尝试顺序给出候选令牌原文（去重保序），
+// 末尾追加同源图片鉴权 HttpOnly Cookie（2026-12-30 治本：网页端图片 URL
+// 去 api_key 后由浏览器自动携带的凭据；排在最后，不影响原有头/查询参数优先）。
+func tokenCandidates(r *http.Request) []string {
+	out := nonCookieTokenCandidates(r)
+	if c := webauth.ImageCookieToken(r); c != "" {
+		dup := false
+		for _, t := range out {
+			if t == c {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // hasAnyCredential 判断请求是否带了任何凭据（optional_emby_user 的
 // 401/匿名分界：完全无凭据才匿名）。
 func hasAnyCredential(r *http.Request) bool {
 	return len(tokenCandidates(r)) > 0
+}
+
+// imageCookieOnly 判断请求唯一的凭据是图片 HttpOnly Cookie（没有
+// Bearer / Emby 头 / api_key 查询参数）。用于区分「Cookie 过期/被吊销」
+// 与「带了无效头/查询参数」：前者公开图可按匿名继续、受限图保留 401。
+func imageCookieOnly(r *http.Request) bool {
+	if webauth.ImageCookieToken(r) == "" {
+		return false
+	}
+	return len(nonCookieTokenCandidates(r)) == 0
 }
 
 // resolveTokenRow 按 sha256 摘要查可用令牌行并回用户。

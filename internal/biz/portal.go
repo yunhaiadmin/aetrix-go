@@ -543,6 +543,9 @@ func (s *Server) hLogout(w http.ResponseWriter, r *http.Request, _ map[string]st
 		return
 	}
 	s.clearWebSessions(ctx, user.ID)
+	// 登出同时清掉同源图片鉴权 Cookie（图片 URL 已不带 api_key，
+	// 留着旧 Cookie 等于登出后还能拿受限库图）。
+	webauth.ClearImageCookie(w, r)
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("message", "已登出")
@@ -879,6 +882,8 @@ func (s *Server) hChangePassword(w http.ResponseWriter, r *http.Request, _ map[s
 	out.Set("success", true)
 	out.Set("message", "密码已更新")
 	out.Set("verification", verification)
+	// 改密已吊销全部 Emby 令牌；图片鉴权 Cookie 一并清除（需重新登录/读卡）。
+	webauth.ClearImageCookie(w, r)
 	writeJSON(w, 200, out)
 }
 
@@ -1413,5 +1418,7 @@ func (s *Server) hPasswordResetConfirm(w http.ResponseWriter, r *http.Request, _
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("message", "密码已重置，请使用新密码登录")
+	// 重置密码已吊销全部 Emby 令牌；图片鉴权 Cookie 一并清除。
+	webauth.ClearImageCookie(w, r)
 	writeJSON(w, 200, out)
 }

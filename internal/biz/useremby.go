@@ -803,10 +803,52 @@ var webTokenTTLDays = func() int64 {
 	return n
 }()
 
+// reusableWebPortalTokenBiz 找该用户已有、未吊销、可用且剩余有效期 >24h
+// （永久行视为可复用）的 aetrix-web-portal 行，并由 (userID, rowID) 确定性
+// 复算出当时签发的那把明文返回（库里只存 SHA256 摘要；旧随机令牌行复算
+// 对不上摘要则跳过）。
+func (s *Server) reusableWebPortalTokenBiz(ctx context.Context, q interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, userID int64, now time.Time) (string, bool, error) {
+	rows, err := q.Query(ctx,
+		`SELECT id, token, expires_at FROM emby_api_tokens
+		 WHERE user_id = $1 AND device_id = $2 AND is_revoked = false
+		 ORDER BY id DESC`, userID, webPortalDeviceIDBiz)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var stored string
+		var exp *time.Time
+		if err := rows.Scan(&id, &stored, &exp); err != nil {
+			return "", false, err
+		}
+		// 已过期或剩余 <=24h：不复用（留给下面轮换续期）。
+		if exp != nil && !exp.After(now.Add(24*time.Hour)) {
+			continue
+		}
+		cand := webauth.WebPortalTokenPlaintext(s.secret, userID, id)
+		if hashEmbyToken(cand) == stored {
+			return cand, true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	return "", false, nil
+}
+
 // rotateWebPortalTokenBiz 对齐 auth.rotate_web_portal_token：
 // currentKey 对得上该用户未吊销专用行、可用且剩余有效期 >24h
-// （永久行视为可复用）→ 原样返回；否则吊销全部未吊销专用行
-// 并签发新行。返回明文。
+// （永久行视为可复用）→ 原样返回。
+//
+// 2026-12-30 修复：currentKey 缺失/对不上时不再「吊销全部+新建」——
+// 只要已有未吊销、剩余 >24h 的 aetrix-web-portal 行，就复算同一把明文
+// 直接复用返回（多端/多上下文读卡拿到同一把，不互踢、不写爆令牌表）；
+// 只有没有可复用行时才吊销旧行并签发新行。新行令牌由 (userID, rowID)
+// 经 HMAC 确定性派生（库里只存摘要），以后任何端都能被复算复用。
 func (s *Server) rotateWebPortalTokenBiz(ctx context.Context, userID int64, currentKey string) (string, error) {
 	now := nowNaive()
 	if currentKey != "" {
@@ -825,29 +867,51 @@ func (s *Server) rotateWebPortalTokenBiz(ctx context.Context, userID int64, curr
 			return "", err
 		}
 	}
-	var b [20]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if key, ok, err := s.reusableWebPortalTokenBiz(ctx, s.pool, userID, now); err != nil {
 		return "", err
+	} else if ok {
+		return key, nil
 	}
-	tokenValue := hex.EncodeToString(b[:])
 	expires := now.Add(time.Duration(webTokenTTLDays) * 24 * time.Hour)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
+	// 同一账号并发轮换串行化：锁住用户行，拿到锁后再查一次可复用行。
+	var lockedID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM web_users WHERE id = $1 FOR UPDATE`, userID).Scan(&lockedID); err != nil && err != pgx.ErrNoRows {
+		return "", err
+	}
+	if key, ok, err := s.reusableWebPortalTokenBiz(ctx, tx, userID, now); err != nil {
+		return "", err
+	} else if ok {
+		return key, nil
+	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE emby_api_tokens SET is_revoked = true
 		 WHERE user_id = $1 AND device_id = $2 AND is_revoked = false`,
 		userID, webPortalDeviceIDBiz); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx,
+	var b [20]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	var newID int64
+	if err := tx.QueryRow(ctx,
 		`INSERT INTO emby_api_tokens
 			(token, user_id, device_id, app_name, app_version, last_ip,
 			 created_at, last_used_at, is_revoked, expires_at)
-		 VALUES ($1, $2, $3, 'Aetrix Web', '1.0', NULL, $4, $4, false, $5)`,
-		hashEmbyToken(tokenValue), userID, webPortalDeviceIDBiz, now, expires); err != nil {
+		 VALUES ($1, $2, $3, 'Aetrix Web', '1.0', NULL, $4, $4, false, $5)
+		 RETURNING id`,
+		"pending-"+hex.EncodeToString(b[:]), userID, webPortalDeviceIDBiz, now, expires).Scan(&newID); err != nil {
+		return "", err
+	}
+	tokenValue := webauth.WebPortalTokenPlaintext(s.secret, userID, newID)
+	if _, err := tx.Exec(ctx,
+		`UPDATE emby_api_tokens SET token = $1 WHERE id = $2`,
+		hashEmbyToken(tokenValue), newID); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1404,7 +1468,29 @@ func (s *Server) hUserEmbyServer(w http.ResponseWriter, r *http.Request, _ map[s
 		writeInternalError(w, "account_card_failed")
 		return
 	}
+	// 2026-12-30 治本：同步下发同源 HttpOnly 图片鉴权 Cookie —— 值就是账号卡
+	// 下发的网页专用 Emby 令牌，域名与浏览器一致（Host-only、Path=/emby），
+	// 网页端图片 URL 不再拼 api_key 也能带着它取受限库图；账号卡不给 key
+	// （未开通 / 外部服）时清掉旧 Cookie，防旧凭据残留。
+	syncImageCookie(w, r, card)
 	writeJSON(w, http.StatusOK, card)
+}
+
+// syncImageCookie 按账号卡的 emby_api_key 下发或清除图片鉴权 Cookie。
+func syncImageCookie(w http.ResponseWriter, r *http.Request, card *PyObj) {
+	key := ""
+	if card != nil {
+		if v, ok := card.Get("emby_api_key"); ok {
+			if s, ok := v.(string); ok {
+				key = strings.TrimSpace(s)
+			}
+		}
+	}
+	if key == "" {
+		webauth.ClearImageCookie(w, r)
+		return
+	}
+	webauth.SetImageCookie(w, r, key, webTokenTTLDays*24*3600)
 }
 
 // hUserEmbyUnlockView 对齐 POST /api/user/emby/unlock-view

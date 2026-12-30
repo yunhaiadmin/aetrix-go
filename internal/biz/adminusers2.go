@@ -598,6 +598,11 @@ func (s *Server) hAdminUserResetPassword(w http.ResponseWriter, r *http.Request,
 	out := newPyObj()
 	out.Set("success", true)
 	out.Set("message", "密码已重置")
+	// 管理员重置的是自己的密码时，本浏览器里的图片鉴权 Cookie 一并清除（
+	// 他人的浏览器 Cookie 由服务端失效校验兜底：过期 Cookie 不再被信任）。
+	if userID == admin.ID {
+		webauth.ClearImageCookie(w, r)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
