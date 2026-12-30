@@ -31,6 +31,12 @@ import (
 // 任意一道门/查询不过返回 ok=false，调用方回落原分支（结果逐字不变，
 // 只是慢）。此路径只服务无过滤、显式类型集 ⊆ {movie, episode}，
 // 且要求 s.softDelete 开（投影候选恒滤 deleted_at IS NULL）。
+//
+// 范围门（P1-1）：上述投影表/状态表与总数都是全库口径，不含库可见
+// 范围（allowed）；限范围用户（allowed != nil）一律不接管，
+// 由调用方回落 live 原分支（原分支的 where 已带 scopeFilterSQL，页
+// 与 total 都只算允许库）。datePlayedSortNameProjPage 在函数内另
+// 有一道同口径兜底门，防止将来新增调用方漏传范围。
 
 // datePlayedHeadTotal 返回快路径形态的精确主记录总数（去重后）。
 // wantMovie/wantEpisode 为请求显式类型集（至少一个为 true）。
@@ -222,9 +228,14 @@ type dpSortProjRow struct {
 // datePlayedSortNameProjPage 取 SortBy=DatePlayed,SortName 降序、显式
 // 类型 ⊆ {movie, episode}、无过滤形态的一页。返回本页 id、总数（
 // wantTotal 时投影总数、否则本页条数）、HasMore（wantTotal 时无意义）
-// 与 ok。
-func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64,
+// 与 ok。allowed 非 nil（限范围用户）直接回 ok=false：本函数只读全库
+// 投影表/投影状态表，页与总数都无库范围过滤，限范围用户必须回落
+// 原分支（原分支 where 带 scopeFilterSQL）。
+func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, allowed idSet,
 	start, limit int, wantTotal, wantMovie, wantEpisode bool) (page []int64, total int64, hasMore bool, ok bool) {
+	if allowed != nil {
+		return nil, 0, false, false
+	}
 	if userID <= 0 || start < 0 || limit <= 0 || (!wantMovie && !wantEpisode) {
 		return nil, 0, false, false
 	}

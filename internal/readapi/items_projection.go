@@ -33,21 +33,24 @@ func parseProjectionLibraries(raw string) map[int64]bool {
 	return out
 }
 
-// projectionEpisodeGate 是剧集投影读法的共用四道门（第二步 SortName
+// projectionEpisodeGate 是剧集投影读法的共用门（第二步 SortName
 // 与第三步 DatePlayed 共用）：白名单、状态行存在、货架门模式一致、
-// 新鲜度门（状态行整轮时刻在 ITEM_SORT_PROJECTION_MAX_STALE_SEC
-// 内）、计数对齐（表内实际行数 = 状态行行数）。任一不过回 ok=false，
-// 由调用方回落 live；错误只记日志。
+// merge_same 构建模式一致（P2-5）、新鲜度门（状态行整轮时刻在
+// ITEM_SORT_PROJECTION_MAX_STALE_SEC 内）、计数对齐（表内实际行数
+// = 状态行行数）。任一不过回 ok=false，由调用方回落 live；错误只
+// 记日志。merge_same 门在老表缺列（列不存在 → 查询报错）、老状态行
+// 列为 NULL、或与 emby_libraries 当前值不一致时同样安全回落。
 func (s *Server) projectionEpisodeGate(ctx context.Context, libraryID int64) (rowCount int64, ok bool) {
 	if len(s.projLibs) == 0 || !s.projLibs[libraryID] {
 		return 0, false
 	}
 	var computedAt time.Time
 	var shelfGate bool
+	var mergeSame *bool
 	err := s.store.pool.QueryRow(ctx,
-		`SELECT computed_at, row_count, shelf_gate
+		`SELECT computed_at, row_count, shelf_gate, merge_same
 		 FROM emby_episode_projection_state WHERE library_id = $1`,
-		libraryID).Scan(&computedAt, &rowCount, &shelfGate)
+		libraryID).Scan(&computedAt, &rowCount, &shelfGate, &mergeSame)
 	if err != nil {
 		s.log.Warn("剧集投影状态读失败，回落现算", "library_id", libraryID, "error", err)
 		return 0, false
@@ -55,6 +58,25 @@ func (s *Server) projectionEpisodeGate(ctx context.Context, libraryID int64) (ro
 	if shelfGate != s.gateShelf {
 		s.log.Warn("剧集投影货架门模式不一致，回落现算",
 			"library_id", libraryID, "projected_gate", shelfGate, "gate", s.gateShelf)
+		return 0, false
+	}
+	// merge_same 构建模式门（P2-5）：投影按 libMergeSame 构建（关库每行
+	// 各自主保留），开关拨动后下一轮重建前打出的行是旧模式算的，不能
+	// 用。空按开（与工人同口径）；状态值 NULL（老表补列后尚未重建）
+	// 同样回落。
+	if mergeSame == nil {
+		s.log.Warn("剧集投影 merge_same 构建模式未知，回落现算", "library_id", libraryID)
+		return 0, false
+	}
+	var libMerge *bool
+	if err := s.store.pool.QueryRow(ctx,
+		`SELECT merge_same FROM emby_libraries WHERE id = $1`, libraryID).Scan(&libMerge); err != nil {
+		s.log.Warn("剧集投影库 merge_same 读失败，回落现算", "library_id", libraryID, "error", err)
+		return 0, false
+	}
+	if cur := libMerge == nil || *libMerge; cur != *mergeSame {
+		s.log.Warn("剧集投影 merge_same 模式不一致，回落现算",
+			"library_id", libraryID, "projected_merge_same", *mergeSame, "merge_same", cur)
 		return 0, false
 	}
 	maxStale := s.projMaxStaleSec
@@ -250,7 +272,8 @@ func (s *Server) projectionDatePlayedPage(ctx context.Context, libraryID, userID
 //     否则总数与序列都会静默少库（生产白名单现覆盖全部库，
 //     本门可过；仍逐库校验，配置回退时自动回落 live）；
 //   - 逐库四道门与单库共用（projectionEpisodeGate）：货架门模式
-//     一致、新鲜度、计数对齐（投影表逐库行数 = 状态行行数，
+//     一致、merge_same 构建模式一致（P2-5，老表缺列/NULL/不一致
+//     均回落）、新鲜度、计数对齐（投影表逐库行数 = 状态行行数，
 //     且投影表不得有状态表外的库的行）；
 //   - 库外无活剧集候选：library_id 为空、或落在状态表外的库里
 //     仍有活剧集（合并/隐藏/软删/货架门过滤与 live 同口径）时
@@ -264,7 +287,7 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		return 0, false
 	}
 	rows, err := s.store.pool.Query(ctx,
-		`SELECT library_id, computed_at, row_count, shelf_gate
+		`SELECT library_id, computed_at, row_count, shelf_gate, merge_same
 		 FROM emby_episode_projection_state`)
 	if err != nil {
 		s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
@@ -274,12 +297,13 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		computedAt time.Time
 		rowCount   int64
 		shelfGate  bool
+		mergeSame  *bool
 	}
 	states := map[int64]stateRow{}
 	for rows.Next() {
 		var libID int64
 		var st stateRow
-		if err := rows.Scan(&libID, &st.computedAt, &st.rowCount, &st.shelfGate); err != nil {
+		if err := rows.Scan(&libID, &st.computedAt, &st.rowCount, &st.shelfGate, &st.mergeSame); err != nil {
 			rows.Close()
 			s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
 			return 0, false
@@ -319,6 +343,35 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
 		return 0, false
 	}
+	// merge_same 构建模式门（P2-5）：逐库与 emby_libraries 当前值比对，
+	// 空按开（与工人同口径）。状态值为 NULL（老表补列后未重建）、库行
+	// 缺失或取值不一致都回落。
+	libIDs := make([]int64, 0, len(states))
+	for libID := range states {
+		libIDs = append(libIDs, libID)
+	}
+	lrows, err := s.store.pool.Query(ctx,
+		`SELECT id, merge_same FROM emby_libraries WHERE id = ANY($1)`, libIDs)
+	if err != nil {
+		s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
+		return 0, false
+	}
+	curMerge := map[int64]bool{}
+	for lrows.Next() {
+		var libID int64
+		var ms *bool
+		if err := lrows.Scan(&libID, &ms); err != nil {
+			lrows.Close()
+			s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
+			return 0, false
+		}
+		curMerge[libID] = ms == nil || *ms
+	}
+	lrows.Close()
+	if err := lrows.Err(); err != nil {
+		s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
+		return 0, false
+	}
 	for libID, st := range states {
 		if !s.projLibs[libID] {
 			s.log.Warn("全库剧集投影白名单未覆盖全部库，回落现算", "library_id", libID)
@@ -326,6 +379,16 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		}
 		if st.shelfGate != s.gateShelf {
 			s.log.Warn("全库剧集投影货架门模式不一致，回落现算", "library_id", libID)
+			return 0, false
+		}
+		cur, hasLib := curMerge[libID]
+		if !hasLib || st.mergeSame == nil {
+			s.log.Warn("全库剧集投影 merge_same 构建模式未知，回落现算", "library_id", libID)
+			return 0, false
+		}
+		if *st.mergeSame != cur {
+			s.log.Warn("全库剧集投影 merge_same 模式不一致，回落现算",
+				"library_id", libID, "projected_merge_same", *st.mergeSame, "merge_same", cur)
 			return 0, false
 		}
 		if nowWall().Sub(st.computedAt) > time.Duration(maxStale)*time.Second {
