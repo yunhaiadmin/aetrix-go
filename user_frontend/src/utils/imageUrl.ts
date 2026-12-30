@@ -8,19 +8,36 @@
  * 2026-12-30 治本：网页端图片鉴权改为同源 HttpOnly Cookie（后端 /api 账号卡下发，
  * Path=/emby、HttpOnly、SameSite=Lax，HTTPS 带 Secure），<img> 同源请求自动携带；
  * **图片 URL 不再附带 api_key**，公开库图片全站共享同一份 Cloudflare 边缘缓存。
+ * 2026-12-30 补齐：网页端图片 URL 一律走门户同源相对路径 `/emby/...`（不拼账号卡
+ * base_url 的 cdn.aetrix.love 之类的公网 Emby 域名），绝对地址只取 pathname 规整为
+ * 相对路径，同源 Cookie 才能真正带上。
  * 条目图固定口径：
- *   ?maxWidth=<宽>&format=webp[&其余参数按名排序]
+ *   ?maxWidth=<档位>&format=webp[&其余参数按名排序]
  * 若输入 URL 上残留了旧的 api_key（例如历史地址或后端下发的旧串），一律剥掉。
  *
- * 例外：跨源部署（EA 在另一个域名，浏览器不会带本域 Cookie）由调用方显式传入
- * opts.apiKey 走旧口径回退（api_key 排在 format 之后），保证分离部署不裂图；
- * 同源网页端调用方（emby.ts）不传 apiKey。
+ * 2026-12-30 档位收口：maxWidth 统一吸附到后端 EMBY_THUMB_WIDTHS 默认阶梯
+ * （160/320/600/640/1280，同 internal/readapi/imageops.go snapWidth），
+ * 消灭 440/456/480/520 等各占一个 URL/CF 缓存键的碎片。
  */
 
 export interface ImageUrlOptions {
   maxWidth?: number
-  /** 仅跨源（分离部署到别的域名）时显式传入；同源网页端不传 = URL 不带 api_key */
-  apiKey?: string
+}
+
+/** 图片宽度档位：与后端 EMBY_THUMB_WIDTHS 默认阶梯逐字对齐 */
+export const IMAGE_WIDTH_LADDER: readonly number[] = [160, 320, 600, 640, 1280]
+
+/**
+ * 把请求宽度吸附到后端阶梯：取 ≥ 请求宽度的最小档，超过最大档取最大档
+ * （与 internal/readapi/imageops.go snapWidth 同口径）。非正数返回 0（不输出 maxWidth）。
+ */
+export function snapImageWidth(width: number): number {
+  const v = Math.round(width)
+  if (!(v > 0)) return 0
+  for (const w of IMAGE_WIDTH_LADDER) {
+    if (w >= v) return w
+  }
+  return IMAGE_WIDTH_LADDER[IMAGE_WIDTH_LADDER.length - 1]
 }
 
 interface RawParam {
@@ -37,6 +54,22 @@ export function isEmbyItemImage(url: string): boolean {
 export function isEmbyImageUrl(url: string): boolean {
   const path = url.split('#')[0].split('?')[0]
   return path.includes('/Images/') && (path.includes('/Items/') || path.includes('/Persons/') || path.startsWith('/emby/'))
+}
+
+/**
+ * 把绝对 Emby 图片地址（如账号卡 base_url 拼出的 https://cdn.aetrix.love/emby/...）
+ * 规整为门户同源相对路径 `/emby/...`：网页端图片必须打当前门户域名才能带上
+ * Path=/emby 的 HttpOnly Cookie；其它外链（TMDB 等）原样返回。
+ */
+function sameOriginEmbyPath(path: string): string {
+  if (!/^https?:\/\//i.test(path)) return path
+  try {
+    const u = new URL(path)
+    if (u.pathname.startsWith('/emby/')) return u.pathname
+  } catch {
+    /* 非法 URL 原样返回，交给调用方兜底 */
+  }
+  return path
 }
 
 function splitUrl(raw: string): { path: string; params: RawParam[]; hash: string } {
@@ -81,43 +114,39 @@ function compareParams(a: RawParam, b: RawParam): number {
 /**
  * 把一条图片地址规整成统一的确定性形态。
  *
- * - 条目图：参数固定按 maxWidth → format=webp → [跨源回退时的 api_key] → 其余（按名排序）；
- *   format 恒为 webp；既有 maxWidth（原样编码值）优先，缺省用 opts.maxWidth。
- *   **同源网页端不传 opts.apiKey → 任何 api_key 参数都被剥掉**（靠 HttpOnly Cookie 鉴权）。
- * - 其它 Emby 图片（如人物图 /Persons/.../Images/...）：只剥掉/回退 api_key，不加 format / maxWidth。
+ * - Emby 图片：绝对地址的 `/emby/...` 部分一律改走门户同源相对路径；
+ *   任何 `api_key` 参数都被剥掉（靠同源 HttpOnly Cookie 鉴权）。
+ * - 条目图：参数固定按 maxWidth → format=webp → 其余（按名排序）；
+ *   format 恒为 webp；既有 maxWidth 优先，缺省用 opts.maxWidth；两者都先
+ *   吸附到后端阶梯（160/320/600/640/1280）再输出。
+ * - 其它 Emby 图片（如人物图 /Persons/.../Images/...）：只规整同源路径、剥掉
+ *   api_key，不加 format / maxWidth。
  * - 外部图床（TMDB 等）：原样返回，绝不拼 api_key。
  */
 export function canonicalImageUrl(rawUrl: string, opts: ImageUrlOptions = {}): string {
   if (!rawUrl) return ''
-  const { path, params, hash } = splitUrl(rawUrl)
+  const split = splitUrl(rawUrl)
+  const path = sameOriginEmbyPath(split.path)
+  const { params, hash } = split
 
   if (!isEmbyItemImage(path)) {
     if (!isEmbyImageUrl(path)) return rawUrl
-    // 非条目图的 Emby 图片（人物图等）：同源走 Cookie 剥 api_key；跨源回退补 api_key。
+    // 非条目图的 Emby 图片（人物图等）：同源路径 + 剥 api_key，不加 format / maxWidth。
     const rest = params.filter((p) => p.key !== 'api_key')
-    if (opts.apiKey && findParam(params, 'api_key') === undefined) {
-      rest.push({ key: 'api_key', value: encodeURIComponent(opts.apiKey) })
-    }
     return joinUrl(path, rest, hash)
   }
 
   const existingWidth = findParam(params, 'maxWidth')
   const existingWidthNum = existingWidth !== undefined && existingWidth !== '' ? Number(existingWidth) : NaN
-  const optWidth = opts.maxWidth && opts.maxWidth > 0 ? Math.round(opts.maxWidth) : 0
-  const width =
-    Number.isFinite(existingWidthNum) && existingWidthNum > 0
-      ? String(Math.round(existingWidthNum))
-      : optWidth > 0
-        ? String(optWidth)
-        : ''
+  const optWidth = opts.maxWidth && opts.maxWidth > 0 ? opts.maxWidth : 0
+  const rawWidth =
+    Number.isFinite(existingWidthNum) && existingWidthNum > 0 ? existingWidthNum : optWidth
+  const snappedWidth = rawWidth > 0 ? snapImageWidth(rawWidth) : 0
+  const width = snappedWidth > 0 ? String(snappedWidth) : ''
 
   const ordered: RawParam[] = []
   if (width) ordered.push({ key: 'maxWidth', value: width })
   ordered.push({ key: 'format', value: 'webp' })
-  if (opts.apiKey) {
-    const apiKey = findParam(params, 'api_key') ?? encodeURIComponent(opts.apiKey)
-    if (apiKey) ordered.push({ key: 'api_key', value: apiKey })
-  }
   const rest = params
     .filter((p) => p.key !== 'maxWidth' && p.key !== 'format' && p.key !== 'api_key')
     .sort(compareParams)

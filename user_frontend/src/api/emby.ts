@@ -16,7 +16,7 @@
  */
 import { ref, shallowRef } from 'vue'
 import api from '@/api'
-import { embyApiKeyRef, getEmbyApiKey, setEmbyApiKey } from '@/api/imageKey'
+import { getEmbyApiKey, setEmbyApiKey } from '@/api/imageKey'
 import { canonicalImageUrl } from '@/utils/imageUrl'
 import { EMBY_UNAUTHORIZED_CODE, isEmbyProtocol401 } from '@/utils/embyAccess'
 import type { HttpRequestConfig } from '@/utils/http'
@@ -230,8 +230,9 @@ export async function ensureEmbyBase(): Promise<string> {
  * 只带 JWT 的请求一律 401「Invalid access token」——片库分类页
  * （/library/movies、/library/series）列表整体加载失败就是这条，
  * 海报更无从谈起（数据根本没到前端）。token 是账号卡下发的网页端
- * 专用 token：embyBaseUrl() 拉卡时已由 fetchEmbyBase 落地到
- * embyApiKeyRef（与图片 URL 的 api_key 同一把），这里只读现值；
+ * 专用 token：embyBaseUrl() 拉卡时落地到 imageKey 的 embyApiKeyRef，
+ * 这里只读现值（图片请求改走同源 HttpOnly Cookie，不再使用这把 key；
+ * 视频流/字幕/弹幕链路仍按原有 api_key 口径使用）；
  * 手里没 key 时原样发（行为与旧版一致，交给服务端 401 兜底）。
  * 走请求头不走 URL：不扩大 token 进日志/历史的暴露面（H2 口径）。
  */
@@ -672,13 +673,11 @@ function positionTicks() {
 // ==================== 图片与播放地址工具 ====================
 
 /**
- * 海报地址：{EA}/emby/Items/{id}/Images/Primary（可直接给 <img> 使用）
+ * 海报地址：同源相对路径 /emby/Items/{id}/Images/Primary（可直接给 <img> 使用）
  *
- * 图片端点本身不需要鉴权；**不要**再把门户 JWT 拼进 URL（安全修复 H2：URL 会进
- * 反代 / CDN 日志、浏览器历史与 Referer）。
- *
- * 必须是 EA 绝对/前缀地址。以前这里返回同源 /emby/...，在分离部署下打到 EM，
- * 图片 404 —— 就是首页那些只剩编号、没有封面的卡片的来源。
+ * 2026-12-30 补齐 #564：网页端图片一律打门户同源 /emby/...（不拼账号卡 base_url
+ * 的 cdn.aetrix.love）；同源请求自动带 Path=/emby 的 HttpOnly Cookie
+ * aetrix_img_token，URL 不再需要 api_key，公开库图可共享 CF 边缘缓存。
  */
 export function posterUrl(item: EmbyItem, maxWidth = 320): string {
   if (!item.ImageTags?.Primary) return ''
@@ -694,6 +693,14 @@ export function backdropUrl(item: EmbyItem, maxWidth = 1280): string {
 /**
  * 条目图片地址。maxWidth <= 0 表示要原图（不带 maxWidth）。
  *
+ * 2026-12-30 补齐 #564：同源图片鉴权改由 HttpOnly Cookie 承担（后端账号卡
+ * 下发，Path=/emby，<img> 同源请求自动携带），网页端图片走门户同源相对路径
+ * /emby/Items/...（不拼账号卡 base_url 的 cdn.aetrix.love）；URL 不再拼
+ * api_key —— 公开库图全站共享同一份 Cloudflare 缓存，URL 也不再进日志 /
+ * 历史 / CF 缓存键。账号卡 base_url / embyBaseRef 仍服务 Emby 协议 API 请求
+ * 与第三方客户端，不是网页图片入口。参数顺序 / format=webp / 宽度阶梯吸附
+ * 统一由 canonicalImageUrl 决定，与 imageAuthUrl() 完全同串。
+ *
  * 缩略图串图（服务端缩略图缓存曾按「原图文件名」命名，外挂 poster.jpg / fanart.jpg 全库同名）
  * 已在服务端修复（缩略图按「绝对路径 + mtime + 大小」的 sha1 命名，见 image_store），
  * 所以列表 / 横滑行可以放心带 maxWidth，不必为了避开串图去拉几 MB 的原图。
@@ -701,64 +708,29 @@ export function backdropUrl(item: EmbyItem, maxWidth = 1280): string {
  * Thumb：服务端按横版背景图（Backdrop 链）出图，用作海报缺失时的兜底。
  */
 export function imageUrl(itemId: string, kind: 'Primary' | 'Backdrop' | 'Thumb', maxWidth = 0): string {
-  // 2026-12-30 治本：同源图片鉴权改由 HttpOnly Cookie 承担（后端账号卡
-  // 下发，Path=/emby，<img> 同源请求自动携带），网页端图片 URL 不再拼
-  // api_key —— 公开库图全站共享同一份 Cloudflare 缓存，URL 也不再进
-  // 日志 / 历史 / CF 缓存键。参数顺序 / format=webp 统一由 canonicalImageUrl
-  // 决定（maxWidth → format=webp → 其余），与 imageAuthUrl() 完全同串。
-  // 仅跨源部署（EA 在别的域名，浏览器不会带本域 Cookie）才回退旧口径。
-  const url = `${embyBaseRef.value}/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}`
+  const url = `/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}`
   return canonicalImageUrl(url, {
     maxWidth: maxWidth > 0 ? maxWidth : undefined,
-    apiKey: isCrossOriginUrl(url) ? embyApiKeyRef.value || undefined : undefined,
   })
 }
 
 /**
- * 给后端下发的图片地址补 EA 前缀并规范化：门户接口给的 poster_url 是
- * 相对地址（/emby/Items/{guid}/Images/Primary），渲染前补 EA 前缀（见
- * withEmbyBase）；同源图片靠浏览器自动携带的 HttpOnly Cookie 鉴权，
- * URL 不再拼 api_key（2026-12-30 治本）；仅跨源部署回退旧口径补 api_key。
+ * 规范化后端下发的图片地址：门户接口给的 poster_url 是相对地址
+ * （/emby/Items/{guid}/Images/Primary），直接走同源；即便传入绝对地址
+ * （如旧数据带的 https://cdn.aetrix.love/emby/...），canonicalImageUrl 也会
+ * 规整为门户同源相对路径 /emby/...，靠同源 HttpOnly Cookie 鉴权、不带
+ * api_key（2026-12-30 补齐）。非 Emby 外链（TMDB 等）原样返回。
  *
- * maxWidth > 0 时同时补尺寸档位：poster_url 是裸地址、服务端按原图出图，
- * 列表/海报墙按卡片展示尺寸传档（见 withImageWidth），别整页拉原图。
- * 不传（默认 0）时行为与旧版逐字一致。
+ * maxWidth > 0 时补尺寸档位（服务端按标准 Emby 参数出缩略图，并按后端
+ * 阶梯 160/320/600/640/1280 收口）；不传（默认 0）保持裸地址 + format=webp。
  */
 export function imageAuthUrl(url: string, maxWidth = 0): string {
-  // 2026-12-29：与 imageUrl() 共用 canonicalImageUrl（同一套参数顺序 +
-  // format=webp），同一张海报经门户裸地址与 Emby 直拼两条路径得到同一串 URL，
-  // 浏览器缓存命中，不再重复下载 / loaded 复位闪烁。
-  const abs = withEmbyBase(url)
-  return canonicalImageUrl(abs, {
+  // 与 imageUrl() 共用 canonicalImageUrl（同一套参数顺序 / 同源化 /
+  // format=webp / 档位吸附），同一张海报经门户裸地址与 Emby 直拼两条
+  // 路径得到同一串相对 URL，浏览器缓存命中且同源 Cookie 生效。
+  return canonicalImageUrl(url, {
     maxWidth: maxWidth > 0 ? maxWidth : undefined,
-    apiKey: isCrossOriginUrl(abs) ? embyApiKeyRef.value || undefined : undefined,
   })
-}
-
-/** 图片地址是否跨源（与当前页面不同 origin）。同源走 Cookie，跨源回退 api_key。 */
-function isCrossOriginUrl(url: string): boolean {
-  if (typeof window === 'undefined' || !window.location) return false
-  try {
-    return new URL(url, window.location.href).origin !== window.location.origin
-  } catch {
-    return false
-  }
-}
-
-/**
- * 门户 poster_url 是站内相对地址：分离部署下 www 域名的 /emby/* 由
- * EM 面板直接回 404（「本地址不提供 Emby 协议面」），相对地址拼出来
- * 必然裂图——2026-11-13 片库首页继续观看卡整排裂图就是这条。必须与
- * imageUrl() 同口径补 EA 前缀（embyBaseRef，响应式：地址解析到位后
- * 模板自动重算）。绝对地址（TMDB 图床等外链）与非 Emby 路径原样返回；
- * EA 地址还没拉到时先按相对地址出（与 base 未就绪时 imageUrl 的
- * 既有形态一致），到位后自动换绝对地址。
- */
-function withEmbyBase(url: string): string {
-  if (!url || !url.startsWith('/')) return url
-  if (!url.startsWith('/emby/') && !url.startsWith('/Items/')) return url
-  const base = embyBaseRef.value
-  return base ? `${base}${url}` : url
 }
 
 /* 进度百分比口径（FE-20 收口）：全站统一「未看完最高显示 99%」——
