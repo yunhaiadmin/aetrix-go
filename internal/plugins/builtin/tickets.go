@@ -296,7 +296,7 @@ func (m *ticketsModule) hUserCreate(ctx context.Context, req *plugins.Request) (
 
 		// 通知管理员有新工单，失败只记日志（原口径）。
 		if _, err := m.ctx.Core.Notify.Staff(ctx,
-			"🎫 新工单待处理",
+			fmt.Sprintf("🎫 新工单待处理 · 工单 #%d", ticketID),
 			fmt.Sprintf("%s 提交了工单《%s》\n%s", username, title, truncRunes(message, 120)),
 			"ticket", &ticketID); err != nil {
 			slogWarn("工单管理员通知失败", err)
