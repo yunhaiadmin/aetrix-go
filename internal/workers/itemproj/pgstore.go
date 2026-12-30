@@ -252,8 +252,11 @@ func (s *PgStore) Rebuild(ctx context.Context, shelfGate bool) (Stats, error) {
 	}, nil
 }
 
-// episodeTablesDDL 与 deploy/migrations/20261205_episode_sort_
-// projection.sql 逐字一致（幂等建表，存档与代码两处须同步）。
+// episodeTablesDDL 源于 deploy/migrations/20261205_episode_sort_
+// projection.sql（幂等建表）；之后的列增量由 ensureEpisodeTables
+// 幂等补齐：emby_episode_projection_state.merge_same（P2-5，
+// 可空，老表由 ALTER 补列后旧行为 NULL，readapi 门按不一致安全回落，
+// 直到下一轮重建 upsert 写入构建模式）。
 const episodeTablesDDL = `
 CREATE TABLE IF NOT EXISTS emby_episode_sort_projection (
 	item_id bigint PRIMARY KEY,
@@ -272,19 +275,41 @@ CREATE TABLE IF NOT EXISTS emby_episode_projection_state (
 	library_id bigint PRIMARY KEY,
 	computed_at timestamp NOT NULL,
 	row_count bigint NOT NULL DEFAULT 0,
-	shelf_gate boolean NOT NULL DEFAULT true
+	shelf_gate boolean NOT NULL DEFAULT true,
+	merge_same boolean
 );`
 
 func ensureEpisodeTables(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, episodeTablesDDL)
-	return err
+	if _, err := tx.Exec(ctx, episodeTablesDDL); err != nil {
+		return err
+	}
+	// emby_episode_projection_state.merge_same（P2-5）：老表幂等补列。
+	// 先查 pg_attribute、缺列才 ALTER——ALTER TABLE ... ADD COLUMN IF
+	// NOT EXISTS 即使列已存在也会取一次 AccessExclusiveLock，工人每轮
+	// 重建都跑一遍会无谓地阻塞 readapi 投影门读这张状态表。列保持
+	// 可空：补列后旧状态行是 NULL，readapi 门按「NULL 即不一致」
+	// 安全回落 live，直到本轮重建 upsert 写入构建模式。
+	var has bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM pg_attribute
+		 WHERE attrelid = to_regclass('emby_episode_projection_state')
+		   AND attname = 'merge_same' AND NOT attisdropped)`).Scan(&has); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := tx.Exec(ctx, `ALTER TABLE emby_episode_projection_state
+			ADD COLUMN IF NOT EXISTS merge_same boolean`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rebuildEpisodes 在同一事务里增量重建剧集投影：逐库取候选
 // （未合并/未隐藏/未软删；货架门开时再滤 has_identity），按
 // live 去重口径算主记录行，与现存行做脏检查 diff（新增批量
 // CopyFrom、变更逐行更新、失效批量删），最后逐库刷新状态行
-// （整轮时刻＋主记录数＋本轮货架门模式）。首次全量约 39 万条
+// （整轮时刻＋主记录数＋本轮货架门/merge_same 模式）。首次全量约 39 万条
 // 候选、主记录约 25 万行：候选只取窄列、写侧 CopyFrom 分批，
 // 不逐行往返；后续轮次只写 diff。
 func (s *PgStore) rebuildEpisodes(ctx context.Context, tx pgx.Tx, libIDs []int64, libMergeSame map[int64]bool, shelfGate bool, now time.Time) (updated, deleted int, err error) {
@@ -459,18 +484,19 @@ func (s *PgStore) rebuildEpisodes(ctx context.Context, tx pgx.Tx, libIDs []int64
 		deleted = len(delIDs)
 	}
 
-	// 状态行：目标库逐库 upsert（整轮时刻＋行数＋模式）；非目标
-	// 库的旧状态行删掉，避免 readapi 误判新鲜。
+	// 状态行：目标库逐库 upsert（整轮时刻＋行数＋货架门/merge_same
+	// 构建模式）；非目标库的旧状态行删掉，避免 readapi 误判新鲜。
 	for _, libID := range libIDs {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO emby_episode_projection_state
-			  (library_id, computed_at, row_count, shelf_gate)
-			VALUES ($1, $2, $3, $4)
+			  (library_id, computed_at, row_count, shelf_gate, merge_same)
+			VALUES ($1, $2, $3, $4, $5)
 			ON CONFLICT (library_id) DO UPDATE
 			SET computed_at = EXCLUDED.computed_at,
 			    row_count = EXCLUDED.row_count,
-			    shelf_gate = EXCLUDED.shelf_gate`,
-			libID, now, libCounts[libID], shelfGate); err != nil {
+			    shelf_gate = EXCLUDED.shelf_gate,
+			    merge_same = EXCLUDED.merge_same`,
+			libID, now, libCounts[libID], shelfGate, libMergeSame[libID]); err != nil {
 			return 0, 0, err
 		}
 	}

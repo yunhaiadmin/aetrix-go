@@ -935,8 +935,11 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// 另有 SortBy=DatePlayed,SortName 降序多键（生产 Noctra/iOS 形态，
 	// EnableTotalRecordCount=true）走投影页＋投影总数分支（见
 	// datePlayedSortNameProjPage），任一门不过回落。
-	// 范围用户（allowed 非空）亦可接管：baseWhere 原样复用，范围、
-	// 货架门均与 live 同口径。
+	// 范围用户（allowed 非空）仅单键 EnableTotalRecordCount=false 可接管：
+	// baseWhere 原样复用，范围、货架门均与 live 同口径。wantTotal 的投影
+	// 总数（datePlayedHeadTotal）与多键投影页/总数（datePlayedSortNameProjPage）
+	// 只按全库投影状态表/投影行取数，限范围用户必须回落原分支（否则 total
+	// 误报全库数、多键页还会越过库范围），故两者都加 allowed == nil 门控。
 	headExplicitTypesOK := !explicitTypes
 	headTypes := map[string]bool{}
 	if explicitTypes {
@@ -961,7 +964,10 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 			headTotalTypesOK = false
 		}
 	}
-	headWantTotalOK := !wantTotal || (len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0)
+	// allowed == nil：投影总数来自全库投影状态表（datePlayedHeadTotal），
+	// 限范围用户用它会误报全库总数，门控直接放行原分支（原分支按
+	// headBaseWhere 的范围过滤现算精确 total）。
+	headWantTotalOK := !wantTotal || (allowed == nil && len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0)
 	headCommonOK := projLibID == nil && !hasParent && recursive && headExplicitTypesOK && !randomSort &&
 		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
 		search == "" && len(ids) == 0 && !hasProv &&
@@ -1011,13 +1017,16 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 		playedHeadMisses.Add(1)
 		s.dedupCacheStat(ctx, "played_head_misses")
-	} else if headCommonOK && desc && len(sortBy) == 2 &&
+	} else if headCommonOK && allowed == nil && desc && len(sortBy) == 2 &&
 		strings.TrimSpace(sortBy[0]) == "DatePlayed" && strings.TrimSpace(sortBy[1]) == "SortName" &&
 		len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0 {
 		// 多键形态（生产 Noctra/iOS：SortBy=DatePlayed,SortName 降序＋
 		// EnableTotalRecordCount=true）：页与总数都走投影（见
 		// datePlayedSortNameProjPage）；任一门不过返回 ok=false 回落原分支。
-		pageIDs, headTotal, hasMore, ok := s.datePlayedSortNameProjPage(ctx, user.ID, start, limit,
+		// 限范围用户（allowed != nil）不接管：投影页/总数均为全库口径，
+		// 会在页里漏出范围外库的条目（datePlayedSortNameProjPage 另有
+		// 同口径兜底门）。
+		pageIDs, headTotal, hasMore, ok := s.datePlayedSortNameProjPage(ctx, user.ID, allowed, start, limit,
 			wantTotal, headTypes["movie"], headTypes["episode"])
 		if ok {
 			playedHeadHits.Add(1)
