@@ -62,7 +62,8 @@ export type PersonaKind = 'member' | 'return' | 'new'
  * 回归续费礼卡片状态：
  * - unlocked  已解锁（无有效订阅，最近一次到期在 30 天内，可用）
  * - used      已使用（只在调用方明确传入 returnUsed 时出现）
- * - expiring  即将到期（有效会员，days_left ≤ 30：到期后 30 天内续费可解锁回归礼）
+ * - expiring  即将到期（有效会员，days_left ≤ 30，含最后 24 小时 days_left=0：
+ *             到期后 30 天内续费可解锁回归礼）
  * - member    有效会员（年卡礼 +60 天更优；回归礼不叠加）
  * - ineligible 未满足条件（从未开通，或最后一次到期已超过 30 天）
  */
@@ -74,8 +75,11 @@ export interface PersonaResult {
   activeSub: SubLike | null
   activeEndMs: number | null
   activeEndLabel: string
-  /** 有效会员且 30 天内到期 */
+  /** 有效会员且 30 天内到期（含到期前最后 24 小时 days_left=0） */
   expiringSoon: boolean
+  /** 生效中订阅的剩余天数（后端 days_left 向下取整，缺失时按 end_date 兜底；
+   *  非会员为 null）。最后 24 小时为 0，展示统一走 daysLeftPhrase。 */
+  activeDaysLeft: number | null
   /** 是否开通过订阅（有任意历史订阅记录） */
   everSubscribed: boolean
   /** 最近一次到期时刻（所有订阅里最晚的 end_date） */
@@ -227,6 +231,17 @@ export function countdownParts(endMs: number | null | undefined, nowMs: number):
 }
 
 /**
+ * 剩余天数自然文案（全站最后 24h 口径）：days_left 是后端 floor 值，
+ * 到期前最后 24 小时为 0，不能写成「还剩 0 天」——统一说「不足 1 天」；
+ * 其余为正整数时输出「还剩 N 天」。
+ */
+export function daysLeftPhrase(daysLeft: number | string | null | undefined): string {
+  const n = Number(daysLeft)
+  if (!Number.isFinite(n) || n <= 0) return '不足 1 天'
+  return `还剩 ${Math.floor(n)} 天`
+}
+
+/**
  * 用户身份判定（三类：有效会员 / 30 天内到期回归 / 新朋友），与后端 promoReturnState 同口径：
  * - 有效会员：status === 'active' 且 end_date 仍未来（最后 24 小时 days_left=0
  *   仍算会员；多条 active 按 end_date 最新取，口径见 utils/subscriptionExpired）；
@@ -259,14 +274,24 @@ export function derivePersona(
 
   if (activeSub) {
     const activeEndMs = parseServerTime(activeSub.end_date)
-    const daysLeft = Number(activeSub.days_left) || 0
-    const expiringSoon = daysLeft > 0 && daysLeft <= RETURN_WINDOW_DAYS
+    // 后端 days_left = floor(剩余秒/86400) 且最小 0：到期前最后 24 小时
+    // status 仍是 'active' 但 days_left=0（仍属有效会员），这里与全站
+    // 「不足 1 天到期」口径一致归入临期，不能落回普通有效会员丢掉回归礼提示。
+    const rawDaysLeft = Number(activeSub.days_left)
+    const daysLeft =
+      activeSub.days_left != null && Number.isFinite(rawDaysLeft)
+        ? Math.max(0, Math.floor(rawDaysLeft))
+        : activeEndMs != null
+          ? Math.max(0, Math.floor((activeEndMs - nowMs) / DAY_MS))
+          : 0
+    const expiringSoon = daysLeft <= RETURN_WINDOW_DAYS
     return {
       kind: 'member',
       activeSub,
       activeEndMs,
       activeEndLabel: activeEndMs != null ? formatShanghaiDate(activeEndMs) : '',
       expiringSoon,
+      activeDaysLeft: daysLeft,
       everSubscribed: true,
       lastEndMs,
       lastEndLabel,
@@ -287,6 +312,7 @@ export function derivePersona(
       activeEndMs: null,
       activeEndLabel: '',
       expiringSoon: false,
+      activeDaysLeft: null,
       everSubscribed: true,
       lastEndMs,
       lastEndLabel,
@@ -302,6 +328,7 @@ export function derivePersona(
     activeEndMs: null,
     activeEndLabel: '',
     expiringSoon: false,
+    activeDaysLeft: null,
     everSubscribed,
     lastEndMs,
     lastEndLabel,

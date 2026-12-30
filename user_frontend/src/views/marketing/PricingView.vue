@@ -122,7 +122,7 @@ const year = new Date().getFullYear()
     <header class="pricing-hero">
       <p class="eyebrow eyebrow--center">PRICING</p>
       <h1 class="pricing-title">简单透明的定价</h1>
-      <p class="pricing-sub">一份订阅，全部设备通用。先注册免费体验，再按需要开通。</p>
+      <p class="pricing-sub">一份订阅，全部设备通用。免费注册即可浏览片库，开通订阅后开始观看。</p>
     </header>
 
     <main class="pricing-main">
