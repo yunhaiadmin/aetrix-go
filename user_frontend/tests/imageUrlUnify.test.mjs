@@ -122,6 +122,31 @@ check(
   canonicalImageUrl(`${CDN}/emby/Persons/Alice/Images/Primary?api_key=${KEY}`),
   '/emby/Persons/Alice/Images/Primary',
 )
+/* ---------------- sameOriginEmbyPath 新形态（包 C）：裸 /Items/、/Persons/ 与协议相对 // ---------------- */
+check(
+  '绝对地址无 /emby 前缀的 /Items/ 条目图 → 同源根相对路径 + 阶梯吸附 + 去 key',
+  canonicalImageUrl(`${CDN}/Items/123/Images/Primary?api_key=${KEY}`, { maxWidth: 520 }),
+  '/Items/123/Images/Primary?maxWidth=600&format=webp',
+)
+check(
+  '绝对地址无 /emby 前缀的 /Persons/ 人物图 → 同源根相对路径，不加 format / maxWidth',
+  canonicalImageUrl(`${CDN}/Persons/Alice/Images/Primary?api_key=${KEY}`),
+  '/Persons/Alice/Images/Primary',
+)
+check(
+  '协议相对 //cdn/emby/... → 同源 /emby/... 相对路径 + 阶梯吸附',
+  canonicalImageUrl(`//cdn.aetrix.love/emby/Items/123/Images/Primary?maxWidth=456&api_key=${KEY}`),
+  '/emby/Items/123/Images/Primary?maxWidth=600&format=webp',
+)
+check(
+  '协议相对 //cdn/Items/... → 同源根相对路径',
+  canonicalImageUrl('//cdn.aetrix.love/Items/abc/Images/Backdrop'),
+  '/Items/abc/Images/Backdrop?format=webp',
+)
+check('协议相对外链（非 Emby 路径）原样返回', canonicalImageUrl('//image.tmdb.org/t/p/w500/poster.jpg'), '//image.tmdb.org/t/p/w500/poster.jpg')
+check('其它域名下的无关路径原样返回', canonicalImageUrl('https://example.com/foo/bar.jpg'), 'https://example.com/foo/bar.jpg')
+check('已带 /emby/ 的相对路径不受影响', canonicalImageUrl('/emby/Items/1/Images/Primary', { maxWidth: 320 }), '/emby/Items/1/Images/Primary?maxWidth=320&format=webp')
+
 const EXT = 'https://image.tmdb.org/t/p/w500/poster.jpg'
 check('外链图不加 format / maxWidth / api_key', canonicalImageUrl(EXT, { maxWidth: 520 }), EXT)
 ok('条目图路由判定', isEmbyItemImage(`${CDN}/emby/Items/1/Images/Primary`) && !isEmbyItemImage(EXT))

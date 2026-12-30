@@ -3,7 +3,7 @@ package readapi
 // 公开库图片尺寸封顶口径统一（2026-12-30 档位收口 + 匿名/登录一致）回归：
 //   - 公开库图片响应带 public, max-age=86400 进 CF 共享缓存，同一 URL 的
 //     尺寸/字节必须与请求者登录态无关：匿名与登录都套用同一封顶（Primary
-//     ≤600、Backdrop ≤1280）并吸附到 EMBY_THUMB_WIDTHS 阶梯；
+//     ≤640、Backdrop ≤1280）并吸附到 EMBY_THUMB_WIDTHS 阶梯；
 //   - 远程图代理分支同样按统一口径缩图（不再只缩匿名请求）；
 //   - 受限库图片 private 不进共享缓存，登录用户保持既有不封顶逻辑。
 
@@ -26,9 +26,9 @@ func TestPublicImageWidthCapAndSnap(t *testing.T) {
 		in   *int
 		want *int
 	}{
-		{"Primary", nil, dimPtr(600)},
-		{"Primary", dimPtr(1280), dimPtr(600)},
-		{"Primary", dimPtr(640), dimPtr(600)},
+		{"Primary", nil, dimPtr(640)},
+		{"Primary", dimPtr(1280), dimPtr(640)},
+		{"Primary", dimPtr(640), dimPtr(640)},
 		{"Primary", dimPtr(520), dimPtr(600)},
 		{"Primary", dimPtr(320), dimPtr(320)},
 		{"Primary", dimPtr(120), dimPtr(160)},
@@ -55,6 +55,33 @@ func TestPublicImageWidthCapAndSnap(t *testing.T) {
 				gotStr = strconv.Itoa(*got)
 			}
 			t.Errorf("publicImageWidth(%s, %s) = %s, want %s", c.typ, inStr, gotStr, wantStr)
+		}
+	}
+}
+
+// 自定义阶梯缺封顶档时，snap 会往上取更大档，必须再 min(cap) 兜底压回封顶值。
+func TestPublicImageWidthSnapThenMinCap(t *testing.T) {
+	t.Setenv("EMBY_THUMB_WIDTHS", "160,320,1280")
+	s := testServer(t)
+	cases := []struct {
+		typ  string
+		in   *int
+		want int
+	}{
+		{"Primary", nil, 640},
+		{"Primary", dimPtr(1280), 640},
+		{"Primary", dimPtr(640), 640},
+		{"Primary", dimPtr(300), 320},
+		{"Backdrop", dimPtr(4000), 1280},
+	}
+	for _, c := range cases {
+		got := s.publicImageWidth(c.typ, c.in)
+		if got == nil {
+			t.Errorf("publicImageWidth(%s, %v) = nil, want %d", c.typ, c.in, c.want)
+			continue
+		}
+		if *got != c.want {
+			t.Errorf("publicImageWidth(%s, %v) = %d, want %d（snap 后必须再 min(cap)）", c.typ, c.in, *got, c.want)
 		}
 	}
 }
@@ -118,11 +145,11 @@ func TestPublicImageWidthSameForAnonAndAuthed(t *testing.T) {
 		query     string
 		wantWidth int
 	}{
-		{"公开 Primary 无 maxWidth", "g-open", "Primary", "?format=jpg", 600},
-		{"公开 Primary maxWidth=1280 封顶 600", "g-open", "Primary", "?maxWidth=1280&format=jpg", 600},
+		{"公开 Primary 无 maxWidth", "g-open", "Primary", "?format=jpg", 640},
+		{"公开 Primary maxWidth=1280 封顶 640", "g-open", "Primary", "?maxWidth=1280&format=jpg", 640},
 		{"公开 Backdrop 无 maxWidth", "g-open", "Backdrop", "?format=jpg", 1280},
 		{"公开 Backdrop maxWidth=1600 封顶 1280", "g-open", "Backdrop", "?maxWidth=1600&format=jpg", 1280},
-		{"公开远程 Primary 无 maxWidth", "g-open-remote", "Primary", "?format=jpg", 600},
+		{"公开远程 Primary 无 maxWidth", "g-open-remote", "Primary", "?format=jpg", 640},
 	}
 	for _, c := range sameCases {
 		anon := get(t, c.guid, c.typ, c.query, nil)
@@ -141,10 +168,10 @@ func TestPublicImageWidthSameForAnonAndAuthed(t *testing.T) {
 		}
 	}
 
-	// ② 受限库：登录用户保持既有口径（不进共享缓存、不套公开库 600 封顶）。
+	// ② 受限库：登录用户保持既有口径（不进共享缓存、不套公开库 640 封顶）。
 	restricted := get(t, "g-restricted", "Primary", "?maxWidth=640&format=jpg", staff)
 	if w := jpegWidth(t, restricted); w != 640 {
-		t.Errorf("受限库登录 maxWidth=640 宽度 = %d, want 640（不应被公开库 600 封顶）", w)
+		t.Errorf("受限库登录 maxWidth=640 宽度 = %d, want 640（不应被公开库封顶）", w)
 	}
 	if restricted.cacheControl != imgCacheControlPrivate {
 		t.Errorf("受限库 Cache-Control = %q, want private", restricted.cacheControl)

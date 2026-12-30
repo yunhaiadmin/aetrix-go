@@ -117,7 +117,7 @@ async function loadFollows() {
   try {
     const res = await seriesFollowApi.list()
     follows.value = res.follows || []
-    followLoaded.value = true
+    followLoaded.value = res.enabled !== false
   } catch (e) {
     // 开关关时后端 404：整块隐藏，不当成加载失败反复提示
     const status = (e as { response?: { status?: number } }).response?.status
