@@ -44,6 +44,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
@@ -229,9 +232,34 @@ CREATE TRIGGER trg_enrich_claim_groups_del
 		rebuildAll)
 }
 
+// claimGroupsDDLVersionKey 是认领组函数/触发器 DDL 在 system_configs
+// 里记录的已应用版本哈希键（SHA256，见 dbx.DDLVersionHash）。
+const claimGroupsDDLVersionKey = "startup_ddl_hash:enrich_claim_groups_funcs"
+
+// claimGroupsFuncDDL 建出的对象名：版本哈希未变时用来轻量核实它们
+// 确实还在（被删后仍会重放 DDL 而不是盲信哈希）。
+var (
+	claimGroupsDDLTriggers = []string{
+		"trg_enrich_claim_groups_ins", "trg_enrich_claim_groups_upd", "trg_enrich_claim_groups_del",
+	}
+	claimGroupsDDLFuncs = []string{
+		"enrich_claim_groups_sync_ins()", "enrich_claim_groups_sync_upd()",
+		"enrich_claim_groups_sync_del()", "enrich_claim_groups_rebuild()",
+	}
+)
+
 // ensureClaimGroupTable 幂等建表/函数/触发器；表新建或
 // ENRICH_CLAIM_GROUPS_REBUILD=1 时全量重建。失败返回 false，
 // 认领回落旧现算路径且下轮重试（不缓存失败）。
+//
+// 2026-12-30 启动期 DDL 死锁根治：
+//   - 整个 ensure 包在 dbx.WithStartupDDLLock 的会话级 advisory lock
+//     里跨进程串行（step179：旧实现在事务内无条件 DROP/CREATE
+//     TRIGGER 对 emby_items 取 AccessExclusiveLock，与 biz 启动期的
+//     CIC / countsagg 触发器 DDL 互抢锁，40P01 死锁拖慢 biz 34 秒）；
+//   - 函数/触发器 DDL（claimGroupsFuncDDL）按文本 SHA256 做版本门：
+//     哈希未变且触发器/函数经系统目录核实都在时，完全跳过
+//     DROP/CREATE TRIGGER 与 CREATE OR REPLACE FUNCTION。
 func (e *Env) ensureClaimGroupTable(ctx context.Context) bool {
 	cs := e.claimsState()
 	cs.mu.Lock()
@@ -241,46 +269,67 @@ func (e *Env) ensureClaimGroupTable(ctx context.Context) bool {
 	}
 	cs.mu.Unlock()
 
-	tx, err := e.Pool.Begin(ctx)
-	if err != nil {
-		e.Log.Warn("enrich claim groups ensure begin failed", slog.Any("err", err))
-		return false
-	}
-	defer tx.Rollback(ctx)
-	var existed bool
-	if err := tx.QueryRow(ctx,
-		`SELECT to_regclass('enrich_claim_groups') IS NOT NULL`).Scan(&existed); err != nil {
-		e.Log.Warn("enrich claim groups ensure probe failed", slog.Any("err", err))
-		return false
-	}
-	if _, err := tx.Exec(ctx, claimGroupsTableDDL); err != nil {
-		e.Log.Warn("enrich claim groups ensure table failed", slog.Any("err", err))
-		return false
-	}
-	if _, err := tx.Exec(ctx, claimGroupsFuncDDL()); err != nil {
-		e.Log.Warn("enrich claim groups ensure func failed", slog.Any("err", err))
-		return false
-	}
-	if !existed || envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_GROUPS_REBUILD"), false) {
-		if _, err := tx.Exec(ctx, `SELECT enrich_claim_groups_rebuild()`); err != nil {
-			e.Log.Warn("enrich claim groups rebuild failed", slog.Any("err", err))
-			return false
+	if err := dbx.WithStartupDDLLockConn(ctx, e.Pool, func(ctx context.Context, conn *pgxpool.Conn) error {
+		if conn == nil {
+			return fmt.Errorf("nil pool")
 		}
-		// 回填后立即 ANALYZE：否则统计信息陈旧时规划器可能弃
-		// 索引序扫描改全表排序，冷启动取组退化。
-		if _, err := tx.Exec(ctx, `ANALYZE enrich_claim_groups`); err != nil {
-			e.Log.Warn("enrich claim groups analyze failed", slog.Any("err", err))
-			return false
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		e.Log.Warn("enrich claim groups ensure commit failed", slog.Any("err", err))
+		return e.ensureClaimGroupTableTx(ctx, conn)
+	}); err != nil {
+		e.Log.Warn("enrich claim groups ensure failed", slog.Any("err", err))
 		return false
 	}
 	cs.mu.Lock()
 	cs.groupsTableReady = true
 	cs.mu.Unlock()
 	return true
+}
+
+// ensureClaimGroupTableTx 在启动期 DDL 锁的持锁连接上完成建表/函数/
+// 触发器/回填的事务（调用方负责 advisory lock）。
+func (e *Env) ensureClaimGroupTableTx(ctx context.Context, conn *pgxpool.Conn) error {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	var existed bool
+	if err := tx.QueryRow(ctx,
+		`SELECT to_regclass('enrich_claim_groups') IS NOT NULL`).Scan(&existed); err != nil {
+		return fmt.Errorf("probe: %w", err)
+	}
+	if _, err := tx.Exec(ctx, claimGroupsTableDDL); err != nil {
+		return fmt.Errorf("table: %w", err)
+	}
+	funcDDL := claimGroupsFuncDDL()
+	hash := dbx.DDLVersionHash(funcDDL)
+	if !dbx.DDLVersionApplied(ctx, tx, claimGroupsDDLVersionKey, hash, func(ctx context.Context, q dbx.Querier) (bool, error) {
+		trgOK, err := dbx.TriggersPresent(ctx, q, "emby_items", claimGroupsDDLTriggers)
+		if err != nil || !trgOK {
+			return false, err
+		}
+		return dbx.FunctionsPresent(ctx, q, claimGroupsDDLFuncs)
+	}) {
+		if _, err := tx.Exec(ctx, funcDDL); err != nil {
+			return fmt.Errorf("func: %w", err)
+		}
+		if err := dbx.SaveDDLVersion(ctx, tx, claimGroupsDDLVersionKey, hash); err != nil {
+			return fmt.Errorf("record ddl version: %w", err)
+		}
+	}
+	if !existed || envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_GROUPS_REBUILD"), false) {
+		if _, err := tx.Exec(ctx, `SELECT enrich_claim_groups_rebuild()`); err != nil {
+			return fmt.Errorf("rebuild: %w", err)
+		}
+		// 回填后立即 ANALYZE：否则统计信息陈旧时规划器可能弃
+		// 索引序扫描改全表排序，冷启动取组退化。
+		if _, err := tx.Exec(ctx, `ANALYZE enrich_claim_groups`); err != nil {
+			return fmt.Errorf("analyze: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
 }
 
 // claimGroupRow 是查表取组的一行（含中间态标记与排序键）。
