@@ -786,6 +786,7 @@ async function loadFollowState(my: number) {
   try {
     const res = await seriesFollowApi.list()
     if (my !== loadSeq) return
+    if (res.enabled === false) return /* 未启用（后端 404）：整钮不显示 */
     follows = res.follows || []
   } catch { return /* 未启用/失败：整钮不显示 */ }
   try {

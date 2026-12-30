@@ -235,11 +235,23 @@ export interface SeriesFollow {
 
 export interface SeriesFollowsResponse {
   follows: SeriesFollow[]
+  /** 功能未启用（后端 404）时为 false；后端正常响应不带该字段，按启用处理 */
+  enabled?: boolean
 }
 
 export const seriesFollowApi = {
-  list: () =>
-    api.get<never, SeriesFollowsResponse>('/api/user/series-follows'),
+  list: async (): Promise<SeriesFollowsResponse> => {
+    try {
+      return await api.get<never, SeriesFollowsResponse>('/api/user/series-follows')
+    } catch (e) {
+      // 开关关时后端回 404「追剧订阅未启用」（现网 SERIES_FOLLOW_ENABLED 未设）：
+      // 按未启用空状态静默返回，不再把 404 抛成错误噪音；调用方看 enabled === false 隐藏入口。
+      if ((e as { response?: { status?: number } })?.response?.status === 404) {
+        return { follows: [], enabled: false }
+      }
+      throw e
+    }
+  },
   subscribe: (seriesItemId: number) =>
     api.post<never, { subscribed: boolean; reason: string; follow_id: number | null }>(
       '/api/user/series-follows',

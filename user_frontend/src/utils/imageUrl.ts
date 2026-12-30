@@ -57,18 +57,36 @@ export function isEmbyImageUrl(url: string): boolean {
 }
 
 /**
- * 把绝对 Emby 图片地址（如账号卡 base_url 拼出的 https://cdn.aetrix.love/emby/...）
- * 规整为门户同源相对路径 `/emby/...`：网页端图片必须打当前门户域名才能带上
- * Path=/emby 的 HttpOnly Cookie；其它外链（TMDB 等）原样返回。
+ * 把跨源 Emby 图片地址规整为门户同源相对路径：网页端图片必须打当前门户域名
+ * 才能带上 Path=/emby 的 HttpOnly Cookie（以及共享 CF 边缘缓存）。
+ *
+ * 兼容的输入形态：
+ *   - 绝对地址 `https://<host>/emby/...` → `/emby/...`
+ *   - 绝对地址 `https://<host>/Items/...`、`https://<host>/Persons/...`（无 /emby 前缀）
+ *     → 裸根相对路径，nginx 裸根 readapi 正则同样可用
+ *   - 协议相对 `//<host>/emby/...`（或 `//<host>/Items|Persons/...`）→ 同源相对路径
+ * 其它外链（TMDB 等）与非法 URL 原样返回，交给调用方兜底。
  */
 function sameOriginEmbyPath(path: string): string {
-  if (!/^https?:\/\//i.test(path)) return path
-  try {
-    const u = new URL(path)
-    if (u.pathname.startsWith('/emby/')) return u.pathname
-  } catch {
-    /* 非法 URL 原样返回，交给调用方兜底 */
+  let candidate = ''
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      candidate = new URL(path).pathname
+    } catch {
+      /* 非法 URL 原样返回，交给调用方兜底 */
+      return path
+    }
+  } else if (path.startsWith('//')) {
+    try {
+      candidate = new URL(`https:${path}`).pathname
+    } catch {
+      return path
+    }
+  } else {
+    return path
   }
+  if (candidate.startsWith('/emby/')) return candidate
+  if (isEmbyImageUrl(candidate)) return candidate
   return path
 }
 

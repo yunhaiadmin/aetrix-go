@@ -729,10 +729,10 @@ import {
   detectRemuxCaps,
   fetchRemuxEnabled,
 } from '@/utils/remuxSupport'
-import {
-  createMseRemuxPlayer,
-  type MseRemuxHandle,
-} from '@/utils/mseRemuxPlayer'
+// L1 无损 remux 引擎（mseRemuxPlayer + audioWasmDecoders）体积约 12 KB，
+// 只有 startRemux 里真正走到 remux 分支才用得到 → 动态 import 按需加载，
+// 不进播放器首屏 chunk（2026-12-30 包 C 瘦身）。
+import type { MseRemuxHandle } from '@/utils/mseRemuxPlayer'
 import {
   remuxFailDiagLine,
   summarizeRemuxFailure,
@@ -2240,6 +2240,7 @@ async function startRemux(source: EmbyMediaSource, atSeconds: number): Promise<b
   streamSign.value = streamSignFromUrl(rawUrl)
   streamRanges.value = []
   try {
+    const { createMseRemuxPlayer } = await import('@/utils/mseRemuxPlayer')
     const handle = await createMseRemuxPlayer({
       video: v,
       url: rawUrl,

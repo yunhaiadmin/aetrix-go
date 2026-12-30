@@ -19,7 +19,7 @@
         <p class="w-tip__title">充值与余额说明</p>
         <p class="w-tip__body">
           余额以美元计，可用于订阅与流量；充值到账后不支持退款，首次使用建议先小额体验。
-          兑换码兑换后即时存入余额。充值或到账有问题，点右上角「联系客服」提交工单。
+          兑换码兑换后即时存入余额。充值或到账有问题，点右上角「联系客服」，在客服 Bot 里按步骤提交工单。
         </p>
       </section>
       <p v-if="!walletEnabled && !loading" class="w-alert" role="alert">
@@ -252,8 +252,11 @@ const loading = ref(true)
 const loadError = ref(false)
 const balance = ref('0.00')
 const walletEnabled = ref(true)
-/* 联系客服跳 Bot 客服系统（与官网抽屉同链接）；Bot 未配置时不渲染胶囊 */
-const supportUrl = ref('')
+/* 联系客服跳 Bot 客服系统（与官网抽屉同链接）。
+ * 兜底 Bot 用户名：实测生产 /api/site/tg-login-entry 返回的就是它；
+ * 接口失败/为空时仍用它拼深链，客服胶囊不会默默消失（#573 回归修正）。 */
+const FALLBACK_SUPPORT_BOT = 'Aetrixemby_bot'
+const supportUrl = ref(supportBotUrl(FALLBACK_SUPPORT_BOT))
 
 /* ---------- 在线充值 ---------- */
 const topupOpen = ref(false)
@@ -417,7 +420,10 @@ function onRecharge() {
 
 
 onMounted(() => {
-  void fetchTgBotUsername().then(name => { supportUrl.value = supportBotUrl(name) })
+  void fetchTgBotUsername().then(name => {
+    const url = supportBotUrl(name)
+    if (url) supportUrl.value = url
+  })
   void loadWallet()
   void loadGiftCodes()
   // 支付回调落点（economy.return_url = /wallet?paid=1）：进页即刷新

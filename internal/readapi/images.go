@@ -373,9 +373,11 @@ func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int,
 // ---- 条目图 impl（media_routes._item_image_impl） ----
 
 // 公开库图片尺寸封顶口径（2026-12-30 档位收口 + 匿名/登录统一）：
-//   - Primary（竖版海报）：≤600。列表/搜索/详情卡片展示宽度 ≤320 CSS px
-//     （2x 屏 600 档正好覆盖 300px 卡宽），详情/首页回退海报 440/1080 也只需
-//     600 档；再大只会白付 CF 流量。
+//   - Primary（竖版海报）：≤640（2026-12-30 包 C 从 600 提到 640，阶梯里本来
+//     就有 640 档）。列表/搜索/详情卡片展示宽度 ≤320 CSS px（2x 屏 600 档正好
+//     覆盖 300px 卡宽）；首页 Hero 无 backdrop 时用竖图兜底铺全幅，以及 3x 大屏
+//     详情海报（220 CSS px ×3 = 660），600 都差一口气 → 640 档改善观感，字节只
+//     多 ~7%。
 //   - Backdrop（横版背景）：≤1280。与 EMBY_THUMB_WIDTHS 阶梯最大档一致
 //     （前端 1600 请求本就被 snapWidth 压到 1280），宽屏 hero 足够。
 //   - 其它类型（Thumb/Art/Logo）保持既有口径：不给缺省宽度，只做阶梯吸附。
@@ -385,38 +387,40 @@ func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int,
 // 造成串档。现在公开库无论匿名还是登录都走同一封顶 + 同一阶梯，同一 URL
 // 必定得到同一份字节。受限库图片是 private 不进共享缓存，保持既有逻辑。
 const (
-	publicPrimaryImageMaxWidth  = 600
+	publicPrimaryImageMaxWidth  = 640
 	publicBackdropImageMaxWidth = 1280
 )
 
-// publicImageWidth 返回公开库图片的统一宽度：缺省给封顶档（Primary 600 /
-// Backdrop 1280），显式请求超封顶压回封顶值，最后吸附到 EMBY_THUMB_WIDTHS
-// 阶梯（同 resizedVariant 的 snapWidth 口径），保证匿名与登录同 URL 同尺寸。
+// publicImageWidth 返回公开库图片的统一宽度：缺省给封顶档（Primary 640 /
+// Backdrop 1280），显式请求超封顶压回封顶值，吸附到 EMBY_THUMB_WIDTHS
+// 阶梯（同 resizedVariant 的 snapWidth 口径），snap 之后再 min(cap) 一次兜底
+// ——若自定义阶梯缺封顶档（如没配 600/640），snap 会往上取更大档，兜底把
+// 它压回封顶值，保证匿名与登录同 URL 同尺寸且绝不超过封顶。
 func (s *Server) publicImageWidth(imageType string, ew *int) *int {
-	if ew == nil {
-		switch imageType {
-		case "Primary":
-			v := publicPrimaryImageMaxWidth
-			return &v
-		case "Backdrop":
-			v := publicBackdropImageMaxWidth
-			return &v
-		default:
-			return nil
-		}
-	}
-	v := *ew
+	capWidth := 0
 	switch imageType {
 	case "Primary":
-		if v > publicPrimaryImageMaxWidth {
-			v = publicPrimaryImageMaxWidth
-		}
+		capWidth = publicPrimaryImageMaxWidth
 	case "Backdrop":
-		if v > publicBackdropImageMaxWidth {
-			v = publicBackdropImageMaxWidth
-		}
+		capWidth = publicBackdropImageMaxWidth
 	}
-	return s.snapWidth(&v)
+	if ew == nil {
+		if capWidth == 0 {
+			return nil
+		}
+		v := capWidth
+		return &v
+	}
+	v := *ew
+	if capWidth > 0 && v > capWidth {
+		v = capWidth
+	}
+	snapped := s.snapWidth(&v)
+	if capWidth > 0 && snapped != nil && *snapped > capWidth {
+		c := capWidth
+		return &c
+	}
+	return snapped
 }
 
 func (s *Server) itemImageImpl(r *http.Request, params map[string]string, user *User) (*imgResp, *httpError) {
