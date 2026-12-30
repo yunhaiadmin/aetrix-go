@@ -225,7 +225,7 @@ func (b *Bot) consumeSupportDescribe(ctx context.Context, tgID int64, msg map[st
 			b.Sender.SendMessage(ctx, tgID, "转接失败，请稍后再试，或在网页端「求片反馈」里开一单。", nil, nil)
 			return true
 		}
-		b.notifyStaffSupport(ctx, fmt.Sprintf("🎫 新工单待处理\n%s 提交了工单《%s》\n%s", user.Username, title, detail))
+		b.notifyStaffSupport(ctx, fmt.Sprintf("🎫 新工单待处理\n%s 提交了工单《%s》\n%s", escHTML(user.Username), escHTML(title), escHTML(detail)))
 		b.Sender.SendMessageFull(ctx, tgID,
 			fmt.Sprintf("✅ 已为您转接人工客服，工单 #%d 已创建。客服回复后会在这里通知你，也可以发 /ticket 查看。", ticketID),
 			markup([]map[string]any{cbBtn("🎫 我的工单", "menu:ticket")}), nil, nil)
@@ -240,7 +240,7 @@ func (b *Bot) consumeSupportDescribe(ctx context.Context, tgID int64, msg map[st
 	} else {
 		who = jStr(from, "first_name")
 	}
-	b.notifyStaffSupport(ctx, fmt.Sprintf("🎫 人工客服转接（未绑定账号）\n%s（Telegram ID %d）咨询《%s》\n%s", who, tgID, st.label, detail))
+	b.notifyStaffSupport(ctx, fmt.Sprintf("🎫 人工客服转接（未绑定账号）\n%s（Telegram ID %d）咨询《%s》\n%s", escHTML(who), tgID, escHTML(st.label), escHTML(detail)))
 	b.Sender.SendMessage(ctx, tgID, "✅ 已为您转接人工客服。绑定站内账号后，回复会同步到你的工单里。", nil, nil)
 	return true
 }
