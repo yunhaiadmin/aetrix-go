@@ -65,11 +65,12 @@ const userStore = useUserStore()
 const route = useRoute()
 
 /**
- * 全局导航壳：同一份导航定义（src/config/navigation.ts），两种断点形态：
+ * 全局导航壳（客户端 / 隐私政策 / 许可等非账号、非片库页面）：
  *
- *   ≥769px  顶栏：品牌 + 主导航（≥900px 横排、769~900px 顶栏第二行滑动选项卡）
- *   ≤768px  顶栏（AppHeader 内嵌轻量分段切换）：客户端 / 我的两项同源同高亮，
- *           2026-12-31 用户拍板砍掉底部悬浮坞（PanelTabbar），整屏零遮挡。
+ *   2026-12-31 用户拍板：AppHeader 彻底去掉「客户端 · 我的」文字导航，也不再把
+ *   底部悬浮坞找回来（PanelTabbar 已删）——顶栏只留品牌「▸ Aetrix」+ 右侧
+ *   「前往流媒体」胶囊与头像，与账户区 AxTopBar 完全同形；回个人中心走头像菜单
+ *   顶部用户卡（直达 /game/account）。
  */
 const showChrome = computed(
   // 登录页、ax 营销面（官网/定价，自带悬浮胶囊导航）与 404 页为独立全幅版式，
@@ -90,8 +91,8 @@ const showChrome = computed(
  * 用户中心区域渲染玻璃双页签 AxAccountDock（概览/我的）；片库区域
  * （批 3 的 isStreamArea）渲染它自己的双玻璃块 StreamBottomNav，
  * 两区域路径不重叠、条件互斥，不会并存。订阅页自身有吸底结算条占底，
- * 双页签在该页隐藏（isSubscribePage）。（2026-12-31：面板侧 PanelTabbar
- * 已移除，客户端 / 我的切换收进 AppHeader 手机端顶栏。）
+ * 双页签在该页隐藏（isSubscribePage）。（2026-12-31：面板侧 PanelTabbar 已移除，
+ * AppHeader 的文字导航「客户端 / 我的」也同日按用户指令彻底去掉。）
  */
 /* 钱包页路径是顶层 /wallet（易支付 return_url 落点，路径不能挪），但
    形态属账号区：视图自带 AxAccountLayout，若按非账号区再叠全局顶栏就是

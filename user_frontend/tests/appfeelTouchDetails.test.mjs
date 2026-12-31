@@ -8,14 +8,14 @@
 //   3. 全局 a:active / button:active 必须排除禁缩放海报卡（2026-12-04 口径：
 //      按压无缩放无亮度变化）与自带独立 scale 按压反馈的底栏页签，防双重缩小。
 //   4. 不许再给 input/select/textarea:focus 挂 scale(0.99) 晃动。
-//   5. 手机顶栏导航（AppHeader .main-nav .nav-link）要有柔和按压态
-//      （独立 scale 属性 + ax 按压令牌）；旧 v4 底栏已按用户拍板移除，不许复活。
+//   5. 旧 v4 底栏已按用户拍板移除、不许复活；AppHeader 顶栏 2026-12-31 起也彻底去掉
+//      「客户端 · 我的」文字导航（不再有 .main-nav / .nav-link），回「我的」走头像菜单用户卡。
 //   6. AxTopBar 返回链接要有克制的 :active 反馈。
 //   7. StreamPosterCard / StreamGuessRow 只补 -webkit-touch-callout: none，
 //      严禁出现 :active 缩放/禁选字（user-select: none）。
 //   8. 9 个横滑容器（10 条规则）必须补 overscroll-behavior-x: contain。
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 let passed = 0
 function check(name, cond) {
@@ -57,10 +57,12 @@ check('M8 不再有 input/select/textarea:focus 规则',
   !/(?:input|select|textarea):focus\s*[,{]/.test(mobile))
 
 const aActiveLines = mobile.split('\n').filter((l) => /(^|[\s,])a:active/.test(l))
-check('M9 所有全局 a:active 规则都收窄为排除禁缩放卡片与顶栏导航（含手机分段切换）',
+check('M9 所有全局 a:active 规则都收窄为排除禁缩放卡片与底栏页签',
   aActiveLines.length >= 3 && aActiveLines.every((l) =>
     /:not\(:where\((?:[^)]*)\)\)/.test(l) &&
-    /\.sp-card/.test(l) && /\.sg__card/.test(l) && /\.sbn-tab/.test(l) && /\.main-nav \.nav-link/.test(l)))
+    /\.sp-card/.test(l) && /\.sg__card/.test(l) && /\.sbn-tab/.test(l)))
+check('M9b 顶栏文字导航移除后，全局 a:active 排除名单不再留死类 .main-nav .nav-link',
+  !/\.main-nav/.test(mobile))
 check('M10 排除名单还覆盖其余禁缩放海报卡（.sl-ccard / .md-cast__person / .fv-link）',
   aActiveLines.every((l) => /\.sl-ccard/.test(l) && /\.md-cast__person/.test(l) && /\.fv-link/.test(l)))
 const btnActiveLines = mobile.split('\n').filter((l) => /(^|[\s,])button:active/.test(l) && !/:disabled/.test(l))
@@ -74,19 +76,25 @@ check('M12 按压规则改用 ax 按压令牌（不再沿用 neo 缩放令牌）
   /var\(--ax-ease-spring\)/.test(mobile) &&
   !/--neo-scale-press/.test(mobile))
 
-/* ---------- 5. 旧 v4 底栏已移除；顶栏导航承接按压反馈 ---------- */
+/* ---------- 5. 旧 v4 底栏已移除；AppHeader 文字导航（客户端 · 我的）2026-12-31 彻底移除 ---------- */
 const paper = stripCssComments(read('../src/styles/v4-paper.css'))
 const appSrc = read('../src/App.vue')
 check('P1 旧 v4-tabbar 底栏样式与挂载已随 PanelTabbar 彻底移除',
   !/\.v4-tabbar\b/.test(paper) && !/PanelTabbar\.vue/.test(appSrc) && !/<PanelTabbar/.test(appSrc))
 const headerCss = stripCssComments(read('../src/components/AppHeader.vue'))
 const headerMobile = headerCss.slice(headerCss.indexOf('@media (max-width: 768px)'))
-const navLinkRule = headerMobile.match(/\.nav-link\s*\{([^}]*)\}/)?.[1] || ''
-const navLinkActive = headerMobile.match(/\.nav-link:active\s*\{([^}]*)\}/)?.[1] || ''
-check('P2 手机顶栏 .nav-link 有柔和按压过渡（ax 按压令牌）',
-  /transition:[\s\S]*scale\s+var\(--ax-press-dur\)\s+var\(--ax-ease-spring\)/.test(navLinkRule))
-check('P3 手机顶栏 .nav-link:active 用独立 scale 属性 + --ax-press-scale，不叠 transform',
-  /scale:\s*var\(--ax-press-scale\)/.test(navLinkActive) && /transform:\s*none/.test(navLinkActive))
+check('P2 AppHeader 彻底去掉「客户端 · 我的」文字导航（无 .main-nav / .nav-link / primaryNav）',
+  !/\.main-nav\b/.test(headerCss) && !/\.nav-link\b/.test(headerCss) && !/primaryNav/.test(headerCss) &&
+  !/<nav\b/.test(headerCss.slice(headerCss.indexOf('<template>'), headerCss.indexOf('</template>'))))
+check('P2b 导航数据源 navigation.ts 已删除（无残留引用）',
+  !existsSync(new URL('../src/config/navigation.ts', import.meta.url)) &&
+  !appSrc.includes('config/navigation') && !headerCss.includes('config/navigation'))
+check('P3 顶栏只留品牌 + 前往流媒体 + 头像：AppHeader 不再带外观钮 / AxThemeIcon',
+  /<AxWatchPill\s*\/>/.test(headerCss) && /class="header-logo"/.test(headerCss) &&
+  !/theme-btn/.test(headerCss) && !/AxThemeIcon/.test(headerCss) && !/wide-only|narrow-only/.test(headerCss))
+check('P3b 回「我的」入口：头像菜单顶部用户卡直达个人中心 /game/account（可点 + 箭头）',
+  /class="dropdown-head dropdown-head--link"[\s\S]*?to="\/game\/account"|to="\/game\/account"[\s\S]*?class="dropdown-head dropdown-head--link"/.test(headerCss) &&
+  /dropdown-chevron/.test(headerCss))
 // 2026-12-31 用户真机反馈「跟别处不一样」：客户端页顶栏不再另起一枚浮空毛玻璃分段胶囊，
 // 底板/毛玻璃/安全区与账户区 AxTopBar 完全同一套 --utb-* 令牌（plain background-color 外层 +
 // 内层 .header-frost 只做 backdrop-filter，供 iOS 26 Safari 状态栏取色）。
@@ -98,7 +106,7 @@ check('P4 顶栏底板与 AxTopBar 同源：外层 plain var(--utb-bg)、内层 
   /-webkit-backdrop-filter:\s*var\(--utb-glass-filter\)/.test(frostRule))
 check('P4b 外层 .app-header 本体不挂 backdrop-filter（iOS 26 Safari 状态栏取色会被跳过）',
   !/backdrop-filter/.test(headerRoot))
-check('P4c 手机端不再有独立毛玻璃分段胶囊（.main-nav 不再 backdrop-filter / 不再 is-scrolled 透明切换）',
+check('P4c 手机端不再有独立毛玻璃分段胶囊（移动块无 backdrop-filter / 不再 is-scrolled 透明切换）',
   !/backdrop-filter/.test(headerMobile) && !/is-scrolled/.test(headerCss))
 
 /* ---------- 6. AxTopBar 返回链接按压反馈 ---------- */

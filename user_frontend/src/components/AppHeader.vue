@@ -1,19 +1,17 @@
 <script setup lang="ts">
-import { RouterLink, useRouter, useRoute } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   LogOut, Crown,
   ChevronRight, ShieldCheck,
   Globe, MessageSquare, Receipt, Settings,
 } from 'lucide-vue-next'
 import AxWatchPill from '@/components/ax/AxWatchPill.vue'
-import AxThemeIcon from '@/components/ax/AxThemeIcon.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import { isExpiringSoon, subscriptionApi } from '@/api'
 import type { MySubscription } from '@/api'
 import { pickActiveSubscription } from '@/utils/subscriptionExpired'
-import { primaryNav, resolveActiveNavPath } from '@/config/navigation'
 /** 头像菜单「快捷入口」：清单一数据源（src/config/game.ts 的 enabled 项） */
 import { gameFacilities } from '@/config/game'
 // 站名与 Logo 来自「站点与品牌」能力（没配就用默认值，不会出现空标题）
@@ -29,46 +27,13 @@ function facilityMenuIcon(key: string) {
   }
 }
 
-// 三档外观（跟随系统 / 白日 / 黑暗），见 useTheme.ts 的口径说明
-import { useTheme } from '@/composables/useTheme'
-
 const userStore = useUserStore()
 const router = useRouter()
-const route = useRoute()
-const { preference: themePreference, resolved: themeResolved, setPreference: setThemePreference } = useTheme()
-
-/**
- * 外观（v2.42.9 三改）：顶栏常驻一枚圆形图标按钮，点一下直接在白日/黑暗之间切换，
- * 不要下拉菜单。跟随系统时按当前实际生效的反着切。
- */
-const themeModes = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '白日' },
-  { value: 'dark', label: '黑暗' },
-] as const
-
-/** 当前档在环上的位置：脏存储值落到第一档（与 useTheme 的读法一致，不会出现 undefined） */
-const themeIndex = computed(() => {
-  const idx = themeModes.findIndex((m) => m.value === themePreference.value)
-  return idx < 0 ? 0 : idx
-})
-const themeCurrent = computed(() => themeModes[themeIndex.value])
-/** 图标按钮没有文字：当前档写进 title / aria-label */
-const themeTitle = computed(() => `外观：${themeCurrent.value.label}（点击切换）`)
-
-/** 点一下直接切换：白日↔黑暗；跟随系统时按实际生效的反着切 */
-function toggleTheme() {
-  const cur = themePreference.value
-  if (cur === 'light') setThemePreference('dark')
-  else if (cur === 'dark') setThemePreference('light')
-  else setThemePreference(themeResolved.value === 'light' ? 'dark' : 'light')
-}
 
 const userMenuOpen = ref(false)
 const userMenuRef = ref<HTMLElement | null>(null)
 /** 头像按钮：Esc 关闭用户菜单后把焦点还给它，键盘用户不迷路 */
 const userBtnRef = ref<HTMLElement | null>(null)
-const navRef = ref<HTMLElement | null>(null)
 
 /**
  * 会员状态（v2.42.8 起只留在头像菜单里）：顶栏那两颗常驻 pill（能量 / 会员生效中）
@@ -146,16 +111,10 @@ function toggleUserMenu() {
 }
 
 /**
- * 导航分工（v2.6.30，v4.1 更新）：全站只有一份导航定义，见 src/config/navigation.ts。
- *
- *   primaryNav   → 顶栏（宽屏横排、窄屏第二行滑动选项卡），全断点同一批条目、同一个顺序
- *   头像菜单     → v4.1 起改为「探险设施直达」，设施清单见 src/config/game.ts
+ * 顶栏不再放任何文字导航（2026-12-31 用户拍板：彻底去掉「客户端 · 我的」两个文字链接，
+ * 顶栏只留「▸ Aetrix」品牌 + 右侧前往流媒体/头像，跟个人中心 AxTopBar 完全一致）。
+ * 回个人中心走头像菜单顶部用户卡（直达 /game/account），设施入口见 src/config/game.ts。
  */
-
-function isActive(path: string) {
-  // 最长前缀匹配：/game/account 命中「我的」而不是「世界」
-  return resolveActiveNavPath(route.path) === path
-}
 
 function closeMenus() {
   userMenuOpen.value = false
@@ -211,34 +170,6 @@ async function poll() {
   refreshSubscription()
 }
 
-/**
- * 窄屏的主导航是横向滑动的选项卡：保证当前项始终看得见。
- *
- * - center=true（切换页面）：把当前项滑到中间，点完立刻能看到高亮；
- * - center=false（首次挂载）：只保证看得见（深链直接落在第 5 个入口时不用手动滑）。
- * 用 scrollBy 只滚这一条，不会带着整页横向滑动；宽屏下整条都能放下，直接返回。
- */
-async function focusActiveTab(center: boolean) {
-  await nextTick()
-  const box = navRef.value
-  const el = box?.querySelector<HTMLElement>('.nav-link-active')
-  if (!box || !el) return
-  if (box.scrollWidth <= box.clientWidth) return
-
-  const boxRect = box.getBoundingClientRect()
-  const elRect = el.getBoundingClientRect()
-
-  if (center) {
-    const delta = elRect.left - boxRect.left - (boxRect.width - elRect.width) / 2
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    box.scrollBy({ left: delta, behavior: reduceMotion ? 'auto' : 'smooth' })
-    return
-  }
-  if (elRect.left < boxRect.left || elRect.right > boxRect.right) {
-    box.scrollBy({ left: elRect.left - boxRect.left - 12, behavior: 'auto' })
-  }
-}
-
 watch(() => userStore.isLoggedIn, (loggedIn) => {
   if (loggedIn) {
     poll()
@@ -247,9 +178,6 @@ watch(() => userStore.isLoggedIn, (loggedIn) => {
     userMenuOpen.value = false
   }
 })
-
-// 换页后把当前选项卡滑到中间（宽屏下是空操作）
-watch(() => route.path, () => focusActiveTab(true))
 
 /** 未读轮询定时器句柄：SPA 内组件反复挂载时不清会累积泄漏，卸载时统一清掉 */
 let pollTimer = 0
@@ -261,7 +189,6 @@ onMounted(() => {
   window.addEventListener('orientationchange', onViewportChange)
   poll()
   pollTimer = window.setInterval(poll, 60_000)
-  focusActiveTab(false)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
@@ -277,7 +204,9 @@ onBeforeUnmount(() => {
        外观 / 底板 / 安全区 / 高度全部对齐账户区统一顶栏 AxTopBar（同一套 --utb-* 令牌）。
        外层 .app-header 只带 plain background-color（iOS 26 Safari 状态栏只从贴顶
        sticky 元素的 background-color 取色，本体带 backdrop-filter 会被跳过），
-       磨砂 blur 放在内层 .header-frost 上。 -->
+       磨砂 blur 放在内层 .header-frost 上。
+       2026-12-31 用户拍板：顶栏不带任何文字导航（去掉「客户端 · 我的」），
+       只留左侧品牌与右侧「前往流媒体 + 头像」，与个人中心 AxTopBar 完全一致。 -->
   <header class="app-header">
     <div class="header-frost" aria-hidden="true"></div>
     <div class="header-container">
@@ -289,38 +218,9 @@ onBeforeUnmount(() => {
         <span class="logo-text">{{ branding.site_name }}</span>
       </RouterLink>
 
-      <!-- 主导航（全断点唯一一套、同一份 primaryNav）：全断点与桌面同形（纯文字链接，
-           当前页=主题色 + 小圆点），居中排在品牌与账号操作之间；不再在手机端另造
-           一枚毛玻璃分段胶囊（2026-12-31 用户反馈：客户端页顶栏不许特立独行） -->
-      <nav ref="navRef" class="main-nav" aria-label="主导航">
-        <RouterLink
-          v-for="item in primaryNav"
-          :key="item.path"
-          :to="item.path"
-          class="nav-link"
-          :class="{ 'nav-link-active': isActive(item.path) }"
-        >
-          <component :is="item.icon" :size="15" />
-          {{ item.name }}
-        </RouterLink>
-      </nav>
-
-      <!-- 右侧用户区（v2.42.9）：外观 + 消息 + 头像，三枚同一配方的圆形图标按钮，
-           与管理后台顶栏同一形态。
-           外观按钮放在登录判断**之外**：未登录也能切主题。点一下直接在白日/黑暗
-           之间切换，不要下拉菜单 -->
+      <!-- 右侧用户区：与个人中心 AxTopBar 同形——「前往流媒体」+ 头像（未登录为登录钮）。
+           顶栏不再放外观钮与文字导航（2026-12-31 用户拍板：完全跟个人中心一样）。 -->
       <div class="user-section">
-        <button
-          class="theme-btn round-btn wide-only"
-          :class="{ auto: themePreference === 'system' }"
-          :title="themeTitle"
-          :aria-label="themeTitle"
-          @click="toggleTheme"
-        >
-          <!-- 微动效线 A：太阳↔月亮平滑形变图标（按当前生效主题），跟随系统档带自动标记点 -->
-          <AxThemeIcon :dark="themeResolved === 'dark'" :system="themePreference === 'system'" :size="18" />
-        </button>
-
         <template v-if="userStore.isLoggedIn">
           <!-- 「前往流媒体」常驻胶囊：与账户区/片库面同一颗组件（顶栏统一单，
                2026-11-14），落点片库 /library；本栏已有的 sticky 玻璃形态不动 -->
@@ -345,8 +245,16 @@ onBeforeUnmount(() => {
                    z-index 60（锚在顶栏下方/底部，不压顶栏本体），低于 Toast（120）与弹窗（80 不冲突：
                    弹窗打开时应盖住菜单）。点击外部关闭的判定见 onDocClick 的 closest 兼容 -->
               <div v-if="userMenuOpen" class="user-dropdown" role="menu" :style="dropStyle">
-                <!-- ① 头部：头像 + 昵称 + @id + 状态徽章 -->
-                <div class="dropdown-head">
+                <!-- ① 顶部用户卡：头像 + 昵称 + @id + 状态徽章，整张卡直达个人中心 /game/account。
+                     2026-12-31 顶栏去掉「客户端 · 我的」文字导航后，这里就是回「我的」的入口；
+                     右侧箭头提示可点，点击后关菜单。 -->
+                <RouterLink
+                  to="/game/account"
+                  class="dropdown-head dropdown-head--link"
+                  role="menuitem"
+                  aria-label="前往个人中心"
+                  @click="closeMenus"
+                >
                   <span class="avatar dropdown-avatar">{{ displayName.charAt(0).toUpperCase() }}</span>
                   <span class="dropdown-id">
                     <span class="dropdown-username">{{ displayName }}</span>
@@ -356,7 +264,8 @@ onBeforeUnmount(() => {
                     <component :is="menuBadge.icon" :size="11" />
                     {{ menuBadge.text }}
                   </span>
-                </div>
+                  <ChevronRight class="dropdown-chevron" :size="16" aria-hidden="true" />
+                </RouterLink>
 
                 <!-- ② 快捷入口（2026-12-31 现代苹果风玻璃卡片；原「营地设施」旧文案已退役）：
                      数据源 @/config/game.ts 的启用项，图标+名称+描述，点卡片直达。
@@ -514,70 +423,6 @@ html[data-theme='light'] .app-header {
   color: var(--utb-fg);
 }
 
-.main-nav {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  flex: none;
-  min-width: 0;
-}
-
-/* 主导航：全断点同形（手机端不再另起一枚毛玻璃分段胶囊）。
-   墨色跟 --utb-fg 走（深底白 / 浅底近黑），当前页用主题色 --au-primary + 小圆点 */
-.nav-link {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.4375rem 0.75rem;
-  border: none;
-  border-radius: var(--paper-r-sm);
-  font-size: 0.875rem;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-  color: var(--utb-fg);
-  opacity: 0.62;
-  text-decoration: none;
-  transition: opacity var(--paper-fast) var(--paper-ease), transform var(--ax-press-dur) var(--ax-ease-spring);
-}
-
-/* 触点 44px：::before 透明扩展，安静纯文字导航视觉不变（::after 留给当前页圆点） */
-.nav-link::before { content: ""; position: absolute; top: -7px; right: 0; bottom: -7px; left: 0; }
-
-.nav-link svg { display: none; }
-
-.nav-link:hover {
-  opacity: 0.9;
-}
-
-.nav-link:active { transform: scale(var(--ax-press-scale)); }
-
-.nav-link-active,
-.nav-link-active:hover {
-  color: var(--au-primary);
-  opacity: 1;
-  font-weight: 600;
-}
-
-.nav-link-active::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: 0;
-  width: 4px;
-  height: 4px;
-  margin-left: -2px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-/* 键盘焦点环：与全站其余可聚焦元素同一配方（替代掉的 .theme-opt:focus-visible 同源） */
-.nav-link:focus-visible {
-  outline: 2px solid var(--paper-border-focus);
-  outline-offset: 2px;
-}
-
 .user-section {
   display: flex;
   align-items: center;
@@ -624,31 +469,9 @@ html[data-theme='light'] .app-header {
   outline-offset: 2px;
 }
 
-/* ==================== 顶栏外观（v2.42.9 二改） ====================
-   一改把外观从用户菜单搬到顶栏、做成「点一下轮换一档」的单枚圆钮——
-   只有图标，发现性差（线上反馈「切换器被删了」）。二改：同一枚圆钮改成
-   点开三选一的小菜单，当前档在菜单里用品牌色勾选——不是旧版三段切换器，
-   也不需要盲猜轮换顺序。按钮的选中态分两类、靠底色一眼区分：
-   · 手动指定档（白日 / 黑暗）→ 品牌色实底 + on-primary 图标 + 微光晕
-     （与主导航当前页、菜单选中态同一套「主色实底压出来」的配方）；
-   · 跟随系统 → 中性表面 + 品牌色细环 —— 表示这一档是生效中的「自动」，
-     而不是「哪一个都没选」。 */
-.theme-menu { position: relative; }
-
-.theme-btn.auto { border-color: var(--paper-primary-border); }
-.theme-btn.auto:hover { border-color: var(--paper-primary); }
-
-.theme-btn:not(.auto) {
-  background: var(--paper-primary);
-  border-color: var(--paper-primary);
-  color: var(--paper-on-primary);
-}
-
-.theme-btn:not(.auto):hover {
-  background: var(--paper-primary-strong);
-  border-color: var(--paper-primary-strong);
-  color: var(--paper-on-primary);
-}
+/* ==================== 顶栏外观按钮已随文字导航一并移除 ====================
+   2026-12-31 用户拍板：顶栏完全跟个人中心 AxTopBar 一样（左品牌 + 右前往流媒体/头像），
+   外观切换不再常驻本栏。 */
 
 /* user-dropdown 及其内部样式已移至下方全局块（Teleport 到 body 后 scoped 不生效） */
 
@@ -669,10 +492,6 @@ html[data-theme='light'] .app-header {
 .user-btn .avatar {
   border-radius: 10px;
 }
-
-
-.narrow-only { display: none; }
-
 
 .avatar {
   width: 30px;
@@ -716,18 +535,7 @@ html[data-theme='light'] .app-header {
 @media (prefers-reduced-motion: reduce) {
   .dd-enter-active, .dd-leave-active { transition: none; }
   /* 位移类 :active 缩放动效在减弱动态下关闭 */
-  .nav-link:active, .round-btn:active, .dropdown-facility:active { transform: none; }
-}
-
-/* 窄屏：导航条目收窄（不再换行——全断点单行，和 AxTopBar 一样一根 56px 高的顶栏） */
-@media (max-width: 1080px) {
-  .nav-link { padding: 0.4688rem 0.625rem; }
-}
-
-/* 900~980px：品牌与账号操作都在一行时先去掉导航图标（比换行更像一根导航条） */
-@media (max-width: 980px) and (min-width: 901px) {
-  .nav-link { gap: 0; }
-  .nav-link svg { display: none; }
+  .round-btn:active, .dropdown-facility:active { transform: none; }
 }
 
 </style>
@@ -778,6 +586,23 @@ html[data-theme='light'] .app-header {
   gap: 0.625rem;
   padding: 0.875rem 1rem;
   border-bottom: 1px solid var(--paper-line);
+}
+/* 顶部用户卡直达个人中心（2026-12-31）：整行可点，悬停轻亮、右侧箭头提示 */
+.dropdown-head--link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--paper-fast) var(--paper-ease);
+}
+.dropdown-head--link:hover { background: var(--paper-card-2); }
+.dropdown-head--link:active { background: var(--paper-card-3); }
+.dropdown-head--link:focus-visible {
+  outline: 2px solid var(--paper-border-focus);
+  outline-offset: -2px;
+}
+.dropdown-chevron {
+  flex-shrink: 0;
+  color: var(--paper-ink-3);
 }
 .dropdown-avatar {
   width: 38px;
@@ -832,7 +657,7 @@ html[data-theme='light'] .app-header {
   color: var(--paper-ink-3);
 }
 /* 外观三段切换器（.theme-seg / .theme-opt）与它的分组标题（.dropdown-group-title）
-   已在 v2.42.9 删除：外观改由顶栏那枚圆形图标按钮承担（.theme-btn） */
+   已在 v2.42.9 删除；顶栏外观钮亦随 2026-12-31 顶栏去文字导航一并移除 */
 .dropdown-item {
   display: flex;
   align-items: center;
@@ -945,38 +770,13 @@ html[data-theme='light'] .app-header {
 
 <style scoped>
 /* ≤768px：与 AxTopBar 完全同形的单行顶栏——同高 56px + 安全区、同毛玻璃底板、
-   同品牌区；导航不再另起一枚毛玻璃分段胶囊，与桌面一样是纯文字链接（主题色 + 小圆点）。
-   用户菜单仍挂 body（fixed）：底边贴底部安全区，z-index 60。 */
+   同品牌区，顶栏无文字导航；用户菜单仍挂 body（fixed）：底边贴底部安全区，z-index 60。 */
 @media (max-width: 768px) {
   .header-container {
     padding: 0 max(1rem, env(safe-area-inset-right, 0px)) 0 max(1rem, env(safe-area-inset-left, 0px));
     max-width: none;
     gap: 0.5rem;
   }
-
-  .main-nav { gap: 0.125rem; }
-
-  .nav-link {
-    /* 中和 mobile.css 全局 a { min-height: 44px }：视觉高约 32px，触点由 ::before 撑到 44px */
-    min-height: 0;
-    padding: 0.375rem 0.25rem;
-    gap: 0;
-    font-size: 13px;
-    letter-spacing: 0.02em;
-    /* 独立 scale 属性的按压过渡（配合下方 :active 的 scale 声明） */
-    transition: opacity var(--paper-fast) var(--paper-ease),
-      scale var(--ax-press-dur) var(--ax-ease-spring);
-  }
-  .nav-link::before { top: -6px; bottom: -6px; left: 0; right: 0; }
-  .nav-link svg { display: none; }
-  /* 独立 scale 属性，配合 mobile.css 排除名单，不与全局 a:active transform 叠成双重缩小 */
-  .nav-link:active { transform: none; scale: var(--ax-press-scale); }
-}
-
-/* ≤380px（iPhone SE / 360 / 320）：站名让位给「导航 + 前往流媒体 + 头像」——只留彩虹标；
-   381 以上（390 / 393 / 430 全面屏）完整显示 Aetrix 站名，与账户区 AxTopBar 同形 */
-@media (max-width: 380px) {
-  .logo-text { display: none; }
 }
 
 /* 超窄屏（≤400px，含 iPhone SE（375））：两侧再各收 4px；圆形按钮保持桌面口径不缩水 */
@@ -985,11 +785,9 @@ html[data-theme='light'] .app-header {
   .user-section { gap: 0.5rem; }
 }
 
-/* 极窄屏（≤350px，含 320px）：导航文字再收一点内距，保证整条顶栏仍单行不换行 */
+/* 极窄屏（≤350px，含 320px）：品牌与操作都收一点间距，保证整条顶栏仍单行不换行 */
 @media (max-width: 350px) {
   .header-container { gap: 0.375rem; }
-  .main-nav { gap: 0; }
-  .nav-link { padding-left: 0.25rem; padding-right: 0.25rem; }
   /* 「前往流媒体」收成圆形图标钮（保留彩虹三角与玻璃环，读屏仍读 aria-label），
      省出 ~80px 让 320px 下依然从容 */
   .user-section :deep(.utb-pill) {
@@ -999,11 +797,5 @@ html[data-theme='light'] .app-header {
     gap: 0;
   }
   .user-section :deep(.utb-pill span) { display: none; }
-}
-
-/* ≤420px（iPhone 竖屏）：顶栏外观切换按钮带 .wide-only，在窄屏隐藏 */
-@media (max-width: 420px) {
-  .wide-only { display: none; }
-  .narrow-only { display: block; }
 }
 </style>

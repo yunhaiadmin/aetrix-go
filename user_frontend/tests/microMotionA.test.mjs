@@ -28,11 +28,12 @@ check('圆盘半径由 CSS r 过渡（太阳→月亮弹性放大）', /transiti
 check('形变图标支持 prefers-reduced-motion 降级', /prefers-reduced-motion: reduce/.test(icon))
 
 /* ---------- 2) 所有浅深切换入口统一接入 AxThemeIcon ---------- */
+// 2026-12-31：AppHeader 顶栏按用户拍板彻底对齐个人中心 AxTopBar，外观钮已随文字导航一起移除，
+// 不再属于浅深切换入口。
 const toggles = [
   'src/components/panel/DetailTopPill.vue',
   'src/components/stream/StreamTopbar.vue',
   'src/components/ax/AxTopBar.vue',
-  'src/components/AppHeader.vue',
   'src/components/ax/AxAccountLayout.vue',
   'src/views/LoginView.vue',
 ]
