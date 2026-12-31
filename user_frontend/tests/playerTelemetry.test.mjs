@@ -331,4 +331,170 @@ globalThis.localStorage = {
   check('view: soft decode error reports', /pipeline: 'softdecode',\s*event: !started && \/timeout\/i\.test\(message\) \? 'start_timeout' : 'media_error'/.test(wpv), true)
 }
 
+
+// ---- 10) 量测载荷字段（包 A）：带值才进载荷、非法 attemptId 丢弃、去重按 attempt 隔离 ----
+{
+  const p = buildPlayerClientErrorPayload({
+    itemId: '42',
+    pipeline: 'unknown',
+    event: 'attempt_started',
+    attemptId: 'attempt-0001',
+    firstFrameMs: 1234.6,
+    audioOk: false,
+    frameSource: 'rvfc',
+  })
+  check('attempt payload fields', [p.attemptId, p.firstFrameMs, p.audioOk, p.frameSource], [
+    'attempt-0001',
+    1235,
+    false,
+    'rvfc',
+  ])
+  const legacy = buildPlayerClientErrorPayload({ pipeline: 'native', event: 'media_error' })
+  check('legacy payload has no attempt keys', ['attemptId', 'firstFrameMs', 'audioOk', 'frameSource'].filter((k) => k in legacy), [])
+  const bad = buildPlayerClientErrorPayload({
+    pipeline: 'unknown',
+    event: 'success',
+    attemptId: 'bad id!',
+    audioOk: 'yes',
+    frameSource: 'poster',
+  })
+  check('invalid attempt fields dropped', ['attemptId', 'audioOk', 'frameSource'].filter((k) => k in bad), [])
+  check(
+    'dedupe key isolated by attempt',
+    playerTelemetryDedupeKey({ itemId: '42', event: 'success', reason: '', attemptId: 'attempt-0001' }) !==
+      playerTelemetryDedupeKey({ itemId: '42', event: 'success', reason: '', attemptId: 'attempt-0002' }),
+    true,
+  )
+  check('gate status 401/403', [mod.isGateBlockedStatus(401), mod.isGateBlockedStatus(403), mod.isGateBlockedStatus(500), mod.isGateBlockedStatus(undefined)], [true, true, false, false])
+  check('new attempt id shape', /^[A-Za-z0-9_-]{8,64}$/.test(mod.newPlayerAttemptId()), true)
+}
+
+// ---- 11) PlayerAttemptTracker：success 口径与终态机 ----
+{
+  let nowMs = 0
+  let seq = 0
+  const sent = []
+  const tracker = new mod.PlayerAttemptTracker({
+    send: (input) => {
+      sent.push(input)
+      return true
+    },
+    now: () => nowMs,
+    newId: () => `attempt-${String(++seq).padStart(4, '0')}`,
+  })
+  const sample = (over = {}) => ({
+    phase: 'preparing',
+    clockSeconds: 0,
+    paused: true,
+    firstFrame: false,
+    pipeline: 'native',
+    mediaSourceId: 'ms-1',
+    ...over,
+  })
+
+  // 成功路：started → 首帧+playing → 时钟前进满 0.5s 才 success
+  tracker.begin({ itemId: '42' })
+  check('tracker emits attempt_started', sent.map((s) => s.event), ['attempt_started'])
+  nowMs = 2000
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 10, firstFrame: true, frameSource: 'rvfc', audioOk: true }))
+  check('first frame alone is not success', sent.length, 1)
+  nowMs = 2400
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 10.4, firstFrame: true }))
+  check('advance 0.4s is not success yet', sent.length, 1)
+  nowMs = 2600
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 10.55, firstFrame: true }))
+  check('advance >=0.5s emits success', sent.map((s) => s.event), ['attempt_started', 'success'])
+  check('success carries firstFrameMs/audioOk/frameSource/pipeline', [
+    sent[1].firstFrameMs,
+    sent[1].audioOk,
+    sent[1].frameSource,
+    sent[1].pipeline,
+    sent[1].attemptId,
+  ], [2000, true, 'rvfc', 'native', 'attempt-0001'])
+  // 终态后采样/terminate 都是空操作
+  tracker.observe(sample({ phase: 'error', reason: 'late' }))
+  tracker.terminate('abandoned', 'unmounted')
+  check('terminal is final', sent.length, 2)
+
+  // seek 跳变不算前进：跳 30s 后仍须真实前进 0.5s
+  sent.length = 0
+  nowMs = 10000
+  tracker.begin({ itemId: '43' })
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 0, firstFrame: true, frameSource: 'ready_state' }))
+  nowMs = 10100
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 30, firstFrame: true }))
+  check('seek jump does not count as advance', sent.map((s) => s.event), ['attempt_started'])
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 30.3, firstFrame: true }))
+  tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: 30.6, firstFrame: true }))
+  check('real advance after seek succeeds', sent.map((s) => s.event), ['attempt_started', 'success'])
+
+  // 无首帧不算成功（playing+时钟走也不行）
+  sent.length = 0
+  nowMs = 20000
+  tracker.begin({ itemId: '44' })
+  for (let i = 0; i <= 10; i++) {
+    tracker.observe(sample({ phase: 'playing', paused: false, clockSeconds: i * 0.2, firstFrame: false }))
+  }
+  check('no first frame no success', sent.map((s) => s.event), ['attempt_started'])
+  // phase error → failure；同 item 重进复用未终态 attempt
+  const reuseId = tracker.begin({ itemId: '44' })
+  check('same item begin reuses attempt', [reuseId, sent.length], ['attempt-0003', 1])
+  tracker.observe(sample({ phase: 'error', reason: '取播放地址失败' }))
+  check('phase error is failure', sent.map((s) => [s.event, s.reason]), [
+    ['attempt_started', ''],
+    ['failure', '取播放地址失败'],
+  ])
+
+  // unsupported → gate_blocked（解码门禁单列）；forceNew 前旧 attempt abandoned
+  sent.length = 0
+  nowMs = 30000
+  tracker.begin({ itemId: '45' })
+  tracker.observe(sample({ phase: 'unsupported', reason: 'HEVC 解不了' }))
+  check('unsupported is gate_blocked', sent.map((s) => [s.event, s.reason]), [
+    ['attempt_started', ''],
+    ['gate_blocked', 'decode_unsupported:HEVC 解不了'],
+  ])
+  sent.length = 0
+  tracker.begin({ itemId: '46' })
+  tracker.begin({ itemId: '46', forceNew: true })
+  check('forceNew abandons previous attempt', sent.map((s) => s.event), [
+    'attempt_started',
+    'abandoned',
+    'attempt_started',
+  ])
+  check('abandoned and new attempt ids differ', sent[1].attemptId !== sent[2].attemptId, true)
+  // 显式 gate_blocked（权益门禁）后 phase error 不再改终态
+  tracker.terminate('gate_blocked', 'http_403')
+  tracker.observe(sample({ phase: 'error', reason: 'x' }))
+  check('explicit gate_blocked is final', sent.map((s) => s.event), [
+    'attempt_started',
+    'abandoned',
+    'attempt_started',
+    'gate_blocked',
+  ])
+
+  // deadline：360s 无终态判 failure
+  sent.length = 0
+  nowMs = 100000
+  tracker.begin({ itemId: '47' })
+  nowMs = 100000 + mod.PLAYER_ATTEMPT_DEADLINE_MS + 1
+  tracker.observe(sample({}))
+  check('deadline failure', sent.map((s) => [s.event, s.reason]), [
+    ['attempt_started', ''],
+    ['failure', 'attempt_deadline'],
+  ])
+}
+
+// ---- 12) WebPlayerView 量测接线契约（源码断言） ----
+{
+  const wpv = readFileSync(new URL('../src/views/WebPlayerView.vue', import.meta.url), 'utf8')
+  check('view: attempt begins in start()', /beginPlayerAttempt\(item\.value\.Id\)/.test(wpv), true)
+  check('view: source switch forceNew attempt', /beginPlayerAttempt\(itemId\.value \|\| item\.value\?\.Id \|\| '', true\)/.test(wpv), true)
+  check('view: gate 401/403 terminates gate_blocked', /isGateBlockedStatus\(status\)[\s\S]{0,120}terminate\('gate_blocked'/.test(wpv), true)
+  check('view: legacy failure carries attemptId', /attemptId: playerAttempt\.attemptId \|\| null/.test(wpv), true)
+  check('view: sampling interval 100ms', /setInterval\(samplePlayerAttempt, 100\)/.test(wpv), true)
+  check('view: unmount/pagehide/item-switch abandon', ['unmounted', 'pagehide', 'item_switch'].every((r) => wpv.includes(`abandonPlayerAttempt('${r}')`)), true)
+  check('view: first frame needs playing phase', /phase\.value === 'playing'[\s\S]{0,300}readyState >= 2/.test(wpv), true)
+}
+
 console.log(`\nplayerTelemetry: ${passed} passed`)

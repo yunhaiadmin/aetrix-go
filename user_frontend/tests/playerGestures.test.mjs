@@ -645,7 +645,7 @@ check(
   check('view: 抽出统一 seekTo(target, poke) 三管线', wpv.includes('function seekTo(target: number, poke = true): void {') && /function onSeekCommit\(e: Event\): void \{[\s\S]{0,220}seekTo\(target\)\n\}/.test(wpv), true)
   check('view: 手势 seek 走统一 seekTo 且不唤醒控制条', wpv.includes('seekTo: (target) => seekTo(target, false)'), true)
   check('view: 手势接线含依赖（软解/iOS/倍速/音量/锁定）', ['isSoft: () => softActive.value', 'isIOS: () => isIOSDevice', 'applyTempRate,', 'setVolume,', 'isGuestLocked: () => wtGuestLocked.value', 'isLocked: () => locked.value'].every((s) => wpv.includes(s)), true)
-  check('view: 卸载时 dispose 手势定时器', /onUnmounted\(\(\) => \{\n  stopWait\(true\)\n  disposePlayerGestures\(\)/.test(wpv), true)
+  check('view: 卸载时 dispose 手势定时器', /onUnmounted\(\(\) => \{[\s\S]{0,160}stopWait\(true\)\n  disposePlayerGestures\(\)/.test(wpv), true)
   check('view: 亮度蒙层 .wp-dim 放在字幕层之前（DOM 顺序在 .wp-subs 之上、z-index 低于字幕）', wpv.includes('class="wp-dim" :style="{ opacity: dimOpacity }"') && wpv.indexOf('class="wp-dim"') < wpv.indexOf('class="wp-subs"'), true)
   check('view: HUD / 涟漪绑定到手势状态', wpv.includes('v-if="gestureHud"') && wpv.includes('v-if="gestureRipple"') && wpv.includes('wp-ripple-pop'), true)
   const style = wpv.slice(wpv.indexOf('<style'))

@@ -7,12 +7,12 @@
  * - 继续观看：门户口径 getResume（与发现页同一只读口）；
  * - 下一集：协议口 getNextUp（2026-11-15 补齐友站同名分区）；
  * - 分区行：getHomeSections 的 recently_updated 分区（有才渲染）。
- * 播放入口：Hero「立即播放」打开 PlayerSchemeSheet（批 3 底部弹层形态：
- * 选版本 + 选线路，开始播放默认进网页播放器 /watch、第三方播放器保留），
- * 海报卡只进详情页、不挂播放入口。
+ * 播放入口：Hero「立即播放」与续看/下一集卡播放钮都打开
+ * PlayerSchemeSheet（包 C 第三方优先：弹层内第三方播放器为主入口、
+ * 免装网页播放次级），不再直进网页播放器；海报卡只进详情页。
  */
 import { computed, onActivated, onMounted, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { Clapperboard, Play, Trash2 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
@@ -68,7 +68,6 @@ defineOptions({ name: 'StreamHomeView' })
 
 const toast = useToast()
 const userStore = useUserStore()
-const router = useRouter()
 
 /* ---------- 渐进渲染状态：五条腿各自 pending → ready / error，先到先画 ----------
    旧版 load() 两段瀑布全 settle 才撤占位：任一条腿慢（全局超时 30s）整页
@@ -325,14 +324,20 @@ async function hideNextUp(m: EmbyItem) {
     hidingNextUpId.value = ''
   }
 }
-/** FE-21：续看/下一集卡的直达播放钮——不绕详情页两跳，直进网页播放器；
- * 剧集续看播最近在看的那一集（episode_id），电影播本身；下一集播该集本身。
- * at 不传：播放器按现行契约自己读 UserData 断点续播。 */
+/** 包 C 第三方优先：续看/下一集卡播放钮不再直进网页播放器，改开
+ * 选播放器弹层（第三方为主入口、免装网页播放次级）；仍不绕详情页
+ * 两跳。剧集续看对最近在看的那一集（episode_id）开弹层，电影对
+ * 本身，下一集对该集本身；弹层内选网页时播放器按现行契约自己读
+ * UserData 断点续播。 */
 function playResume(m: PortalResumeItem) {
-  void router.push({ name: 'web-player', params: { id: m.episode_id || m.id } })
+  pickerTitle.value = resumeTitle(m)
+  pickerItemId.value = m.episode_id || m.id
+  pickerOpen.value = true
 }
 function playNextUp(m: EmbyItem) {
-  void router.push({ name: 'web-player', params: { id: m.Id } })
+  pickerTitle.value = nextUpTitle(m)
+  pickerItemId.value = m.Id
+  pickerOpen.value = true
 }
 function resumeImage(m: PortalResumeItem): string {
   return m.poster_url ? imageAuthUrl(m.poster_url, 640) : ''
@@ -906,8 +911,8 @@ onActivated(() => {
               <button
                 type="button"
                 class="sl-ccard__play"
-                aria-label="直接播放"
-                title="直接播放"
+                aria-label="选播放器播放"
+                title="选播放器播放"
                 @click.prevent.stop="playResume(m)"
               >
                 <Play :size="16" />
@@ -966,8 +971,8 @@ onActivated(() => {
               <button
                 type="button"
                 class="sl-ccard__play"
-                aria-label="直接播放"
-                title="直接播放"
+                aria-label="选播放器播放"
+                title="选播放器播放"
                 @click.prevent.stop="playNextUp(m)"
               >
                 <Play :size="16" />

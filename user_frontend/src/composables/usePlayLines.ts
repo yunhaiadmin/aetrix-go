@@ -37,6 +37,11 @@ export interface PlayLinesResult {
   lines: PlayLine[]
   /** 当前默认线路（账号卡顶层 base_url，规范化后）；拿不到时为空串 */
   defaultUrl: string
+  /** 第三方播放器导入深链（账号卡 import_schemes，如 Rex/VidHub/
+   *  senplayer 的「把本站添加到播放器」scheme）；与线路同一次账号卡
+   *  请求带出，不另发请求（读卡会轮换图片 key，多读一次多 churn）。
+   *  没查看权限/外部模式时后端下发空对象，这里即空。 */
+  importSchemes: Record<string, string>
 }
 
 export function normalizeLineUrl(url: string): string {
@@ -60,6 +65,7 @@ export function loadPlayLines(): Promise<PlayLinesResult> {
     const lines: PlayLine[] = []
     const seen = new Set<string>()
     let defaultUrl = ''
+    let importSchemes: Record<string, string> = {}
     const push = (
       key: string, name: string, rawUrl: string,
       group: string, primary: boolean, exhausted = false,
@@ -75,6 +81,13 @@ export function loadPlayLines(): Promise<PlayLinesResult> {
     try {
       const card = await embyApi.getAccountCard()
       defaultUrl = normalizeLineUrl(card.base_url ?? '')
+      // 只收形如 scheme:// 的深链，脚本类 scheme 一律不进 href
+      for (const [name, url] of Object.entries(card.import_schemes ?? {})) {
+        const u = typeof url === 'string' ? url.trim() : ''
+        if (name.trim() && /^[a-z][a-z0-9+.-]*:\/\//i.test(u) && !/^(javascript|data|vbscript):/i.test(u)) {
+          importSchemes[name.trim()] = u
+        }
+      }
       for (const r of card.realms ?? []) {
         const realmLines = r.lines ?? []
         if (realmLines.length) {
@@ -95,7 +108,7 @@ export function loadPlayLines(): Promise<PlayLinesResult> {
              card.realm_name || '', true, !!card.quota_exhausted)
       }
     } catch { /* 账号卡失败：清单为空，调用方据此隐藏选线 */ }
-    return { lines, defaultUrl }
+    return { lines, defaultUrl, importSchemes }
   })().finally(() => {
     inflight = null
   })
