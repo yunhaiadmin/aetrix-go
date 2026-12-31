@@ -71,7 +71,7 @@
         还没有收藏的{{ tab === 'movie' ? '电影' : '剧集' }}
       </div>
       <div v-else class="fv-grid">
-        <article v-for="m in filteredItems" :key="m.id" class="fv-card">
+        <article v-for="m in filteredItems" :key="m.id" class="fv-card" :class="{ 'fv-card--removing': removingId === m.id }">
           <div class="fv-poster">
             <img
               v-if="posterSrc(m)"
@@ -98,6 +98,9 @@
             >
               <Star :size="16" :stroke-width="2" fill="currentColor" />
             </button>
+            <!-- 取消收藏揉纸收走（复用 PaperCrumpleOverlay）：只读 removal.id 决定挂哪张卡；
+                 逐帧 progress/opacity 只让覆盖层自己重渲染，网格列表不跟着重绘 -->
+            <PaperCrumpleOverlay v-if="removal && removal.id === m.id" :src="posterSrc(m)" :frame="removal" />
           </div>
           <div class="fv-body">
             <RouterLink class="fv-name" :title="m.name" :to="{ name: 'media-detail', params: { id: m.id } }">{{ m.name }}</RouterLink>
@@ -111,7 +114,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Clapperboard, Star } from 'lucide-vue-next'
 import { embyApi, type PortalMediaItem, type PortalPerson } from '@/api'
@@ -119,6 +122,12 @@ import { imageAuthUrl } from '@/api/emby'
 import { embyApiKeyRef } from '@/api/imageKey'
 import { useToast } from '@/composables/useToast'
 import StreamShell from '@/components/stream/StreamShell.vue'
+import PaperCrumpleOverlay from '@/components/stream/PaperCrumpleOverlay.vue'
+import {
+  createCrumpleRemovalController,
+  prefersReducedMotion,
+  type CrumpleRemovalController,
+} from '@/composables/usePaperCrumple'
 
 /* KeepAlive include 按组件 name 匹配：显式声明，保活命中不靠文件名推断 */
 defineOptions({ name: 'FavoritesView' })
@@ -130,6 +139,28 @@ const error = ref('')
 const items = ref<PortalMediaItem[]>([])
 const pendingId = ref<string | null>(null)
 const brokenPosters = ref<Set<string>>(new Set())
+
+/* 取消收藏 · 揉成纸团收走（2026-12-31，复用 PaperCrumpleOverlay）：
+ * pendingId 是单飞防连点锁（点下即上锁，直到请求 + 收走/还原动画全部落定）；
+ * removingId 标记正在播动画的卡片（隐藏原海报、断掉卡片链接点击）；
+ * removal 是传给覆盖层的响应帧（reactive），模板只读它的 id，逐帧 progress/opacity
+ * 的变化只触发 PaperCrumpleOverlay 自己重渲染，收藏网格不跟着重绘。 */
+interface UnfavFrame {
+  id: string
+  progress: number
+  opacity: number
+}
+const removingId = ref<string | null>(null)
+const removal = shallowRef<UnfavFrame | null>(null)
+let removalCtl: CrumpleRemovalController | null = null
+function clearRemovalFx() {
+  if (removalCtl) {
+    removalCtl.dispose()
+    removalCtl = null
+  }
+  removal.value = null
+  removingId.value = null
+}
 
 function errText(err: unknown): string {
   const msg = (err as { userMessage?: string })?.userMessage
@@ -244,24 +275,71 @@ async function togglePerson(p: PortalPerson) {
 }
 
 async function toggle(m: PortalMediaItem) {
+  // 防连点：单飞锁覆盖「请求 + 揉纸收走动画」全程，点下即上锁
   if (pendingId.value) return
   pendingId.value = m.id
+  if (prefersReducedMotion()) {
+    // 减弱动效：跳过折面折叠，直接走原本的请求 + 移除逻辑
+    try {
+      const res = await embyApi.toggleFavorite(m.id)
+      if (res.is_favorite) {
+        toast.info(`《${m.name}》已在收藏里`)
+      } else {
+        items.value = items.value.filter((x) => x.id !== m.id)
+        toast.success(`已取消收藏《${m.name}》`)
+      }
+    } catch (err) {
+      toast.error(`取消收藏失败：${errText(err)}`)
+    } finally {
+      pendingId.value = null
+    }
+    return
+  }
+
+  // 揉成纸团收走：动画与取消收藏请求并发；请求落定才决定「移除」还是「展开还原」
+  clearRemovalFx()
+  const frame = reactive<UnfavFrame>({ id: m.id, progress: 0, opacity: 1 })
+  removal.value = frame
+  removingId.value = m.id
+  const ctl = createCrumpleRemovalController({
+    onChange: (snap) => {
+      frame.progress = snap.progress
+      frame.opacity = snap.opacity
+    },
+    onRemoved: () => {
+      // 只有请求成功且揉拢 + 淡出全部走完才真正从列表移除
+      items.value = items.value.filter((x) => x.id !== m.id)
+      clearRemovalFx()
+      pendingId.value = null
+    },
+    onRestored: () => {
+      // 请求失败：已从当前进度完整展开回原图，卡片原地保留
+      clearRemovalFx()
+      pendingId.value = null
+    },
+  })
+  removalCtl = ctl
+  ctl.start()
   try {
     const res = await embyApi.toggleFavorite(m.id)
     if (res.is_favorite) {
-      // 理论上不会发生（列表里都是已收藏），但后端说了算：状态对齐即可
+      // 理论上不会发生（列表里都是已收藏），但后端说了算：不假删，展开还原
       toast.info(`《${m.name}》已在收藏里`)
+      ctl.fail()
     } else {
-      items.value = items.value.filter((x) => x.id !== m.id)
       toast.success(`已取消收藏《${m.name}》`)
+      ctl.succeed()
     }
   } catch (err) {
-    // 失败明示、不动列表：卡片还留在原地，用户可以再点
+    // 失败明示、不假删：从当前进度优雅展开回原图，保留原有错误提示
     toast.error(`取消收藏失败：${errText(err)}`)
-  } finally {
-    pendingId.value = null
+    ctl.fail()
   }
 }
+
+onBeforeUnmount(() => {
+  clearRemovalFx()
+})
 
 /* 片库面页签：剧集 / 电影 / 演职人员（存档第 11 节，计数嵌页签、激活白胶囊，无「全部」）。
    剧集/电影计数随收藏数据走，客户端过滤，不动接口；
@@ -431,6 +509,14 @@ onMounted(() => {
   min-width: 0;
   /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈，
      第二批的 0.97 :active scale 已撤，不许再加 */
+}
+/* 取消收藏揉纸收走期间：原海报图让位给覆盖层（否则末尾淡出时会露出原图），
+   卡片链接不再响应点击（防动画中误跳详情）；星钮已由 :disabled 锁住 */
+.fv-card--removing .fv-img {
+  opacity: 0;
+}
+.fv-card--removing .fv-link {
+  pointer-events: none;
 }
 .fv-poster {
   position: relative;
