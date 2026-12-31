@@ -49,6 +49,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/nodehealth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/prefetch"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/projchange"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/refreshperson"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/scanqueue"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/startupscan"
@@ -335,6 +336,11 @@ func main() {
 		if err := listprojection.EnsureIndexes(ctx, pool); err != nil {
 			log.Warn("worker list_projection index ensure failed", "error", err)
 		}
+		// 投影相关列变更版本触发器（list/item 两投影共用；幂等、
+		// 哈希门；失败只记日志，指纹回落整表写计数口径）。
+		if err := projchange.Ensure(ctx, pool); err != nil {
+			log.Warn("worker projchange ensure failed", "error", err)
+		}
 		lcfg := listprojection.ConfigFromEnv(cfg)
 		sup.Register(listprojection.New(
 			lcfg,
@@ -354,6 +360,11 @@ func main() {
 		// 失败只记日志、不挡启动）。
 		if err := itemproj.EnsureIndexes(ctx, pool); err != nil {
 			log.Warn("worker item_sort_projection index ensure failed", "error", err)
+		}
+		// 同上：list_projection 未启用时也须建（哈希门下重复调用
+		// 只做目录核实）。
+		if err := projchange.Ensure(ctx, pool); err != nil {
+			log.Warn("worker projchange ensure failed", "error", err)
 		}
 		sup.Register(itemproj.New(
 			itemproj.ConfigFromEnv(cfg),

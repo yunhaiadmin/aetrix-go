@@ -2,7 +2,6 @@ package itemproj
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/projchange"
 )
 
 // episodeCandidatePredicate 是剧集排序投影候选部分索引的谓词，与
@@ -39,31 +39,10 @@ func EnsureIndexes(ctx context.Context, q dbx.Querier) error {
 	return err
 }
 
-// sourceFingerprintSQL 是轻量变更探针：一次查询取 emby_items 与
-// emby_libraries 两张源表的累计写计数（pg_stat_all_tables 的
-// n_tup_ins+n_tup_upd+n_tup_del）与库级统计重置时刻。只读系统视图，
-// 不取表锁、不扫源表；任一张表不可见（不存在或统计列被权限隐藏）
-// 时对应列返回 NULL，由 ChangeFingerprint 报错、调用方回落整轮重建。
-const sourceFingerprintSQL = `
-SELECT (SELECT COALESCE(EXTRACT(EPOCH FROM stats_reset)::text, '')
-          FROM pg_stat_database WHERE datname = current_database()),
-       (SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text
-          FROM pg_stat_all_tables WHERE relid = to_regclass('emby_items')),
-       (SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text
-          FROM pg_stat_all_tables WHERE relid = to_regclass('emby_libraries'))`
-
-// ChangeFingerprint 实现 Store.ChangeFingerprint：轻量读取源表写
-// 计数指纹。任一源表统计不可得时返回错误（调用方按「疑似有变」
-// 处理回落整轮重建，宁可多跑不漏刷）。
+// ChangeFingerprint 实现 Store.ChangeFingerprint：相关列变更
+// 版本指纹（projchange，触发器序列；未就绪时回落整表写计数）。
 func (s *PgStore) ChangeFingerprint(ctx context.Context) (string, error) {
-	var reset, itemOps, libOps *string
-	if err := s.pool.QueryRow(ctx, sourceFingerprintSQL).Scan(&reset, &itemOps, &libOps); err != nil {
-		return "", err
-	}
-	if reset == nil || itemOps == nil || libOps == nil {
-		return "", fmt.Errorf("pg_stat_all_tables unavailable for item_sort_projection source tables")
-	}
-	return *reset + ":" + *itemOps + ":" + *libOps, nil
+	return projchange.Fingerprint(ctx, s.pool)
 }
 
 // TouchFreshness 实现 Store.TouchFreshness：无变更空转轮只把两套

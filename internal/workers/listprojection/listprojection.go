@@ -75,7 +75,8 @@ type Store interface {
 	// 一事务；失败回滚、live 原样保留）。
 	Rebuild(ctx context.Context) (Stats, error)
 	// ChangeFingerprint 返回源表（emby_items / emby_libraries）的
-	// 轻量变更指纹（pg_stat_all_tables 累计写计数＋统计重置时刻）。
+	// 轻量变更指纹（projchange 相关列变更版本；未就绪时回落
+	// pg_stat_all_tables 整表写计数）。
 	// 只读系统视图，不取表锁、不扫源表。
 	ChangeFingerprint(ctx context.Context) (string, error)
 	// TouchFreshness 在无变更空转轮只推进 live 投影行的 computed_at，
@@ -167,7 +168,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 // RunBatch 跑一轮重建；失败只记日志、不抛（与 Python refresh_now 同口径）。
 //
-// 每轮先读一次轻量源表写计数指纹（pg_stat_all_tables，不扫表）：
+// 每轮先读一次轻量源表变更指纹（projchange 相关列版本，不扫表）：
 // 指纹与上次成功重建前的基线相同且未超过兜底窗口时，跳过整库
 // 重建，只把 live 投影行 computed_at 推到当前时刻（新鲜度照常
 // 通过）。探针失败按「疑似有变」回落整库重建。
