@@ -7,12 +7,13 @@
      - 海报卡类（.sp-card / .sg__card / .sl-ccard / .md-cast__person / .fv-link）
        按 2026-12-04 实测口径「卡片按压无缩放、无亮度变化，不许再加」；
      - 已自带独立 scale 按压反馈的元素（StreamBottomNav 的 .sbn-tab / .sbn-search-btn、
-       v4 底栏 .v4-tabbar a、长按钮 .ax-hold、库设置页 .ls-move）不再叠加全局
+       顶栏导航 .main-nav .nav-link〔含手机端分段切换〕、长按钮 .ax-hold、
+       库设置页 .ls-move）不再叠加全局
        transform: scale，避免双重缩小（.sbn-tab 原先叠成约 0.95）。
      :where() 权重为 0，:not() 不抬高选择器权重，.btn:active 等既有规则优先级不变。
      按压令牌统一走 ax（--ax-press-scale / --ax-press-dur / --ax-ease-spring）。 */
   button:active:not(:where(.sbn-search-btn, .ls-move, .ax-hold)),
-  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .v4-tabbar a)),
+  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .main-nav .nav-link)),
   .btn:active {
     transform: scale(var(--ax-press-scale));
     transition: transform var(--ax-press-dur) var(--ax-ease-spring);
@@ -212,7 +213,7 @@
      安卓 Chrome 上每次点按钮闪一层色。 */
 
   button:active:not(:where(.sbn-search-btn, .ls-move, .ax-hold)),
-  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .v4-tabbar a)),
+  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .main-nav .nav-link)),
   .card:active {
     opacity: 0.8;
     transform: scale(var(--ax-press-scale));
@@ -235,7 +236,7 @@
   }
 
   /* 链接按下态（同上排除禁缩放卡片与自带 scale 的底栏页签，别给它们再压暗） */
-  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .v4-tabbar a)) {
+  a:active:not(:where(.sp-card, .sg__card, .sl-ccard, .md-cast__person, .fv-link, .sbn-tab, .main-nav .nav-link)) {
     opacity: 0.7;
   }
 

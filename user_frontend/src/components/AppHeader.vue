@@ -14,7 +14,7 @@ import { isExpiringSoon, subscriptionApi } from '@/api'
 import type { MySubscription } from '@/api'
 import { pickActiveSubscription } from '@/utils/subscriptionExpired'
 import { primaryNav, resolveActiveNavPath } from '@/config/navigation'
-/** v4.1：头像菜单改为「探险设施直达」，设施清单唯一数据源 */
+/** 头像菜单「快捷入口」：清单一数据源（src/config/game.ts 的 enabled 项） */
 import { gameFacilities } from '@/config/game'
 // 站名与 Logo 来自「站点与品牌」能力（没配就用默认值，不会出现空标题）
 import { branding } from '@/composables/useBranding'
@@ -292,9 +292,9 @@ onBeforeUnmount(() => {
         <span class="logo-text">{{ branding.site_name }}</span>
       </RouterLink>
 
-      <!-- 主导航（全断点唯一一套）：≥900px 横排在品牌与账号操作之间，
+      <!-- 主导航（全断点唯一一套、同一份 primaryNav）：≥900px 横排在品牌与账号操作之间，
            769~900px 落到第二行、变成可横向滑动的选项卡，
-           ≤768px 整条让位给底部导航坞（PanelTabbar） -->
+           ≤768px 收成顶栏内一枚紧凑的毛玻璃分段切换（2026-12-31 起取代已移除的底部坞） -->
       <nav ref="navRef" class="main-nav" aria-label="主导航">
         <RouterLink
           v-for="item in primaryNav"
@@ -343,8 +343,9 @@ onBeforeUnmount(() => {
 
             <Teleport to="body">
             <Transition name="dd">
-              <!-- 用户菜单（v2.42.3 纸片人式重做）。Teleport 到 body 后 fixed 定位真正相对视口：
-                   ≤768px 底边锚在拇指区（底部坞）之上、内部滚动；z-index 60 在根层高于
+              <!-- 用户菜单（2026-12-31 起改为清爽的「快捷入口」文字；原「营地设施」命名退役）。
+                   Teleport 到 body 后 fixed 定位真正相对视口：≤768px 底边贴近底部安全区、内部滚动；
+                   z-index 60 在根层高于
                    顶栏（50）与底部坞（在其上下文内），低于 Toast（120）与弹窗（80 不冲突：
                    弹窗打开时应盖住菜单）。点击外部关闭的判定见 onDocClick 的 closest 兼容 -->
               <div v-if="userMenuOpen" class="user-dropdown" role="menu" :style="dropStyle">
@@ -361,7 +362,8 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
 
-                <!-- ② 探险设施直达（v4.1）：大本营 + 10 个游戏设施，图标+名称+描述，点卡片直达。
+                <!-- ② 快捷入口（2026-12-31 现代苹果风玻璃卡片；原「营地设施」旧文案已退役）：
+                     数据源 @/config/game.ts 的启用项，图标+名称+描述，点卡片直达。
                      设施清单来自 @/config/game.ts，这里不 hardcode。
                      设施为空时整个分区（含标题）不渲染，不留裸奔标题。
                      原 12 个通用菜单项（探险预告/探险日志/我的订单/能量账本/
@@ -371,7 +373,7 @@ onBeforeUnmount(() => {
                      scripts/check_avatar_menu_guards.py 在 CI 拦住；窄屏外观切换走后续专项决策）。
                      管理后台例外：2026-10-13 用户拍板恢复，仅管理员可见（见下面 ②.6） -->
                 <template v-if="menuFacilities.length > 0">
-                <div class="dropdown-sec-title">营地设施 · 点卡片直接进</div>
+                <div class="dropdown-sec-title">快捷入口</div>
                 <RouterLink
                   v-for="f in menuFacilities"
                   :key="f.key"
@@ -778,13 +780,13 @@ onBeforeUnmount(() => {
   .theme-dropdown, .user-dropdown {
     max-width: calc(100vw - 32px);
   }
-  /* 挂到 body 后 fixed 终于是真视口定位：底边锚在拇指区之上（--paper-dock-space
-     由 aurora.css 按断点定义），宽度留 12px 呼吸边，高过视口时内部滚 */
+  /* 挂到 body 后 fixed 终于是真视口定位：面板底栏已移除（2026-12-31），
+     底边贴住底部安全区留 12px 呼吸边，高过视口时内部滚 */
   .user-dropdown {
     position: fixed;
     top: auto;
     right: 12px;
-    bottom: calc(var(--paper-dock-space) + 12px);
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     width: min(320px, calc(100vw - 24px));
     max-height: calc(100dvh - 140px);
     overflow-y: auto;
@@ -874,73 +876,78 @@ onBeforeUnmount(() => {
 .dropdown-item:active { background: var(--paper-card-3); }
 .dropdown-item svg { color: var(--paper-ink-3); transition: color var(--paper-fast) var(--paper-ease); }
 .dropdown-item:hover svg { color: var(--paper-primary); }
-/* 探险设施直达（v4.1）：头像菜单里的 10 个游戏设施，纸色迷你卡片风。
-   菜单 Teleport 到 body、不在 .v4-scope 内，v4 token 取不到，就地定义。
-   卡片自带纸底色，深浅主题下都可读 */
+/* 快捷入口（头像菜单，2026-12-31 现代苹果风玻璃卡片）：
+   对齐活动中心（EventsCenterView）干净克制的玻璃/卡片质感——薄描边 + 顶部内高光 +
+   大柔影，全部走 --paper-* 语义令牌自动适配深浅主题；不再写死旧纸色，
+   文案与类名沿用 dropdown-facility（仅样式现代化，结构不动）。 */
 .dropdown-sec-title {
   padding: 0.625rem 1rem 0.375rem;
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 1px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
   color: var(--paper-ink-3);
 }
 .dropdown-facility {
-  /* 纸色 token 与 v4-paper.css .v4-scope 同步，改值只改那边，这里不许私自改 */
-  --paper-card: #FFFDF6;
-  --paper2: #EFE7D6;
-  --line: #D8CDB8;
-  --ink: #2A2620;
-  --ink2: #6B6257;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  margin: 0 0.5rem 0.375rem;
-  padding: 0.5rem 0.625rem;
-  background: var(--paper-card);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
+  gap: 0.75rem;
+  margin: 0 0.5rem 0.5rem;
+  padding: 0.625rem 0.75rem;
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0) 60%),
+    var(--paper-card);
+  border: 1px solid var(--paper-line);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 20px -16px rgba(0, 0, 0, 0.5);
+  color: var(--paper-ink);
   text-decoration: none;
-  color: var(--ink);
-  transition: transform var(--ax-press-dur) var(--ax-ease-spring), border-color var(--paper-fast);
+  transition:
+    transform var(--ax-press-dur) var(--ax-ease-spring),
+    border-color var(--ax-press-dur) var(--ax-ease-standard),
+    background-color var(--ax-press-dur) var(--ax-ease-standard);
 }
-.dropdown-facility:hover { border-color: var(--ink); }
+.dropdown-facility:hover {
+  border-color: var(--paper-line-strong);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 60%),
+    var(--paper-card-2);
+}
 .dropdown-facility:active { transform: scale(var(--ax-press-scale)); }
-/* 纸色风键盘焦点环：设施卡片 / 退出登录（与顶栏其余焦点环同配方，颜色取纸色墨色） */
+/* 键盘焦点环：与顶栏其余可聚焦元素同配方 */
 .dropdown-facility:focus-visible,
 .dropdown-logout:focus-visible {
-  outline: 2px solid var(--ink, #2A2620);
+  outline: 2px solid var(--paper-border-focus);
   outline-offset: 2px;
 }
 .facility-icon {
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  display: flex;
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
-  line-height: 1;
-  background: var(--paper2);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
+  color: var(--paper-ink);
+  background: var(--paper-card-2);
+  border: 1px solid var(--paper-line);
+  border-radius: 12px;
 }
 .facility-body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 .facility-name {
   font-size: 0.875rem;
   font-weight: 600;
-  letter-spacing: 0.5px;
-  color: var(--ink);
+  color: var(--paper-ink);
   white-space: nowrap;
 }
 .facility-desc {
   font-size: 0.75rem;
-  color: var(--ink2);
+  color: var(--paper-ink-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -948,7 +955,7 @@ onBeforeUnmount(() => {
 .facility-go {
   flex-shrink: 0;
   font-size: 1.125rem;
-  color: var(--ink2);
+  color: var(--paper-ink-3);
 }
 .dropdown-logout {
   color: var(--paper-danger);
@@ -960,42 +967,117 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
-/* ≤768px：顶栏退成单行（品牌 + 消息 + 头像），主导航交给底部坞（PanelTabbar）。
-   两个下拉都改成 fixed 面板：① 挂在 header 的堆叠上下文里但 z 高于坞——
-   底部坞是 fixed z-50（根级），下拉挂 body z-60，同视口层级 60 > 50 稳赢；
-   ② max-height + 内部滚动保证菜单永不伸进底部坞的拇指区 */
+/* ≤768px：单行顶栏 = 品牌 + 轻量分段切换（客户端 / 我的）+ 前往流媒体 + 头像。
+   2026-12-31 用户拍板：底部悬浮坞（PanelTabbar）整条移除，手机端两项主导航收进顶栏；
+   毛玻璃分段保持苹果风玻璃质感与深浅色适配，视觉高度 30px、触点在 ::before 补到 44px。
+   用户菜单仍挂 body（fixed）：底边贴底部安全区，z-index 60 在根层高于顶栏（50）。 */
 @media (max-width: 768px) {
   .header-container {
     flex-wrap: nowrap;
     padding: 0 1rem;
     min-height: 54px;
-    /* 手机顶栏与内容同宽（min(430px,100vw) 居中），消灭「头宽身窄」 */
-    max-width: min(430px, 100vw);
-    /* 手机顶栏是「品牌 + 外观 + 消息 + 头像」四件事（v2.42.9 起外观也常驻顶栏），
-       间距用正常口径；双 pill 时代为塞下胶囊才把它压到 0.25rem */
-    gap: 0.625rem;
+    /* 手机顶栏居中；宽到平板竖屏时随内容放宽到 520（仍小于页面内容宽），
+       给「品牌 + 分段切换 + 前往流媒体 + 头像（含外观钮）」留足呼吸感 */
+    max-width: min(520px, 100vw);
+    gap: 0.5rem;
   }
 
-  /* 主导航整条让位给底部坞（PanelTabbar）；圆形按钮保持桌面口径不缩水 */
-  .main-nav { display: none; }
+  /* 主导航：紧凑毛玻璃分段（2026-12-31 由底部坞收进顶栏）。
+     前一段 ≤900px 的两行滑动条规则仍会命中本断点，这里逐项复位为单行分段 */
+  .main-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    order: 0;
+    flex: none;
+    margin-top: 0;
+    padding: 3px;
+    border-top: 0;
+    overflow: visible;
+    overscroll-behavior: auto;
+    scrollbar-width: auto;
+    -webkit-overflow-scrolling: auto;
+    mask-image: none;
+    -webkit-mask-image: none;
+    border-radius: 999px;
+    background: var(--ax-glass-d);
+    border: 1px solid var(--ax-glass-border);
+    -webkit-backdrop-filter: var(--ax-glass-pill-filter);
+    backdrop-filter: var(--ax-glass-pill-filter);
+    box-shadow: var(--ax-glass-pill-shadow);
+    flex: none;
+    min-width: 0;
+  }
+  html[data-theme='light'] .main-nav {
+    background: var(--ax-glass-l);
+    border-color: var(--ax-glass-border-l);
+  }
+
+  .nav-link {
+    /* 中和 mobile.css 全局 a { min-height: 44px }：视觉段高 30px，触点由 ::before 撑到 44px */
+    min-height: 0;
+    height: 30px;
+    padding: 0 11px;
+    gap: 0;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: var(--paper-ink-2);
+    transition: color var(--ax-press-dur) var(--ax-ease-standard),
+      background-color var(--ax-press-dur) var(--ax-ease-standard),
+      scale var(--ax-press-dur) var(--ax-ease-spring);
+  }
+  /* 触点 44px：上下各外扩 7px（30 + 14 = 44），左右各 2px */
+  .nav-link::before { top: -7px; bottom: -7px; left: -2px; right: -2px; }
+  .nav-link svg { display: none; }
+  /* 独立 scale 属性，配合 mobile.css 排除名单，不与全局 a:active transform 叠成双重缩小 */
+  .nav-link:active { transform: none; scale: var(--ax-press-scale); }
+  .nav-link-active,
+  .nav-link-active:hover {
+    color: #ffffff;
+    background: #016a71;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 3px rgba(1, 106, 113, 0.3);
+  }
+  .nav-link-active::after { display: none; }
 
   .header-logo { gap: 0.375rem; }
   .logo-mark { width: 30px; height: 30px; border-radius: 10px; }
 }
 
-/* 超窄屏（≤400px，含 iPhone SE（375））：两侧再各收 4px。
-   三枚圆形按钮是拇指目标，尺寸不跟着缩——现在空出的宽度足够放下它们
-   （375px 下：内距 24 + 品牌 ~91 + 三枚 114 + 两个 8px 间距 = ~245px） */
-@media (max-width: 400px) {
-  .header-container { padding: 0 0.75rem; gap: 0.5rem; }
+/* ≤560px：品牌收成纯图标（保留彩虹标），给分段切换与右栏留出充裕呼吸感，
+   390/360/480 下全程单行零挤压 */
+@media (max-width: 560px) {
+  .logo-text { display: none; }
+  .logo-mark { width: 28px; height: 28px; border-radius: 9px; }
 }
 
-/* ≤420px（iPhone 竖屏）：顶栏只留「品牌 · 能量 · 头像」三件事。
-   外观切换按钮带 .wide-only，在窄屏隐藏 */
+/* 超窄屏（≤400px，含 iPhone SE（375））：两侧再各收 4px；圆形按钮保持桌面口径不缩水 */
+@media (max-width: 400px) {
+  .header-container { padding: 0 0.75rem; gap: 0.5rem; }
+  .user-section { gap: 0.5rem; }
+}
+
+/* 极窄屏（≤350px，含 320px）：分段文字再收一点内距，保证整条顶栏仍单行不换行 */
+@media (max-width: 350px) {
+  .header-container { gap: 0.375rem; }
+  .nav-link { padding: 0 9px; }
+  /* 「前往流媒体」收成圆形图标钮（保留彩虹三角与玻璃环，读屏仍读 aria-label），
+     省出 ~80px 让 320px 下依然从容 */
+  .user-section :deep(.utb-pill) {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .user-section :deep(.utb-pill span) { display: none; }
+}
+
+/* ≤420px（iPhone 竖屏）：顶栏外观切换按钮带 .wide-only，在窄屏隐藏 */
 @media (max-width: 420px) {
   .wide-only { display: none; }
   .narrow-only { display: block; }
-  .logo-text { font-size: 0.9375rem; letter-spacing: 0.02em; }
   .logo-mark { width: 26px; height: 26px; }
 }
 </style>

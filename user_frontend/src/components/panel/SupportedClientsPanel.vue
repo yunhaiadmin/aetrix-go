@@ -124,7 +124,7 @@
  * SupportedClientsPanel —— 支持的客户端 + 配置步骤（共享面板，2026-12-31）
  *
  * 单一数据源：src/data/supportedClients.ts；两处挂载：
- * - 「服务器」接入页 src/views/panel/ServerView.vue（#supported-clients / #client-setup）
+ * - 「客户端」页 src/views/panel/ServerView.vue（#supported-clients / #client-setup）
  * - 「新人指南」 src/views/game/NewbieGuideView.vue（同一组件、同一锚点）
  * 「Emby 线路」弹窗（ServerLinesSheet）里的「支持的客户端」「配置教程」也跳到这里。
  *

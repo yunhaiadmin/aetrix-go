@@ -13,7 +13,6 @@ import { defineAsyncComponentWithChunkRecovery } from '@/utils/chunkRecovery'
 import Toast from '@/components/Toast.vue'
 import { useToast } from '@/composables/useToast'
 import { useUserStore } from '@/stores/user'
-import { usePanelStore } from '@/stores/panel'
 import { refreshEmbyBaseUrl, getEmbyAccessState, useEmbyAccessEpoch } from '@/api/emby'
 // 导航方向（2026-12-29 App 质感线 1）：push=forward / popstate=back / 冷启动=none，
 // 由 router/index.ts 在导航落定前写好，这里只读来做方向转场
@@ -23,7 +22,7 @@ import { useNavDirection } from '@/router'
 import { retryPendingNavigation, useRoutePending } from '@/utils/routePending'
 
 /* ===== 全局壳按需异步（首屏轻量化）=====
-   AppHeader / AxTopBar / PanelTabbar / AxAccountDock / TgBindModal 此前随入口
+   AppHeader / AxTopBar / AxAccountDock / TgBindModal 此前随入口
    同步打包：落地页 '/'、片库 /library*、播放页 /play* 这些路由一个全局壳都不渲染，
    却要先下载全部壳代码（AppHeader 993 行、TgBindModal 673 行连带 Modal 427 行…）、
    全局样式和它们依赖的接口模块。改为 defineAsyncComponent 后，只有 v-if 真正命中的
@@ -58,38 +57,19 @@ const AxTopBar = defineAsyncComponentWithChunkRecovery(
   () => import('@/components/ax/AxTopBar.vue'),
   { loadingComponent: TopBarSlot, delay: 0 },
 )
-const PanelTabbar = defineAsyncComponentWithChunkRecovery(() => import('@/components/panel/PanelTabbar.vue'))
 const AxAccountDock = defineAsyncComponentWithChunkRecovery(() => import('@/components/ax/AxAccountDock.vue'))
 const TgBindModal = defineAsyncComponentWithChunkRecovery(() => import('@/components/TgBindModal.vue'))
 
 const { messages, remove, warning } = useToast()
 const userStore = useUserStore()
-const panelStore = usePanelStore()
-
-/* 账号切换（含退出变 null）时清空面板缓存：新账号不许看到上一个账号的面板数据。
-   watch 默认非 immediate，挂载时不触发；id 未变时回调内再跳过一次，双保险。 */
-watch(
-  () => userStore.user?.id ?? null,
-  (id, prevId) => {
-    if (id === prevId) return
-    panelStore.reset()
-    // 切号后按路由重载，避免面板卡空态
-    if (route.path.startsWith('/server')) {
-      void panelStore.loadServer(true)
-    }
-    // 旧发现页（loadHome 的今日/包裹/脉搏/信件面）已删除，不再预载。
-  },
-)
 const route = useRoute()
 
 /**
  * 全局导航壳：同一份导航定义（src/config/navigation.ts），两种断点形态：
  *
  *   ≥769px  顶栏：品牌 + 主导航（≥900px 横排、769~900px 顶栏第二行滑动选项卡）
- *   ≤768px  底部坞（PanelTabbar，纸色）：拇指区常驻 Tab 栏是移动端的肌肉记忆，
- *           条目与顶栏完全同源、不增不减；桌面 ≥769px 由 CSS 隐藏。
- *
- * 页面底部留白用 --au-dock-space 跟着坞的高度走：≥769px 为 0，≤768px 给坞让位。
+ *   ≤768px  顶栏（AppHeader 内嵌轻量分段切换）：客户端 / 我的两项同源同高亮，
+ *           2026-12-31 用户拍板砍掉底部悬浮坞（PanelTabbar），整屏零遮挡。
  */
 const showChrome = computed(
   // 登录页、ax 营销面（官网/定价，自带悬浮胶囊导航）与 404 页为独立全幅版式，
@@ -106,16 +86,16 @@ const showChrome = computed(
  * ax 换皮批 2：办事面（/game/* 与 /shop）走 AxAccountLayout 左栏框架，
  * 全局顶栏在这些路由下不再渲染（导航由左栏承担）。
  *
- * ax 订阅/用户中心单（2026-11-13）：手机底部坞按路由区域分两套——
- * 用户中心区域渲染玻璃双页签 AxAccountDock（概览/我的），不再渲染
- * PanelTabbar；片库区域（批 3 的 isStreamArea）渲染它自己的双玻璃块，
+ * ax 订阅/用户中心单（2026-11-13）：手机底部坞按路由区域分套——
+ * 用户中心区域渲染玻璃双页签 AxAccountDock（概览/我的）；片库区域
+ * （批 3 的 isStreamArea）渲染它自己的双玻璃块 StreamBottomNav，
  * 两区域路径不重叠、条件互斥，不会并存。订阅页自身有吸底结算条占底，
- * 双页签在该页隐藏（isSubscribePage）。
- * 变基对齐批 3 后，PanelTabbar 的条件应为 showChrome && !isAccountArea && !isStreamArea。
+ * 双页签在该页隐藏（isSubscribePage）。（2026-12-31：面板侧 PanelTabbar
+ * 已移除，客户端 / 我的切换收进 AppHeader 手机端顶栏。）
  */
 /* 钱包页路径是顶层 /wallet（易支付 return_url 落点，路径不能挪），但
-   形态属账号区：视图自带 AxAccountLayout，若按非账号区再叠全局顶栏与
-   PanelTabbar 就是三层壳（2026-11-15 用户真机亲指），故一并算账号区。 */
+   形态属账号区：视图自带 AxAccountLayout，若按非账号区再叠全局顶栏就是
+   三层壳（2026-11-15 用户真机亲指），故一并算账号区。 */
 const isAccountArea = computed(
   () => route.path.startsWith('/game') || route.path === '/wallet' || route.path === '/user/events',
 )
@@ -123,8 +103,8 @@ const isSubscribePage = computed(() => route.name === 'game-account-subscribe')
 
 /**
  * ax 换皮批 3：片库面（/library*、/search、/media/*、/person/*、/favorites）自带
- * 双胶囊顶栏与手机液态玻璃底部导航（StreamShell），全局顶栏与
- * PanelTabbar 在这些路由下都不再渲染，避免双导航并存。
+ * 双胶囊顶栏与手机液态玻璃底部导航（StreamShell），全局顶栏在
+ * 这些路由下都不再渲染，避免双导航并存。
  * 变基 2026-11-13：/play 也计入片库面（播放页隐藏全局顶栏/底坞，
  * 与 #85 web-player 全屏覆盖一致）。
  */
@@ -187,12 +167,6 @@ const accountBarBackTo = computed(() =>
         ? '/game/account/menu'
         : '',
 )
-
-/**
- * 底部坞改走 App.vue 全局常驻（PanelTabbar，≤768px 唯一一套）：
- * 各视图不再自带 <PanelTabbar/>，非 v4 路由（/tg-bind 等）也认同一套，
- * 桌面 ≥769px 由 CSS 隐藏（DESIGN.md v1.1：桌面导航只留顶栏）。
- */
 
 /**
  * 常驻缓存视图（个人中心 PersonalCenterView 等）常驻缓存：切 tab 不再销毁重建，
@@ -370,7 +344,6 @@ watch(
         </KeepAlive>
       </Transition>
     </RouterView>
-    <PanelTabbar v-if="showChrome && !isAccountArea && !isStreamArea" />
     <AxAccountDock v-if="showChrome && isAccountArea && !isSubscribePage" />
     <Toast :messages="messages" @remove="remove" />
     <!-- 弱网导航等待反馈（utils/routePending）：挂起 >150ms 才出顶部 3px 细条，

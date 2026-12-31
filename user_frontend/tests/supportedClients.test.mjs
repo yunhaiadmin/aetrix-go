@@ -178,8 +178,14 @@ check('W3 面板外链新开页并带 noopener noreferrer',
 check('W4 面板保留毛玻璃质感', panelText.includes('backdrop-filter'))
 
 const serverView = read('src/views/panel/ServerView.vue')
-check('W5 接入页挂载共享面板', serverView.includes('<SupportedClientsPanel'))
-check('W6 接入页接口落定后补滚锚点', serverView.includes('scrollToHash') && serverView.includes('scrollIntoView'))
+check('W5 客户端页挂载共享面板', serverView.includes('<SupportedClientsPanel'))
+const serverViewCode = serverView.replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+check('W6 客户端页已瘦身：不再请求 /api/panel/server、不再渲染旧运维模块',
+  !serverViewCode.includes('/api/panel/server') && !serverViewCode.includes('loadServer') &&
+  !serverViewCode.includes('usePanelStore') && !serverViewCode.includes('服务器状态') &&
+  !serverViewCode.includes('入库趋势') && !serverViewCode.includes('radar_tasks'))
+check('W6b 客户端页页头为「客户端」+ 副标题且保留 sv-title（移动字号契约）',
+  serverView.includes('<h1 class="sv-title">客户端</h1>') && /class="sv-sub"/.test(serverView))
 
 const guide = read('src/views/game/NewbieGuideView.vue')
 check('W7 新人指南挂载共享面板', guide.includes('<SupportedClientsPanel'))
