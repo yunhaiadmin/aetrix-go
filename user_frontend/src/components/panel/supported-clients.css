@@ -1,0 +1,96 @@
+/* 支持的客户端面板本地主题令牌（--sc-*）
+   定义在这里供设计令牌契约核查（契约只认被引入的 .css），
+   由 SupportedClientsPanel.vue 引入；组件 scoped 样式只引用不定义。
+   双态口径与 ServerView / AxAccountLayout 一致：
+   缺省为深色（html 无 data-theme），html[data-theme='light'] 时换浅色。
+   浅 / 深都保留半透玻璃面 + 内高光，配合 backdrop-filter 呈现苹果风毛玻璃。 */
+
+.sc-panel {
+  --sc-text: #ffffff;
+  --sc-text-2: rgba(255, 255, 255, 0.66);
+  --sc-text-3: rgba(255, 255, 255, 0.46);
+  --sc-divider: rgba(255, 255, 255, 0.1);
+  --sc-card-bg: rgba(255, 255, 255, 0.075);
+  --sc-card-border: rgba(255, 255, 255, 0.14);
+  --sc-card-hi: rgba(255, 255, 255, 0.2);
+  --sc-card-shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.65);
+  --sc-panel-glow-1: rgba(120, 140, 255, 0.2);
+  --sc-panel-glow-2: rgba(80, 220, 190, 0.13);
+  --sc-panel-bg: rgba(255, 255, 255, 0.035);
+  --sc-panel-border: rgba(255, 255, 255, 0.1);
+  --sc-tab-bg: rgba(255, 255, 255, 0.06);
+  --sc-tab-border: rgba(255, 255, 255, 0.1);
+  --sc-tab-text: rgba(255, 255, 255, 0.7);
+  --sc-tab-on-bg: rgba(255, 255, 255, 0.92);
+  --sc-tab-on-text: #111111;
+  --sc-chip-bg: rgba(255, 255, 255, 0.09);
+  --sc-chip-text: rgba(255, 255, 255, 0.72);
+  --sc-badge-free-bg: rgba(52, 199, 89, 0.18);
+  --sc-badge-free-text: #7ee2a0;
+  --sc-badge-paid-bg: rgba(255, 196, 84, 0.16);
+  --sc-badge-paid-text: #ffd58a;
+  --sc-badge-cross-bg: rgba(130, 150, 255, 0.2);
+  --sc-badge-cross-text: #c3ccff;
+  --sc-link-bg: rgba(255, 255, 255, 0.1);
+  --sc-link-border: rgba(255, 255, 255, 0.18);
+  --sc-link-text: #ffffff;
+  --sc-link-bg-hover: rgba(255, 255, 255, 0.17);
+  --sc-link-primary-bg: rgba(255, 255, 255, 0.92);
+  --sc-link-primary-text: #111111;
+  --sc-link-primary-bg-hover: #ffffff;
+  --sc-note-bg: rgba(255, 196, 84, 0.12);
+  --sc-note-border: rgba(255, 196, 84, 0.26);
+  --sc-note-text: #ffd58a;
+  --sc-glyph-bg-1: rgba(255, 255, 255, 0.16);
+  --sc-glyph-bg-2: rgba(255, 255, 255, 0.05);
+  --sc-row-bg: rgba(255, 255, 255, 0.045);
+  --sc-code-bg: rgba(255, 255, 255, 0.1);
+  --sc-code-text: #ffffff;
+  --sc-step-no-bg: rgba(255, 255, 255, 0.12);
+  --sc-focus: #8fa8ff;
+}
+
+html[data-theme='light'] .sc-panel {
+  --sc-text: #111111;
+  --sc-text-2: #55575c;
+  --sc-text-3: #7b7f87;
+  --sc-divider: rgba(17, 17, 17, 0.1);
+  --sc-card-bg: rgba(255, 255, 255, 0.7);
+  --sc-card-border: rgba(255, 255, 255, 0.88);
+  --sc-card-hi: rgba(255, 255, 255, 0.95);
+  --sc-card-shadow: 0 12px 30px -18px rgba(40, 44, 80, 0.28);
+  --sc-panel-glow-1: rgba(160, 170, 255, 0.34);
+  --sc-panel-glow-2: rgba(150, 235, 210, 0.3);
+  --sc-panel-bg: rgba(255, 255, 255, 0.5);
+  --sc-panel-border: rgba(255, 255, 255, 0.8);
+  --sc-tab-bg: rgba(255, 255, 255, 0.62);
+  --sc-tab-border: rgba(17, 17, 17, 0.08);
+  --sc-tab-text: #55575c;
+  --sc-tab-on-bg: #111111;
+  --sc-tab-on-text: #ffffff;
+  --sc-chip-bg: rgba(17, 17, 17, 0.06);
+  --sc-chip-text: #55575c;
+  --sc-badge-free-bg: rgba(22, 163, 74, 0.12);
+  --sc-badge-free-text: #15803d;
+  --sc-badge-paid-bg: rgba(180, 120, 20, 0.12);
+  --sc-badge-paid-text: #a16207;
+  --sc-badge-cross-bg: rgba(70, 90, 220, 0.1);
+  --sc-badge-cross-text: #3b4fb8;
+  --sc-link-bg: #ffffff;
+  --sc-link-border: rgba(17, 17, 17, 0.12);
+  --sc-link-text: #111111;
+  --sc-link-bg-hover: #f3f4f6;
+  --sc-link-primary-bg: #111111;
+  --sc-link-primary-text: #ffffff;
+  --sc-link-primary-bg-hover: #1f1f22;
+  --sc-note-bg: rgba(180, 120, 20, 0.1);
+  --sc-note-border: rgba(180, 120, 20, 0.22);
+  --sc-note-text: #8a5a06;
+  --sc-glyph-bg-1: rgba(17, 17, 17, 0.1);
+  --sc-glyph-bg-2: rgba(17, 17, 17, 0.03);
+  --sc-row-bg: rgba(255, 255, 255, 0.72);
+  --sc-code-bg: rgba(17, 17, 17, 0.06);
+  --sc-code-text: #111111;
+  --sc-step-no-bg: rgba(17, 17, 17, 0.08);
+  --sc-focus: #2563eb;
+}

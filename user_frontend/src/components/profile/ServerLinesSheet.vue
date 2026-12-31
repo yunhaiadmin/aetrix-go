@@ -14,7 +14,9 @@
  * 过滤。没下发线路的服用它的 base_url 补一条主线路；realms
  * 为空时回退顶层 base_url。够格看到几条渲染几条：只有一条就只
  * 显示一条，不假造备用线路。主/副徽标按后端下发的 is_primary。
- * 客户端区只指站内已有去处（安装应用页含客户端下载与分步教程），
+ * 客户端区只指站内已有去处（2026-12-31 起「支持的客户端」「配置教程」
+ * 分别锚到「服务器」接入页的 #supported-clients / #client-setup，与新人
+ * 指南共用 SupportedClientsPanel；「配置教程」不再跳安装应用页），
  * 不编造外链；底部提示带线路测速链接（现有测速页）。
  *
  * 文案对齐（2026-11-18，差异清单 G-21/22/23/27/28）：标题、说明
@@ -294,14 +296,22 @@ onBeforeUnmount(() => {
 
         <p class="sls-group">客户端</p>
         <div class="sls-links">
-          <RouterLink class="sls-link" to="/game/install" @click="emit('close')">
+          <RouterLink
+            class="sls-link"
+            :to="{ path: '/server', hash: '#supported-clients' }"
+            @click="emit('close')"
+          >
             <span class="sls-link__main">
               <span class="sls-link__name">支持的客户端</span>
               <span class="sls-link__sub">各平台可用的第三方客户端</span>
             </span>
             <ArrowUpRight :size="18" class="sls-link__chev" aria-hidden="true" />
           </RouterLink>
-          <RouterLink class="sls-link" to="/game/install" @click="emit('close')">
+          <RouterLink
+            class="sls-link"
+            :to="{ path: '/server', hash: '#client-setup' }"
+            @click="emit('close')"
+          >
             <span class="sls-link__main">
               <span class="sls-link__name">配置教程</span>
               <span class="sls-link__sub">添加服务器与登录步骤</span>

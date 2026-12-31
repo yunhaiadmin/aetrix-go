@@ -34,7 +34,7 @@
           <p class="tp-notice__title">设备与客户端</p>
           <p class="tp-notice__body">
             老旧电视或盒子解码性能不足时可能卡顿、偏色，请先确认设备支持。
-            <RouterLink class="tp-notice__link" to="/game/install" @click="close">支持的客户端</RouterLink>
+            <RouterLink class="tp-notice__link" :to="{ path: '/server', hash: '#supported-clients' }" @click="close">支持的客户端</RouterLink>
           </p>
         </section>
       </div>

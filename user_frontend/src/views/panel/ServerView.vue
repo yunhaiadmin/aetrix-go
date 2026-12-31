@@ -149,28 +149,55 @@
           </div>
         </section>
       </template>
+
+      <!-- 支持的客户端 + 配置步骤（2026-12-31）：共享面板，静态内容，
+           不依赖 /server 接口，放在错误收起区之外也能直达锚点。 -->
+      <SupportedClientsPanel class="sv-clients" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, nextTick, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { Activity, HeartPulse, LibraryBig, ListTodo, Tag } from 'lucide-vue-next'
 import { usePanelStore } from '@/stores/panel'
 import BrandMark from '@/components/BrandMark.vue'
 import AxRingLoader from '@/components/ax/AxRingLoader.vue'
+import SupportedClientsPanel from '@/components/panel/SupportedClientsPanel.vue'
 import type { ServerData } from '@/composables/usePanelApi'
 import './server-view.css'
 
 const panel = usePanelStore()
 const { server } = storeToRefs(panel)
+const route = useRoute()
 
 const data = computed(() => (server.value.data || null) as ServerData | null)
 
+/* 跨页锚点（/server#supported-clients、/server#client-setup）：路由器的
+   scrollBehavior 会滚一次；这里在接口加载落定后再补滚一次——上方
+   状态/任务区从「加载中」换成真实卡片后高度会变，避免锚点漂掉。 */
+function scrollToHash() {
+  const hash = route.hash
+  if (!hash) return
+  const el = document.getElementById(decodeURIComponent(hash.slice(1)))
+  if (!el) return
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+}
+
 onMounted(() => {
   void panel.loadServer()
+  void nextTick(scrollToHash)
 })
+
+watch(
+  () => [route.hash, server.value.loading] as const,
+  ([, loading]) => {
+    if (!loading) void nextTick(scrollToHash)
+  },
+)
 
 function retryServer() {
   void panel.loadServer(true)
@@ -277,6 +304,10 @@ const growthFoot = computed(() => {
   color: var(--sv-text);
   font-family: var(--ax-font-sans);
   -webkit-font-smoothing: antialiased;
+}
+.sv-clients {
+  display: block;
+  margin-top: 34px;
 }
 .sv-inner {
   max-width: 760px;
