@@ -1758,17 +1758,18 @@ function applyRouteSub(): void {
         (s) => s.Type === 'Subtitle' && s.IsTextSubtitleStream && s.DeliveryUrl && s.Index === idx,
       ),
     )
-    if (ok) {
-      primarySub.value = idx
-      return
-    }
+    if (ok) primarySub.value = idx
   }
   const dft = item.value?.MediaSources?.[0]?.DefaultSubtitleStreamIndex
   if (dft != null && primarySub.value === null) primarySub.value = dft
   // loadItem 异步回来时可能已在播（remux/原生都已起播）：预选轨刚定下来，
   // 必须补装 cue，否则「已选字幕却不显示」（2026-12-30 真机：sub=2 预选、
-  // remux 起播后全程无字幕请求，手动换轨才触发装载）。
-  if (primarySub.value !== null && !softActive.value) void loadSubtitleCues()
+  // remux 起播后全程无字幕请求，手动换轨才触发装载）。有效 sub 分支
+  // 不许提前 return 绕过补装载（#551 只补了默认轨分支，sub 预选分支
+  // 仍漏，靠 playSource 预取兜底才没在常规时序暴露）。
+  if ((primarySub.value !== null || secondarySub.value !== null) && !softActive.value) {
+    void loadSubtitleCues()
+  }
 }
 
 // ---------- 起播 ----------

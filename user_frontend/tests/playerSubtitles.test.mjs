@@ -299,6 +299,8 @@ console.log(`\nplayerSubtitles: ${passed} passed`)
   check('contract: playSource prefetches cues (remux path)', playSource.includes('void loadSubtitleCues()'), true)
   const applyRouteSub = view.slice(view.indexOf('function applyRouteSub'), view.indexOf('// ---------- 起播'))
   check('contract: applyRouteSub reloads cues', applyRouteSub.includes('void loadSubtitleCues()'), true)
+  // 有效 sub 分支不许提前 return 绕过补装载（#551 只补了默认轨分支）
+  check('contract: applyRouteSub valid-sub no early return', /if \(ok\) \{\s*primarySub\.value = idx\s*return/.test(applyRouteSub), false)
 }
 
 console.log(`\nplayerSubtitles: ${passed} passed (incl. slow/contract)`)

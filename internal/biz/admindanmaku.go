@@ -721,7 +721,13 @@ func (s *Server) hUserDanmakuList(w http.ResponseWriter, r *http.Request, params
 	if info := s.danmuItemByGUIDOrID(ctx, params["item_guid"]); info != nil {
 		external, pending := s.fetchExternalDanmakuState(ctx, info)
 		externalPending = pending
-		for _, c := range danmusrc.Window(external, start, end) {
+		// 外部条目按剩余预算（limit 减站内条数）均匀抽样，不许
+		// 合并后头截断：热门条目 180 秒窗内外部弹幕 1600–2400
+		// 条，limit 500 头截断只剩每窗前 32–69 秒有弹幕、其余
+		// 静默（2026-12-31 实测《今天好好吃》S01E01，用户报
+		// 网页播放没弹幕）。站内条目不抽样、优先保留。
+		budget := limit - len(items)
+		for _, c := range danmusrc.SampleEvenly(danmusrc.Window(external, start, end), budget) {
 			out := newPyObj()
 			out.Set("id", externalDanmakuID(c))
 			out.Set("position_seconds", pyNumOfFloat(c.Position))
