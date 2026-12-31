@@ -1,4 +1,8 @@
 # aetrix-go 独立 CI：只管本仓的 Go 代码，与 cedar-stack 的五项必需检查无关。
+# 路径过滤放在 job 内（不是 on.pull_request.paths）：build-test 可能是分支保护的
+# required status check，若在触发器层过滤，纯前端 PR 会永远 pending 卡死合并。
+# 这里改为先检测变更文件，只有全部落在纯前端/文档目录才跳过 Go 构建与测试，
+# 并让 job 正常以 success 结束；任何不确定情况都 fail-safe 完整运行。
 name: go-ci
 
 on:
@@ -19,7 +23,92 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 只取当前提交；检测步骤按需单独 fetch base/head 提交来算 diff。
+          fetch-depth: 1
+      # ── 智能路径过滤（fail-safe）────────────────────────────────────────
+      # 已核查仓库：go:embed 只嵌 internal/** 自身；user_frontend/、
+      # admin_frontend/、docs/、**/*.md 都不参与 Go 编译、embed 或单测
+      # （internal/proto 读取 user_frontend/public/favicon.ico 只是可选运行时
+      # 回落，缺失时用内嵌 logo，不影响构建与测试）。
+      # 仅当**全部**变更文件都落在 user_frontend/**、admin_frontend/**、
+      # docs/**、**/*.md 时跳过耗时步骤（job 仍 success）；出现任一其他路径
+      # （.go、go.mod/sum、internal/**、cmd/**、deploy/**、docker/**、
+      # scripts/**、assets/**、VERSION、.github/workflows/** 等），或事件
+      # 不是 push/pull_request、SHA 缺失/全零、fetch 或 diff 失败、变更列表
+      # 为空，一律照常完整运行。
+      - name: Detect Go-affecting changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          set -uo pipefail
+          skip=false
+          reason=""
+          full() { skip=false; reason="$1"; }
+
+          base=""; head=""
+          case "${EVENT_NAME:-}" in
+            pull_request) base="${PR_BASE:-}"; head="${PR_HEAD:-}" ;;
+            push)         base="${PUSH_BEFORE:-}"; head="${PUSH_AFTER:-}" ;;
+            *)            full "事件 ${EVENT_NAME:-unknown} 不启用路径过滤，照常完整运行" ;;
+          esac
+
+          zero="0000000000000000000000000000000000000000"
+          if [ -z "$reason" ]; then
+            if [ -z "$base" ] || [ -z "$head" ] || [ "$base" = "$zero" ] || [ "$head" = "$zero" ]; then
+              full "base/head SHA 缺失或为全零（首次推送等），照常完整运行"
+            else
+              fetch_err=""
+              if ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$head" >/dev/null 2>&1 || fetch_err="head $head"
+              fi
+              if [ -z "$fetch_err" ] && ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$base" >/dev/null 2>&1 || fetch_err="base $base"
+              fi
+              if [ -n "$fetch_err" ]; then
+                full "拉取 ${fetch_err} 失败，无法判定变更文件，照常完整运行"
+              else
+                tmp="$(mktemp)"
+                if ! git diff --name-only --no-renames -z "$base" "$head" >"$tmp" 2>/dev/null; then
+                  full "git diff ${base:0:12}..${head:0:12} 失败，无法判定变更文件，照常完整运行"
+                else
+                  count=0; unsafe=""
+                  while IFS= read -r -d '' f; do
+                    count=$((count + 1))
+                    case "$f" in
+                      user_frontend/*|admin_frontend/*|docs/*|*.md) ;;
+                      *) unsafe="${unsafe:+$unsafe, }$f" ;;
+                    esac
+                  done <"$tmp"
+                  rm -f "$tmp"
+                  if [ "$count" -eq 0 ]; then
+                    full "变更文件列表为空，无法确认，照常完整运行"
+                  elif [ -n "$unsafe" ]; then
+                    full "涉及 Go/CI 或其他路径（如 ${unsafe:0:160}），照常完整运行"
+                  else
+                    skip=true
+                    reason="仅前端/文档变更（${count} 个文件，全部落在 user_frontend/ admin_frontend/ docs/ *.md），与 Go 构建/测试无关，跳过"
+                  fi
+                fi
+              fi
+            fi
+          fi
+
+          reason="$(printf '%s' "$reason" | tr '\r\n' '  ')"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          if [ "$skip" = "true" ]; then
+            echo "### ⏭️ 跳过 build-test：${reason}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### ▶️ 完整运行 build-test：${reason}" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/setup-go@v5
+        if: steps.changes.outputs.skip != 'true'
         with:
           go-version: "1.27"
       # Go 链接临时文件默认走 /tmp；自托管机 muse 的 /tmp 是 4G tmpfs，曾满盘导致
@@ -28,10 +117,13 @@ jobs:
       # RUNNER_TEMP 环境变量（即 _work/_temp，/data 下磁盘-backed），
       # 经 $GITHUB_ENV 作用于后续全部步骤。
       - name: Use runner temp for Go builds
+        if: steps.changes.outputs.skip != 'true'
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Build
+        if: steps.changes.outputs.skip != 'true'
         run: go build ./...
       - name: Vet
+        if: steps.changes.outputs.skip != 'true'
         run: go vet ./...
       # 真 Postgres 16（仓库 DB 回归走 MB_TEST_DATABASE_URL 门控）。
       # 本 job 跑在自托管 runner 上，GitHub 的 services: 容器不支持自托管，
@@ -43,6 +135,7 @@ jobs:
       # 容器死即释放；size 只是上限、按实际写入占内存（构建机 7.6G，
       # 逐包独立库累计约 1.5G，给 2g 余量）。收尾步再带 -v 双保险。
       - name: Start Postgres 16
+        if: steps.changes.outputs.skip != 'true'
         id: pg
         run: |
           set -euo pipefail
@@ -69,6 +162,7 @@ jobs:
           test -n "$PORT"
           echo "port=$PORT" >> "$GITHUB_OUTPUT"
       - name: Test
+        if: steps.changes.outputs.skip != 'true'
         env:
           AETRIX_TG_FONT_DIR: ${{ github.workspace }}/assets/fonts
           TZ: UTC
@@ -92,5 +186,5 @@ jobs:
               go test "$pkg"
           done
       - name: Stop Postgres 16
-        if: always()
+        if: always() && steps.changes.outputs.skip != 'true'
         run: docker rm -fv "aetrix-ci-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >/dev/null 2>&1 || true
