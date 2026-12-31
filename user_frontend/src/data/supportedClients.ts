@@ -1,9 +1,9 @@
 /**
  * 支持的客户端 · 单一数据源（2026-12-31）
  *
- * 用户端「客户端」页（src/views/panel/ServerView.vue）与「新人指南」
- * （src/views/game/NewbieGuideView.vue）共用同一份推荐清单，界面统一由
- * src/components/panel/SupportedClientsPanel.vue 渲染。
+ * 用户端「新人指南」（src/views/game/NewbieGuideView.vue）是唯一展示处，
+ * 界面统一由 src/components/panel/SupportedClientsPanel.vue 渲染；
+ * 原「客户端」独立页 /server 已删除（旧地址重定向到 /game/guide）。
  *
  * 纪律：
  * - 13 款客户端、分类、免费/付费、平台、特点与官方入口只在这里维护；

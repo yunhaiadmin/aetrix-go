@@ -1,7 +1,7 @@
 /* 支持的客户端面板本地主题令牌（--sc-*）
    定义在这里供设计令牌契约核查（契约只认被引入的 .css），
    由 SupportedClientsPanel.vue 引入；组件 scoped 样式只引用不定义。
-   双态口径与 ServerView / AxAccountLayout 一致：
+   双态口径与 AxAccountLayout / 新人指南一致：
    缺省为深色（html 无 data-theme），html[data-theme='light'] 时换浅色。
    浅 / 深都保留半透玻璃面 + 内高光，配合 backdrop-filter 呈现苹果风毛玻璃。 */
 

@@ -7,7 +7,7 @@
 //   - 平台页签筛选正确：跨平台客户端在 Apple / Android / TV 页签都能看到、绝不漏项；
 //   - 「Emby 线路」弹窗的「支持的客户端」「配置教程」精准锚到 #supported-clients / #client-setup。
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -169,7 +169,7 @@ check('S10 提示覆盖账号密码/订阅、443 与斜杠、线路测速',
   CLIENT_SETUP_TIPS[0].includes('订阅') && CLIENT_SETUP_TIPS[1].includes('443') &&
   CLIENT_SETUP_TIPS[1].includes('斜杠') && CLIENT_SETUP_TIPS[2].includes('线路测速'))
 
-/* ---------- 组件与两处挂载 + 弹窗入口接线 ---------- */
+/* ---------- 组件与唯一挂载处（新人指南）+ /server 重定向 + 弹窗入口接线 ---------- */
 check('W1 面板组件从单一数据源取数', panelText.includes("@/data/supportedClients"))
 check('W2 面板含 #supported-clients 与 #client-setup 两个锚点',
   panelText.includes('id="supported-clients"') && panelText.includes('id="client-setup"'))
@@ -177,15 +177,13 @@ check('W3 面板外链新开页并带 noopener noreferrer',
   panelText.includes('target="_blank"') && panelText.includes('rel="noopener noreferrer"'))
 check('W4 面板保留毛玻璃质感', panelText.includes('backdrop-filter'))
 
-const serverView = read('src/views/panel/ServerView.vue')
-check('W5 客户端页挂载共享面板', serverView.includes('<SupportedClientsPanel'))
-const serverViewCode = serverView.replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-check('W6 客户端页已瘦身：不再请求 /api/panel/server、不再渲染旧运维模块',
-  !serverViewCode.includes('/api/panel/server') && !serverViewCode.includes('loadServer') &&
-  !serverViewCode.includes('usePanelStore') && !serverViewCode.includes('服务器状态') &&
-  !serverViewCode.includes('入库趋势') && !serverViewCode.includes('radar_tasks'))
-check('W6b 客户端页页头为「客户端」+ 副标题且保留 sv-title（移动字号契约）',
-  serverView.includes('<h1 class="sv-title">客户端</h1>') && /class="sv-sub"/.test(serverView))
+const routerText = read('src/router/index.ts')
+check('W5 原独立客户端页 ServerView.vue / server-view.css 已删除（全仓零引用后清死代码）',
+  !existsSync(join(ROOT, 'src/views/panel/ServerView.vue')) &&
+  !existsSync(join(ROOT, 'src/views/panel/server-view.css')))
+check('W5b 路由里不再导入 ServerView 组件', !routerText.includes('ServerView'))
+check('W6 旧地址 /server 平滑重定向到 /game/guide 并透传 hash / query',
+  /path:\s*'\/server',\s*redirect:\s*\(to[\s\S]{0,160}?path:\s*'\/game\/guide',\s*hash:\s*to\.hash,\s*query:\s*to\.query/.test(routerText))
 
 const guide = read('src/views/game/NewbieGuideView.vue')
 check('W7 新人指南挂载共享面板', guide.includes('<SupportedClientsPanel'))
@@ -193,14 +191,26 @@ check('W8 新人指南不再推荐旧的 Rex 名单', !guide.includes('推荐播
 check('W9 新人指南保留封禁名单说明', guide.includes('Filmly') && guide.includes('Reflix') && guide.includes('ai-player'))
 
 const sheet = read('src/components/profile/ServerLinesSheet.vue')
-check('W10 弹窗「支持的客户端」锚到 /server#supported-clients',
-  sheet.includes("path: '/server', hash: '#supported-clients'"))
-check('W11 弹窗「配置教程」锚到 /server#client-setup',
-  sheet.includes("path: '/server', hash: '#client-setup'"))
+check('W10 弹窗「支持的客户端」锚到新人指南 /game/guide#supported-clients',
+  sheet.includes("path: '/game/guide', hash: '#supported-clients'"))
+check('W11 弹窗「配置教程」锚到新人指南 /game/guide#client-setup',
+  sheet.includes("path: '/game/guide', hash: '#client-setup'"))
 check('W12 弹窗客户端区不再指向 /game/install', !sheet.includes('to="/game/install"'))
 
 const topup = read('src/components/profile/TopupSheet.vue')
-check('W13 充值提示里的「支持的客户端」同样指向新锚点',
-  topup.includes("path: '/server', hash: '#supported-clients'"))
+check('W13 充值提示里的「支持的客户端」同样指向新人指南锚点',
+  topup.includes("path: '/game/guide', hash: '#supported-clients'"))
+
+const navText = read('src/config/navigation.ts')
+check('W14 主导航「客户端」改指新人指南 /game/guide#supported-clients',
+  /\{\s*name:\s*'客户端',\s*path:\s*'\/game\/guide#supported-clients'/.test(navText) &&
+  !navText.includes("path: '/server'"))
+
+// 全站入口统一改指新人指南：除 router 的旧地址重定向记录外，src 下不再有任何
+// 代码/模板把用户指向 /server（含 #锚点）。
+const srcFiles = ['src/components/profile/ServerLinesSheet.vue', 'src/components/profile/TopupSheet.vue',
+  'src/config/navigation.ts', 'src/views/game/NewbieGuideView.vue', 'src/components/panel/SupportedClientsPanel.vue']
+check('W15 入口文件不再出现 path: /server 或 /server# 链接',
+  srcFiles.every((f) => !/['"]\/server(#|['"])/.test(read(f))))
 
 console.log(`\n全部 ${passed} 项通过`)

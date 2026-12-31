@@ -77,7 +77,6 @@ MOBILE_OVERRIDES = {
     ".fv-h1": "28px",
     ".lb-h1": "28px",
     ".cc-h1": "28px",
-    ".sv-title": "28px",
     ".sv-h1": "28px",
     ".sr-page .sr-title": "28px",
     ".privacy-title": "28px",
@@ -166,7 +165,7 @@ def main() -> int:
         for f in failures:
             print("  -", f)
         return 1
-    print("✅ 移动端字号阶梯契约检查通过（桌面阶梯原值未动 · 移动阶梯 8 令牌 · 收紧层 27+1 条 · admin 关键帧无 blur）")
+    print("✅ 移动端字号阶梯契约检查通过（桌面阶梯原值未动 · 移动阶梯 8 令牌 · 收紧层 26+1 条 · admin 关键帧无 blur）")
     return 0
 
 

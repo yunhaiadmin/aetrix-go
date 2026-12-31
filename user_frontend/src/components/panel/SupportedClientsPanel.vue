@@ -123,9 +123,9 @@
 /**
  * SupportedClientsPanel —— 支持的客户端 + 配置步骤（共享面板，2026-12-31）
  *
- * 单一数据源：src/data/supportedClients.ts；两处挂载：
- * - 「客户端」页 src/views/panel/ServerView.vue（#supported-clients / #client-setup）
- * - 「新人指南」 src/views/game/NewbieGuideView.vue（同一组件、同一锚点）
+ * 单一数据源：src/data/supportedClients.ts；唯一挂载点：
+ * - 「新人指南」 src/views/game/NewbieGuideView.vue（#supported-clients / #client-setup）
+ * 原独立「客户端」页 /server 已于 2026-12-31 删除（旧地址重定向到 /game/guide）。
  * 「Emby 线路」弹窗（ServerLinesSheet）里的「支持的客户端」「配置教程」也跳到这里。
  *
  * 样式：苹果风毛玻璃（半透底 + backdrop-filter + 内高光），深浅色跟随

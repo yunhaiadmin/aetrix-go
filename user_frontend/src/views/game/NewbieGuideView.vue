@@ -100,7 +100,8 @@ onMounted(async () => {
         </ol>
       </section>
 
-      <!-- 支持的客户端 + 配置步骤（2026-12-31）：与接入页共用同一面板与数据源 -->
+      <!-- 支持的客户端 + 配置步骤（2026-12-31）：全站唯一展示处，供「Emby 线路」
+           弹窗与充值须知里的 #supported-clients / #client-setup 跨页锚点直达 -->
       <SupportedClientsPanel class="guide-clients" />
 
       <section class="guide-card">
