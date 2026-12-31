@@ -8,7 +8,8 @@
 //   3. 全局 a:active / button:active 必须排除禁缩放海报卡（2026-12-04 口径：
 //      按压无缩放无亮度变化）与自带独立 scale 按压反馈的底栏页签，防双重缩小。
 //   4. 不许再给 input/select/textarea:focus 挂 scale(0.99) 晃动。
-//   5. v4-tabbar 页签要有柔和按压态（ax 按压令牌），指示点要有淡入/缩放过渡。
+//   5. 手机顶栏轻量分段切换（AppHeader .main-nav .nav-link）要有柔和按压态
+//      （独立 scale 属性 + ax 按压令牌）；旧 v4 底栏已按用户拍板移除，不许复活。
 //   6. AxTopBar 返回链接要有克制的 :active 反馈。
 //   7. StreamPosterCard / StreamGuessRow 只补 -webkit-touch-callout: none，
 //      严禁出现 :active 缩放/禁选字（user-select: none）。
@@ -56,10 +57,10 @@ check('M8 不再有 input/select/textarea:focus 规则',
   !/(?:input|select|textarea):focus\s*[,{]/.test(mobile))
 
 const aActiveLines = mobile.split('\n').filter((l) => /(^|[\s,])a:active/.test(l))
-check('M9 所有全局 a:active 规则都收窄为排除禁缩放卡片与底栏页签',
+check('M9 所有全局 a:active 规则都收窄为排除禁缩放卡片与顶栏导航（含手机分段切换）',
   aActiveLines.length >= 3 && aActiveLines.every((l) =>
     /:not\(:where\((?:[^)]*)\)\)/.test(l) &&
-    /\.sp-card/.test(l) && /\.sg__card/.test(l) && /\.sbn-tab/.test(l) && /\.v4-tabbar a/.test(l)))
+    /\.sp-card/.test(l) && /\.sg__card/.test(l) && /\.sbn-tab/.test(l) && /\.main-nav \.nav-link/.test(l)))
 check('M10 排除名单还覆盖其余禁缩放海报卡（.sl-ccard / .md-cast__person / .fv-link）',
   aActiveLines.every((l) => /\.sl-ccard/.test(l) && /\.md-cast__person/.test(l) && /\.fv-link/.test(l)))
 const btnActiveLines = mobile.split('\n').filter((l) => /(^|[\s,])button:active/.test(l) && !/:disabled/.test(l))
@@ -73,22 +74,21 @@ check('M12 按压规则改用 ax 按压令牌（不再沿用 neo 缩放令牌）
   /var\(--ax-ease-spring\)/.test(mobile) &&
   !/--neo-scale-press/.test(mobile))
 
-/* ---------- 5. v4-paper.css：底栏页签按压态 + 指示点过渡 ---------- */
+/* ---------- 5. 旧 v4 底栏已移除；手机顶栏分段切换承接按压反馈 ---------- */
 const paper = stripCssComments(read('../src/styles/v4-paper.css'))
-const tabLink = ruleBodies(paper, '\\.v4-tabbar a').find((b) => /flex:\s*1/.test(b)) || ''
-const tabActive = ruleBodies(paper, '\\.v4-tabbar a:active').join('\n')
-const tabDotBase = ruleBodies(paper, '\\.v4-tabbar a::after').join('\n')
-const tabDotOn = ruleBodies(paper, '\\.v4-tabbar a\\.on::after').join('\n')
-check('P1 .v4-tabbar a 有柔和按压过渡（ax 按压令牌）',
-  /transition:\s*scale\s+var\(--ax-press-dur\)\s+var\(--ax-ease-spring\)/.test(tabLink))
-check('P2 .v4-tabbar a:active 用独立 scale 属性 + --ax-press-scale',
-  /scale:\s*var\(--ax-press-scale\)/.test(tabActive) && !/transform\s*:/.test(tabActive))
-check('P3 .v4-tabbar a::after 指示点有淡入/缩放过渡（ax 令牌）',
-  /opacity:\s*0\b/.test(tabDotBase) && /transform:\s*scale\(/.test(tabDotBase) &&
-  /transition:[\s\S]*opacity\s+var\(--ax-press-dur\)/.test(tabDotBase) &&
-  /transition:[\s\S]*transform\s+var\(--ax-press-dur\)\s+var\(--ax-ease-spring\)/.test(tabDotBase))
-check('P4 .v4-tabbar a.on::after 激活态完全淡入放大',
-  /opacity:\s*1\b/.test(tabDotOn) && /transform:\s*scale\(1\)/.test(tabDotOn))
+const appSrc = read('../src/App.vue')
+check('P1 旧 v4-tabbar 底栏样式与挂载已随 PanelTabbar 彻底移除',
+  !/\.v4-tabbar\b/.test(paper) && !/PanelTabbar\.vue/.test(appSrc) && !/<PanelTabbar/.test(appSrc))
+const headerCss = stripCssComments(read('../src/components/AppHeader.vue'))
+const headerMobile = headerCss.slice(headerCss.indexOf('@media (max-width: 768px)'))
+const navLinkRule = headerMobile.match(/\.nav-link\s*\{([^}]*)\}/)?.[1] || ''
+const navLinkActive = headerMobile.match(/\.nav-link:active\s*\{([^}]*)\}/)?.[1] || ''
+check('P2 手机顶栏分段 .nav-link 有柔和按压过渡（ax 按压令牌）',
+  /transition:[\s\S]*scale\s+var\(--ax-press-dur\)\s+var\(--ax-ease-spring\)/.test(navLinkRule))
+check('P3 手机顶栏分段 .nav-link:active 用独立 scale 属性 + --ax-press-scale，不叠 transform',
+  /scale:\s*var\(--ax-press-scale\)/.test(navLinkActive) && /transform:\s*none/.test(navLinkActive))
+check('P4 分段保持毛玻璃 + 深浅色适配', /\.main-nav\s*\{[^}]*backdrop-filter:\s*var\(--ax-glass-pill-filter\)/.test(headerMobile) &&
+  /html\[data-theme='light'\]\s+\.main-nav\s*\{[^}]*background:\s*var\(--ax-glass-l\)/.test(headerMobile))
 
 /* ---------- 6. AxTopBar 返回链接按压反馈 ---------- */
 const topbar = stripCssComments(read('../src/components/ax/AxTopBar.vue'))

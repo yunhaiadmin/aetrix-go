@@ -1,7 +1,7 @@
 /**
  * 支持的客户端 · 单一数据源（2026-12-31）
  *
- * 用户端「服务器」接入页（src/views/panel/ServerView.vue）与「新人指南」
+ * 用户端「客户端」页（src/views/panel/ServerView.vue）与「新人指南」
  * （src/views/game/NewbieGuideView.vue）共用同一份推荐清单，界面统一由
  * src/components/panel/SupportedClientsPanel.vue 渲染。
  *

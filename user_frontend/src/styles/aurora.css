@@ -151,8 +151,8 @@
   --au-dur-normal: 240ms;
   --au-dur-slow: 400ms;
 
-  /* 页面底部安全留白：≤768px 底部导航坞（AppDock，约 58px + 安全区）悬在内容之上，
-     全站页面靠这个变量让出高度，不需要各自写一份媒体查询 */
+  /* 页面底部安全留白：2026-12-31 面板底栏移除后归零（账号区 AxAccountDock 与片库
+     StreamBottomNav 各自在视图内留位）；保留令牌定义供存量 .page 规则引用。 */
   --au-dock-space: 0px;
 
   /* ==================== 主题语义层（v2.42.2，双主题） ====================
@@ -200,13 +200,6 @@
   /* 原 design-tokens.css 里仍有引用的几项（其余别名与上面重复或无人使用，文件已删） */
   --font-size-small: 13px;   /* 暗房影院：正文下限 13px */
   --z-tooltip: var(--neo-z-toast);
-}
-
-@media (--au-bp-md) {
-  :root {
-    /* 坞本体约 62px（图标 26 + 标签 + 上下内距）+ iOS 底部安全区 */
-    --au-dock-space: calc(62px + env(safe-area-inset-bottom));
-  }
 }
 
 /* ==================== 基础 ==================== */
@@ -446,8 +439,8 @@ html[data-theme='light'] .au-btn-primary {
 }
 
 .au-page {
-  /* 底部留白带 --au-dock-space：≤768px 底部导航坞悬在内容之上，整页让位 */
-  padding: 1.5rem 1.25rem calc(4rem + var(--au-dock-space));
+  /* 面板底栏已移除（2026-12-31）：底部只留舒适的基础留白，不再叠底栏高度 */
+  padding: 1.5rem 1.25rem 4rem;
 }
 
 .container {
@@ -460,12 +453,12 @@ html[data-theme='light'] .au-btn-primary {
 }
 
 @media (--au-bp-sm) {
-  .au-page { padding: 1.125rem 1rem calc(5rem + var(--au-dock-space)); }
+  .au-page { padding: 1.125rem 1rem calc(24px + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* ==================== 页面根容器（home-refactor §5） ====================
-   .page 只做一件事：统一消费 --au-dock-space，让内容永不压住底部导航坞。
-   页面级的底部留白基数仍由各自的 .main / .au-page 负责，这里只加坞的高度；
+   .page 只做一件事：统一消费 --au-dock-space（2026-12-31 底栏移除后为 0）。
+   页面级的底部留白基数仍由各自的 .main / .au-page 负责；
    组件禁止各自加 padding-bottom 魔数。--neo-safe-bottom 是野路线，已冻结。 */
 .page {
   padding-bottom: var(--au-dock-space);

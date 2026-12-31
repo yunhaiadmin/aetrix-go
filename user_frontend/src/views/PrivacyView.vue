@@ -142,7 +142,7 @@ onMounted(async () => {
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: 64px 16px calc(48px + var(--au-dock-space));
+  padding: 64px 16px 48px;
   background: var(--ax-d-bg);
   color: var(--ax-d-text);
   font-family: var(--ax-font-sans);
@@ -241,7 +241,7 @@ html[data-theme='light'] .privacy-list li::marker {
 
 @media (max-width: 640px) {
   .privacy-page {
-    padding: 24px 12px calc(32px + var(--au-dock-space));
+    padding: 24px 12px calc(24px + env(safe-area-inset-bottom, 0px));
   }
 
   .privacy-inner {

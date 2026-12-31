@@ -136,7 +136,7 @@ const router = createRouter({
       component: () => import('@/views/RootView.vue'),
       meta: { title: '欢迎' },
     },
-    // v4 面板：服务器（需要登录，panel 接口全部要鉴权）
+    // v4 面板：客户端（需要登录；2026-12-31 由「服务器」瘦身并更名，路径 /server 不变）
     // 收藏家页（/collector）已于 2026-11-15 随馆灵功能整页删除（用户亲点）。
     ...(panelV4
       ? [
@@ -214,7 +214,7 @@ const router = createRouter({
             path: '/server',
             name: 'server',
             component: () => import('@/views/panel/ServerView.vue'),
-            meta: { title: '服务器', requiresAuth: true },
+            meta: { title: '客户端', requiresAuth: true },
           },
           // v4 游戏化第一批：营地设施（需要登录）
           // 求片反馈（2026-11-13 合并页）：许愿池＋求救信号合并为一页，

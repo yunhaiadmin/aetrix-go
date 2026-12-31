@@ -15,7 +15,7 @@
  * 为空时回退顶层 base_url。够格看到几条渲染几条：只有一条就只
  * 显示一条，不假造备用线路。主/副徽标按后端下发的 is_primary。
  * 客户端区只指站内已有去处（2026-12-31 起「支持的客户端」「配置教程」
- * 分别锚到「服务器」接入页的 #supported-clients / #client-setup，与新人
+ * 分别锚到「客户端」页的 #supported-clients / #client-setup，与新人
  * 指南共用 SupportedClientsPanel；「配置教程」不再跳安装应用页），
  * 不编造外链；底部提示带线路测速链接（现有测速页）。
  *

@@ -25,52 +25,8 @@ function unwrap<T>(res: unknown): T {
   return r as T
 }
 
-/** 服务器页：连接状态 / 任务 / 媒体库 / 入库趋势 */
-export interface ServerVitals {
-  status?: string
-  level?: string
-  backlog?: number
-  version?: string
-  [k: string]: unknown
-}
-
-export interface EcoItem {
-  library_id: number
-  name: string
-  count: number
-  [k: string]: unknown
-}
-
-export interface RadarTask {
-  key: string
-  name: string
-  active: boolean
-  [k: string]: unknown
-}
-
-export interface GrowthDay {
-  date: string
-  weekday: string
-  count: number
-  [k: string]: unknown
-}
-
-export interface ServerData {
-  vitals?: ServerVitals
-  eco?: EcoItem[]
-  radar_tasks?: RadarTask[]
-  growth?: GrowthDay[]
-  is_admin?: boolean
-  [k: string]: unknown
-}
-
 async function get<T>(url: string): Promise<T> {
   const res = await api.get(url)
-  return unwrap<T>(res)
-}
-
-async function post<T>(url: string, body?: unknown): Promise<T> {
-  const res = await api.post(url, body)
   return unwrap<T>(res)
 }
 
@@ -85,8 +41,6 @@ export const panelApi = {
   /** 通知偏好：更新一类（其余类别不传即不变） */
   notifyPrefsSet: (patch: Partial<{ seek: boolean; expiry: boolean }>) =>
     put<{ seek: boolean; expiry: boolean }>('/api/panel/notify-prefs', patch),
-  /** 服务器状态 */
-  server: () => get<ServerData>('/api/panel/server'),
 }
 
 /**
