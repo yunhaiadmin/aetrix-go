@@ -140,7 +140,7 @@
               :to="{ name: 'media-detail', params: { id: recentItem.id } }"
             >
               <span class="ov-recent__thumb">
-                <img v-if="recentImage" :src="recentImage" alt="" loading="lazy" />
+                <img v-if="recentImage" :src="recentImage" alt="" loading="lazy" decoding="async" />
               </span>
               <span class="ov-recent__main">
                 <span class="ov-recent__name">{{ recentTitle }}</span>
@@ -207,7 +207,7 @@
         <p class="ov-quota__big">{{ trafficRemainGb }}<span class="ov-quota__unit">GB</span></p>
         <p class="ov-quota__remain">剩余 {{ trafficRemainPct }}%</p>
         <div class="ov-bar" role="img" :aria-label="`本月流量剩余 ${trafficRemainPct}%`">
-          <div class="ov-bar__fill" :style="{ width: `${trafficRemainPct}%` }"></div>
+          <div class="ov-bar__fill" :style="{ transform: `scaleX(${trafficRemainPct / 100})` }"></div>
         </div>
         <div class="ov-quota__meta">
           <span>已用 {{ trafficUsedText }} / {{ trafficQuotaText }} GB</span>
@@ -992,11 +992,14 @@ onActivated(() => {
   background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
 }
+/* 流畅度（2027-01-01）：同 PlayStatusBar，scaleX 合成层动画替代 width 布局动画 */
 .ov-bar__fill {
+  width: 100%;
   height: 100%;
   border-radius: 999px;
   background: #ffffff;
-  transition: width 0.4s ease;
+  transform-origin: left center;
+  transition: transform 0.4s ease;
 }
 .ov-quota__meta {
   display: flex;

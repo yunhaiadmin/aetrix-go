@@ -238,6 +238,8 @@ function onBgError() {
         class="sh-bg"
         :style="bgDragStyle"
         draggable="false"
+        decoding="async"
+        fetchpriority="high"
         @load="prefetchNextBackdrop"
         @error="onBgError"
       />

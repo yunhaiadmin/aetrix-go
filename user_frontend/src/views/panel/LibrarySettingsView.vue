@@ -523,13 +523,14 @@ function rowStyle(section: LibrarySettingsSection, idx: number) {
   border-radius: 50%;
   background: var(--ax-s-strip-num-bg);
   box-shadow: var(--ax-shadow-seg);
-  transition: left var(--ax-dur-ui) var(--ax-ease-standard);
+  /* 流畅度（2027-01-01）：旋钮走 transform 合成层动画，不再逐帧改 left 触发布局 */
+  transition: transform var(--ax-dur-ui) var(--ax-ease-standard);
 }
 .ls-switch.is-on::before {
   background: var(--ax-s-text);
 }
 .ls-switch.is-on::after {
-  left: 22px;
+  transform: translateX(16px);
 }
 /* 保存中不再置灰开关：连续操作走串行队列，界面保持可点 */
 

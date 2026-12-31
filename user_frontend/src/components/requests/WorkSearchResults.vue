@@ -13,7 +13,7 @@
     <div v-if="status === 'done' && candidates.length > 0" class="wsr-box">
       <div v-for="c in candidates" :key="c.tmdb_id" class="wsr-row">
         <div class="wsr-row__main">
-          <img v-if="c.poster_url" :src="imageAuthUrl(c.poster_url, 120)" :alt="c.name" class="wsr-poster" />
+          <img v-if="c.poster_url" :src="imageAuthUrl(c.poster_url, 120)" :alt="c.name" class="wsr-poster" loading="lazy" decoding="async" />
           <span v-else class="wsr-poster wsr-poster--ph" aria-hidden="true">{{ c.name.slice(0, 1) }}</span>
           <div class="wsr-info">
             <div class="wsr-title-line">

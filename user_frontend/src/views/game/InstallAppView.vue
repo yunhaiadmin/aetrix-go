@@ -16,7 +16,7 @@
     <main class="ia-body">
       <!-- 身份行：应用图标＋应用名＋当前设备/浏览器（UA 真识别，识别不了回通用口径） -->
       <section class="ia-identity" aria-label="当前设备">
-        <img class="ia-app-icon" :src="appIcon" :alt="`${appName} 图标`" width="76" height="76" />
+        <img class="ia-app-icon" :src="appIcon" :alt="`${appName} 图标`" width="76" height="76" decoding="async" />
         <div class="ia-identity__text">
           <p class="ia-app-name">{{ appName }}</p>
           <p class="ia-current">当前：{{ device.deviceLabel }} · {{ device.browserLabel }}</p>

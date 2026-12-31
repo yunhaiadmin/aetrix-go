@@ -410,7 +410,7 @@ onMounted(() => {
     <!-- 页头行（原站形态）：左品牌字标，右外观＋菜单一颗玻璃胶囊 -->
     <header class="auth-top">
       <div class="auth-top__brand">
-        <img v-if="branding.logo_url" class="auth-top__logo" :src="branding.logo_url" :alt="branding.site_name" />
+        <img v-if="branding.logo_url" class="auth-top__logo" :src="branding.logo_url" :alt="branding.site_name" decoding="async" />
         <span v-else class="auth-top__mark"><BrandMark /></span>
         <span class="auth-top__word">
           <span class="auth-top__name">{{ branding.site_name }}</span>

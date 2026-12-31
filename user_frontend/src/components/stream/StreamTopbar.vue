@@ -230,7 +230,7 @@ onBeforeUnmount(() => {
               @click="closeSearch"
             >
               <span class="st-panel__thumb">
-                <img v-if="thumb(item) && !brokenThumbs.has(item.Id)" :src="thumb(item)" alt="" loading="lazy" @error="onThumbError(item.Id)" />
+                <img v-if="thumb(item) && !brokenThumbs.has(item.Id)" :src="thumb(item)" alt="" loading="lazy" decoding="async" @error="onThumbError(item.Id)" />
                 <Clapperboard v-else :size="16" aria-hidden="true" />
               </span>
               <span class="st-panel__body">

@@ -11,7 +11,7 @@
         <button type="button" class="rsm-x" aria-label="关闭" @click="onClose">✕</button>
 
         <div class="rsm-work">
-          <img v-if="work.poster_url" :src="imageAuthUrl(work.poster_url, 160)" :alt="work.name" class="rsm-work__poster" />
+          <img v-if="work.poster_url" :src="imageAuthUrl(work.poster_url, 160)" :alt="work.name" class="rsm-work__poster" decoding="async" />
           <span v-else class="rsm-work__ph" aria-hidden="true">{{ work.name.slice(0, 1) }}</span>
           <div class="rsm-work__info">
             <b>{{ work.name }}</b>

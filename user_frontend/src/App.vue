@@ -422,6 +422,9 @@ watch(
   transition:
     opacity var(--ax-dur-base) var(--ax-ease-standard),
     translate var(--ax-dur-base) var(--ax-ease-standard);
+  /* 流畅度（2027-01-01）：转场类只在转场期存在，will-change 随类挂卸，
+     整页 opacity/translate 走合成层，不逐帧重绘页面内容 */
+  will-change: opacity, translate;
   /* 转场期间关闭浏览器的滚动锚定（Chrome overflow-anchor）：push 置顶 /
      返回恢复后新页异步内容插入时，不会被「锚」着把滚动位置拽下去
      （2026-12-29 无头 Chromium 实测：开着锚定时置顶后会被拽回页面底部） */
@@ -445,6 +448,7 @@ watch(
 .page-leave-active {
   /* 离场 0.12s（与 router/index.ts 的 PAGE_LEAVE_MS 同步） */
   transition: opacity 0.12s var(--ax-ease-standard);
+  will-change: opacity;
 }
 .page-leave-to {
   opacity: 0;

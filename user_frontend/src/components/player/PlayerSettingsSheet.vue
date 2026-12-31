@@ -355,13 +355,14 @@ button.wp-row:hover {
   border-radius: 50%;
   background: #fff;
   box-shadow: var(--ax-shadow-knob);
-  transition: left 0.2s ease;
+  /* 流畅度（2027-01-01）：旋钮走 transform 合成层动画，不再逐帧改 left 触发布局 */
+  transition: transform 0.2s ease;
 }
 .wp-switch.is-on::before {
   background: rgba(255, 255, 255, 0.92);
 }
 .wp-switch.is-on::after {
-  left: 26px;
+  transform: translateX(20px);
   background: #111;
 }
 .wp-row-main {

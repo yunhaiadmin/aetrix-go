@@ -46,7 +46,7 @@
              详情页移除记录同一口径；剧集时对象是本次起播的那一集 -->
         <div class="psp-hero-wrap">
           <div class="psp-hero">
-            <img v-if="heroImg" :src="heroImg" alt="" class="psp-hero__img" />
+            <img v-if="heroImg" :src="heroImg" alt="" class="psp-hero__img" decoding="async" />
             <div class="psp-hero__fade" aria-hidden="true"></div>
             <div class="psp-hero__meta">
               <span class="psp-hero__label">{{ heroLabel }}</span>

@@ -33,7 +33,7 @@ function onPosterError(id: string) {
         @click="emit('select')"
       >
         <span class="sg__poster">
-          <img v-if="g.image && !brokenPosters.has(g.id)" :src="g.image" alt="" loading="lazy" @error="onPosterError(g.id)" />
+          <img v-if="g.image && !brokenPosters.has(g.id)" :src="g.image" alt="" loading="lazy" decoding="async" @error="onPosterError(g.id)" />
           <Clapperboard v-else :size="20" aria-hidden="true" />
         </span>
         <span class="sg__name">{{ g.title }}</span>

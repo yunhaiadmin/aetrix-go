@@ -210,7 +210,7 @@
               :class="{ 'rf-mrow--new': justAddedKey === row.source + ':' + row.id }"
             >
               <button class="rf-mrow__head" :aria-expanded="row.source === 'ticket' ? expandedKey === row.source + ':' + row.id : undefined" @click="onMineRowClick(row)">
-                <img v-if="row.posterUrl" :src="imageAuthUrl(row.posterUrl, 120)" :alt="row.title" class="rf-mrow__poster" loading="lazy" />
+                <img v-if="row.posterUrl" :src="imageAuthUrl(row.posterUrl, 120)" :alt="row.title" class="rf-mrow__poster" loading="lazy" decoding="async" />
                 <span v-else class="rf-mrow__poster rf-mrow__poster--ph" aria-hidden="true">{{ row.title.slice(0, 1) }}</span>
                 <span class="rf-mrow__main">
                   <span class="rf-mrow__titlerow">
@@ -298,6 +298,7 @@
                 :src="imageAuthUrl(g.poster_url, 120)"
                 :alt="g.movie_name"
                 loading="lazy"
+                decoding="async"
               />
               <span v-else class="rf-mrow__poster rf-mrow__poster--ph" aria-hidden="true">{{ (g.movie_name || '片').slice(0, 1) }}</span>
               <span class="rf-mrow__main">

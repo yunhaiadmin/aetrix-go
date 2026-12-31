@@ -24,7 +24,7 @@
         class="psb-track"
         aria-hidden="true"
       >
-        <div class="psb-fill" :style="{ width: `${view.pct}%` }"></div>
+        <div class="psb-fill" :style="{ transform: `scaleX(${view.pct / 100})` }"></div>
       </div>
     </div>
   </div>
@@ -222,11 +222,15 @@ onBeforeUnmount(() => {
   background: var(--paper-card-2, #f0ebe3);
   overflow: hidden;
 }
+/* 流畅度（2027-01-01）：填充走 transform scaleX 合成层动画，不再逐帧改 width 触发布局；
+   满宽 + 左原点，视觉与原 width% 逐像素一致（轨道 overflow:hidden 裁圆角不变） */
 .psb-fill {
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: var(--paper-primary, #016a71);
-  transition: width 0.6s ease;
+  transform-origin: left center;
+  transition: transform 0.6s ease;
 }
 @keyframes psb-pulse {
   0%,

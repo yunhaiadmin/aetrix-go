@@ -61,6 +61,7 @@ const themeLabel = computed(() => {
     </RouterLink>
     <div class="ax-topbar__brand">
       <img
+        decoding="async"
         v-if="branding.logo_url"
         class="ax-topbar__logo"
         :src="branding.logo_url"
