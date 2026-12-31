@@ -11,13 +11,19 @@
  * 轻缩放＋海报框影深（数值走 ax 动效手册）；图片加载完成淡入，
  * 不再整块硬切出现。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Clapperboard } from 'lucide-vue-next'
 import { blurHashDataUrl } from '@/utils/blurhash'
 import { sameImageUrl } from '@/utils/imageUrl'
 import { detailPreviewIdOf, rememberDetailPreview } from '@/utils/detailPreview'
 import { useInView } from '@/composables/useInView'
+import PaperCrumpleSheet from '@/components/stream/PaperCrumpleOverlay.vue'
+import {
+  CRUMPLE_CLICK_SUPPRESS_MS,
+  createPaperCrumpleController,
+  prefersReducedMotion,
+} from '@/composables/usePaperCrumple'
 
 const props = withDefaults(
   defineProps<{
@@ -102,6 +108,122 @@ function onCardClick() {
   })
 }
 
+/* ---------- 长按揉纸彩蛋（2026-12-31，Paper Crumple） ----------
+ * 按住 250ms 才激活（图片未加载成功 / 无有效 src / prefers-reduced-motion 均不触发）；
+ * 覆盖层按需挂载：平时列表 180+ 张海报零额外 DOM 折面节点，只在激活后才渲染
+ * PaperCrumpleSheet（复用已加载好的真实图片地址 currentSrc，不额外拉图）。
+ * 全部手势判定在纯逻辑状态机 usePaperCrumple 里：Pointer Events 只监听/记录，
+ * 不写 touchmove preventDefault —— 横滑 / 纵滚保持原生丝滑。
+ * 只有真的激活过揉纸、松手时那一次 click 才被 window 捕获阶段拦下，短按跳转原样。 */
+const crumpleFrame = reactive<{ progress: number; opacity: number }>({ progress: 0, opacity: 1 })
+const crumpleVisible = ref(false)
+/** 激活瞬间锁定真实渲染图地址（已加载的 currentSrc），覆盖层直接复用 */
+const crumpleSrc = ref('')
+
+function onCrumpleChange(s: { phase: string; progress: number; visible: boolean }) {
+  crumpleFrame.progress = s.progress
+  crumpleFrame.opacity = 1
+  if (s.visible) {
+    if (!crumpleVisible.value) {
+      crumpleSrc.value = imgEl.value?.currentSrc || props.image || ''
+      crumpleVisible.value = true
+    }
+  } else if (crumpleVisible.value) {
+    crumpleVisible.value = false
+  }
+  if (s.phase === 'idle') scheduleGestureDetach()
+  else attachGestureWindow()
+}
+
+const crumple = createPaperCrumpleController({
+  canTrigger: () => loaded.value && !broken.value && !!props.image,
+  reducedMotion: prefersReducedMotion,
+  onChange: onCrumpleChange,
+})
+
+let gestureWindowBound = false
+let gestureDetachTimer = 0
+
+function onWinPointerMove(e: PointerEvent) {
+  crumple.pointerMove({ pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY })
+}
+function onWinPointerUp(e: PointerEvent) {
+  crumple.pointerUp({ pointerId: e.pointerId })
+}
+function onWinPointerCancel(e: PointerEvent) {
+  crumple.pointerCancel({ pointerId: e.pointerId })
+}
+function onWinBlur() {
+  crumple.cancel()
+}
+/** 捕获阶段拦下「揉纸激活后松手」的那一次 click：先于 RouterLink 的处理器 preventDefault，防误跳详情 */
+function onWinClickCapture(e: MouseEvent) {
+  if (crumple.consumeClickSuppression()) {
+    e.preventDefault()
+    e.stopPropagation()
+    e.stopImmediatePropagation()
+  }
+}
+
+function attachGestureWindow() {
+  if (gestureWindowBound || typeof window === 'undefined') return
+  gestureWindowBound = true
+  if (gestureDetachTimer) {
+    window.clearTimeout(gestureDetachTimer)
+    gestureDetachTimer = 0
+  }
+  window.addEventListener('pointermove', onWinPointerMove, { passive: true })
+  window.addEventListener('pointerup', onWinPointerUp, { passive: true })
+  window.addEventListener('pointercancel', onWinPointerCancel, { passive: true })
+  window.addEventListener('blur', onWinBlur)
+  window.addEventListener('click', onWinClickCapture, true)
+}
+
+function detachGestureWindow() {
+  if (!gestureWindowBound || typeof window === 'undefined') return
+  gestureWindowBound = false
+  if (gestureDetachTimer) {
+    window.clearTimeout(gestureDetachTimer)
+    gestureDetachTimer = 0
+  }
+  window.removeEventListener('pointermove', onWinPointerMove)
+  window.removeEventListener('pointerup', onWinPointerUp)
+  window.removeEventListener('pointercancel', onWinPointerCancel)
+  window.removeEventListener('blur', onWinBlur)
+  window.removeEventListener('click', onWinClickCapture, true)
+}
+
+/** 展开结束回到 idle 后再多挂一小会儿：保证紧随 pointerup 的那次 click 还能被拦到 */
+function scheduleGestureDetach() {
+  if (!gestureWindowBound || typeof window === 'undefined') return
+  if (gestureDetachTimer) window.clearTimeout(gestureDetachTimer)
+  gestureDetachTimer = window.setTimeout(() => {
+    gestureDetachTimer = 0
+    if (!crumple.isBusy()) detachGestureWindow()
+  }, CRUMPLE_CLICK_SUPPRESS_MS + 80)
+}
+
+function onCardPointerDown(e: PointerEvent) {
+  crumple.pointerDown({
+    pointerId: e.pointerId,
+    clientX: e.clientX,
+    clientY: e.clientY,
+    button: e.button,
+    isPrimary: e.isPrimary,
+  })
+  if (crumple.isBusy()) attachGestureWindow()
+}
+
+/** 揉纸等待/激活期间拦住长按菜单（桌面右键不受影响：只认主键左键） */
+function onCardContextMenu(e: MouseEvent) {
+  if (crumple.isBusy()) e.preventDefault()
+}
+
+onBeforeUnmount(() => {
+  crumple.dispose()
+  detachGestureWindow()
+})
+
 watch(
   () => props.image,
   (next, prev) => {
@@ -116,16 +238,25 @@ watch(
 </script>
 
 <template>
-  <RouterLink class="sp-card" :class="`sp-card--${size}`" :to="to" @click="onCardClick">
+  <RouterLink
+    class="sp-card"
+    :class="`sp-card--${size}`"
+    :to="to"
+    @click="onCardClick"
+    @pointerdown="onCardPointerDown"
+    @contextmenu="onCardContextMenu"
+  >
     <span ref="posterEl" class="sp-poster">
       <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" />
       <!-- 真按需加载：inView 才挂 src；可见的前几张直接 eager 赋 src 优先抢带宽；
            load → decode() 完成后再淡入（线 C） -->
-      <img v-if="image && inView && !broken" ref="imgEl" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="eager" decoding="async" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="onImgLoad" @error="onImgError" />
+      <img v-if="image && inView && !broken" ref="imgEl" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="eager" decoding="async" draggable="false" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="onImgLoad" @error="onImgError" />
       <Clapperboard v-else-if="!image || broken" :size="30" :stroke-width="1.5" class="sp-fallback" aria-hidden="true" />
       <!-- 今日上线角标（补遗12）：白字裸贴海报、无底色 pill，水平居中，
            字底距海报底边 8.7；仅移动端行卡显示（.sp-badge 桌面端 display:none） -->
       <span v-if="isNew" class="sp-badge">今日上线</span>
+      <!-- 长按揉纸彩蛋（按需挂载）：只在 250ms 激活 / 展开期间渲染折面覆盖层，平时零 DOM -->
+      <PaperCrumpleSheet v-if="crumpleVisible" :src="crumpleSrc" :frame="crumpleFrame" />
     </span>
     <span class="sp-title" :title="title">{{ title }}</span>
     <span class="sp-meta">
@@ -179,6 +310,9 @@ watch(
   overflow: hidden;
   background: var(--ax-s-card-soft);
   transition: box-shadow var(--ax-dur-base) var(--ax-ease-standard);
+  /* 长按揉纸彩蛋：长按海报不弹系统保存菜单（touch-callout 已在 .sp-card 上，这里再兜一层；
+     不写 user-select: none —— 2026-12-29 口径：海报卡保留选字，只有覆盖层自己禁选） */
+  -webkit-touch-callout: none;
 }
 /* BlurHash 占位：铺满海报框，真图淡入后由 loaded 切换撤下 */
 .sp-blur {
