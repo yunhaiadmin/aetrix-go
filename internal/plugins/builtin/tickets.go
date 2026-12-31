@@ -446,8 +446,11 @@ func (m *ticketsModule) hUserReply(ctx context.Context, req *plugins.Request) (i
 			map[string]any{"ticket_id": ticketID, "user_id": userID, "actor": "user"}, nil)
 
 		// 通知管理员；通知成功后刷新一次时间戳（原口径怪癖，保留）。
+		// 工单号进标题（通知首行）：管理员引用回复只解析首行
+		// 已知表头（tgbot quoteReplyTarget），正文用户名/标题/
+		// 内容都是用户可控文本、不许当目标来源。
 		if _, err := m.ctx.Core.Notify.Staff(ctx,
-			"💬 工单有新回复",
+			fmt.Sprintf("💬 工单有新回复 · 工单 #%d", ticketID),
 			fmt.Sprintf("%s 在「%s」中回复：%s", username, title, truncRunes(content, 60)),
 			"ticket", &ticketID); err != nil {
 			slogWarn("工单回复通知发送失败", err)

@@ -111,12 +111,25 @@ func (b *Bot) handleAdminReplyCallback(ctx context.Context, cq map[string]any) {
 		markup([]map[string]any{cbBtn("取消回复", "adminreply:cancel")}), nil, nil)
 }
 
+// 引用回复只认通知首行的已知表头（整行锚定）：通知正文里的
+// 用户名/昵称/问题描述全是用户可控文本，旧口径全文正则搜
+// 「工单 #(\d+)」会被昵称或描述里的伪造工单号劫持，管理员
+// 引用回复误投他人工单（2026-12-31 客服自检 P2）。表头由
+// 服务端拼、目标 ID 一律在首行：新工单（support.go /
+// tickets.go）、Bot 追问（paidbot2.go）、网页追问
+// （tickets.go hUserReply）、未绑定转接（support.go）。
+// 旧通知（ID 只在正文）引用回复不再解析，改用通知上的
+// 「回复」按钮（callback 带目标 ID，不受影响）。
 var (
-	adminReplyTicketRe = regexp.MustCompile(`工单 #(\d+)`)
-	adminReplyTGRe     = regexp.MustCompile(`Telegram ID (\d+)`)
+	adminReplyTicketHeaderRes = []*regexp.Regexp{
+		regexp.MustCompile(`^🎫 新工单待处理 · 工单 #(\d+)$`),
+		regexp.MustCompile(`^🎫 工单有新追问 · 工单 #(\d+)$`),
+		regexp.MustCompile(`^💬 工单有新回复 · 工单 #(\d+)$`),
+	}
+	adminReplyTGHeaderRe = regexp.MustCompile(`^🎫 人工客服转接（未绑定账号） · Telegram ID (\d+)$`)
 )
 
-// quoteReplyTarget 从引用回复的通知原文解析目标。
+// quoteReplyTarget 从引用回复的通知首行表头解析目标。
 func quoteReplyTarget(msg map[string]any) (adminReplyState, bool) {
 	replyTo := jMap(msg, "reply_to_message")
 	if replyTo == nil {
@@ -126,13 +139,21 @@ func quoteReplyTarget(msg map[string]any) (adminReplyState, bool) {
 	if isBot, _ := jMap(replyTo, "from")["is_bot"].(bool); !isBot {
 		return adminReplyState{}, false
 	}
-	text := jStr(replyTo, "text") + jStr(replyTo, "caption")
-	if m := adminReplyTicketRe.FindStringSubmatch(text); m != nil {
-		if id, err := strconv.ParseInt(m[1], 10, 64); err == nil && id > 0 {
-			return adminReplyState{ticketID: id}, true
+	text := jStr(replyTo, "text")
+	if text == "" {
+		text = jStr(replyTo, "caption")
+	}
+	first, _, _ := strings.Cut(text, "\n")
+	first = strings.TrimSpace(first)
+	for _, re := range adminReplyTicketHeaderRes {
+		if m := re.FindStringSubmatch(first); m != nil {
+			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil && id > 0 {
+				return adminReplyState{ticketID: id}, true
+			}
+			return adminReplyState{}, false
 		}
 	}
-	if m := adminReplyTGRe.FindStringSubmatch(text); m != nil {
+	if m := adminReplyTGHeaderRe.FindStringSubmatch(first); m != nil {
 		if id, err := strconv.ParseInt(m[1], 10, 64); err == nil && id > 0 {
 			return adminReplyState{targetTG: id}, true
 		}
