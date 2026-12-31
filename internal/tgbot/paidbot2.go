@@ -280,7 +280,9 @@ func (b *Bot) consumeTicketFollowup(ctx context.Context, tgID int64, text string
 		detail = string(r[:100]) + "…"
 	}
 	if b.Sender != nil {
-		staffText := fmt.Sprintf("🎫 工单有新追问\n用户 %s 在工单 #%d 追问：%s", escHTML(username), st.ticketID, escHTML(detail))
+		// 工单号在首行表头：管理员引用回复只解析首行
+		// （adminreply.go quoteReplyTarget）。
+		staffText := fmt.Sprintf("🎫 工单有新追问 · 工单 #%d\n用户 %s 追问：%s", st.ticketID, escHTML(username), escHTML(detail))
 		if rows, err := b.Pool.Query(ctx,
 			`SELECT telegram_id FROM web_users
 			  WHERE is_staff = true AND is_active = true AND telegram_id IS NOT NULL`); err == nil {

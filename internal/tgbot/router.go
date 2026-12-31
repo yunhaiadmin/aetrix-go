@@ -472,9 +472,6 @@ func (b *Bot) Dispatch(ctx context.Context, update map[string]any) {
 		if tgID, ok := tgIDOf(tgUser); ok && b.consumeAdminReply(ctx, tgID, msg) {
 			return
 		}
-		if tgID, ok := tgIDOf(tgUser); ok && b.consumeAdminReply(ctx, tgID, msg) {
-			return
-		}
 		if tgID, ok := tgIDOf(tgUser); ok && b.consumeSupportDescribe(ctx, tgID, msg) {
 			return
 		}

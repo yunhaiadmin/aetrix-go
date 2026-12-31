@@ -240,7 +240,10 @@ func (b *Bot) consumeSupportDescribe(ctx context.Context, tgID int64, msg map[st
 	} else {
 		who = jStr(from, "first_name")
 	}
-	b.notifyStaffSupport(ctx, fmt.Sprintf("🎫 人工客服转接（未绑定账号）\n%s（Telegram ID %d）咨询《%s》\n%s", escHTML(who), tgID, escHTML(st.label), escHTML(detail)), adminReplyMarkup(0, tgID))
+	// 目标 Telegram ID 必须在首行表头：管理员引用回复只解析
+	// 首行（adminreply.go quoteReplyTarget），正文里的昵称/
+	// 描述是用户可控文本、不许当目标来源。
+	b.notifyStaffSupport(ctx, fmt.Sprintf("🎫 人工客服转接（未绑定账号） · Telegram ID %d\n%s 咨询《%s》\n%s", tgID, escHTML(who), escHTML(st.label), escHTML(detail)), adminReplyMarkup(0, tgID))
 	b.Sender.SendMessage(ctx, tgID, "✅ 已为您转接人工客服。绑定站内账号后，回复会同步到你的工单里。", nil, nil)
 	return true
 }
