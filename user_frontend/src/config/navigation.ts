@@ -60,10 +60,10 @@ export interface NavItem {
  *  收藏家（/collector）已于 2026-11-15 随馆灵功能整页删除（用户亲点）。
  *  媒体库与搜索仍可从头像菜单 / 首页帮助区 / 顶栏资产 pill 上下文进入，
  *  不在主导航占位。
- *  2026-12-31 用户拍板：/server 页瘦身为「客户端」下载与配置指南，
- *  导航名同步由「服务器」改为「客户端」（路径 /server 保持不变）。 */
+ *  2026-12-31 用户拍板：/server 页连根删除，客户端清单与配置步骤统一收进
+ *  新人指南 /game/guide（锚点 #supported-clients），导航名同日志叫「客户端」。 */
 export const primaryNav: NavItem[] = [
-  { name: '客户端', path: '/server', icon: Server },
+  { name: '客户端', path: '/game/guide#supported-clients', icon: Server },
   { name: '我的', path: '/game/account', icon: User },
 ]
 
@@ -71,14 +71,21 @@ export const primaryNav: NavItem[] = [
  * 判定当前路由命中的主导航项（最长前缀匹配）：
  * path 相等或 routePath 以 "path/" 开头即命中，
  * 取命中项中 path 最长的 —— 如 /game/account 命中「我的」（/game/account）。
+ * 入口带 hash 锚点（如 /game/guide#supported-clients）时按去掉 hash 的基路径
+ * 比对，返回值仍是条目原样的完整 path（供顶栏高亮比对）。
  * 无命中返回 ''（如 /tg-bind、404 等非导航路由）。
  */
 export function resolveActiveNavPath(routePath: string): string {
+  const cleanRoute = routePath.split('#')[0]
   let best = ''
+  let bestBase = ''
   for (const item of primaryNav) {
-    const p = item.path
-    const matched = routePath === p || routePath.startsWith(`${p}/`)
-    if (matched && p.length > best.length) best = p
+    const base = item.path.split('#')[0]
+    const matched = cleanRoute === base || cleanRoute.startsWith(`${base}/`)
+    if (matched && base.length > bestBase.length) {
+      best = item.path
+      bestBase = base
+    }
   }
   return best
 }
