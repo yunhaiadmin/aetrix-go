@@ -254,19 +254,11 @@ watch(() => route.path, () => focusActiveTab(true))
 /** 未读轮询定时器句柄：SPA 内组件反复挂载时不清会累积泄漏，卸载时统一清掉 */
 let pollTimer = 0
 
-/** 顶栏滚动态（DESIGN.md §5-7）：未滚过时融入纸面，滚过才加 blur(12px)+1px 边框 */
-const headerScrolled = ref(false)
-function onPageScroll() {
-  headerScrolled.value = window.scrollY > 8
-}
-
 onMounted(() => {
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onDocKeydown)
   window.addEventListener('resize', onViewportChange)
   window.addEventListener('orientationchange', onViewportChange)
-  window.addEventListener('scroll', onPageScroll, { passive: true })
-  onPageScroll()
   poll()
   pollTimer = window.setInterval(poll, 60_000)
   focusActiveTab(false)
@@ -276,13 +268,18 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocKeydown)
   window.removeEventListener('resize', onViewportChange)
   window.removeEventListener('orientationchange', onViewportChange)
-  window.removeEventListener('scroll', onPageScroll)
   window.clearInterval(pollTimer)
 })
 </script>
 
 <template>
-  <header class="app-header" :class="{ 'is-scrolled': headerScrolled }">
+  <!-- 顶栏与全站统一（2026-12-31 用户真机截图反馈「跟别处不一样」）：
+       外观 / 底板 / 安全区 / 高度全部对齐账户区统一顶栏 AxTopBar（同一套 --utb-* 令牌）。
+       外层 .app-header 只带 plain background-color（iOS 26 Safari 状态栏只从贴顶
+       sticky 元素的 background-color 取色，本体带 backdrop-filter 会被跳过），
+       磨砂 blur 放在内层 .header-frost 上。 -->
+  <header class="app-header">
+    <div class="header-frost" aria-hidden="true"></div>
     <div class="header-container">
       <RouterLink to="/" class="header-logo" @click="closeMenus">
         <span class="logo-mark">
@@ -292,9 +289,9 @@ onBeforeUnmount(() => {
         <span class="logo-text">{{ branding.site_name }}</span>
       </RouterLink>
 
-      <!-- 主导航（全断点唯一一套、同一份 primaryNav）：≥900px 横排在品牌与账号操作之间，
-           769~900px 落到第二行、变成可横向滑动的选项卡，
-           ≤768px 收成顶栏内一枚紧凑的毛玻璃分段切换（2026-12-31 起取代已移除的底部坞） -->
+      <!-- 主导航（全断点唯一一套、同一份 primaryNav）：全断点与桌面同形（纯文字链接，
+           当前页=主题色 + 小圆点），居中排在品牌与账号操作之间；不再在手机端另造
+           一枚毛玻璃分段胶囊（2026-12-31 用户反馈：客户端页顶栏不许特立独行） -->
       <nav ref="navRef" class="main-nav" aria-label="主导航">
         <RouterLink
           v-for="item in primaryNav"
@@ -345,8 +342,7 @@ onBeforeUnmount(() => {
             <Transition name="dd">
               <!-- 用户菜单（2026-12-31 起改为清爽的「快捷入口」文字；原「营地设施」命名退役）。
                    Teleport 到 body 后 fixed 定位真正相对视口：≤768px 底边贴近底部安全区、内部滚动；
-                   z-index 60 在根层高于
-                   顶栏（50）与底部坞（在其上下文内），低于 Toast（120）与弹窗（80 不冲突：
+                   z-index 60（锚在顶栏下方/底部，不压顶栏本体），低于 Toast（120）与弹窗（80 不冲突：
                    弹窗打开时应盖住菜单）。点击外部关闭的判定见 onDocClick 的 closest 兼容 -->
               <div v-if="userMenuOpen" class="user-dropdown" role="menu" :style="dropStyle">
                 <!-- ① 头部：头像 + 昵称 + @id + 状态徽章 -->
@@ -425,45 +421,59 @@ onBeforeUnmount(() => {
 .app-header {
   position: sticky;
   top: 0;
-  /* PWA 刘海屏：顶栏垫进状态栏安全区（非刘海机 env 为 0，无副作用） */
+  z-index: 80;
+  /* 与账户区统一顶栏 AxTopBar 同口径（2026-12-31 用户真机反馈「跟别处不一样」后收口）：
+     贴顶 sticky、总高 --utb-h(56px) + 顶部安全区、恒开的高不透明毛玻璃。
+     PWA 刘海屏：padding-top 垫进状态栏安全区（普通 Safari 竖屏 env 为 0，状态栏条
+     由 Safari 按本栏 background-color 铺满，见下方底色注释）。 */
   padding-top: env(safe-area-inset-top, 0px);
-  z-index: 50;
-  /* DESIGN.md §5-7：内容未滚过时顶栏融入纸面（透明、无模糊、无边框）；
-     内容滚动到顶栏下方时才加 blur(12px) + 1px #e3e3e2 下边框 */
-  background: transparent;
-  border-bottom: 1px solid transparent;
-  overflow: hidden;
-  transition: background-color var(--paper-fast, 0.16s) var(--paper-ease, ease),
-    border-color var(--paper-fast, 0.16s) var(--paper-ease, ease);
+  height: calc(var(--utb-h) + env(safe-area-inset-top, 0px));
+  box-sizing: border-box;
+  /* 底板 = --utb-bg（深 rgba(9,9,11,.8) / 浅 rgba(248,248,248,.82)，与 AxTopBar 同一令牌）。
+     外面这一层必须始终是 plain background-color：
+       · iOS 26 Safari 的状态栏条只认真贴顶的 fixed/sticky 元素自身的 background-color；
+       · 本体挂 backdrop-filter 会让 Safari 跳过取色（WebKit #319479），状态栏回落成
+         页面底色/透出滚动正文——所以 blur 拆到内层 .header-frost，外层只负责颜色。 */
+  background-color: var(--utb-bg);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  color: var(--utb-fg);
 }
-.app-header.is-scrolled {
-  /* ui/beautify-20261018：DESIGN.md §5-7 口径——滚动后才 blur(12px) + 1px #e3e3e2 边框 */
-  /* P3-4：滚动背景色与 aurora.css --au-chrome（0.96）统一，单源 */
-  background: var(--au-chrome);
-  -webkit-backdrop-filter: saturate(1.4) blur(12px);
-  backdrop-filter: saturate(1.4) blur(12px);
-  border-bottom: 1px solid #e3e3e2;
+html[data-theme='light'] .app-header {
+  border-bottom-color: rgba(17, 17, 17, 0.08);
+}
+/* 毛玻璃层：与 AxTopBar 完全同一配方（--utb-glass-filter = blur(18px) saturate(170%)），
+   覆盖整个 padding box（含顶部安全区），滚动时正文被柔和托住、不刺眼穿透。
+   外层 rgba 底 0.8~0.82 + 本层 blur 合成后与 AxTopBar 单层效果一致。 */
+.header-frost {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  -webkit-backdrop-filter: var(--utb-glass-filter);
+  backdrop-filter: var(--utb-glass-filter);
 }
 
 .header-container {
   position: relative;
   z-index: 1;
   max-width: 1080px;
+  height: 100%;
   margin: 0 auto;
   /* 横屏刘海侧安全区（竖屏左右恒为 0，无副作用） */
   padding: 0 max(1.25rem, env(safe-area-inset-right, 0px)) 0 max(1.25rem, env(safe-area-inset-left, 0px));
-  min-height: 62px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
 }
 
+/* 品牌区：与 AxTopBar 完全同尺寸同字重（24px 标志 + 9px 间距 + 18px/800 站名，--utb-fg 墨色） */
 .header-logo {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 9px;
   text-decoration: none;
   flex-shrink: 0;
 }
@@ -472,13 +482,12 @@ onBeforeUnmount(() => {
 .header-logo::after { content: ""; position: absolute; top: -10px; right: -8px; bottom: -10px; left: -8px; }
 
 .logo-mark {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--paper-r-sm);
-  color: var(--paper-primary);
+  flex: none;
 }
 
 .logo-mark img {
@@ -489,31 +498,32 @@ onBeforeUnmount(() => {
 }
 
 .logo-mark__fallback {
-  width: 17px;
-  height: 17px;
+  width: 24px;
+  height: 24px;
   flex: none;
-  /* 品牌标定版口径：A 跟标题墨色（深面近白/浅面近黑），不随纸面主题主色染色 */
-  color: var(--paper-ink);
+  display: block;
 }
 
-/* 品牌字：与登录页同一口径，CJK 不拉距、不再 uppercase */
+/* 站名：与 AxTopBar 的 .ax-topbar__title 同值（18px / 800 / -0.01em / --utb-fg） */
 .logo-text {
-  font-family: var(--paper-font-serif);
-  font-size: 1.0625rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--paper-ink);
+  font-family: var(--ax-font-sans);
+  font-size: 18px;
+  font-weight: var(--ax-fw-extrabold);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  color: var(--utb-fg);
 }
 
 .main-nav {
   display: flex;
   align-items: center;
   gap: 0.375rem;
+  flex: none;
   min-width: 0;
 }
 
-/* 导航（DESIGN.md）：安静的纯文字，不再有胶囊底与图标；
-   当前页 = 深青文字 + 下方一颗深青小圆点（#016a71，全站唯一彩色） */
+/* 主导航：全断点同形（手机端不再另起一枚毛玻璃分段胶囊）。
+   墨色跟 --utb-fg 走（深底白 / 浅底近黑），当前页用主题色 --au-primary + 小圆点 */
 .nav-link {
   position: relative;
   display: inline-flex;
@@ -526,9 +536,10 @@ onBeforeUnmount(() => {
   font-weight: 500;
   letter-spacing: 0.04em;
   white-space: nowrap;
-  color: var(--paper-ink-3);
+  color: var(--utb-fg);
+  opacity: 0.62;
   text-decoration: none;
-  transition: color var(--paper-fast) var(--paper-ease), transform var(--ax-press-dur) var(--ax-ease-spring);
+  transition: opacity var(--paper-fast) var(--paper-ease), transform var(--ax-press-dur) var(--ax-ease-spring);
 }
 
 /* 触点 44px：::before 透明扩展，安静纯文字导航视觉不变（::after 留给当前页圆点） */
@@ -537,14 +548,15 @@ onBeforeUnmount(() => {
 .nav-link svg { display: none; }
 
 .nav-link:hover {
-  color: var(--paper-ink);
+  opacity: 0.9;
 }
 
 .nav-link:active { transform: scale(var(--ax-press-scale)); }
 
 .nav-link-active,
 .nav-link-active:hover {
-  color: #016a71;
+  color: var(--au-primary);
+  opacity: 1;
   font-weight: 600;
 }
 
@@ -557,7 +569,7 @@ onBeforeUnmount(() => {
   height: 4px;
   margin-left: -2px;
   border-radius: 50%;
-  background: #016a71;
+  background: currentColor;
 }
 
 /* 键盘焦点环：与全站其余可聚焦元素同一配方（替代掉的 .theme-opt:focus-visible 同源） */
@@ -570,6 +582,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 0.625rem;
+  flex: none;
   min-width: 0;
 }
 
@@ -706,7 +719,7 @@ onBeforeUnmount(() => {
   .nav-link:active, .round-btn:active, .dropdown-facility:active { transform: none; }
 }
 
-/* 窄屏：导航条目收窄（顶栏右侧只剩两枚圆形按钮，不再需要给用户名让宽度） */
+/* 窄屏：导航条目收窄（不再换行——全断点单行，和 AxTopBar 一样一根 56px 高的顶栏） */
 @media (max-width: 1080px) {
   .nav-link { padding: 0.4688rem 0.625rem; }
 }
@@ -715,42 +728,6 @@ onBeforeUnmount(() => {
 @media (max-width: 980px) and (min-width: 901px) {
   .nav-link { gap: 0; }
   .nav-link svg { display: none; }
-}
-
-/* 769~900px：窄屏保留两行形态（顶栏主导航仍是唯一导航，底部坞未出现） */
-@media (max-width: 900px) {
-  .header-container {
-    flex-wrap: wrap;
-    min-height: 0;
-    padding: 0.5625rem max(1rem, env(safe-area-inset-right, 0px)) 0 max(1rem, env(safe-area-inset-left, 0px));
-    gap: 0.5rem;
-  }
-
-  .main-nav {
-    order: 3;
-    flex: 1 1 100%;
-    margin-top: 0.125rem;
-    padding: 0.5rem 0 0.5625rem;
-    border-top: 1px solid var(--paper-line);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-    -webkit-overflow-scrolling: touch;
-    /* 左右各留 14px 渐隐：提示「这一条还能继续滑」 */
-    mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
-    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
-  }
-
-  .main-nav::-webkit-scrollbar { display: none; }
-
-  .nav-link {
-    flex: 0 0 auto;
-    padding: 0.4375rem 0.6875rem;
-    border-radius: var(--paper-r-full);
-    font-size: 0.8125rem;
-  }
-
 }
 
 </style>
@@ -967,90 +944,39 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
-/* ≤768px：单行顶栏 = 品牌 + 轻量分段切换（客户端 / 我的）+ 前往流媒体 + 头像。
-   2026-12-31 用户拍板：底部悬浮坞（PanelTabbar）整条移除，手机端两项主导航收进顶栏；
-   毛玻璃分段保持苹果风玻璃质感与深浅色适配，视觉高度 30px、触点在 ::before 补到 44px。
-   用户菜单仍挂 body（fixed）：底边贴底部安全区，z-index 60 在根层高于顶栏（50）。 */
+/* ≤768px：与 AxTopBar 完全同形的单行顶栏——同高 56px + 安全区、同毛玻璃底板、
+   同品牌区；导航不再另起一枚毛玻璃分段胶囊，与桌面一样是纯文字链接（主题色 + 小圆点）。
+   用户菜单仍挂 body（fixed）：底边贴底部安全区，z-index 60。 */
 @media (max-width: 768px) {
   .header-container {
-    flex-wrap: nowrap;
-    padding: 0 1rem;
-    min-height: 54px;
-    /* 手机顶栏居中；宽到平板竖屏时随内容放宽到 520（仍小于页面内容宽），
-       给「品牌 + 分段切换 + 前往流媒体 + 头像（含外观钮）」留足呼吸感 */
-    max-width: min(520px, 100vw);
+    padding: 0 max(1rem, env(safe-area-inset-right, 0px)) 0 max(1rem, env(safe-area-inset-left, 0px));
+    max-width: none;
     gap: 0.5rem;
   }
 
-  /* 主导航：紧凑毛玻璃分段（2026-12-31 由底部坞收进顶栏）。
-     前一段 ≤900px 的两行滑动条规则仍会命中本断点，这里逐项复位为单行分段 */
-  .main-nav {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    order: 0;
-    flex: none;
-    margin-top: 0;
-    padding: 3px;
-    border-top: 0;
-    overflow: visible;
-    overscroll-behavior: auto;
-    scrollbar-width: auto;
-    -webkit-overflow-scrolling: auto;
-    mask-image: none;
-    -webkit-mask-image: none;
-    border-radius: 999px;
-    background: var(--ax-glass-d);
-    border: 1px solid var(--ax-glass-border);
-    -webkit-backdrop-filter: var(--ax-glass-pill-filter);
-    backdrop-filter: var(--ax-glass-pill-filter);
-    box-shadow: var(--ax-glass-pill-shadow);
-    flex: none;
-    min-width: 0;
-  }
-  html[data-theme='light'] .main-nav {
-    background: var(--ax-glass-l);
-    border-color: var(--ax-glass-border-l);
-  }
+  .main-nav { gap: 0.125rem; }
 
   .nav-link {
-    /* 中和 mobile.css 全局 a { min-height: 44px }：视觉段高 30px，触点由 ::before 撑到 44px */
+    /* 中和 mobile.css 全局 a { min-height: 44px }：视觉高约 32px，触点由 ::before 撑到 44px */
     min-height: 0;
-    height: 30px;
-    padding: 0 11px;
+    padding: 0.375rem 0.25rem;
     gap: 0;
-    border-radius: 999px;
     font-size: 13px;
-    font-weight: 500;
-    letter-spacing: 0.01em;
-    color: var(--paper-ink-2);
-    transition: color var(--ax-press-dur) var(--ax-ease-standard),
-      background-color var(--ax-press-dur) var(--ax-ease-standard),
+    letter-spacing: 0.02em;
+    /* 独立 scale 属性的按压过渡（配合下方 :active 的 scale 声明） */
+    transition: opacity var(--paper-fast) var(--paper-ease),
       scale var(--ax-press-dur) var(--ax-ease-spring);
   }
-  /* 触点 44px：上下各外扩 7px（30 + 14 = 44），左右各 2px */
-  .nav-link::before { top: -7px; bottom: -7px; left: -2px; right: -2px; }
+  .nav-link::before { top: -6px; bottom: -6px; left: 0; right: 0; }
   .nav-link svg { display: none; }
   /* 独立 scale 属性，配合 mobile.css 排除名单，不与全局 a:active transform 叠成双重缩小 */
   .nav-link:active { transform: none; scale: var(--ax-press-scale); }
-  .nav-link-active,
-  .nav-link-active:hover {
-    color: #ffffff;
-    background: #016a71;
-    font-weight: 600;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 3px rgba(1, 106, 113, 0.3);
-  }
-  .nav-link-active::after { display: none; }
-
-  .header-logo { gap: 0.375rem; }
-  .logo-mark { width: 30px; height: 30px; border-radius: 10px; }
 }
 
-/* ≤560px：品牌收成纯图标（保留彩虹标），给分段切换与右栏留出充裕呼吸感，
-   390/360/480 下全程单行零挤压 */
-@media (max-width: 560px) {
+/* ≤380px（iPhone SE / 360 / 320）：站名让位给「导航 + 前往流媒体 + 头像」——只留彩虹标；
+   381 以上（390 / 393 / 430 全面屏）完整显示 Aetrix 站名，与账户区 AxTopBar 同形 */
+@media (max-width: 380px) {
   .logo-text { display: none; }
-  .logo-mark { width: 28px; height: 28px; border-radius: 9px; }
 }
 
 /* 超窄屏（≤400px，含 iPhone SE（375））：两侧再各收 4px；圆形按钮保持桌面口径不缩水 */
@@ -1059,10 +985,11 @@ onBeforeUnmount(() => {
   .user-section { gap: 0.5rem; }
 }
 
-/* 极窄屏（≤350px，含 320px）：分段文字再收一点内距，保证整条顶栏仍单行不换行 */
+/* 极窄屏（≤350px，含 320px）：导航文字再收一点内距，保证整条顶栏仍单行不换行 */
 @media (max-width: 350px) {
   .header-container { gap: 0.375rem; }
-  .nav-link { padding: 0 9px; }
+  .main-nav { gap: 0; }
+  .nav-link { padding-left: 0.25rem; padding-right: 0.25rem; }
   /* 「前往流媒体」收成圆形图标钮（保留彩虹三角与玻璃环，读屏仍读 aria-label），
      省出 ~80px 让 320px 下依然从容 */
   .user-section :deep(.utb-pill) {
@@ -1078,6 +1005,5 @@ onBeforeUnmount(() => {
 @media (max-width: 420px) {
   .wide-only { display: none; }
   .narrow-only { display: block; }
-  .logo-mark { width: 26px; height: 26px; }
 }
 </style>

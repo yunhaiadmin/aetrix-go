@@ -39,7 +39,9 @@ import './server-view.css'
 .sv-inner {
   max-width: 760px;
   margin: 0 auto;
-  padding: calc(14px + env(safe-area-inset-top)) 20px 72px;
+  /* 顶部安全区已由吸顶 AppHeader（高 56px + env(safe-area-inset-top)）占流垫付，
+     这里只留常规间距；再叠一次 env 会在主屏幕 App 里多空出一条状态栏高度 */
+  padding: 14px 20px 72px;
   box-sizing: border-box;
 }
 .sv-head { padding-bottom: 6px; }
@@ -65,7 +67,7 @@ html[data-theme='light'] .sv-page {
 /* 手机端底部留白回收：旧底栏已移除，只留舒适的基础底部内距 + iOS 安全区 */
 @media (max-width: 768px) {
   .sv-inner {
-    padding: calc(14px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+    padding: 14px 16px calc(24px + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>
