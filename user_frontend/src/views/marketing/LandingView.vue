@@ -703,7 +703,7 @@ const year = new Date().getFullYear()
            同比例 2048:1152，叠层恒对位）；仅 ≤900px 显示，桌面走 hero-visual -->
       <div class="hero-bg" :class="{ 'is-ready': heroImgReady }" aria-hidden="true">
         <div class="hero-bg-canvas">
-          <img ref="heroBgImg" class="hero-bg-img" src="/images/hero-prism-wide.webp" alt="" width="2048" height="1152" fetchpriority="high" @load="onHeroImgLoad" @error="onHeroImgLoad" />
+          <img ref="heroBgImg" class="hero-bg-img" src="/images/hero-prism-wide.webp" alt="" width="2048" height="1152" fetchpriority="high" decoding="async" @load="onHeroImgLoad" @error="onHeroImgLoad" />
           <div class="hp">
             <span class="hp-flash hp-flash--prism" />
           </div>
@@ -716,7 +716,7 @@ const year = new Date().getFullYear()
            移动端不显示，走 .hero-bg。不再另叠彩虹渐变。 -->
       <div class="hero-visual" :class="{ 'is-ready': heroImgReady }" aria-hidden="true">
         <div class="hero-visual-frame">
-          <img ref="heroVisualImg" class="hero-visual-img" src="/images/hero-prism-wide.webp" alt="" width="2048" height="1152" @load="onHeroImgLoad" @error="onHeroImgLoad" />
+          <img ref="heroVisualImg" class="hero-visual-img" src="/images/hero-prism-wide.webp" alt="" width="2048" height="1152" decoding="async" fetchpriority="low" @load="onHeroImgLoad" @error="onHeroImgLoad" />
           <div class="hp">
             <span class="hp-flash hp-flash--prism" />
           </div>

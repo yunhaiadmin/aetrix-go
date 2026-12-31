@@ -918,8 +918,8 @@ watch(itemId, () => {
          真实数据一到就整体切到下面的正片页，失败照常走错误态。 -->
     <template v-else-if="preview">
       <div class="md-hero md-hero--preview">
-        <img v-if="previewBlur" :src="previewBlur" alt="" aria-hidden="true" class="md-hero__img md-hero__img--blur" />
-        <img v-if="preview.image && !previewImgBroken" :src="preview.image" alt="" class="md-hero__img md-hero__img--preview" @error="onPreviewImgError" />
+        <img v-if="previewBlur" :src="previewBlur" alt="" aria-hidden="true" class="md-hero__img md-hero__img--blur" decoding="async" />
+        <img v-if="preview.image && !previewImgBroken" :src="preview.image" alt="" class="md-hero__img md-hero__img--preview" decoding="async" fetchpriority="high" @error="onPreviewImgError" />
         <div v-else-if="!previewBlur" class="md-hero__img md-hero__img--empty" aria-hidden="true"></div>
         <div class="md-hero__fade" aria-hidden="true"></div>
         <button type="button" class="md-back" aria-label="返回" @click="goBack">
@@ -931,7 +931,7 @@ watch(itemId, () => {
         <h1 class="md-title">{{ preview.title }}</h1>
         <div class="md-main">
           <div class="md-poster md-poster--dup">
-            <img v-if="preview.image && !previewImgBroken" :src="preview.image" :alt="preview.title" class="md-poster__img" @error="onPreviewImgError" />
+            <img v-if="preview.image && !previewImgBroken" :src="preview.image" :alt="preview.title" class="md-poster__img" decoding="async" @error="onPreviewImgError" />
             <span v-else class="md-poster__fallback" aria-hidden="true">{{ previewInitial }}</span>
           </div>
           <div class="md-info">
@@ -949,11 +949,11 @@ watch(itemId, () => {
            页底，类型/片名/信息行叠在渐隐尾上，无海报卡 -->
       <div class="md-hero">
         <!-- 底图（线 C）：条目海报 BlurHash 铺底，真图解码完成前不留空白 -->
-        <img v-if="heroBlur" :src="heroBlur" alt="" aria-hidden="true" class="md-hero__img md-hero__img--blur" />
+        <img v-if="heroBlur" :src="heroBlur" alt="" aria-hidden="true" class="md-hero__img md-hero__img--blur" decoding="async" />
         <!-- 无 backdrop 的条目用海报图兜底当顶图，避免顶图带空白；
              顶图失败二段降级（FE-15）：先换 poster，再失败落空态；
              真图 load → decode() 后 opacity 0→1 柔和淡入（0.3s，线 C） -->
-        <img v-if="heroSrc" :key="heroSrc" :src="heroSrc" alt="" class="md-hero__img md-hero__img--hero" :class="{ 'md-hero__img--in': heroLoaded }" @load="onHeroLoad" @error="onHeroError" />
+        <img v-if="heroSrc" :key="heroSrc" :src="heroSrc" alt="" class="md-hero__img md-hero__img--hero" :class="{ 'md-hero__img--in': heroLoaded }" decoding="async" fetchpriority="high" @load="onHeroLoad" @error="onHeroError" />
         <div v-else-if="(backdrop || poster) && !heroBlur" class="md-hero__img md-hero__img--empty" aria-hidden="true"></div>
         <div class="md-hero__fade" aria-hidden="true"></div>
         <button type="button" class="md-back" aria-label="返回" @click="goBack">
@@ -971,7 +971,7 @@ watch(itemId, () => {
                主视觉，不重复摆卡）；两样图都没有、或顶图加载全失败
                （heroBroken，FE-15）时保留海报卡，由它自己兜底 -->
           <div class="md-poster" :class="{ 'md-poster--dup': !!(backdrop || poster) && !heroBroken }">
-            <img v-if="poster && !posterBroken" :src="poster" :alt="item.Name" class="md-poster__img" @error="posterBroken = true" />
+            <img v-if="poster && !posterBroken" :src="poster" :alt="item.Name" class="md-poster__img" decoding="async" @error="posterBroken = true" />
             <span v-else class="md-poster__fallback" aria-hidden="true">{{ posterInitial }}</span>
           </div>
 
@@ -1147,7 +1147,7 @@ watch(itemId, () => {
               :aria-label="`查看演职人员 ${p.Name}`"
             >
               <span class="md-cast__avatar">
-                <img v-if="p.Id && p.PrimaryImageTag && !brokenCastAvatars.has(`${p.Name}-${i}`)" :src="imageUrl(p.Id, 'Primary', 96)" alt="" loading="lazy" @error="onCastAvatarError(`${p.Name}-${i}`)" />
+                <img v-if="p.Id && p.PrimaryImageTag && !brokenCastAvatars.has(`${p.Name}-${i}`)" :src="imageUrl(p.Id, 'Primary', 96)" alt="" loading="lazy" decoding="async" @error="onCastAvatarError(`${p.Name}-${i}`)" />
                 <template v-else>{{ p.Name.charAt(0) }}</template>
               </span>
               <span class="md-cast__name">{{ p.Name }}</span>

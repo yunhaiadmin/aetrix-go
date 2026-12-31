@@ -10,7 +10,7 @@
       <template v-else-if="detail && !loading">
         <header class="pv-head">
           <span class="pv-avatar">
-            <img v-if="detail.image && !avatarBroken" :src="detail.image" alt="" @error="avatarBroken = true" />
+            <img v-if="detail.image && !avatarBroken" :src="detail.image" alt="" decoding="async" fetchpriority="high" @error="avatarBroken = true" />
             <template v-else>{{ detail.name.charAt(0) }}</template>
           </span>
           <div class="pv-head__main">
@@ -284,6 +284,15 @@ onMounted(load)
 }
 .pv-card {
   min-width: 0;
+  /* 流畅度（2027-01-01）：作品长网格补 content-visibility（与片库网格同口径：
+     估高=2:3 海报＋标题/元信息两行，桌面列宽约 213–229；手机 3 列卡约 114） */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 350px;
+}
+@media (max-width: 767px) {
+  .pv-card {
+    contain-intrinsic-size: auto 225px;
+  }
 }
 .pv-poster {
   position: relative;

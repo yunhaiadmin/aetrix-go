@@ -1456,7 +1456,8 @@ html:not([data-theme='light']) .sub-head { background: rgba(9, 9, 11, 0.8); }
   box-shadow: var(--ax-shadow-soft);
   pointer-events: none;
   opacity: 0;
-  will-change: transform, width;
+  /* 流畅度（2027-01-01）：width 不可合成，will-change 只留 transform，免无谓占合成层内存 */
+  will-change: transform;
   transition:
     transform 0.36s var(--ax-ease-spring-soft),
     width 0.36s var(--ax-ease-spring-soft),
@@ -1815,7 +1816,8 @@ html:not([data-theme='light']) .sub-head { background: rgba(9, 9, 11, 0.8); }
   background: var(--ax-l-text);
   pointer-events: none;
   opacity: 0;
-  will-change: transform, width;
+  /* 流畅度（2027-01-01）：width 不可合成，will-change 只留 transform，免无谓占合成层内存 */
+  will-change: transform;
   transition:
     transform 0.34s var(--ax-ease-spring),
     width 0.34s var(--ax-ease-spring-soft),

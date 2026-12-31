@@ -504,9 +504,14 @@ onMounted(() => {
 @media (max-width: 767px) {
   .fv-grid { grid-template-columns: repeat(3, 1fr); gap: 22px 12px; }
   .fv-h1 { font-size: 40px; }
+  .fv-card { contain-intrinsic-size: auto 225px; }
 }
 .fv-card {
   min-width: 0;
+  /* 流畅度（2027-01-01）：收藏长网格补 content-visibility（与片库网格同口径：
+     估高=2:3 海报＋标题/元信息两行；手机 3 列卡约 114） */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 350px;
   /* 按压（2026-12-04 晚实测对齐）：卡片按压无缩放反馈，
      第二批的 0.97 :active scale 已撤，不许再加 */
 }

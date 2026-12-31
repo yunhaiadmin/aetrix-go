@@ -247,7 +247,7 @@ watch(
     @contextmenu="onCardContextMenu"
   >
     <span ref="posterEl" class="sp-poster">
-      <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" />
+      <img v-if="placeholder && image && !broken && !loaded" :src="placeholder" alt="" aria-hidden="true" class="sp-blur" decoding="async" />
       <!-- 真按需加载：inView 才挂 src；可见的前几张直接 eager 赋 src 优先抢带宽；
            load → decode() 完成后再淡入（线 C） -->
       <img v-if="image && inView && !broken" ref="imgEl" :src="image" :srcset="imageSrcset || undefined" :sizes="imageSizes || undefined" alt="" loading="eager" decoding="async" draggable="false" class="sp-img" :class="{ 'sp-img--loaded': loaded }" @load="onImgLoad" @error="onImgError" />

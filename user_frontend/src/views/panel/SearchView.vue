@@ -261,7 +261,7 @@ watch([term, filter], () => void load(), { immediate: true })
               :to="`/media/${item.Id}`"
             >
               <span class="sv-row__thumb">
-                <img v-if="posterUrl(item, 80)" :src="posterUrl(item, 80)" :alt="item.Name" loading="lazy" />
+                <img v-if="posterUrl(item, 80)" :src="posterUrl(item, 80)" :alt="item.Name" loading="lazy" decoding="async" />
                 <span v-else class="sv-row__fallback" aria-hidden="true">{{ item.Name.charAt(0) }}</span>
               </span>
               <span class="sv-row__body">

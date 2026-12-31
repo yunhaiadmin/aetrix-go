@@ -116,11 +116,22 @@ const trackFade = reactive<Record<TrackKey, { left: boolean; right: boolean }>>(
   today: { left: false, right: false },
   season: { left: false, right: false },
 })
-function refreshFade(key: TrackKey) {
+/* 流畅度（2027-01-01）：原实现每个 scroll 事件都读 scrollWidth/clientWidth
+   强制同步布局，横滑时一帧可触发多次。改 rAF 合并：同一帧内多次滚动只量一次，
+   渐隐状态至多延迟一帧，视觉不变。 */
+const fadeRaf: Partial<Record<TrackKey, number>> = {}
+function refreshFadeNow(key: TrackKey) {
   const el = trackEls[key]()
   if (!el) return
   trackFade[key].left = el.scrollLeft > 4
   trackFade[key].right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+}
+function refreshFade(key: TrackKey) {
+  if (fadeRaf[key]) return
+  fadeRaf[key] = requestAnimationFrame(() => {
+    fadeRaf[key] = 0
+    refreshFadeNow(key)
+  })
 }
 function refreshAllFades() {
   ;(Object.keys(trackEls) as TrackKey[]).forEach(refreshFade)
@@ -597,6 +608,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('scroll', onWindowScroll)
   window.removeEventListener('resize', refreshAllFades)
+  ;(Object.values(fadeRaf) as number[]).forEach((id) => id && cancelAnimationFrame(id))
 })
 </script>
 
@@ -631,7 +643,7 @@ onUnmounted(() => {
                     v-if="card.media && !brokenImgs.has(card.episode.Id)"
                     :src="card.media"
                     alt=""
-                    loading="lazy"
+                    loading="lazy" decoding="async"
                     @error="onImgError(card.episode.Id)"
                   />
                   <span v-else class="cal-fcard__ph">
@@ -700,7 +712,7 @@ onUnmounted(() => {
                       v-if="itemImage(d.item, 300) && !brokenImgs.has(d.item.Id)"
                       :src="itemImage(d.item, 300)"
                       alt=""
-                      loading="lazy"
+                      loading="lazy" decoding="async"
                       @error="onImgError(d.item.Id)"
                     />
                     <span v-else class="cal-mcard__ph">
@@ -779,7 +791,7 @@ onUnmounted(() => {
                       v-if="itemImage(d.item, 300) && !brokenImgs.has(d.item.Id)"
                       :src="itemImage(d.item, 300)"
                       alt=""
-                      loading="lazy"
+                      loading="lazy" decoding="async"
                       @error="onImgError(d.item.Id)"
                     />
                     <span v-else class="cal-mcard__ph">
@@ -891,7 +903,7 @@ onUnmounted(() => {
                     v-if="itemImage(row.item, 72) && !brokenImgs.has(row.item.Id)"
                     :src="itemImage(row.item, 72)"
                     alt=""
-                    loading="lazy"
+                    loading="lazy" decoding="async"
                     @error="onImgError(row.item.Id)"
                   />
                   <Clapperboard v-else :size="16" :stroke-width="1.5" class="cal-weekrow__ph" aria-hidden="true" />
@@ -983,7 +995,7 @@ onUnmounted(() => {
                         v-if="itemImage(row.item, 72) && !brokenImgs.has(row.item.Id)"
                         :src="itemImage(row.item, 72)"
                         alt=""
-                        loading="lazy"
+                        loading="lazy" decoding="async"
                         @error="onImgError(row.item.Id)"
                       />
                       <Clapperboard v-else :size="16" :stroke-width="1.5" class="cal-weekrow__ph" aria-hidden="true" />

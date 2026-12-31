@@ -546,7 +546,8 @@ html[data-theme='light'] .w-alert { color: #dc2626; }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-soft);
   pointer-events: none;
   opacity: 0;
-  will-change: transform, width;
+  /* 流畅度（2027-01-01）：width 不可合成，will-change 只留 transform，免无谓占合成层内存 */
+  will-change: transform;
   transition:
     transform 0.36s var(--ax-ease-spring-soft),
     width 0.36s var(--ax-ease-spring-soft),

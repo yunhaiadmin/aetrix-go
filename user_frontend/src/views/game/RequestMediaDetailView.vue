@@ -33,7 +33,8 @@
               class="rmd-media__poster"
               :src="imageAuthUrl(detail.work.poster_url, 300)"
               :alt="detail.work.name"
-              loading="lazy"
+              decoding="async"
+              fetchpriority="high"
             />
             <span v-else class="rmd-media__ph" aria-hidden="true">{{ (detail.work.name || '片').slice(0, 1) }}</span>
             <div class="rmd-media__info">

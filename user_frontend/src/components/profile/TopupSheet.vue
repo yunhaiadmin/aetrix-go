@@ -1056,7 +1056,8 @@ html[data-theme='light'] .tp-tier--on { background: rgba(17, 17, 20, 0.07); }
   box-shadow: var(--ax-shadow-tab);
   pointer-events: none;
   opacity: 0;
-  will-change: transform, width;
+  /* 流畅度（2027-01-01）：width 不可合成，will-change 只留 transform，免无谓占合成层内存 */
+  will-change: transform;
   transition:
     transform 0.34s var(--ax-ease-spring-soft),
     width 0.34s var(--ax-ease-spring-soft),

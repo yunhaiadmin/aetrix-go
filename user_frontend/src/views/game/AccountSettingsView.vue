@@ -383,10 +383,11 @@ onMounted(() => {
   border-radius: 50%;
   background: var(--ax-l-surface);
   box-shadow: var(--ax-shadow-seg);
-  transition: left var(--ax-dur-ui) var(--ax-ease-standard);
+  /* 流畅度（2027-01-01）：旋钮走 transform 合成层动画，不再逐帧改 left 触发布局 */
+  transition: transform var(--ax-dur-ui) var(--ax-ease-standard);
 }
 .set-switch.is-on::before { background: var(--ax-l-text); }
-.set-switch.is-on::after { left: 26px; }
+.set-switch.is-on::after { transform: translateX(20px); }
 .set-switch:disabled { opacity: 0.5; cursor: not-allowed; }
 /* 账户组组头：标题＋右侧「复制账户信息」文字钮 */
 .set-ghead {
