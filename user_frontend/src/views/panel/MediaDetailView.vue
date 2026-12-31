@@ -1033,7 +1033,7 @@ watch(itemId, () => {
                  已随想看商店删除。
                  2026-11-13 用户新口径：页面组织/交互可按 参考站 打破重排，
                  详情页恢复播放主入口；播放走现行 PlayerSchemeSheet，
-                 选播放器/起播状态/未绑盘引导都在弹层内，门禁口径不变。 -->
+                 选版本/线路/起播状态都在弹层内，门禁口径不变。 -->
             <div class="md-actions">
               <button type="button" class="md-btn md-btn--play" @click="sheetOpen = true">
                 <Play :size="17" :fill="'currentColor'" />
@@ -1080,7 +1080,7 @@ watch(itemId, () => {
                 {{ overviewExpanded ? '收起' : '展开' }}
               </button>
             </div>
-            <p class="md-note">点播放按钮优先用第三方播放器打开，也能免装网页播放；本页也能看这部片齐不齐，缺的集可以直接求补，补齐后会通知你。</p>
+            <p class="md-note">点播放按钮选版本和线路就能看；本页也能看这部片齐不齐，缺的集可以直接求补，补齐后会通知你。</p>
           </div>
 
           <!-- 右侧信息栏（移动端排在演职人员之后）：竖分隔线 + 键值表。
@@ -1239,7 +1239,7 @@ watch(itemId, () => {
       </StreamRow>
       <div class="md-tail"></div>
 
-      <!-- 选播放器弹层（现行组件的片库面皮）：起播/绑盘引导/状态条都在里面 -->
+      <!-- 选版本弹层（现行组件的片库面皮）：版本/线路/状态条都在里面 -->
       <PlayerSchemeSheet
         v-model:open="sheetOpen"
         :title="item.Name"

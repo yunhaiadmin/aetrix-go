@@ -96,8 +96,8 @@ check('C4 字幕关闭行 ✓ 在左（研究 L126「✓ 关闭字幕」；轨�
   !!closeBtn && closeBtn[0].indexOf('<Check') !== -1 && closeBtn[0].indexOf('<Check') < closeBtn[0].indexOf('关闭字幕'))
 check('C5 准备卡内边距 20px（总高 137.6，对研究约 137）',
   /\.wp-prep \{[^}]*padding: 20px 20px/.test(wpvStyle))
-check('C5 版本卡内边距上下 15px（总高 102.6，对研究约 103）',
-  /\.psp-ver \{[^}]*padding: 15px 14px/.test(scheme))
+check('C5 版本卡内边距上下 17px（390 真渲染总高 103.6，对研究约 103）',
+  /\.psp-ver \{[^}]*padding: 17px 14px/.test(scheme))
 
 //  D) 手机底栏单排（2026-12-21 对齐友站约 95px 条高）：
 //     手机不再两排堆叠，7 个核心钮同排均分；选集/静音收起，静音进设置面板。
