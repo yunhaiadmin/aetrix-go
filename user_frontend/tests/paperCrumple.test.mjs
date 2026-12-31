@@ -38,6 +38,7 @@ const {
   CRUMPLE_AWAY_MS,
   CRUMPLE_AWAY_FADE_MS,
   PAPER_CRUMPLE_FACETS,
+  paperCrumpleTargetAnchor,
   CRUMPLE_BALL_CENTER,
   CRUMPLE_FACET_ORIGIN,
   facetClipPath,
@@ -538,5 +539,86 @@ check('C4 请求成功才 succeed；失败保留 toast.error 并 ctl.fail() 展�
 check('C4 只在 onRemoved（成功且动画结束）才从列表移除；onRestored 保留卡片', /onRemoved: \(\) => \{[\s\S]*?items\.value = items\.value\.filter\(\(x\) => x\.id !== m\.id\)/.test(animBody) && /onRestored: \(\) => \{[\s\S]*?clearRemovalFx\(\)/.test(animBody) && (animBody.slice(animBody.indexOf('onRestored:')).match(/items\.value = items\.value\.filter/g) || []).length === 0)
 check('C4 reduced-motion：toggle 开头分支直接走原请求/移除逻辑，不启动揉纸控制器', /if \(prefersReducedMotion\(\)\) \{[\s\S]*?return\n\s*\}/.test(toggleBody) && toggleBody.indexOf('if (prefersReducedMotion())') < toggleBody.indexOf('createCrumpleRemovalController'))
 check('C4 动画期间隐藏原海报图、断掉卡片链接点击（否则淡出会露原图）', /\.fv-card--removing \.fv-img\s*\{\s*opacity:\s*0;/.test(fav) && /\.fv-card--removing \.fv-link\s*\{\s*pointer-events:\s*none;/.test(fav) && /'fv-card--removing': removingId === m\.id/.test(favTpl))
+
+/* ========================================================================== */
+/* C5. 中途不裂口：拓扑同构 + 全程覆盖无洞 + 折痕叠压余量（2026-12-31 修复回归）    */
+/* ========================================================================== */
+{
+  // 原图里同一个顶点（被多块折面共用，折痕/外圈折点）必须映射到纸团上的同一个锚点；
+  // 只有两套网格拓扑同构，逐顶点插值时共享折痕才全程严丝合缝，不会在中途撕开 V 型口。
+  const shared = new Map()
+  PAPER_CRUMPLE_FACETS.forEach((f, fi) => {
+    f.points.forEach(([x, y], vi) => {
+      const key = `${x},${y}`
+      if (!shared.has(key)) shared.set(key, [])
+      shared.get(key).push([fi, vi])
+    })
+  })
+  const sharedGroups = [...shared.values()].filter((g) => g.length > 1)
+  check('C5 原图共享折点成组（P 6 块共用 + Q 3 块共用 + 7 个外圈折点各 2 块共用 = 9 组）', sharedGroups.length === 9, sharedGroups.length)
+  check('C5 拓扑同构：所有共享原图顶点的折面副本，纸团落点锚点完全一致', sharedGroups.every((g) => {
+    const [a0, b0] = paperCrumpleTargetAnchor(g[0][0], g[0][1])
+    return g.every(([fi, vi]) => {
+      const [ax, ay] = paperCrumpleTargetAnchor(fi, vi)
+      return near(ax, a0, 1e-9) && near(ay, b0, 1e-9)
+    })
+  }))
+  check('C5 共享内部顶点 P 由 6 块折面共用、Q 由 3 块折面共用（旧网格被拆成 7 个落点 → 裂口）', (() => {
+    const counts = sharedGroups.map((g) => g.length).sort((a, b) => b - a)
+    return counts[0] === 6 && counts[1] === 3
+  })(), sharedGroups.map((g) => g.length).sort((a, b) => b - a))
+
+  // 栅格化检查：p∈[0,1] 全程 7 块折面并集内部不留任何被围住的空洞（白缝/裂口），
+  // 同时中途与纸团态保有可见叠压（盖住 3D 微翻折的亚像素缝）。
+  const inside = (poly, x, y) => {
+    let c = false
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i]
+      const [xj, yj] = poly[j]
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c
+    }
+    return c
+  }
+  const STEP = 0.25
+  const X0 = 10, X1 = 90, Y0 = 20, Y1 = 92
+  const cols = Math.round((X1 - X0) / STEP), rows = Math.round((Y1 - Y0) / STEP)
+  function coverage(p) {
+    const polys = PAPER_CRUMPLE_FACETS.map((f) => f.points.map(([x, y], i) => {
+      const [tx, ty] = f.targetPoints[i]
+      return [x + (tx - x) * p, y + (ty - y) * p]
+    }))
+    const cover = new Uint8Array(cols * rows)
+    let overlap = 0
+    for (let r = 0; r < rows; r += 1) {
+      const y = Y0 + (r + 0.5) * STEP
+      for (let c = 0; c < cols; c += 1) {
+        const x = X0 + (c + 0.5) * STEP
+        let k = 0
+        for (const poly of polys) if (inside(poly, x, y)) k += 1
+        cover[r * cols + c] = k > 0 ? 1 : 0
+        if (k > 1) overlap += 1
+      }
+    }
+    // 从区域边界灌水标记「外部未覆盖」，剩下的未覆盖格子就是被围住的洞
+    const ext = new Uint8Array(cols * rows)
+    const stack = []
+    for (let c = 0; c < cols; c += 1) stack.push([0, c], [rows - 1, c])
+    for (let r = 0; r < rows; r += 1) stack.push([r, 0], [r, cols - 1])
+    while (stack.length) {
+      const [r, c] = stack.pop()
+      if (r < 0 || c < 0 || r >= rows || c >= cols) continue
+      const idx = r * cols + c
+      if (ext[idx] || cover[idx]) continue
+      ext[idx] = 1
+      stack.push([r + 1, c], [r - 1, c], [r, c + 1], [r, c - 1])
+    }
+    let hole = 0
+    for (let i = 0; i < cover.length; i += 1) if (!cover[i] && !ext[i]) hole += 1
+    return { holeArea: hole * STEP * STEP, overlapArea: overlap * STEP * STEP }
+  }
+  const samples = [0, 0.25, 0.45, 0.65, 0.85, 1.0].map((p) => ({ p, ...coverage(p) }))
+  check('C5 全程无被围住的裂口空洞（p=0/0.25/0.45/0.65/0.85/1.0 洞面积均为 0）', samples.every((s) => s.holeArea === 0), samples)
+  check('C5 中途与纸团态折面保有叠压余量（p=0.45/0.65/0.85/1 叠压面积 > 30 %²）', samples.filter((s) => s.p >= 0.45).every((s) => s.overlapArea > 30), samples)
+}
 
 console.log(`\nRESULT: PASS (${passed} 项)`)
