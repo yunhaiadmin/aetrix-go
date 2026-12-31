@@ -24,9 +24,62 @@ check('timeout 无 response：返回 fallback', playerErrorText(new Error('timeo
 check('ECONNABORTED 无 response：返回 fallback', playerErrorText(new Error('ECONNABORTED'), fallback), fallback)
 check('ERR_NETWORK 无 response：返回 fallback', playerErrorText(new Error('ERR_NETWORK'), fallback), fallback)
 check(
-  '有 response 的 Network Error：仍按原逻辑透传 message',
+  '有 response 的 Network Error：英文原文不上屏，返回 fallback',
   playerErrorText({ response: { status: 500, data: {} }, message: 'Network Error' }, fallback),
-  'Network Error',
+  fallback,
+)
+check(
+  'axios Request failed with status code 500：英文原文不上屏',
+  playerErrorText(
+    { response: { status: 500, data: {} }, message: 'Request failed with status code 500' },
+    fallback,
+  ),
+  fallback,
+)
+check(
+  '后端英文 detail 字符串：不上屏，返回 fallback',
+  playerErrorText(
+    { response: { status: 500, data: { detail: 'Internal Server Error' } }, message: 'x' },
+    fallback,
+  ),
+  fallback,
+)
+check(
+  '后端英文 detail.message：不上屏，返回 fallback',
+  playerErrorText(
+    {
+      response: { status: 500, data: { detail: { message: 'Source unavailable' } } },
+      message: 'x',
+    },
+    fallback,
+  ),
+  fallback,
+)
+check(
+  '后端中文 detail（带英文编码名）：照常透出',
+  playerErrorText(
+    { response: { status: 500, data: { detail: 'HEVC 源暂时不可用。' } }, message: 'x' },
+    fallback,
+  ),
+  'HEVC 源暂时不可用。',
+)
+check(
+  '401：登录过期人话',
+  playerErrorText({ response: { status: 401, data: {} }, message: 'Unauthorized' }, fallback),
+  '登录状态已过期，请重新登录后再试。',
+)
+check(
+  '404：没找到人话',
+  playerErrorText({ response: { status: 404, data: {} }, message: 'Not Found' }, fallback),
+  '没找到这一集，可能已被移除或不在你的可见范围内。',
+)
+check(
+  '429：请求太频繁人话',
+  playerErrorText(
+    { response: { status: 429, data: {} }, message: 'Too Many Requests' },
+    fallback,
+  ),
+  '请求太频繁了，过一会儿再试。',
 )
 check(
   '403：播放门禁文案为订阅口径（绑盘已下线、公共池已删，不许再提）',
@@ -67,7 +120,12 @@ check(
   ),
   '源暂时不可用。',
 )
-check('普通 Error：仍返回其 message', playerErrorText(new Error('boom'), fallback), 'boom')
+check('英文 Error message：不上屏，返回 fallback', playerErrorText(new Error('boom'), fallback), fallback)
+check(
+  '中文 Error message：照常透出',
+  playerErrorText(new Error('片源暂时不可用。'), fallback),
+  '片源暂时不可用。',
+)
 check('无 message：返回 fallback', playerErrorText({}, fallback), fallback)
 
 console.log(`\nplayerErrorText: ${passed} passed`)

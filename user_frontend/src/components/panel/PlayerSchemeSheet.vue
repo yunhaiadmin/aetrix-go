@@ -4,9 +4,11 @@
      码率·大小·时长，右侧展开圆钮垂直居中）；外挂字幕卡（语言·
      格式 + 文件名，点播前可选，选中带进网页播放器）；播放线路行
      （账号卡 realms，选哪条本次播放的 EA 请求就走哪条
-     入口）；玻璃粉彩填充「开始播放 · 版本大标题」（网页播放器主
-     入口，线路未就绪时钮内显示「正在准备线路」；文案双色：「开始
-     播放」粗体 + 版本名细体灰）。
+     入口）；包 C 第三方优先：固定区顶部「第三方播放器 · 推荐」
+     胶囊行（账号卡 import_schemes 深链）为主入口，网页播放降为
+     次级描边钮「免装网页播放 · 版本名」（线路未就绪时钮内显示
+     「正在准备线路」）；全部版本不支持网页（如全 DV）时第三方区
+     升级彩虹边兜底、网页钮禁用。起播备好不再自动进网页。
      2026-11-14 用户亲点友站弹层形态追加对齐：弹层固定一屏不滚动——
      只有版本区内部滚动，字幕/线路/开始播放三行固定在底部；
      字幕压成一行胶囊 + 向上弹选单（#134 能力不删）；展开态改两列信息网格 + 音轨行（音轨只展示：
@@ -14,8 +16,8 @@
      展开内容带进视口；头图右下加双态钮（未看＝眼睛标记已看、已看＝
      垃圾桶移除观看记录，PlayedItems 真接口，垃圾桶语义族 G-140）；
      开始播放下的说明文案按 58 条总账 7-10/7-12「多余」裁定
-     撤除。「用播放器打开」第三方播放器行已按 2026-11-14 09:39 用户
-     亲点删除（友站弹层没有这一行；该能力在详情页的入口保持不动）。
+     撤除。「用播放器打开」第三方行 2026-11-14 曾按友站形态删除，
+     包 C 按第三方优先恢复为固定区主入口（形态沿用弹层胶囊语言）。
      D3-05 旧裁定（省略播放线路段）已被 2026-11-13 用户亲点推翻：
      线路数据与测速页同源（账号卡 realms），选线真生效
      只限网页播放路径；第三方导入 scheme 的服务器地址由后端账号卡
@@ -218,13 +220,45 @@
                     </div>
                 </div>
               </div>
-              <p v-else class="psp-note">这个条目的版本信息没拉到，开始播放会用默认版本。</p>
+              <p v-else class="psp-note">这个条目的版本信息没拉到，网页播放会用默认版本。</p>
             </template>
 
           </div>
 
-          <!-- 固定区（不随版本区滚动）：字幕行 / 线路行 / 开始播放 -->
+          <!-- 固定区（不随版本区滚动）：第三方播放器（主入口）/ 字幕行 /
+               线路行 / 免装网页播放（次级）。字幕与线路只影响网页播放，
+               故排在第三方区之后、紧贴网页钮成组。 -->
           <div v-if="!loading && !loadFailed" class="psp-fixed">
+            <!-- 第三方播放器优先（包 C）：消费账号卡 import_schemes 深链
+                 （Rex/VidHub/senplayer 的导入 scheme，一次性把本站添加
+                 进播放器，之后在播放器里选片播放——不是单片直达，
+                 文案如实说）。全部版本不支持网页（如全 DV）时本区
+                 升级为兜底主入口（彩虹边 + 明示原因）。账号卡没下发
+                 scheme（无查看权限/外部模式）时整区不渲染，网页钮
+                 回到主钮形态作唯一入口。 -->
+            <div v-if="thirdPartyPlayers.length" class="psp-third" :class="{ 'psp-third--fallback': noPlayableVersion }">
+              <div class="psp-third__head">
+                <span class="psp-third__label">第三方播放器</span>
+                <span class="psp-third__rec">{{ noPlayableVersion ? '网页播不了，用它' : '推荐' }}</span>
+              </div>
+              <div class="psp-third__row">
+                <a
+                  v-for="p in thirdPartyPlayers"
+                  :key="p.key"
+                  class="psp-third__chip"
+                  :href="p.url"
+                  :aria-label="`用 ${p.name} 打开`"
+                >
+                  <span class="psp-third__name">{{ p.name }}</span>
+                  <ExternalLink :size="13" aria-hidden="true" />
+                </a>
+              </div>
+              <p class="psp-third__note">
+                {{ noPlayableVersion
+                  ? '当前版本不支持网页播放（如杜比视界），请用第三方播放器打开，画质完整。'
+                  : '点开即把本站添加到播放器，之后在播放器里选片播放，杜比视界与原盘音轨完整支持。' }}
+              </p>
+            </div>
             <!-- 外挂字幕（#134 能力保留，压成一行）：胶囊显示当前选择，
                  点开向上弹清单选轨；选中带进网页播放器，再选「不挂
                  字幕」= 本次不挂。没有外挂字幕整行不渲染 -->
@@ -318,14 +352,14 @@
               </div>
             </div>
 
-            <!-- 开始播放：玻璃粉彩填充全宽钮（网页播放器主入口，契约 web-player）；
-                 说明文案段已按 58 条总账 7-10/7-12「多余」裁定撤掉。
-                 文案双色（友站形态）：「开始播放」粗体 +「· 版本名」细体灰 -->
+            <!-- 免装网页播放（次级入口，包 C 第三方优先）：有第三方
+                 scheme 时降为描边小钮、文案不主推；没有 scheme 时
+                 保留玻璃粉彩主钮形态作唯一入口。契约仍是 web-player。
+                 文案双色：「免装网页播放」+「· 版本名」细体灰 -->
             <div class="psp-start-sec">
-              <span class="psp-start-label">开始播放</span>
-              <button type="button" class="psp-start" :class="{ 'psp-start--prep': startPreparing, 'psp-start--none': noPlayableVersion }" :disabled="noPlayableVersion" @click="start">
-                <Play :size="17" fill="currentColor" />
-                <span class="psp-start__main">{{ noPlayableVersion ? '暂无可播放版本' : startPreparing ? '正在准备线路' : '开始播放' }}</span>
+              <button type="button" class="psp-start" :class="{ 'psp-start--prep': startPreparing, 'psp-start--none': noPlayableVersion, 'psp-start--web': thirdPartyPlayers.length > 0 }" :disabled="noPlayableVersion" @click="start">
+                <Play :size="15" fill="currentColor" />
+                <span class="psp-start__main">{{ noPlayableVersion ? '暂无可播放版本' : startPreparing ? '正在准备线路' : '免装网页播放' }}</span>
                 <span v-if="!noPlayableVersion && !startPreparing && selectedVersion" class="psp-start__ver"> · {{ selectedVersion.title }}</span>
               </button>
             </div>
@@ -362,7 +396,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronDown, Eye, Play, RotateCcw, Trash2, X } from 'lucide-vue-next'
+import { ChevronDown, ExternalLink, Eye, Play, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import Modal from '@/components/ui/Modal.vue'
 import { useToast } from '@/composables/useToast'
 import PlayStatusBar from '@/components/panel/PlayStatusBar.vue'
@@ -813,12 +847,32 @@ function isRecommendedLine(l: PlayLine): boolean {
 /** 开始播放钮的准备态：线路清单还没定下来时钮内显示「正在准备线路」 */
 const startPreparing = computed(() => linesLoading.value)
 
+/** 第三方播放器导入深链（账号卡 import_schemes，与线路同一次请求
+ *  带出，见 usePlayLines）：包 C 第三方优先的主入口数据。 */
+const importSchemes = ref<Record<string, string>>({})
+/** 展示顺序与显示名：后端下发 Rex/senplayer/VidHub 三键（顺序不
+ *  保证），前端按 Rex → VidHub → SenPlayer 排，未知键按原名追加在后
+ *  （新播放器后端加键即可露出，不写死清单）。 */
+const thirdPartyPlayers = computed(() => {
+  const entries = Object.entries(importSchemes.value).filter(([, url]) => !!url)
+  const rank = (key: string) => {
+    const i = ['rex', 'vidhub', 'senplayer'].indexOf(key.trim().toLowerCase())
+    return i === -1 ? 99 : i
+  }
+  const display = (key: string) =>
+    ({ rex: 'Rex', vidhub: 'VidHub', senplayer: 'SenPlayer' })[key.trim().toLowerCase()] || key
+  return entries
+    .map(([key, url]) => ({ key, name: display(key), url }))
+    .sort((a, b) => rank(a.key) - rank(b.key))
+})
+
 async function loadLines() {
   linesLoading.value = true
   linePickerOpen.value = false
   try {
     const res = await loadPlayLines()
     lines.value = res.lines
+    importSchemes.value = res.importSchemes ?? {}
     linesDefaultUrl.value = res.defaultUrl
     // 配额分流（2026-11-19）：已选线用尽后不再算有效选择；默认落点
     // 优先默认线（未用尽时），否则第一条未用尽的线；全部用尽时后端
@@ -836,6 +890,7 @@ async function loadLines() {
     }
   } catch {
     lines.value = []
+    importSchemes.value = {}
   } finally {
     linesLoading.value = false
   }
@@ -968,16 +1023,6 @@ watch(open, (now) => {
   void nextTick(() => panelEl.value?.focus())
 })
 
-/** 版本加载落定：ready 翻转时若版本还在加载，自动开播先挂起；
- *  落定后再起 600ms 计时（版本未落定前绝不自动进播放器，免得
- *  用错版本；无可播版本时不触发）。 */
-watch(loading, (now) => {
-  if (!now && autoOpenPending) {
-    autoOpenPending = false
-    if (!noPlayableVersion.value) armAutoOpen()
-  }
-})
-
 onBeforeUnmount(() => {
   cancelAutoOpen()
 })
@@ -1043,49 +1088,21 @@ function close() {
   open.value = false
 }
 
-/** 自动开播（等待优化第三层）：起播状态从 preparing 翻成 ready 时，
- *  先给「已备好，正在为你打开…」600ms，再按当前选中版本自动进
- *  播放器（与点「开始播放」同一路由 start()）。只触发一次；窗口内
- *  用户任何交互（根部 @click.capture）即取消；版本加载中不触发
- *  （等 loading 落定再起计时）；弹层关闭/卸载即停。不自动播放
- *  声音/全屏——只是替用户点了一次开始播放。 */
-const AUTO_OPEN_DELAY_MS = 600
-/** 正在 600ms 提示窗口内（状态条据此改显示已备好提示） */
+/** 包 C 第三方优先：起播备好不再自动进网页播放器——旧「ready 后
+ *  600ms 自动 start()」等于替用户默认选网页，与第三方优先相悖，
+ *  已撤。状态条 ready 只作提示，进哪个播放器由用户点选。
+ *  autoOpening/cancelAutoOpen 保留为恒假/空操作，兼容状态条
+ *  prop 与关闭路径的既有接线（PlayStatusBar 不在本包边界内）。 */
 const autoOpening = ref(false)
-/** ready 翻转时版本还在加载：挂起，等 loading 落定再起计时 */
-let autoOpenPending = false
-let autoOpenTimer = 0
-
 function cancelAutoOpen() {
-  if (autoOpenTimer) {
-    window.clearTimeout(autoOpenTimer)
-    autoOpenTimer = 0
-  }
-  autoOpenPending = false
   autoOpening.value = false
 }
-
-function armAutoOpen() {
-  cancelAutoOpen()
-  autoOpening.value = true
-  autoOpenTimer = window.setTimeout(() => {
-    autoOpenTimer = 0
-    autoOpening.value = false
-    void start()
-  }, AUTO_OPEN_DELAY_MS)
-}
-
 function onPlayStatusReady() {
-  if (loading.value) {
-    autoOpenPending = true
-    return
-  }
-  if (noPlayableVersion.value) return
-  armAutoOpen()
+  /* 只提示已备好，不自动打开任何播放器 */
 }
 
 /**
- * 开始播放（网页播放器主入口）：走播放器单契约 —— 路由名
+ * 免装网页播放（次级入口）：走播放器单契约 —— 路由名
  * web-player、params.id=起播目标 id（剧集为集 id）、query.ms=
  * 选定版本 MediaSource Id（PR #85）；query.line=弹层选定的播放
  * 线路入口（与默认线路相同则不带，播放器侧会再按账号下发清单
@@ -1093,8 +1110,8 @@ function onPlayStatusReady() {
  * 口径：播放器 applyRouteSub 认任意文本字幕轨 Index；外挂行选
  * 「不挂字幕」时为 off；只有内嵌轨且未点选时不带，播放器保持
  * 默认轨口径——带 'off' 会把默认内嵌轨也关掉）。路由未落地时
- * 不假装能播，给诚实提示。第三方播放器入口不在本弹层
- * （2026-11-14 已删该行），走详情页的播放器入口。
+ * 不假装能播，给诚实提示。第三方播放器主入口在本弹层固定区
+ * 顶部（import_schemes 深链），本函数只管网页路径。
  */
 async function start() {
   if (noPlayableVersion.value) return
@@ -1776,6 +1793,112 @@ body.ax-stream-dark .psp-failed__retry {
   font-size: 15px;
   font-weight: 500;
   color: var(--ax-l-text-2, #6b7280);
+}
+/* 第三方播放器区（包 C 主入口）：标签行 + 等宽胶囊行 + 说明小字。
+   胶囊 flex:1 + min-width:0 + 省略号，390 宽三枚不溢出。 */
+.psp-third__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.psp-third__label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ax-l-text, #111111);
+}
+.psp-third__rec {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ax-l-text-2, #6b7280);
+}
+.psp-third__row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.psp-third__chip {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 42px;
+  padding: 0 6px;
+  border-radius: 21px;
+  border: 1.5px solid var(--ax-l-text, #111111);
+  background: var(--ax-l-surface, #ffffff);
+  color: var(--ax-l-text, #111111);
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+.psp-third__chip:active {
+  transform: scale(var(--ax-press-scale));
+}
+.psp-third__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 全 DV 等网页不可播：第三方兜底升级彩虹边主钮形态 */
+.psp-third--fallback .psp-third__chip {
+  border-color: transparent;
+  background:
+    var(--ax-rainbow-soft) padding-box,
+    var(--ax-rainbow) border-box;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    var(--ax-shadow-card-l);
+}
+.psp-third__note {
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ax-l-text-2, #6b7280);
+}
+body.ax-stream-dark .psp-third__label {
+  color: #ffffff;
+}
+body.ax-stream-dark .psp-third__rec,
+body.ax-stream-dark .psp-third__note {
+  color: #9ca3af;
+}
+body.ax-stream-dark .psp-third__chip {
+  background: #262626;
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #ffffff;
+}
+body.ax-stream-dark .psp-third--fallback .psp-third__chip {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--ax-glass-btn-d), var(--ax-glass-btn-d)) padding-box,
+    var(--ax-rainbow) border-box;
+}
+/* 免装网页播放次级形态（有第三方 scheme 时）：描边小钮，无彩虹/
+   玻璃填充，不与第三方主入口抢层级。须排在 --none 之前，
+   全不可播时深灰禁用态压过本形态。 */
+.psp-start--web {
+  height: 40px;
+  margin-top: 0;
+  border: 1.5px solid var(--ax-l-border, #e5e5e5);
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--ax-l-text-2, #6b7280);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+body.ax-stream-dark .psp-start--web {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: none;
+  color: #9ca3af;
+}
+body.ax-stream-dark .psp-start--web::before {
+  display: none;
 }
 /* 准备态（线路未落定）：形态不变，只换钮内文案，指针示意等待 */
 .psp-start--prep {

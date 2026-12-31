@@ -799,9 +799,12 @@ import { usePlayerTimeline } from '@/composables/player/usePlayerTimeline'
 import { usePlayerWatchTogetherSync } from '@/composables/player/usePlayerWatchTogetherSync'
 import { usePlayerKeyboard } from '@/composables/player/usePlayerKeyboard'
 import {
+  PlayerAttemptTracker,
   classifyRemuxFailure,
+  isGateBlockedStatus,
   mediaErrorReason,
   reportPlayerClientError,
+  type PlayerFrameSource,
   type PlayerTelemetryEvent,
   type PlayerTelemetryPipeline,
 } from '@/api/playerTelemetry'
@@ -1288,6 +1291,10 @@ let probeTimer2: number | undefined
 /** 原生路径已接收字节轮询（Chromium webkit 解码字节计数） */
 let prepByteTimer: number | undefined
 let lastOpenAt = 0
+/** 原生 <video> 实际打开的源：转码 alt 打开时 currentSource 仍是
+ * 原版，终局失败（超时/error）必须按实际打开的源归因与回落，
+ * 不许把 alt 的失败记到原版头上。 */
+let openedNativeSource: EmbyMediaSource | null = null
 let startedFromResume = false
 /** 换源时挂的「元数据到了再定位」监听：只允许存在一份，换源/卸载
  * 时必须拆掉（否则旧闭包会拿旧进度拖新源） */
@@ -1647,6 +1654,13 @@ function errorText(e: unknown, fallback: string): string {
   return playerErrorText(e, fallback)
 }
 
+/** 软解失败小字：humanizeSoftError 兜底会透出清洗后的英文原文，
+ * 上屏前再过一道——无中文一律换中文兜底，英文只留 console。 */
+function softFailText(message: string): string {
+  const text = humanizeSoftError(message)
+  return /[\u4e00-\u9fff]/.test(text) ? text : '解码器没能启动'
+}
+
 // ---------- 数据加载 ----------
 
 async function loadItem(id: string): Promise<void> {
@@ -1898,6 +1912,9 @@ async function start(restart: boolean): Promise<void> {
   void prewarmSoftAudioContext()
   const v = videoEl.value
   if (!v || !item.value) return
+  // 量测 attempt 开始（包 A）：等转存后重进 start() 同 item 复用
+  // 同一 attempt，不重复计数；失败/门禁/成功终态由采样推进。
+  beginPlayerAttempt(item.value.Id)
   startedFromResume = !restart && resumeSeconds.value > 5
   phase.value = 'preparing'
   prepStepIndex.value = 0
@@ -1941,6 +1958,10 @@ async function start(restart: boolean): Promise<void> {
     // 不是准备中才走原有 409 文案。
     const status = (e as { response?: { status?: number } })?.response?.status
     if (status === 409 && (await maybeWaitForPreparing())) return
+    // 量测：权益/登录门禁单列 gate_blocked，不算播放失败（文案不变）
+    if (isGateBlockedStatus(status)) {
+      playerAttempt.terminate('gate_blocked', `http_${status}`)
+    }
     noticeText.value = errorText(e, '取播放地址失败，稍后再试。')
     phase.value = 'error'
   }
@@ -1964,15 +1985,21 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   prepStepIndex.value = 2
   prepSlow.value = false
   lastOpenAt = Date.now()
+  openedNativeSource = source
+  const openAt = lastOpenAt
   // 慢源宽限：网盘/挂载源首开经常十几秒才出元数据。
-  // 12 秒没到先提示「有点慢」继续等，30 秒仍没到才判失败，不许慢一点就报错。
+  // 12 秒没到先提示「有点慢」继续等，30 秒仍没出首帧才判失败，
+  // 不许慢一点就报错。判死看 readyState < 3（canplay 数据未到）：
+  // 只到 metadata（readyState=1）后数据再不来，旧口径撤了看门狗
+  // 会永久停在准备卡；onLoadedMetadata 因此不许清 probeTimer2。
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   probeTimer = window.setTimeout(() => {
-    if (phase.value === 'preparing' && v.readyState < 1) prepSlow.value = true
+    if (phase.value === 'preparing' && v.readyState < 3) prepSlow.value = true
   }, 12000)
   probeTimer2 = window.setTimeout(() => {
-    if (phase.value === 'preparing' && v.readyState < 1) {
+    if (openAt !== lastOpenAt) return
+    if (phase.value === 'preparing' && v.readyState < 3) {
       // 客户端失败诊断（线 5）：原生路 30 秒起播超时（音频转码兜底路单独标 pipeline）
       reportPlayerFailure({
         pipeline: isAudioTranscodeSource(source) ? 'audio_transcode' : 'native',
@@ -1981,7 +2008,9 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
         mediaSourceId: source.Id,
         elapsedMs: lastOpenAt > 0 ? Date.now() - lastOpenAt : 0,
       })
-      failWithDiagnosis(source, '视频数据迟迟没到')
+      // 超时不直接终局：先回落下一管线（强制软解；转码 alt 超时
+      // 回原版软解），回落用尽才出终局卡/错误页。
+      void fallbackAfterNativeFailure(source, '视频数据迟迟没到')
     }
   }, 30000)
   // 已接收字节（原生路径）：Chromium 的 webkit 解码字节计数是真实
@@ -2028,8 +2057,20 @@ async function openSource(source: EmbyMediaSource, atSeconds: number): Promise<v
   void loadSubtitleCues()
   try {
     await v.play()
-  } catch {
-    /* 自动播放被拦时留在准备态，等用户再点一次开始 */
+  } catch (e) {
+    // play() 被浏览器自动播放策略拒绝：不许假 playing（canplay 可能
+    // 已先把 phase 推到 playing），回 idle 让用户点开始键（手势内
+    // 再 play）。AbortError 是换源打断旧 play，NotSupportedError 走
+    // video error 事件终局，都不在这里处理。
+    if ((e as { name?: string })?.name !== 'NotAllowedError') return
+    if (openAt !== lastOpenAt || softHandle.value || remuxActive.value) return
+    if (phase.value !== 'preparing' && phase.value !== 'playing') return
+    window.clearTimeout(probeTimer)
+    window.clearTimeout(probeTimer2)
+    window.clearInterval(prepByteTimer)
+    prepSlow.value = false
+    phase.value = 'idle'
+    showToast('浏览器拦住了自动播放，点播放就能继续')
   }
 }
 
@@ -2428,7 +2469,7 @@ function ensureNativeDriver(): NativeSeekDriver | null {
           return
         }
         noticeText.value =
-          '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或返回详情换个版本。'
+          '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或用第三方播放器（Infuse / SenPlayer 等）打开同一集。'
         phase.value = 'error'
         // 第九轮 late-recovery：失败不再是终态——开始失败后观察
         // （本会话已恢复过一次时 begin 返回 false，错误页终态停住）
@@ -2606,7 +2647,7 @@ async function startSoftPlayerInstance(
         onError: (message: string) => {
           // 失败原因先记下（起播中/中途都记）：回落提示卡要带这句人话，
           // 不许再静默吞掉（2026-11-15 软解无声卡死教训）。
-          softFailReason.value = humanizeSoftError(message)
+          softFailReason.value = softFailText(message)
           // 客户端失败诊断（线 5）：软解起播失败（原始错误带 timeout 归起播超时，
           // 其余归 fatal media error）与播起来之后的中途失败各报一条；仍属当前源才报。
           if (currentSource.value?.Id === source.Id) {
@@ -2641,6 +2682,12 @@ async function startSoftPlayerInstance(
           audioBlocked.value = true
           showToast('声音被浏览器拦住了，点一下画面恢复声音')
         },
+        onSubtitleMissing: () => {
+          // 字幕渲染层未建（softDecode 只报一次）：不许静默无字幕，
+          // 给人话提示，画面照常播，用户可换一条字幕轨再试。
+          if (currentSource.value?.Id !== source.Id) return
+          showToast('字幕没能加载出来，画面照常播放；可以换一条字幕轨试试')
+        },
         onSeekFailed: (_message: string, targetSeconds: number) => {
           // seek 看门狗判失败（自动重试后仍无结果）：先走保底链
           // （utils/seekRecovery：延迟 seek 重建 → 从头播放），
@@ -2655,7 +2702,7 @@ async function startSoftPlayerInstance(
           seekRecoveryStage.value = decision.stage
           if (decision.stage === 'error') {
             noticeText.value =
-              '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或返回详情换个版本。'
+              '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或用第三方播放器（Infuse / SenPlayer 等）打开同一集。'
             phase.value = 'error'
             void destroySoft()
             return
@@ -2685,7 +2732,7 @@ async function startSoftPlayerInstance(
     // createSoftPlayer 的 failOnce 已先把原因递到 onError；这里兜底
     // （如构造本身抛错、onError 没机会触发的情形），保证卡上有原因。
     if (!softFailReason.value) {
-      softFailReason.value = humanizeSoftError(
+      softFailReason.value = softFailText(
         e instanceof Error ? e.message : String(e),
       )
     }
@@ -2800,10 +2847,18 @@ async function startMseSeekRoute(source: EmbyMediaSource, atSeconds: number): Pr
     mse: true,
     onStartFailure: () => false,
     onMidError: () => {
-      // 播起来之后的中途失败：与 seek 看门狗判失败同款错误页，
-      // retry 会重建播放器重新打开。
+      // 播起来之后的中途失败：非风险容器原生管线本就能播（MSE-seek
+      // 只是为精确取簇先行），自动回落 playSource 下一管线（软解已
+      // 置失败标记，路由会落到 native），不直接终局。风险容器原生
+      // demux 不了、绝不回落原生，出带第三方建议的错误页。
+      if (!RISKY_CONTAINERS.has((source.Container || '').toLowerCase())) {
+        showToast('刚才的播放方式没能继续，正在换一种方式继续播放…')
+        phase.value = 'preparing'
+        void playSource(source, currentTime.value || 0)
+        return
+      }
       noticeText.value =
-        '跳转后一直没能继续播放（取流或解码卡住了）。点「再试一次」重新打开，或返回详情换个版本。'
+        '播放没能继续（取流或解码卡住了）。点「再试一次」重新打开，或用第三方播放器（Infuse / SenPlayer 等）打开同一集。'
       phase.value = 'error'
     },
   })
@@ -2903,9 +2958,46 @@ function failByContainer(source: EmbyMediaSource, why: string): void {
     noticeText.value = `这是 ${container.toUpperCase()} 容器，浏览器内核解不了（${why}）。用第三方播放器（Infuse / SenPlayer 等）打开同一集就能播。`
     phase.value = 'unsupported'
   } else {
-    noticeText.value = `视频加载失败（${why}），可能是源暂时不可用，稍后再试。`
+    noticeText.value = `视频加载失败（${why}），可能是源暂时不可用。点「再试一次」重新打开，或用第三方播放器（Infuse / SenPlayer 等）打开同一集。`
     phase.value = 'error'
   }
+}
+
+/**
+ * 原生终局失败（起播超时 / video error）回落下一管线：先强制试
+ * 一次软解（转码 alt 失败时回原版软解——alt 本就是为坏音准备的，
+ * 软解能解原版声音），软解已失败过/不接/开关关才终局出卡或
+ * 错误页（带第三方播放器建议）。只回落一次：软解实例一起就置
+ * softFailedFor，中途再失败走解码卡，不会绕回原生死循环。
+ */
+async function fallbackAfterNativeFailure(
+  failed: EmbyMediaSource,
+  why: string,
+): Promise<void> {
+  const original = currentSource.value
+  if (!original) {
+    failWithDiagnosis(failed, why)
+    return
+  }
+  const target = failed.Id !== original.Id ? original : failed
+  // 原生计时器到此为止：不许字节轮询/旧看门狗串进软解准备态
+  window.clearTimeout(probeTimer)
+  window.clearTimeout(probeTimer2)
+  window.clearInterval(prepByteTimer)
+  const at =
+    currentTime.value > 0 ? currentTime.value : startedFromResume ? resumeSeconds.value : 0
+  if (
+    softFailedFor.value !== target.Id &&
+    shouldSoftDecodeForce(target, await fetchSoftDecodeEnabled())
+  ) {
+    if (currentSource.value?.Id !== original.Id) return
+    showToast('刚才的播放方式没能继续，正在换一种方式试试…')
+    const verdict = verdictCache.value.get(target.Id) || probeDecodeSync(target)
+    if (await startSoftDecode(target, verdict, at, { force: true })) return
+    // 等软解开关/构造期间用户已切源：不许拿旧失败覆盖新播放
+    if (currentSource.value?.Id !== original.Id) return
+  }
+  failWithDiagnosis(target, why)
 }
 
 async function retry(): Promise<void> {
@@ -2951,8 +3043,9 @@ function onLoadedMetadata(): void {
     videoAspect.value = v.videoWidth / v.videoHeight
   }
   window.clearTimeout(probeTimer)
-  window.clearTimeout(probeTimer2)
-  window.clearInterval(prepByteTimer)
+  // 不清 probeTimer2/prepByteTimer：metadata 到了不等于出首帧，
+  // 数据再不来（readyState<3）30 秒看门狗仍要判死回落；canplay
+  // 到达时再一并清掉。
   prepSlow.value = false
   // 总时长：增长中的 HLS 清单无 ENDLIST 时 Safari 报 v.duration
   // 为 Infinity（真值，|| 回退永不触发），formatClock(Infinity)
@@ -3104,7 +3197,7 @@ async function recoverNativeStream(reason: string): Promise<boolean> {
     // 额度用完：不再默默转圈（用户只看到一个永久卡住的画面），改成
     // 带「再试一次」的错误页，重试会从本地断点继续，不回到开头
     buffering.value = false
-    noticeText.value = `网络连接不稳定，画面${reason}了。点「再试一次」会从刚才的位置继续。`
+    noticeText.value = `网络连接不稳定，画面${reason}了。点「再试一次」会从刚才的位置继续，或用第三方播放器（Infuse / SenPlayer 等）打开同一集。`
     phase.value = 'error'
     return false
   }
@@ -3151,8 +3244,17 @@ function onCanPlay(): void {
   window.clearInterval(prepByteTimer)
   prepSlow.value = false
   if (phase.value === 'preparing') {
-    phase.value = 'playing'
-    pokeControls()
+    const v = videoEl.value
+    // 数据可播但元素是暂停态 = play() 被自动播放策略拒绝（或从未
+    // 真正起播）：不许假 playing，回 idle 让用户点开始键。remux/
+    // 软解的起播收口在各自 start 函数里，不走这条。
+    if (v?.paused && !softHandle.value && !remuxActive.value) {
+      phase.value = 'idle'
+      showToast('浏览器拦住了自动播放，点播放就能继续')
+    } else {
+      phase.value = 'playing'
+      pokeControls()
+    }
   }
   wtConsumeAlign()
 }
@@ -3304,6 +3406,8 @@ async function onVideoError(): Promise<void> {
   // L1 remux 的 video 元素错误由 mseRemuxPlayer 自己收口（起播 reject / 中途 onError），
   // 不走原生重连或强制软解分支，避免双重回落。
   if (remuxActive.value) return
+  // 软解在场时原生元素是闲置的，旧 src 的迟报 error 不许打断软解
+  if (softHandle.value) return
   // 网络错误（MEDIA_ERR_NETWORK）：断流/直链过期，先按原进度自动
   // 重连（最多 2 次），接不住才往错误页走（2026-12-14 用户反馈
   // 「不太稳定」：以前一次断流就是黑屏报错）。
@@ -3320,7 +3424,9 @@ async function onVideoError(): Promise<void> {
   window.clearTimeout(probeTimer)
   window.clearTimeout(probeTimer2)
   window.clearInterval(prepByteTimer)
-  const source = currentSource.value
+  // 按实际打开的源归因：转码 alt 打开时 currentSource 仍是原版，
+  // alt 的失败不许记到原版头上（回落时再回原版软解）。
+  const source = openedNativeSource || currentSource.value
   if (!source) return
   // 客户端失败诊断（线 5）：走到这里就是拦不住的 fatal media error（800ms 迟报 / 已有
   // 可播数据的旧资源错误已在上方放行）——报一条带 MEDIA_ERR code/message 的记录。
@@ -3331,18 +3437,18 @@ async function onVideoError(): Promise<void> {
     mediaSourceId: source.Id,
     elapsedMs: lastOpenAt > 0 ? Date.now() - lastOpenAt : 0,
   })
-  // 原生报源不支持（code=4）：探测结论已被真错误证伪（探测说能播、
-  // 实际播不了，2026-12-11 真机 2160p HEVC MP4 一案）——不直接上
-  // 错误页，先强制试一次软解（4K 走 MSE 试播、不过则 4K 提示卡，
-  // 都在 startSoftDecode 内把关；video.error 的 code/message 已由
-  // 诊断区“错误”行如实显示）。软解不接才走原有报错路径。
-  if (v.error?.code === 4) {
-    const verdict = verdictCache.value.get(source.Id) || probeDecodeSync(source)
-    const at =
-      currentTime.value > 0 ? currentTime.value : startedFromResume ? resumeSeconds.value : 0
-    if (await startSoftDecode(source, verdict, at, { force: true })) return
+  // 终局 media error 不直接上错误页：先回落下一管线（强制软解，
+  // 含 code=4 探测被真错误证伪、转码 alt 失败回原版软解；4K 走
+  // MSE 试播、不过则 4K 提示卡，都在 startSoftDecode 内把关）。
+  // code=1 是中止（换源/用户动作），不回落、按原诊断收口。
+  if (v.error?.code === 1) {
+    failWithDiagnosis(source, '播放被中止了')
+    return
   }
-  failWithDiagnosis(source, '浏览器拒绝了这个视频流')
+  await fallbackAfterNativeFailure(
+    source,
+    v.error?.code === 4 ? '浏览器拒绝了这个视频流' : '浏览器没能继续播放这个视频',
+  )
 }
 
 function toggleControlsVisibility(): void {
@@ -3435,8 +3541,8 @@ function openSettings(view: 'main' | 'versions' | 'episodes' | 'speed'): void {
 // 与本地断点续播同处一个 composable（resumeSeconds 等见「基础派生」处接入）。
 
 /** 客户端失败诊断上报（线 5）：同源 POST /api/user/player/client-error（api/playerTelemetry）。
- *  服务端只打一条结构化 slog.Warn 并回 204（不落库）；同 (itemId,event,reason) 每次页面
- *  会话只报一次，失败静默，绝不打断播放或回落。 */
+ *  同 (itemId,event,reason) 每次页面会话只报一次，失败静默，绝不打断播放或回落。
+ *  量测进行中时带 attemptId，诊断挂到该 attempt 行（不改其终态）。 */
 function reportPlayerFailure(input: {
   pipeline: PlayerTelemetryPipeline
   event: PlayerTelemetryEvent
@@ -3447,7 +3553,114 @@ function reportPlayerFailure(input: {
   reportPlayerClientError({
     ...input,
     itemId: itemId.value || item.value?.Id || '',
+    attemptId: playerAttempt.attemptId || null,
   })
+}
+
+// ---------- 播放量测 attempt（包 A） ----------
+// 一次用户起播 = 一个 attempt：start() 开始、换版本 forceNew、
+// 切集/卸载/pagehide 记 abandoned；100ms 采样把 phase/时钟/首帧
+// 喂给 tracker，success = 首帧 + playing + 时钟前进 ≥0.5s。
+// 路由回落（remux→软解）不换 attempt，最终播起来就是 success。
+const playerAttempt = new PlayerAttemptTracker()
+let playerAttemptTimer: number | undefined
+let playerAttemptRvfcBaseline = 0
+
+function beginPlayerAttempt(id: string, forceNew = false): void {
+  const before = playerAttempt.attemptId
+  playerAttempt.begin({
+    itemId: id,
+    mediaSourceId: currentSource.value?.Id || null,
+    forceNew,
+  })
+  if (playerAttempt.attemptId !== before) {
+    playerAttemptRvfcBaseline = rvfcFrameCount
+    // 管线标签复位：新 attempt 管线未定，旧标签不许串入量测归因
+    // （openSource/startRemux/startSoftPlayerInstance 起管线时回填）
+    lastPipelineLabel.value = '未定'
+  }
+  if (playerAttemptTimer === undefined) {
+    playerAttemptTimer = window.setInterval(samplePlayerAttempt, 100)
+  }
+  // 不立即采样：begin 时 phase 可能还是上一 attempt 的 error/
+  // playing 残留，调用方紧接着同步切 preparing，首个采样在
+  // 100ms 后读到的才是本 attempt 的真实 phase。
+}
+
+function abandonPlayerAttempt(reason: string): void {
+  playerAttempt.terminate('abandoned', reason)
+  stopPlayerAttemptSampling()
+}
+
+function stopPlayerAttemptSampling(): void {
+  if (playerAttemptTimer !== undefined) {
+    window.clearInterval(playerAttemptTimer)
+    playerAttemptTimer = undefined
+  }
+}
+
+/** 当前管线（量测口径）：实例在位优先；实例销毁后认
+ *  lastPipelineLabel（起管线时回填、begin 时复位未定），
+ *  PI 阶段失败管线恒 unknown，不误记 native。 */
+function playerAttemptPipeline(): PlayerTelemetryPipeline {
+  if (softActive.value) return 'softdecode'
+  if (remuxActive.value) return 'remux'
+  if (lastPipelineLabel.value.includes('软解')) return 'softdecode'
+  if (lastPipelineLabel.value === '无损 remux') return 'remux'
+  if (lastPipelineLabel.value === '原生') {
+    // 转码 alt 打开时 currentSource 仍是原版，按实际打开的源判
+    const source = openedNativeSource || currentSource.value
+    return source && isAudioTranscodeSource(source) ? 'audio_transcode' : 'native'
+  }
+  return 'unknown'
+}
+
+/** audio_ok 单列判定：无音轨/用户静音/首声未到 = 未知（null）；
+ *  音频被拦 = false；软解 wasm 认首声，原生/remux/MSE 认
+ *  <video> 未静音在播（管线层代理，非声学证明）。 */
+function playerAttemptAudioOk(): boolean | null {
+  const streams = streamsOf(currentSource.value)
+  if (streams.length && !streams.some((s) => s.Type === 'Audio')) return null
+  if (audioBlocked.value) return false
+  if (firstAudioAt.value) return true
+  if (softActive.value && softPipeline.value === 'wasm') return null
+  if (muted.value) return null
+  return true
+}
+
+function samplePlayerAttempt(): void {
+  if (!playerAttempt.isActive) {
+    stopPlayerAttemptSampling()
+    return
+  }
+  const v = videoEl.value
+  // 首帧信号：软解 phase 进 playing 即 onFirstVideo 已到；原生/
+  // remux 须 phase playing 且 <video> 有当前帧数据与画面尺寸，
+  // rVFC 真呈现帧优先标 rvfc，否则 ready_state（canplay 同级）。
+  let firstFrame = false
+  let frameSource: PlayerFrameSource | null = null
+  if (phase.value === 'playing') {
+    if (softActive.value) {
+      firstFrame = true
+      frameSource = 'soft_first_video'
+    } else if (v && v.readyState >= 2 && v.videoWidth > 0) {
+      firstFrame = true
+      frameSource = rvfcFrameCount > playerAttemptRvfcBaseline ? 'rvfc' : 'ready_state'
+    }
+  }
+  playerAttempt.observe({
+    phase: phase.value,
+    clockSeconds: currentTime.value,
+    paused: isPaused.value,
+    firstFrame,
+    frameSource,
+    pipeline: playerAttemptPipeline(),
+    mediaSourceId: currentSource.value?.Id || null,
+    audioOk: playerAttemptAudioOk(),
+    ended: !!v?.ended,
+    reason: noticeText.value || null,
+  })
+  if (!playerAttempt.isActive) stopPlayerAttemptSampling()
 }
 
 // ---------- 控制 ----------
@@ -3477,15 +3690,18 @@ function togglePlay(): void {
           if (state === 'running') audioBlocked.value = false
         })
         .catch(() => {})
-      void soft.play()
+      // play() 被拒不许静默假装在播：isPaused 只认 onPlaying 回调，
+      // 这里给人话提示，用户再点一次。
+      void soft.play().catch(() => showToast('没能开始播放，再点一次试试'))
     } else void soft.pause()
     pokeControls()
     return
   }
   const v = videoEl.value
   if (!v) return
-  if (v.paused) void v.play()
-  else v.pause()
+  if (v.paused) {
+    void v.play().catch(() => showToast('浏览器拦住了自动播放，再点一次播放试试'))
+  } else v.pause()
   pokeControls()
 }
 function onSeekInput(e: Event): void {
@@ -4040,6 +4256,8 @@ async function onSelectSource(sourceId: string): Promise<void> {
   const at = currentTime.value
   const wasPlaying = phase.value === 'playing' && !isPaused.value
   currentSource.value = source
+  // 量测：换版本是新 attempt（旧 attempt 未终态先记 abandoned）
+  beginPlayerAttempt(itemId.value || item.value?.Id || '', true)
   clearReportedPlaying()
   // 切版本后字幕轨索引随新源走：保留同 Index 选择，新源没有就清掉
   const valid = new Set(
@@ -4173,12 +4391,17 @@ function onVisibility(): void {
  * 杀进程时未必跑，节流写是底线）。 */
 function onPageHide(): void {
   saveResumeProgress(true)
+  // 量测：页面隐藏/卸载时未终态 attempt 记 abandoned（beacon 路
+  // 发出；已 success 的 attempt 不受影响，切后台不算放弃）
+  abandonPlayerAttempt('pagehide')
 }
 
 watch(
   () => route.params.id,
   (id) => {
     if (id) {
+      // 量测：切集时旧 attempt 未终态记 abandoned（已终态空操作）
+      abandonPlayerAttempt('item_switch')
       leaveForItemSwitch()
       clearReportedPlaying()
       stopProgressTimer()
@@ -4240,6 +4463,8 @@ onMounted(() => {
   startSyncTimers()
 })
 onUnmounted(() => {
+  // 量测：卸载时未终态 attempt 记 abandoned 并停采样
+  abandonPlayerAttempt('unmounted')
   stopWait(true)
   disposePlayerGestures()
   document.body.style.overflow = ''

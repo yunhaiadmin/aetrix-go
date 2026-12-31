@@ -1,6 +1,7 @@
 package biz
 
-// 网页播放器客户端失败上报（2026-12-30，线 5）：同源 POST
+// 网页播放器客户端失败上报（2026-12-30，线 5）+ 播放量测落库
+// （2026-12-31，包 A，见 player_gate.go）：同源 POST
 // /api/user/player/client-error。
 //
 // 目的：网页播放器（user_frontend WebPlayerView）在关键失败点（L1
@@ -8,21 +9,30 @@ package biz
 // 音频 WASM 解码扩展加载失败）把一条结构化诊断报到服务端，让
 // 线上失败有服务端日志可查，不再只散落在用户浏览器控制台。
 //
-// 口径（最小完备、不新增 DB 表）：
+// 口径（legacy 失败事件只打日志；量测事件落 web_player_attempts）：
 //   - 鉴权：要求已登录用户。标准路走 Authorization: Bearer <门户
 //     access JWT>（与 currentUser 同口径）；sendBeacon 带不了自定义
 //     头，允许把同一张 JWT 放在 body.token 里（只用不记，绝不入日志）；
-//   - 限流：按 user 每分钟 12 条 + 按 IP 每分钟 30 条（滑动窗口，
+//   - 限流：按 user 每分钟 60 条 + 按 IP 每分钟 120 条（滑动窗口，
+//     量测每 attempt 至少 started+终态 2 条，旧 12/30 会把正常
+//     切集的 attempt 限掉、污染门槛样本；
 //     与仓内 s.limiter 同源）；超限 429 + Retry-After；
 //   - 字段白名单 + 长度截断：itemId / mediaSourceId ≤64 字符，
 //     pipeline ∈ {remux, softdecode, native, audio_transcode}，
 //     event ∈ {remux_fallback, start_timeout, stall_timeout,
-//     media_error, wasm_load_fail}，reason ≤256 字符，elapsedMs
+//     media_error, wasm_load_fail}（legacy 诊断）∪
+//     {attempt_started, success, failure, abandoned, gate_blocked}
+//     （量测，必填 attemptId，另收 firstFrameMs/audioOk/frameSource），
+//     reason ≤256 字符，elapsedMs
 //     夹到 [0, 1h]，appVersion ≤32 字符；未知字段一律忽略；
 //     ua 优先取服务端请求头（客户端自带只作缺失兜底，同样截断）；
 //     control 字符（含换行/制表符）在落日志前一律压成空格，杜绝日志注入；
-//   - 只打一条 slog.Warn("player_client_error", ...) 并返回 204 No
-//     Content：零 DB 写入、零额外延迟。
+//   - legacy 事件只打一条 slog.Warn("player_client_error", ...)
+//     并返回 204；量测事件（及带 attemptId 的 legacy 诊断）另
+//     幂等落 web_player_attempts 一行（player_gate.go），落库
+//     失败回 503 不冒充已记录；
+//   - staff 带 {"query":"web_player_gate"} 时回 7 天门槛汇总
+//     JSON（最小侵入读取面，口径见 player_gate.go）。
 
 import (
 	"bytes"
@@ -41,8 +51,8 @@ const (
 	// 的 reason + 256 字符 ua 也远小于 1 KiB；4 KiB 给足余量）。
 	playerErrMaxBodyBytes = 4096
 	// playerErrRatePerUser / playerErrRatePerIP：每分钟条数上限。
-	playerErrRatePerUser = 12
-	playerErrRatePerIP   = 30
+	playerErrRatePerUser = 60
+	playerErrRatePerIP   = 120
 	// playerErrRateWindowSec：限流窗口（秒）。
 	playerErrRateWindowSec = 60
 
@@ -58,6 +68,9 @@ const (
 )
 
 var playerErrPipelines = map[string]bool{
+	// unknown 只许量测事件用（attempt_started 时管线未定）；
+	// legacy 诊断事件仍须报真实管线，handler 内另行把关。
+	"unknown":         true,
 	"remux":           true,
 	"softdecode":      true,
 	"native":          true,
@@ -124,6 +137,12 @@ func (s *Server) hPlayerClientError(w http.ResponseWriter, r *http.Request, _ ma
 		return
 	}
 
+	// —— 门槛汇总读取面（staff 专属，口径见 player_gate.go） ——
+	if q, qok := playerErrStringField(body, "query"); qok && q == "web_player_gate" {
+		s.writePlayerGateSummary(w, r, user)
+		return
+	}
+
 	// —— 字段白名单 + 截断 ——
 	pipeline, ok := playerErrStringField(body, "pipeline")
 	if !ok || !playerErrPipelines[pipeline] {
@@ -131,8 +150,20 @@ func (s *Server) hPlayerClientError(w http.ResponseWriter, r *http.Request, _ ma
 		return
 	}
 	event, ok := playerErrStringField(body, "event")
-	if !ok || !playerErrEvents[event] {
+	isAttemptEvent := playerAttemptEvents[event]
+	if !ok || (!playerErrEvents[event] && !isAttemptEvent) {
 		writeDetail(w, http.StatusBadRequest, playerErrInvalidEvent)
+		return
+	}
+	if pipeline == "unknown" && !isAttemptEvent {
+		// unknown 只许量测事件（attempt_started 管线未定）；
+		// legacy 诊断必须报真实管线，不许拿 unknown 蒙混。
+		writeDetail(w, http.StatusBadRequest, playerErrInvalidPipeline)
+		return
+	}
+	attempt, ok := parsePlayerAttemptFields(body, isAttemptEvent)
+	if !ok {
+		writeDetail(w, http.StatusBadRequest, "量测字段非法（attemptId/firstFrameMs/audioOk/frameSource）")
 		return
 	}
 	itemIDRaw, ok := playerErrStringField(body, "itemId")
@@ -174,12 +205,59 @@ func (s *Server) hPlayerClientError(w http.ResponseWriter, r *http.Request, _ ma
 	ua := playerErrClean(uaRaw, playerErrMaxUARunes)
 	ip := playerErrClean(clientIP, playerErrMaxIDRunes)
 
+	// —— 量测落库：量测事件必落；legacy 带 attemptId 时把诊断
+	// 挂到 attempt 行（不改状态）；无 attemptId 的 legacy 维持
+	// 只打日志的旧口径。落库失败回 503，不冒充已记录。 ——
+	if attempt.AttemptID != "" {
+		if s.pool == nil {
+			writeDetail(w, http.StatusServiceUnavailable, "量测落库不可用")
+			return
+		}
+		storePipeline := pipeline
+		if storePipeline == "unknown" {
+			storePipeline = ""
+		}
+		if err := s.recordPlayerAttempt(ctx, playerAttemptRecord{
+			UserID:        user.ID,
+			AttemptID:     attempt.AttemptID,
+			ItemID:        itemID,
+			MediaSourceID: mediaSourceID,
+			Pipeline:      storePipeline,
+			Event:         event,
+			Reason:        reason,
+			ElapsedMs:     elapsedMs,
+			FirstFrameMs:  attempt.FirstFrameMs,
+			AudioOK:       attempt.AudioOK,
+			FrameSource:   attempt.FrameSource,
+			AppVersion:    appVersion,
+			UA:            ua,
+		}); err != nil {
+			log := s.log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Error("player attempt record failed",
+				"user_id", user.ID, "attempt_id", attempt.AttemptID,
+				"event", event, "error", err)
+			writeDetail(w, http.StatusServiceUnavailable, "量测落库失败")
+			return
+		}
+	}
+
 	log := s.log
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Warn(playerErrLogMessage,
+	// 量测的正常事件（started/success/abandoned/gate）不是故障，
+	// 降到 Info 防 Warn 日志被正常播放量淹没；failure 与 legacy
+	// 诊断维持 Warn。字段集同旧口径 + attempt_id 串联。
+	logFn := log.Warn
+	if isAttemptEvent && event != "failure" {
+		logFn = log.Info
+	}
+	logFn(playerErrLogMessage,
 		"user_id", user.ID,
+		"attempt_id", attempt.AttemptID,
 		"item_id", itemID,
 		"media_source_id", mediaSourceID,
 		"pipeline", pipeline,
