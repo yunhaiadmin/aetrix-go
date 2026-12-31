@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/clockutil"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 )
 
@@ -423,6 +424,27 @@ func (s *Server) healthLevel(ctx context.Context) (string, int64, bool) {
 		}
 	}
 	return level, backlog, true
+}
+
+// enrichRecentDoneIndexDDL 是 enrichRecentDone 的部分索引：
+// 2026-12-31 生产量测，该查询（health 聚合每轮必跑、adminpanel
+// 健康子集同口径）原先沿 idx_item_enrich_counts 扫全部 35.8 万
+// 'done' 行再逐行过滤 last_scraped_at（66,755 buffer、208–251ms，
+// pg_stat_statements 累计 41,158 次均值 226.8ms），是 health 刷新
+// 0.5–1.7 秒里最大的一段。谓词与查询 WHERE 逐字一致，索引只带
+// last_scraped_at 一列，近窗口计数走 Index Only 范围扫（窗口内
+// 行数个位数）。存档见 deploy/migrations/
+// 20261231_item_enrich_recent_done_index.sql，两处须同步。
+const enrichRecentDoneIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_enrich_recent_done
+  ON emby_items (last_scraped_at)
+  WHERE enrich_status = 'done' AND deleted_at IS NULL AND merged_into_id IS NULL`
+
+// ensureEnrichRecentDoneIndex 幂等建近窗口完成计数部分索引
+// （biz 启动 deferred DDL，失败只记日志不挡启动，与
+// ensureEnrichCountsIndex 同口径）。
+func (s *Server) ensureEnrichRecentDoneIndex(ctx context.Context) error {
+	_, err := dbx.EnsureIndex(ctx, s.pool, "idx_item_enrich_recent_done", enrichRecentDoneIndexDDL)
+	return err
 }
 
 // enrichRecentDone 对齐 _enrich_recent_completed（现算口径）。

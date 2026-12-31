@@ -706,36 +706,98 @@ func cloneStatusCounts(in map[string]int64) map[string]int64 {
 func (s *Server) resetStatusCountsCache() {
 	s.statusCountsCacheMu.Lock()
 	s.statusCountsCacheEntries = nil
+	s.statusCountsRefreshing = nil
 	s.statusCountsCacheMu.Unlock()
 }
 
-// loadCachedStatusCounts 带短 TTL 缓存读取一份状态分布计数；查询
-// 失败不写缓存、原样返回错误。零值 Server 可用（懒初始化 map）。
+// loadCachedStatusCounts 带短 TTL 缓存读取一份状态分布计数。
+// 并发口径（2026-12-31，与 health 聚合 SWR 同款）：
+//   - TTL 内：直接回缓存；
+//   - 已过期但有旧值：先回旧值，后台单飞刷新（刷新失败保留旧值、
+//     下次调用再试）——health 聚合与管理端轮询不再同步等一次
+//     34–67ms 的全表 GROUP BY（生产量测），过期瞬间多路并发也
+//     不再各自重复扫表；
+//   - 无旧值（冷启动）：单飞合并，leader 查库、其余等同一次结果；
+//   - TTL<=0（关缓存）：每次现查，与旧口径一致。
+//
+// 查询失败不写缓存、原样返回错误（冷启动 leader 失败时等待者
+// 各自重试一次现查）。零值 Server 可用（懒初始化 map）。
 func (s *Server) loadCachedStatusCounts(ctx context.Context, key string,
 	load func(context.Context) (map[string]int64, error)) (map[string]int64, error) {
 	ttl := statusCountsCacheTTL()
-	if ttl > 0 {
+	if ttl <= 0 {
+		return load(ctx)
+	}
+	for {
 		s.statusCountsCacheMu.Lock()
-		if e, ok := s.statusCountsCacheEntries[key]; ok && time.Since(e.at) < ttl {
+		if e, ok := s.statusCountsCacheEntries[key]; ok {
 			vals := cloneStatusCounts(e.vals)
+			if time.Since(e.at) >= ttl && !s.statusCountsRefreshing[key] {
+				if s.statusCountsRefreshing == nil {
+					s.statusCountsRefreshing = map[string]bool{}
+				}
+				s.statusCountsRefreshing[key] = true
+				go s.refreshStatusCounts(key, load)
+			}
 			s.statusCountsCacheMu.Unlock()
 			return vals, nil
 		}
+		if ch, ok := s.statusCountsInflight[key]; ok {
+			// 冷启动已有 leader 在查：等它完成再读缓存。
+			s.statusCountsCacheMu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if s.statusCountsInflight == nil {
+			s.statusCountsInflight = map[string]chan struct{}{}
+		}
+		ch := make(chan struct{})
+		s.statusCountsInflight[key] = ch
 		s.statusCountsCacheMu.Unlock()
+
+		vals, err := load(ctx)
+		s.statusCountsCacheMu.Lock()
+		if err == nil {
+			if s.statusCountsCacheEntries == nil {
+				s.statusCountsCacheEntries = map[string]statusCountsCacheEntry{}
+			}
+			s.statusCountsCacheEntries[key] = statusCountsCacheEntry{at: time.Now(), vals: cloneStatusCounts(vals)}
+		}
+		delete(s.statusCountsInflight, key)
+		close(ch)
+		s.statusCountsCacheMu.Unlock()
+		return vals, err
 	}
+}
+
+// refreshStatusCounts 后台刷新一份过期状态计数：与请求 ctx 解耦、
+// 总时长有界；失败保留旧值（时间戳不动，下次调用再触发刷新）。
+func (s *Server) refreshStatusCounts(key string,
+	load func(context.Context) (map[string]int64, error)) {
+	defer func() {
+		s.statusCountsCacheMu.Lock()
+		delete(s.statusCountsRefreshing, key)
+		s.statusCountsCacheMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	vals, err := load(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if ttl > 0 {
-		s.statusCountsCacheMu.Lock()
-		if s.statusCountsCacheEntries == nil {
-			s.statusCountsCacheEntries = map[string]statusCountsCacheEntry{}
+		if s.log != nil {
+			s.log.Warn("status counts refresh failed", "key", key, "error", err)
 		}
-		s.statusCountsCacheEntries[key] = statusCountsCacheEntry{at: time.Now(), vals: cloneStatusCounts(vals)}
-		s.statusCountsCacheMu.Unlock()
+		return
 	}
-	return vals, nil
+	s.statusCountsCacheMu.Lock()
+	if s.statusCountsCacheEntries == nil {
+		s.statusCountsCacheEntries = map[string]statusCountsCacheEntry{}
+	}
+	s.statusCountsCacheEntries[key] = statusCountsCacheEntry{at: time.Now(), vals: cloneStatusCounts(vals)}
+	s.statusCountsCacheMu.Unlock()
 }
 
 // statusColumnCounts 按某一状态列（内部常量列名，如 enrich_status）

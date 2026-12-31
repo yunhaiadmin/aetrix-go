@@ -126,6 +126,7 @@ func TestDeferredDDLEnsuresCoversNonBlockingIndexesAndTriggers(t *testing.T) {
 		"calendar_premiere_index",
 		"probe_counts_index",
 		"enrich_counts_index",
+		"enrich_recent_done_index",
 		"tvdb_id_column_and_index",
 		"people_indexes",
 		"counts_agg_triggers",

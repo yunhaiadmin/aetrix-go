@@ -111,7 +111,8 @@ type Store interface {
 	// shelfGate 是本轮剧集投影候选集的货架门模式。
 	Rebuild(ctx context.Context, shelfGate bool) (Stats, error)
 	// ChangeFingerprint 返回源表（emby_items / emby_libraries）的
-	// 轻量变更指纹（pg_stat_all_tables 累计写计数＋统计重置时刻）。
+	// 轻量变更指纹（projchange 相关列变更版本；未就绪时回落
+	// pg_stat_all_tables 整表写计数）。
 	// 只读系统视图，不取表锁、不扫源表。
 	ChangeFingerprint(ctx context.Context) (string, error)
 	// TouchFreshness 在无变更空转轮只推进投影状态行的 computed_at，
@@ -208,7 +209,7 @@ func (r *Runner) recordRebuild(fp string, probeOK bool) {
 
 // RunBatch 跑一轮重建；失败只记警告、不抛（与 Python refresh_now 同口径）。
 //
-// 每轮先读一次轻量源表写计数指纹（pg_stat_all_tables，不扫表）：
+// 每轮先读一次轻量源表变更指纹（projchange 相关列版本，不扫表）：
 // 指纹与上次成功重建前的基线相同且未超过兜底窗口时，跳过整轮
 // 重建，只把投影状态行 computed_at 推到当前时刻（读侧新鲜度门
 // 照常通过）。探针失败按「疑似有变」回落整轮重建。

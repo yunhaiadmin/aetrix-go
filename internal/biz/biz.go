@@ -139,6 +139,11 @@ type Server struct {
 	// （见 adminenrich.go loadCachedStatusCounts；零值可用）。
 	statusCountsCacheMu      sync.Mutex
 	statusCountsCacheEntries map[string]statusCountsCacheEntry
+	// statusCountsRefreshing 是 SWR 后台刷新单飞标记（per key）；
+	// statusCountsInflight 是冷启动单飞的等待通道（per key，
+	// leader 完成后 close）。
+	statusCountsRefreshing map[string]bool
+	statusCountsInflight   map[string]chan struct{}
 }
 
 // New 组装全部组件。secret 为门户 JWT 的 SECRET_KEY（与 Python 同值）。
@@ -363,6 +368,7 @@ func (s *Server) deferredDDLEnsures() []startupEnsure {
 		{"calendar_premiere_index", s.ensureCalendarPremiereIndex},
 		{"probe_counts_index", s.ensureProbeCountsIndex},
 		{"enrich_counts_index", s.ensureEnrichCountsIndex},
+		{"enrich_recent_done_index", s.ensureEnrichRecentDoneIndex},
 		// tvdb_id 列本身由 readapi / worker enrich 启动 ensure（同列级
 		// 幂等建回）；biz 这侧顺带建的 btree 索引是纯加速的
 		// CONCURRENTLY 索引，与列一起挪到 listen 之后。
