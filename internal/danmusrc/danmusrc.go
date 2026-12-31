@@ -388,11 +388,39 @@ func (s *Source) comments(ctx context.Context, base string, episodeID int64, shi
 			pos = 0
 		}
 		out = append(out, Comment{Position: pos, Text: text, Mode: mode, Color: color})
-		if len(out) >= 30000 {
+		// 解析期安全上限（防异常源把内存吃满；正常源整集在数万
+		// 量级）。真正的下发上限在排序后均匀抽样，见下。
+		if len(out) >= 200000 {
 			break
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Position < out[j].Position })
+	// 整集上限 30000：超了均匀抽样保留全片覆盖，不许头截断——
+	// 2026-12-31 实测热门综艺单集 31250 条，头截断把 2713 秒
+	// 之后的弹幕全丢了（片尾 200 秒静默）。
+	return SampleEvenly(out, 30000)
+}
+
+// SampleEvenly 把已按时间排序的弹幕均匀抽样到至多 max 条：
+// 首尾必留、中间等距取。超限时头截断会让时间窗后段整段静默
+// （2026-12-31 实测：180 秒窗内 1600–2400 条、limit 500 头
+// 截断后只有每窗前 32–69 秒有弹幕），均匀抽样保全窗覆盖，
+// 密度由前端同屏上限再收。max<=0 回空；未超限原样回。
+func SampleEvenly(all []Comment, max int) []Comment {
+	if max <= 0 {
+		return []Comment{}
+	}
+	if len(all) <= max {
+		return all
+	}
+	if max == 1 {
+		return []Comment{all[0]}
+	}
+	out := make([]Comment, 0, max)
+	last := len(all) - 1
+	for i := 0; i < max; i++ {
+		out = append(out, all[i*last/(max-1)])
+	}
 	return out
 }
 

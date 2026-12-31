@@ -128,6 +128,42 @@ func TestWindowFilter(t *testing.T) {
 	}
 }
 
+// 超限均匀抽样保全窗覆盖（2026-12-31 热门综艺窗内 1600–2400
+// 条、limit 500 头截断只剩每窗前 32–69 秒有弹幕的回归）。
+func TestSampleEvenlyCoversWholeWindow(t *testing.T) {
+	all := make([]Comment, 2000)
+	for i := range all {
+		all[i] = Comment{Position: float64(i) * 180 / 2000}
+	}
+	got := SampleEvenly(all, 500)
+	if len(got) != 500 {
+		t.Fatalf("len = %d, want 500", len(got))
+	}
+	if got[0].Position != all[0].Position || got[len(got)-1].Position != all[len(all)-1].Position {
+		t.Fatalf("首尾未保留: first=%v last=%v", got[0].Position, got[len(got)-1].Position)
+	}
+	// 后段必须有弹幕：最后四分之一窗内至少百条量级（头截断为 0）
+	tail := 0
+	for _, c := range got {
+		if c.Position >= 135 {
+			tail++
+		}
+	}
+	if tail < 100 {
+		t.Fatalf("窗后段弹幕 = %d, want >= 100（头截断回归）", tail)
+	}
+	// 未超限原样、max<=0 回空、max=1 只回首条
+	if len(SampleEvenly(all[:10], 500)) != 10 {
+		t.Fatalf("未超限不应抽样")
+	}
+	if len(SampleEvenly(all, 0)) != 0 || len(SampleEvenly(all, -1)) != 0 {
+		t.Fatalf("max<=0 应回空")
+	}
+	if one := SampleEvenly(all, 1); len(one) != 1 || one[0].Position != all[0].Position {
+		t.Fatalf("max=1 = %+v", one)
+	}
+}
+
 func TestFetchBoundedSlowSourceDoesNotBlock(t *testing.T) {
 	var matchCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
