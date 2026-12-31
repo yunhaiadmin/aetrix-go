@@ -8,7 +8,7 @@
  * 由 [data-stream-theme] 下的覆盖规则处理）；右下双圆箭头 48 + 段式
  * 指示（2026-12-04 晚实测对齐：激活约 45×4 长横、未选约 25×4）。
  * Aetrix 无片名 Logo 字标图数据，标题用文字 H1（数据驱动，不搬对方素材）。
- * 「立即播放」沿发现页现行口径：打开 PlayerSchemeSheet 选播放器，
+ * 「立即播放」沿发现页现行口径：打开 PlayerSchemeSheet 选版本，
  * 不做网页播放。
  */
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'

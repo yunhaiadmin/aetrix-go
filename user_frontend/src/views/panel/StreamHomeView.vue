@@ -8,8 +8,8 @@
  * - 下一集：协议口 getNextUp（2026-11-15 补齐友站同名分区）；
  * - 分区行：getHomeSections 的 recently_updated 分区（有才渲染）。
  * 播放入口：Hero「立即播放」与续看/下一集卡播放钮都打开
- * PlayerSchemeSheet（包 C 第三方优先：弹层内第三方播放器为主入口、
- * 免装网页播放次级），不再直进网页播放器；海报卡只进详情页。
+ * PlayerSchemeSheet 选版本弹层（选版本/线路后点开始播放进网页
+ * 播放器），不再直进网页播放器；海报卡只进详情页。
  */
 import { computed, onActivated, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -324,11 +324,10 @@ async function hideNextUp(m: EmbyItem) {
     hidingNextUpId.value = ''
   }
 }
-/** 包 C 第三方优先：续看/下一集卡播放钮不再直进网页播放器，改开
- * 选播放器弹层（第三方为主入口、免装网页播放次级）；仍不绕详情页
- * 两跳。剧集续看对最近在看的那一集（episode_id）开弹层，电影对
- * 本身，下一集对该集本身；弹层内选网页时播放器按现行契约自己读
- * UserData 断点续播。 */
+/** 续看/下一集卡播放钮开选版本弹层（与详情页主钮同一入口）；
+ * 仍不绕详情页两跳。剧集续看对最近在看的那一集（episode_id）
+ * 开弹层，电影对本身，下一集对该集本身；点开始播放后播放器按
+ * 现行契约自己读 UserData 断点续播。 */
 function playResume(m: PortalResumeItem) {
   pickerTitle.value = resumeTitle(m)
   pickerItemId.value = m.episode_id || m.id
@@ -911,8 +910,8 @@ onActivated(() => {
               <button
                 type="button"
                 class="sl-ccard__play"
-                aria-label="选播放器播放"
-                title="选播放器播放"
+                aria-label="选版本播放"
+                title="选版本播放"
                 @click.prevent.stop="playResume(m)"
               >
                 <Play :size="16" />
@@ -971,8 +970,8 @@ onActivated(() => {
               <button
                 type="button"
                 class="sl-ccard__play"
-                aria-label="选播放器播放"
-                title="选播放器播放"
+                aria-label="选版本播放"
+                title="选版本播放"
                 @click.prevent.stop="playNextUp(m)"
               >
                 <Play :size="16" />
