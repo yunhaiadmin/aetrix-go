@@ -374,22 +374,16 @@ watch(
 }
 
 /* 异步壳占位（见 script 顶部 HeaderSlot / TopBarSlot）：高度与真实壳根节点同口径。
-   AppHeader：>900px 单行 62px、≤768px 单行 54px、769~900px 两行（约 100px）。
-   AxTopBar：height = --utb-h(56px) + 顶部安全区。 */
+   两个顶栏全断点同高：height = --utb-h(56px) + 顶部安全区（AppHeader 2026-12-31 起
+   与 AxTopBar 统一为单行 56px 毛玻璃条，不再有 62/54/两行三种高度）。 */
 .shell-slot {
   display: block;
   box-sizing: border-box;
 }
 .shell-slot--header {
   padding-top: env(safe-area-inset-top, 0px);
-  height: 62px;
+  height: var(--utb-h, 56px);
   box-sizing: content-box;
-}
-@media (max-width: 900px) {
-  .shell-slot--header { height: 100px; }
-}
-@media (max-width: 768px) {
-  .shell-slot--header { height: 54px; }
 }
 .shell-slot--topbar {
   height: calc(var(--utb-h, 56px) + env(safe-area-inset-top, 0px));

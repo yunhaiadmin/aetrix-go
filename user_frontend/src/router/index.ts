@@ -106,10 +106,28 @@ const router = createRouter({
       : (isAccountAreaPath(to.path) ? ACCOUNT_LEAVE_MS : PAGE_LEAVE_MS) + LEAVE_SETTLE_BUFFER_MS
     if (to.hash) {
       // R28：站内锚点维持平滑滚动；跨页 hash 也等新页挂上再滚（out-in 期间元素还不在 DOM）
-      return waitMs(gap).then(() => ({
-        el: to.hash,
-        behavior: reduce ? ('auto' as const) : ('smooth' as const),
-      }))
+      // 2026-12-31 顶栏统一化：vue-router 的 { el } 直接用 getBoundingClientRect 置顶，
+      // 不认 html { scroll-padding-top }（顶栏高度）与目标元素的 scroll-margin-top，
+      // 跳锚点后标题会被吸顶顶栏盖住。这里自己量位置：元素绝对纵坐标 − 滚动内边距 − 外边距。
+      return waitMs(gap).then(async () => {
+        const behavior = reduce ? ('auto' as const) : ('smooth' as const)
+        const find = () => {
+          try { return document.querySelector(to.hash) } catch { return null }
+        }
+        // 冷启动带 hash 时 gap 为 0，但新页入场仍有短暂的 translate(0 6px) 位移——
+        // 等入场落定再量位置，锚点才不会被带偏 6px（顶部多留的 12px 呼吸距足够兑付）
+        if (!gap) {
+          if (document.querySelector('.page-enter-active')) {
+            await new Promise((r) => setTimeout(r, 240))
+          }
+        }
+        const target = find()
+        if (!target) return { el: to.hash, behavior }
+        const padTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+        const marginTop = parseFloat(getComputedStyle(target).scrollMarginTop) || 0
+        const top = target.getBoundingClientRect().top + window.scrollY - padTop - marginTop
+        return { top: Math.max(0, top), left: 0, behavior }
+      })
     }
     const restore = (top: number, left = 0) => waitMs(gap).then(() => ({ left, top }))
     // popstate 的 savedPosition：等 out-in 离场空档结束、新页挂上后再恢复（避免旧页移出时被夹回 0）

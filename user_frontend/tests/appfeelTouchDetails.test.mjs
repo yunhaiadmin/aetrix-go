@@ -8,7 +8,7 @@
 //   3. 全局 a:active / button:active 必须排除禁缩放海报卡（2026-12-04 口径：
 //      按压无缩放无亮度变化）与自带独立 scale 按压反馈的底栏页签，防双重缩小。
 //   4. 不许再给 input/select/textarea:focus 挂 scale(0.99) 晃动。
-//   5. 手机顶栏轻量分段切换（AppHeader .main-nav .nav-link）要有柔和按压态
+//   5. 手机顶栏导航（AppHeader .main-nav .nav-link）要有柔和按压态
 //      （独立 scale 属性 + ax 按压令牌）；旧 v4 底栏已按用户拍板移除，不许复活。
 //   6. AxTopBar 返回链接要有克制的 :active 反馈。
 //   7. StreamPosterCard / StreamGuessRow 只补 -webkit-touch-callout: none，
@@ -74,7 +74,7 @@ check('M12 按压规则改用 ax 按压令牌（不再沿用 neo 缩放令牌）
   /var\(--ax-ease-spring\)/.test(mobile) &&
   !/--neo-scale-press/.test(mobile))
 
-/* ---------- 5. 旧 v4 底栏已移除；手机顶栏分段切换承接按压反馈 ---------- */
+/* ---------- 5. 旧 v4 底栏已移除；顶栏导航承接按压反馈 ---------- */
 const paper = stripCssComments(read('../src/styles/v4-paper.css'))
 const appSrc = read('../src/App.vue')
 check('P1 旧 v4-tabbar 底栏样式与挂载已随 PanelTabbar 彻底移除',
@@ -83,12 +83,23 @@ const headerCss = stripCssComments(read('../src/components/AppHeader.vue'))
 const headerMobile = headerCss.slice(headerCss.indexOf('@media (max-width: 768px)'))
 const navLinkRule = headerMobile.match(/\.nav-link\s*\{([^}]*)\}/)?.[1] || ''
 const navLinkActive = headerMobile.match(/\.nav-link:active\s*\{([^}]*)\}/)?.[1] || ''
-check('P2 手机顶栏分段 .nav-link 有柔和按压过渡（ax 按压令牌）',
+check('P2 手机顶栏 .nav-link 有柔和按压过渡（ax 按压令牌）',
   /transition:[\s\S]*scale\s+var\(--ax-press-dur\)\s+var\(--ax-ease-spring\)/.test(navLinkRule))
-check('P3 手机顶栏分段 .nav-link:active 用独立 scale 属性 + --ax-press-scale，不叠 transform',
+check('P3 手机顶栏 .nav-link:active 用独立 scale 属性 + --ax-press-scale，不叠 transform',
   /scale:\s*var\(--ax-press-scale\)/.test(navLinkActive) && /transform:\s*none/.test(navLinkActive))
-check('P4 分段保持毛玻璃 + 深浅色适配', /\.main-nav\s*\{[^}]*backdrop-filter:\s*var\(--ax-glass-pill-filter\)/.test(headerMobile) &&
-  /html\[data-theme='light'\]\s+\.main-nav\s*\{[^}]*background:\s*var\(--ax-glass-l\)/.test(headerMobile))
+// 2026-12-31 用户真机反馈「跟别处不一样」：客户端页顶栏不再另起一枚浮空毛玻璃分段胶囊，
+// 底板/毛玻璃/安全区与账户区 AxTopBar 完全同一套 --utb-* 令牌（plain background-color 外层 +
+// 内层 .header-frost 只做 backdrop-filter，供 iOS 26 Safari 状态栏取色）。
+const headerRoot = headerCss.match(/\.app-header\s*\{([^}]*)\}/)?.[1] || ''
+const frostRule = headerCss.match(/\.header-frost\s*\{([^}]*)\}/)?.[1] || ''
+check('P4 顶栏底板与 AxTopBar 同源：外层 plain var(--utb-bg)、内层 .header-frost 用 --utb-glass-filter',
+  /background-color:\s*var\(--utb-bg\)/.test(headerRoot) &&
+  /backdrop-filter:\s*var\(--utb-glass-filter\)/.test(frostRule) &&
+  /-webkit-backdrop-filter:\s*var\(--utb-glass-filter\)/.test(frostRule))
+check('P4b 外层 .app-header 本体不挂 backdrop-filter（iOS 26 Safari 状态栏取色会被跳过）',
+  !/backdrop-filter/.test(headerRoot))
+check('P4c 手机端不再有独立毛玻璃分段胶囊（.main-nav 不再 backdrop-filter / 不再 is-scrolled 透明切换）',
+  !/backdrop-filter/.test(headerMobile) && !/is-scrolled/.test(headerCss))
 
 /* ---------- 6. AxTopBar 返回链接按压反馈 ---------- */
 const topbar = stripCssComments(read('../src/components/ax/AxTopBar.vue'))

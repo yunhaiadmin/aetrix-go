@@ -171,8 +171,13 @@ function glyphOf(c: SupportedClient): string {
 }
 
 /* 两个锚点：#supported-clients / #client-setup（弹窗入口跨页 hash 直达）。
-   偏移交给全局 html { scroll-padding-top }（桌面 62px / 窄屏 104px），
-   这里不再叠 scroll-margin-top，否则两段相加会把区块推离视口顶部一截。 */
+   防遮挡：全局 html { scroll-padding-top } 让出吸顶顶栏全高（--utb-h 56px + 顶部安全区），
+   两个区块再各留 12px 呼吸间距 scroll-margin-top，标题不会被顶栏盖住。
+   （两段相加 = 顶栏高度 + 12px，不是双倍顶栏高度） */
+#supported-clients,
+#client-setup {
+  scroll-margin-top: 12px;
+}
 
 .sc-block {
   position: relative;
