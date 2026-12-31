@@ -1497,6 +1497,29 @@ func (s *Server) hWalletRedeem(w http.ResponseWriter, r *http.Request, _ map[str
 
 // ---------- 礼品卡生成 ----------
 
+// giftableAmount L-091 防汇总：可转赠额度只认真实充值入账
+// （kind=recharge），推广/兑换码入账（gift_code 正数）不可转赠；
+// 已转赠净额 = gift_code 负数绝对值 - gift_code_refund。
+// 结果封顶当前余额、下限 0。
+func giftableAmount(recharge, giftOut, giftRefund, balance string) string {
+	parse := func(s string) *big.Rat {
+		r, ok := ratParse(s)
+		if !ok || r == nil {
+			return new(big.Rat)
+		}
+		return r
+	}
+	avail := new(big.Rat).Sub(parse(recharge), parse(giftOut))
+	avail.Add(avail, parse(giftRefund))
+	if bal := parse(balance); avail.Cmp(bal) > 0 {
+		avail = bal
+	}
+	if avail.Sign() < 0 {
+		avail = new(big.Rat)
+	}
+	return ratFormat(ratQuantize(avail, 2), 2)
+}
+
 // hGiftCodesCreate POST /api/user/wallet/gift-codes
 func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
@@ -1566,6 +1589,24 @@ func (s *Server) hGiftCodesCreate(w http.ResponseWriter, r *http.Request, _ map[
 	if balRat != nil && amountRat.Cmp(balRat) > 0 {
 		writeDetail(w, http.StatusBadRequest,
 			fmt.Sprintf("余额不足：当前可用余额 $%s", decMoney2(balanceText)))
+		return
+	}
+	// L-091：赠送码只能转真实充值余额，推广/兑换得来的余额不可转赠，
+	// 防小号各兑推广码再经赠送码汇总到主号。
+	var rechargeSum, giftOutSum, giftRefundSum string
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(amount) FILTER (WHERE kind='recharge' AND amount>0),0)::text,
+		        COALESCE(SUM(-amount) FILTER (WHERE kind='gift_code' AND amount<0),0)::text,
+		        COALESCE(SUM(amount) FILTER (WHERE kind='gift_code_refund' AND amount>0),0)::text
+		   FROM wallet_ledger WHERE user_id=$1`, u.ID).
+		Scan(&rechargeSum, &giftOutSum, &giftRefundSum); err != nil {
+		writeInternalError(w, "gift_codes_create_giftable_lookup_failed")
+		return
+	}
+	giftable := giftableAmount(rechargeSum, giftOutSum, giftRefundSum, balanceText)
+	if gRat, _ := ratParse(giftable); gRat == nil || amountRat.Cmp(gRat) > 0 {
+		writeDetail(w, http.StatusBadRequest,
+			fmt.Sprintf("可转赠余额不足：推广/兑换得来的余额不可转赠，当前可转赠 $%s", giftable))
 		return
 	}
 	var raw string
