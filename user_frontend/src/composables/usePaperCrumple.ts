@@ -20,7 +20,8 @@
  *       onRestored，卡片原地保留、绝不假删。
  *
  * 视觉折面几何（PAPER_CRUMPLE_FACETS）也放在这里，PaperCrumpleOverlay.vue 直接消费：
- * 7 块大块折面（4 四边形 + 3 三角）从一点 O 呈扇形铺满 2:3 海报，零缝隙。
+ * 7 块大块折面（4 四边形 + 3 三角）由内部 P/Q 两个折点铺满 2:3 海报，零缝隙；
+ * 纸团目标网格与它拓扑同构（同一套顶点/邻接关系），逐顶点插值全程相连、中途不裂口。
  */
 
 /* ========================================================================== */
@@ -613,31 +614,51 @@ export const CRUMPLE_FACET_ORIGIN = '50% 56%'
 /** 折面共有的一层整体微倾（deg）：纸团整体略侧向光源，又不让折面交界错位裂开 */
 export const CRUMPLE_SHARED_TILT_DEG = 6
 
-/** 中心折点 O（略偏离正中，避免机械对称） */
-const O: [number, number] = [46.5, 47.5]
+/* --------------------------------------------------------------------------
+ * 网格拓扑：原图 7 块大折面与纸团 7 块拼片共用同一套顶点与邻接关系
+ *
+ *   - 外圈 9 个折点 R0..R8（顺时针：上边 → 右上角 → 右边×2 → 右下角 → 下边 → 左下角 → 左边 → 左上角）
+ *   - 内部 2 个折点 P（偏左）/ Q（偏右），7 块面（4 四边形 + 3 三角）共享同一组顶点：
+ *     qa 右上 / qb 右 / qd 右下 / te1 下 / te2 左下 / tf 左 / qg 左上
+ *
+ * 每个原图顶点在任意进度 p 都只对应唯一的纸团落点 → 相邻折面共享的折痕逐顶点插值时
+ * 始终连在一起（只是整体收拢并被拧成纸团），中途任何 p 都不会在上缘折面之间撕出 V 型口。
+ * 之前原图（从单点 O 散开的扇面）与纸团（两个内部顶点 + 打乱映射）拓扑不同构：O 被撕成
+ * 7 个不同落点，p≈0.45 就在两块上缘折面之间裂开。修法是让两套网格同构，而不是压小幅度。
+ * -------------------------------------------------------------------------- */
 
-/**
- * 7 条主折痕从 O 辐射到海报四边，把 2:3 海报切成 7 块大折面：
- *   4 块四边形 + 3 块三角形，从 O 顺时针依次为：
- *   S1 右上（四边形） S2 右（三角） S3 右下（四边形） S4 左下（四边形）
- *   S5 左（三角） S6 左上中（三角） S7 左上角（四边形）
- */
-const FACET_POINTS: [number, number][][] = [
-  // S1 O → 上边 (51.5, 0) → 右上角 (100, 0) → 右边 (100, 27)
-  [[46.5, 47.5], [51.5, 0], [100, 0], [100, 27]],
-  // S2 O → 右边 (100, 27) → 右边 (100, 67)
-  [[46.5, 47.5], [100, 27], [100, 67]],
-  // S3 O → 右边 (100, 67) → 右下角 (100, 100) → 下边 (57, 100)
-  [[46.5, 47.5], [100, 67], [100, 100], [57, 100]],
-  // S4 O → 下边 (57, 100) → 左下角 (0, 100) → 左边 (0, 79)
-  [[46.5, 47.5], [57, 100], [0, 100], [0, 79]],
-  // S5 O → 左边 (0, 79) → 左边 (0, 48)
-  [[46.5, 47.5], [0, 79], [0, 48]],
-  // S6 O → 左边 (0, 48) → 左边 (0, 21)
-  [[46.5, 47.5], [0, 48], [0, 21]],
-  // S7 O → 左边 (0, 21) → 左上角 (0, 0) → 上边 (51.5, 0)
-  [[46.5, 47.5], [0, 21], [0, 0], [51.5, 0]],
+type MeshVertex = number | 'P' | 'Q'
+
+/** 7 块折面的顶点次序（顺时针；四边形 4 点、三角形 3 点）。原图与纸团共用这张表 */
+const MESH_FACES: MeshVertex[][] = [
+  [0, 1, 'Q', 'P'], // qa 右上（四边形）
+  [1, 2, 3, 'Q'], // qb 右（四边形）
+  [3, 4, 'P', 'Q'], // qd 右下（四边形）
+  [4, 5, 'P'], // te1 下（三角）
+  [5, 6, 'P'], // te2 左下（三角）
+  [6, 7, 'P'], // tf 左（三角）
+  [7, 8, 0, 'P'], // qg 左上（四边形）
 ]
+
+/** 原图外圈 9 个折点（贴 2:3 海报边界，顺时针） */
+const ORIGINAL_RIM: [number, number][] = [
+  [52, 0], // R0 上边
+  [100, 0], // R1 右上角
+  [100, 32], // R2 右边
+  [100, 67], // R3 右边
+  [100, 100], // R4 右下角
+  [56, 100], // R5 下边
+  [0, 100], // R6 左下角
+  [0, 64], // R7 左边
+  [0, 0], // R8 左上角
+]
+/** 原图内部两个折点（略偏，避免机械对称） */
+const ORIGINAL_P: [number, number] = [41, 55]
+const ORIGINAL_Q: [number, number] = [63, 38]
+const originalVertex = (v: MeshVertex): [number, number] =>
+  v === 'P' ? ORIGINAL_P : v === 'Q' ? ORIGINAL_Q : ORIGINAL_RIM[v]
+/** 原图 7 块大折面顶点（面积和 = 100×100%，无缝铺满海报） */
+const FACET_POINTS: [number, number][][] = MESH_FACES.map((face) => face.map((v) => originalVertex(v)))
 
 /** 每块折面的 3D 翻折 / z 错位 / 明暗参数（手调表，确定性，无随机数） */
 const FACET_MOTION: Array<{ ang: number; ax: number; ay: number; tz: number; shade: number; shadeAngle: number }> = [
@@ -658,9 +679,8 @@ const FACET_MOTION: Array<{ ang: number; ax: number; ay: number; tz: number; sha
 ]
 
 /**
- * 纸团目标网格：9 个带抖动的外轮廓节点（A..H + R）围成不规则球状轮廓，
- * 两个略偏纸团中心的内部顶点 P（偏左）/ Q（偏右）把球面切成 7 块大小不一的拼片
- * （4 块四边形 + 3 块三角，恰好与原图 7 块折面的顶点数一一对应）：
+ * 纸团目标网格：9 个带抖动的外轮廓折点围成不规则球状轮廓 + 内部 P / Q 两个顶点，
+ * 7 块拼片（4 四边形 + 3 三角）的顶点次序与 MESH_FACES 完全一致：
  *   外轮廓边全部被覆盖、内部每条棱恰好被两块拼片共用 → 拼成完整纸团，不留空洞。
  * 坐标均为 % of 海报宽/高（中心 CRUMPLE_BALL_CENTER，横向半径 BALL_RX，纵向 BALL_RY）。
  */
@@ -668,44 +688,30 @@ const BALL_RIM_JITTER = [1.03, 0.96, 1.05, 0.94, 1.0, 1.06, 0.97, 0.93, 1.02]
 /** 纸团目标整体放大一点点：相邻拼片轻微叠压，拼缝不露白 */
 const BALL_OVERLAP = 1.0
 /** 每块纸团拼片再各自向外胀一点（按质心放大）：拼片之间处处轻微叠压，3D 翻折的亚像素缝不会露白 */
-const BALL_FACET_INFLATE = 1.075
+const BALL_FACET_INFLATE = 1.12
 const BALL_RIM: [number, number][] = (() => {
   // 9 个外轮廓节点按顺时针均布（-90° 起）
   return BALL_RIM_JITTER.map((r, i) => {
     const a = (-90 + (360 * i) / BALL_RIM_JITTER.length) * (Math.PI / 180)
     const px = CRUMPLE_BALL_CENTER[0] + BALL_RX * r * Math.cos(a)
     const py = CRUMPLE_BALL_CENTER[1] + BALL_RY * r * Math.sin(a)
-    // 整体略放大一点：相邻拼片轻微叠压，拼缝不露白
     return [
       CRUMPLE_BALL_CENTER[0] + (px - CRUMPLE_BALL_CENTER[0]) * BALL_OVERLAP,
       CRUMPLE_BALL_CENTER[1] + (py - CRUMPLE_BALL_CENTER[1]) * BALL_OVERLAP,
     ]
   })
 })()
-// BALL_RIM 沿顺时针依次为：0 顶、1 右上、2 右、3 右下、4 下、5 下左、6 左、7 左上、8 顶左
+/** 纸团内部两个折点（相对纸团中心的位置与原图 P/Q 类似，但被揉歪、挤紧） */
 const P_HUB: [number, number] = [43.6, 52.6]
 const Q_HUB: [number, number] = [58.4, 58.2]
+const ballVertex = (v: MeshVertex): [number, number] =>
+  v === 'P' ? P_HUB : v === 'Q' ? Q_HUB : BALL_RIM[v]
 
-/** 7 块纸团拼片（任意起点/方向给出，下面会按原图顶点逐一对齐；4 四边形 + 3 三角） */
-const BALL_FACES: { [k: string]: [number, number][] } = {
-  // 顶部四边形：外弧 顶→右上 + 两个内部顶点
-  qa: [BALL_RIM[0], BALL_RIM[1], Q_HUB, P_HUB],
-  // 右侧四边形：外弧 右上→右→右下 + 内部 Q
-  qb: [BALL_RIM[1], BALL_RIM[2], BALL_RIM[3], Q_HUB],
-  // 下右四边形：外弧 右下→下 + 内部 P Q
-  qd: [BALL_RIM[3], BALL_RIM[4], P_HUB, Q_HUB],
-  // 下偏右小三角：外弧 下→下左 + 内部 P
-  te1: [BALL_RIM[4], BALL_RIM[5], P_HUB],
-  // 下偏左小三角：外弧 下左→左 + 内部 P
-  te2: [BALL_RIM[5], BALL_RIM[6], P_HUB],
-  // 左下三角：外弧 左→左上 + 内部 P
-  tf: [BALL_RIM[6], BALL_RIM[7], P_HUB],
-  // 左上四边形：外弧 左上→顶左→顶 + 内部 P
-  qg: [BALL_RIM[7], BALL_RIM[8], BALL_RIM[0], P_HUB],
+/** 折面顶点在纸团上的锚点（未外胀）：与 MESH_FACES 的顶点下标一一对应 */
+export function paperCrumpleTargetAnchor(facetIndex: number, vertexIndex: number): [number, number] {
+  const [x, y] = ballVertex(MESH_FACES[facetIndex][vertexIndex])
+  return [x, y]
 }
-
-/** 原图 7 块折面 → 纸团 7 块拼片的打乱对应（揉乱方位拼成纸团） */
-const BALL_FACE_OF_FACET = ['qb', 'te1', 'qd', 'qa', 'te2', 'tf', 'qg']
 
 function polygonCentroid(points: [number, number][]): [number, number] {
   let area = 0
@@ -724,48 +730,17 @@ function polygonCentroid(points: [number, number][]): [number, number] {
   return [cx * f, cy * f]
 }
 
-function signedArea2(pts: [number, number][]): number {
-  let a = 0
-  for (let i = 0; i < pts.length; i += 1) {
-    const [x0, y0] = pts[i]
-    const [x1, y1] = pts[(i + 1) % pts.length]
-    a += x0 * y1 - x1 * y0
-  }
-  return a / 2
-}
-
-/**
- * 把目标拼片的顶点顺序对齐到原图多边形：保持相同绕向，并选一个循环起点
- * 让逐顶点位移平方和最小 → 中途插值时折面不会拧成麻花。
- */
-function alignTarget(orig: [number, number][], face: [number, number][]): [number, number][] {
-  let ring = face.slice()
-  if (Math.sign(signedArea2(orig)) !== Math.sign(signedArea2(ring))) ring = ring.reverse()
-  let best = ring
-  let bestCost = Infinity
-  for (let shift = 0; shift < ring.length; shift += 1) {
-    const cand = ring.slice(shift).concat(ring.slice(0, shift))
-    let cost = 0
-    for (let i = 0; i < orig.length; i += 1) {
-      const dx = orig[i][0] - cand[i][0]
-      const dy = (orig[i][1] - cand[i][1]) * 1.5
-      cost += dx * dx + dy * dy
-    }
-    if (cost < bestCost) {
-      bestCost = cost
-      best = cand
-    }
-  }
-  return best
-}
-
 function inflatePolygon(pts: [number, number][], factor: number): [number, number][] {
   const [cx, cy] = polygonCentroid(pts)
   return pts.map(([x, y]) => [cx + (x - cx) * factor, cy + (y - cy) * factor])
 }
 
-const TARGET_POINTS: [number, number][][] = FACET_POINTS.map((pts, i) =>
-  inflatePolygon(alignTarget(pts, BALL_FACES[BALL_FACE_OF_FACET[i]]), BALL_FACET_INFLATE),
+/** 每块折面的纸团拼片：与 FACET_POINTS 逐顶点对应，再按质心外胀制造叠压 */
+const TARGET_POINTS: [number, number][][] = FACET_POINTS.map((pts, fi) =>
+  inflatePolygon(
+    pts.map((_, vi) => paperCrumpleTargetAnchor(fi, vi)),
+    BALL_FACET_INFLATE,
+  ),
 )
 
 export const PAPER_CRUMPLE_FACETS: PaperCrumpleFacet[] = FACET_POINTS.map((points, i) => {
@@ -782,7 +757,7 @@ export const PAPER_CRUMPLE_FACETS: PaperCrumpleFacet[] = FACET_POINTS.map((point
     cy,
     tcx,
     tcy,
-    // 额外的一点点朝中心位移（主体收拢由顶点插值完成；幅度压得很小，避免相邻拼片错位露缝，叠压余量 7% 能盖住）
+    // 额外的一点点朝中心位移（主体收拢由顶点插值完成；幅度压得很小，避免相邻拼片错位露缝，拼片外胀 12% 的叠压余量能盖住）
     tx: (tcx - cx) * 0.015,
     ty: (tcy - cy) * 0.015,
     ang: m.ang,
@@ -820,7 +795,7 @@ export function facetTransform(f: PaperCrumpleFacet, p: number): string {
   const tilt = (f.ang * k).toFixed(3)
   const shared = (CRUMPLE_SHARED_TILT_DEG * k).toFixed(3)
   // 先叠一层所有折面共有的整体微倾（折面交界不错位），再叠各自 ±2–3° 的小幅翻折与几 px 的 z 错位：
-  // 相邻拼片叠压余量 7% 盖住这点错位，纸团不会裂开
+  // 相邻拼片外胀 12% 的叠压余量盖住这点错位，纸团不会露缝
   return `translate3d(${tx}%, ${ty}%, ${tz}px) rotate3d(0.72, -0.69, 0, ${shared}deg) rotate3d(${f.ax}, ${f.ay}, 0, ${tilt}deg)`
 }
 
