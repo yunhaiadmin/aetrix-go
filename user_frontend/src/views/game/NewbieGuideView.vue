@@ -16,6 +16,7 @@
  */
 import { onMounted, ref } from 'vue'
 import AxAccountLayout from '@/components/ax/AxAccountLayout.vue'
+import SupportedClientsPanel from '@/components/panel/SupportedClientsPanel.vue'
 import { getGuideServerAddress } from '@/api/guide'
 
 // === guideAddressState 开始 ===
@@ -94,10 +95,13 @@ onMounted(async () => {
             <span v-else class="guide-addr guide-addr--locked">开通订阅后显示服务器地址</span>
           </li>
           <li>再用你的网站账号密码登录，就能看片了。</li>
-          <li>推荐播放器：Rex、SenPlayer、官方 Emby 客户端。</li>
+          <li>装哪个客户端？看下面的「支持的客户端」，按你的手机、平板、电视或电脑挑一个就行。</li>
           <li>这几个播放器已被本站封禁，用它们登录会被拦，别用：Filmly（爆米花）、Reflix、ai-player。</li>
         </ol>
       </section>
+
+      <!-- 支持的客户端 + 配置步骤（2026-12-31）：与接入页共用同一面板与数据源 -->
+      <SupportedClientsPanel class="guide-clients" />
 
       <section class="guide-card">
         <h2 class="guide-card-title">5. 子账号</h2>
@@ -121,7 +125,7 @@ onMounted(async () => {
         <ul class="guide-list">
           <li>登不上？按顺序查三件事：① 服务器地址是不是 <span v-if="addressState.show">{{ addressState.address }}</span><span v-else>开通订阅后显示服务器地址</span>，一个字都别错；② 账号密码对不对；③ 订阅是不是过期了。</li>
           <li>播放卡？先去「线路测速」测一下，换一条快的线路再播。</li>
-          <li>4K 片子放不动？用客户端 App（Rex、SenPlayer、官方 Emby）看 4K，别用网页播。</li>
+          <li>4K 片子放不动？用上面「支持的客户端」里的客户端 App 看 4K，别用网页播。</li>
         </ul>
       </section>
 
@@ -148,6 +152,10 @@ onMounted(async () => {
   margin: 0 0 20px;
   font-size: var(--ax-fs-body);
   color: var(--ax-l-text-2);
+}
+.guide-clients {
+  display: block;
+  margin-bottom: 20px;
 }
 .guide-card {
   background: var(--ax-l-surface);
