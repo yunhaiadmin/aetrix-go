@@ -392,6 +392,12 @@ onMounted(load)
   color: var(--au-text-3);
   font-size: var(--ax-fs-aux-sm);
 }
+@media (max-width: 640px) {
+  .ps-table th,
+  .ps-table td {
+    padding: 8px 6px;
+  }
+}
 .ps-relay strong {
   color: var(--au-text);
   font-size: var(--ax-fs-body);
