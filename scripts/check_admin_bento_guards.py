@@ -72,7 +72,7 @@ check(".codes-page { display: flex" in codes and "min-height: 0" in codes,
       "Codes.vue 外层不是 flex 分高，deck 底部会被裁")
 check("el-table__fixed" in css and "background-color: var(--bx-card)" in css,
       "固定列单元格不是实色，横滚时下层文字会透出来")
-# ---- 菜单归并：5 中心 / 15 工作台 / 46 入口（2026-12-16 用户亲令施工）----
+# ---- 菜单归并：5 中心 / 15 工作台 / 47 入口（2026-12-16 归并 46 入口，2027-01-01 播放统计 +1）----
 # 归并只动组织层：入口 path/to/tab/superOnly 逐字保留，双盘审计从媒体中心
 # 移到系统中心审计台。少一个入口、多一个锁、台默认段指空，都在这里红，
 # 不等用户刷新后台才发现菜单少了一项。
@@ -81,7 +81,7 @@ import re
 nav = read("admin_frontend/src/composables/adminNav.ts")
 
 EXPECTED_HUB_BENCHES = [
-    ("pulse", "总览与监控", [("pulse-overview", "运营总览台", 2), ("pulse-health", "健康与任务台", 2)]),
+    ("pulse", "总览与监控", [("pulse-overview", "运营总览台", 2), ("pulse-health", "健康与任务台", 3)]),
     ("users", "用户与风控", [("users-profile", "用户档案台", 4), ("users-service", "客服与求片台", 2), ("users-risk", "风控处置台", 5)]),
     ("commerce", "商业与运营", [("commerce-subscription", "订阅与团队台", 3), ("commerce-trade", "交易与钱包台", 2), ("commerce-growth", "增长工具台", 3)]),
     ("media", "媒体与内容", [("media-library", "媒体库台", 3), ("media-metadata", "元数据台", 5), ("media-content", "内容运营台", 3)]),
@@ -132,7 +132,7 @@ for _hub_id, _hub_title, benches in EXPECTED_HUB_BENCHES:
     for bid, _btitle, count in benches:
         check(bench_counts.get(bid) == count,
               f"工作台 {bid} 入口数应为 {count}，实为 {bench_counts.get(bid)}")
-check(len(all_targets) == 46, f"导航入口应为 46 个，实为 {len(all_targets)}")
+check(len(all_targets) == 47, f"导航入口应为 47 个，实为 {len(all_targets)}")
 check(len(set(all_targets)) == len(all_targets),
       "导航入口跳转目标（to ?? path）有重复：" + str([t for t in all_targets if all_targets.count(t) > 1]))
 check(super_only == 6, f"superOnly 入口应为 6 个，实为 {super_only}")
@@ -142,4 +142,4 @@ if fails:
     for f in fails:
         print(" -", f)
     sys.exit(1)
-print("OK 管理端 Bento 守卫通过（死规则/JK/授错套餐/表单串人/竞态/假数据/硬编码色令牌/codes裁切/5中心15台46入口）")
+print("OK 管理端 Bento 守卫通过（死规则/JK/授错套餐/表单串人/竞态/假数据/硬编码色令牌/codes裁切/5中心15台47入口）")

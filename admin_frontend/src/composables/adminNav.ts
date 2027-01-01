@@ -1,5 +1,5 @@
 /**
- * 管理端导航真源：5 中心 → 15 工作台 → 46 入口（2026-12-16 菜单归并）
+ * 管理端导航真源：5 中心 → 15 工作台 → 47 入口（2026-12-16 菜单归并）
  *
  * 背景：五个中心内页签条平铺 46 个入口，进中心后还要在一长条里找页。
  * 这一版按运营任务把入口归并成 15 个工作台，仍挂在现有 5 个中心下：
@@ -13,7 +13,7 @@
  * 本文件是唯一真源：Layout（侧栏 + 命令面板）、HubWorkspace（两层标签条）
  * 都从这里取，不再各维护一份页面清单。权限标记（superOnly，共 6 个）与
  * 宿主页标签（tab）语义与归并前一致，锁标落在段级。
- * 结构计数由 scripts/check_admin_bento_guards.py 守卫（5/15/46/锁 6）。
+ * 结构计数由 scripts/check_admin_bento_guards.py 守卫（5/15/47/锁 6）。
  */
 import { ref } from 'vue'
 import {
@@ -76,7 +76,7 @@ export interface AdminHub {
 type AdminHubDef = Omit<AdminHub, 'items'>
 
 /**
- * 五个中心、十五个工作台与全部入口（46 个一个不少，路径一个不改）。
+ * 五个中心、十五个工作台与全部入口（47 个，2027-01-01 播放统计入健康与任务台；旧路径一个不改）。
  * 归属原则：同一次运营任务要连着看的页面在同一个台里。
  */
 const HUB_DEFS: AdminHubDef[] = [
@@ -100,6 +100,7 @@ const HUB_DEFS: AdminHubDef[] = [
         title: '健康与任务台',
         items: [
           { path: '/health', label: '系统健康', icon: Activity },
+          { path: '/playback-stats', label: '播放统计', icon: Gauge },
           { path: '/tasks', label: '后台任务', icon: ListChecks },
         ],
       },
