@@ -134,7 +134,9 @@ var probeHTTPClient = &http.Client{
 	Timeout: 3 * time.Second,
 }
 
-// probeLeg 发一腿探测：withRange 时带 Range: bytes=0-；读前段字节
+// probeLeg 发一腿探测：withRange 时带 Range: bytes=0-4095（有界
+// 前段，与 HTML 判定读 4096 字节对齐，不让上游按整文件长度
+// 准备响应）；整拉腿不带 Range（口径不动）。读前段字节
 // （HTML 4096、其余 512）即停。返回 (status, contentType, head)。
 func probeLeg(ctx context.Context, url string, withRange bool) (int, string, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -142,7 +144,7 @@ func probeLeg(ctx context.Context, url string, withRange bool) (int, string, []b
 		return 0, "", nil, err
 	}
 	if withRange {
-		req.Header.Set("Range", "bytes=0-")
+		req.Header.Set("Range", "bytes=0-4095")
 	}
 	resp, err := probeHTTPClient.Do(req)
 	if err != nil {
@@ -370,20 +372,107 @@ func (s *Server) probeUserCopyQuotaDecision(ctx context.Context, userID int64, f
 			return burst
 		}
 	}
-	if fid != "" {
-		s.cacheDelete(ctx, usercopyQuotaCacheKey(userID, fid), "playback")
-		s.cacheDelete(ctx, usercopyQuotaDetailKey(userID, fid), "playback")
+	if fid == "" || !usercopyQuotaProbeEnabled() {
+		if fid != "" {
+			s.cacheDelete(ctx, usercopyQuotaCacheKey(userID, fid), "playback")
+			s.cacheDelete(ctx, usercopyQuotaDetailKey(userID, fid), "playback")
+		}
+		verdict := s.probeUserCopyQuota(ctx, userID, fid)
+		if usercopyQuotaProbeEnabled() {
+			s.probeBurstStore(ctx, userID, fid, verdict)
+		}
+		if verdict == "ok" && usercopyQuotaProbeEnabled() {
+			s.probeOKReuseStore(ctx, userID, fid)
+		} else if verdict == "quota" {
+			s.probeOKReuseClear(ctx, userID, fid)
+		}
+		return verdict
 	}
-	verdict := s.probeUserCopyQuota(ctx, userID, fid)
-	if usercopyQuotaProbeEnabled() {
-		s.probeBurstStore(ctx, userID, fid, verdict)
+	// 冷判定合并：同用户同 fid 并发只跑一次两腿探针，等待者
+	// 共享同一判定；清旧缓存/写 burst/ok 复用只由执行者做
+	// 一次（此前每个并发调用方各删各探，后到者会删掉先行者
+	// 刚写好的判定缓存）。
+	return s.quotaDecisionCoalesced(ctx, userID, fid,
+		func(ctx context.Context) string {
+			s.cacheDelete(ctx, usercopyQuotaCacheKey(userID, fid), "playback")
+			s.cacheDelete(ctx, usercopyQuotaDetailKey(userID, fid), "playback")
+			verdict := s.probeUserCopyQuota(ctx, userID, fid)
+			s.probeBurstStore(ctx, userID, fid, verdict)
+			if verdict == "ok" {
+				s.probeOKReuseStore(ctx, userID, fid)
+			} else if verdict == "quota" {
+				s.probeOKReuseClear(ctx, userID, fid)
+			}
+			return verdict
+		})
+}
+
+// quotaErrorNegTTL 是额度探针 error 判定的进程内短负缓存时长：
+// error 是 fail-open（不拦播放），负缓存只省重复探针、不改变
+// 判定语义；10 秒挡故障期间重试风暴，上游恢复后最多 10 秒
+// 自动重探。ok/quota/interstitial 已有 burst/复用/判定缓存，
+// 不进此表。
+const quotaErrorNegTTL = 10 * time.Second
+
+// quotaDecisionCoalesced 是额度冷判定的 singleflight 合并 +
+// error 短负缓存。probe 为注入缝，生产传清缓存+两腿探针+
+// 写缓存的闭包。执行者 ctx 剥离取消（首个请求方断开不连累
+// 等待者）；探针本体两腿各有 3 秒客户端超时，不再叠加总上限。
+func (s *Server) quotaDecisionCoalesced(ctx context.Context, userID int64,
+	fid string, probe func(ctx context.Context) string) string {
+	key := strconv.FormatInt(userID, 10) + ":" + fid
+	if s.quotaErrorNegHit(key) {
+		return "error"
 	}
-	if verdict == "ok" && usercopyQuotaProbeEnabled() {
-		s.probeOKReuseStore(ctx, userID, fid)
-	} else if verdict == "quota" {
-		s.probeOKReuseClear(ctx, userID, fid)
+	v, _, _ := s.quotaSF.Do(key, func() (any, error) {
+		// 双重检查：等合并期间上一轮可能刚写 error 负缓存。
+		if s.quotaErrorNegHit(key) {
+			return "error", nil
+		}
+		verdict := probe(context.WithoutCancel(ctx))
+		if verdict == "error" {
+			s.quotaErrorNegPut(key)
+		}
+		return verdict, nil
+	})
+	if verdict, ok := v.(string); ok && verdict != "" {
+		return verdict
 	}
-	return verdict
+	return "error"
+}
+
+func (s *Server) quotaErrorNegHit(key string) bool {
+	s.quotaErrMu.Lock()
+	defer s.quotaErrMu.Unlock()
+	exp, ok := s.quotaErrCache[key]
+	if !ok {
+		return false
+	}
+	if !exp.After(time.Now()) {
+		delete(s.quotaErrCache, key)
+		return false
+	}
+	return true
+}
+
+func (s *Server) quotaErrorNegPut(key string) {
+	s.quotaErrMu.Lock()
+	defer s.quotaErrMu.Unlock()
+	if s.quotaErrCache == nil {
+		s.quotaErrCache = map[string]time.Time{}
+	}
+	if len(s.quotaErrCache) >= 10000 {
+		now := time.Now()
+		for k, exp := range s.quotaErrCache {
+			if !exp.After(now) {
+				delete(s.quotaErrCache, k)
+			}
+		}
+		if len(s.quotaErrCache) >= 10000 {
+			s.quotaErrCache = map[string]time.Time{}
+		}
+	}
+	s.quotaErrCache[key] = time.Now().Add(quotaErrorNegTTL)
 }
 
 // ---- 流量门（traffic_gate.py） ----------------------------------------------

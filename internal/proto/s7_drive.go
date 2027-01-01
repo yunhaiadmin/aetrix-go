@@ -210,14 +210,84 @@ type s7ExistsState struct {
 	cache  map[existsKey]time.Time // 正缓存（monotonic 到期）
 	retry  map[string]time.Time    // (identity\x1ffile\x1ftoken) → 首次时刻
 	forced map[string]time.Time    // fileID → 上次强制复验时刻
+	neg    map[existsKey]existsNegEntry
 }
+
+// existsNegEntry 是存在性探测的负缓存行：保存上次探测错误与
+// 到期时刻，期内同键直接回同一错误、不再打 files.get。
+type existsNegEntry struct {
+	err     error
+	expires time.Time
+}
+
+// 负缓存时长：gone（404，确定性不存在）60 秒——文件恢复/补
+// 共享后最多 60 秒自动恢复，forceRecheck 可立即绕过；
+// unavailable（401/5xx/网络/无凭据，瞬时）10 秒——只挡故障
+// 期间的重试风暴，不把一次抖动写成长时间误判。
+const (
+	existsGoneNegTTL        = 60 * time.Second
+	existsUnavailableNegTTL = 10 * time.Second
+)
 
 func newS7ExistsState() *s7ExistsState {
 	return &s7ExistsState{
 		cache:  map[existsKey]time.Time{},
 		retry:  map[string]time.Time{},
 		forced: map[string]time.Time{},
+		neg:    map[existsKey]existsNegEntry{},
 	}
+}
+
+// existsNegHit 读负缓存：命中且未过期回保存的错误。
+func (s *Server) existsNegHit(driveID, fileID string) (error, bool) {
+	st := s.s7.exists
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.neg[existsKey{driveID, fileID}]
+	if !ok {
+		return nil, false
+	}
+	if !row.expires.After(time.Now()) {
+		delete(st.neg, existsKey{driveID, fileID})
+		return nil, false
+	}
+	return row.err, true
+}
+
+// existsNegPut 写负缓存（有界：满时先清过期行，仍满则整表重置，
+// 与正缓存同口径）。
+func (s *Server) existsNegPut(driveID, fileID string, err error) {
+	ttl := existsUnavailableNegTTL
+	if _, gone := err.(*driveFileGone); gone {
+		ttl = existsGoneNegTTL
+	}
+	st := s.s7.exists
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.neg == nil {
+		st.neg = map[existsKey]existsNegEntry{}
+	}
+	if len(st.neg) >= 10000 {
+		now := time.Now()
+		for k, row := range st.neg {
+			if !row.expires.After(now) {
+				delete(st.neg, k)
+			}
+		}
+		if len(st.neg) >= 10000 {
+			st.neg = map[existsKey]existsNegEntry{}
+		}
+	}
+	st.neg[existsKey{driveID, fileID}] = existsNegEntry{
+		err: err, expires: time.Now().Add(ttl)}
+}
+
+// existsNegDrop 清负缓存行（探测成功时调用）。
+func (s *Server) existsNegDrop(driveID, fileID string) {
+	st := s.s7.exists
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.neg, existsKey{driveID, fileID})
 }
 
 func driveExistsCacheTTL() int {
@@ -303,6 +373,7 @@ func (s *Server) invalidateDriveExistsCache(ctx context.Context, driveID, fileID
 		return
 	}
 	s.dropLocalExists(strings.TrimSpace(driveID), fileID)
+	s.existsNegDrop(strings.TrimSpace(driveID), fileID)
 	s.publishExistsTombstone(ctx, fileID)
 }
 
@@ -553,17 +624,61 @@ func (e *driveFileUnavailable) Error() string { return e.msg }
 // driveFileExistsSync 对齐 _drive_file_exists_sync（同步执行，调用方
 // 保证不在 DB 临界区内长等：Go 无 run_db 线程池约束，直接调用）。
 func (s *Server) driveFileExistsSync(ctx context.Context, driveID, fileID string, forceRecheck bool) error {
-	if !forceRecheck && s.existsCacheHit(ctx, driveID, fileID) {
-		return nil
-	}
-	err := s.driveFileExistsRemote(ctx, driveID, fileID)
-	if err != nil {
-		if _, gone := err.(*driveFileGone); gone {
-			s.invalidateDriveExistsCache(ctx, driveID, fileID)
+	return s.driveFileExistsSyncWith(ctx, driveID, fileID, forceRecheck,
+		func(ctx context.Context) error {
+			return s.driveFileExistsRemote(ctx, driveID, fileID)
+		})
+}
+
+// existsRemoteTimeout 是合并执行者探测的总上限：files.get 本体
+// 客户端 3 秒，余量留给令牌获取；防执行者断开剥离取消后同键
+// 等待者无限挂住。
+const existsRemoteTimeout = 15 * time.Second
+
+// driveFileExistsSyncWith 是 driveFileExistsSync 的合并本体：
+// 正缓存命中直接放行；负缓存命中直接回上次错误（gone 60 秒 /
+// unavailable 10 秒）；冷探测同键 singleflight 合并只打一次
+// remote，等待者共享同一结论。forceRecheck 绕过正/负缓存且
+// 合并键带 force 标记——强制复验不吃普通探测的负缓存结论，
+// 代价是 force 与普通并发时最多各打一次。remote 为注入缝，
+// 生产传 driveFileExistsRemote。
+func (s *Server) driveFileExistsSyncWith(ctx context.Context, driveID, fileID string,
+	forceRecheck bool, remote func(ctx context.Context) error) error {
+	if !forceRecheck {
+		if s.existsCacheHit(ctx, driveID, fileID) {
+			return nil
 		}
-		return err
+		if err, hit := s.existsNegHit(driveID, fileID); hit {
+			return err
+		}
 	}
-	return nil
+	sfKey := driveID + "\x1f" + fileID
+	if forceRecheck {
+		sfKey += "\x1fforce"
+	}
+	_, err, _ := s.existsSF.Do(sfKey, func() (any, error) {
+		if !forceRecheck {
+			// 双重检查：等合并期间上一轮可能已写正/负缓存。
+			if s.existsCacheHit(ctx, driveID, fileID) {
+				return nil, nil
+			}
+			if negErr, hit := s.existsNegHit(driveID, fileID); hit {
+				return nil, negErr
+			}
+		}
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), existsRemoteTimeout)
+		defer cancel()
+		if err := remote(runCtx); err != nil {
+			if _, gone := err.(*driveFileGone); gone {
+				s.invalidateDriveExistsCache(runCtx, driveID, fileID)
+			}
+			s.existsNegPut(driveID, fileID, err)
+			return nil, err
+		}
+		s.existsNegDrop(driveID, fileID)
+		return nil, nil
+	})
+	return err
 }
 
 func (s *Server) driveFileExistsRemote(ctx context.Context, driveID, fileID string) error {
