@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
@@ -133,7 +134,7 @@ func (d *diskCache) bumpEntryHits(path string, env *envelope) {
 	if err != nil {
 		return
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	tmp := cacheTmpPath(path)
 	if err := os.WriteFile(tmp, blob, 0o644); err != nil {
 		return
 	}
@@ -188,7 +189,7 @@ func (d *diskCache) save(path string, payload any, raw any) bool {
 	if err != nil {
 		return false
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	tmp := cacheTmpPath(path)
 	if err := os.WriteFile(tmp, blob, 0o644); err != nil {
 		_ = os.Remove(tmp)
 		return false
@@ -280,6 +281,15 @@ func (d *diskCache) SaveDetailsNegative(endpoint, tmdbID, lang string) bool {
 // 键须带端点前缀（details|/season_episodes|/…）防跨端点串味，
 // 且须含生效语言等影响载荷的维度（跨实例共享结果的前提）。
 var fetchSF singleflight.Group
+
+// cacheTmpSeq 给磁盘缓存写临时文件编号：tmp 名只有 pid 时，
+// 同进程并发写同一键（单飞等待者齐写 episode_groups 缓存、
+// 命中计数写回与保存相撞）会共用同一 tmp 文件互相截断。
+var cacheTmpSeq atomic.Uint64
+
+func cacheTmpPath(path string) string {
+	return fmt.Sprintf("%s.%d.%d.tmp", path, os.Getpid(), cacheTmpSeq.Add(1))
+}
 
 // prune 复刻 tmdb_cache.prune：删过期（mtime 超三 TTL 最大值）＋
 // 超容量按 mtime 从旧到新淘汰到 80%；残留写临时文件超 1 小时清掉。
