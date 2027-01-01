@@ -97,6 +97,13 @@ func main() {
 		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS tvdb_id text`,
 		"readapi tvdb_id column ensure failed")
 
+	// 2027-01-01 多音字变体列幂等建回（itemCols 与搜索 ILIKE
+	// 引用本列，须在服务流量前存在；索引与回填由 biz 侧
+	// deferred DDL 建回/执行）。
+	ensureColumnDDL(log, pool, "emby_items", []string{"pinyin_initials_variants"},
+		`ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS pinyin_initials_variants text`,
+		"readapi pinyin variants column ensure failed")
+
 	// 2026-12-12 杜比参数全链：流表杜比/色彩列幂等建回
 	// （streamDTO 读这些列，须在服务流量前存在；失败只记日志
 	// 不挡启动，与 tvdb_id 列同口径；DDL 与 probe 包

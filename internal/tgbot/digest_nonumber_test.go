@@ -138,7 +138,8 @@ func digestNonumberTestPool(t *testing.T) *pgxpool.Pool {
 			date_added timestamptz, production_year int, poster_path text,
 			primary_image_url text, backdrop_path text, backdrop_image_url text,
 			sort_name text, original_title text, aliases text, tags text,
-			pinyin_full text, pinyin_initials text, genres text, studios text,
+			pinyin_full text, pinyin_initials text, pinyin_initials_variants text,
+			genres text, studios text,
 			is_hidden boolean, deleted_at timestamptz, merged_into_id bigint,
 			has_identity boolean, file_path text, duration_ticks bigint, library_id bigint,
 			is_announced boolean

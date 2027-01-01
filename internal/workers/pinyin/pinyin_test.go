@@ -91,6 +91,62 @@ func TestFullGolden256(t *testing.T) {
 	}
 }
 
+// TestInitialsVariantsHeteronym 多音字变体：主串取第一读音、
+// 变体含用户按另一读音打的首字母串（《长津湖》zjh→cjh、
+// 《重庆森林》zqsl→cqsl，重庆的「重」还有 tong 异读 tqsl）。
+func TestInitialsVariantsHeteronym(t *testing.T) {
+	cases := []struct {
+		name, primary, variants string
+	}{
+		{"长津湖", "zjh", "cjh"},
+		{"重庆森林", "zqsl", "cqsl tqsl"},
+		{"肖申克的救赎", "xskdjs", ""},               // 无多音字（首字母异读口径）→ 空
+		{"The Shawshank", "the shawshank", ""}, // 无基本 CJK → 空
+		{"", "", ""},
+		{"长", "z", "c"},
+	}
+	for _, c := range cases {
+		if got := Initials(c.name); got != c.primary {
+			t.Errorf("Initials(%q) = %q, want %q", c.name, got, c.primary)
+		}
+		if got := InitialsVariants(c.name); got != c.variants {
+			t.Errorf("InitialsVariants(%q) = %q, want %q", c.name, got, c.variants)
+		}
+	}
+}
+
+// TestInitialsVariantsCap 组合上限：满是多音字的长标题封顶
+// MaxInitialsVariants 个变体、每串与主串等长、单字替换排在
+// 双字替换之前（截断先保单字异读）。
+func TestInitialsVariantsCap(t *testing.T) {
+	name := "长长长长长长长长长长" // 10 个多音字，组合 2^10-1
+	primary := Initials(name)
+	vs := strings.Fields(InitialsVariants(name))
+	if len(vs) != MaxInitialsVariants {
+		t.Fatalf("variants = %d, want cap %d", len(vs), MaxInitialsVariants)
+	}
+	for i, v := range vs {
+		if len(v) != len(primary) {
+			t.Fatalf("variant %q len != primary %q", v, primary)
+		}
+		if v == primary {
+			t.Fatalf("variant %d equals primary", i)
+		}
+	}
+	// 前 10 个是单字替换（恰一位与主串不同）。
+	for i := 0; i < 10; i++ {
+		diff := 0
+		for j := 0; j < len(primary); j++ {
+			if vs[i][j] != primary[j] {
+				diff++
+			}
+		}
+		if diff != 1 {
+			t.Errorf("variant %d %q diff=%d, want single substitution", i, vs[i], diff)
+		}
+	}
+}
+
 func BenchmarkFull(b *testing.B) {
 	titles := []string{
 		"长津湖",

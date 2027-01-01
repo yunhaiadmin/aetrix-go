@@ -32,7 +32,7 @@ func (b *Bot) SearchInlineItems(ctx context.Context, user *BotUser, term string,
 	var args []any
 	for _, v := range variants {
 		like := "%" + v + "%"
-		for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials"} {
+		for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials", "pinyin_initials_variants"} {
 			args = append(args, like)
 			conds = append(conds, fmt.Sprintf("%s ILIKE $%d", col, len(args)))
 		}

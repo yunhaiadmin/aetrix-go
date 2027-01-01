@@ -41,6 +41,7 @@ type Item struct {
 	Aliases              *string    `db:"aliases"`
 	PinyinFull           *string    `db:"pinyin_full"`
 	PinyinInitials       *string    `db:"pinyin_initials"`
+	PinyinInitialsVariants *string  `db:"pinyin_initials_variants"`
 	Platforms            *string    `db:"platforms"`
 	PosterPath           *string    `db:"poster_path"`
 	PrimaryImageURL      *string    `db:"primary_image_url"`
@@ -70,7 +71,7 @@ file_path, drive_file_id, size, container, duration_ticks, metadata_runtime_tick
 bitrate, width, height, video_codec, audio_codec, video_resolution, media_source,
 production_year, premiere_date, date_added, community_rating, official_rating,
 overview, genres, tags, studios, countries, languages, aliases, pinyin_full,
-pinyin_initials, platforms, poster_path, primary_image_url, backdrop_path,
+pinyin_initials, pinyin_initials_variants, platforms, poster_path, primary_image_url, backdrop_path,
 backdrop_image_url, poster_blur_hash, backdrop_blur_hash, series_id, parent_id,
 season_number, episode_number, tmdb_id, imdb_id, external_ids, metadata_source,
 chapters_json, is_hidden, has_identity, merged_into_id, deleted_at, last_content_added_at`

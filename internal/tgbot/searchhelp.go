@@ -254,8 +254,10 @@ func scoreSearchItem(it *Item, term string) int {
 		}
 	}
 	if termC != "" {
-		for _, field := range []*string{it.PinyinFull, it.PinyinInitials} {
-			f := strValOf(field)
+		// 多音字变体列逐串同口径（与 readapi scoreItem 一致）。
+		fields := []string{strValOf(it.PinyinFull), strValOf(it.PinyinInitials)}
+		fields = append(fields, strings.Fields(strValOf(it.PinyinInitialsVariants))...)
+		for _, f := range fields {
 			if f == "" {
 				continue
 			}

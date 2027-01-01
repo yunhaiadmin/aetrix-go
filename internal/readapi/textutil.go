@@ -202,6 +202,13 @@ var pinyinInputRe = regexp.MustCompile(`^[A-Za-z ]+$`)
 // aetrix_item_search_vec（plpgsql 字元展开）：生产实测「第 1 集」
 // COUNT 带预筛 2.37s、不带 0.13s；「xia」9.59s → 0.32s
 // （2026-12-16 晚高峰复测慢形态定位）。
+//
+// 多音字变体列（pinyin_initials_variants）不进预筛 vec：vec 是
+// 表达式索引的函数签名，加列须换函数+重建全表字元索引，收益只
+// 是 1–2 字变体首字母短词（如《长津湖》打 "cj"）的召回——这类
+// 词预筛 tsquery 的 bigram "cj" 不在主串 gram 集里，行在 ILIKE
+// 前被滤掉，属已知短词召回缺口；≥3 字变体词（cjh/cqsl）不走
+// 预筛、ILIKE trigram 全覆盖。bridge_search 同口径。
 func searchPrefilterNeeded(variants []string) bool {
 	for _, v := range variants {
 		runs, run, longest := 0, 0, 0
@@ -381,10 +388,13 @@ func (s *Server) scoreItem(it *Item, term string) int {
 			}
 		}
 	}
-	// 2.5) 拼音族：只与紧凑形式比较（字段原样）。
+	// 2.5) 拼音族：只与紧凑形式比较（字段原样）。多音字变体列
+	// 是空格分隔的多个首字母串，逐串同口径打分（《长津湖》按
+	// cjh 打与按 zjh 打同分）。
 	if termC != "" {
-		for _, field := range []*string{it.PinyinFull, it.PinyinInitials} {
-			f := strVal(field)
+		fields := []string{strVal(it.PinyinFull), strVal(it.PinyinInitials)}
+		fields = append(fields, strings.Fields(strVal(it.PinyinInitialsVariants))...)
+		for _, f := range fields {
 			if f == "" {
 				continue
 			}

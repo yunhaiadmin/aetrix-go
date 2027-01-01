@@ -53,7 +53,7 @@ CREATE TABLE emby_items (
 	identity_bound boolean, has_identity boolean,
 	is_hidden boolean, is_announced boolean,
 	enrich_status text, date_added timestamptz, date_modified timestamptz,
-	pinyin_full text, pinyin_initials text,
+	pinyin_full text, pinyin_initials text, pinyin_initials_variants text,
 	poster_path text, primary_image_url text, backdrop_path text, backdrop_image_url text,
 	file_path text, metadata_locked boolean, manual_unbound boolean,
 	enrich_attempts bigint DEFAULT 0, enrich_priority bigint DEFAULT 0,

@@ -105,6 +105,7 @@ type Item struct {
 	DateModified            *time.Time `db:"date_modified"`
 	PinyinFull              *string    `db:"pinyin_full"`
 	PinyinInitials          *string    `db:"pinyin_initials"`
+	PinyinInitialsVariants  *string    `db:"pinyin_initials_variants"`
 	EnrichPriority          *int       `db:"enrich_priority"`
 	EnrichFailedReschedules *int       `db:"enrich_failed_reschedules"`
 	EnrichNoneReschedules   *int       `db:"enrich_none_reschedules"`
@@ -279,12 +280,12 @@ func (s *Store) ClaimGUID(ctx context.Context, q pgxQuerier, guid string, libID 
 			identity_bound, has_identity, date_added,
 			is_hidden, metadata_locked, enrich_attempts, enrich_priority,
 			enrich_failed_reschedules, enrich_none_reschedules, enrich_field_refill_done,
-			pinyin_full, pinyin_initials, date_modified)
+			pinyin_full, pinyin_initials, pinyin_initials_variants, date_modified)
 		VALUES ($1,$2,$3,$4,$5,'','','','','','','','','',0,0,0,0,0,0,0,0,0,false,false,$6,
-			false,false,0,0,0,0,false,$7,$8,$6)
+			false,false,0,0,0,0,false,$7,$8,$9,$6)
 		ON CONFLICT (guid) DO NOTHING RETURNING id`,
 		guid, libID, itemType, name, filePath, time.Now(),
-		pinyin.Full(name), pinyin.Initials(name)).Scan(&id)
+		pinyin.Full(name), pinyin.Initials(name), pinyin.InitialsVariants(name)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -338,21 +339,23 @@ func (s *Store) ClaimGUIDs(ctx context.Context, q pgxQuerier, libID int64, claim
 			end = len(claims)
 		}
 		chunk := claims[start:end]
-		args := make([]any, 0, len(chunk)*8)
+		args := make([]any, 0, len(chunk)*9)
 		for _, c := range chunk {
 			args = append(args, c.GUID, libID, c.ItemType, c.Name, c.FilePath,
-				now, pinyin.Full(c.Name), pinyin.Initials(c.Name))
+				now, pinyin.Full(c.Name), pinyin.Initials(c.Name),
+				pinyin.InitialsVariants(c.Name))
 		}
-		// VALUES 每行 8 参对应列序 guid/library_id/item_type/name/
-		// file_path/date_added/pinyin_full/pinyin_initials，其余列
-		// 常量与 ClaimGUID 逐字一致；date_modified 复用 date_added
-		// 同一参数（与逐条形态同值）。
+		// VALUES 每行 9 参对应列序 guid/library_id/item_type/name/
+		// file_path/date_added/pinyin_full/pinyin_initials/
+		// pinyin_initials_variants，其余列常量与 ClaimGUID 逐字
+		// 一致；date_modified 复用 date_added 同一参数（与逐条
+		// 形态同值）。
 		var tuples []string
 		for i := range chunk {
-			b := i * 8
+			b := i * 9
 			tuples = append(tuples, fmt.Sprintf(
-				"($%d,$%d,$%d,$%d,$%d,'','','','','','','','','',0,0,0,0,0,0,0,0,0,false,false,$%d,false,false,0,0,0,0,false,$%d,$%d,$%d)",
-				b+1, b+2, b+3, b+4, b+5, b+6, b+7, b+8, b+6))
+				"($%d,$%d,$%d,$%d,$%d,'','','','','','','','','',0,0,0,0,0,0,0,0,0,false,false,$%d,false,false,0,0,0,0,false,$%d,$%d,$%d,$%d)",
+				b+1, b+2, b+3, b+4, b+5, b+6, b+7, b+8, b+9, b+6))
 		}
 		rows, err := q.Query(ctx, `INSERT INTO emby_items (guid, library_id, item_type, name, file_path,
 			genres, tags, studios, platforms, aliases, countries, languages,
@@ -361,7 +364,7 @@ func (s *Store) ClaimGUIDs(ctx context.Context, q pgxQuerier, libID int64, claim
 			identity_bound, has_identity, date_added,
 			is_hidden, metadata_locked, enrich_attempts, enrich_priority,
 			enrich_failed_reschedules, enrich_none_reschedules, enrich_field_refill_done,
-			pinyin_full, pinyin_initials, date_modified)
+			pinyin_full, pinyin_initials, pinyin_initials_variants, date_modified)
 		VALUES `+strings.Join(tuples, ",")+`
 		ON CONFLICT (guid) DO NOTHING RETURNING guid, id`, args...)
 		if err != nil {

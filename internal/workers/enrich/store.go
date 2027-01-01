@@ -156,8 +156,10 @@ func SaveItem(ctx context.Context, q Querier, it *Item) error {
 	// before_update 钩子，MB-06）：与现值不同才进写集。
 	pyFull := pinyin.Full(it.Str("name"))
 	pyInitials := pinyin.Initials(it.Str("name"))
+	pyVariants := pinyin.InitialsVariants(it.Str("name"))
 	pyChanged := !valuesEqual(it.orig["pinyin_full"], pyFull) ||
-		!valuesEqual(it.orig["pinyin_initials"], pyInitials)
+		!valuesEqual(it.orig["pinyin_initials"], pyInitials) ||
+		!valuesEqual(it.orig["pinyin_initials_variants"], pyVariants)
 	args = append(args, bound)
 	sets = append(sets, fmt.Sprintf("identity_bound=$%d", len(args)))
 	args = append(args, has)
@@ -176,6 +178,8 @@ func SaveItem(ctx context.Context, q Querier, it *Item) error {
 		sets = append(sets, fmt.Sprintf("pinyin_full=$%d", len(args)))
 		args = append(args, pyInitials)
 		sets = append(sets, fmt.Sprintf("pinyin_initials=$%d", len(args)))
+		args = append(args, pyVariants)
+		sets = append(sets, fmt.Sprintf("pinyin_initials_variants=$%d", len(args)))
 	}
 	// date_modified 的 onupdate（MB-03）：随本次写回一并刷新，
 	// 不单独触发写。
@@ -197,6 +201,8 @@ func SaveItem(ctx context.Context, q Querier, it *Item) error {
 	it.orig["pinyin_full"] = pyFull
 	it.cols["pinyin_initials"] = pyInitials
 	it.orig["pinyin_initials"] = pyInitials
+	it.cols["pinyin_initials_variants"] = pyVariants
+	it.orig["pinyin_initials_variants"] = pyVariants
 	it.cols["date_modified"] = now
 	it.orig["date_modified"] = now
 	if flip {

@@ -31,6 +31,7 @@ type Item struct {
 	Tags             *string
 	PinyinFull       *string
 	PinyinInitials   *string
+	PinyinInitialsVariants *string
 	Genres           *string
 	Studios          *string
 	IsHidden         bool
@@ -46,7 +47,7 @@ const itemCols = `id, coalesce(name, ''), coalesce(item_type, ''), coalesce(guid
 	series_id, parent_id, season_number, episode_number, date_added,
 	production_year, poster_path, primary_image_url, backdrop_path,
 	backdrop_image_url, sort_name, original_title, aliases, tags,
-	pinyin_full, pinyin_initials, genres, studios, coalesce(is_hidden, false),
+	pinyin_full, pinyin_initials, pinyin_initials_variants, genres, studios, coalesce(is_hidden, false),
 	deleted_at, merged_into_id, coalesce(has_identity, false), file_path,
 	duration_ticks, library_id`
 
@@ -57,7 +58,7 @@ func scanItem(row pgx.Row) (*Item, error) {
 		&it.DateAdded, &it.ProductionYear, &it.PosterPath,
 		&it.PrimaryImageURL, &it.BackdropPath, &it.BackdropImageURL,
 		&it.SortName, &it.OriginalTitle, &it.Aliases, &it.Tags,
-		&it.PinyinFull, &it.PinyinInitials, &it.Genres, &it.Studios,
+		&it.PinyinFull, &it.PinyinInitials, &it.PinyinInitialsVariants, &it.Genres, &it.Studios,
 		&it.IsHidden, &it.DeletedAt, &it.MergedIntoID, &it.HasIdentity,
 		&it.FilePath, &it.DurationTicks, &it.LibraryID)
 	if err != nil {
