@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/encoding"
@@ -491,8 +492,69 @@ func ffmpegPath() string {
 	return "ffmpeg"
 }
 
+// subtitleExtractJob 是内嵌字幕抽取的单飞任务（照音频转码
+// audioTranscodeJobs 的 job map 形态）：同条目同轨并发请求只
+// 起一个 ffmpeg，其余等同一结果/同一错误，不再同集并发 N 个
+// ffmpeg 各抽一份。
+type subtitleExtractJob struct {
+	done chan struct{}
+	path string
+	herr *s7HTTPError
+}
+
+var (
+	subtitleExtractJobsMu sync.Mutex
+	subtitleExtractJobs   = map[string]*subtitleExtractJob{}
+)
+
 // extractEmbedded 对齐 extract_embedded：回缓存文件路径。
+// 缓存命中直接回；未命中经 job map 单飞合并（键
+// itemGUID+streamIndex，与缓存文件名同键）。
 func (s *Server) extractEmbedded(ctx context.Context, mediaPath, itemGUID string,
+	streamIndex int64, ordinal int) (string, *s7HTTPError) {
+	cached := filepath.Join(subCacheDir(),
+		fmt.Sprintf("%s_%d.vtt", itemGUID, streamIndex))
+	if st, err := os.Stat(cached); err == nil && st.Size() > 0 {
+		return cached, nil
+	}
+	key := fmt.Sprintf("%s|%d", itemGUID, streamIndex)
+	subtitleExtractJobsMu.Lock()
+	job, ok := subtitleExtractJobs[key]
+	if !ok {
+		job = &subtitleExtractJob{done: make(chan struct{})}
+		subtitleExtractJobs[key] = job
+		go s.runSubtitleExtractJob(job, key, ctx, mediaPath, itemGUID, streamIndex, ordinal)
+	}
+	subtitleExtractJobsMu.Unlock()
+	<-job.done
+	return job.path, job.herr
+}
+
+// runSubtitleExtractJob 在后台跑抽取：ctx 剥离取消
+// （WithoutCancel 保留值，如挂载解析要的请求上下文），首个
+// 请求方断开不连累同轨等待者；抽完落缓存，后续请求直接命中。
+func (s *Server) runSubtitleExtractJob(job *subtitleExtractJob, key string,
+	ctx context.Context, mediaPath, itemGUID string, streamIndex int64, ordinal int) {
+	defer func() {
+		if r := recover(); r != nil {
+			job.path = ""
+			job.herr = s7Err(500, "字幕抽取失败")
+		}
+		// 先摘表再放行等待者：失败后紧接着的新请求能重新抽取
+		// （不吃本轮共享错误）；成功时新请求走缓存命中快路径。
+		subtitleExtractJobsMu.Lock()
+		if subtitleExtractJobs[key] == job {
+			delete(subtitleExtractJobs, key)
+		}
+		subtitleExtractJobsMu.Unlock()
+		close(job.done)
+	}()
+	job.path, job.herr = s.extractEmbeddedOnce(context.WithoutCancel(ctx),
+		mediaPath, itemGUID, streamIndex, ordinal)
+}
+
+// extractEmbeddedOnce 是单次抽取本体（原 extractEmbedded）。
+func (s *Server) extractEmbeddedOnce(ctx context.Context, mediaPath, itemGUID string,
 	streamIndex int64, ordinal int) (string, *s7HTTPError) {
 	cached := filepath.Join(subCacheDir(),
 		fmt.Sprintf("%s_%d.vtt", itemGUID, streamIndex))

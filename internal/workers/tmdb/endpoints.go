@@ -88,31 +88,38 @@ func (c *Client) AggregateCredits(ctx context.Context, tmdbID string, lang ...st
 			return data.(map[string]any), nil
 		}
 	}
-	unlock := c.cache.singleFlight(key)
-	defer unlock()
-	if v, ok := c.cacheGet(key); ok {
-		if v == nil {
-			return nil, nil
+	v, err, _ := fetchSF.Do(key, func() (any, error) {
+		if v, ok := c.cacheGet(key); ok {
+			if v == nil {
+				return nil, nil
+			}
+			if hasCast(v) {
+				return v.(map[string]any), nil
+			}
 		}
-		if hasCast(v) {
-			return v.(map[string]any), nil
+		resp, status, err := c.getWithStatus(ctx, "/tv/"+tmdbID+"/aggregate_credits",
+			map[string]string{"language": lg})
+		if err != nil {
+			return nil, err
 		}
-	}
-	resp, status, err := c.getWithStatus(ctx, "/tv/"+tmdbID+"/aggregate_credits",
-		map[string]string{"language": lg})
+		if status == 404 {
+			c.cache.SaveDetailsNegative("tv_aggregate_credits", tmdbID, lg)
+		}
+		if resp != nil {
+			if _, hasID := resp["id"]; hasID {
+				c.cache.SaveDetails("tv_aggregate_credits", tmdbID, resp, lg, nil)
+			}
+		}
+		c.cachePut(key, resp)
+		return resp, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if status == 404 {
-		c.cache.SaveDetailsNegative("tv_aggregate_credits", tmdbID, lg)
+	if m, ok := v.(map[string]any); ok {
+		return m, nil
 	}
-	if resp != nil {
-		if _, hasID := resp["id"]; hasID {
-			c.cache.SaveDetails("tv_aggregate_credits", tmdbID, resp, lg, nil)
-		}
-	}
-	c.cachePut(key, resp)
-	return resp, nil
+	return nil, nil
 }
 
 // SeasonPoster 对应 season_poster：TMDB 季海报完整 URL；该季无独立
@@ -153,19 +160,47 @@ func (c *Client) SeasonPoster(ctx context.Context, tmdbID string, seasonNumber i
 	if reqLang == "" {
 		reqLang = c.loadSettings(ctx).preferredLang
 	}
-	resp, err := c.get(ctx, "/tv/"+tid+"/season/"+strconv.Itoa(seasonNumber),
-		map[string]string{"language": reqLang})
+	// 单飞键带生效语言：useLang 为空时 L1 键不含语言，跨实例
+	// 共享结果必须按实际请求语言分开，防串语言海报。
+	v, err, _ := fetchSF.Do(key+"|"+reqLang, func() (any, error) {
+		if v, ok := c.cacheGet(key); ok {
+			if v == nil {
+				return "", nil
+			}
+			if s, isStr := v.(string); isStr {
+				return s, nil
+			}
+		}
+		if hit, data := c.cache.LoadDetails("tv_season", ident, useLang); hit {
+			if m, isMap := data.(map[string]any); isMap {
+				if _, hasID := m["id"]; hasID {
+					url := SeasonPosterURL(c.ImageBase(ctx), m)
+					c.cachePut(key, url)
+					return url, nil
+				}
+			}
+		}
+		resp, err := c.get(ctx, "/tv/"+tid+"/season/"+strconv.Itoa(seasonNumber),
+			map[string]string{"language": reqLang})
+		if err != nil {
+			return "", err
+		}
+		if resp != nil {
+			if _, hasID := resp["id"]; hasID {
+				c.cache.SaveDetails("tv_season", ident, resp, useLang, nil)
+			}
+		}
+		url := SeasonPosterURL(c.ImageBase(ctx), resp)
+		c.cachePut(key, url)
+		return url, nil
+	})
 	if err != nil {
 		return "", err
 	}
-	if resp != nil {
-		if _, hasID := resp["id"]; hasID {
-			c.cache.SaveDetails("tv_season", ident, resp, useLang, nil)
-		}
+	if s, ok := v.(string); ok {
+		return s, nil
 	}
-	url := SeasonPosterURL(c.ImageBase(ctx), resp)
-	c.cachePut(key, url)
-	return url, nil
+	return "", nil
 }
 
 // ImagesWithLanguage 对应 images_with_language：按语言偏好取图片。
@@ -203,13 +238,26 @@ func (c *Client) ImagesWithLanguage(ctx context.Context, tmdbID, kind string, im
 			return m, nil
 		}
 	}
-	data, err := c.get(ctx, "/"+endpoint+"/"+tmdbID+"/images",
-		map[string]string{"include_image_language": lang})
-	if err != nil {
-		return nil, nil // Python 口径：异常吞掉返回 None
+	// 冷并发单飞：同条目同语言只回源一次；失败按 Python 口径
+	// 吞为 nil 共享给等待者，下一次调用再重试（不落阴性缓存）。
+	v, _, _ := fetchSF.Do("images|"+endpoint+"|"+tmdbID+"|"+lang, func() (any, error) {
+		if hit, cached := c.cache.LoadDetails(endpoint+"_images", tmdbID, lang); hit {
+			if m, isMap := cached.(map[string]any); isMap {
+				return m, nil
+			}
+		}
+		data, err := c.get(ctx, "/"+endpoint+"/"+tmdbID+"/images",
+			map[string]string{"include_image_language": lang})
+		if err != nil {
+			return nil, nil // Python 口径：异常吞掉返回 None
+		}
+		if data != nil {
+			c.cache.SaveDetails(endpoint+"_images", tmdbID, data, lang, nil)
+		}
+		return data, nil
+	})
+	if m, ok := v.(map[string]any); ok {
+		return m, nil
 	}
-	if data != nil {
-		c.cache.SaveDetails(endpoint+"_images", tmdbID, data, lang, nil)
-	}
-	return data, nil
+	return nil, nil
 }

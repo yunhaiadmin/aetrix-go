@@ -661,46 +661,52 @@ func (c *Client) Details(ctx context.Context, tmdbID, kind string, lang ...strin
 			return m, nil
 		}
 	}
-	// 单飞：等锁期间别的 goroutine 可能已填好缓存，二次检查。
-	unlock := c.cache.singleFlight(key)
-	defer unlock()
-	if v, ok := c.cacheGet(key); ok {
-		if m, isMap := v.(map[string]any); isMap && hasCredits(m) {
-			return m, nil
+	// 单飞（包级 fetchSF）：同键并发只回源一次，等待者共享同一
+	// 结果/同一错误，leader 失败不再群发重试。
+	v, err, _ := fetchSF.Do(key, func() (any, error) {
+		// 二次检查：上一轮飞行刚填好缓存、本轮才拿到执行权时
+		// 直接命中，不重复回源。
+		if v, ok := c.cacheGet(key); ok {
+			if m, isMap := v.(map[string]any); isMap && hasCredits(m) {
+				return m, nil
+			}
+			if v == nil {
+				return nil, nil
+			}
 		}
-		if v == nil {
-			return nil, nil
+		if hit, data := c.cache.LoadDetails(endpoint, tmdbID, lg); hit {
+			if isDetailsNegative(data) {
+				c.cachePut(key, nil)
+				return nil, nil
+			}
+			if m, isMap := data.(map[string]any); isMap && hasCredits(m) {
+				c.cachePut(key, m)
+				return m, nil
+			}
 		}
-	}
-	hit, data = c.cache.LoadDetails(endpoint, tmdbID, lg)
-	if hit {
-		if isDetailsNegative(data) {
-			c.cachePut(key, nil)
-			return nil, nil
+		resp, status, err := c.getWithStatus(ctx, "/"+endpoint+"/"+tmdbID,
+			map[string]string{"language": lg, "append_to_response": "alternative_titles,external_ids,credits"})
+		if err != nil {
+			return nil, err
 		}
-		if m, isMap := data.(map[string]any); isMap && hasCredits(m) {
-			c.cachePut(key, m)
-			return m, nil
+		if status == 404 {
+			c.cache.SaveDetailsNegative(endpoint, tmdbID, lg)
 		}
-	}
-	resp, status, err := c.getWithStatus(ctx, "/"+endpoint+"/"+tmdbID,
-		map[string]string{"language": lg, "append_to_response": "alternative_titles,external_ids,credits"})
+		if resp != nil {
+			if _, hasID := resp["id"]; hasID {
+				c.cache.SaveDetails(endpoint, tmdbID, resp, lg, nil)
+			}
+		}
+		c.cachePut(key, resp)
+		return resp, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if status == 404 {
-		c.cache.SaveDetailsNegative(endpoint, tmdbID, lg)
+	if m, ok := v.(map[string]any); ok {
+		return m, nil
 	}
-	if resp != nil {
-		if _, hasID := resp["id"]; hasID {
-			c.cache.SaveDetails(endpoint, tmdbID, resp, lg, nil)
-		}
-	}
-	c.cachePut(key, resp)
-	if resp == nil {
-		return nil, nil
-	}
-	return resp, nil
+	return nil, nil
 }
 
 // SeasonEpisodes 复刻 TmdbClient.season_episodes：返回单季集列表。
@@ -730,44 +736,50 @@ func (c *Client) SeasonEpisodes(ctx context.Context, tmdbID string, seasonNumber
 			}
 		}
 	}
-	unlock := c.cache.singleFlight(key)
-	defer unlock()
-	if v, ok := c.cacheGet(key); ok {
-		if v == nil {
-			return nil, nil
+	v, err, _ := fetchSF.Do(key, func() (any, error) {
+		if v, ok := c.cacheGet(key); ok {
+			if v == nil {
+				return nil, nil
+			}
+			if eps, isList := v.([]any); isList {
+				return eps, nil
+			}
 		}
-		if eps, isList := v.([]any); isList {
-			return eps, nil
+		if hit, data := c.cache.LoadDetails("season", cacheKey, lg); hit {
+			if m, isMap := data.(map[string]any); isMap {
+				if eps, ok := m["episodes"]; ok {
+					epsList, _ := eps.([]any)
+					c.cachePut(key, epsList)
+					return epsList, nil
+				}
+			}
 		}
-	}
-	hit, data = c.cache.LoadDetails("season", cacheKey, lg)
-	if hit {
-		if m, isMap := data.(map[string]any); isMap {
-			if eps, ok := m["episodes"]; ok {
+		resp, err := c.get(ctx, "/tv/"+tmdbID+"/season/"+strconv.Itoa(seasonNumber),
+			map[string]string{"language": lg})
+		if err != nil {
+			return nil, err
+		}
+		if resp != nil {
+			if eps, ok := resp["episodes"]; ok {
 				epsList, _ := eps.([]any)
+				c.cache.SaveDetails("season", cacheKey, resp, lg, nil)
 				c.cachePut(key, epsList)
 				return epsList, nil
 			}
 		}
-	}
-	resp, err := c.get(ctx, "/tv/"+tmdbID+"/season/"+strconv.Itoa(seasonNumber),
-		map[string]string{"language": lg})
+		if resp == nil {
+			c.cachePut(key, nil)
+			return nil, nil
+		}
+		return nil, transientf("TMDB 季接口响应异常（无 episodes 数组）: tv=%s season=%d", tmdbID, seasonNumber)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if resp != nil {
-		if eps, ok := resp["episodes"]; ok {
-			epsList, _ := eps.([]any)
-			c.cache.SaveDetails("season", cacheKey, resp, lg, nil)
-			c.cachePut(key, epsList)
-			return epsList, nil
-		}
+	if eps, ok := v.([]any); ok {
+		return eps, nil
 	}
-	if resp == nil {
-		c.cachePut(key, nil)
-		return nil, nil
-	}
-	return nil, transientf("TMDB 季接口响应异常（无 episodes 数组）: tv=%s season=%d", tmdbID, seasonNumber)
+	return nil, nil
 }
 
 // FindEpisode 在某季里找指定集（复刻 find_episode）。
