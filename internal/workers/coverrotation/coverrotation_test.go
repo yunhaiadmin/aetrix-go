@@ -3,6 +3,9 @@ package coverrotation
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -182,30 +185,38 @@ func (f *fakeStore) PickHeroCandidates(_ context.Context, lib Library, limit int
 	}
 	return out, nil
 }
-func (f *fakeStore) SaveCover(_ context.Context, id int64, rel, fp string) (string, error) {
+func (f *fakeStore) SaveCover(_ context.Context, id int64, rel, fp string, expectedOld *string) (string, bool, error) {
 	if f.saved == nil {
 		f.saved = map[int64]string{}
 	}
 	if f.savedFP == nil {
 		f.savedFP = map[int64]string{}
 	}
-	old := ""
 	for i, lib := range f.libs {
-		if lib.ID == id {
-			old = strVal(lib.CoverPath)
-			f.libs[i].CoverPath = sp(rel)
-			src := SourceGenerated
-			f.libs[i].CoverSource = &src
-			if fp == "" {
-				f.libs[i].CoverHeroFingerprint = nil
-			} else {
-				f.libs[i].CoverHeroFingerprint = sp(fp)
-			}
+		if lib.ID != id {
+			continue
 		}
+		// 与 PgStore 同口径：现值 != 期望旧值、或来源已是手传
+		// upload → 0 行不写，saved=false。
+		sameOld := (lib.CoverPath == nil && expectedOld == nil) ||
+			(lib.CoverPath != nil && expectedOld != nil && *lib.CoverPath == *expectedOld)
+		if !sameOld || strings.TrimSpace(strVal(lib.CoverSource)) == SourceUpload {
+			return "", false, nil
+		}
+		old := strVal(lib.CoverPath)
+		f.libs[i].CoverPath = sp(rel)
+		src := SourceGenerated
+		f.libs[i].CoverSource = &src
+		if fp == "" {
+			f.libs[i].CoverHeroFingerprint = nil
+		} else {
+			f.libs[i].CoverHeroFingerprint = sp(fp)
+		}
+		f.saved[id] = rel
+		f.savedFP[id] = fp
+		return old, true, nil
 	}
-	f.saved[id] = rel
-	f.savedFP[id] = fp
-	return old, nil
+	return "", false, nil
 }
 
 type fakeRenderer struct{ nilFor map[int64]bool }
@@ -290,5 +301,81 @@ func TestRunBatchNotDueBeforeHour(t *testing.T) {
 	}
 	if store.lastRun != "2026-11-30" {
 		t.Error("marker must not move when not due")
+	}
+}
+
+// uploadDuringRenderRenderer 模拟渲染窗口内管理员手传封面：渲染
+// 进行中把库上 cover_path/cover_source 改成手传图（文件已落盘）。
+type uploadDuringRenderRenderer struct {
+	store     *fakeStore
+	uploadRel string
+}
+
+func (u uploadDuringRenderRenderer) RenderCover(_ context.Context, _ Store, lib Library) ([]byte, error) {
+	return []byte("webp-bytes"), nil
+}
+
+func (u uploadDuringRenderRenderer) RenderCoverWithHero(_ context.Context, _ Store, lib Library, hero HeroCandidate) ([]byte, HeroCandidate, error) {
+	for i := range u.store.libs {
+		if u.store.libs[i].ID == lib.ID {
+			u.store.libs[i].CoverPath = sp(u.uploadRel)
+			u.store.libs[i].CoverSource = sp(SourceUpload)
+		}
+	}
+	return []byte("webp-bytes"), hero, nil
+}
+
+func (u uploadDuringRenderRenderer) HeroFingerprint(lib Library, hero HeroCandidate) string {
+	return "fp|" + lib.GUID
+}
+
+// 渲染窗口竞态回归：轮换渲染期间管理员手传封面，SaveCover 条件
+// 更新必须 0 行——手传图不被覆盖、不被真删，轮换新文件被回删，
+// 本库计 skipped。旧实现无条件覆盖＋cleanupOldCover 真删手传图，
+// 且手传图不可再生。
+func TestProcessLibraryCoverChangedDuringRender(t *testing.T) {
+	cfg := testConfig(t)
+	uploadRel := "library-covers/g1.webp"
+	uploadAbs := filepath.Join(cfg.ImageDir, filepath.FromSlash(uploadRel))
+	if err := os.MkdirAll(filepath.Dir(uploadAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uploadAbs, []byte("manual-upload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeStore{
+		libs: []Library{{
+			ID: 1, GUID: "g1", Name: "A",
+			CoverRefreshMode: sp("daily"), CoverTemplate: sp("collage"),
+			CoverPath: sp("library-covers/g1.old.webp"), CoverSource: sp(SourceGenerated),
+		}},
+	}
+	r := New(cfg, store, uploadDuringRenderRenderer{store: store, uploadRel: uploadRel}, slog.Default())
+	if got := r.processLibrary(context.Background(), 1, HeroCandidate{}); got != "skipped" {
+		t.Fatalf("processLibrary = %q, want skipped", got)
+	}
+	if strVal(store.libs[0].CoverPath) != uploadRel ||
+		strVal(store.libs[0].CoverSource) != SourceUpload {
+		t.Fatalf("manual cover clobbered: path=%q source=%q",
+			strVal(store.libs[0].CoverPath), strVal(store.libs[0].CoverSource))
+	}
+	data, err := os.ReadFile(uploadAbs)
+	if err != nil || string(data) != "manual-upload" {
+		t.Fatalf("manual upload file damaged: data=%q err=%v", data, err)
+	}
+	// 轮换新文件已回删：目录里只剩手传图一张。
+	ents, err := os.ReadDir(filepath.Dir(uploadAbs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 || ents[0].Name() != "g1.webp" {
+		names := make([]string, 0, len(ents))
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("cover dir = %v, want only [g1.webp] (new render rolled back)", names)
+	}
+	if store.saved[1] != "" {
+		t.Fatalf("saved[1] = %q, want empty (conditional update must not record a save)", store.saved[1])
 	}
 }

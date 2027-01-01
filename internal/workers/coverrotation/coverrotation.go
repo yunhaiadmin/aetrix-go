@@ -193,9 +193,13 @@ type Store interface {
 	// 则全为横图（按优先序），无横图时回落海报；每项带条目 id 与
 	// 图源，供 RunBatch 同轮跨库去重与 hero 指纹使用。
 	PickHeroCandidates(ctx context.Context, lib Library, limit int) ([]HeroCandidate, error)
-	// SaveCover 在一个事务里把 cover_path/cover_source/hero 指纹写回并
-	// 返回旧 cover_path（"" = 原来没有）。
-	SaveCover(ctx context.Context, id int64, relPath, heroFingerprint string) (string, error)
+	// SaveCover 条件写回 cover_path/cover_source/hero 指纹：仅当库上
+	// 当前 cover_path 仍等于 expectedOld（渲染开始前读到的旧值）且
+	// 来源不是手传 upload 时才更新。渲染窗口内管理员手传/重绘/删除
+	// 封面会让条件不成立——此时 saved=false、库上新封面原封不动，
+	// 调用方负责删掉刚落盘的新文件。saved=true 时返回旧 cover_path
+	// （"" = 原来没有）供调用方清理旧图。
+	SaveCover(ctx context.Context, id int64, relPath, heroFingerprint string, expectedOld *string) (old string, saved bool, err error)
 }
 
 // Renderer 是渲染一侧的全部需求（便于单测替换）。
@@ -486,12 +490,23 @@ func (r *Runner) processLibrary(ctx context.Context, id int64, hero HeroCandidat
 		// 下一轮候选不一样会再试一次（失败源恢复或海报变了都能跟上）。
 		fp = r.renderer.HeroFingerprint(*lib, used)
 	}
-	old, err := r.store.SaveCover(ctx, id, rel, fp)
+	old, saved, err := r.store.SaveCover(ctx, id, rel, fp, lib.CoverPath)
 	if err != nil {
 		// 与 Python 同口径：文件已落盘、DB 提交失败 → 新文件成孤儿，
-		// 不回删（Python _write_generated_cover 后 commit 失败亦然）。
+		// 不回删（Python _write_generated_cover 后 commit 失败亦然；
+		// 提交结果不确定时回删可能删掉已生效的新封面，孤儿由轮后
+		// 清扫收口）。
 		r.log.Warn("cover rotation save cover failed", "library_id", id, "error", err)
 		return "failed"
+	}
+	if !saved {
+		// 渲染窗口内封面已被改动（管理员手传/重绘/删除）：条件更新
+		// 0 行，库上现封面一个字节不动；刚落盘的新文件确定未被引用，
+		// 立即真删，不留孤儿。本库按 skipped 计，下一轮按新现状再判。
+		cleanupOldCover(r.cfg.ImageDir, rel)
+		r.log.Info("cover rotation skipped: cover changed during render",
+			"library_id", id)
+		return "skipped"
 	}
 	cleanupOldCover(r.cfg.ImageDir, old)
 	return "rendered"

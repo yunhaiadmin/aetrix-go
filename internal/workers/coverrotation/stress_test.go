@@ -69,10 +69,10 @@ func (s *safeStore) PickHeroCandidates(ctx context.Context, lib Library, limit i
 	return s.inner.PickHeroCandidates(ctx, lib, limit)
 }
 
-func (s *safeStore) SaveCover(ctx context.Context, id int64, rel, fp string) (string, error) {
+func (s *safeStore) SaveCover(ctx context.Context, id int64, rel, fp string, expectedOld *string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.inner.SaveCover(ctx, id, rel, fp)
+	return s.inner.SaveCover(ctx, id, rel, fp, expectedOld)
 }
 
 // 并发压力回归：多个库共享同一批来源图、并发 4 渲染多轮，每轮

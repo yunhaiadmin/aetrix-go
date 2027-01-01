@@ -12,7 +12,9 @@ package proto
 //   - 本文件只做「不拉视频字节」的预备：resolvePlayTarget 填
 //     600s 解析缓存、drive usercontent 轻探测填正/负缓存（复用
 //     #464/#466 的同一探测器与其全局并发上限 16 + 429 全局冷却，
-//     不建第二套）、PlaybackInfo 基础体缓存（pi2 键）预填、
+//     不建第二套；仅 mount_direct_play_enabled 开着时打——302 关
+//     时探测结论无人消费，白占并发并可能触发 429 冷却）、
+//     PlaybackInfo 基础体缓存（pi2 键）预填、
 //     play_sign 签发预演（纯计算，热旋钮缓存）、交付计划预计算
 //     （spawnEnsurePlan 同一入口）。首段 1MiB 热缓存仍归
 //     PlaybackInfo 时刻的 spawnWarmupFirstSegment，详情停留期
@@ -329,11 +331,17 @@ func (s *Server) runPlaybackPrewarm(pw *prewarmState, user *readapi.User,
 	ctx, cancel := context.WithTimeout(context.Background(), prewarmTaskTimeout)
 	defer cancel()
 	t0 := time.Now()
-	targetOK := s.prewarmOne(ctx, user, target, baseURL, apiKey, true)
+	// Drive 轻探测只服务于 302 直链下发前的判定：mount_direct
+	// 开关关着时（生产现关）探测结论无人消费，白打目标集+下一集
+	// 两次探测、占探测器 16 并发名额、还可能触发 429 全局冷却
+	// 连累真点播。故一轮只读一次开关，关时整轮不打轻探测；
+	// resolve/基础体/签名/交付计划预备照常（中继路径仍受益）。
+	probeDirect := s.mountDirectPlayEnabled(ctx)
+	targetOK := s.prewarmOne(ctx, user, target, baseURL, apiKey, true, probeDirect)
 	nextOK := false
 	subState := ""
 	if next != nil {
-		nextOK = s.prewarmOne(ctx, user, next, baseURL, apiKey, false)
+		nextOK = s.prewarmOne(ctx, user, next, baseURL, apiKey, false, probeDirect)
 		subState = s.prewarmNextSubtitle(ctx, next)
 	}
 	if s.log != nil {
@@ -351,7 +359,9 @@ func (s *Server) runPlaybackPrewarm(pw *prewarmState, user *readapi.User,
 // prewarmOne 对单条做不拉字节的预备：
 //  1. resolvePlayTarget（填解析缓存；挂载条目才有冷解析成本，
 //     本地文件解析近乎零成本照常走同一入口）；
-//  2. Drive fid 轻探测（填探测缓存，复用 #464/#466 探测器）；
+//  2. Drive fid 轻探测（填探测缓存，复用 #464/#466 探测器；
+//     仅 probeDirect=true 即 mount_direct 302 开关开着时打，
+//     关时结论无人消费、纯占并发与 429 冷却预算，整步跳过）；
 //  3. PlaybackInfo 基础体缓存预填 + 签名预演（只对目标集：
 //     下一集的基础体等真切集时 PlaybackInfo 再建不迟，省 DB
 //     往返给高意图目标）；
@@ -359,7 +369,7 @@ func (s *Server) runPlaybackPrewarm(pw *prewarmState, user *readapi.User,
 //
 // 回 resolve 是否成功（日志口径，不下发）。
 func (s *Server) prewarmOne(ctx context.Context, user *readapi.User,
-	it *readapi.Item, baseURL, apiKey string, full bool) bool {
+	it *readapi.Item, baseURL, apiKey string, full, probeDirect bool) bool {
 	filePath := derefStr(it.FilePath)
 	resolveOK := false
 	if filePath != "" {
@@ -369,7 +379,7 @@ func (s *Server) prewarmOne(ctx context.Context, user *readapi.User,
 			resolveOK = true
 		}
 	}
-	if fid := strings.TrimSpace(derefStr(it.DriveFileID)); fid != "" {
+	if fid := strings.TrimSpace(derefStr(it.DriveFileID)); probeDirect && fid != "" {
 		if p := s.driveUsercontentProbe(); p != nil {
 			// onFresh=nil：预热探测不打 WARN（回落判定在真点播
 			// 时由 mountDirectProbeAllows 按缓存结论处理，日志
