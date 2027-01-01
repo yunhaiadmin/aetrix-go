@@ -103,6 +103,8 @@ func (c *Client) SearchRaw(ctx context.Context, query string, year *int, kind, l
 		}
 	}
 	v, err, _ := searchSF.Do(l1Key, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		if v2, ok := c.cacheGet(l1Key); ok {
 			if arr, ok := v2.([]any); ok {
 				return arr, nil
@@ -379,6 +381,8 @@ func (c *Client) FindByImdb(ctx context.Context, imdbID, lang string) (map[strin
 		return nil, nil
 	}
 	v, err, _ := fetchSF.Do(l1Key, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		if v, ok := c.cacheGet(l1Key); ok {
 			if m, ok := v.(map[string]any); ok {
 				return m, nil

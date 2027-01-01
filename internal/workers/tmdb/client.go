@@ -664,6 +664,8 @@ func (c *Client) Details(ctx context.Context, tmdbID, kind string, lang ...strin
 	// 单飞（包级 fetchSF）：同键并发只回源一次，等待者共享同一
 	// 结果/同一错误，leader 失败不再群发重试。
 	v, err, _ := fetchSF.Do(key, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		// 二次检查：上一轮飞行刚填好缓存、本轮才拿到执行权时
 		// 直接命中，不重复回源。
 		if v, ok := c.cacheGet(key); ok {
@@ -737,6 +739,8 @@ func (c *Client) SeasonEpisodes(ctx context.Context, tmdbID string, seasonNumber
 		}
 	}
 	v, err, _ := fetchSF.Do(key, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		if v, ok := c.cacheGet(key); ok {
 			if v == nil {
 				return nil, nil

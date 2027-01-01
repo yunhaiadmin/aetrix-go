@@ -21,6 +21,8 @@ import (
 // 结果/同一错误，不再各自打 TMDB。
 func (c *Client) RawGet(ctx context.Context, path string, params map[string]string) (map[string]any, error) {
 	v, err, _ := fetchSF.Do(rawGetFlightKey(path, params), func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		data, _, err := c.getWithStatus(ctx, path, params)
 		if err != nil {
 			return nil, err

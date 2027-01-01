@@ -89,6 +89,8 @@ func (c *Client) AggregateCredits(ctx context.Context, tmdbID string, lang ...st
 		}
 	}
 	v, err, _ := fetchSF.Do(key, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		if v, ok := c.cacheGet(key); ok {
 			if v == nil {
 				return nil, nil
@@ -163,6 +165,8 @@ func (c *Client) SeasonPoster(ctx context.Context, tmdbID string, seasonNumber i
 	// 单飞键带生效语言：useLang 为空时 L1 键不含语言，跨实例
 	// 共享结果必须按实际请求语言分开，防串语言海报。
 	v, err, _ := fetchSF.Do(key+"|"+reqLang, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		if v, ok := c.cacheGet(key); ok {
 			if v == nil {
 				return "", nil
@@ -241,6 +245,8 @@ func (c *Client) ImagesWithLanguage(ctx context.Context, tmdbID, kind string, im
 	// 冷并发单飞：同条目同语言只回源一次；失败按 Python 口径
 	// 吞为 nil 共享给等待者，下一次调用再重试（不落阴性缓存）。
 	v, _, _ := fetchSF.Do("images|"+endpoint+"|"+tmdbID+"|"+lang, func() (any, error) {
+		ctx, cancel := flightCtx(ctx)
+		defer cancel()
 		if hit, cached := c.cache.LoadDetails(endpoint+"_images", tmdbID, lang); hit {
 			if m, isMap := cached.(map[string]any); isMap {
 				return m, nil

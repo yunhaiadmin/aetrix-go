@@ -5,8 +5,11 @@ package tmdb
 // diskCache.singleFlight 按实例隔离、leader 失败后等待者群发）。
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -195,5 +198,110 @@ func TestFetchEndpointsSingleFlight(t *testing.T) {
 		if got := calls.Load() - before; got != 1 {
 			t.Fatalf("%s 冷并发应只回源 1 次，实际 %d 次", tc.name, got)
 		}
+	}
+}
+
+// TestFlightCtxDetachesLeaderCancel flightCtx 剥离父取消且带
+// 120 秒总上限（A 单 P2①：leader 取消不连累等待者）。
+func TestFlightCtxDetachesLeaderCancel(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	cancelParent()
+	ctx, cancel := flightCtx(parent)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("flightCtx 不应继承 leader 取消: %v", err)
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("flightCtx 必须带总时长上限")
+	}
+	if remain := time.Until(deadline); remain <= 0 || remain > tmdbFlightTimeout {
+		t.Fatalf("flightCtx 上限应为 %v，实际剩余 %v", tmdbFlightTimeout, remain)
+	}
+	if tmdbFlightTimeout != 120*time.Second {
+		t.Fatalf("单飞总上限口径 120s，实际 %v", tmdbFlightTimeout)
+	}
+}
+
+// TestDetailsLeaderCancelDoesNotPoisonWaiters leader 在回源
+// 中途取消，等待者仍拿到同一成功结果且只回源一次。
+func TestDetailsLeaderCancelDoesNotPoisonWaiters(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+	var once sync.Once
+	c, _ := newTestClient(t, map[string]string{}, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		once.Do(func() { close(started) })
+		time.Sleep(300 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":777201,"title":"T","credits":{"cast":[]}}`)
+	})
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	type result struct {
+		title string
+		err   error
+	}
+	leaderCh := make(chan result, 1)
+	go func() {
+		d, err := c.Details(leaderCtx, "777201", "movie")
+		title, _ := d["title"].(string)
+		leaderCh <- result{title, err}
+	}()
+	<-started // leader 已进回源，单飞键已占
+	waiterCh := make(chan result, 1)
+	go func() {
+		d, err := c.Details(context.Background(), "777201", "movie")
+		title, _ := d["title"].(string)
+		waiterCh <- result{title, err}
+	}()
+	time.Sleep(50 * time.Millisecond) // 等待者挂上单飞
+	cancelLeader()                    // leader 断开
+	waiter := <-waiterCh
+	if waiter.err != nil || waiter.title != "T" {
+		t.Fatalf("leader 取消连累等待者: %+v", waiter)
+	}
+	leader := <-leaderCh
+	if leader.err != nil || leader.title != "T" {
+		t.Fatalf("leader 本人应共享同一成功结果: %+v", leader)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("同键应只回源 1 次，实际 %d 次", got)
+	}
+}
+
+// TestAllFlightClosuresDetachCancel 静态守卫：包内每个
+// fetchSF/searchSF 闭包第一行必须是 flightCtx 派生，防新增
+// 单飞点漏剥离 leader 取消（回归兜底）。
+func TestAllFlightClosuresDetachCancel(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		for i, line := range lines {
+			if !strings.Contains(line, "fetchSF.Do(") && !strings.Contains(line, "searchSF.Do(") {
+				continue
+			}
+			found++
+			next := ""
+			if i+1 < len(lines) {
+				next = strings.TrimSpace(lines[i+1])
+			}
+			if !strings.Contains(next, "flightCtx(ctx)") {
+				t.Fatalf("%s:%d 单飞闭包首行未剥离 leader 取消: %q", name, i+1, next)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("未扫到任何单飞闭包，守卫失效")
 	}
 }

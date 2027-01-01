@@ -206,12 +206,14 @@ func (s *Server) probeUserCopyQuota(ctx context.Context, userID int64, fid strin
 	})
 	status, ctype, head, err := probeLeg(ctx, url, true)
 	if err != nil {
+		s.storeQuotaErrorVerdict(ctx, userID, fid)
 		return "error"
 	}
 	var verdict, shape, page string
 	if isQuotaPageBytes(status, ctype, head) {
 		verdict, shape, page = "quota", "range", "quota"
 	} else if status != 200 && status != 206 {
+		s.storeQuotaErrorVerdict(ctx, userID, fid)
 		return "error"
 	}
 	if verdict == "" {
@@ -231,6 +233,21 @@ func (s *Server) probeUserCopyQuota(ctx context.Context, userID int64, fid strin
 	s.cacheSet(ctx, usercopyQuotaCacheKey(userID, fid), verdict, ttl, "playback")
 	s.cacheSet(ctx, usercopyQuotaDetailKey(userID, fid), shape+":"+page, ttl, "playback")
 	return verdict
+}
+
+// storeQuotaErrorVerdict 把 error 判定落 Redis 判定缓存
+// （A 单 P2③）：此前 ok/quota 落缓存、error 只删不写，判定
+// 缓存被清后每个新进程/重启后首请求都要重打两腿探针；
+// error 是 fail-open 短负缓存，TTL 与进程内 quotaErrorNegTTL
+// 同口径（10 秒），上游恢复后自动重探。明细缓存一并删，
+// 防旧 quota 明细与 error 判定拼出假改道。
+func (s *Server) storeQuotaErrorVerdict(ctx context.Context, userID int64, fid string) {
+	if fid == "" {
+		return
+	}
+	s.cacheSet(ctx, usercopyQuotaCacheKey(userID, fid), "error",
+		int(quotaErrorNegTTL/time.Second), "playback")
+	s.cacheDelete(ctx, usercopyQuotaDetailKey(userID, fid), "playback")
 }
 
 func usercopyQuotaCacheKey(userID int64, fid string) string {
@@ -365,6 +382,11 @@ func (s *Server) probeUserCopyQuotaDecision(ctx context.Context, userID int64, f
 		if ok && cached == "ok" && usercopyQuotaDivert(s.usercopyQuotaProbeDetail(ctx, userID, fid)) {
 			return "ok"
 		}
+		if ok && cached == "error" {
+			// error 判定已落缓存（10 秒短负缓存）：期内直接
+			// fail-open，不重打两腿探针。
+			return "error"
+		}
 		if s.probeOKReuseHit(ctx, userID, fid) {
 			return "ok"
 		}
@@ -407,11 +429,12 @@ func (s *Server) probeUserCopyQuotaDecision(ctx context.Context, userID int64, f
 		})
 }
 
-// quotaErrorNegTTL 是额度探针 error 判定的进程内短负缓存时长：
-// error 是 fail-open（不拦播放），负缓存只省重复探针、不改变
-// 判定语义；10 秒挡故障期间重试风暴，上游恢复后最多 10 秒
+// quotaErrorNegTTL 是额度探针 error 判定的短负缓存时长
+// （进程内表与 Redis 判定缓存共用此口径）：error 是
+// fail-open（不拦播放），负缓存只省重复探针、不改变判定
+// 语义；10 秒挡故障期间重试风暴，上游恢复后最多 10 秒
 // 自动重探。ok/quota/interstitial 已有 burst/复用/判定缓存，
-// 不进此表。
+// 不进进程内表。
 const quotaErrorNegTTL = 10 * time.Second
 
 // quotaDecisionCoalesced 是额度冷判定的 singleflight 合并 +
