@@ -68,3 +68,45 @@ func TestBackfillPinyinVariants(t *testing.T) {
 		t.Fatalf("backfill rerun: %v", err)
 	}
 }
+
+// TestBackfillPinyinVariantsKeysetBatches keyset 游标跨批回归：
+// 行数超过单批（1000）、id 稀疏且含 0/负数、中间夹已落值行，
+// 一趟游标扫描须全部填完且不覆盖已落值行、NULL 清零。
+func TestBackfillPinyinVariantsKeysetBatches(t *testing.T) {
+	dsn := os.Getenv("MB_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("MB_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `
+		DROP TABLE IF EXISTS emby_items CASCADE;
+		CREATE TABLE emby_items (
+			id bigint PRIMARY KEY, name text,
+			pinyin_initials_variants text);
+		INSERT INTO emby_items (id, name, pinyin_initials_variants)
+		SELECT g * 7 - 100, '长津湖', NULL FROM generate_series(0, 2499) AS g;
+		UPDATE emby_items SET pinyin_initials_variants = 'preset'
+		WHERE id IN (SELECT id FROM emby_items ORDER BY id LIMIT 5 OFFSET 1000)`); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	s := &Server{pool: pool, log: slog.Default()}
+	if err := s.backfillPinyinVariants(ctx); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	var nulls, filled, preset int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE pinyin_initials_variants IS NULL),
+		       count(*) FILTER (WHERE pinyin_initials_variants = 'cjh'),
+		       count(*) FILTER (WHERE pinyin_initials_variants = 'preset')
+		FROM emby_items`).Scan(&nulls, &filled, &preset); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if nulls != 0 || filled != 2495 || preset != 5 {
+		t.Fatalf("nulls=%d filled=%d preset=%d, want 0/2495/5", nulls, filled, preset)
+	}
+}

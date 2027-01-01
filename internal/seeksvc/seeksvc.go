@@ -414,14 +414,6 @@ func isASCIIDigits(s string) bool {
 	return true
 }
 
-// escapeLike 对齐 media_seek._escape_like。
-func escapeLike(s string) string {
-	s = strings.ReplaceAll(s, "\\", "\\\\")
-	s = strings.ReplaceAll(s, "%", "\\%")
-	s = strings.ReplaceAll(s, "_", "\\_")
-	return s
-}
-
 // lockUserRow 对齐 economy.lock_user_row（PG 分支）：SELECT ... FOR UPDATE。
 func lockUserRow(ctx context.Context, q Querier, userID int64) error {
 	var id int64

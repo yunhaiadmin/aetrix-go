@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/pinyin"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
@@ -1285,15 +1286,8 @@ func (s *Store) CountVisible(ctx context.Context, q pgxQuerier, libID int64) (in
 func (s *Store) CountVisibleUnder(ctx context.Context, q pgxQuerier, libID int64, prefix string) (int64, error) {
 	var n int64
 	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM emby_items WHERE library_id=$1 AND deleted_at IS NULL
-		AND file_path LIKE $2 ESCAPE '\'`, libID, escapeLike(prefix)+"%").Scan(&n)
+		AND file_path LIKE $2 ESCAPE '\'`, libID, dbx.EscapeLike(prefix)+"%").Scan(&n)
 	return n, err
-}
-
-func escapeLike(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `%`, `\%`)
-	s = strings.ReplaceAll(s, `_`, `\_`)
-	return s
 }
 
 // ---------------------------------------------------------------- 去重/层级查询

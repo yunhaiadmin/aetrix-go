@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // 本文件是 search_api.py 两个搜索出口（/Search/Hints 与
@@ -83,9 +85,11 @@ func (s *Server) SearchSurface(ctx context.Context, user *User, term string, inc
 		variants := s.searchVariants(term)
 		var ors []string
 		for _, v := range variants {
-			like := "%" + v + "%"
+			// 用户词按字面量匹配：%/_ 转义（与 /Items 搜索
+			// 分支、TG 内联搜索同口径，dbx.EscapeLike 唯一实现）。
+			like := dbx.LikeContains(v)
 			for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials", "pinyin_initials_variants"} {
-				ors = append(ors, "i."+col+" ILIKE "+b.ph(like))
+				ors = append(ors, "i."+col+" ILIKE "+b.ph(like)+` ESCAPE '\'`)
 			}
 		}
 		if len(ors) > 0 {

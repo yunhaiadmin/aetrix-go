@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 const (
@@ -31,10 +33,12 @@ func (b *Bot) SearchInlineItems(ctx context.Context, user *BotUser, term string,
 	var conds []string
 	var args []any
 	for _, v := range variants {
-		like := "%" + v + "%"
+		// 用户词按字面量匹配：%/_ 转义（与站内搜索两面同
+		// 口径，dbx.EscapeLike 唯一实现）。
+		like := dbx.LikeContains(v)
 		for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials", "pinyin_initials_variants"} {
 			args = append(args, like)
-			conds = append(conds, fmt.Sprintf("%s ILIKE $%d", col, len(args)))
+			conds = append(conds, fmt.Sprintf(`%s ILIKE $%d ESCAPE '\'`, col, len(args)))
 		}
 	}
 	q := `SELECT ` + itemCols + ` FROM emby_items

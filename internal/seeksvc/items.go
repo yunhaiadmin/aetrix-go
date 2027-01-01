@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // ItemRow 是 emby_items 在求片簇里用到的列面。
@@ -110,7 +112,7 @@ func (s *Service) libraryHit(ctx context.Context, q Querier, tmdbID *string, nam
 	}
 	sql := `SELECT ` + itemCols + ` FROM emby_items
 		WHERE name ILIKE $1 ESCAPE '\' AND deleted_at IS NULL AND is_hidden = false`
-	args := []any{"%" + escapeLike(keyword) + "%"}
+	args := []any{"%" + dbx.EscapeLike(keyword) + "%"}
 	n := 2
 	if types != nil {
 		sql += ` AND item_type = ANY($` + strconv.Itoa(n) + `)`

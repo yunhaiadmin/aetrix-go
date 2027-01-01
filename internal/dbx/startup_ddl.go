@@ -12,9 +12,17 @@ package dbx
 // 被拖慢 34 秒，nginx 4×502，并留下 INVALID 索引残骸。
 //
 // 本文件提供两件共享能力：
-//  1. WithStartupDDLLock：会话级 pg_advisory_lock 串行化各进程启动期
+//  1. WithStartupDDLLock：会话级 advisory lock 串行化各进程启动期
 //     DDL（CIC 不能在事务内，所以锁必须由一条固定连接在会话级持有，
-//     完成即解锁并确保归还连接前已解锁）。
+//     完成即解锁并确保归还连接前已解锁）。取锁走 pg_try_advisory_lock
+//     轮询而非 pg_advisory_lock 阻塞等待——阻塞等待的会话全程挂着
+//     一张旧快照（xmin 已发布），持锁方跑 CREATE INDEX CONCURRENTLY
+//     时要等全部旧快照结束（WaitForOldSnapshots），等待方又在等
+//     持锁方放锁，两边互等成环——PG 死锁检测最终会选一侧
+//     40P01 打掉：等待方 ensure 报错，或 CIC 被打掉留 INVALID
+//     索引残骸（本地真库复现：等待方吃 40P01）。轮询的每次
+//     尝试都是短事务，尝试间快照已释放、新尝试的快照不早于
+//     CIC 的等待界，CIC 能正常推进。
 //  2. DDL 版本哈希门：对触发器/函数 DDL 文本做 SHA256，与
 //     system_configs 里记录的已应用版本比对，并轻量核实函数/触发器
 //     确实还在——未变化则完全跳过 DROP/CREATE TRIGGER 与
@@ -31,8 +39,13 @@ import (
 )
 
 // startupDDLLockName 是启动期 DDL 的全局 advisory lock 名：
-// pg_advisory_lock(hashtextextended('aetrix:startup_ddl', 0))。
+// pg_try_advisory_lock(hashtextextended('aetrix:startup_ddl', 0))。
 const startupDDLLockName = "aetrix:startup_ddl"
+
+// startupDDLLockPollInterval 是 try-lock 轮询间隔：够短使解锁后
+// 近乎立即接棒，够长使等待方不给 PG 添可观负载（启动期只有
+// 少数角色进程在等）。
+const startupDDLLockPollInterval = 200 * time.Millisecond
 
 // poolAcquirer 是 *pgxpool.Pool 的能力子集：EnsureIndex / EnsureColumns
 // 传入连接池时据此在固定连接上取会话级 advisory lock。
@@ -58,8 +71,9 @@ func StartupDDLLockHeld(ctx context.Context) bool {
 // WithStartupDDLLock 用会话级 advisory lock 串行化各进程启动期的 DDL
 // ensure（CIC 不能在事务里跑，锁必须由一条固定连接在会话级持有）：
 //
-//   - 从池里取一条连接，SELECT pg_advisory_lock(hashtextextended(
-//     'aetrix:startup_ddl', 0))；
+//   - 从池里取一条连接，pg_try_advisory_lock 轮询取锁（不阻塞
+//     等待，防持锁方 CIC 等旧快照与等待方等锁互成自死锁，见
+//     文件头）；ctx 取消时放弃等待返回 ctx.Err()；
 //   - 回调拿到带「已持锁」标记的 ctx：其内再调 EnsureIndex /
 //     EnsureColumns / WithStartupDDLLock 不会重复抢锁，并复用这条
 //     持锁连接执行 DDL；
@@ -124,12 +138,45 @@ func withStartupDDLLock(ctx context.Context, acq poolAcquirer, fn func(ctx conte
 		released = true
 		conn.Release()
 	}()
-	if _, err = conn.Exec(ctx,
-		`SELECT pg_advisory_lock(hashtextextended('`+startupDDLLockName+`', 0))`); err != nil {
-		return fmt.Errorf("startup ddl lock: %w", err)
+	if err = acquireStartupDDLLock(ctx, conn); err != nil {
+		return err
 	}
 	locked = true
 	return fn(context.WithValue(ctx, startupDDLLockKey{}, conn), conn)
+}
+
+// acquireStartupDDLLock 在固定连接上 try-lock 轮询取启动期 DDL
+// 锁：每次尝试是一个短事务，尝试之间不挂快照，持锁方的 CIC
+// 不会被等待方拖住（机理见文件头）。ctx 取消即放弃。
+func acquireStartupDDLLock(ctx context.Context, conn *pgxpool.Conn) error {
+	return pollStartupDDLLock(ctx, startupDDLLockPollInterval, func(ctx context.Context) (bool, error) {
+		var got bool
+		err := conn.QueryRow(ctx,
+			`SELECT pg_try_advisory_lock(hashtextextended('`+startupDDLLockName+`', 0))`).Scan(&got)
+		return got, err
+	})
+}
+
+// pollStartupDDLLock 是轮询骨架（try 注入供单测）：try 返回
+// true 即取锁成功；false 则歇 interval 再试；try 出错原样
+// 返回；等待中 ctx 取消返回 ctx.Err()。
+func pollStartupDDLLock(ctx context.Context, interval time.Duration, try func(context.Context) (bool, error)) error {
+	for {
+		got, err := try(ctx)
+		if err != nil {
+			return fmt.Errorf("startup ddl lock: %w", err)
+		}
+		if got {
+			return nil
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("startup ddl lock wait: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // unlockStartupDDL 用与加锁无关的独立超时 ctx 解锁（调用方 ctx 可能

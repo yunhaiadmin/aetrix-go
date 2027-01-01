@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/missingepisodes"
 )
 
@@ -302,7 +303,7 @@ func (s *Service) LookupItems(ctx context.Context, user *UserRef, name string) (
 	sql := `SELECT ` + itemCols + ` FROM emby_items
 		WHERE name ILIKE $1 ESCAPE '\' AND deleted_at IS NULL AND is_hidden = false` + clause + `
 		ORDER BY date_added DESC LIMIT 6`
-	args = append([]any{"%" + escapeLike(keyword) + "%"}, args...)
+	args = append([]any{"%" + dbx.EscapeLike(keyword) + "%"}, args...)
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -469,7 +470,7 @@ func (s *Service) PlazaGroups(ctx context.Context, user *UserRef, status, kind, 
 	}
 	if query != nil && *query != "" {
 		sql += ` AND movie_name ILIKE $` + strconv.Itoa(n) + ` ESCAPE '\'`
-		args = append(args, "%"+escapeLike(*query)+"%")
+		args = append(args, "%"+dbx.EscapeLike(*query)+"%")
 		n++
 	}
 	sql += ` ORDER BY created_at DESC LIMIT 2000`
@@ -750,7 +751,7 @@ func (s *Service) WorkDetail(ctx context.Context, user *UserRef, tmdbRaw, name, 
 				 WHERE tmdb_id IS NULL AND status <> 'withdrawn'
 				   AND movie_name ILIKE $1 ESCAPE '\'
 				 ORDER BY created_at DESC, id DESC LIMIT 2000`,
-				"%"+escapeLike(strings.TrimSpace(wantedName))+"%")
+				"%"+dbx.EscapeLike(strings.TrimSpace(wantedName))+"%")
 			if err != nil {
 				return nil, err
 			}

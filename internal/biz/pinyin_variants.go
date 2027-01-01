@@ -54,11 +54,22 @@ func (s *Server) ensurePinyinVariantsIndex(ctx context.Context) error {
 // （多 biz 实例只有一个回填，其余跳过；下次启动再补残余）。
 const pinyinVariantsBackfillLockKey = 727273
 
+// pinyinVariantsBackfillBatch 是回填单批行数。
+const pinyinVariantsBackfillBatch = 1000
+
 // backfillPinyinVariants 存量回填：NULL 行分批（每批 1000、批间
 // 歇 10ms）按 name 现算变体写回，直到 NULL 清零。不阻塞启动
 // （deferred DDL 后台跑）；单批失败即返回错误由 deferred 记
 // 日志，残余 NULL 下次启动续填。写入面新行恒落值（含空串），
 // 故回填只清存量、收敛后每轮启动只剩一次空查。
+//
+// 分批走 keyset 游标（id > 上批末 id ORDER BY id）：每批只扫
+// 游标之后的行，整趟 O(表) 一遍；旧写法每批从头
+// WHERE variants IS NULL ORDER BY id 重扫已填前缀，批数越多
+// 重扫越贵（O(批数 × 已扫行数)）。一趟扫完后若本趟填过行，
+// 再从头复扫一趟兜住游标之后才出现的 NULL（滚动部署期旧
+// 二进制写入、批间被改回 NULL 等），直到整趟零命中才算清零
+// ——与旧写法的收敛口径一致。
 func (s *Server) backfillPinyinVariants(ctx context.Context) error {
 	if err := s.ensurePinyinVariantsColumn(ctx); err != nil {
 		return err
@@ -84,46 +95,72 @@ func (s *Server) backfillPinyinVariants(ctx context.Context) error {
 
 	total := 0
 	for {
-		rows, err := s.pool.Query(ctx, `
-			SELECT id, coalesce(name, '') FROM emby_items
-			WHERE pinyin_initials_variants IS NULL
-			ORDER BY id LIMIT 1000`)
-		if err != nil {
-			return err
-		}
-		var ids []int64
-		var vals []string
-		for rows.Next() {
-			var id int64
-			var name string
-			if err := rows.Scan(&id, &name); err != nil {
-				rows.Close()
+		// 一趟 keyset 扫描：游标从最小 id 起，只向前推进。
+		pass := 0
+		var cursor int64
+		hasCursor := false
+		for {
+			// 首批无游标、后续批 id > 游标：两种静态 SQL 形，
+			// 保证 keyset 条件能走主键索引（参数化 OR 形会让
+			// 规划器放弃索引范围扫）。
+			q := `
+				SELECT id, coalesce(name, '') FROM emby_items
+				WHERE pinyin_initials_variants IS NULL
+				ORDER BY id LIMIT $1`
+			args := []any{pinyinVariantsBackfillBatch}
+			if hasCursor {
+				q = `
+				SELECT id, coalesce(name, '') FROM emby_items
+				WHERE pinyin_initials_variants IS NULL AND id > $1
+				ORDER BY id LIMIT $2`
+				args = []any{cursor, pinyinVariantsBackfillBatch}
+			}
+			rows, err := s.pool.Query(ctx, q, args...)
+			if err != nil {
 				return err
 			}
-			ids = append(ids, id)
-			vals = append(vals, pinyin.InitialsVariants(name))
+			var ids []int64
+			var vals []string
+			for rows.Next() {
+				var id int64
+				var name string
+				if err := rows.Scan(&id, &name); err != nil {
+					rows.Close()
+					return err
+				}
+				ids = append(ids, id)
+				vals = append(vals, pinyin.InitialsVariants(name))
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				break
+			}
+			// 只写仍为 NULL 的行：批间被写入面改名落了新值的行不覆盖。
+			if _, err := s.pool.Exec(ctx, `
+				UPDATE emby_items i SET pinyin_initials_variants = v.val
+				FROM unnest($1::bigint[], $2::text[]) AS v(id, val)
+				WHERE i.id = v.id AND i.pinyin_initials_variants IS NULL`,
+				ids, vals); err != nil {
+				return err
+			}
+			cursor = ids[len(ids)-1]
+			hasCursor = true
+			pass += len(ids)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(ids) == 0 {
+		total += pass
+		if pass == 0 {
 			break
 		}
-		// 只写仍为 NULL 的行：批间被写入面改名落了新值的行不覆盖。
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE emby_items i SET pinyin_initials_variants = v.val
-			FROM unnest($1::bigint[], $2::text[]) AS v(id, val)
-			WHERE i.id = v.id AND i.pinyin_initials_variants IS NULL`,
-			ids, vals); err != nil {
-			return err
-		}
-		total += len(ids)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
+		// 本趟填过行：复扫一趟兜游标之后才出现的 NULL，
+		// 整趟零命中（pass==0）才收工。
 	}
 	if total > 0 {
 		s.log.Info("pinyin variants backfill done", "rows", total)

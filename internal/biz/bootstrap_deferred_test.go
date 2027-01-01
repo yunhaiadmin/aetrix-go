@@ -128,8 +128,9 @@ func TestDeferredDDLEnsuresCoversNonBlockingIndexesAndTriggers(t *testing.T) {
 		"enrich_counts_index",
 		"enrich_recent_done_index",
 		"tvdb_id_column_and_index",
-		"pinyin_variants_index",
+		// 先回填后建索引（索引建在终值上，见 biz.go 清单注释）。
 		"pinyin_variants_backfill",
+		"pinyin_variants_index",
 		"people_indexes",
 		"counts_agg_triggers",
 	}
