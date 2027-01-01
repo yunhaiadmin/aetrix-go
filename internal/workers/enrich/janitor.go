@@ -1085,6 +1085,23 @@ func (e *Env) ensureTvdbIDColumn(ctx context.Context) {
 	}
 }
 
+// ensurePinyinVariantsColumn 幂等建 pinyin_initials_variants 列
+// （2027-01-01 多音字变体：enrich 认领 SELECT（ItemColumns）与
+// scan Store（itemColumns）均含本列，列未建时认领/加载整轮
+// 报错；与 ensureTvdbIDColumn 同口径，失败只记日志不挡启动；
+// 索引与存量回填由 biz 侧 deferred DDL 建回/执行）。
+func (e *Env) ensurePinyinVariantsColumn(ctx context.Context) {
+	if e.Pool == nil {
+		return
+	}
+	if _, err := dbx.EnsureColumns(ctx, e.Pool, "emby_items",
+		[]string{"pinyin_initials_variants"}, `
+		ALTER TABLE emby_items
+		ADD COLUMN IF NOT EXISTS pinyin_initials_variants text`); err != nil {
+		e.Log.Error("pinyin_initials_variants ensure 列失败", "error", err)
+	}
+}
+
 // LogosBackfillRecovery 是 2026-12-09 播出平台 PR-3 的存量
 // 回填通道，与 StudiosBackfillRecovery /
 // NetworksBackfillRecovery 同构。病根：TMDB logo_path 此前

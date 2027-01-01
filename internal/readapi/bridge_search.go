@@ -84,7 +84,7 @@ func (s *Server) SearchSurface(ctx context.Context, user *User, term string, inc
 		var ors []string
 		for _, v := range variants {
 			like := "%" + v + "%"
-			for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials"} {
+			for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials", "pinyin_initials_variants"} {
 				ors = append(ors, "i."+col+" ILIKE "+b.ph(like))
 			}
 		}

@@ -153,8 +153,10 @@ func applyInsertDefaults(it *Item) {
 func applyPinyinFields(it *Item) {
 	full := pinyin.Full(it.Name)
 	initials := pinyin.Initials(it.Name)
+	variants := pinyin.InitialsVariants(it.Name)
 	it.PinyinFull = &full
 	it.PinyinInitials = &initials
+	it.PinyinInitialsVariants = &variants
 }
 
 // hasIdentityVerdict 对应 identity_gate._resolved_verdict：

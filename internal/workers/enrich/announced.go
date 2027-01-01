@@ -368,9 +368,10 @@ func (e *Env) insertAnnouncedEpisode(ctx context.Context, c announcedSeries, par
 			 series_id, parent_id, tmdb_id, metadata_source,
 			 identity_bound, has_identity, is_hidden, is_announced,
 			 enrich_status, date_added, date_modified, pinyin_full, pinyin_initials,
+			 pinyin_initials_variants,
 			 poster_path, primary_image_url, backdrop_path, backdrop_image_url)
 		SELECT $1, $2, 'episode', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'tmdb',
-			true, true, false, true, 'done', NOW(), NOW(), $13, $14,
+			true, true, false, true, 'done', NOW(), NOW(), $13, $14, $15,
 			COALESCE(NULLIF(season.poster_path, ''), NULLIF(series.poster_path, '')),
 			COALESCE(NULLIF(season.primary_image_url, ''), NULLIF(series.primary_image_url, '')),
 			COALESCE(NULLIF(season.backdrop_path, ''), NULLIF(series.backdrop_path, '')),
@@ -388,7 +389,8 @@ func (e *Env) insertAnnouncedEpisode(ctx context.Context, c announcedSeries, par
 		announcedGuid(ep.TMDBID), c.libraryID, ep.Name, sortName, ep.Overview,
 		ep.AirDate.Year(), ep.AirDate, ep.Season, ep.Episode, c.id, parent,
 		strconv.FormatInt(ep.TMDBID, 10),
-		pinyin.Full(ep.Name), pinyin.Initials(ep.Name))
+		pinyin.Full(ep.Name), pinyin.Initials(ep.Name),
+		pinyin.InitialsVariants(ep.Name))
 	if err != nil {
 		e.Log.Warn("announced 占位行插入失败", "series_id", c.id, "season", ep.Season, "episode", ep.Episode, "error", err)
 		return false

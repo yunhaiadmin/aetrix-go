@@ -46,6 +46,7 @@ CREATE TABLE emby_items (
 	studios_logos text, networks_logos text, platforms text,
 	tmdb_id text, imdb_id text, tvdb_id text, tmdb_loose_repair_at timestamptz,
 	aliases text, pinyin_full text, pinyin_initials text,
+	pinyin_initials_variants text,
 	countries text, languages text, file_path text, drive_file_id text,
 	source_id bigint, provider_file_id text, scan_title text,
 	scan_year text, content_hash text, content_hash_algo text,

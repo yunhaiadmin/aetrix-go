@@ -73,3 +73,19 @@ match production output by construction. Source: pypinyin 0.55.0 (MIT).
   not in this repo.
 - `pinyin_initials` (Style.FIRST_LETTER) is intentionally not ported:
   nothing in this batch uses it.
+
+## Heteronym initials variants (2027-01-01)
+
+`Initials` takes each character's first reading only, so 长津湖 is
+stored as `zjh` and a user typing `cjh` (chang) finds nothing;
+重庆森林 is `zqsl`, not `cqsl`. `InitialsVariants(name)` returns the
+space-separated alternative initials strings (excluding the primary),
+bounded to `MaxInitialsVariants` (32) combinations, fewest
+substitutions first. It feeds the `pinyin_initials_variants` column;
+search ILIKE and scoring match per variant string. The primary
+columns and projection keys are unchanged.
+
+Data: `data/heteronym_initials.json` — char → distinct first letters
+of all heteronym readings (Style.NORMAL, reading order; 5,721 chars
+with more than one distinct first letter), generated from pypinyin
+0.55.0 by `tools/pinyin-gen/gen_heteronym.py`.

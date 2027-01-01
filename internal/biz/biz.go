@@ -297,6 +297,11 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 	if err := s.ensureAnnouncedColumn(ctx); err != nil {
 		s.log.Warn("biz announced column ensure failed", "error", err)
 	}
+	// 2027-01-01 多音字变体列：搜索/写入 SQL 直接引用，同步段
+	// 建回（trigram 索引与存量回填在 deferred DDL 后台跑）。
+	if err := s.ensurePinyinVariantsColumn(ctx); err != nil {
+		s.log.Warn("biz pinyin variants column ensure failed", "error", err)
+	}
 	// 2026-12-11 充值赠金：订单赠金快照列幂等建回（同上尽力口径）。
 	if err := s.ensureTopupBonusColumns(ctx); err != nil {
 		s.log.Warn("biz topup bonus columns ensure failed", "error", err)
@@ -373,6 +378,10 @@ func (s *Server) deferredDDLEnsures() []startupEnsure {
 		// 幂等建回）；biz 这侧顺带建的 btree 索引是纯加速的
 		// CONCURRENTLY 索引，与列一起挪到 listen 之后。
 		{"tvdb_id_column_and_index", s.ensureTvdbIDColumn},
+		// 多音字变体 trigram 索引＋存量回填（分批有界、advisory
+		// lock 单跑；回填清 NULL 前变体搜索只命中新写行）。
+		{"pinyin_variants_index", s.ensurePinyinVariantsIndex},
+		{"pinyin_variants_backfill", s.backfillPinyinVariants},
 		{"people_indexes", s.ensurePeopleIndexes},
 		// /Items/Counts 物化聚合表＋语句级触发器（哈希门未变时只做
 		// 系统目录核实，完全跳过 DROP/CREATE TRIGGER）。

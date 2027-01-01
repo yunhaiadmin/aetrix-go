@@ -56,11 +56,19 @@ var singlesJSON []byte
 //go:embed data/phrases.json
 var phrasesJSON []byte
 
+//go:embed data/heteronym_initials.json
+var heteronymInitialsJSON []byte
+
 var (
 	loadOnce     sync.Once
 	singles      map[rune]string
 	phrases      map[string]string
 	maxPhraseLen int
+	// heteronymInitials: 多音字 → 全部异读首字母（pypinyin 0.55.0
+	// heteronym，distinct 首字母按读音序，如 长→"zc"、重→"zct"；
+	// 只收首字母不止一种的字，生成脚本 tools/pinyin-gen/
+	// gen_heteronym.py）。InitialsVariants 用。
+	heteronymInitials map[rune]string
 )
 
 func load() {
@@ -81,6 +89,15 @@ func load() {
 			if n := utf8.RuneCountInString(k); n > maxPhraseLen {
 				maxPhraseLen = n
 			}
+		}
+		var rawHetero map[string]string
+		if err := json.Unmarshal(heteronymInitialsJSON, &rawHetero); err != nil {
+			panic("pinyin: corrupt embedded heteronym_initials.json: " + err.Error())
+		}
+		heteronymInitials = make(map[rune]string, len(rawHetero))
+		for k, v := range rawHetero {
+			r, _ := utf8.DecodeRuneInString(k)
+			heteronymInitials[r] = v
 		}
 	})
 }

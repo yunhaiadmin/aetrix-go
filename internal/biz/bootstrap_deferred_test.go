@@ -128,6 +128,8 @@ func TestDeferredDDLEnsuresCoversNonBlockingIndexesAndTriggers(t *testing.T) {
 		"enrich_counts_index",
 		"enrich_recent_done_index",
 		"tvdb_id_column_and_index",
+		"pinyin_variants_index",
+		"pinyin_variants_backfill",
 		"people_indexes",
 		"counts_agg_triggers",
 	}

@@ -850,15 +850,16 @@ func (r *Runner) ensureTargetSeason(ctx context.Context, q dbtx, primary *item, 
 			 enrich_status, is_hidden, metadata_locked, enrich_attempts,
 			 enrich_priority, enrich_failed_reschedules,
 			 enrich_none_reschedules, enrich_field_refill_done,
-			 pinyin_full, pinyin_initials, date_modified,
+			 pinyin_full, pinyin_initials, pinyin_initials_variants, date_modified,
 			 identity_bound, has_identity)
 		VALUES ($1, $2, 'season', $3, $4, $5, $6, $7, 'done', $8,
-			 'pending', false, false, 0, 0, 0, 0, false, $9, $10, $8,
-			 false, $11)
+			 'pending', false, false, 0, 0, 0, 0, false, $9, $10, $11, $8,
+			 false, $12)
 		RETURNING id`,
 		guid, primary.LibraryID, name, primary.ID, primary.ID, seasonNo,
 		primary.UpstreamSourceID, time.Now(),
-		pinyin.Full(name), pinyin.Initials(name), seasonHasIdentity).Scan(&newID)
+		pinyin.Full(name), pinyin.Initials(name),
+		pinyin.InitialsVariants(name), seasonHasIdentity).Scan(&newID)
 	if err != nil {
 		return nil, err
 	}
