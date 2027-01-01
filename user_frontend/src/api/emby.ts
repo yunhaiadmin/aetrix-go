@@ -460,6 +460,21 @@ export interface EmbyMediaSource {
   DefaultAudioStreamIndex?: number | null
 }
 
+/** 起播预热回包（后端 handlePlaybackPrewarm） */
+export interface PlaybackPrewarmResult {
+  accepted: boolean
+  /** 去重窗口内已预热过（仍算命中，不重复上游动作） */
+  deduped?: boolean
+  /** 未接受原因：disabled / no_target / busy / unavailable */
+  reason?: string
+  /** 点播放会播的目标集 GUID */
+  target_id?: string
+  /** 下一集 GUID（剧集且有下一集时） */
+  next_id?: string
+  /** 命中标记有效期秒 */
+  ttl_sec?: number
+}
+
 export interface EmbyQuery {
   parentId?: string
   includeTypes?: string[]
@@ -625,6 +640,20 @@ export const embyApi = {
     const item = await embyGet<EmbyItem>(`/emby/Items/${itemId}`)
     cacheItem(item)
     return item
+  },
+
+  /**
+   * 起播预热（详情打开时异步预解析，后端 s5_prewarm.go）：只做
+   * resolve+轻探测+签名/基础体预备，不拉视频字节；与 PlaybackInfo
+   * 同鉴权同门禁（无订阅/线路不符直接被拒）。回包 target_id 是
+   * 点播放会播的目标集、next_id 是下一集（供预拉弹幕首窗）。
+   * 失败静默由调用方处理，绝不挡详情渲染。
+   */
+  async prewarmPlayback(itemId: string): Promise<PlaybackPrewarmResult> {
+    return embyPost<PlaybackPrewarmResult>(
+      `/emby/Items/${encodeURIComponent(itemId)}/PlaybackPrewarm`,
+      {},
+    )
   },
 
   /** 剧集的季列表 */

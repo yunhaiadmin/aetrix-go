@@ -386,10 +386,16 @@ export interface DeliveryPlanConfig {
   enabled: boolean
   /** 交付计划 TTL（秒）：30~3600，默认 600 */
   ttl_sec: number
-  defaults: { enabled: boolean; ttl_sec: number }
+  /** 起播预热开关：详情打开时异步预解析/轻探测/签名预备，不拉视频字节 */
+  prewarm_enabled: boolean
+  defaults: { enabled: boolean; ttl_sec: number; prewarm_enabled: boolean }
 }
 
-export type DeliveryPlanConfigPayload = { enabled: boolean; ttl_sec: number }
+export type DeliveryPlanConfigPayload = {
+  enabled: boolean
+  ttl_sec: number
+  prewarm_enabled: boolean
+}
 
 export const fetchDeliveryPlanConfig = () =>
   get<DeliveryPlanConfig>('/delivery-plan-config')

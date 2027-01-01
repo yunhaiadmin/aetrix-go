@@ -163,7 +163,7 @@ func (s *Server) hPlayerClientError(w http.ResponseWriter, r *http.Request, _ ma
 	}
 	attempt, ok := parsePlayerAttemptFields(body, isAttemptEvent)
 	if !ok {
-		writeDetail(w, http.StatusBadRequest, "量测字段非法（attemptId/firstFrameMs/audioOk/frameSource）")
+		writeDetail(w, http.StatusBadRequest, "量测字段非法（attemptId/firstFrameMs/audioOk/frameSource/prewarmHit）")
 		return
 	}
 	itemIDRaw, ok := playerErrStringField(body, "itemId")
@@ -229,6 +229,7 @@ func (s *Server) hPlayerClientError(w http.ResponseWriter, r *http.Request, _ ma
 			FirstFrameMs:  attempt.FirstFrameMs,
 			AudioOK:       attempt.AudioOK,
 			FrameSource:   attempt.FrameSource,
+			PrewarmHit:    attempt.PrewarmHit,
 			AppVersion:    appVersion,
 			UA:            ua,
 		}); err != nil {
