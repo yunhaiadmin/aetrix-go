@@ -784,6 +784,9 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	dc := s.newDtoCtx(ctx, user)
 	base := s.clientBaseURL(r)
 	buildResult := func(page []*Item, total int64, hasMore *bool) M {
+		// 按需补资料：列表/搜索页刷到的待补条目非阻塞提优先级
+		//（货架可见性口径不变，未绑定不上架，见 ondemand_enrich.go）。
+		s.triggerOnDemandEnrich(ctx, page)
 		_ = dc.prefetch(page)
 		out := make([]any, 0, len(page))
 		for _, it := range page {
