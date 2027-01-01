@@ -54,6 +54,8 @@ type s5Fields struct {
 	realmAt         time.Time
 	accessMu        sync.Mutex
 	accessLast      map[string]time.Time
+	// prewarm 是起播预热状态（去重登记 + 全局并发闸，s5_prewarm.go）。
+	prewarm *prewarmState
 }
 
 func (s *Server) initS5Fields() {
@@ -65,6 +67,7 @@ func (s *Server) initS5Fields() {
 		probeInflight: map[int64]bool{},
 		mountCache:    map[int64]mountCacheEntry{},
 		accessLast:    map[string]time.Time{},
+		prewarm:       newPrewarmState(),
 		startedAt:     time.Now(),
 	}
 	if v := os.Getenv("PLAY_VARIANTS_ENABLED"); v != "" {
@@ -1444,6 +1447,14 @@ func requestMaxBitrate(payload map[string]any) int64 {
 	return 120_000_000
 }
 
+// playbackInfoBaseCacheKey 是 PlaybackInfo 基础体缓存键的唯一
+// 构造点（起播预热预填与 PlaybackInfo 读取共用，防两处拼键
+// 漂移导致预热填了个寂寞）。
+func playbackInfoBaseCacheKey(guid, baseURL string) string {
+	baseSum := sha256.Sum256([]byte(baseURL))
+	return "pi2:" + guid + ":" + hex.EncodeToString(baseSum[:6])
+}
+
 func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	ctx := r.Context()
 	user := authUser(r)
@@ -1511,8 +1522,7 @@ func (s *Server) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, _ ma
 	// 基础体无用户字段（流/章节/容器），键按 guid+base 跨用户
 	// 共享——旧键含 user 使每人首播必 miss，且不含 base 会把
 	// 首个 host 的字幕地址喂给其它 host，一并修。
-	baseSum := sha256.Sum256([]byte(baseURL))
-	cacheKey := "pi2:" + item.GUID + ":" + hex.EncodeToString(baseSum[:6])
+	cacheKey := playbackInfoBaseCacheKey(item.GUID, baseURL)
 	var source map[string]any
 	if raw, ok := s.cacheGet(ctx, cacheKey, ""); ok {
 		var cached map[string]any

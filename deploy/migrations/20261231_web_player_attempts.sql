@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS web_player_attempts (
 	started_at timestamp NOT NULL DEFAULT now(),
 	terminal_at timestamp,
 	updated_at timestamp NOT NULL DEFAULT now(),
+	prewarm_hit boolean,
 	PRIMARY KEY (user_id, attempt_id));
+ALTER TABLE web_player_attempts
+	ADD COLUMN IF NOT EXISTS prewarm_hit boolean;
 CREATE INDEX IF NOT EXISTS idx_web_player_attempts_status_started
 	ON web_player_attempts (status, started_at);

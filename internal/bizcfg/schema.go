@@ -734,8 +734,9 @@ var Schemas = map[string]map[string]Spec{
 		"mount_serving_probe_budget_ms": IntSpec(100, 10000),
 	},
 	"delivery_plan": {
-		"delivery_plan_enabled": BoolSpec(),
-		"delivery_plan_ttl_sec": IntSpec(30, 3600),
+		"delivery_plan_enabled":    BoolSpec(),
+		"delivery_plan_ttl_sec":    IntSpec(30, 3600),
+		"playback_prewarm_enabled": BoolSpec(),
 	},
 	"drive_api": {
 		"drive_api_qps": FloatSpec(1, 20),

@@ -26,6 +26,7 @@
  *     audioOk（可空=未知）/ frameSource 只在带值时进载荷，
  *     legacy 载荷形状不变。
  */
+import { checkPlaybackPrewarmHit } from '@/utils/playbackPrewarm'
 
 /** unknown 只许量测事件用（attempt_started 时管线未定，后端把关） */
 export type PlayerTelemetryPipeline =
@@ -83,6 +84,9 @@ export interface PlayerClientErrorInput {
   /** 音频是否正常：true/false/未知（null 或缺省 = 无法判定） */
   audioOk?: boolean | null
   frameSource?: PlayerFrameSource | null
+  /** 起播预热是否命中（详情打开预热 accepted 且目标集一致；
+   *  量测事件恒带 true/false 做对照，legacy 不带 = 未知） */
+  prewarmHit?: boolean | null
 }
 
 export interface PlayerClientErrorPayload {
@@ -97,6 +101,7 @@ export interface PlayerClientErrorPayload {
   firstFrameMs?: number
   audioOk?: boolean
   frameSource?: PlayerFrameSource
+  prewarmHit?: boolean
 }
 
 /** 已报过的去重键（同一次页面会话内有效） */
@@ -178,6 +183,7 @@ export function buildPlayerClientErrorPayload(
     payload.firstFrameMs = clampElapsedMs(input.firstFrameMs)
   }
   if (typeof input.audioOk === 'boolean') payload.audioOk = input.audioOk
+  if (typeof input.prewarmHit === 'boolean') payload.prewarmHit = input.prewarmHit
   if (
     input.frameSource === 'rvfc' ||
     input.frameSource === 'ready_state' ||
@@ -363,6 +369,8 @@ interface ActiveAttempt {
   advancedSeconds: number
   pipeline: PlayerTelemetryPipeline
   audioOk: boolean | null
+  /** 起播预热命中（begin 时按详情预热标记判定，恒 boolean 做对照） */
+  prewarmHit: boolean
   terminal: boolean
 }
 
@@ -422,6 +430,7 @@ export class PlayerAttemptTracker {
       advancedSeconds: 0,
       pipeline: 'unknown',
       audioOk: null,
+      prewarmHit: checkPlaybackPrewarmHit(input.itemId),
       terminal: false,
     }
     this.active = attempt
@@ -512,6 +521,7 @@ export class PlayerAttemptTracker {
         firstFrameMs: a.firstFrameAt !== null ? a.firstFrameAt - a.startedAt : null,
         audioOk: a.audioOk,
         frameSource: a.frameSource,
+        prewarmHit: a.prewarmHit,
       })
     } catch {
       /* 量测永远不挡播放 */

@@ -1409,8 +1409,9 @@ func (s *Server) hAdminMountServingPut(w http.ResponseWriter, r *http.Request, _
 // ---------- 交付编排（delivery-plan-config） ----------
 
 var deliveryPlanDescriptions = map[string]string{
-	"delivery_plan_enabled": "播放交付编排器总开关（默认开；关=不预计算计划、点播热路径不读计划）",
-	"delivery_plan_ttl_sec": "交付计划有效期（秒，30–3600，默认 600）：过期计划热路径当不存在",
+	"delivery_plan_enabled":    "播放交付编排器总开关（默认开；关=不预计算计划、点播热路径不读计划）",
+	"delivery_plan_ttl_sec":    "交付计划有效期（秒，30–3600，默认 600）：过期计划热路径当不存在",
+	"playback_prewarm_enabled": "起播预热开关（默认开；详情打开时异步预解析/轻探测/签名预备，不拉视频字节；关=详情不预热）",
 }
 
 func (s *Server) deliveryPlanPayload(ctx context.Context) *PyObj {
@@ -1419,13 +1420,20 @@ func (s *Server) deliveryPlanPayload(ctx context.Context) *PyObj {
 	if rawEnabled != "" && falsyStr(rawEnabled) {
 		enabled = false
 	}
+	rawPrewarm := strings.ToLower(strings.TrimSpace(s.ecfg(ctx, "playback_prewarm_enabled", "")))
+	prewarmEnabled := true
+	if rawPrewarm != "" && falsyStr(rawPrewarm) {
+		prewarmEnabled = false
+	}
 	ttl := clampCfgInt(s.ecfg(ctx, "delivery_plan_ttl_sec", ""), 30, 3600, 600)
 	defaults := newPyObj()
 	defaults.Set("enabled", true)
 	defaults.Set("ttl_sec", int64(600))
+	defaults.Set("prewarm_enabled", true)
 	o := newPyObj()
 	o.Set("enabled", enabled)
 	o.Set("ttl_sec", ttl)
+	o.Set("prewarm_enabled", prewarmEnabled)
 	o.Set("defaults", defaults)
 	return o
 }
@@ -1451,20 +1459,35 @@ func (s *Server) hAdminDeliveryPlanPut(w http.ResponseWriter, r *http.Request, _
 	fields, ok := validateFields(w, body, []fieldSpec{
 		boolField("enabled", true),
 		intField("ttl_sec", 120, true),
+		boolField("prewarm_enabled", true),
 	})
 	if !ok {
 		return
 	}
 	enabled := boolFieldVal(fields, "enabled", true)
 	ttl := intFieldVal(fields, "ttl_sec", 120)
+	ctx := r.Context()
+	// prewarm_enabled 缺省时保留现值：旧版管理前端保存交付编排
+	// 不许顺手把起播预热开关重置回默认开。
+	prewarmEnabled := true
+	if _, has := body.Get("prewarm_enabled"); has {
+		prewarmEnabled = boolFieldVal(fields, "prewarm_enabled", true)
+	} else if raw := strings.ToLower(strings.TrimSpace(
+		s.ecfg(ctx, "playback_prewarm_enabled", ""))); raw != "" && falsyStr(raw) {
+		prewarmEnabled = false
+	}
 	boolStr := "false"
 	if enabled {
 		boolStr = "true"
 	}
-	ctx := r.Context()
+	prewarmStr := "false"
+	if prewarmEnabled {
+		prewarmStr = "true"
+	}
 	if _, err := s.saveConfigTx(ctx, "delivery_plan", []bizcfg.KeyValue{
 		{Key: "delivery_plan_enabled", Value: boolStr},
 		{Key: "delivery_plan_ttl_sec", Value: strconv.FormatInt(ttl, 10)},
+		{Key: "playback_prewarm_enabled", Value: prewarmStr},
 	}, deliveryPlanDescriptions); err != nil {
 		writeConfigErr(w, err)
 		return
@@ -1472,6 +1495,7 @@ func (s *Server) hAdminDeliveryPlanPut(w http.ResponseWriter, r *http.Request, _
 	details := newPyObj()
 	details.Set("enabled", enabled)
 	details.Set("ttl_sec", ttl)
+	details.Set("prewarm_enabled", prewarmEnabled)
 	s.adminAuditSys(ctx, r, admin.ID, "delivery_plan_update_config", details)
 	writeJSON(w, http.StatusOK, s.deliveryPlanPayload(ctx))
 }
