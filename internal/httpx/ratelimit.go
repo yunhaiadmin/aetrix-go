@@ -34,7 +34,9 @@ import (
 // 被限流拦下的请求不进失败计数。
 //
 // 适用面（两 app 一致）：路径以 /api/、/emby/、/Users/、/Videos/ 开头才进
-// 检查；命中规则表第一条匹配前缀定档，限额 0 ＝不限流直接放行。
+// 检查（起播预热的裸 /Items/ 形态经归一后同样进专用桶，见
+// CanonicalRateLimitPath）；命中规则表第一条匹配前缀定档，限额 0
+// ＝不限流直接放行。
 
 // RateLimitRule 是一条限流规则（路径前缀, 未认证/分钟, 认证/分钟）。
 type RateLimitRule struct {
@@ -59,6 +61,16 @@ var APIRateLimits = []RateLimitRule{
 	// 分片）在 proto 的 s7_stream_ratelimit.go。Emby 客户端带
 	// X-Emby-Token/api_key 不是 Bearer JWT，会落本表 anon 档，故两档同值。
 	{"/emby/Videos/", 600, 600},
+	// 起播预热专用桶（2027-01-01 D 单 P2）：预热路由
+	// /Items/{item_id}/PlaybackPrewarm 此前不匹配任一规则、完全
+	// 不限流，登录用户换不同条目即可无限打同步段（可见性/门禁/
+	// 目标集与下一集定位的 SQL，去重只挡同条目）。归一到固定
+	// 前缀后按 IP 封顶：未认证档 30 次/分钟、认证档 60 次/分钟。
+	// 前端带 X-Emby-Token（不计认证档）实际走 30 档——详情打开
+	// 一次一发，30 次/分钟留足正常翻详情；超限回 429 前端静默
+	// 失败、点播走原冷路径，不挡详情。数值可调：只改本行两档，
+	// 若正常用户翻详情误伤先抬未认证档。
+	{PlaybackPrewarmRateLimitPrefix, 30, 60},
 	{"/api/user/auth/login", 10, 10},  // 用户登录：10 次/IP/分钟
 	{"/api/admin/auth/login", 10, 10}, // 管理员登录：10 次/IP/分钟
 	{"/api/user/auth/", 60, 300},      // 认证前置：注册配置/注册/刷新令牌
@@ -71,12 +83,20 @@ var APIRateLimits = []RateLimitRule{
 // 有无 /emby 前缀 × 大小写共用它）。
 const EmbyLoginRateLimitPrefix = "/emby/Users/AuthenticateByName"
 
+// PlaybackPrewarmRateLimitPrefix 是起播预热的规范限流键前缀：
+// 路由带条目 id 段，前缀规则匹配不上，须先把
+// /emby/Items/{id}/PlaybackPrewarm 与裸 /Items/{id}/PlaybackPrewarm
+// （含固定段小写形态、尾斜杠）归一到这个固定前缀，不同条目
+// 共用同一专用桶，不许靠换条目/换前缀/换大小写绕开封顶。
+const PlaybackPrewarmRateLimitPrefix = "/emby/Items/PlaybackPrewarm"
+
 // CanonicalRateLimitPath 对齐 ratelimit.canonical_rate_limit_path：
 // 只认登录路径本身的全等（大小写不敏感），其它路径原样返回；
 // 尾巴带额外段的路径不归一（路由上本就 404，不进登录桶）。
-// Go 侧另加一条：裸 /Videos/ 取流路由（proto both 注册）归一到
+// Go 侧另加两条：裸 /Videos/ 取流路由（proto both 注册）归一到
 // /emby/Videos/，与带前缀形态共用同一 600 次/分钟兜底桶，不许靠
-// 换前缀把限额翻倍。
+// 换前缀把限额翻倍；起播预热两形态归一到专用桶前缀（见
+// PlaybackPrewarmRateLimitPrefix），条目 id 段不进计数键。
 func CanonicalRateLimitPath(path string) string {
 	switch strings.ToLower(path) {
 	case "/emby/users/authenticatebyname", "/users/authenticatebyname":
@@ -85,7 +105,28 @@ func CanonicalRateLimitPath(path string) string {
 	if strings.HasPrefix(path, "/Videos/") {
 		return "/emby" + path
 	}
+	if isPlaybackPrewarmPath(path) {
+		return PlaybackPrewarmRateLimitPrefix
+	}
 	return path
+}
+
+// isPlaybackPrewarmPath 判定路径是否为起播预热路由形态：
+// [/emby]/Items/{非空 id}/PlaybackPrewarm，固定段大小写不敏感
+// （入口固定段折叠在限流之后，小写形态同样能路由到 handler，
+// 限流不能漏），尾斜杠容忍（handler 入口去尾斜杠）；多段/空 id
+// 不认（路由上本就 404，不进预热桶）。
+func isPlaybackPrewarmPath(path string) bool {
+	seg := strings.Split(strings.ToLower(strings.TrimRight(path, "/")), "/")
+	// seg[0] 恒为空串（路径以 / 开头）。
+	switch len(seg) {
+	case 4: // /Items/{id}/PlaybackPrewarm
+		return seg[1] == "items" && seg[2] != "" && seg[3] == "playbackprewarm"
+	case 5: // /emby/Items/{id}/PlaybackPrewarm
+		return seg[1] == "emby" && seg[2] == "items" && seg[3] != "" &&
+			seg[4] == "playbackprewarm"
+	}
+	return false
 }
 
 // IsAuthenticatedRequest 对齐 ratelimit.is_authenticated_request：
@@ -235,7 +276,10 @@ func RateLimit(store *RateLimitStore, opts RateLimitOptions, next http.Handler) 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/emby/") &&
-			!strings.HasPrefix(path, "/Users/") && !strings.HasPrefix(path, "/Videos/") {
+			!strings.HasPrefix(path, "/Users/") && !strings.HasPrefix(path, "/Videos/") &&
+			CanonicalRateLimitPath(path) != PlaybackPrewarmRateLimitPrefix {
+			// 起播预热裸 /Items/ 形态不在前缀适用面内，靠归一
+			// 判定放进检查；其余裸路径仍不计数直接放行。
 			next.ServeHTTP(w, r)
 			return
 		}

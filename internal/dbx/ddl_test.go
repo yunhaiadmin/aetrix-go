@@ -410,3 +410,92 @@ func TestEnsureIndexCanceledContextStopsRetry(t *testing.T) {
 		t.Fatalf("ctx 取消不应继续重试：creates=%d sleeps=%v", creates, *sleeps)
 	}
 }
+
+// ---- 2027-01-01 D 单 P2：EnsureColumns 锁冲突重试（EnsureIndex 同口径）----
+
+// 40P01 死锁一次后重试成功，退避一档。
+func TestEnsureColumnsRetriesDeadlockThenSucceeds(t *testing.T) {
+	const ddl = "ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS pinyin_initials text"
+	sleeps := withFastDDLRetry(t, 200*time.Millisecond)
+	q := &fakeDDLQuerier{columnsCount: 0, execErrs: []error{pgCodeErr("40P01"), nil}}
+	ran, err := EnsureColumns(context.Background(), q, "emby_items", []string{"pinyin_initials"}, ddl)
+	if err != nil || !ran {
+		t.Fatalf("死锁一次后重试应成功：ran=%v err=%v", ran, err)
+	}
+	if len(q.execs) != 2 || q.execs[0] != ddl || q.execs[1] != ddl {
+		t.Fatalf("exec 序列 = %v, want 两次原 DDL", q.execs)
+	}
+	if len(*sleeps) != 1 || (*sleeps)[0] != 200*time.Millisecond {
+		t.Fatalf("退避序列 = %v, want [200ms]", *sleeps)
+	}
+}
+
+// 55P03 / 57014 同样最多尝试 3 次，第 3 次成功；退避 1×、2×。
+func TestEnsureColumnsRetriesLockCodesThirdAttempt(t *testing.T) {
+	const ddl = "ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS pinyin_initials text"
+	for _, code := range []string{"55P03", "57014"} {
+		t.Run(code, func(t *testing.T) {
+			sleeps := withFastDDLRetry(t, 100*time.Millisecond)
+			q := &fakeDDLQuerier{columnsCount: 0,
+				execErrs: []error{pgCodeErr(code), pgCodeErr(code), nil}}
+			ran, err := EnsureColumns(context.Background(), q, "emby_items", []string{"pinyin_initials"}, ddl)
+			if err != nil || !ran {
+				t.Fatalf("%s 两次失败后第 3 次应成功：ran=%v err=%v", code, ran, err)
+			}
+			if len(q.execs) != 3 {
+				t.Fatalf("exec 次数 = %d, want 3", len(q.execs))
+			}
+			if len(*sleeps) != 2 || (*sleeps)[0] != 100*time.Millisecond || (*sleeps)[1] != 200*time.Millisecond {
+				t.Fatalf("退避序列 = %v, want [100ms 200ms]", *sleeps)
+			}
+		})
+	}
+}
+
+// 3 次都失败：放弃并原样带回 40P01，不多试第 4 次。
+func TestEnsureColumnsFinalFailureAfterThreeAttempts(t *testing.T) {
+	const ddl = "ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS pinyin_initials text"
+	sleeps := withFastDDLRetry(t, 50*time.Millisecond)
+	q := &fakeDDLQuerier{columnsCount: 0, execErrs: []error{
+		pgCodeErr("40P01"), pgCodeErr("40P01"), pgCodeErr("40P01"), nil,
+	}}
+	ran, err := EnsureColumns(context.Background(), q, "emby_items", []string{"pinyin_initials"}, ddl)
+	if err == nil || ran {
+		t.Fatalf("3 次均失败应报错：ran=%v err=%v", ran, err)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+		t.Fatalf("应原样带回 40P01 错误，got %v", err)
+	}
+	if len(q.execs) != 3 || len(*sleeps) != 2 {
+		t.Fatalf("exec=%d sleeps=%v, want 3 次尝试 2 次退避", len(q.execs), *sleeps)
+	}
+}
+
+// 非可重试错误（如语法错 42601）只尝试 1 次。
+func TestEnsureColumnsNonRetryableNoRetry(t *testing.T) {
+	const ddl = "ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS pinyin_initials text"
+	sleeps := withFastDDLRetry(t, 50*time.Millisecond)
+	q := &fakeDDLQuerier{columnsCount: 0, execErrs: []error{pgCodeErr("42601"), nil}}
+	ran, err := EnsureColumns(context.Background(), q, "emby_items", []string{"pinyin_initials"}, ddl)
+	if err == nil || ran || len(q.execs) != 1 || len(*sleeps) != 0 {
+		t.Fatalf("不可重试错误不应重试：ran=%v err=%v execs=%d sleeps=%v", ran, err, len(q.execs), *sleeps)
+	}
+}
+
+// ctx 已取消时即使错误码可重试也不再重试。
+func TestEnsureColumnsCanceledContextStopsRetry(t *testing.T) {
+	const ddl = "ALTER TABLE emby_items ADD COLUMN IF NOT EXISTS pinyin_initials text"
+	sleeps := withFastDDLRetry(t, 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	q := &fakeDDLQuerier{columnsCount: 0, execErrs: []error{pgCodeErr("40P01"), nil}}
+	q.execHook = func(f *fakeDDLQuerier, sql string, err error) {
+		if err != nil {
+			cancel()
+		}
+	}
+	ran, err := EnsureColumns(ctx, q, "emby_items", []string{"pinyin_initials"}, ddl)
+	if err == nil || ran || len(q.execs) != 1 || len(*sleeps) != 0 {
+		t.Fatalf("ctx 取消不应继续重试：ran=%v err=%v execs=%d sleeps=%v", ran, err, len(q.execs), *sleeps)
+	}
+}

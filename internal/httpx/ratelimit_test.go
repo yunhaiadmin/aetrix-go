@@ -244,6 +244,14 @@ func TestCanonicalRateLimitPath(t *testing.T) {
 		"/api/user/auth/login":            "/api/user/auth/login",
 		// 裸 /Videos/ 取流路由与 /emby/Videos/ 共用同一兜底桶。
 		"/Videos/guid123/stream": "/emby/Videos/guid123/stream",
+		// 起播预热两形态（含小写/尾斜杠）归一到专用桶，id 不进键。
+		"/emby/Items/guid123/PlaybackPrewarm":   PlaybackPrewarmRateLimitPrefix,
+		"/Items/guid123/PlaybackPrewarm":        PlaybackPrewarmRateLimitPrefix,
+		"/emby/items/guid123/playbackprewarm":   PlaybackPrewarmRateLimitPrefix,
+		"/items/guid123/playbackprewarm/":       PlaybackPrewarmRateLimitPrefix,
+		"/emby/Items//PlaybackPrewarm":          "/emby/Items//PlaybackPrewarm",
+		"/emby/Items/guid123/PlaybackPrewarm/x": "/emby/Items/guid123/PlaybackPrewarm/x",
+		"/emby/Items/guid123/PlaybackInfo":      "/emby/Items/guid123/PlaybackInfo",
 	}
 	for in, want := range cases {
 		if got := CanonicalRateLimitPath(in); got != want {
@@ -336,5 +344,76 @@ func TestIsAuthenticatedRequestForms(t *testing.T) {
 	}
 	if IsAuthenticatedRequest([]byte("other-secret"), mk("Bearer "+tok)) {
 		t.Fatal("wrong secret must not authenticate")
+	}
+}
+
+// 起播预热专用桶（D 单 P2）：不同条目、裸/带前缀、小写形态共用
+// 同一桶按 IP 封顶——此前路径不匹配任一规则完全不限流，换条目
+// 即可无限打同步段 SQL。未认证档（前端 X-Emby-Token 落此档）
+// 30 次/分钟，认证档 60 次/分钟。
+func TestRateLimitPlaybackPrewarmSharedBucket(t *testing.T) {
+	incr := &fakeIncr{}
+	store := NewRateLimitStore(true, incr)
+	opts := rlOpts()
+	opts.Namespace = "ea"
+	h := RateLimit(store, opts, okHandler())
+	paths := []string{
+		"/emby/Items/guid1/PlaybackPrewarm",
+		"/Items/guid2/PlaybackPrewarm",
+		"/emby/items/guid3/playbackprewarm",
+		"/emby/Items/guid4/PlaybackPrewarm/",
+	}
+	for i := 0; i < 30; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rlRequest(paths[i%len(paths)], "6.6.6.6"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("prewarm req %d (%s): got %d, want 200", i+1, paths[i%len(paths)], rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/emby/Items/guid999/PlaybackPrewarm", "6.6.6.6"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("31st prewarm (换条目): got %d, want 429", rec.Code)
+	}
+	want := "{\"error\":\"请求太频繁，请稍后再试\",\"reason\":\"每分钟最多 30 次\"}"
+	if rec.Body.String() != want {
+		t.Fatalf("body = %s, want %s", rec.Body.String(), want)
+	}
+	for _, k := range incr.keys {
+		if !strings.HasPrefix(k, "ratelimit:ea:6.6.6.6:"+PlaybackPrewarmRateLimitPrefix+":anon:") {
+			t.Fatalf("unexpected key %q (不同条目/形态须共用专用桶)", k)
+		}
+	}
+	// 别的 IP 不受牵连；非预热的 Items 路径不进预热桶。
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/emby/Items/guid1/PlaybackPrewarm", "7.7.7.7"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("other ip prewarm: got %d, want 200", rec.Code)
+	}
+	keysBefore := len(incr.keys)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/emby/Items/guid1/PlaybackInfo", "6.6.6.6"))
+	if rec.Code != http.StatusOK || len(incr.keys) != keysBefore {
+		t.Fatalf("PlaybackInfo 不应进预热桶: code=%d keys %d->%d", rec.Code, keysBefore, len(incr.keys))
+	}
+}
+
+func TestRateLimitPlaybackPrewarmAuthTier(t *testing.T) {
+	incr := &fakeIncr{}
+	store := NewRateLimitStore(true, incr)
+	opts := rlOpts()
+	opts.IsAuthenticated = func(*http.Request) bool { return true }
+	h := RateLimit(store, opts, okHandler())
+	for i := 0; i < 60; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rlRequest("/emby/Items/guid"+strings.Repeat("x", i%5+1)+"/PlaybackPrewarm", "6.6.6.7"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("auth prewarm req %d: got %d, want 200", i+1, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, rlRequest("/Items/guid999/PlaybackPrewarm", "6.6.6.7"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("auth 61st prewarm: got %d, want 429", rec.Code)
 	}
 }
