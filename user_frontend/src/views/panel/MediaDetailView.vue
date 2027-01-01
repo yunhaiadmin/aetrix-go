@@ -27,6 +27,7 @@ import {
 import { embyApi, mediaSeekApi, type PortalResumeItem } from '@/api'
 import { seriesFollowApi } from '@/api/economy'
 import { fetchDanmakuWindow } from '@/api/danmaku'
+import { markPlaybackPrewarm } from '@/utils/playbackPrewarm'
 import { audioLangLabel, embeddedSubLabel, subLangLabel } from '@/utils/subtitleLabels'
 import SeriesEpisodeList from '@/components/panel/SeriesEpisodeList.vue'
 import PlayerSchemeSheet from '@/components/panel/PlayerSchemeSheet.vue'
@@ -717,6 +718,34 @@ async function loadRecommendations(it: EmbyItem, my: number) {
  * 子加载（推荐/续看/追剧）与 load() 共用同一号，旧号落共享状态前一律丢弃。 */
 let loadSeq = 0
 
+/**
+ * 起播预热（详情打开 = 高意图，列表/悬停不触发）：后端异步做
+ * resolve+轻探测+签名/基础体预备（不拉视频字节，与 PlaybackInfo
+ * 同鉴权同门禁）；accepted 后记量测命中标记，并预拉目标集与
+ * 下一集的弹幕首窗（0–180s，走既有弹幕窗接口触发外部源后台
+ * 填充，切集/起播首窗不再等匹配）。全程静默失败，不挡详情。
+ */
+async function prewarmOnDetailOpen(my: number) {
+  const it = item.value
+  if (!it || (it.Type !== 'Movie' && it.Type !== 'Series' && it.Type !== 'Episode')) return
+  try {
+    const res = await embyProtocol.prewarmPlayback(it.Id)
+    if (my !== loadSeq || !res?.accepted || !res.target_id) return
+    markPlaybackPrewarm(res.target_id, res.ttl_sec)
+    // 目标集就是详情条目本身（电影/单集）时 loadDanmaku 已拉过
+    // 全窗，不重复预拉；剧集目标集与下一集才需首窗预备。
+    if (res.target_id !== it.Id) {
+      void fetchDanmakuWindow(res.target_id, 0, 180).catch(() => {})
+    }
+    if (res.next_id && res.next_id !== res.target_id) {
+      markPlaybackPrewarm(res.next_id, res.ttl_sec)
+      void fetchDanmakuWindow(res.next_id, 0, 180).catch(() => {})
+    }
+  } catch {
+    /* 预热失败静默：点播走原冷路径，不提示不重试 */
+  }
+}
+
 async function load() {
   if (!itemId.value) {
     error.value = '条目地址不对'
@@ -741,6 +770,7 @@ async function load() {
     void loadResume(my)
     void loadFollowState(my)
     void loadDanmaku()
+    void prewarmOnDetailOpen(my)
   } catch (err) {
     if (my !== loadSeq) return
     item.value = null

@@ -420,6 +420,9 @@ func (s *Server) Handler() http.Handler {
 	// 预解析（Python 侧 body 宽容解析、坏 JSON 按 {}）。
 	both(route{"/Items/{item_id}/PlaybackInfo", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handlePlaybackInfo})
 	both(route{"/Users/{user_id}/Items/{item_id}/PlaybackInfo", map[string]bool{http.MethodGet: true, http.MethodPost: true}, true, s.handlePlaybackInfo})
+	// 起播预热（详情打开时异步预解析，s5_prewarm.go）：与
+	// PlaybackInfo 同鉴权同门禁，只预备不下发流地址。
+	both(route{"/Items/{item_id}/PlaybackPrewarm", map[string]bool{http.MethodPost: true}, true, s.handlePlaybackPrewarm})
 
 	// ---- A9–A12 流面（S7，handler 内 get_play_user 自鉴权） ----
 	s.registerS7Routes(both, embyOnly)

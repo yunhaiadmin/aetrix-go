@@ -1176,13 +1176,14 @@ async function saveBotCfgCore(): Promise<boolean> {
 /** ==================== 播放交付计划卡片（独立 endpoint，非通用分组） ====================
  * 交付编排器（delivery_plan）：播放前先算一份「交付计划」（走哪条腿、
  * 副本是否就绪等），计划按 TTL 缓存复用。保存后回读一次核对落库值。 */
-const deliveryPlan = reactive({ enabled: true, ttl_sec: 600 })
-const deliveryPlanOriginal = reactive({ enabled: true, ttl_sec: 600 })
+const deliveryPlan = reactive({ enabled: true, ttl_sec: 600, prewarm_enabled: true })
+const deliveryPlanOriginal = reactive({ enabled: true, ttl_sec: 600, prewarm_enabled: true })
 const deliveryPlanLoading = ref(false)
 
 function applyDeliveryPlan(data: DeliveryPlanConfig) {
   deliveryPlan.enabled = data.enabled !== false
   deliveryPlan.ttl_sec = Number(data.ttl_sec) || 600
+  deliveryPlan.prewarm_enabled = data.prewarm_enabled !== false
   Object.assign(deliveryPlanOriginal, deliveryPlan)
 }
 
@@ -1199,7 +1200,8 @@ async function loadDeliveryPlan() {
 
 const deliveryPlanDirty = computed(
   () => deliveryPlan.enabled !== deliveryPlanOriginal.enabled
-    || deliveryPlan.ttl_sec !== deliveryPlanOriginal.ttl_sec,
+    || deliveryPlan.ttl_sec !== deliveryPlanOriginal.ttl_sec
+    || deliveryPlan.prewarm_enabled !== deliveryPlanOriginal.prewarm_enabled,
 )
 
 /** 交付计划保存核心：PUT 后再 GET 回读，与提交值不一致视为没存上。 */
@@ -1208,13 +1210,21 @@ async function saveDeliveryPlanCore(): Promise<boolean> {
     ElMessage.error('交付计划 TTL 须为 30~3600 的整数秒')
     return false
   }
-  const submitted = { enabled: deliveryPlan.enabled, ttl_sec: deliveryPlan.ttl_sec }
+  const submitted = {
+    enabled: deliveryPlan.enabled,
+    ttl_sec: deliveryPlan.ttl_sec,
+    prewarm_enabled: deliveryPlan.prewarm_enabled,
+  }
   try {
     applyDeliveryPlan(await updateDeliveryPlanConfig(submitted))
     // 回读校验：以服务端当前值为准比对，防「报成功但没落库」
     const readBack = await fetchDeliveryPlanConfig()
     applyDeliveryPlan(readBack)
-    if (readBack.enabled !== submitted.enabled || Number(readBack.ttl_sec) !== submitted.ttl_sec) {
+    if (
+      readBack.enabled !== submitted.enabled
+      || Number(readBack.ttl_sec) !== submitted.ttl_sec
+      || (readBack.prewarm_enabled !== false) !== submitted.prewarm_enabled
+    ) {
       ElMessage.error('交付计划保存后回读不一致，请重试')
       return false
     }
@@ -3024,6 +3034,14 @@ watch(
                     <el-input-number v-model="deliveryPlan.ttl_sec" :min="30" :max="3600" :step="30" />
                   </div>
                   <span class="field-hint">30~3600，默认 600。越大探测越省、计划越可能过期；越小越新鲜、起播探测越频</span>
+                </div>
+              </el-form-item>
+              <el-form-item label="起播预热">
+                <div class="field-stack">
+                  <div class="field-control">
+                    <el-switch v-model="deliveryPlan.prewarm_enabled" active-text="开" inactive-text="关" />
+                  </div>
+                  <span class="field-hint">详情打开时异步预解析/轻探测/签名预备（不拉视频字节），点播放少等冷解析；关掉 = 详情不预热</span>
                 </div>
               </el-form-item>
             </el-form>

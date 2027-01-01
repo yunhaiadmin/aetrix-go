@@ -106,6 +106,19 @@ func TestParsePlayerAttemptFields(t *testing.T) {
 	if !ok || in.AudioOK != nil {
 		t.Fatalf("audioOk null: %+v ok=%v", in, ok)
 	}
+	// prewarmHit 三态：true/false 进对照，缺省/null = 未知
+	in, ok = parse(`{"attemptId":"abc12345","prewarmHit":true}`, true)
+	if !ok || in.PrewarmHit == nil || !*in.PrewarmHit {
+		t.Fatalf("prewarmHit true: %+v ok=%v", in, ok)
+	}
+	in, ok = parse(`{"attemptId":"abc12345","prewarmHit":false}`, true)
+	if !ok || in.PrewarmHit == nil || *in.PrewarmHit {
+		t.Fatalf("prewarmHit false: %+v ok=%v", in, ok)
+	}
+	in, ok = parse(`{"attemptId":"abc12345","prewarmHit":null}`, true)
+	if !ok || in.PrewarmHit != nil {
+		t.Fatalf("prewarmHit null: %+v ok=%v", in, ok)
+	}
 	// firstFrameMs 夹值
 	in, ok = parse(`{"attemptId":"abc12345","firstFrameMs":-5}`, true)
 	if !ok || in.FirstFrameMs == nil || *in.FirstFrameMs != 0 {
@@ -122,6 +135,7 @@ func TestParsePlayerAttemptFields(t *testing.T) {
 		{"attemptId bad chars legacy", `{"attemptId":"abc 12345!"}`, false},
 		{"firstFrameMs string", `{"attemptId":"abc12345","firstFrameMs":"12"}`, true},
 		{"audioOk string", `{"attemptId":"abc12345","audioOk":"yes"}`, true},
+		{"prewarmHit string", `{"attemptId":"abc12345","prewarmHit":"yes"}`, true},
 		{"frameSource not whitelisted", `{"attemptId":"abc12345","frameSource":"poster"}`, true},
 	}
 	for _, tc := range bad {

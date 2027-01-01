@@ -86,7 +86,10 @@ var playerFrameSources = map[string]bool{
 var playerAttemptIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
 // webPlayerAttemptsDDL 建表口径（与
-// deploy/migrations/20261231_web_player_attempts.sql 逐字一致）。
+// deploy/migrations/20261231_web_player_attempts.sql 逐字一致；
+// prewarm_hit 列 2027-01-01 起播预热量测追加，存量表靠 ALTER
+// 幂等补列，镜像见 deploy/migrations/
+// 20270101_web_player_attempts_prewarm.sql）。
 const webPlayerAttemptsDDL = `CREATE TABLE IF NOT EXISTS web_player_attempts (
 	user_id bigint NOT NULL,
 	attempt_id text NOT NULL,
@@ -105,7 +108,10 @@ const webPlayerAttemptsDDL = `CREATE TABLE IF NOT EXISTS web_player_attempts (
 	started_at timestamp NOT NULL DEFAULT now(),
 	terminal_at timestamp,
 	updated_at timestamp NOT NULL DEFAULT now(),
+	prewarm_hit boolean,
 	PRIMARY KEY (user_id, attempt_id));
+ALTER TABLE web_player_attempts
+	ADD COLUMN IF NOT EXISTS prewarm_hit boolean;
 CREATE INDEX IF NOT EXISTS idx_web_player_attempts_status_started
 	ON web_player_attempts (status, started_at);`
 
@@ -122,6 +128,10 @@ type playerAttemptInput struct {
 	FirstFrameMs *int64
 	AudioOK      *bool
 	FrameSource  string
+	// PrewarmHit 是起播预热命中标记（前端详情打开预热 accepted
+	// 且 attempt 目标集一致、未过 TTL 时为 true；明确未命中
+	// false；旧前端/legacy 不带为 nil = 未知，不进对照组）。
+	PrewarmHit *bool
 }
 
 // parsePlayerAttemptFields 解析 attemptId / firstFrameMs /
@@ -167,6 +177,13 @@ func parsePlayerAttemptFields(body map[string]any, required bool) (playerAttempt
 		}
 		in.AudioOK = &b
 	}
+	if v, present := body["prewarmHit"]; present && v != nil {
+		b, isBool := v.(bool)
+		if !isBool {
+			return in, false
+		}
+		in.PrewarmHit = &b
+	}
 	rawFS, ok := playerErrStringField(body, "frameSource")
 	if !ok {
 		return in, false
@@ -191,6 +208,7 @@ type playerAttemptRecord struct {
 	FirstFrameMs  *int64
 	AudioOK       *bool
 	FrameSource   string
+	PrewarmHit    *bool
 	AppVersion    string
 	UA            string
 }
@@ -226,8 +244,8 @@ func (s *Server) recordPlayerAttempt(ctx context.Context, rec playerAttemptRecor
 			(user_id, attempt_id, item_id, media_source_id, pipeline,
 			 status, reason, last_reason, first_frame_ms, elapsed_ms,
 			 audio_ok, frame_source, app_version, ua,
-			 started_at, terminal_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12,$13,$14,$15,$14)
+			 started_at, terminal_at, updated_at, prewarm_hit)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12,$13,$14,$15,$14,$16)
 		ON CONFLICT (user_id, attempt_id) DO UPDATE SET
 			item_id = CASE WHEN EXCLUDED.item_id <> '' THEN EXCLUDED.item_id
 				ELSE web_player_attempts.item_id END,
@@ -256,11 +274,13 @@ func (s *Server) recordPlayerAttempt(ctx context.Context, rec playerAttemptRecor
 			terminal_at = CASE WHEN web_player_attempts.status = 'started'
 					AND EXCLUDED.status <> 'started'
 				THEN EXCLUDED.terminal_at ELSE web_player_attempts.terminal_at END,
+			prewarm_hit = COALESCE(web_player_attempts.prewarm_hit,
+				EXCLUDED.prewarm_hit),
 			updated_at = EXCLUDED.updated_at`,
 		rec.UserID, rec.AttemptID, rec.ItemID, rec.MediaSourceID, rec.Pipeline,
 		status, rec.Reason, rec.FirstFrameMs, rec.ElapsedMs,
 		rec.AudioOK, rec.FrameSource, rec.AppVersion, rec.UA,
-		now, terminalAt)
+		now, terminalAt, rec.PrewarmHit)
 	return err
 }
 
@@ -281,7 +301,22 @@ type playerGateStats struct {
 	AudioOKUnknown  int64 // success 中 audio_ok IS NULL
 	FrameSources    map[string]int64
 	ByPipeline      map[string]map[string]int64 // pipeline -> status -> n
+	// 起播预热对照（2027-01-01）：命中/未命中两组 success 首帧
+	// 分布；PrewarmUnknown 是未带标记的 attempt 数（旧前端），
+	// 不进对照。样本不足时 comparable=false，不冒充结论。
+	PrewarmHitSamples  int64
+	PrewarmHitP50Ms    *float64
+	PrewarmHitP95Ms    *float64
+	PrewarmMissSamples int64
+	PrewarmMissP50Ms   *float64
+	PrewarmMissP95Ms   *float64
+	PrewarmUnknown     int64
 }
+
+// prewarmCompareMinSamples 是预热命中/未命中对照的最小样本
+// （每组 success 首帧样本数）：低于它 p95 基本由个位数样本
+// 决定，只报数不下结论。
+const prewarmCompareMinSamples = 30
 
 // evaluatePlayerGate 门槛判定（纯函数）：eligible =
 // success+failure；样本不足/成功率/首帧任一不过即
@@ -340,13 +375,33 @@ func (s *Server) playerGateSummary(ctx context.Context) (map[string]any, error) 
 				FILTER (WHERE status = 'success' AND first_frame_ms IS NOT NULL),
 			count(*) FILTER (WHERE status = 'success' AND audio_ok IS TRUE),
 			count(*) FILTER (WHERE status = 'success' AND audio_ok IS FALSE),
-			count(*) FILTER (WHERE status = 'success' AND audio_ok IS NULL)
+			count(*) FILTER (WHERE status = 'success' AND audio_ok IS NULL),
+			count(first_frame_ms) FILTER (WHERE status = 'success'
+				AND prewarm_hit IS TRUE),
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY first_frame_ms)
+				FILTER (WHERE status = 'success' AND first_frame_ms IS NOT NULL
+					AND prewarm_hit IS TRUE),
+			percentile_cont(0.95) WITHIN GROUP (ORDER BY first_frame_ms)
+				FILTER (WHERE status = 'success' AND first_frame_ms IS NOT NULL
+					AND prewarm_hit IS TRUE),
+			count(first_frame_ms) FILTER (WHERE status = 'success'
+				AND prewarm_hit IS FALSE),
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY first_frame_ms)
+				FILTER (WHERE status = 'success' AND first_frame_ms IS NOT NULL
+					AND prewarm_hit IS FALSE),
+			percentile_cont(0.95) WITHIN GROUP (ORDER BY first_frame_ms)
+				FILTER (WHERE status = 'success' AND first_frame_ms IS NOT NULL
+					AND prewarm_hit IS FALSE),
+			count(*) FILTER (WHERE prewarm_hit IS NULL)
 		FROM web_player_attempts
 		WHERE started_at >= $1 AND started_at < $2`, since, now.Add(time.Second)).Scan(
 		&st.AttemptsTotal, &st.Success, &st.Failure, &st.Abandoned,
 		&st.GateBlocked, &st.Incomplete, &st.FirstFrameCount,
 		&st.FirstFrameP50Ms, &st.FirstFrameP95Ms,
-		&st.AudioOKTrue, &st.AudioOKFalse, &st.AudioOKUnknown)
+		&st.AudioOKTrue, &st.AudioOKFalse, &st.AudioOKUnknown,
+		&st.PrewarmHitSamples, &st.PrewarmHitP50Ms, &st.PrewarmHitP95Ms,
+		&st.PrewarmMissSamples, &st.PrewarmMissP50Ms, &st.PrewarmMissP95Ms,
+		&st.PrewarmUnknown)
 	if err != nil {
 		return nil, err
 	}
@@ -406,6 +461,24 @@ func (s *Server) playerGateSummary(ctx context.Context) (map[string]any, error) 
 		},
 		"frame_sources": st.FrameSources,
 		"by_pipeline":   st.ByPipeline,
+		// 起播预热对照：comparable=false 即样本不足，只报数
+		// 不下「预热有效/无效」结论（unknown 为旧前端未带标记）。
+		"prewarm": map[string]any{
+			"hit": map[string]any{
+				"first_frame_samples": st.PrewarmHitSamples,
+				"first_frame_p50_ms":  st.PrewarmHitP50Ms,
+				"first_frame_p95_ms":  st.PrewarmHitP95Ms,
+			},
+			"miss": map[string]any{
+				"first_frame_samples": st.PrewarmMissSamples,
+				"first_frame_p50_ms":  st.PrewarmMissP50Ms,
+				"first_frame_p95_ms":  st.PrewarmMissP95Ms,
+			},
+			"unknown_attempts":        st.PrewarmUnknown,
+			"min_samples_for_compare": prewarmCompareMinSamples,
+			"comparable": st.PrewarmHitSamples >= prewarmCompareMinSamples &&
+				st.PrewarmMissSamples >= prewarmCompareMinSamples,
+		},
 		"thresholds": map[string]any{
 			"min_attempts_eligible":  playerGateMinEligible,
 			"min_success_rate":       playerGateMinSuccessRate,
