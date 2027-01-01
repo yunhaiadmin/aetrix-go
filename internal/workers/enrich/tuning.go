@@ -49,6 +49,15 @@ var tuningSpecs = []tuningSpec{
 	{"enrich_logos_backfill", "", "0", "flag1", nil, false},
 	{"enrich_airdate_backfill", "", "0", "flag1", nil, false},
 	{"enrich_announced_placeholder", "", "0", "flag1", nil, false},
+	// 按需补资料（2027-01-01 立项）：读侧触发开关/优先级/冷却
+	// 在 readapi 同键读取；此处登记供管理端 tuning 面展示与
+	// 预刮削热门模式认领谓词使用。
+	{"enrich_on_demand_enabled", "ENRICH_ON_DEMAND_ENABLED", "1", "flag1", nil, false},
+	{"enrich_on_demand_priority", "ENRICH_ON_DEMAND_PRIORITY", "90", "int", intp(0), false},
+	{"enrich_on_demand_cooldown_sec", "ENRICH_ON_DEMAND_COOLDOWN_SEC", "3600", "int", intp(60), false},
+	{"enrich_prescrape_hot_only", "ENRICH_PRESCRAPE_HOT_ONLY", "0", "flag1", nil, false},
+	{"enrich_prescrape_hot_days", "ENRICH_PRESCRAPE_HOT_DAYS", "30", "int", intp(1), false},
+	{"enrich_prescrape_hot_priority", "ENRICH_PRESCRAPE_HOT_PRIORITY", "50", "int", intp(0), false},
 }
 
 // Tuning 是参数面的带缓存读取器。

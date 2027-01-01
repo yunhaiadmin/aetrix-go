@@ -268,6 +268,9 @@ func (s *Server) handleItemDetail(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	// probe/transfer/first_play 三个后台副作用 Go 跳过（规格偏差）。
+	// 按需补资料（2027-01-01 立项）：详情刷到待补条目非阻塞提
+	// enrich 优先级，先回现有数据、后台补（ondemand_enrich.go）。
+	s.triggerOnDemandEnrich(ctx, []*Item{item})
 	_ = dc.prefetch([]*Item{item})
 	base := s.clientBaseURL(r)
 	apiKey := s.apiKeyFor(r)

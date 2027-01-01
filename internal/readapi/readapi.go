@@ -122,6 +122,9 @@ type Server struct {
 	// + 退避闸门（2026-12-17 /Studios 尖峰治本，见 perf.go
 	// facetStaleBound 注释）。
 	facetRefresh refreshGate
+	// ode 是按需补资料触发状态（ondemand_enrich.go）：刷到待补
+	// 条目时非阻塞提 enrich 优先级，浏览不等 TMDB。
+	ode *onDemandState
 
 	// ---- 第 5 步 S6 全保真鉴权（auth_full.go） ----
 	// tokenTouchSeconds 是 EMBY_TOKEN_TOUCH_SECONDS（env_float，
@@ -190,6 +193,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 				return http.ErrUseLastResponse
 			},
 		},
+		ode:         newOnDemandState(envx.Int(cfg.Get("ENRICH_ON_DEMAND_MAX_CONCURRENT", ""), 4, 1, 64)),
 		libCounts:   newTTLMap[int64, int64](libCountTTL),
 		libCovers:   newTTLMap[int64, derivedCover](libCoverTTL),
 		facetCovers: newTTLMap[string, facetCover](libCoverTTL),

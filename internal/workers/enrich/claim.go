@@ -116,6 +116,22 @@ func (e *Env) buildClaimPredicates(ctx context.Context, queue string, now time.T
 	if envx.FlagZeroOnly(os.Getenv("ENRICH_CLAIM_EPISODE_PARENT_READY"), true) {
 		conds = append(conds, parentReadySQL)
 	}
+	// 预刮削只保热门（2027-01-01 按需补立项，默认关）：开时认领
+	// 只取热门——优先级达标（管理员手动/按需补触发）或近期入库
+	// 或 repair 置顶；冷门 pending 留在队列等刷到按需补提优先级。
+	// 热门判据全配置驱动（enrich_prescrape_hot_days/priority），
+	// 不写死业务。组表候选池不含此谓词（候选可含冷门组），
+	// 组员认领走本谓词把关，正确性不受影响。
+	if e.Tuning != nil && e.Tuning.Flag(ctx, "enrich_prescrape_hot_only") {
+		hotDays := e.Tuning.Int(ctx, "enrich_prescrape_hot_days")
+		if hotDays < 1 {
+			hotDays = 30
+		}
+		hotPriority := e.Tuning.Int(ctx, "enrich_prescrape_hot_priority")
+		add(fmt.Sprintf("(enrich_priority>=$%d OR date_added>=$%d OR repair_requested_at IS NOT NULL)",
+			len(args)+1, len(args)+2),
+			hotPriority, now.AddDate(0, 0, -hotDays))
+	}
 	return claimPredicates{where: strings.Join(conds, " AND "), args: args}
 }
 

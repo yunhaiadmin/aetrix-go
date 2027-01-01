@@ -65,6 +65,18 @@ var tuningSpecs = []tuningSpec{
 		"【WS1/T1】failed 条目定时自动回捞开关：1=开（超周期的 failed 由 janitor 按最旧优先、单轮 2000 条翻回 pending，轮数上限见上一项；默认），0=关（行为与改前完全一致——failed 只进不出）"},
 	{"enrich_field_completeness", "", "1", "flag1", nil, false,
 		"【Step 5】完成口径字段级开关：1=开（核心字段齐但缺简介/类型/演员的条目进低优先级队列补一轮，priority=-10，天然排后；每条最多多跑一轮，补完无论拿到与否直接终态化，不反复重刮；默认），0=关（口径=旧的「标题/年份/海报三者有其二」）"},
+	{"enrich_on_demand_enabled", "ENRICH_ON_DEMAND_ENABLED", "1", "flag1", nil, false,
+		"按需补资料开关：1=开（详情/列表/搜索刷到待补条目时非阻塞提 enrich 优先级，浏览不等 TMDB；默认），0=关（行为与改前完全一致）"},
+	{"enrich_on_demand_priority", "ENRICH_ON_DEMAND_PRIORITY", "90", "int", i64p(0), false,
+		"按需补触发时条目 enrich_priority 提升到的下限（默认 90，高于管理员手动 50；只升不降）"},
+	{"enrich_on_demand_cooldown_sec", "ENRICH_ON_DEMAND_COOLDOWN_SEC", "3600", "int", i64p(60), false,
+		"按需补同条目触发冷却（秒，默认 3600）：冷却窗内重复刷到不重复触发"},
+	{"enrich_prescrape_hot_only", "ENRICH_PRESCRAPE_HOT_ONLY", "0", "flag1", nil, false,
+		"预刮削只保热门开关：1=开（认领只取热门条目，冷门等刷到按需补），0=关（默认，全部 pending 照常认领；积压大时再开）"},
+	{"enrich_prescrape_hot_days", "ENRICH_PRESCRAPE_HOT_DAYS", "30", "int", i64p(1), false,
+		"热门判据：入库天数内算热门（enrich_prescrape_hot_only=1 时生效，默认 30 天）"},
+	{"enrich_prescrape_hot_priority", "ENRICH_PRESCRAPE_HOT_PRIORITY", "50", "int", i64p(0), false,
+		"热门判据：enrich_priority 达到此值算热门（默认 50，管理员手动/按需补触发均达标；hot_only=1 时生效）"},
 }
 
 func tuningSpecByKey(key string) *tuningSpec {
