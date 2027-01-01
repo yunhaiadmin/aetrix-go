@@ -820,13 +820,21 @@ func (c *ScanContext) runIO(tasks []*Pending) {
 	_ = g.Wait()
 }
 
+// probeBudget 是 inline probe 的单条目总预算，与 probe 工人
+// processItem 同口径：ItemTimeoutSec（默认 60s）。此前传 0 =
+// 无截止，扫描内联探测的子进程总时长无界；ProbeCfg 未注入
+// （ItemTimeoutSec<=0）时仍为无截止，与旧行为一致。
+func (c *ScanContext) probeBudget() *probe.Budget {
+	return probe.NewBudget(time.Duration(c.ProbeCfg.ItemTimeoutSec * float64(time.Second)))
+}
+
 // probeOne 跑一次 inline probe（复用第 3 步 probe 工人的 ProbeMetadata）。
 func (c *ScanContext) probeOne(p *Pending) *probe.ProbeInfo {
 	target, headers, err := p.SF.ProbeInput()
 	if err != nil {
 		return nil
 	}
-	budget := probe.NewBudget(0)
+	budget := c.probeBudget()
 	info := c.ProbeCfg.ProbeMetadata(c.Ctx, budget, target, headers, p.SF.Size, p.SF.Container)
 	return info
 }
