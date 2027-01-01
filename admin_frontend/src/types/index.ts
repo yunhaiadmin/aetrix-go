@@ -1017,15 +1017,16 @@ export interface EmbyLibrary {
   /** 绑定的存储挂载（storage_mounts.id）：本机目录 / 115 / rclone / Drive */
   mount_ids: number[]
   /**
-   * 封面自动生成：样式 + 标题文字。为 null/空表示仍在用直传的 cover_path。
-   * 标题支持 {library} {type} {year} 三个变量。
+   * 封面自动生成：版式已统一为撕纸拼贴 collage + 标题文字。为 null/空
+   * 表示未启用（仍在用直传的 cover_path）；旧三样式名是存量兼容读，
+   * 显示时归一为启用。标题支持 {library} {type} {year} 三个变量。
    */
-  cover_template?: 'poster' | 'visual' | 'filmstrip' | null
+  cover_template?: 'collage' | 'poster' | 'visual' | 'filmstrip' | null
   cover_title?: string | null
   cover_subtitle?: string | null
   /**
-   * 新片入库后自动重新生成封面（v2.43.1）：扫完一轮且确实有新增条目时，按当前模板重拼一次。
-   * 没有封面模板时这个开关是空转的（后端会自己跳过）。
+   * 新片入库后自动重新生成封面（v2.43.1）：扫完一轮且确实有新增条目时，重拼一次撕纸拼贴。
+   * 没有启用自动生成时这个开关是空转的（后端会自己跳过）。
    */
   cover_auto_regen?: boolean
   /** 封面来源（后端现推）：generated = 自动生成、upload = 管理员直传（受保护，自动更新不覆盖） */

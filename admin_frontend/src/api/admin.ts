@@ -1167,7 +1167,7 @@ export const saveEmbyServerName = (name: string) =>
 
 /** 封面自动生成的配置：样式 + 标题文字（都支持 {library}{type}{year} 变量） */
 export interface LibraryCoverConfig {
-  template: 'poster' | 'visual' | 'filmstrip'
+  template: 'collage'
   title: string
   subtitle: string
 }
@@ -1203,7 +1203,7 @@ export const renderLibraryCover = (id: number, body: LibraryCoverConfig) =>
     media_type: string
   }>(`${E}/libraries/${id}/cover/render`, body)
 
-/** 封面自动生成：按库里已保存的样式/标题重新生成（刮削补完新片后换封面） */
+/** 封面自动生成：按库里已保存的标题重新生成撕纸拼贴（刮削补完新片后换封面） */
 export const regenerateLibraryCover = (id: number) =>
   post<{ success: boolean; cover_url: string }>(`${E}/libraries/${id}/cover/regenerate`)
 
@@ -1226,8 +1226,8 @@ export const createLibrary = (data: {
   realm_id?: number
   /** 归属播放节点（留空 = 未分配：所有节点可见、由面板扫描） */
   node_id?: number
-  /** 封面自动生成：样式 + 标题文字；空 = 用直传封面 */
-  cover_template?: 'poster' | 'visual' | 'filmstrip' | null
+  /** 封面自动生成：'collage' = 启用撕纸拼贴；空 = 用直传封面 */
+  cover_template?: 'collage' | null
   cover_title?: string | null
   cover_subtitle?: string | null
   /** 新片入库后自动重生成封面；不传 = 关 */
@@ -1266,7 +1266,7 @@ export const updateLibrary = (
     /** 归属播放节点：传 null 表示不分配（所有节点可见），省略则不修改 */
     node_id?: number | null
     /** 封面自动生成：传 null/空串表示清除（回退直传封面），省略则不修改 */
-    cover_template?: 'poster' | 'visual' | 'filmstrip' | null
+    cover_template?: 'collage' | null
     cover_title?: string | null
     cover_subtitle?: string | null
     /** 新片入库后自动重生成封面；传 false = 关，省略则不修改 */

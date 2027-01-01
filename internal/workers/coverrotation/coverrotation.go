@@ -200,9 +200,8 @@ type Store interface {
 
 // Renderer 是渲染一侧的全部需求（便于单测替换）。
 type Renderer interface {
-	// RenderCover 按拼贴模板渲染封面（已存模板只作“有样式”门禁，
-	// 不决定版式）；无图库走纯文字兜底，不返回 nil。旧模板的
-	// RenderCoverCustom 无图仍返回 nil。
+	// RenderCover 按拼贴模板渲染封面（已存模板只作“已启用自动
+	// 生成”门禁，不决定版式）；无图库走纯文字兜底，不返回 nil。
 	RenderCover(ctx context.Context, store Store, lib Library) ([]byte, error)
 	// RenderCoverWithHero 是轮换路径：用 RunBatch 已按同轮去重选定
 	// 的 hero 渲染拼贴封面，并返回实际用上的 hero（hero 打不开回落
@@ -408,6 +407,20 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 		}
 	}
 
+	// 孤儿旧图清扫：轮换后现读全部库的 cover_path 作引用集（本轮
+	// 新图已写回、旧图多已被 cleanupOldCover 删掉，漏删的在这里
+	// 收口）。现读失败或清扫失败只记日志不阻断本轮——宁可这轮不
+	// 清，也不能凭过期引用集误删在用封面；mtime 1 小时保护防与
+	// 管理端手动生成竞态（见 sweepOrphanLibraryCovers）。
+	if fresh, lerr := r.store.ListLibraries(ctx); lerr != nil {
+		r.log.Warn("cover orphan sweep skipped: list libraries failed", "error", lerr)
+	} else if removed, serr := sweepOrphanLibraryCovers(r.cfg.ImageDir, fresh, now); serr != nil {
+		r.log.Warn("cover orphan sweep failed", "error", serr)
+	} else if removed > 0 {
+		r.counters.Add("orphan_covers_removed", int64(removed))
+		r.log.Info("cover orphan sweep", "removed", removed)
+	}
+
 	// 跑完必写日期标记（哪怕 0 个库入队、哪怕个别渲染失败）：
 	// 保证一天只跑一轮，与 Python _mark_ran 的位置一致。
 	day := now.Format("2006-01-02")
@@ -427,7 +440,7 @@ func (r *Runner) RunBatch(ctx context.Context, now time.Time) (Stats, error) {
 
 // processLibrary 渲染并写回一个库，返回 rendered / failed / skipped。
 // 执行时重读库行再判一次（Python 队列 worker 的第二道闸）：库没了、
-// 样式被清、手传封面后来居上 → skipped，不动任何东西。
+// 自动生成被关、手传封面后来居上 → skipped，不动任何东西。
 //
 // 指纹跳过：本轮 hero 指纹与库上记录的 cover_hero_fingerprint 一致、
 // 且 cover_path 文件仍在 → skipped，不写新随机文件名、不更新

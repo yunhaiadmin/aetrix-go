@@ -46,20 +46,21 @@ func TestRenderCoverMissingFontFailsLoudly(t *testing.T) {
 	if data != nil {
 		t.Fatal("missing font must not produce a cover image")
 	}
-	// 只有副标题（走常规体）同样必须响亮失败。
+	// 只有副标题、标题为空：拼贴版式不渲染副标题，属显式无字渲染，
+	// 字体缺失也不报错（旧模板副标题排字门禁已随模板删除）。
 	data, err = fr.RenderCoverCustom(context.Background(), store, lib,
 		"poster", "", "电影 · 2026")
-	if !errors.Is(err, ErrFontUnavailable) {
-		t.Fatalf("subtitle-only: err = %v, want ErrFontUnavailable", err)
+	if err != nil {
+		t.Fatalf("subtitle-only: err = %v, want nil (collage ignores subtitle)", err)
 	}
-	if data != nil {
-		t.Fatal("missing font must not produce a cover image (subtitle-only)")
+	if data == nil {
+		t.Fatal("subtitle-only textless render must still produce an image")
 	}
 }
 
 // TestRenderCoverWithRepoFonts 字体在位时正常出图，且图上真的有
 // 字：与同素材的无字渲染逐像素比对，差异像素应成规模（标题＋
-// 眉题＋副标题的笔画量级在数千以上）。
+// 三行文字的笔画量级在数千以上）。
 func TestRenderCoverWithRepoFonts(t *testing.T) {
 	dir := t.TempDir()
 	posters := []string{
@@ -85,8 +86,10 @@ func TestRenderCoverWithRepoFonts(t *testing.T) {
 		t.Fatal("RenderCover returned nil with fonts present")
 	}
 	bare := NewFileRenderer(Config{ImageDir: dir, FontDir: filepath.Join(dir, "empty-fonts")})
-	bareData := bare.renderCollage(context.Background(), posters, backdrop,
-		"poster", "电影库", "电影")
+	bareData, err := bare.RenderCoverCustom(context.Background(), store, lib, "collage", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if bareData == nil {
 		t.Fatal("textless comparison render returned nil")
 	}

@@ -130,7 +130,7 @@ func pickRoundHero(cands []HeroCandidate, used *heroUsage) HeroCandidate {
 // heroFingerprint 是拼贴封面渲染输入的稳定快照，序列化后取 sha256
 // 落库为 emby_libraries.cover_hero_fingerprint。
 //
-// 副标题不在指纹输入里：拼贴模板（templateCollage / composeCollage /
+// 副标题不在指纹输入里：拼贴模板（composeCollage /
 // renderTextFallback）只排标题文字，副标题不参与渲染（见 render.go
 // requireFonts 「副标题在拼贴中不用」）；把副标题算进指纹只会在它变化
 // 时触发像素不变的重绘、换 ETag。

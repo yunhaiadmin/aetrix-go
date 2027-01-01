@@ -218,16 +218,14 @@ const legacyMountNames = computed<string>(() => mountNamesOf(legacyMountIds.valu
 /** 打开时的表单指纹：算「有没有改动」+ 还原用（存指纹而不是对象引用） */
 const libFormFingerprintAtOpen = ref('')
 
-// ---- 封面自动生成（样式 + 标题变量） ----
+// ---- 封面自动生成（撕纸拼贴 collage + 标题变量） ----
 
-/** 样式选项：每项写清「长什么样」，别让管理员对着预览猜 */
-const COVER_TEMPLATES: LibOption[] = [
-  { value: 'poster', label: '海报拼贴', hint: '最新入库的多张海报排在一起，下面压标题。适合剧集库，一眼看出最近更新了什么' },
-  { value: 'visual', label: '主视觉', hint: '单张海报铺满整幅，底部渐变压标题。适合电影库，干净大气' },
-  { value: 'filmstrip', label: '胶片带', hint: '三张海报横排成带状，标题压在下方。适合片库少的分类' },
-]
-
-const coverTemplate = ref<'' | 'poster' | 'visual' | 'filmstrip'>('')
+/**
+ * 封面版式已统一为撕纸拼贴（collage），不再有样式可选：这里只剩
+ * 开关语义——'collage' = 启用自动生成，'' = 不启用（用上传的封面）。
+ * 打开存量旧库（cover_template 是旧三样式名）时归一显示为启用。
+ */
+const coverTemplate = ref<'' | 'collage'>('')
 const coverTitle = ref('')
 const coverSubtitle = ref('')
 /** 封面刷新档位（off / on_new / daily）：跟着表单一起存（保存走主表单的提交） */
@@ -586,7 +584,7 @@ function formFingerprint(): string {
     paths: libForm.path_entries.map((e) => `${e.backend}|${e.mount_id ?? ''}|${e.path}`),
     // 封面“自动更新”开关没有单独的保存按钮，是跟着表单存的 —— 不进指纹的话
     // 只改它时 libFormDirty 为 false，“保存”一直灰着，开关就永远存不进去。
-    // 封面样式/标题/副标题同理：不进指纹只改标题时保存不亮、取消不拦截
+    // 封面启用开关/标题/副标题同理：不进指纹只改标题时保存不亮、取消不拦截
     cover_refresh_mode: coverRefreshMode.value,
     cover_auto_regen: coverRefreshMode.value === 'on_new',
     cover_template: coverTemplate.value,
@@ -713,7 +711,7 @@ async function dynRefresh(l: EmbyLibrary) {
 function openCreate() {
   libFormTarget.value = null
   Object.assign(libForm, emptyLibForm())
-  // 封面几项也要清干净：新建库不该继承上一个库的样式/标题/自动更新开关
+  // 封面几项也要清干净：新建库不该继承上一个库的启用开关/标题/自动更新开关
   coverTemplate.value = ''
   coverTitle.value = ''
   coverSubtitle.value = ''
@@ -734,8 +732,9 @@ function openCreate() {
 
 function openSettings(l: EmbyLibrary) {
   libFormTarget.value = l
-  // 封面：先回填已存配置，再拉一张预览（走 blob，不占 cover_path）
-  coverTemplate.value = (l.cover_template || '') as typeof coverTemplate.value
+  // 封面：先回填已存配置，再拉一张预览（走 blob，不占 cover_path）；
+  // 存量旧样式名（poster/visual/filmstrip）归一显示为启用撕纸拼贴
+  coverTemplate.value = l.cover_template ? 'collage' : ''
   coverTitle.value = l.cover_title || ''
   coverSubtitle.value = l.cover_subtitle || ''
 coverRefreshMode.value = l.cover_refresh_mode ?? (l.cover_auto_regen === true ? 'on_new' : 'off')
@@ -3097,7 +3096,7 @@ function typeLabel(t: string): string {
           <div class="settings-section-title">封面与目录监听</div>
           <p class="form-hint">
             新建的库还没有条目：先在「基础与路径」填好并创建，扫出内容后，
-            封面样式与本库是否参与远端定时轮询都在这一段设置。
+            封面自动生成与本库是否参与远端定时轮询都在这一段设置。
           </p>
         </div>
         <!-- 分组：媒体库封面 -->
@@ -3107,7 +3106,7 @@ function typeLabel(t: string): string {
             封面只影响列表与首页的观感，不参与刮削，扫描也不会覆盖它。
           </p>
           <p class="form-hint">
-            <strong>封面样式与标题改完要点底部「保存」才生效</strong>——页面上的预览只是预览，
+            <strong>封面开关与标题改完要点底部「保存」才生效</strong>——页面上的预览只是预览，
             不会自动写库；手动上传的封面受保护，自动更新不会覆盖它，只有你手动点生成时
             才会先弹窗确认再替换。
           </p>
@@ -3160,26 +3159,20 @@ function typeLabel(t: string): string {
             </div>
           </div>
   <div class="form-hint" style="margin-top: 12px">
-    或者选个样式自动生成：系统会从<strong>最新入库</strong>的条目里挑海报拼一张横版封面
+    或者启用自动生成：系统会从<strong>最新入库</strong>的条目里挑图，拼一张撕纸拼贴横版封面
     （1920×1080），不用自己找图配字。刮完新片点「按最新海报重新生成」即可换封面。
   </div>
 
-  <el-form-item label="自动生成样式" style="margin-bottom: 12px">
-    <el-select
-      v-model="coverTemplate"
-      placeholder="留空 = 用上传的封面"
-      clearable
-      style="width: 100%"
-    >
-      <el-option
-        v-for="t in COVER_TEMPLATES"
-        :key="t.value"
-        :label="t.label"
-        :value="t.value"
-      />
-    </el-select>
+  <el-form-item label="自动生成封面" style="margin-bottom: 12px">
+    <el-switch
+      :model-value="coverTemplate === 'collage'"
+      active-text="启用（撕纸拼贴）"
+      inactive-text="不启用"
+      aria-label="启用封面自动生成"
+      @change="(v: boolean) => { coverTemplate = v ? 'collage' : '' }"
+    />
     <p class="drawer-hint drawer-hint--tight">
-      选中的样式：{{ optionOf(COVER_TEMPLATES, coverTemplate)?.hint || '不生成，仍用上传的封面' }}
+      {{ coverTemplate ? '撕纸拼贴：左侧最新入库条目的图撕边拼贴，右侧手写体英文词 + 渐变大写 + 中文库名，与用户端实际库封面同一版式' : '不生成，仍用上传的封面' }}
     </p>
     <div class="cover-autogen">
       <el-radio-group v-model="coverRefreshMode" size="small">
@@ -3189,12 +3182,12 @@ function typeLabel(t: string): string {
       </el-radio-group>
       <p class="drawer-hint" style="margin: 4px 0 0">
         <template v-if="coverRefreshMode === 'on_new'">
-          这个库每扫完一轮且<b>确实有新片入库时</b>，会自动用最新入库的海报按上面选的样式
-          重新拼一张封面；没有新片就不动它。渲染在<b>后台排队</b>进行，不会拖慢扫描；
+          这个库每扫完一轮且<b>确实有新片入库时</b>，会自动用最新入库的图重新拼一张
+          撕纸拼贴封面；没有新片就不动它。渲染在<b>后台排队</b>进行，不会拖慢扫描；
           画不出来时旧封面原样保留。
         </template>
         <template v-else-if="coverRefreshMode === 'daily'">
-          每天定时用最新入库的海报按上面选的样式重新拼一张封面（换组），不依赖扫描；
+          每天定时用最新入库的图重新拼一张撕纸拼贴封面（换组），不依赖扫描；
           画不出来时旧封面原样保留。
         </template>
         <template v-else>
@@ -3202,7 +3195,7 @@ function typeLabel(t: string): string {
         </template>
         手动上传的封面一律受保护，任何自动更新都不会覆盖它。
         <template v-if="!coverTemplate">
-          <br /><span class="field-warn-inline">需先选一个封面样式，否则不会生效。</span>
+          <br /><span class="field-warn-inline">需先启用自动生成，否则不会生效。</span>
         </template>
       </p>
     </div>
@@ -3242,7 +3235,7 @@ function typeLabel(t: string): string {
           :image-size="52"
         />
         <div v-else class="cover-preview-hint">
-          {{ coverPreviewError || '选好样式后自动出预览' }}
+          {{ coverPreviewError || '启用自动生成后自动出预览' }}
         </div>
       </div>
       <div class="cover-preview-actions">

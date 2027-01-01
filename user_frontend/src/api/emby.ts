@@ -680,8 +680,13 @@ function positionTicks() {
  * aetrix_img_token，URL 不再需要 api_key，公开库图可共享 CF 边缘缓存。
  */
 export function posterUrl(item: EmbyItem, maxWidth = 320): string {
-  if (!item.ImageTags?.Primary) return ''
-  return imageUrl(item.Id, 'Primary', maxWidth)
+  const tag = item.ImageTags?.Primary
+  if (!tag) return ''
+  // 库封面的 Primary tag 是封面文件 mtime / 虚拟 vb- tag：带进 URL
+  // 后每日轮换即换新 URL，浏览器/CF 不再留旧图（库封面 URL 稳定且
+  // public max-age=86400，不带 tag 最长 24h 显示旧封面）。普通条目
+  // tag 恒为 '1'，不带，避免全站海报 URL 无谓变更、缓存全失效。
+  return imageUrl(item.Id, 'Primary', maxWidth, tag !== '1' ? tag : undefined)
 }
 
 /** 背景图地址 */
@@ -707,10 +712,16 @@ export function backdropUrl(item: EmbyItem, maxWidth = 1280): string {
  *
  * Thumb：服务端按横版背景图（Backdrop 链）出图，用作海报缺失时的兜底。
  */
-export function imageUrl(itemId: string, kind: 'Primary' | 'Backdrop' | 'Thumb', maxWidth = 0): string {
+export function imageUrl(
+  itemId: string,
+  kind: 'Primary' | 'Backdrop' | 'Thumb',
+  maxWidth = 0,
+  tag?: string,
+): string {
   const url = `/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}`
   return canonicalImageUrl(url, {
     maxWidth: maxWidth > 0 ? maxWidth : undefined,
+    tag,
   })
 }
 

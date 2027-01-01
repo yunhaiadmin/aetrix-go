@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/gen2brain/webp"
 )
 
 func TestHumanMediaType(t *testing.T) {
@@ -71,49 +69,68 @@ func writeTestJPEG(t *testing.T, dir, name string, w, h int, seed int) string {
 	return path
 }
 
-func TestRenderCollageAllTemplates(t *testing.T) {
+// TestRenderCoverCustomLegacyTemplatesRenderCollage 一致化回归
+// （2027-01-01）：版式只剩 collage，RenderCoverCustom 传旧三样式名
+// （poster/visual/filmstrip）或未知值都按 collage 渲染、不报错，
+// 且与传 collage 逐字节同图（同素材同标题的确定性渲染）。
+func TestRenderCoverCustomLegacyTemplatesRenderCollage(t *testing.T) {
+	if len(Templates) != 1 || Templates[0] != CollageTemplate || DefaultTemplate != CollageTemplate {
+		t.Fatalf("Templates=%v DefaultTemplate=%q, want only collage", Templates, DefaultTemplate)
+	}
 	dir := t.TempDir()
 	posters := []string{
 		writeTestJPEG(t, dir, "p1.jpg", 500, 750, 1),
 		writeTestJPEG(t, dir, "p2.jpg", 500, 750, 2),
 		writeTestJPEG(t, dir, "p3.jpg", 500, 750, 3),
-		writeTestJPEG(t, dir, "p4.jpg", 500, 750, 4),
 	}
 	backdrop := writeTestJPEG(t, dir, "bd.jpg", 1280, 720, 9)
-	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: filepath.Join(dir, "no-fonts")})
-	for _, tpl := range Templates {
-		data := fr.renderCollage(context.Background(), posters, backdrop, tpl, "测试库", "副标题")
+	store := &fakeStore{
+		posters:  map[int64][]string{7: posters},
+		backdrop: map[int64]string{7: backdrop},
+	}
+	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: repoFontDir(t)})
+	ct := "movies"
+	lib := Library{ID: 7, GUID: "g7", Name: "电影库", CollectionType: &ct,
+		CoverTemplate: sp("poster")}
+	var want []byte
+	for _, tpl := range []string{"collage", "poster", "visual", "filmstrip", "bogus", ""} {
+		data, err := fr.RenderCoverCustom(context.Background(), store, lib, tpl, "电影库", "副标题")
+		if err != nil {
+			t.Fatalf("template %q: err = %v", tpl, err)
+		}
 		if data == nil {
-			t.Fatalf("template %s: render returned nil", tpl)
+			t.Fatalf("template %q: render returned nil", tpl)
 		}
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
-			t.Fatalf("template %s: decode config: %v", tpl, err)
+			t.Fatalf("template %q: decode config: %v", tpl, err)
 		}
 		if format != "webp" || cfg.Width != CanvasW || cfg.Height != CanvasH {
-			t.Fatalf("template %s: format=%s size=%dx%d, want webp 1920x1080",
+			t.Fatalf("template %q: format=%s size=%dx%d, want webp 1920x1080",
 				tpl, format, cfg.Width, cfg.Height)
 		}
-		img, err := webp.Decode(bytes.NewReader(data))
-		if err != nil {
-			t.Fatalf("template %s: webp decode: %v", tpl, err)
+		if want == nil {
+			want = data
+		} else if !bytes.Equal(data, want) {
+			t.Fatalf("template %q: output differs from collage output", tpl)
 		}
-		// 版式探针：poster 模板左上角是面板墨色；filmstrip 左上角是
-		// 深灰底＋微光；visual 不做定点探针（底图决定）。
-		// 容差放宽到 16：gen2brain/webp 的纯 Go 解码器对暗色有约 +13
-		// 的提亮（同一文件用 PIL 解码逐值精确，已实测），产物本身无偏，
-		// 精确颜色由对拍夹具（PIL 两侧解码）把关。
-		r, g, b, _ := img.At(10, 10).RGBA()
-		r8, g8, b8 := int(r>>8), int(g>>8), int(b>>8)
-		switch tpl {
-		case "poster":
-			if abs(r8-13) > 16 || abs(g8-16) > 16 || abs(b8-24) > 16 {
-				t.Errorf("poster panel pixel = (%d,%d,%d), want ~(13,16,24)", r8, g8, b8)
-			}
-		case "filmstrip":
-			if abs(r8-24) > 16 || abs(g8-28) > 16 || abs(b8-40) > 16 {
-				t.Errorf("filmstrip bg pixel = (%d,%d,%d), want ~(24,28,40)", r8, g8, b8)
-			}
+	}
+}
+
+// TestRenderCoverCustomNoPostersFallsBackToText 无图时任何模板名都
+// 走拼贴纯文字兜底，不再返回 nil（旧模板失败保旧口径已删）。
+func TestRenderCoverCustomNoPostersFallsBackToText(t *testing.T) {
+	dir := t.TempDir()
+	store := &fakeStore{posters: map[int64][]string{}, backdrop: map[int64]string{}}
+	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: repoFontDir(t)})
+	lib := Library{ID: 7, GUID: "g7", Name: "无图库", CoverTemplate: sp("visual")}
+	for _, tpl := range []string{"collage", "poster", "visual", "filmstrip"} {
+		data, err := fr.RenderCoverCustom(context.Background(), store, lib, tpl, "无图库", "")
+		if err != nil {
+			t.Fatalf("template %q: err = %v", tpl, err)
+		}
+		if data == nil {
+			t.Fatalf("template %q: no posters must fall back to text cover, got nil", tpl)
 		}
 	}
 }
@@ -123,22 +140,6 @@ func abs(v int) int {
 		return -v
 	}
 	return v
-}
-
-func TestRenderCollageNoPosters(t *testing.T) {
-	fr := NewFileRenderer(Config{ImageDir: t.TempDir(), FontDir: "none"})
-	if data := fr.renderCollage(context.Background(), nil, "", "poster", "t", "s"); data != nil {
-		t.Error("no posters must return nil (Python render_collage_bytes)")
-	}
-	if data := fr.renderCollage(context.Background(), []string{""}, "", "poster", "t", "s"); data != nil {
-		t.Error("only empty sources must return nil")
-	}
-	// 非法模板回退 poster。
-	dir := t.TempDir()
-	p := writeTestJPEG(t, dir, "p.jpg", 400, 600, 5)
-	if data := fr.renderCollage(context.Background(), []string{p}, "", "bogus", "t", "s"); data == nil {
-		t.Error("invalid template should fall back to poster and render")
-	}
 }
 
 func TestRenderCoverUsesSavedConfig(t *testing.T) {
@@ -162,9 +163,7 @@ func TestRenderCoverUsesSavedConfig(t *testing.T) {
 	if data == nil {
 		t.Fatal("RenderCover returned nil")
 	}
-	// 无海报 → 纯文字兜底（2026-12-10 拼贴模板有意变更：轮换路径
-	// 不再返回 nil，旧模板仍返回 nil，见
-	// TestRenderCoverCustomPosterNoPostersStillNil）。
+	// 无海报 → 纯文字兜底，不返回 nil。
 	store2 := &fakeStore{posters: map[int64][]string{}, backdrop: map[int64]string{}}
 	data, err = fr.RenderCover(context.Background(), store2, lib)
 	if err != nil {
