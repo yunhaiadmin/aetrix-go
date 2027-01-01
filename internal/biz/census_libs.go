@@ -948,6 +948,13 @@ func parseLibraryWrite(w http.ResponseWriter, obj *PyObj, create bool) (*library
 	in.nodeIDSet = present["node_id"]
 	in.coverTemplate = strPtr("cover_template")
 	in.coverTemplateSet = present["cover_template"]
+	// 封面版式一致化：旧三样式名写入时归一为 collage，防旧值回流；
+	// 空保持空（= 不启用自动生成），未知值原样保留（历史无校验口径）。
+	if in.coverTemplate != nil {
+		if tpl, ok := normalizeCoverTemplate(*in.coverTemplate); ok {
+			in.coverTemplate = &tpl
+		}
+	}
 	in.coverTitle = strPtr("cover_title")
 	in.coverTitleSet = present["cover_title"]
 	in.coverSubtitle = strPtr("cover_subtitle")

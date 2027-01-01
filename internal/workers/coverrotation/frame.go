@@ -2,7 +2,7 @@ package coverrotation
 
 // frame.go —— 拼贴模板的固定框架图层缓存（2026-12-29 方案 B）。
 //
-// 友站式撕纸拼贴（templateCollage）里只有左侧 hero 照片随库/轮次变化；
+// 友站式撕纸拼贴里只有左侧 hero 照片随库/轮次变化；
 // 深色底 #171D37、奶油撕边带、半透明胶带、顶左 8 条白斜线与右侧三行
 // 文字块对所有渲染完全固定。这里把不随 hero 变化的部分抽成两层：
 //
@@ -41,7 +41,7 @@ type collageBase struct {
 	staticFG  *image.RGBA  // 胶带＋顶左 8 条白斜线（透明底，预乘 alpha）
 }
 
-// buildCollageBase 按原 templateCollage 的图层次序与随机数消费顺序
+// buildCollageBase 按拼贴的图层次序与随机数消费顺序
 // （图区右、图区底、外圈右、外圈底）构建固定底层与蒙版。
 func buildCollageBase() *collageBase {
 	rnd := mathrand.New(mathrand.NewSource(collageSeed))

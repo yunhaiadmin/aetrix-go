@@ -41,7 +41,7 @@ func isCream(r, g, b int) bool {
 }
 
 // nearColor 逐通道容差比较（webp 有损＋纯 Go 解码器暗色提亮，
-// 与 TestRenderCollageAllTemplates 同口径放宽到 16/20）。
+// 容差放宽到 16/20：纯 Go webp 解码器对暗色有提亮）。
 func nearColor(r, g, b int, want [3]int, tol int) bool {
 	return abs(r-want[0]) <= tol && abs(g-want[1]) <= tol && abs(b-want[2]) <= tol
 }
@@ -102,9 +102,11 @@ func TestTemplateCollageElements(t *testing.T) {
 	dir := t.TempDir()
 	store := collageTestStore(t, dir, 7)
 	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: repoFontDir(t)})
-	data := fr.renderCollage(context.Background(),
-		[]string{store.posters[7][0], store.posters[7][1], store.posters[7][2]},
-		store.backdrop[7], "collage", "动漫", "")
+	lib := Library{ID: 7, GUID: "g7", Name: "动漫", CoverTemplate: sp("collage")}
+	data, err := fr.RenderCoverCustom(context.Background(), store, lib, "collage", "动漫", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if data == nil {
 		t.Fatal("collage render returned nil")
 	}
@@ -338,9 +340,9 @@ func TestRenderCoverNoPostersFallsBackToText(t *testing.T) {
 	}
 }
 
-// TestRenderCoverCustomPosterNoPostersStillNil 显式指定旧模板时，
-// 无海报仍返回 nil（失败保旧的旧口径只对旧模板保留）。
-func TestRenderCoverCustomPosterNoPostersStillNil(t *testing.T) {
+// TestRenderCoverCustomLegacyTemplateNoPostersFallsBackToText 旧样式
+// 名 + 无海报：与 collage 一样走纯文字兜底，不再返回 nil。
+func TestRenderCoverCustomLegacyTemplateNoPostersFallsBackToText(t *testing.T) {
 	dir := t.TempDir()
 	store := &fakeStore{posters: map[int64][]string{}, backdrop: map[int64]string{}}
 	fr := NewFileRenderer(Config{ImageDir: dir, FontDir: repoFontDir(t)})
@@ -351,8 +353,8 @@ func TestRenderCoverCustomPosterNoPostersStillNil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data != nil {
-		t.Error("explicit poster template with no posters must return nil")
+	if data == nil {
+		t.Error("legacy template with no posters must fall back to text cover, got nil")
 	}
 }
 

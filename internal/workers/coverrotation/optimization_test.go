@@ -779,7 +779,7 @@ func TestHeroFingerprintFields(t *testing.T) {
 	if fr.HeroFingerprint(libTitle, hero) == fp2 {
 		t.Fatal("fingerprint must change when rendered title changes")
 	}
-	// 副标题变 → 指纹不变：拼贴模板不渲染副标题（templateCollage /
+	// 副标题变 → 指纹不变：拼贴模板不渲染副标题（composeCollage /
 	// composeCollage / renderTextFallback 只吃 titleText），不应触发
 	// 像素不变的重绘。
 	libSub := lib

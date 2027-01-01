@@ -16,10 +16,23 @@ import (
 	"sync"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/coverrotation"
-	"github.com/yunhaiadmin/aetrix-go/internal/workers/enrich"
 )
 
-var coverTemplates = []string{"poster", "visual", "filmstrip"}
+// coverTemplates 是管理端可写的封面版式：只剩友站式撕纸拼贴
+// collage（旧 poster/visual/filmstrip 已于 2027-01-01 一致化删除；
+// 旧名传入按 collage 兼容，见 normalizeCoverTemplate）。
+var coverTemplates = []string{coverrotation.CollageTemplate}
+
+// normalizeCoverTemplate 把封面版式名归一：collage 与旧三样式名
+// （poster/visual/filmstrip，旧客户端/存量数据）都归一为 collage；
+// 空与未知值返回 ("", false)，由调用方决定报错还是原样保留。
+func normalizeCoverTemplate(v string) (string, bool) {
+	switch strings.TrimSpace(v) {
+	case coverrotation.CollageTemplate, "poster", "visual", "filmstrip":
+		return coverrotation.CollageTemplate, true
+	}
+	return "", false
+}
 
 var (
 	coverRunMu      sync.Mutex
@@ -66,14 +79,12 @@ func (l *coverLibRow) toRotationLib() coverrotation.Library {
 func validateCoverTemplate(raw *string) (string, *httpError) {
 	v := ""
 	if raw != nil {
-		v = strings.TrimSpace(*raw)
+		v = *raw
 	}
-	for _, t := range coverTemplates {
-		if v == t {
-			return v, nil
-		}
+	if tpl, ok := normalizeCoverTemplate(v); ok {
+		return tpl, nil
 	}
-	return "", &httpError{Status: http.StatusBadRequest, Detail: "封面样式必须是 " + strings.Join(coverTemplates, "、") + " 之一"}
+	return "", &httpError{Status: http.StatusBadRequest, Detail: "封面版式已统一为撕纸拼贴（collage），请启用自动生成后再试"}
 }
 
 // payloadStr 取 dict 里的字符串字段（非字符串按 Python 的
@@ -145,17 +156,12 @@ func writeGeneratedCover(lib *coverLibRow, data []byte) (string, *string, error)
 	return relative, old, nil
 }
 
-// cleanupOldCover 对齐 _cleanup_old_cover_by_path：经 image_store
-// .local_path（内容寻址）解析旧路径再删——相对封面路径在该口径下
-// 几乎永不命中真实文件（Python 现行行为，照复刻）。
+// cleanupOldCover 真删旧封面文件：与 census 的 removeLibraryCoverFile
+// 同口径（libraryCoverFile 在图片目录内定位既存文件）。旧实现经
+// enrich.LocalPath 内容寻址哈希定位，相对封面路径几乎永不命中真实
+// 文件，旧图只堆不删（2027-01-01 一致化修复）。
 func cleanupOldCover(old *string) {
-	if old == nil || *old == "" {
-		return
-	}
-	p := enrich.LocalPath(*old)
-	if st, err := os.Stat(p); err == nil && !st.IsDir() {
-		_ = os.Remove(p)
-	}
+	removeLibraryCoverFile(old)
 }
 
 func (s *Server) coverLibOr404(w http.ResponseWriter, r *http.Request, params map[string]string) (*coverLibRow, int64, bool) {
@@ -302,7 +308,8 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 }
 
 // persistManualCoverRender 是 hCoverRender（管理端手动重绘）的落库语句：
-// 写回新封面路径/样式/标题文字，并把 cover_hero_fingerprint 置 NULL。
+// 写回新封面路径/版式（恒 collage，validateCoverTemplate 已归一）/
+// 标题文字，并把 cover_hero_fingerprint 置 NULL。
 // 该列（#518）记录上次轮换成功出图时的 hero 输入指纹；手动重绘不再
 // 对应轮换的输入快照，若不清掉，下一轮轮换可能误判指纹一致而跳过
 // 重绘（或按旧指纹错误跳过），故手动落库一律清空。
@@ -316,15 +323,16 @@ func (s *Server) persistManualCoverRender(ctx context.Context, libID int64, rela
 	return err
 }
 
-// persistManualCoverRegenerate 是 hCoverRegenerate（按已存样式重新
-// 生成）的落库语句：写回新封面路径并置空 cover_hero_fingerprint
+// persistManualCoverRegenerate 是 hCoverRegenerate（按已启用自动
+// 生成重新生成）的落库语句：写回新封面路径、把 cover_template 归一
+// 为 collage（存量旧样式名借此收口），并置空 cover_hero_fingerprint
 // （同 persistManualCoverRender）。
 func (s *Server) persistManualCoverRegenerate(ctx context.Context, libID int64, relative string) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE emby_libraries
-		SET cover_path=$2, cover_source='generated', updated_at=now(),
-		    cover_hero_fingerprint = NULL
-		WHERE id=$1`, libID, relative)
+		SET cover_path=$2, cover_source='generated', cover_template=$3,
+		    updated_at=now(), cover_hero_fingerprint = NULL
+		WHERE id=$1`, libID, relative, coverrotation.CollageTemplate)
 	return err
 }
 
@@ -337,7 +345,7 @@ func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 	if lib.coverTemplate == nil || *lib.coverTemplate == "" {
-		writeDetail(w, http.StatusBadRequest, "该媒体库没有配置封面样式，先选一个样式并保存")
+		writeDetail(w, http.StatusBadRequest, "该媒体库还没有启用封面自动生成，先启用并保存")
 		return
 	}
 	title := lib.name

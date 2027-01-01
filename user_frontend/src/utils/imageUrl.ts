@@ -22,6 +22,14 @@
 
 export interface ImageUrlOptions {
   maxWidth?: number
+  /**
+   * 图片版本 tag（库封面的 mtime / 虚拟 vb- tag）：带上后封面轮换
+   * 换新 URL，浏览器/CF 不再拿旧缓存图（库封面 URL 本身稳定且
+   * public max-age=86400）。条目图 tag='1' 由调用方不传，避免全站
+   * URL 变更。输出位置固定在 maxWidth/format 之后与其余参数按名
+   * 排序；与 URL 里既有 tag 冲突时以 opts.tag 为准（只留一个）。
+   */
+  tag?: string
 }
 
 /** 图片宽度档位：与后端 EMBY_THUMB_WIDTHS 默认阶梯逐字对齐 */
@@ -165,9 +173,15 @@ export function canonicalImageUrl(rawUrl: string, opts: ImageUrlOptions = {}): s
   const ordered: RawParam[] = []
   if (width) ordered.push({ key: 'maxWidth', value: width })
   ordered.push({ key: 'format', value: 'webp' })
-  const rest = params
-    .filter((p) => p.key !== 'maxWidth' && p.key !== 'format' && p.key !== 'api_key')
-    .sort(compareParams)
+  const rest = params.filter(
+    (p) =>
+      p.key !== 'maxWidth' &&
+      p.key !== 'format' &&
+      p.key !== 'api_key' &&
+      !(opts.tag && p.key === 'tag'),
+  )
+  if (opts.tag) rest.push({ key: 'tag', value: encodeURIComponent(opts.tag) })
+  rest.sort(compareParams)
   ordered.push(...rest)
   return joinUrl(path, ordered, hash)
 }

@@ -234,4 +234,36 @@ ok('StreamPosterCard 无骨架屏 / 遮罩新增（离屏保持 blurhash 占位�
 // <img> 不得带 crossorigin（否则同源图片请求不携带 Cookie）
 ok('用户端 <img> 无 crossorigin 误伤', !/crossorigin|xlink:crossorigin/i.test(read('../src/components/stream/StreamPosterCard.vue')) && !/crossorigin/i.test(read('../src/components/stream/StreamLazyImg.vue')))
 
+/* ---------------- 库封面版本 tag（2027-01-01 一致化） ----------------
+   库封面 Primary tag = mtime / vb- 虚拟 tag，必须进 URL 换缓存键；
+   条目 tag='1' 不带。canonical 保留 tag 且顺序确定（maxWidth →
+   format → 其余按名排序），opts.tag 与既有 tag 冲突时以 opts 为准。 */
+check(
+  'canonical 带 tag：maxWidth → format → tag 顺序确定',
+  canonicalImageUrl('/emby/Items/lib1/Images/Primary', { maxWidth: 320, tag: 'vb-abc123' }),
+  '/emby/Items/lib1/Images/Primary?maxWidth=320&format=webp&tag=vb-abc123',
+)
+check(
+  'canonical 既有 tag 参数保留（imageAuthUrl 路径）',
+  canonicalImageUrl('/emby/Items/lib1/Images/Primary?tag=1735689600', { maxWidth: 600 }),
+  '/emby/Items/lib1/Images/Primary?maxWidth=600&format=webp&tag=1735689600',
+)
+check(
+  'opts.tag 覆盖既有 tag 且只留一个',
+  canonicalImageUrl('/emby/Items/lib1/Images/Primary?tag=old', { maxWidth: 320, tag: 'new' }),
+  '/emby/Items/lib1/Images/Primary?maxWidth=320&format=webp&tag=new',
+)
+check(
+  '不传 tag 时 URL 与旧口径逐字一致（条目图缓存不失效）',
+  canonicalImageUrl('/emby/Items/1/Images/Primary', { maxWidth: 320 }),
+  '/emby/Items/1/Images/Primary?maxWidth=320&format=webp',
+)
+const posterBody = emby.match(/export function posterUrl\([^)]*\): string \{([\s\S]*?)\n\}/)
+ok('posterUrl 存在', !!posterBody)
+ok(
+  "posterUrl：Primary tag 存在且 != '1' 时带 tag，='1' 不带",
+  !!posterBody && /tag !== '1' \? tag : undefined/.test(posterBody[1]),
+)
+ok('imageUrl 透传 tag 给 canonicalImageUrl', /tag,\n  \}\)/.test(imageUrlBody[1]) || /\btag\b/.test(imageUrlBody[1]))
+
 console.log(`\nALL PASS (${passed})`)
