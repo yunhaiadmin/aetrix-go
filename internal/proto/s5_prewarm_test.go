@@ -1,8 +1,12 @@
 package proto
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
 )
 
 // 起播预热去重登记：窗口内重复打开 deduped，窗口过后可再预热；
@@ -60,5 +64,30 @@ func TestPlaybackInfoBaseCacheKeyStable(t *testing.T) {
 	}
 	if a == c || a == d {
 		t.Fatalf("different guid/base must give different keys: %q %q %q", a, c, d)
+	}
+}
+
+// 302 关时预热不打 Drive 轻探测回归：probeDirect=false（
+// mount_direct_play_enabled 关）时 prewarmOne 整步跳过探测，
+// 不占探测器并发、不触发 429 冷却；开时照常打一次填缓存。
+func TestPrewarmProbeGatedByMountDirect(t *testing.T) {
+	clk := newProbeTestClock()
+	p, hits := newTestUsercontentProbe(t, clk, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("x"))
+	})
+	s := &Server{s7: &s7Fields{usercontentProbe: p}}
+	fid := "prewarmfid"
+	it := &readapi.Item{ID: 7, DriveFileID: &fid}
+	ctx := context.Background()
+
+	s.prewarmOne(ctx, &readapi.User{ID: 1}, it, "", "", false, false)
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("probe hits with mount_direct off = %d, want 0", got)
+	}
+	s.prewarmOne(ctx, &readapi.User{ID: 1}, it, "", "", false, true)
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("probe hits with mount_direct on = %d, want 1", got)
 	}
 }

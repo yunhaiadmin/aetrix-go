@@ -90,10 +90,11 @@ func TestPgEnsureSchemaAndSaveCoverFingerprint(t *testing.T) {
 		t.Fatalf("fresh row fingerprint = %q, want nil", *lib.CoverHeroFingerprint)
 	}
 
-	// SaveCover 写回指纹并返回旧 cover_path。
-	old, err := store.SaveCover(ctx, 16, "library-covers/g16.aaaaaaaa.webp", "fp-first")
-	if err != nil {
-		t.Fatalf("SaveCover #1: %v", err)
+	// SaveCover 写回指纹并返回旧 cover_path（期望旧值 = 读到的
+	// NULL cover_path）。
+	old, saved, err := store.SaveCover(ctx, 16, "library-covers/g16.aaaaaaaa.webp", "fp-first", nil)
+	if err != nil || !saved {
+		t.Fatalf("SaveCover #1: saved=%v err=%v", saved, err)
 	}
 	if old != "" {
 		t.Fatalf("first SaveCover old = %q, want empty", old)
@@ -109,21 +110,50 @@ func TestPgEnsureSchemaAndSaveCoverFingerprint(t *testing.T) {
 		t.Fatalf("fingerprint = %q, want fp-first", strVal(lib.CoverHeroFingerprint))
 	}
 
-	old, err = store.SaveCover(ctx, 16, "library-covers/g16.bbbbbbbb.webp", "fp-second")
-	if err != nil {
-		t.Fatalf("SaveCover #2: %v", err)
+	prev := "library-covers/g16.aaaaaaaa.webp"
+	old, saved, err = store.SaveCover(ctx, 16, "library-covers/g16.bbbbbbbb.webp", "fp-second", &prev)
+	if err != nil || !saved {
+		t.Fatalf("SaveCover #2: saved=%v err=%v", saved, err)
 	}
-	if old != "library-covers/g16.aaaaaaaa.webp" {
+	if old != prev {
 		t.Fatalf("second SaveCover old = %q, want previous cover path", old)
 	}
 
 	// 空指纹写 NULL。
-	if _, err := store.SaveCover(ctx, 16, "library-covers/g16.cccccccc.webp", ""); err != nil {
-		t.Fatalf("SaveCover with empty fingerprint: %v", err)
+	prev = "library-covers/g16.bbbbbbbb.webp"
+	if _, saved, err := store.SaveCover(ctx, 16, "library-covers/g16.cccccccc.webp", "", &prev); err != nil || !saved {
+		t.Fatalf("SaveCover with empty fingerprint: saved=%v err=%v", saved, err)
 	}
 	lib, _ = store.GetLibrary(ctx, 16)
 	if lib.CoverHeroFingerprint != nil {
 		t.Fatalf("empty fingerprint stored as %q, want NULL", *lib.CoverHeroFingerprint)
+	}
+
+	// 渲染窗口竞态：期望旧值已不是现值（管理员在窗口内换了封面）
+	// → 0 行不写，现封面与来源原封不动。
+	stale := "library-covers/g16.bbbbbbbb.webp"
+	if _, saved, err := store.SaveCover(ctx, 16, "library-covers/g16.dddddddd.webp", "fp-stale", &stale); err != nil || saved {
+		t.Fatalf("SaveCover with stale expectedOld: saved=%v err=%v, want saved=false", saved, err)
+	}
+	lib, _ = store.GetLibrary(ctx, 16)
+	if strVal(lib.CoverPath) != "library-covers/g16.cccccccc.webp" {
+		t.Fatalf("stale SaveCover overwrote cover_path = %q", strVal(lib.CoverPath))
+	}
+
+	// 窗口内手传同名封面：cover_path 与期望旧值相同、但来源已变
+	// upload → 来源守卫挡下，绝不覆盖手传图。
+	if _, err := pool.Exec(ctx, `UPDATE emby_libraries
+		SET cover_source='upload' WHERE id=16`); err != nil {
+		t.Fatalf("seed upload source: %v", err)
+	}
+	cur := "library-covers/g16.cccccccc.webp"
+	if _, saved, err := store.SaveCover(ctx, 16, "library-covers/g16.eeeeeeee.webp", "fp-upload", &cur); err != nil || saved {
+		t.Fatalf("SaveCover over manual upload: saved=%v err=%v, want saved=false", saved, err)
+	}
+	lib, _ = store.GetLibrary(ctx, 16)
+	if strVal(lib.CoverPath) != cur || strVal(lib.CoverSource) != SourceUpload {
+		t.Fatalf("manual upload clobbered: path=%q source=%q",
+			strVal(lib.CoverPath), strVal(lib.CoverSource))
 	}
 }
 

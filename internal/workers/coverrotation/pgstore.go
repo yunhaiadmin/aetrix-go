@@ -280,35 +280,37 @@ func (s *PgStore) currentDynamicGeneration(ctx context.Context, libraryID int64)
 	return *gen, true, nil
 }
 
-// SaveCover 写回封面：同一事务里先读旧 cover_path 再更新 cover_path
-// + cover_source='generated' + cover_hero_fingerprint（与 Python
-// _write_generated_cover 的字段写回一致，另加 hero 指纹；提交成功后
-// 旧文件清理由调用方做）。指纹为空写 NULL。
-func (s *PgStore) SaveCover(ctx context.Context, id int64, relPath, heroFingerprint string) (string, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-	var old *string
-	err = tx.QueryRow(ctx,
-		`SELECT cover_path FROM emby_libraries WHERE id = $1 FOR UPDATE`, id).Scan(&old)
-	if err != nil {
-		return "", err
-	}
+// SaveCover 条件写回封面：单条 UPDATE 原子完成「验旧值＋写新值」
+// （cover_path/cover_source='generated'/cover_hero_fingerprint，与
+// Python _write_generated_cover 的字段写回一致，另加 hero 指纹；
+// 指纹为空写 NULL）。条件两条，任一不成立即 0 行、saved=false：
+//   - cover_path IS NOT DISTINCT FROM expectedOld：渲染开始前读到
+//     的旧值仍是现值（NULL 与空串严格区分，照读到的原样传）；
+//   - 来源不是手传 upload：管理员在渲染窗口内手传封面时 cover_path
+//     可能与旧值同名（直传文件名 guid.<ext> 确定性命名、同扩展名
+//     重传路径不变），光比路径挡不住，来源守卫兜这一格——轮换
+//     永远不许覆盖手传封面。
+//
+// saved=true 时返回旧 cover_path 供调用方清理旧图文件；0 行时
+// 调用方删新文件，库上现封面（多半是刚手传的、删了不可再生）
+// 一根汗毛不动。
+func (s *PgStore) SaveCover(ctx context.Context, id int64, relPath, heroFingerprint string, expectedOld *string) (string, bool, error) {
 	var fp *string
 	if heroFingerprint != "" {
 		fp = &heroFingerprint
 	}
-	if _, err := tx.Exec(ctx,
+	tag, err := s.pool.Exec(ctx,
 		`UPDATE emby_libraries
 		 SET cover_path = $1, cover_source = 'generated', cover_hero_fingerprint = $2
-		 WHERE id = $3`,
-		relPath, fp, id); err != nil {
-		return "", err
+		 WHERE id = $3
+		   AND cover_path IS NOT DISTINCT FROM $4
+		   AND btrim(COALESCE(cover_source, '')) <> 'upload'`,
+		relPath, fp, id, expectedOld)
+	if err != nil {
+		return "", false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", err
+	if tag.RowsAffected() == 0 {
+		return "", false, nil
 	}
-	return strVal(old), nil
+	return strVal(expectedOld), true, nil
 }

@@ -39,6 +39,24 @@ var (
 	coverRunningSet = map[int64]bool{}
 )
 
+// claimCoverRun 占该库的封面生成互斥位：手动重绘（hCoverRender）与
+// 重新生成（hCoverRegenerate）共用同一把——两条都是「渲染窗口＋
+// 落盘＋落库＋删旧图」，并发跑同一库会互相覆盖并真删对方刚生效的
+// 图。占位失败回 (nil, false)，调用方回 409；成功返回释放函数。
+func claimCoverRun(libID int64) (release func(), ok bool) {
+	coverRunMu.Lock()
+	defer coverRunMu.Unlock()
+	if coverRunningSet[libID] {
+		return nil, false
+	}
+	coverRunningSet[libID] = true
+	return func() {
+		coverRunMu.Lock()
+		delete(coverRunningSet, libID)
+		coverRunMu.Unlock()
+	}, true
+}
+
 type coverLibRow struct {
 	id             int64
 	guid           string
@@ -232,19 +250,12 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	if !ok {
 		return
 	}
-	coverRunMu.Lock()
-	if coverRunningSet[libID] {
-		coverRunMu.Unlock()
+	release, claimed := claimCoverRun(libID)
+	if !claimed {
 		writeDetail(w, http.StatusConflict, "该媒体库封面正在后台生成中，请稍后再试")
 		return
 	}
-	coverRunningSet[libID] = true
-	coverRunMu.Unlock()
-	defer func() {
-		coverRunMu.Lock()
-		delete(coverRunningSet, libID)
-		coverRunMu.Unlock()
-	}()
+	defer release()
 	body, ok := parseModelBody(w, r)
 	if !ok {
 		return
@@ -286,8 +297,16 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 	if subtitle != "" {
 		subtitleVal = &subtitle
 	}
-	if err := s.persistManualCoverRender(ctx, libID, relative, template, titleVal, subtitleVal); err != nil {
+	saved, err := s.persistManualCoverRender(ctx, libID, relative, template, titleVal, subtitleVal, lib.coverPath)
+	if err != nil {
 		s.acctSecDetail(w, err)
+		return
+	}
+	if !saved {
+		// 渲染窗口内封面已被改动（手传/轮换/删除）：不覆盖、不删
+		// 现图，删掉刚落盘的新文件，回冲突让管理员刷新后重试。
+		removeLibraryCoverFile(&relative)
+		writeDetail(w, http.StatusConflict, "封面已被更新，请刷新后重试")
 		return
 	}
 	cleanupOldCover(old)
@@ -313,27 +332,41 @@ func (s *Server) hCoverRender(w http.ResponseWriter, r *http.Request, params map
 // 该列（#518）记录上次轮换成功出图时的 hero 输入指纹；手动重绘不再
 // 对应轮换的输入快照，若不清掉，下一轮轮换可能误判指纹一致而跳过
 // 重绘（或按旧指纹错误跳过），故手动落库一律清空。
-func (s *Server) persistManualCoverRender(ctx context.Context, libID int64, relative, template string, titleVal, subtitleVal *string) error {
-	_, err := s.pool.Exec(ctx, `
+//
+// 条件更新：仅当 cover_path 仍等于 expectedOld（渲染前读到的旧值）
+// 才写。渲染窗口内封面被手传/轮换/删除改过 → 0 行、saved=false，
+// 调用方删新文件回 409，绝不覆盖窗口内刚生效的封面、更不真删它。
+// 手动重绘本就是管理员显式动作，故不加轮换侧的 upload 来源守卫：
+// 旧值没变时覆盖手传图正是本端点的意图。
+func (s *Server) persistManualCoverRender(ctx context.Context, libID int64, relative, template string, titleVal, subtitleVal, expectedOld *string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE emby_libraries
 		SET cover_path=$2, cover_source='generated', cover_template=$3,
 		    cover_title=$4, cover_subtitle=$5, updated_at=now(),
 		    cover_hero_fingerprint = NULL
-		WHERE id=$1`, libID, relative, template, titleVal, subtitleVal)
-	return err
+		WHERE id=$1 AND cover_path IS NOT DISTINCT FROM $6`,
+		libID, relative, template, titleVal, subtitleVal, expectedOld)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // persistManualCoverRegenerate 是 hCoverRegenerate（按已启用自动
 // 生成重新生成）的落库语句：写回新封面路径、把 cover_template 归一
 // 为 collage（存量旧样式名借此收口），并置空 cover_hero_fingerprint
-// （同 persistManualCoverRender）。
-func (s *Server) persistManualCoverRegenerate(ctx context.Context, libID int64, relative string) error {
-	_, err := s.pool.Exec(ctx, `
+// （同 persistManualCoverRender）。同样带期望旧值条件（见上）。
+func (s *Server) persistManualCoverRegenerate(ctx context.Context, libID int64, relative string, expectedOld *string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE emby_libraries
 		SET cover_path=$2, cover_source='generated', cover_template=$3,
 		    updated_at=now(), cover_hero_fingerprint = NULL
-		WHERE id=$1`, libID, relative, coverrotation.CollageTemplate)
-	return err
+		WHERE id=$1 AND cover_path IS NOT DISTINCT FROM $4`,
+		libID, relative, coverrotation.CollageTemplate, expectedOld)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params map[string]string) {
@@ -348,6 +381,15 @@ func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params
 		writeDetail(w, http.StatusBadRequest, "该媒体库还没有启用封面自动生成，先启用并保存")
 		return
 	}
+	// 与手动重绘共用同一把生成互斥（claimCoverRun）：此前
+	// regenerate 无互斥，可与 render/另一个 regenerate 并发跑
+	// 同一库，互相覆盖并真删对方刚生效的封面文件。
+	release, claimed := claimCoverRun(libID)
+	if !claimed {
+		writeDetail(w, http.StatusConflict, "该媒体库封面正在后台生成中，请稍后再试")
+		return
+	}
+	defer release()
 	title := lib.name
 	if lib.coverTitle != nil && *lib.coverTitle != "" {
 		title = *lib.coverTitle
@@ -371,8 +413,14 @@ func (s *Server) hCoverRegenerate(w http.ResponseWriter, r *http.Request, params
 		s.acctSecDetail(w, err)
 		return
 	}
-	if err := s.persistManualCoverRegenerate(ctx, libID, relative); err != nil {
+	saved, err := s.persistManualCoverRegenerate(ctx, libID, relative, lib.coverPath)
+	if err != nil {
 		s.acctSecDetail(w, err)
+		return
+	}
+	if !saved {
+		removeLibraryCoverFile(&relative)
+		writeDetail(w, http.StatusConflict, "封面已被更新，请刷新后重试")
 		return
 	}
 	cleanupOldCover(old)
