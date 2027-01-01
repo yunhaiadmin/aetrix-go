@@ -507,6 +507,60 @@ var (
 	subtitleExtractJobs   = map[string]*subtitleExtractJob{}
 )
 
+// subtitleExtractMaxConcurrent 是内嵌字幕抽取的全局并发上限
+// （A 单 P2②）：单飞只合并同条目同轨，不同条目并发此前各起
+// 一个 ffmpeg 无上限——抽取要把整文件从挂载读一遍，4 路已够
+// 覆盖正常并发点播，再多只抢上游带宽与 CPU。
+const subtitleExtractMaxConcurrent = 4
+
+// subtitleExtractMaxWaiting 是排队等待抽取名额的任务数上限
+// （distinct 条目同轨才各占一席，同轨已在 job map 去重）：
+// 队列满新任务直接 503 让播放器稍后重试，不无限堆积等待
+// goroutine 与挂死的请求。
+const subtitleExtractMaxWaiting = 32
+
+// subtitleExtractGate 是抽取全局信号量＋有界排队。acquire
+// 未满立即放行；已满进队列等待，等待者数达上限立即回
+// false（队列满）。
+type subtitleExtractGate struct {
+	sem        chan struct{}
+	maxWaiting int
+	mu         sync.Mutex
+	waiting    int
+}
+
+func newSubtitleExtractGate(limit, maxWaiting int) *subtitleExtractGate {
+	return &subtitleExtractGate{sem: make(chan struct{}, limit), maxWaiting: maxWaiting}
+}
+
+func (g *subtitleExtractGate) acquire() bool {
+	select {
+	case g.sem <- struct{}{}:
+		return true
+	default:
+	}
+	g.mu.Lock()
+	if g.waiting >= g.maxWaiting {
+		g.mu.Unlock()
+		return false
+	}
+	g.waiting++
+	g.mu.Unlock()
+	g.sem <- struct{}{}
+	g.mu.Lock()
+	g.waiting--
+	g.mu.Unlock()
+	return true
+}
+
+func (g *subtitleExtractGate) release() {
+	<-g.sem
+}
+
+// subtitleExtractGateInst 是全进程唯一的抽取并发闸（proto 单
+// 进程服务全部字幕请求）。变量形态供测试换小闸验证排队满。
+var subtitleExtractGateInst = newSubtitleExtractGate(subtitleExtractMaxConcurrent, subtitleExtractMaxWaiting)
+
 // extractEmbedded 对齐 extract_embedded：回缓存文件路径。
 // 缓存命中直接回；未命中经 job map 单飞合并（键
 // itemGUID+streamIndex，与缓存文件名同键）。
@@ -526,8 +580,19 @@ func (s *Server) extractEmbedded(ctx context.Context, mediaPath, itemGUID string
 		go s.runSubtitleExtractJob(job, key, ctx, mediaPath, itemGUID, streamIndex, ordinal)
 	}
 	subtitleExtractJobsMu.Unlock()
-	<-job.done
-	return job.path, job.herr
+	// 等待 select 本请求 ctx：客户端断开/请求超时只解除本
+	// 等待者，后台抽取任务不受影响（WithoutCancel），抽完
+	// 照常落缓存供后续请求命中；不再把 handler goroutine
+	// 挂到抽取结束（最长 900 秒）。
+	select {
+	case <-job.done:
+		return job.path, job.herr
+	case <-ctx.Done():
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", s7Err(504, "字幕抽取等待超时，请稍后重试")
+		}
+		return "", s7Err(499, "请求已取消")
+	}
 }
 
 // runSubtitleExtractJob 在后台跑抽取：ctx 剥离取消
@@ -549,6 +614,14 @@ func (s *Server) runSubtitleExtractJob(job *subtitleExtractJob, key string,
 		subtitleExtractJobsMu.Unlock()
 		close(job.done)
 	}()
+	// 全局信号量：超限排队，队列满直接 503（同轨等待者共享
+	// 同一 503，播放器稍后重试时重新抽取）。名额在解析挂载
+	// 输入前取得，上游解析与 ffmpeg 一并有界。
+	if !subtitleExtractGateInst.acquire() {
+		job.herr = s7Err(503, "字幕抽取排队已满，请稍后重试")
+		return
+	}
+	defer subtitleExtractGateInst.release()
 	job.path, job.herr = s.extractEmbeddedOnce(context.WithoutCancel(ctx),
 		mediaPath, itemGUID, streamIndex, ordinal)
 }

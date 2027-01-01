@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -281,6 +282,20 @@ func (d *diskCache) SaveDetailsNegative(endpoint, tmdbID, lang string) bool {
 // 键须带端点前缀（details|/season_episodes|/…）防跨端点串味，
 // 且须含生效语言等影响载荷的维度（跨实例共享结果的前提）。
 var fetchSF singleflight.Group
+
+// tmdbFlightTimeout 是单飞执行者回源的总时长上限：剥离取消
+// 后也不能无限挂住等待者与单飞键，120 秒足够覆盖多 key 轮换
+// 重试的正常回源，超限以瞬态错误共享给全部等待者。
+const tmdbFlightTimeout = 120 * time.Second
+
+// flightCtx 给单飞闭包派生执行上下文：WithoutCancel 剥离
+// leader（首个请求方）的取消——leader 断开/超时不连累同键
+// 等待者，值（如请求上下文）保留；再叠 120 秒总上限防回源
+// 挂死。每个 fetchSF/searchSF 闭包第一行必须调它并 defer
+// cancel，闭包内一切 ctx 使用走派生值。
+func flightCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), tmdbFlightTimeout)
+}
 
 // cacheTmpSeq 给磁盘缓存写临时文件编号：tmp 名只有 pid 时，
 // 同进程并发写同一键（单飞等待者齐写 episode_groups 缓存、
