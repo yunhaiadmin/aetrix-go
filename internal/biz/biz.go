@@ -1202,6 +1202,8 @@ func (s *Server) Handler() http.Handler {
 	r.Handle([]string{"POST"}, "/api/user/probe-4k/result", s.hProbe4kResult)
 	r.Handle([]string{"GET"}, "/api/admin/tg-bot/status", s.hTgBotStatus)
 	r.Handle([]string{"GET"}, "/api/admin/playback/play-start-stats", s.hPlayStartStats)
+	// 播放统计统一视图（客户端×线路×成功率，客服自检）。
+	r.Handle([]string{"GET"}, "/api/admin/playback/stats-view", s.hPlaybackStatsView)
 
 	// 全局横切装配（httpx 全站共用一份，三服务同序）：
 	// CORS 最外层；其内依次是全局限流、请求耗时打点、请求体上限、

@@ -87,6 +87,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'client-policy', name: 'ClientPolicy', component: () => import('@/views/ClientPolicy.vue'), meta: { title: '客户端策略' } },
       { path: 'logs', name: 'Logs', component: () => import('@/views/Logs.vue'), meta: { title: '操作日志' } },
       { path: 'health', name: 'SystemHealth', component: () => import('@/views/SystemHealth.vue'), meta: { title: '系统健康' } },
+      { path: 'playback-stats', name: 'PlaybackStats', component: () => import('@/views/PlaybackStats.vue'), meta: { title: '播放统计' } },
       { path: 'landing-content', name: 'LandingContent', component: () => import('@/views/LandingContent.vue'), meta: { title: '官网内容' } },
       // v2.56.0：任务总览——所有后台任务一页看完（状态/进度/开关）
       { path: 'tasks', name: 'TaskOverview', component: () => import('@/views/TaskOverview.vue'), meta: { title: '任务总览' } },
