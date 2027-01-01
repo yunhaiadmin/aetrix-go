@@ -23,7 +23,7 @@ package readapi
 // 同步登记）：
 //   enrich_on_demand_enabled       默认 1（关=行为与改前完全一致）
 //   enrich_on_demand_priority      默认 90（高于管理员手动 50）
-//   enrich_on_demand_cooldown_sec  默认 3600（同条目触发冷却）
+//   enrich_on_demand_cooldown_sec  默认 3600（同条目触发冷却，钳 [60,604800]）
 //   enrich_on_demand_max_concurrent 默认 4（后台更新并发上限，env 专供）
 
 import (
@@ -86,21 +86,54 @@ func needsOnDemandEnrich(it *Item) bool {
 	return posterMissing || unbound
 }
 
+const (
+	// onDemandCooldownMaxEntries 是冷却缓存条数硬上限：窗内
+	// 条目再多也不许越过（见 claimCooldown 的重置口径）。
+	onDemandCooldownMaxEntries = 10000
+	// 冷却秒数钳位区间：下限防配置写小把去重打穿，上限 7 天
+	// 防极大值乘 time.Second 溢出 Duration 变负（负窗会让冷却
+	// 判定恒假、每刷必触发）。
+	onDemandCooldownMinSec = 60
+	onDemandCooldownMaxSec = 604800
+)
+
+// clampOnDemandCooldownSec 把配置的冷却秒数钳进
+// [onDemandCooldownMinSec, onDemandCooldownMaxSec]，钳后乘
+// time.Second 不溢出。
+func clampOnDemandCooldownSec(sec int) int {
+	if sec < onDemandCooldownMinSec {
+		return onDemandCooldownMinSec
+	}
+	if sec > onDemandCooldownMaxSec {
+		return onDemandCooldownMaxSec
+	}
+	return sec
+}
+
 // claimCooldown 原子地检查并占用条目冷却窗：窗内返回 false
-// （本次不触发），窗外/首次返回 true 并记下时刻。缓存超限时
-// 顺手清过期项，内存有界。
+// （本次不触发），窗外/首次返回 true 并记下时刻。
+//
+// 硬有界（2027-01-01 D 单 P2）：此前超 10000 只清过期项，窗内
+// 条目（冷却默认 1 小时）清不掉时 map 可继续无界涨。现口径与
+// 起播预热去重表一致——新增条目将越上限时先清过期，仍满则
+// 整表重置（冷却失效只多触发一次提优先级 UPDATE，不影响
+// 正确性）；已在表内的条目过期重占不新增、不触发重置。
 func (st *onDemandState) claimCooldown(id int64, window time.Duration) bool {
 	now := st.now()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if at, ok := st.cooldown[id]; ok && now.Sub(at) < window {
+	at, exists := st.cooldown[id]
+	if exists && now.Sub(at) < window {
 		return false
 	}
-	if len(st.cooldown) > 10000 {
+	if !exists && len(st.cooldown) >= onDemandCooldownMaxEntries {
 		for k, at := range st.cooldown {
 			if now.Sub(at) >= window {
 				delete(st.cooldown, k)
 			}
+		}
+		if len(st.cooldown) >= onDemandCooldownMaxEntries {
+			st.cooldown = map[int64]time.Time{}
 		}
 	}
 	st.cooldown[id] = now
@@ -138,10 +171,7 @@ func (s *Server) onDemandConfig(ctx context.Context) (enabled bool, priority int
 		priority = 1000
 	}
 	coolSec := envx.IntPlain(get("ENRICH_ON_DEMAND_COOLDOWN_SEC", "enrich_on_demand_cooldown_sec", "3600"), 3600)
-	if coolSec < 60 {
-		coolSec = 60
-	}
-	cooldown = time.Duration(coolSec) * time.Second
+	cooldown = time.Duration(clampOnDemandCooldownSec(coolSec)) * time.Second
 	failedMaxRounds = envx.IntPlain(get("", "enrich_failed_max_reschedules", "3"), 3)
 	if failedMaxRounds < 0 {
 		failedMaxRounds = 0

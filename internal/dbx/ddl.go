@@ -130,6 +130,12 @@ func ColumnsPresent(ctx context.Context, q Querier, table string, cols []string)
 // q 是连接池（*pgxpool.Pool）且 ctx 尚未持有启动期 DDL 锁时，执行
 // ALTER TABLE 前先取会话级 advisory lock 串行化（持锁后复查目录，
 // 并发启动的另一个进程已建好列就不再重复 ALTER）。
+//
+// 锁冲突重试（2027-01-01 D 单 P2，与 EnsureIndex 同口径）：ALTER
+// 执行遇 40P01 / 55P03 / 57014 时最多尝试 ddlEnsureAttempts 次
+// （带抖动退避，每次重试前复查目录）；此前无重试，启动期撞一次
+// 死锁列就没建上、搜索等路径报错只能等下次重启。非可重试错误与
+// ctx 取消不重试；目录预检失败不重试（与 EnsureIndex 一致）。
 func EnsureColumns(ctx context.Context, q Querier, table string, cols []string, ddl string) (bool, error) {
 	present, err := ColumnsPresent(ctx, q, table, cols)
 	if err != nil {
@@ -138,35 +144,43 @@ func EnsureColumns(ctx context.Context, q Querier, table string, cols []string, 
 	if present {
 		return false, nil
 	}
-	run := func(ctx context.Context, execQ Querier) error {
-		// 持锁后复查：并发进程可能刚把列建好，避免重复 ALTER 取锁。
-		p, err := ColumnsPresent(ctx, execQ, table, cols)
-		if err != nil {
-			return fmt.Errorf("precheck columns %s: %w", table, err)
-		}
-		if p {
-			return nil
-		}
-		if _, err := execQ.Exec(ctx, ddl); err != nil {
-			return err
-		}
-		return nil
-	}
 	if acq, ok := q.(poolAcquirer); ok {
 		var ran bool
 		werr := withStartupDDLLock(ctx, acq, func(ctx context.Context, conn *pgxpool.Conn) error {
-			if err := run(ctx, conn); err != nil {
-				return err
-			}
-			ran = true
-			return nil
+			var err error
+			// 复查与 ALTER 都在持锁的那条连接上执行，重试退避
+			// 期间不放 advisory lock（与 EnsureIndex 同口径，
+			// 避免退避间隙其它启动期 DDL 插进来再构成死锁）。
+			ran, err = ensureColumnsLocked(ctx, conn, table, cols, ddl)
+			return err
 		})
 		return ran, werr
 	}
-	if err := run(ctx, q); err != nil {
-		return false, err
+	return ensureColumnsLocked(ctx, q, table, cols, ddl)
+}
+
+// ensureColumnsLocked 在启动期 DDL 锁内（或调用方自行保证并发
+// 边界时）完成建列 ensure：复查目录 → 带退避重试执行 DDL。
+// 复查时列已齐（并发进程刚建好）回 ran=true，沿旧口径表示本次
+// ensure 目标已达成；DDL 尝试后最终失败回 ran=false 与原错误。
+func ensureColumnsLocked(ctx context.Context, q Querier, table string, cols []string, ddl string) (bool, error) {
+	for attempt := 1; ; attempt++ {
+		present, err := ColumnsPresent(ctx, q, table, cols)
+		if err != nil {
+			return false, fmt.Errorf("precheck columns %s: %w", table, err)
+		}
+		if present {
+			return true, nil
+		}
+		_, execErr := q.Exec(ctx, ddl)
+		if execErr == nil {
+			return true, nil
+		}
+		if attempt >= ddlEnsureAttempts || ctx.Err() != nil || !isRetryableDDLErr(execErr) {
+			return false, execErr
+		}
+		ddlSleep(ddlRetryBackoff(attempt))
 	}
-	return true, nil
 }
 
 // RelationPresent 报告关系（表/索引等，按当前 search_path 解析）是否

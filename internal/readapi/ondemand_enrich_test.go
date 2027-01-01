@@ -168,3 +168,74 @@ func TestOnDemandCooldownExpiry(t *testing.T) {
 		t.Fatal("冷却窗过后 claim 应成功（退避到期可再触发）")
 	}
 }
+
+// 冷却缓存硬有界（D 单 P2）：窗内条目填满上限后再来新条目，
+// 只清过期清不掉时整表重置，map 不许越过上限继续涨。
+func TestOnDemandCooldownHardBound(t *testing.T) {
+	st := newOnDemandState(1)
+	now := time.Now()
+	st.now = func() time.Time { return now }
+	for i := int64(0); i < onDemandCooldownMaxEntries; i++ {
+		if !st.claimCooldown(i, time.Hour) {
+			t.Fatalf("claim %d 应成功", i)
+		}
+	}
+	if len(st.cooldown) != onDemandCooldownMaxEntries {
+		t.Fatalf("填满后 len=%d want %d", len(st.cooldown), onDemandCooldownMaxEntries)
+	}
+	// 窗内新条目：无过期可清，整表重置后只剩新条目。
+	if !st.claimCooldown(999999, time.Hour) {
+		t.Fatal("满表时新条目 claim 应成功（重置口径）")
+	}
+	if len(st.cooldown) > onDemandCooldownMaxEntries {
+		t.Fatalf("硬上限被突破: len=%d", len(st.cooldown))
+	}
+	if len(st.cooldown) != 1 {
+		t.Fatalf("窗内满表应整表重置，len=%d want 1", len(st.cooldown))
+	}
+	// 过期项可清时先清过期、不必重置到只剩一条的口径由
+	// 下一例覆盖：填满后推进时钟过窗，新条目清掉全部过期项。
+	st2 := newOnDemandState(1)
+	st2.now = func() time.Time { return now }
+	for i := int64(0); i < onDemandCooldownMaxEntries; i++ {
+		st2.claimCooldown(i, time.Hour)
+	}
+	now = now.Add(2 * time.Hour)
+	if !st2.claimCooldown(888888, time.Hour) {
+		t.Fatal("过期可清时新条目 claim 应成功")
+	}
+	if len(st2.cooldown) != 1 {
+		t.Fatalf("过期项应被清掉，len=%d want 1", len(st2.cooldown))
+	}
+	// 已在表内条目过期重占不新增、不触发重置。
+	st3 := newOnDemandState(1)
+	base := time.Now()
+	st3.now = func() time.Time { return base }
+	for i := int64(0); i < onDemandCooldownMaxEntries; i++ {
+		st3.claimCooldown(i, time.Hour)
+	}
+	base = base.Add(2 * time.Hour)
+	if !st3.claimCooldown(7, time.Hour) {
+		t.Fatal("表内条目过期重占应成功")
+	}
+	if len(st3.cooldown) != onDemandCooldownMaxEntries {
+		t.Fatalf("重占不应重置整表，len=%d want %d", len(st3.cooldown), onDemandCooldownMaxEntries)
+	}
+}
+
+// 冷却秒数钳 [60,604800]（D 单 P2）：极大值不再乘 time.Second
+// 溢出 Duration 变负。
+func TestClampOnDemandCooldownSec(t *testing.T) {
+	cases := []struct{ in, want int }{
+		{-3600, 60}, {0, 60}, {59, 60}, {60, 60}, {3600, 3600},
+		{604800, 604800}, {604801, 604800}, {9999999999, 604800},
+	}
+	for _, c := range cases {
+		if got := clampOnDemandCooldownSec(c.in); got != c.want {
+			t.Errorf("clamp(%d)=%d want %d", c.in, got, c.want)
+		}
+		if d := time.Duration(clampOnDemandCooldownSec(c.in)) * time.Second; d <= 0 {
+			t.Errorf("clamp(%d) 转 Duration 应为正，got %v", c.in, d)
+		}
+	}
+}

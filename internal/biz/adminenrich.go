@@ -70,7 +70,7 @@ var tuningSpecs = []tuningSpec{
 	{"enrich_on_demand_priority", "ENRICH_ON_DEMAND_PRIORITY", "90", "int", i64p(0), false,
 		"按需补触发时条目 enrich_priority 提升到的下限（默认 90，高于管理员手动 50；只升不降）"},
 	{"enrich_on_demand_cooldown_sec", "ENRICH_ON_DEMAND_COOLDOWN_SEC", "3600", "int", i64p(60), false,
-		"按需补同条目触发冷却（秒，默认 3600）：冷却窗内重复刷到不重复触发"},
+		"按需补同条目触发冷却（秒，默认 3600，钳 [60,604800]）：冷却窗内重复刷到不重复触发"},
 	{"enrich_prescrape_hot_only", "ENRICH_PRESCRAPE_HOT_ONLY", "0", "flag1", nil, false,
 		"预刮削只保热门开关：1=开（认领只取热门条目，冷门等刷到按需补），0=关（默认，全部 pending 照常认领；积压大时再开）"},
 	{"enrich_prescrape_hot_days", "ENRICH_PRESCRAPE_HOT_DAYS", "30", "int", i64p(1), false,
