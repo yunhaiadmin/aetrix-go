@@ -438,6 +438,9 @@ func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.code)
 // httpFetchRange 对应 _http_fetch_range：206 用 body；200 无视 Range
 // 时按偏移自切（长度须够）；>=400 抛 httpStatusError；2xx 且
 // Content-Type text/html 抛 loginPageError。
+// 读取有界：206 最多读 want=end-start+1 字节（远端无视 Range 回
+// 整文件时不整包进内存）；200 先丢弃 start 字节偏移、再限量读
+// want 字节，长度不够回 nil（旧语义：须够 end+1 才切）。
 func (c Config) httpFetchRange(ctx context.Context, rawurl string, headers map[string]string, start, end int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawurl, nil)
 	if err != nil {
@@ -462,17 +465,38 @@ func (c Config) httpFetchRange(ctx context.Context, rawurl string, headers map[s
 			return nil, &loginPageError{url: rawurl}
 		}
 	}
-	body, err := io.ReadAll(resp.Body)
+	want := end - start + 1
+	if want <= 0 {
+		return nil, nil
+	}
+	if resp.StatusCode == 206 {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, want))
+		if err != nil {
+			return nil, err
+		}
+		return body, nil
+	}
+	// 200（无视 Range）：丢弃偏移段（不进内存），再限量读 want。
+	if start > 0 {
+		discarded, err := io.CopyN(io.Discard, resp.Body, start)
+		if discarded < start {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return nil, err
+			}
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, want))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == 206 {
-		return body, nil
+	if int64(len(body)) < want {
+		return nil, nil
 	}
-	if int64(len(body)) >= end+1 {
-		return body[start : end+1], nil
-	}
-	return nil, nil
+	return body, nil
 }
 
 // localFetchRange 对应 _local_fetch_range：定长读，长度不符返回 nil。

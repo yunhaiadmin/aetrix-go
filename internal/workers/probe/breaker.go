@@ -89,6 +89,27 @@ func (b *MountBreaker) RecordTimeout(key string) bool {
 	return false
 }
 
+// RecordRateLimit 记一次远端限流（HTTP 429）：该挂载立即进入
+// 冷却（复用熔断的冷却参数：时长取当前 cooldown、每次翻倍封顶
+// maxCool），冷却期内认领排除该挂载，不再连环打限流端点。
+// 与超时熔断不同，429 是端点明示限流，不等连续失败达阈值；
+// 也不清零/累加超时失败计数（快照的 consecutive_timeouts 口径
+// 不变）。已在冷却中时不延长、不重复计 trips（同 RecordTimeout
+// 口径）。返回本次是否触发冷却打开。
+func (b *MountBreaker) RecordRateLimit(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := float64(time.Now().UnixNano()) / 1e9
+	st := b.get(key)
+	if now < st.openUntil {
+		return false
+	}
+	st.openUntil = now + st.cooldown
+	st.trips++
+	st.cooldown = min(b.maxCool, st.cooldown*2)
+	return true
+}
+
 // RecordOK 记一次端点有回应：清零连续失败并复位冷却时长。
 func (b *MountBreaker) RecordOK(key string) {
 	b.mu.Lock()

@@ -191,6 +191,7 @@ func (r *Runner) processItem(ctx context.Context, id int64, key string) string {
 		case "quota":
 			return r.finishLong(ctx, id, "解析探测地址：远端配额耗尽", "quota")
 		case "ratelimit":
+			r.breaker.RecordRateLimit(key)
 			return r.finishLong(ctx, id, "解析探测地址：远端限流（HTTP 429）", "ratelimit")
 		case "server":
 			return r.finishLong(ctx, id, "解析探测地址：远端服务异常", "server")
@@ -231,7 +232,7 @@ func (r *Runner) processItem(ctx context.Context, id int64, key string) string {
 		r.breaker.RecordOK(key)
 		return r.finish(ctx, id, "quota_retry", "远端配额耗尽（HTTP 403）", nil, "")
 	case errKind == "ratelimit" || httpCode == 429:
-		r.breaker.RecordOK(key)
+		r.breaker.RecordRateLimit(key)
 		return r.finishLong(ctx, id, "远端限流（HTTP 429），约24h后重试", "ratelimit")
 	case errKind == "server_error" || IsTransientHTTP(httpCode):
 		r.breaker.RecordOK(key)
