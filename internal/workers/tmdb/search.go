@@ -378,15 +378,30 @@ func (c *Client) FindByImdb(ctx context.Context, imdbID, lang string) (map[strin
 		}
 		return nil, nil
 	}
-	data, err := c.get(ctx, "/find/"+iid, map[string]string{
-		"external_source": "imdb_id",
-		"language":        effLang,
+	v, err, _ := fetchSF.Do(l1Key, func() (any, error) {
+		if v, ok := c.cacheGet(l1Key); ok {
+			if m, ok := v.(map[string]any); ok {
+				return m, nil
+			}
+			return nil, nil
+		}
+		data, err := c.get(ctx, "/find/"+iid, map[string]string{
+			"external_source": "imdb_id",
+			"language":        effLang,
+		})
+		if err != nil {
+			return nil, err
+		}
+		c.cachePut(l1Key, data)
+		return data, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	c.cachePut(l1Key, data)
-	return data, nil
+	if m, ok := v.(map[string]any); ok {
+		return m, nil
+	}
+	return nil, nil
 }
 
 // BatchSearchQuery 批量搜索的一项（元组第 4 位 Lang 可空）。

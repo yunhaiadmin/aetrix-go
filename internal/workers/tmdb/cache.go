@@ -10,10 +10,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
+	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 )
 
 // diskCache 是 tmdb_cache.py 的 Go 移植：信封与 Python 共读
@@ -29,13 +31,10 @@ type diskCache struct {
 	warned            bool
 	writtenSincePrune int64
 	lastPrune         time.Time
-
-	flightMu sync.Mutex
-	flight   map[string]chan struct{}
 }
 
 func newDiskCache(cfg *config.Config) *diskCache {
-	return &diskCache{cfg: cfg, flight: map[string]chan struct{}{}}
+	return &diskCache{cfg: cfg}
 }
 
 func (d *diskCache) enabled() bool {
@@ -135,7 +134,7 @@ func (d *diskCache) bumpEntryHits(path string, env *envelope) {
 	if err != nil {
 		return
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	tmp := cacheTmpPath(path)
 	if err := os.WriteFile(tmp, blob, 0o644); err != nil {
 		return
 	}
@@ -190,7 +189,7 @@ func (d *diskCache) save(path string, payload any, raw any) bool {
 	if err != nil {
 		return false
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	tmp := cacheTmpPath(path)
 	if err := os.WriteFile(tmp, blob, 0o644); err != nil {
 		_ = os.Remove(tmp)
 		return false
@@ -274,25 +273,22 @@ func (d *diskCache) SaveDetailsNegative(endpoint, tmdbID, lang string) bool {
 	return d.save(d.keyPath(endpoint, tmdbID, 0, lang), map[string]any{"_negative": true}, nil)
 }
 
-// singleFlight 复刻 tmdb_cache.single_flight：同 key 的并发调用只
-// 放一个去发请求，其余等它填好缓存后二次检查。返回解锁函数。
-func (d *diskCache) singleFlight(key string) func() {
-	d.flightMu.Lock()
-	ch, ok := d.flight[key]
-	if !ok {
-		ch = make(chan struct{})
-		d.flight[key] = ch
-		d.flightMu.Unlock()
-		return func() {
-			d.flightMu.Lock()
-			delete(d.flight, key)
-			d.flightMu.Unlock()
-			close(ch)
-		}
-	}
-	d.flightMu.Unlock()
-	<-ch
-	return func() {}
+// fetchSF 是全进程共享的 TMDB 回源单飞组（包级，不按 Client
+// 实例隔离）：同键并发只发一次请求，等待者共享同一结果与同一
+// 错误。旧 diskCache.singleFlight 只让等待者等 leader 填好缓存
+// 后二次检查——leader 失败（未填缓存）时等待者群发重试，且每
+// 个 Client 一份 flight 表、跨实例不合并；两点一并根治。
+// 键须带端点前缀（details|/season_episodes|/…）防跨端点串味，
+// 且须含生效语言等影响载荷的维度（跨实例共享结果的前提）。
+var fetchSF singleflight.Group
+
+// cacheTmpSeq 给磁盘缓存写临时文件编号：tmp 名只有 pid 时，
+// 同进程并发写同一键（单飞等待者齐写 episode_groups 缓存、
+// 命中计数写回与保存相撞）会共用同一 tmp 文件互相截断。
+var cacheTmpSeq atomic.Uint64
+
+func cacheTmpPath(path string) string {
+	return fmt.Sprintf("%s.%d.%d.tmp", path, os.Getpid(), cacheTmpSeq.Add(1))
 }
 
 // prune 复刻 tmdb_cache.prune：删过期（mtime 超三 TTL 最大值）＋
