@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/text/cases"
 
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 )
@@ -619,9 +620,11 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		variants := s.searchVariants(search)
 		var ors []string
 		for _, v := range variants {
-			like := "%" + v + "%"
+			// 用户词按字面量匹配：%/_ 转义（dbx.EscapeLike
+			// 统一口径，搜索三面同），不然搜 "%" 命中全表。
+			like := dbx.LikeContains(v)
 			for _, col := range []string{"name", "original_title", "sort_name", "aliases", "pinyin_full", "pinyin_initials", "pinyin_initials_variants"} {
-				ors = append(ors, "i."+col+" ILIKE "+b.ph(like))
+				ors = append(ors, "i."+col+" ILIKE "+b.ph(like)+` ESCAPE '\'`)
 			}
 		}
 		if len(ors) > 0 {
@@ -1287,7 +1290,7 @@ var externalProviderKeys = map[string]bool{
 // 客户端给的 %/_ 不当通配符。别名固定 i.（series 子查询靠
 // ReplaceAll("i.","s.") 同步，参数里的 pid 不进 SQL 文本）。
 func externalIDCond(b *argBuilder, prov, pid string) string {
-	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(pid)
+	esc := dbx.EscapeLike(pid)
 	p1 := b.ph(`%"` + prov + `": "` + esc + `"%`)
 	p2 := b.ph(`%"` + prov + `":"` + esc + `"%`)
 	return `(i.external_ids LIKE ` + p1 + ` ESCAPE '\' OR i.external_ids LIKE ` + p2 + ` ESCAPE '\')`
@@ -1301,9 +1304,12 @@ func (s *Server) coarseOrderSQL(term string, b *argBuilder) string {
 	}
 	var exact, prefix []string
 	for _, v := range variants {
+		// 精确/前缀档同样按字面量：词里的 %/_ 转义，前缀档
+		// 末尾的 % 才是有意通配。
+		esc := dbx.EscapeLike(v)
 		for _, col := range []string{"name", "original_title", "sort_name"} {
-			exact = append(exact, "i."+col+" ILIKE "+b.ph(v))
-			prefix = append(prefix, "i."+col+" ILIKE "+b.ph(v+"%"))
+			exact = append(exact, "i."+col+" ILIKE "+b.ph(esc)+` ESCAPE '\'`)
+			prefix = append(prefix, "i."+col+" ILIKE "+b.ph(esc+"%")+` ESCAPE '\'`)
 		}
 	}
 	return "CASE WHEN (" + strings.Join(exact, " OR ") + ") THEN 0 WHEN (" +

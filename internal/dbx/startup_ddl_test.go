@@ -802,3 +802,109 @@ func TestWithStartupDDLLockConnAvoidsPoolStarvation(t *testing.T) {
 		t.Fatal("全部返回后锁未释放")
 	}
 }
+
+// pollStartupDDLLock 骨架：false 歇一间隔再试、true 即返回；
+// try 出错原样返回；等待中 ctx 取消返回 ctx.Err() 且不再试。
+func TestPollStartupDDLLock(t *testing.T) {
+	attempts := 0
+	start := time.Now()
+	err := pollStartupDDLLock(context.Background(), 20*time.Millisecond,
+		func(context.Context) (bool, error) {
+			attempts++
+			return attempts >= 3, nil
+		})
+	if err != nil || attempts != 3 {
+		t.Fatalf("轮询取锁 attempts=%d err=%v, want 3/nil", attempts, err)
+	}
+	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
+		t.Fatalf("两次落空应至少歇两个间隔，elapsed=%v", elapsed)
+	}
+
+	sentinel := errors.New("try boom")
+	if err := pollStartupDDLLock(context.Background(), time.Millisecond,
+		func(context.Context) (bool, error) { return false, sentinel }); !errors.Is(err, sentinel) {
+		t.Fatalf("try 错误应原样返回，got %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts = 0
+	err = pollStartupDDLLock(ctx, 10*time.Millisecond,
+		func(context.Context) (bool, error) {
+			attempts++
+			cancel()
+			return false, nil
+		})
+	if !errors.Is(err, context.Canceled) || attempts != 1 {
+		t.Fatalf("ctx 取消应停轮询：attempts=%d err=%v", attempts, err)
+	}
+}
+
+// CIC 自死锁回归：持锁方先占锁、等待方开始等锁、持锁方再跑
+// CREATE INDEX CONCURRENTLY。旧阻塞取锁下等待方全程挂旧快照，
+// CIC 等旧快照、等待方等锁，互等成环、死锁检测打掉一侧
+// （旧代码本地复现：等待方吃 40P01）；try-lock 轮询下
+// 等待方尝试间释放快照，CIC 正常完成、随后等待方接棒。
+func TestStartupDDLLockWaiterDoesNotBlockHolderCIC(t *testing.T) {
+	pool := realDDLPool(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `
+		DROP TABLE IF EXISTS ddl_cic_t;
+		CREATE TABLE ddl_cic_t (id int);
+		INSERT INTO ddl_cic_t SELECT generate_series(1, 1000)`); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DROP TABLE IF EXISTS ddl_cic_t`) })
+
+	acquired := make(chan struct{})
+	goCIC := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- WithStartupDDLLockConn(ctx, pool,
+			func(ctx context.Context, conn *pgxpool.Conn) error {
+				close(acquired)
+				<-goCIC
+				_, err := conn.Exec(ctx,
+					`CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_ddl_cic_t ON ddl_cic_t (id)`)
+				return err
+			})
+	}()
+	<-acquired
+
+	var waiterEntered atomic.Int32
+	waiterDone := make(chan error, 1)
+	go func() {
+		waiterDone <- WithStartupDDLLock(ctx, pool, func(context.Context) error {
+			waiterEntered.Store(1)
+			return nil
+		})
+	}()
+	// 等等待方至少轮询数轮（默认间隔 200ms），确认它在等锁
+	// 且尝试间不挂快照，再放行持锁方跑 CIC。
+	time.Sleep(600 * time.Millisecond)
+	if waiterEntered.Load() != 0 {
+		t.Fatal("持锁期间等待方不应进入临界区")
+	}
+	close(goCIC)
+	select {
+	case err := <-holderDone:
+		if err != nil {
+			t.Fatalf("持锁方 CIC 应完成：%v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("持锁方 CIC 15s 未完成（疑似等待方旧快照自死锁）")
+	}
+	select {
+	case err := <-waiterDone:
+		if err != nil {
+			t.Fatalf("等待方接棒应成功：%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("解锁后等待方未接棒")
+	}
+	if waiterEntered.Load() != 1 {
+		t.Fatal("等待方应已进入临界区")
+	}
+	if !startupDDLFree(t, pool) {
+		t.Fatal("全部返回后锁未释放")
+	}
+}

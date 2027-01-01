@@ -378,10 +378,14 @@ func (s *Server) deferredDDLEnsures() []startupEnsure {
 		// 幂等建回）；biz 这侧顺带建的 btree 索引是纯加速的
 		// CONCURRENTLY 索引，与列一起挪到 listen 之后。
 		{"tvdb_id_column_and_index", s.ensureTvdbIDColumn},
-		// 多音字变体 trigram 索引＋存量回填（分批有界、advisory
-		// lock 单跑；回填清 NULL 前变体搜索只命中新写行）。
-		{"pinyin_variants_index", s.ensurePinyinVariantsIndex},
+		// 多音字变体存量回填＋trigram 索引（分批有界、advisory
+		// lock 单跑；回填清 NULL 前变体搜索只命中新写行）。先
+		// 回填后建索引：索引一次建在终值上，避免回填逐批 UPDATE
+		// 往 gin 索引里塞条目＋留死元组、建完还要再清理；索引
+		// 已存在时 ensure 是目录预检空转，顺序无代价。单项失败
+		// 不挡后续项（回填失败索引照建，下次启动续填）。
 		{"pinyin_variants_backfill", s.backfillPinyinVariants},
+		{"pinyin_variants_index", s.ensurePinyinVariantsIndex},
 		{"people_indexes", s.ensurePeopleIndexes},
 		// /Items/Counts 物化聚合表＋语句级触发器（哈希门未变时只做
 		// 系统目录核实，完全跳过 DROP/CREATE TRIGGER）。
