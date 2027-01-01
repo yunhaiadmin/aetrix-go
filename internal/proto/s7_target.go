@@ -936,21 +936,73 @@ func (s *Server) resolvePlayTarget(ctx context.Context, filePath string, anchorM
 	key := resolveCacheKey{mountID: m.ID, mountType: m.MountType,
 		fingerprint: provider.configFingerprint(), rel: rel}
 	if stored := s.s7ResolveCache().get(key); stored != nil {
-		return s.reattachCachedTarget(ctx, provider, *stored, rel), nil
+		return copyPlayTargetHeaders(s.reattachCachedTarget(ctx, provider, *stored, rel)), nil
 	}
-	target, err := s.providerResolveFinal(ctx, provider, rel)
+	return s.resolveColdCoalesced(ctx, key, provider, rel,
+		func(ctx context.Context) (playTarget, error) {
+			return s.providerResolveFinal(ctx, provider, rel)
+		})
+}
+
+// copyPlayTargetHeaders 深拷贝 Headers：合并/缓存共享的结果交付
+// 前逐调用方拷贝，任一调用方改 Headers（加 Range/UA 等）不串扰
+// 同键等待者与缓存行。
+func copyPlayTargetHeaders(t playTarget) playTarget {
+	if t.Headers != nil {
+		headers := make(map[string]string, len(t.Headers))
+		for k, v := range t.Headers {
+			headers[k] = v
+		}
+		t.Headers = headers
+	}
+	return t
+}
+
+// resolveColdTimeout 是冷解析合并执行者的总上限：与
+// mountHTTPClient 的 120 秒对齐，防 rclone CLI 等无自带超时的
+// 路径在执行者断开（WithoutCancel 剥离取消）后无限挂住同键
+// 等待者与后续同键请求。
+const resolveColdTimeout = 120 * time.Second
+
+// resolveColdCoalesced 是 resolvePlayTarget 冷缓存的 singleflight
+// 合并：同键（挂载+类型+配置指纹+rel）并发只跑一次 resolve，
+// 其余等待同一结果/同一错误；错误不进缓存，下一请求重新解析。
+// 执行者 ctx 剥离取消（首个请求方断开不连累等待者）并带总
+// 超时上限。resolve 为注入缝，生产传 providerResolveFinal。
+func (s *Server) resolveColdCoalesced(ctx context.Context, key resolveCacheKey,
+	provider mountProvider, rel string,
+	resolve func(ctx context.Context) (playTarget, error)) (playTarget, error) {
+	sfKey := fmt.Sprintf("%d\x1f%s\x1f%s\x1f%s",
+		key.mountID, key.mountType, key.fingerprint, key.rel)
+	v, err, _ := s.resolveSF.Do(sfKey, func() (any, error) {
+		// 双重检查：排队等合并期间上一轮可能已把结果写进缓存。
+		if stored := s.s7ResolveCache().get(key); stored != nil {
+			return s.reattachCachedTarget(context.WithoutCancel(ctx), provider, *stored, rel), nil
+		}
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resolveColdTimeout)
+		defer cancel()
+		target, err := resolve(runCtx)
+		if err != nil {
+			return playTarget{}, err
+		}
+		if target.Kind == "url" {
+			validated, verr := validateRemoteURL(target.Value)
+			if verr != nil {
+				return playTarget{}, verr
+			}
+			target.Value = validated
+			s.s7ResolveCache().put(key, s.storedPlayTarget(runCtx, provider, target, rel))
+		}
+		return target, nil
+	})
 	if err != nil {
 		return playTarget{}, err
 	}
-	if target.Kind == "url" {
-		validated, verr := validateRemoteURL(target.Value)
-		if verr != nil {
-			return playTarget{}, verr
-		}
-		target.Value = validated
-		s.s7ResolveCache().put(key, s.storedPlayTarget(ctx, provider, target, rel))
+	target, ok := v.(playTarget)
+	if !ok {
+		return playTarget{}, &mountError{Msg: "播放目标解析内部错误"}
 	}
-	return target, nil
+	return copyPlayTargetHeaders(target), nil
 }
 
 // providerResolveFinal 对齐 MountProvider.resolve_final：.strm 走

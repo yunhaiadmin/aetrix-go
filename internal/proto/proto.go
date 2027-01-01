@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/readapi"
+	"github.com/yunhaiadmin/aetrix-go/internal/singleflight"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/drivechanges"
 	wtmdb "github.com/yunhaiadmin/aetrix-go/internal/workers/tmdb"
@@ -116,6 +118,19 @@ type Server struct {
 	// s7 是 S7 流面的进程级状态（中继进程内实例/解析缓存/事件
 	// 队列/流量计量），initS7Fields 填充。
 	s7 *s7Fields
+
+	// 播放面请求合并（singleflight.Group 零值可用，不依赖
+	// initS5/S7Fields 装配，极简测试 Server 亦可直接用）：
+	// resolveSF 合并 resolvePlayTarget 冷缓存同键解析；
+	// existsSF 合并 driveFileExistsSync 同键存在性探测；
+	// quotaSF 合并 probeUserCopyQuotaDecision 同用户同 fid 额度
+	// 探针。quotaErrCache 是额度探针 error 判定的进程内短负
+	// 缓存（key=userID:fid，值=到期时刻，quotaErrMu 保护）。
+	resolveSF     singleflight.Group
+	existsSF      singleflight.Group
+	quotaSF       singleflight.Group
+	quotaErrMu    sync.Mutex
+	quotaErrCache map[string]time.Time
 }
 
 // New 构建 proto 服务。pool 由调用方按 DATABASE_URL 建好。
