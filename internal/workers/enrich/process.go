@@ -20,6 +20,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/safego"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/dedupcache"
 )
 
 // mountIDOf 从 file_path 解析 mount://<id>/ 的挂载 id（无则 0）。
@@ -46,7 +47,9 @@ func (e *Env) ProcessItem(ctx context.Context, snap *Item, queue string) string 
 	if tc != nil {
 		f = e.FetchPost(ctx, snap, f, tc, nil)
 	}
-	return e.disposeFetched(ctx, snap, f, queue)
+	outcome := e.disposeFetched(ctx, snap, f, queue)
+	e.bumpDedupVersions(ctx, []*Item{snap}, []string{outcome})
+	return outcome
 }
 
 // disposeFetched 对已算完的 fetched 做失败处置或写库（批/单共用）。
@@ -372,7 +375,42 @@ func (e *Env) ProcessBatch(ctx context.Context, batch []*Item, queue string) []s
 		e.processSegment(ctx, seg, queue, ioWorkers, index, outcomes)
 	}
 	e.NoteEnrichBatchFeed(ctx, batch, outcomes)
+	e.bumpDedupVersions(ctx, batch, outcomes)
 	return outcomes
+}
+
+// processedLibs 本批确有处置结果（非空、非 skip）的条目所属库
+// （去重、首现序）。skip=认领失效未写库；空=未处理到；
+// done/retry/failed 都已写库（身份/排序字段可能已变）。
+func processedLibs(batch []*Item, outcomes []string) []int64 {
+	seen := map[int64]bool{}
+	var libs []int64
+	for i, it := range batch {
+		if i >= len(outcomes) || outcomes[i] == "" || outcomes[i] == "skip" {
+			continue
+		}
+		lib := it.Int("library_id")
+		if lib != 0 && !seen[lib] {
+			seen[lib] = true
+			libs = append(libs, lib)
+		}
+	}
+	return libs
+}
+
+// bumpDedupVersions 刮削批后 bump 列表去重缓存版本（30 秒
+// 进程内防抖，Python force=False 口径）：身份绑定改变货架
+// 可见性、fill 改名/评分影响排序，不 bump 则新绑定条目要等
+// TTL+SWR 才出现在列表。空批/全 skip 不 bump。失败只记日志
+// ——缓存失效是优化面，不许拖垮刮削主链路（TTL 兜底仍在）。
+func (e *Env) bumpDedupVersions(ctx context.Context, batch []*Item, outcomes []string) {
+	libs := processedLibs(batch, outcomes)
+	if len(libs) == 0 || e.Pool == nil {
+		return
+	}
+	if _, err := dedupcache.BumpDebounced(ctx, e.Pool, libs, time.Now()); err != nil {
+		e.Log.Warn("enrich 批后 bump 列表缓存版本失败（TTL 兜底）", "libs", libs, "err", err)
+	}
 }
 
 func (e *Env) processSegment(ctx context.Context, seg []*Item, queue string,

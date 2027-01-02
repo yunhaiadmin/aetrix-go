@@ -38,7 +38,9 @@ func TestFinishScanTargetedRunStatsNotMerged(t *testing.T) {
 	}
 	defer pool.Close()
 	stmts := []string{
-		`DROP TABLE IF EXISTS emby_scan_runs, emby_items, emby_libraries`,
+		`DROP TABLE IF EXISTS emby_scan_runs, emby_items, emby_libraries, system_configs`,
+		// finishScan 同事务 bump 列表缓存版本键，需要 system_configs。
+		`CREATE TABLE system_configs (key text PRIMARY KEY, value text, description text)`,
 		`CREATE TABLE emby_libraries (id bigint PRIMARY KEY, is_scanning boolean,
 			last_scan_at timestamptz, scan_started_at timestamptz,
 			scan_status text, scan_stats text, scan_error text, item_count int)`,
