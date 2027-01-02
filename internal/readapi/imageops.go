@@ -373,7 +373,7 @@ func (s *Server) generateThumb(path, target string, width, height *int, format s
 	scaled := scaleToFit(img, boxW, boxH)
 	var buf bytes.Buffer
 	if format == "webp" {
-		if err := webp.Encode(&buf, scaled, webp.Options{Quality: 80, Method: 4}); err != nil {
+		if err := webp.Encode(&buf, scaled, webp.Options{Quality: 80, Method: 1}); err != nil {
 			return err
 		}
 	} else {
@@ -436,7 +436,7 @@ func (s *Server) shrinkImageBytes(data []byte, maxWidth *int, format string) ([]
 	scaled := scaleToFit(img, *maxWidth, 10000000)
 	var buf bytes.Buffer
 	if format == "webp" {
-		if err := webp.Encode(&buf, scaled, webp.Options{Quality: 80, Method: 4}); err != nil {
+		if err := webp.Encode(&buf, scaled, webp.Options{Quality: 80, Method: 1}); err != nil {
 			return nil, false
 		}
 	} else {
