@@ -29,7 +29,7 @@ const thumbQuality = 82
 // 每档钳 1..maxDim、去重保序；全非法时回落 [320]。
 func thumbWidths(raw string, maxDim int) []int {
 	if strings.TrimSpace(raw) == "" {
-		raw = "160,320,600,640,1280"
+		raw = "160,240,320,400,600,640,1280"
 	}
 	var out []int
 	for _, part := range strings.Split(raw, ",") {

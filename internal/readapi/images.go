@@ -45,7 +45,7 @@ type imgResp struct {
 //     只进浏览器私有缓存，绝不进共享缓存（URL 里可能带 api_key 凭据，
 //     私有库海报不能被 CDN 串给别人）。
 const (
-	imgCacheControlPublic  = "public, max-age=86400"
+	imgCacheControlPublic  = "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400"
 	imgCacheControlPrivate = "private, max-age=86400"
 )
 

@@ -224,7 +224,7 @@ function toPoster(item: EmbyItem) {
     /* 电影卡元信息补时长（补遗13）；剧集行不带时长 */
     duration: item.Type === 'Movie' ? formatCompactRuntime(ticksToSeconds(item.RunTimeTicks)) : '',
     isNew: isAddedToday(item.DateCreated),
-    image: posterUrl(item, 520),
+    image: posterUrl(item, 400),
     blurHash: posterBlurHashOf(item),
   }
 }
@@ -438,7 +438,7 @@ function applySections(res: { sections: HomeSection[] } | undefined) {
                 ? formatCompactRuntime(ticksToSeconds(it.duration_ticks))
                 : '',
             isNew: isAddedToday(it.date_added),
-            image: it.poster_url ? imageAuthUrl(it.poster_url, 520) : '',
+            image: it.poster_url ? imageAuthUrl(it.poster_url, 400) : '',
             blurHash: it.poster_blur_hash ?? null,
           }
         }).filter((it) => it.id),

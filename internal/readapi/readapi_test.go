@@ -3,7 +3,10 @@ package readapi
 import (
 	"bytes"
 	"context"
+	"image"
 	"image/jpeg"
+
+	_ "golang.org/x/image/webp"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,7 +83,7 @@ func intptr2(v int) *int { return &v }
 
 func TestSnapWidth(t *testing.T) {
 	s := testServer(t)
-	cases := map[int]int{100: 160, 320: 320, 500: 600, 641: 1280, 2000: 1280}
+	cases := map[int]int{100: 160, 200: 240, 320: 320, 387: 400, 400: 400, 500: 600, 641: 1280, 2000: 1280}
 	for in, want := range cases {
 		got := s.snapWidth(&in)
 		if got == nil || *got != want {
@@ -374,10 +377,9 @@ func TestServeSizedLibraryCoverServesVariant(t *testing.T) {
 	}
 }
 
-// webp 请求也下发 jpg 变体：nativewebp.Encode 只出 VP8L 无损 webp，
-// 无质量参数可调，600 宽照片变体实测 206,944B，并不比原图小
-// （jpg q82 同档约 40KB）。
-func TestServeSizedLibraryCoverWebpRequestServesJpegVariant(t *testing.T) {
+// webp 请求下发有损 webp 变体（q80，2027-01-02 图片慢优化：
+// 320 宽实测比 jpg q82 小约 19%）。
+func TestServeSizedLibraryCoverWebpRequestServesWebpVariant(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("EMBY_IMAGE_DIR", dir)
 	s := testServer(t)
@@ -387,14 +389,14 @@ func TestServeSizedLibraryCoverWebpRequestServesJpegVariant(t *testing.T) {
 		t.Fatalf("serveSized: %v", herr)
 	}
 	if resp.filePath != "" {
-		t.Fatalf("filePath = %q, want 空（webp 请求也应走 jpg 变体）", resp.filePath)
+		t.Fatalf("filePath = %q, want 空（webp 请求应走 webp 变体）", resp.filePath)
 	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(resp.body))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(resp.body))
 	if err != nil {
 		t.Fatalf("decode variant: %v", err)
 	}
-	if cfg.Width != 600 || resp.contentType != "image/jpeg" {
-		t.Errorf("variant width = %d contentType = %q, want 600 + image/jpeg", cfg.Width, resp.contentType)
+	if cfg.Width != 600 || format != "webp" || resp.contentType != "image/webp" {
+		t.Errorf("variant width = %d format = %q contentType = %q, want 600 + webp", cfg.Width, format, resp.contentType)
 	}
 }
 

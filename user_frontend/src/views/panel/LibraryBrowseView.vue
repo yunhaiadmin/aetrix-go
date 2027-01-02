@@ -718,7 +718,7 @@ function retryCategories() {
             :rating="item.CommunityRating ?? null"
             :duration="durationOf(item)"
             :image="posterUrl(item, 240)"
-            :image-srcset="posterUrl(item, 320) ? `${posterUrl(item, 320)} 320w, ${posterUrl(item, 600)} 600w` : ''"
+            :image-srcset="posterUrl(item, 320) ? `${posterUrl(item, 240)} 240w, ${posterUrl(item, 320)} 320w, ${posterUrl(item, 400)} 400w` : ''"
             image-sizes="(max-width: 767px) 33vw, 228px"
             :blur-hash="posterBlurHashOf(item)"
             :to="`/media/${item.Id}`"

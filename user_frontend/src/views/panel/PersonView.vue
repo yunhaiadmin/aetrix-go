@@ -94,7 +94,7 @@ function errText(err: unknown): string {
 function posterSrc(w: PortalPersonWork): string {
   if (brokenPosters.value.has(w.id)) return ''
   const url = w.poster_url
-  return typeof url === 'string' && url.trim() !== '' ? imageAuthUrl(url, 456) : ''
+  return typeof url === 'string' && url.trim() !== '' ? imageAuthUrl(url, 400) : ''
 }
 
 function onPosterError(id: string) {

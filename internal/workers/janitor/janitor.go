@@ -51,7 +51,7 @@ type Config struct {
 	ImageGraceSeconds   int     // EMBY_IMAGE_GRACE_SECONDS，默认 3600，下限 0
 	ImageCacheMB        int     // EMBY_IMAGE_CACHE_MB，默认 2048，下限 0
 	ImageRefTTLSeconds  int     // EMBY_IMAGE_REF_CACHE_TTL_SECONDS，默认 21600，下限 0
-	ThumbWidths         []int   // EMBY_THUMB_WIDTHS，默认 160,320,600,640,1280
+	ThumbWidths         []int   // EMBY_THUMB_WIDTHS，默认 160,240,320,400,600,640,1280
 	TmdbCacheDir        string  // EMBY_TMDB_CACHE_DIR / EMBY_CACHE_DIR 派生
 	TmdbCacheEnabled    bool    // EMBY_TMDB_CACHE，默认开
 	TmdbCacheMB         int     // EMBY_TMDB_CACHE_MB，默认 256，下限 0
@@ -66,7 +66,7 @@ type Config struct {
 func thumbWidths(cfg *config.Config) []int {
 	raw := strings.TrimSpace(cfg.Get("EMBY_THUMB_WIDTHS", ""))
 	if raw == "" {
-		raw = "160,320,600,640,1280"
+		raw = "160,240,320,400,600,640,1280"
 	}
 	var out []int
 	seen := map[int]bool{}
