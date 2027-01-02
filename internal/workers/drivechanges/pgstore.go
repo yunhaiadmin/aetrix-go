@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yunhaiadmin/aetrix-go/internal/driveauth"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/dedupcache"
 )
 
 // DrivePrefix 是一条 (库, 盘, Drive 内子目录前缀) 映射，对应
@@ -145,13 +146,45 @@ func (s *PgStore) VisibleItems(ctx context.Context, fileIDs []string, libIDs []i
 
 // MarkItemsDeleted 把给定条目标 deleted_at（单条 UPDATE 与 Python
 // 逐行赋值 + 一次 commit 的终态等价；返回实际标记行数）。
+// 同事务 bump 受影响库的列表去重缓存版本：软删条目立即从
+// 缓存列表失效，不等 TTL+SWR（后续定向扫描 finish 也会 bump，
+// 但扫描入队/执行有延迟，软删当下就该失效）。
 func (s *PgStore) MarkItemsDeleted(ctx context.Context, ids []int64, now time.Time) (int, error) {
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE emby_items SET deleted_at = $1 WHERE id = ANY($2)`, now, ids)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return int(tag.RowsAffected()), nil
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx,
+		`UPDATE emby_items SET deleted_at = $1 WHERE id = ANY($2)
+		 RETURNING COALESCE(library_id, 0)`, now, ids)
+	if err != nil {
+		return 0, err
+	}
+	var libs []int64
+	marked := 0
+	for rows.Next() {
+		var libID int64
+		if err := rows.Scan(&libID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		marked++
+		libs = append(libs, libID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if marked > 0 {
+		if _, err := dedupcache.BumpTx(ctx, tx, libs, now); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return marked, nil
 }
 
 // ---- 库来源行解析（mount_sources.read_source_rows 的口径） ----

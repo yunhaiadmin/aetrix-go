@@ -3619,6 +3619,20 @@ func (s *Server) hAdminDeleteItem(w http.ResponseWriter, r *http.Request, params
 		s.acctSecDetail(w, err)
 		return
 	}
+	// 列表去重缓存版本 bump（同事务）：删掉的条目立即从
+	// 缓存列表失效，不等 TTL+SWR。
+	{
+		seenLib := map[int64]bool{}
+		for _, it := range lites {
+			if it.LibraryID != 0 && !seenLib[it.LibraryID] {
+				seenLib[it.LibraryID] = true
+				if err := s.bumpLibVersionTx(ctx, tx, it.LibraryID); err != nil {
+					s.acctSecDetail(w, err)
+					return
+				}
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.acctSecDetail(w, err)
 		return

@@ -5,7 +5,8 @@ package scan
 // 结构：占位守卫（进程内）→ begin（状态+流水，撞单运行索引 →
 // ScanInProgress）→ 来源迭代（每源：枚举 → prepareBatch → emitBatch）
 // → 缺失清理 → 对账时钟 → finish（状态/流水/条目数）。
-// 通知钩子（新片播报/封面入队/缓存失效等）不在本批范围，见规格偏差。
+// 列表缓存失效在终态同事务 bump（finishScan/endScan，见
+// dedupcache）；新片播报/封面入队等通知钩子不在本批范围。
 
 import (
 	"context"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/yunhaiadmin/aetrix-go/internal/envx"
 	"github.com/yunhaiadmin/aetrix-go/internal/safego"
+	"github.com/yunhaiadmin/aetrix-go/internal/workers/dedupcache"
 	"github.com/yunhaiadmin/aetrix-go/internal/workers/probe"
 )
 
@@ -864,6 +866,13 @@ func (s *Scanner) finishScan(ctx context.Context, lib *Library, snap *Snapshot, 
 		}
 		_ = s.Store.PruneScanRuns(ctx, tx, lib.ID, s.Cfg.RunKeep)
 	}
+	// 列表去重缓存版本 bump（与状态/流水同事务原子）：本轮
+	// 入库/清理/定向写入的条目立即失效旧列表，不等 TTL+SWR。
+	// 虚拟库/dynamic 库也走 finishScan——bump 无害（版本串
+	// 变化只触发重算），口径统一不分叉。
+	if _, err := dedupcache.BumpTx(ctx, tx, []int64{lib.ID}, time.Now()); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -890,6 +899,10 @@ func (s *Scanner) endScan(ctx context.Context, libID int64, runID *int64, starte
 		_ = s.Store.FinishScanRun(wctx, tx, *runID, status, &dur, nil, &errText)
 		_ = s.Store.PruneScanRuns(wctx, tx, libID, s.Cfg.RunKeep)
 	}
+	// 失败/中断终态同样 bump：本轮可能已部分写入条目（批次
+	// 落库在失败点之前），不 bump 则已入库条目要等 TTL+SWR
+	// 才出现在列表。尽力口径与本函数其余写一致。
+	_, _ = dedupcache.BumpTx(wctx, tx, []int64{libID}, time.Now())
 	_ = tx.Commit(wctx)
 }
 

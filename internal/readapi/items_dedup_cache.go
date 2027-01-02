@@ -22,10 +22,10 @@ import (
 // primaryIDs 全集后重复请求只剩分页回取。
 //
 // 失效口径：TTL（配置 items_dedup_cache_ttl_seconds，缺省 60、
-// 钳 10–3600，与管理端同口径）+ 库版本快照（merge/dynamic
-// bump items_dedup_version_lib_<id> 后立即失效）。扫描/刮削
-// 写路径不 bump，靠 TTL 兜底——新入库条目最迟 TTL 后出现在
-// 列表（Python 原口径即如此，管理端可调/可关）。
+// 钳 10–3600，与管理端同口径）+ 库版本快照（写路径 bump
+// items_dedup_version_lib_<id> 后 ≤2 秒失效，见 dedupcache）。
+// bump 覆盖：merge/dynamic/手动绑定/扫库终态/刮削批后
+// （30 秒防抖）/条目删除/Drive 软删；TTL+SWR 只作兜底。
 // 键 = 候选 SQL 形态（from+orderCols）+ 参数值 + 门控开关，
 // 参数含 user/库集/筛选值，形态不同不串。条目数与总 id 数
 // 双上限（max_entries 配置 + 800 万 id 硬顶约 64MB），超限
@@ -52,8 +52,8 @@ type dedupCache struct {
 	inflight map[string]*dedupCacheCall
 	totalIDs int
 	// 版本快照短缓存：原实现每请求查一次 system_configs
-	// LIKE 前缀，命中路径也付这笔往返；2 秒缓存把 merge/
-	// dynamic 失效延迟钳在 2 秒内（远小于 TTL 本身）。
+	// LIKE 前缀，命中路径也付这笔往返；2 秒缓存把 bump
+	// 失效延迟钳在 2 秒内（远小于 TTL 本身）。
 	snap   string
 	snapAt time.Time
 }
@@ -105,7 +105,7 @@ func (s *Server) dedupCacheConfig(ctx context.Context) (enabled bool, ttl time.D
 	return enabled, time.Duration(ttlSec) * time.Second, maxEntries
 }
 
-// dedupVersionSnapshot 库版本快照串（merge/dynamic bump 后变化），
+// dedupVersionSnapshot 库版本快照串（写路径 bump 后变化），
 // 2 秒进程内缓存（见 dedupCache.snap 注释）。
 func (s *Server) dedupVersionSnapshot(ctx context.Context) string {
 	if s.store == nil || s.store.pool == nil {
@@ -178,7 +178,7 @@ func (s *Server) dedupCacheStat(ctx context.Context, field string) {
 // 间隔 ≤60s 只占约 21%、≤300s 约 39%，纯 TTL 60s 把命中率
 // 钳在两成；SWR 后活跃列表的新鲜度仍约 TTL 量级（首个陈旧
 // 请求触发刷新、后续拿新值），命中面扩到陈旧窗口。版本
-// bump（merge/dynamic）不走陈旧供数，立即同步重算。
+// bump 不走陈旧供数，立即同步重算。
 // 陈旧命中与新鲜命中同记 hit 且同跳 C1 影子采样（live 序列
 // 可滞后，采样会记假差异——口径不变）。
 // compute 接收 ctx：同步重算传请求 ctx，后台刷新传脱钩 ctx。
