@@ -16,7 +16,7 @@
  * 若输入 URL 上残留了旧的 api_key（例如历史地址或后端下发的旧串），一律剥掉。
  *
  * 2026-12-30 档位收口：maxWidth 统一吸附到后端 EMBY_THUMB_WIDTHS 默认阶梯
- * （160/320/600/640/1280，同 internal/readapi/imageops.go snapWidth），
+ * （160/240/320/400/600/640/1280，同 internal/readapi/imageops.go snapWidth），
  * 消灭 440/456/480/520 等各占一个 URL/CF 缓存键的碎片。
  */
 
@@ -33,7 +33,7 @@ export interface ImageUrlOptions {
 }
 
 /** 图片宽度档位：与后端 EMBY_THUMB_WIDTHS 默认阶梯逐字对齐 */
-export const IMAGE_WIDTH_LADDER: readonly number[] = [160, 320, 600, 640, 1280]
+export const IMAGE_WIDTH_LADDER: readonly number[] = [160, 240, 320, 400, 600, 640, 1280]
 
 /**
  * 把请求宽度吸附到后端阶梯：取 ≥ 请求宽度的最小档，超过最大档取最大档
@@ -144,7 +144,7 @@ function compareParams(a: RawParam, b: RawParam): number {
  *   任何 `api_key` 参数都被剥掉（靠同源 HttpOnly Cookie 鉴权）。
  * - 条目图：参数固定按 maxWidth → format=webp → 其余（按名排序）；
  *   format 恒为 webp；既有 maxWidth 优先，缺省用 opts.maxWidth；两者都先
- *   吸附到后端阶梯（160/320/600/640/1280）再输出。
+ *   吸附到后端阶梯（160/240/320/400/600/640/1280）再输出。
  * - 其它 Emby 图片（如人物图 /Persons/.../Images/...）：只规整同源路径、剥掉
  *   api_key，不加 format / maxWidth。
  * - 外部图床（TMDB 等）：原样返回，绝不拼 api_key。

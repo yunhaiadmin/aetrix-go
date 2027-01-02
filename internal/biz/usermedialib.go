@@ -922,7 +922,7 @@ func (s *Server) hMediaLibraryCoverPlaceholder(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.Header().Set("Content-Type", "image/svg+xml")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(svgPlaceholderBytes))
 }
@@ -960,7 +960,7 @@ func (s *Server) hCoverMirrorServe(w http.ResponseWriter, r *http.Request, param
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }

@@ -221,7 +221,7 @@ func TestCensusFSReconcileInterval(t *testing.T) {
 
 func TestCensusThumbWidthsBiz(t *testing.T) {
 	t.Setenv("EMBY_THUMB_WIDTHS", "")
-	if got := thumbWidthsBiz(); len(got) != 5 || got[0] != 160 || got[4] != 1280 {
+	if got := thumbWidthsBiz(); len(got) != 7 || got[0] != 160 || got[6] != 1280 {
 		t.Fatalf("default widths = %v", got)
 	}
 	t.Setenv("EMBY_THUMB_WIDTHS", "320,abc,320,99999")

@@ -40,7 +40,7 @@ const WatermarkDesc = "缩略图补生成水位（条目 id）"
 type Config struct {
 	LocalizeEnabled bool    // EMBY_LOCALIZE_IMAGES（默认关）
 	ImageDir        string  // EMBY_IMAGE_DIR / EMBY_CACHE_DIR 派生
-	Widths          []int   // EMBY_THUMB_WIDTHS，默认 160,320,600,640,1280
+	Widths          []int   // EMBY_THUMB_WIDTHS，默认 160,240,320,400,600,640,1280
 	MaxDim          int     // EMBY_THUMB_MAX_DIM，默认 4096
 	MaxPixels       int64   // EMBY_THUMB_MAX_MEGAPIXELS（默认 25）×1e6
 	Concurrency     int     // EMBY_THUMB_CONCURRENCY，默认 4（转换池大小）

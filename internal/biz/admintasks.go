@@ -876,7 +876,7 @@ func (s *Server) taskCardThumbnail(ctx context.Context) (*PyObj, error) {
 func thumbWidths() []int {
 	raw := os.Getenv("EMBY_THUMB_WIDTHS")
 	if raw == "" {
-		raw = "160,320,600,640,1280"
+		raw = "160,240,320,400,600,640,1280"
 	}
 	out := []int{}
 	seen := map[int]bool{}

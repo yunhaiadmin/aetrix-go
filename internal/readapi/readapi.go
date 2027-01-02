@@ -178,7 +178,7 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		msShadowSem:     make(chan struct{}, 2),
 		toSimplified:    zhconv.ToSimplified,
 		toTraditional:   zhconv.ToTraditional,
-		thumbSem:        make(chan struct{}, envx.Int(cfg.Get("EMBY_THUMB_CONCURRENCY", ""), 4, 1, 1<<30)),
+		thumbSem:        make(chan struct{}, envx.Int(cfg.Get("EMBY_THUMB_CONCURRENCY", ""), 16, 1, 1<<30)),
 		jwtSecret:       jwtSecret,
 		cfg:             cfg,
 		secret:          []byte(cfg.Get("SECRET_KEY", "")),

@@ -177,7 +177,7 @@ func (s *Server) pickDim(values ...string) *int {
 func (s *Server) thumbWidths() []int {
 	raw := strings.TrimSpace(s.cfg.Get("EMBY_THUMB_WIDTHS", ""))
 	if raw == "" {
-		raw = "160,320,600,640,1280"
+		raw = "160,240,320,400,600,640,1280"
 	}
 	var out []int
 	seen := map[int]bool{}
@@ -287,12 +287,14 @@ func (s *Server) thumbSemaphore() chan struct{} {
 
 // resizedVariant 对齐 resized_variant：不需要/失败回空串。
 func (s *Server) resizedVariant(path string, maxW, maxH *int, format string) string {
-	// 变体一律落 jpg：无损 webp（VP8L）无质量参数可调，
-	// 600 宽照片变体实测 206,944B，并不比原图小（jpg q82 同档约
-	// 40KB）。webp 请求也下发 jpg 变体（Content-Type 照实写
-	// image/jpeg，Vary: Accept 由 serveThumbnail 声明）。与
-	// thumbbackfill（fmt 恒为 jpg）同口径。
-	format = "jpg"
+	// webp 请求落有损 webp（q80）：320 宽海报实测 34,240B，比
+	// jpg q82 的 42,159B 小约 19%（2027-01-02 网页图片慢诊断）。
+	// 此前一律落 jpg 是因为无损 webp（VP8L）比原图还大；gen2brain
+	// 现支持有损质量参数，口径改为按请求格式落变体。前端 URL 已
+	// 钉 format=webp，边缘缓存键天然分格式，不串图。
+	if format != "webp" {
+		format = "jpg"
+	}
 	var width *int
 	if maxW != nil {
 		width = s.snapWidth(maxW)
@@ -371,7 +373,7 @@ func (s *Server) generateThumb(path, target string, width, height *int, format s
 	scaled := scaleToFit(img, boxW, boxH)
 	var buf bytes.Buffer
 	if format == "webp" {
-		if err := webp.Encode(&buf, scaled, webp.Options{Lossless: true}); err != nil {
+		if err := webp.Encode(&buf, scaled, webp.Options{Quality: 80, Method: 4}); err != nil {
 			return err
 		}
 	} else {
@@ -434,7 +436,7 @@ func (s *Server) shrinkImageBytes(data []byte, maxWidth *int, format string) ([]
 	scaled := scaleToFit(img, *maxWidth, 10000000)
 	var buf bytes.Buffer
 	if format == "webp" {
-		if err := webp.Encode(&buf, scaled, webp.Options{Lossless: true}); err != nil {
+		if err := webp.Encode(&buf, scaled, webp.Options{Quality: 80, Method: 4}); err != nil {
 			return nil, false
 		}
 	} else {

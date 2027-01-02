@@ -1262,7 +1262,7 @@ watch(itemId, () => {
           :title="rec.Name"
           :meta="recMeta(rec)"
           :rating="rec.CommunityRating ?? null"
-          :image="posterUrl(rec, 520)"
+          :image="posterUrl(rec, 400)"
           :blur-hash="posterBlurHashOf(rec)"
           :to="`/media/${rec.Id}`"
         />
