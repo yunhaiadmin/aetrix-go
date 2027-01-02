@@ -2,11 +2,11 @@ package readapi
 
 // 图片鉴权 HttpOnly Cookie 回归（2026-12-30 治本：图片 URL 去 api_key）：
 //   - 网页端同源图片不再带 api_key，靠 HttpOnly Cookie（Path=/emby）鉴权；
-//   - 公开库：匿名或持有效 Cookie 均 public, max-age=86400（带显式 format 无 Vary）；
+//   - 公开库：匿名或持有效 Cookie 均 private, max-age=86400（带显式 format 无 Vary）；
 //   - 受限库：有效 Cookie → private, max-age=86400；过期/吊销 Cookie → 401 no-store；
 //     无凭据匿名 → 维持 F5-C 收敛 404 且 no-store；
 //   - 第三方 Emby 客户端 api_key / X-Emby-Token 兼容不变；
-//   - 失效 Cookie 访问公开图：按匿名出图 public/private 一次性并下发清 Cookie。
+//   - 失效 Cookie 访问公开图：按匿名出图 private 一次性并下发清 Cookie。
 //
 // 真库用例走 MB_TEST_DATABASE_URL 门控（未设自动 skip）。
 
@@ -170,25 +170,25 @@ func TestItemImageCookieAuth(t *testing.T) {
 		return false
 	}
 
-	// ① 公开库 + 有效 Cookie（URL 无 api_key）→ 200 public，format 钉死无 Vary。
+	// ① 公开库 + 有效 Cookie（URL 无 api_key）→ 200 private，format 钉死无 Vary。
 	rec := do("/emby/Items/g-open/Images/Primary?maxWidth=320&format=webp", withCookie("tok-valid"))
 	if rec.Code != 200 {
 		t.Fatalf("public+cookie status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("public+cookie Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("public+cookie Cache-Control = %q, want private", got)
 	}
 	if got := rec.Header().Get("Vary"); got != "" {
 		t.Errorf("public+cookie format pinned Vary = %q, want empty", got)
 	}
 
-	// ② 公开库 + 匿名（无凭据）→ 200 public。
+	// ② 公开库 + 匿名（无凭据）→ 200 private。
 	rec = do("/emby/Items/g-open/Images/Primary?maxWidth=320&format=webp", nil)
 	if rec.Code != 200 {
 		t.Fatalf("public+anon status = %d", rec.Code)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("public+anon Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("public+anon Cache-Control = %q, want private", got)
 	}
 
 	// ③ 受限库 + 有效 Cookie → 200 private（绝不进共享缓存）。
@@ -254,8 +254,8 @@ func TestItemImageCookieAuth(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("public+api_key status = %d", rec.Code)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("public+api_key Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("public+api_key Cache-Control = %q, want private", got)
 	}
 	rec = do("/emby/Items/g-restricted/Images/Primary?maxWidth=320&format=webp", func(r *http.Request) {
 		r.Header.Set("X-Emby-Token", "tok-valid")
@@ -280,8 +280,8 @@ func TestItemImageCookieAuth(t *testing.T) {
 	if got := rec.Header().Get("Vary"); !strings.Contains(got, "Accept") {
 		t.Errorf("no format Vary = %q, want Accept", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("no format Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("no format Cache-Control = %q, want private", got)
 	}
 }
 

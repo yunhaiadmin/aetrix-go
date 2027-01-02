@@ -2,7 +2,7 @@ package readapi
 
 // 图片缓存头与 format 钉死回归（2026-12-29 图片加载慢治本）：
 //   - 公开库条目图（匿名访客经 anonImageGate 本就能取到）响应
-//     Cache-Control: public, max-age=86400，允许 Cloudflare 边缘缓存；
+//     Cache-Control: private, max-age=86400，不进 Cloudflare 边缘缓存（2027-01-02 用户亲定）；
 //     受限库条目图、人物图、厂牌 Logo 保持 private，只进浏览器私有缓存。
 //   - 请求显式带非空 format 参数（如 format=webp / format=jpg）时输出
 //     格式与 Accept 无关：不再发 Vary: Accept，让 CDN 放心缓存；
@@ -30,8 +30,8 @@ func TestImagePolicy(t *testing.T) {
 		public, pinned bool
 		wantCC, wantV  string
 	}{
-		{true, true, imgCacheControlPublic, ""},
-		{true, false, imgCacheControlPublic, "Accept"},
+		{true, true, imgCacheControlPrivate, ""},
+		{true, false, imgCacheControlPrivate, "Accept"},
 		{false, true, imgCacheControlPrivate, ""},
 		{false, false, imgCacheControlPrivate, "Accept"},
 	}
@@ -52,7 +52,7 @@ func TestServeSizedCarriesCachePolicy(t *testing.T) {
 	s := testServer(t)
 	src := writeCoverImage(t, dir, "ab/abcdef0123456789abcdef0123456789abcdef01.jpg", 800, 1200)
 
-	// 变体路径：公开 + 显式 format → public 且无 Vary。
+	// 变体路径：公开 + 显式 format → private 且无 Vary。
 	resp, herr := s.serveSized(src, dimPtr(320), nil, "webp", imagePolicy(true, true))
 	if herr != nil {
 		t.Fatalf("serveSized variant: %v", herr)
@@ -60,18 +60,18 @@ func TestServeSizedCarriesCachePolicy(t *testing.T) {
 	if resp.filePath != "" {
 		t.Fatalf("expected variant cache path, got filePath=%q", resp.filePath)
 	}
-	if resp.cacheControl != imgCacheControlPublic || resp.vary != "" {
-		t.Errorf("variant policy = cc %q vary %q, want public + empty",
+	if resp.cacheControl != imgCacheControlPrivate || resp.vary != "" {
+		t.Errorf("variant policy = cc %q vary %q, want private + empty",
 			resp.cacheControl, resp.vary)
 	}
 
-	// 变体路径：公开 + 未传 format → public + Vary: Accept。
+	// 变体路径：公开 + 未传 format → private + Vary: Accept。
 	resp, herr = s.serveSized(src, dimPtr(320), nil, "jpg", imagePolicy(true, false))
 	if herr != nil {
 		t.Fatalf("serveSized variant unpinned: %v", herr)
 	}
-	if resp.cacheControl != imgCacheControlPublic || resp.vary != "Accept" {
-		t.Errorf("variant unpinned = cc %q vary %q, want public + Accept",
+	if resp.cacheControl != imgCacheControlPrivate || resp.vary != "Accept" {
+		t.Errorf("variant unpinned = cc %q vary %q, want private + Accept",
 			resp.cacheControl, resp.vary)
 	}
 
@@ -94,7 +94,7 @@ func TestEmitImageVaryOn200And304(t *testing.T) {
 	s := testServer(t)
 	resp := &imgResp{
 		status: 200, contentType: "image/jpeg", etag: `"1-3"`,
-		cacheControl: imgCacheControlPublic, vary: "Accept", body: []byte("abc"),
+		cacheControl: imgCacheControlPrivate, vary: "Accept", body: []byte("abc"),
 	}
 	req := httptest.NewRequest(http.MethodGet, "/emby/Items/x/Images/Primary", nil)
 	rec := httptest.NewRecorder()
@@ -105,8 +105,8 @@ func TestEmitImageVaryOn200And304(t *testing.T) {
 	if got := rec.Header().Get("Vary"); got != "Accept" {
 		t.Errorf("200 Vary = %q, want Accept", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("200 Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("200 Cache-Control = %q, want private", got)
 	}
 
 	req2 := httptest.NewRequest(http.MethodGet, "/emby/Items/x/Images/Primary", nil)
@@ -119,8 +119,8 @@ func TestEmitImageVaryOn200And304(t *testing.T) {
 	if got := rec2.Header().Get("Vary"); got != "Accept" {
 		t.Errorf("304 Vary = %q, want Accept", got)
 	}
-	if got := rec2.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("304 Cache-Control = %q, want public", got)
+	if got := rec2.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("304 Cache-Control = %q, want private", got)
 	}
 }
 
@@ -222,7 +222,7 @@ func TestItemImageCacheHeadersAndFormatPin(t *testing.T) {
 	}
 
 	// ① 公开库 + 显式 format=webp（Accept 故意送 jpeg）：输出钉死 webp，
-	//    不发 Vary，Cache-Control 为 public。
+	//    不发 Vary，Cache-Control 为 private。
 	rec := get(t, "/emby/Items/g-open-remote/Images/Primary?maxWidth=320&format=webp", "image/jpeg", nil)
 	if rec.Code != 200 {
 		t.Fatalf("format=webp status = %d body=%s", rec.Code, rec.Body.String())
@@ -230,8 +230,8 @@ func TestItemImageCacheHeadersAndFormatPin(t *testing.T) {
 	if got := rec.Header().Get("Content-Type"); got != "image/webp" {
 		t.Errorf("format=webp Content-Type = %q, want image/webp（不受 Accept 影响）", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("format=webp Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("format=webp Cache-Control = %q, want private", got)
 	}
 	if got := rec.Header().Get("Vary"); got != "" {
 		t.Errorf("format=webp Vary = %q, want 空（格式已钉死）", got)
@@ -260,8 +260,8 @@ func TestItemImageCacheHeadersAndFormatPin(t *testing.T) {
 	if got := rec.Header().Get("Vary"); got != "Accept" {
 		t.Errorf("no format Vary = %q, want Accept", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("no format Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("no format Cache-Control = %q, want private", got)
 	}
 
 	// ④ format= 空串等同未传：仍依赖 Accept → Vary: Accept。
@@ -270,13 +270,13 @@ func TestItemImageCacheHeadersAndFormatPin(t *testing.T) {
 		t.Errorf("empty format Vary = %q, want Accept", got)
 	}
 
-	// ⑤ 带凭据（api_key 已发）访问公开库：仍按公开媒体给 public。
+	// ⑤ 带凭据（api_key 已发）访问公开库：仍按 private 给（图片一律不进共享缓存）。
 	rec = get(t, "/emby/Items/g-open/Images/Primary?maxWidth=320&format=webp", "", staff)
 	if rec.Code != 200 {
 		t.Fatalf("public authed status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("public authed Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("public authed Cache-Control = %q, want private", got)
 	}
 	if got := rec.Header().Get("Vary"); got != "" {
 		t.Errorf("public authed format pinned Vary = %q, want 空", got)
@@ -291,7 +291,7 @@ func TestItemImageCacheHeadersAndFormatPin(t *testing.T) {
 		t.Errorf("restricted Cache-Control = %q, want private", got)
 	}
 
-	// ⑦ 304 条件请求同样带回 Vary: Accept 与 public Cache-Control。
+	// ⑦ 304 条件请求同样带回 Vary: Accept 与 private Cache-Control。
 	first := get(t, "/emby/Items/g-open/Images/Primary?maxWidth=320", "image/jpeg", nil)
 	if first.Code != 200 {
 		t.Fatalf("public local status = %d body=%s", first.Code, first.Body.String())
@@ -311,8 +311,8 @@ func TestItemImageCacheHeadersAndFormatPin(t *testing.T) {
 	if got := rec.Header().Get("Vary"); got != "Accept" {
 		t.Errorf("304 Vary = %q, want Accept", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPublic {
-		t.Errorf("304 Cache-Control = %q, want public", got)
+	if got := rec.Header().Get("Cache-Control"); got != imgCacheControlPrivate {
+		t.Errorf("304 Cache-Control = %q, want private", got)
 	}
 }
 
@@ -324,4 +324,19 @@ func itemGUIDFromTarget(target string) string {
 		return rest[:i]
 	}
 	return rest
+}
+
+// TestImagePolicyNeverPublic 守卫（2027-01-02 用户亲定「图片不要 CF
+// 边缘缓存了」）：图片响应一律 private，公开/受限、format 钉死与否
+// 都不许再发 public 进共享缓存；浏览器本地缓存 max-age 保留。
+func TestImagePolicyNeverPublic(t *testing.T) {
+	for _, public := range []bool{true, false} {
+		for _, pinned := range []bool{true, false} {
+			got := imagePolicy(public, pinned)
+			if got.cacheControl != "private, max-age=86400" {
+				t.Errorf("imagePolicy(public=%v, pinned=%v) = %q, want private, max-age=86400",
+					public, pinned, got.cacheControl)
+			}
+		}
+	}
 }

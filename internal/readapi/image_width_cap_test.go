@@ -1,7 +1,7 @@
 package readapi
 
 // 公开库图片尺寸封顶口径统一（2026-12-30 档位收口 + 匿名/登录一致）回归：
-//   - 公开库图片响应带 public, max-age=86400 进 CF 共享缓存，同一 URL 的
+//   - 公开库图片响应带 private, max-age=86400，不进 CF 共享缓存（2027-01-02 用户亲定），同一 URL 的
 //     尺寸/字节必须与请求者登录态无关：匿名与登录都套用同一封顶（Primary
 //     ≤640、Backdrop ≤1280）并吸附到 EMBY_THUMB_WIDTHS 阶梯；
 //   - 远程图代理分支同样按统一口径缩图（不再只缩匿名请求）；
@@ -163,8 +163,8 @@ func TestPublicImageWidthSameForAnonAndAuthed(t *testing.T) {
 		if !bytes.Equal(respBytes(t, anon), respBytes(t, auth)) {
 			t.Errorf("%s：匿名与登录响应字节不一致（同一公开 URL 会串档）", c.name)
 		}
-		if anon.cacheControl != imgCacheControlPublic || auth.cacheControl != imgCacheControlPublic {
-			t.Errorf("%s：Cache-Control 匿名=%q 登录=%q, want public", c.name, anon.cacheControl, auth.cacheControl)
+		if anon.cacheControl != imgCacheControlPrivate || auth.cacheControl != imgCacheControlPrivate {
+			t.Errorf("%s：Cache-Control 匿名=%q 登录=%q, want private", c.name, anon.cacheControl, auth.cacheControl)
 		}
 	}
 

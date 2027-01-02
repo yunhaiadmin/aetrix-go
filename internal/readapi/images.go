@@ -37,40 +37,34 @@ type imgResp struct {
 	filePath     string
 }
 
-// 图片缓存头。
-//   - 公开媒体（匿名访客本就能通过 anonImageGate 取到的公开库条目图）
-//     用 public，允许 Cloudflare 等共享缓存按 URL 缓存（2026-12-29
-//     图片加载慢治本：此前一律 private，CF 恒 DYNAMIC 全部回源香港）；
-//   - 受限库图片 / 必须登录才能取的人物图、厂牌 Logo 仍用 private，
-//     只进浏览器私有缓存，绝不进共享缓存（URL 里可能带 api_key 凭据，
-//     私有库海报不能被 CDN 串给别人）。
-const (
-	imgCacheControlPublic  = "public, max-age=86400"
-	imgCacheControlPrivate = "private, max-age=86400"
-)
+// 图片缓存头：一律 private，只进浏览器私有缓存，绝不进 Cloudflare
+// 等共享（边缘）缓存。2027-01-02 用户亲定「边缘缓存不要了，就本机
+// 缓存吧」：#538 曾给公开库图片发 public 进 CF 共享缓存（边缘实测
+// 确有 HIT），现按用户决定拆掉；浏览器本地缓存保留
+// max-age=86400。受限库图片 / 人物图 / 厂牌 Logo 本就是 private，
+// 口径不变（URL 里可能带 api_key 凭据，私有库海报不能被 CDN 串给
+// 别人）。
+const imgCacheControlPrivate = "private, max-age=86400"
 
-// imgPolicy 是单次图片响应的缓存策略：cacheControl 决定能否进共享
-// 缓存；vary 仅在请求没带非空 format 参数时为 "Accept"——此时输出
-// 随 Accept 在 webp/jpg 间协商，必须声明 Vary: Accept 防 CDN 串格式；
-// 显式带了 format（webp/jpg 等）时输出与 Accept 无关，不发 Vary，
-// 让 CDN 可以放心缓存。
+// imgPolicy 是单次图片响应的缓存策略：cacheControl 恒为 private；
+// vary 仅在请求没带非空 format 参数时为 "Accept"——此时输出随
+// Accept 在 webp/jpg 间协商，必须声明 Vary: Accept 防串格式；显式
+// 带了 format（webp/jpg 等）时输出与 Accept 无关，不发 Vary。
 type imgPolicy struct {
 	cacheControl string
 	vary         string
 }
 
-// imagePolicy 组装缓存策略：public=公开媒体可共享缓存，formatPinned=
-// 请求显式带非空 format 参数（输出格式已钉死）。
+// imagePolicy 组装缓存策略：formatPinned=请求显式带非空 format 参数
+// （输出格式已钉死）。public 参数保留调用点语义（公开/受限判定仍
+// 驱动尺寸封顶等其它行为），但不再影响缓存头——图片一律 private。
 func imagePolicy(public, formatPinned bool) imgPolicy {
-	cc := imgCacheControlPrivate
-	if public {
-		cc = imgCacheControlPublic
-	}
+	_ = public
 	vary := ""
 	if !formatPinned {
 		vary = "Accept"
 	}
-	return imgPolicy{cacheControl: cc, vary: vary}
+	return imgPolicy{cacheControl: imgCacheControlPrivate, vary: vary}
 }
 
 func notModified(r *http.Request, resp *imgResp) bool {
@@ -382,10 +376,11 @@ func (s *Server) servePersonImage(ctx context.Context, name string, ew, eh *int,
 //     （前端 1600 请求本就被 snapWidth 压到 1280），宽屏 hero 足够。
 //   - 其它类型（Thumb/Art/Logo）保持既有口径：不给缺省宽度，只做阶梯吸附。
 //
-// 公开库图片响应带 public, max-age=86400 进 Cloudflare 共享缓存；以前只对
-// 匿名请求封顶，同一 URL 谁先预热就缓存谁的尺寸（匿名 600 / 登录原图 800+），
-// 造成串档。现在公开库无论匿名还是登录都走同一封顶 + 同一阶梯，同一 URL
-// 必定得到同一份字节。受限库图片是 private 不进共享缓存，保持既有逻辑。
+// 公开库图片响应一律 private（2027-01-02 用户亲定不要 CF 边缘缓存），
+// 只进浏览器私有缓存。尺寸封顶口径不变：以前只对匿名请求封顶，同一 URL
+// 匿名/登录尺寸不一（匿名 600 / 登录原图 800+）；现在公开库无论匿名还是
+// 登录都走同一封顶 + 同一阶梯，同一 URL 必定得到同一份字节。受限库图片
+// 同为 private，保持既有逻辑。
 const (
 	publicPrimaryImageMaxWidth  = 640
 	publicBackdropImageMaxWidth = 1280
@@ -685,8 +680,8 @@ func (s *Server) handleItemImage(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 	if staleCookie {
-		// 本响应带 Set-Cookie 清陈旧 Cookie，不让共享缓存（CF）把带 Set-Cookie
-		// 的这次响应存下来；下一次无 Cookie 的匿名请求即可正常进 public 缓存。
+		// 本响应带 Set-Cookie 清陈旧 Cookie；图片本就一律 private 不进共享
+		// 缓存，这里显式再钉一次，防策略日后回退时带 Set-Cookie 的响应被存。
 		resp.cacheControl = imgCacheControlPrivate
 	}
 	s.emitImage(w, r, resp)
