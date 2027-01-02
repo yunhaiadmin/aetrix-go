@@ -22,6 +22,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 // Runner 是一个后台任务的长运行循环。Run 必须在 ctx 取消时收尾返回；
@@ -85,8 +87,9 @@ type Supervisor struct {
 	shutdownTimeout time.Duration
 	statsInterval   time.Duration
 
-	mu      sync.Mutex
-	runners []Runner
+	mu       sync.Mutex
+	runners  []Runner
+	deferred []dbx.DeferredEnsure
 }
 
 // NewSupervisor 建一个托管器。shutdownTimeout<=0 时用默认 30s。
@@ -111,6 +114,30 @@ func (s *Supervisor) Register(r Runner) {
 	s.runners = append(s.runners, r)
 }
 
+// RegisterDeferred 登记一项非阻塞启动期 DDL ensure（纯加速索引
+// 一类，缺失期间查询最多慢一点）：Run 时在后台 goroutine 串行
+// 逐个执行并记耗时，不挡 Runner 注册与启动（FYMS 借鉴③：先起
+// 工人、索引后台建；单个索引重建可达分钟级，同步建会让扫库/
+// 刮削/探测全停）。RunOnce 时同步跑完再跑一轮（无长驻进程兜底，
+// 避免退出打断 CIC 留 invalid 残骸）。执行器与 biz 共用
+// dbx.RunDeferredEnsures，横切只许一套。
+func (s *Supervisor) RegisterDeferred(name string, fn func(context.Context) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deferred = append(s.deferred, dbx.DeferredEnsure{Name: name, Fn: fn})
+}
+
+// DeferredNames 返回已登记的非阻塞 ensure 名（启动日志用）。
+func (s *Supervisor) DeferredNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.deferred))
+	for _, en := range s.deferred {
+		out = append(out, en.Name)
+	}
+	return out
+}
+
 // Names 返回已登记的 Runner 名。
 func (s *Supervisor) Names() []string {
 	s.mu.Lock()
@@ -123,10 +150,16 @@ func (s *Supervisor) Names() []string {
 }
 
 // Run 启动全部 Runner 并阻塞，直到 ctx 取消且全部收尾（或超时）。
+// 非阻塞 ensure 在后台 goroutine 串行跑，与 Runner 启动并行、
+// 互不等待；ctx 取消后不再启动新项，正在跑的 CIC 随 ctx 中断
+// （invalid 残骸由 dbx.EnsureIndex 下次启动识别重建）。
 func (s *Supervisor) Run(ctx context.Context) error {
 	s.mu.Lock()
 	runners := append([]Runner(nil), s.runners...)
+	deferred := append([]dbx.DeferredEnsure(nil), s.deferred...)
 	s.mu.Unlock()
+
+	go dbx.RunDeferredEnsures(ctx, s.log, "worker", deferred)
 
 	var wg sync.WaitGroup
 	for _, r := range runners {
@@ -197,10 +230,15 @@ func runGuarded(ctx context.Context, r Runner) (err error) {
 
 // RunOnce 对支持 Oncer 的 Runner 各跑一轮（按登记顺序串行）。
 // 不支持的 Runner 跳过并记日志。任一轮出错返回该错误（已跑完的不回滚）。
+// 非阻塞 ensure 在此同步先跑完：once 模式进程跑完即退出，后台
+// goroutine 会被退出打断 CIC 留 invalid 残骸，且对拍口径要求
+// 索引就绪后再跑一轮。
 func (s *Supervisor) RunOnce(ctx context.Context) error {
 	s.mu.Lock()
 	runners := append([]Runner(nil), s.runners...)
+	deferred := append([]dbx.DeferredEnsure(nil), s.deferred...)
 	s.mu.Unlock()
+	dbx.RunDeferredEnsures(ctx, s.log, "worker", deferred)
 	for _, r := range runners {
 		o, ok := r.(Oncer)
 		if !ok {

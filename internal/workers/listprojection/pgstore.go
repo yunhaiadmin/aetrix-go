@@ -52,9 +52,11 @@ const libraryEarliestSQL = `
 				ORDER BY date_added ASC LIMIT 1)
 		) e`
 
-// EnsureIndexes 幂等建列表投影部分索引（工人启动时调用一次；
-// dbx.EnsureIndex 预检 + CONCURRENTLY，索引已存在且 valid 时不执行
-// DDL；失败由调用方只记日志、不挡启动）。
+// EnsureIndexes 幂等建列表投影部分索引。纯加速索引（重建查询
+// 无它只是慢、结果不变，投影新鲜度门看 computed_at 不看索引），
+// cmd/worker 登记为非阻塞 deferred ensure 后台建（FYMS 借鉴③）；
+// dbx.EnsureIndex 预检 + CONCURRENTLY，索引已存在且 valid 时不
+// 执行 DDL。
 func EnsureIndexes(ctx context.Context, q dbx.Querier) error {
 	_, err := dbx.EnsureIndex(ctx, q, "idx_item_lib_type_added", libraryEarliestIndexDDL)
 	return err

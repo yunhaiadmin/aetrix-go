@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 )
 
 type deferredLogBuf struct {
@@ -39,10 +41,10 @@ func TestDeferredDDLWaitsForListenRecoversAndLogs(t *testing.T) {
 	}
 	order := make(chan string, 3)
 	done := make(chan struct{})
-	ensures := []startupEnsure{
-		{"panic_one", func(context.Context) error { order <- "panic_one"; panic("boom") }},
-		{"fail_one", func(context.Context) error { order <- "fail_one"; return errors.New("ddl lock timeout") }},
-		{"ok_one", func(context.Context) error { order <- "ok_one"; return nil }},
+	ensures := []dbx.DeferredEnsure{
+		{Name: "panic_one", Fn: func(context.Context) error { order <- "panic_one"; panic("boom") }},
+		{Name: "fail_one", Fn: func(context.Context) error { order <- "fail_one"; return errors.New("ddl lock timeout") }},
+		{Name: "ok_one", Fn: func(context.Context) error { order <- "ok_one"; return nil }},
 	}
 	go func() {
 		s.runDeferredDDL(context.Background(), ensures)
@@ -100,8 +102,8 @@ func TestDeferredDDLCanceledBeforeListenSkips(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	ran := false
-	s.runDeferredDDL(ctx, []startupEnsure{
-		{"should_not_run", func(context.Context) error { ran = true; return nil }},
+	s.runDeferredDDL(ctx, []dbx.DeferredEnsure{
+		{Name: "should_not_run", Fn: func(context.Context) error { ran = true; return nil }},
 	})
 	if ran {
 		t.Fatal("ctx 已取消时不应执行任何 deferred ensure")
@@ -117,10 +119,10 @@ func TestDeferredDDLEnsuresCoversNonBlockingIndexesAndTriggers(t *testing.T) {
 	s := &Server{}
 	var names []string
 	for _, en := range s.deferredDDLEnsures() {
-		if en.name == "" || en.fn == nil {
+		if en.Name == "" || en.Fn == nil {
 			t.Fatalf("deferred ensure 项不完整：%+v", en)
 		}
-		names = append(names, en.name)
+		names = append(names, en.Name)
 	}
 	want := []string{
 		"calendar_premiere_index",

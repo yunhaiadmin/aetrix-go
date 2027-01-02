@@ -430,17 +430,16 @@ const imageBackfillIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_item_
   ON emby_items (id DESC)
   WHERE ` + imageBackfillPredicate
 
-// ensureImageBackfillIndex 幂等建封面补全巡检部分索引（worker 启动
-// 时建一次；失败只记日志不挡启动，与其它 ensure 同口径）。
-func (e *Env) ensureImageBackfillIndex(ctx context.Context) {
-	if e.Pool == nil {
-		return
+// EnsureImageBackfillIndex 幂等建封面补全巡检部分索引。纯加速
+// 索引（巡检 SELECT 无它只是慢、结果不变），cmd/worker 把它登记
+// 为非阻塞 deferred ensure，Runner 先起、索引后台建（FYMS 借鉴
+// ③），不再在 enrich startup 里同步挡认领循环。
+func EnsureImageBackfillIndex(ctx context.Context, q dbx.Querier) error {
+	if q == nil {
+		return nil
 	}
-	if _, err := dbx.EnsureIndex(ctx, e.Pool, "idx_item_image_backfill", imageBackfillIndexDDL); err != nil {
-		if e.Log != nil {
-			e.Log.Error("image_backfill ensure index 失败", "error", err)
-		}
-	}
+	_, err := dbx.EnsureIndex(ctx, q, "idx_item_image_backfill", imageBackfillIndexDDL)
+	return err
 }
 
 // ImageBacklogPatrol 对应 image_backlog_patrol。

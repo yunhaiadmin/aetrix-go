@@ -50,9 +50,10 @@ func (r *Runner) startup(ctx context.Context) {
 	// 2027-01-01 多音字变体列幂等建回（认领 SELECT 含
 	// pinyin_initials_variants，列未建时认领整轮报错；同上口径）。
 	r.env.ensurePinyinVariantsColumn(ctx)
-	// 2026-12-25 封面补全巡检慢查询修复：ImageBacklogPatrol 的
-	// 部分索引幂等建回（worker 启动时建一次，失败只记日志不挡启动）。
-	r.env.ensureImageBackfillIndex(ctx)
+	// 封面补全巡检部分索引（idx_item_image_backfill）是纯加速
+	// 索引，不在此同步建：cmd/worker 登记为 deferred ensure 后台
+	// 建（FYMS 借鉴③），索引缺失期间巡检只是慢、结果不变。上面
+	// 四组列 ensure 保留同步：认领 SELECT 直接引用这些列。
 	if n, err := r.env.RecoverCrashed(ctx); err != nil {
 		r.log.Warn("enrich 启动恢复 crashed 失败", "err", err)
 	} else if n > 0 {
