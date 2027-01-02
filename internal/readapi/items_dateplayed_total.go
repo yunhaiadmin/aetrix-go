@@ -41,43 +41,80 @@ import (
 // datePlayedHeadTotal 返回快路径形态的精确主记录总数（去重后）。
 // wantMovie/wantEpisode 为请求显式类型集（至少一个为 true）。
 func (s *Server) datePlayedHeadTotal(ctx context.Context, wantMovie, wantEpisode bool) (int64, bool) {
+	total, reason := s.datePlayedHeadTotalDiag(ctx, wantMovie, wantEpisode)
+	return total, reason == ""
+}
+
+// datePlayedHeadTotalDiag 是 datePlayedHeadTotal 的带原因版本：
+// 第二返回值非空表示回落（投影门的具体原因 proj_ep_* / proj_mv_*
+// 原样带回）。
+func (s *Server) datePlayedHeadTotalDiag(ctx context.Context, wantMovie, wantEpisode bool) (int64, playedHeadMissReason) {
 	if !wantMovie && !wantEpisode {
-		return 0, false
+		return 0, phMissTotalNoTypes
 	}
 	if !s.softDelete {
 		// 投影候选恒按 deleted_at IS NULL 构建；软删关时 live 候选含
 		// 已软删行，投影计数会少，不用。
-		return 0, false
+		return 0, phMissTotalSoftDeleteOff
 	}
 	var total int64
 	if wantEpisode {
-		ep, ok := s.projectionAllLibrariesGate(ctx)
-		if !ok {
-			return 0, false
+		ep, reason := s.projectionAllLibrariesGateDiag(ctx)
+		if reason != "" {
+			return 0, reason
 		}
 		total += ep
 	}
 	if wantMovie {
-		mv, ok := s.movieProjectionWinnerCount(ctx)
-		if !ok {
-			return 0, false
+		mv, reason := s.movieProjectionWinnerCountDiag(ctx)
+		if reason != "" {
+			return 0, reason
 		}
 		total += mv
 	}
-	return total, true
+	return total, ""
 }
 
 // movieProjectionWinnerCount 从 movie/series 投影表取电影去重主记录数。
 // 任一门不过返回 ok=false。gate 口径见文件头。
 func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
+	n, reason := s.movieProjectionWinnerCountDiag(ctx)
+	return n, reason == ""
+}
+
+const (
+	pmvNoWhitelist       playedHeadMissReason = "proj_mv_no_whitelist"
+	pmvStateQueryErr     playedHeadMissReason = "proj_mv_state_query_err"
+	pmvStateScanErr      playedHeadMissReason = "proj_mv_state_scan_err"
+	pmvStateEmpty        playedHeadMissReason = "proj_mv_state_empty"
+	pmvStateRowsErr      playedHeadMissReason = "proj_mv_state_rows_err"
+	pmvWhitelistMissing  playedHeadMissReason = "proj_mv_whitelist_missing"
+	pmvShelfGateMismatch playedHeadMissReason = "proj_mv_shelf_gate_mismatch"
+	pmvStale             playedHeadMissReason = "proj_mv_stale"
+	pmvCountsQueryErr    playedHeadMissReason = "proj_mv_counts_query_err"
+	pmvCountsScanErr     playedHeadMissReason = "proj_mv_counts_scan_err"
+	pmvCountMismatch     playedHeadMissReason = "proj_mv_count_mismatch"
+	pmvExtraLib          playedHeadMissReason = "proj_mv_extra_lib"
+	pmvMergeLibsQueryErr playedHeadMissReason = "proj_mv_merge_libs_query_err"
+	pmvMergeLibsScanErr  playedHeadMissReason = "proj_mv_merge_libs_scan_err"
+	pmvMergeSameMismatch playedHeadMissReason = "proj_mv_merge_same_mismatch"
+	pmvMergeLibsRowsErr  playedHeadMissReason = "proj_mv_merge_libs_rows_err"
+	pmvOutsideProbeErr   playedHeadMissReason = "proj_mv_outside_probe_err"
+	pmvOutsideRows       playedHeadMissReason = "proj_mv_outside_rows"
+	pmvCountQueryErr     playedHeadMissReason = "proj_mv_count_query_err"
+)
+
+// movieProjectionWinnerCountDiag 是 movieProjectionWinnerCount 的带原因
+// 版本（每个原 ok=false 出口对应一个 pmv* 常量，逻辑与返回值不变）。
+func (s *Server) movieProjectionWinnerCountDiag(ctx context.Context) (int64, playedHeadMissReason) {
 	if len(s.projLibs) == 0 {
-		return 0, false
+		return 0, pmvNoWhitelist
 	}
 	rows, err := s.store.pool.Query(ctx,
 		`SELECT library_id, computed_at, row_count, shelf_gate, merge_same
 		 FROM emby_movie_series_projection_state`)
 	if err != nil {
-		return 0, false
+		return 0, pmvStateQueryErr
 	}
 	type stateRow struct {
 		computedAt time.Time
@@ -91,13 +128,16 @@ func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
 		var st stateRow
 		if err := rows.Scan(&libID, &st.computedAt, &st.rowCount, &st.shelfGate, &st.mergeSame); err != nil {
 			rows.Close()
-			return 0, false
+			return 0, pmvStateScanErr
 		}
 		states[libID] = st
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || len(states) == 0 {
-		return 0, false
+	if err := rows.Err(); err != nil {
+		return 0, pmvStateRowsErr
+	}
+	if len(states) == 0 {
+		return 0, pmvStateEmpty
 	}
 	maxStale := s.projMaxStaleSec
 	if maxStale <= 0 {
@@ -106,13 +146,13 @@ func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
 	libIDs := make([]int64, 0, len(states))
 	for libID, st := range states {
 		if !s.projLibs[libID] {
-			return 0, false
+			return 0, pmvWhitelistMissing
 		}
 		if st.shelfGate != s.gateShelf {
-			return 0, false
+			return 0, pmvShelfGateMismatch
 		}
 		if nowWall().Sub(st.computedAt) > time.Duration(maxStale)*time.Second {
-			return 0, false
+			return 0, pmvStale
 		}
 		libIDs = append(libIDs, libID)
 	}
@@ -122,28 +162,28 @@ func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
 	crows, err := s.store.pool.Query(ctx,
 		`SELECT library_id, count(*) FROM emby_movie_series_sort_projection GROUP BY library_id`)
 	if err != nil {
-		return 0, false
+		return 0, pmvCountsQueryErr
 	}
 	for crows.Next() {
 		var libID, n int64
 		if err := crows.Scan(&libID, &n); err != nil {
 			crows.Close()
-			return 0, false
+			return 0, pmvCountsScanErr
 		}
 		counts[libID] = n
 	}
 	crows.Close()
 	if err := crows.Err(); err != nil {
-		return 0, false
+		return 0, pmvCountsQueryErr
 	}
 	for libID, st := range states {
 		if counts[libID] != st.rowCount {
-			return 0, false
+			return 0, pmvCountMismatch
 		}
 	}
 	for libID := range counts {
 		if _, ok := states[libID]; !ok {
-			return 0, false
+			return 0, pmvExtraLib
 		}
 	}
 	// merge_same 构建模式门：开关拨动后下一轮重建前，投影的 dedup_key
@@ -151,7 +191,7 @@ func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
 	lrows, err := s.store.pool.Query(ctx,
 		`SELECT id, merge_same FROM emby_libraries WHERE id = ANY($1)`, libIDs)
 	if err != nil {
-		return 0, false
+		return 0, pmvMergeLibsQueryErr
 	}
 	seen := 0
 	for lrows.Next() {
@@ -159,18 +199,21 @@ func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
 		var mergeSame *bool
 		if err := lrows.Scan(&libID, &mergeSame); err != nil {
 			lrows.Close()
-			return 0, false
+			return 0, pmvMergeLibsScanErr
 		}
 		st, ok := states[libID]
 		if !ok || (mergeSame == nil || *mergeSame) != st.mergeSame {
 			lrows.Close()
-			return 0, false
+			return 0, pmvMergeSameMismatch
 		}
 		seen++
 	}
 	lrows.Close()
-	if err := lrows.Err(); err != nil || seen != len(states) {
-		return 0, false
+	if err := lrows.Err(); err != nil {
+		return 0, pmvMergeLibsRowsErr
+	}
+	if seen != len(states) {
+		return 0, pmvMergeSameMismatch
 	}
 	// 库外活电影候选探针：live 全库候选含状态表外的库（如刚停用的库）
 	// 或 library_id 为空的行；命中即投影覆盖不全，不用。
@@ -184,16 +227,19 @@ func (s *Server) movieProjectionWinnerCount(ctx context.Context) (int64, bool) {
 		     AND i.merged_into_id IS NULL AND i.is_hidden = false
 		     AND i.is_announced IS NOT TRUE
 		     AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE)
-		 )`, !s.gateShelf).Scan(&outside); err != nil || outside {
-		return 0, false
+		 )`, !s.gateShelf).Scan(&outside); err != nil {
+		return 0, pmvOutsideProbeErr
+	}
+	if outside {
+		return 0, pmvOutsideRows
 	}
 	var n int64
 	if err := s.store.pool.QueryRow(ctx,
 		`SELECT count(*) FROM emby_movie_series_sort_projection
 		  WHERE item_type = 'movie' AND is_winner`).Scan(&n); err != nil {
-		return 0, false
+		return 0, pmvCountQueryErr
 	}
-	return n, true
+	return n, ""
 }
 
 // ---- DatePlayed,SortName 降序（多键）投影页 ----
@@ -233,37 +279,65 @@ type dpSortProjRow struct {
 // 原分支（原分支 where 带 scopeFilterSQL）。
 func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, allowed idSet,
 	start, limit int, wantTotal, wantMovie, wantEpisode bool) (page []int64, total int64, hasMore bool, ok bool) {
+	p, t, hm, miss := s.datePlayedSortNameProjPageDiag(ctx, userID, allowed, start, limit, wantTotal, wantMovie, wantEpisode)
+	return p, t, hm, miss.reason == ""
+}
+
+const (
+	pmkAllowedScoped         playedHeadMissReason = "multikey_allowed_scoped"
+	pmkBadArgs               playedHeadMissReason = "multikey_bad_args"
+	pmkNoProjectionLibs      playedHeadMissReason = "multikey_no_projection_libs"
+	pmkEpLibsQueryErr        playedHeadMissReason = "multikey_ep_libs_query_err"
+	pmkEpLibsScanErr         playedHeadMissReason = "multikey_ep_libs_scan_err"
+	pmkEpLibsRowsErr         playedHeadMissReason = "multikey_ep_libs_rows_err"
+	pmkEpLibsEmpty           playedHeadMissReason = "multikey_ep_libs_empty"
+	pmkPlayedQueryErr        playedHeadMissReason = "multikey_played_query_err"
+	pmkPlayedScanErr         playedHeadMissReason = "multikey_played_scan_err"
+	pmkPlayedRowsOverBudget  playedHeadMissReason = "multikey_played_rows_over_budget"
+	pmkUnplayedFetchLimit    playedHeadMissReason = "multikey_unplayed_fetch_limit"
+	pmkUnplayedCandQueryErr  playedHeadMissReason = "multikey_unplayed_cand_query_err"
+	pmkUnplayedOrderQueryErr playedHeadMissReason = "multikey_unplayed_order_query_err"
+	pmkUnplayedOrderScanErr  playedHeadMissReason = "multikey_unplayed_order_scan_err"
+)
+
+// datePlayedSortNameProjPageDiag 是 datePlayedSortNameProjPage 的带原因
+// 版本（miss.reason 非空即回落，逻辑与结果逐字不变）。
+func (s *Server) datePlayedSortNameProjPageDiag(ctx context.Context, userID int64, allowed idSet,
+	start, limit int, wantTotal, wantMovie, wantEpisode bool) (page []int64, total int64, hasMore bool, miss playedHeadMiss) {
 	if allowed != nil {
-		return nil, 0, false, false
+		return nil, 0, false, newPlayedHeadMiss(pmkAllowedScoped, 0)
 	}
 	if userID <= 0 || start < 0 || limit <= 0 || (!wantMovie && !wantEpisode) {
-		return nil, 0, false, false
+		return nil, 0, false, newPlayedHeadMiss(pmkBadArgs, 0)
 	}
 	if len(s.projLibs) == 0 {
-		return nil, 0, false, false
+		return nil, 0, false, newPlayedHeadMiss(pmkNoProjectionLibs, 0)
 	}
-	total, ok = s.datePlayedHeadTotal(ctx, wantMovie, wantEpisode)
-	if !ok {
-		return nil, 0, false, false
+	total, totalReason := s.datePlayedHeadTotalDiag(ctx, wantMovie, wantEpisode)
+	if totalReason != "" {
+		return nil, 0, false, newPlayedHeadMiss(playedHeadMissReason("multikey_total_"+string(totalReason)), 0)
 	}
 	var epLibs []int64
 	if wantEpisode {
 		rows, err := s.store.pool.Query(ctx,
 			`SELECT library_id FROM emby_episode_projection_state ORDER BY library_id`)
 		if err != nil {
-			return nil, 0, false, false
+			return nil, 0, false, newPlayedHeadMiss(pmkEpLibsQueryErr, 0)
 		}
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				rows.Close()
-				return nil, 0, false, false
+				return nil, 0, false, newPlayedHeadMiss(pmkEpLibsScanErr, 0)
 			}
 			epLibs = append(epLibs, id)
 		}
 		rows.Close()
-		if err := rows.Err(); err != nil || len(epLibs) == 0 {
-			return nil, 0, false, false
+		if err := rows.Err(); err != nil {
+			return nil, 0, false, newPlayedHeadMiss(pmkEpLibsRowsErr, 0)
+		}
+		if len(epLibs) == 0 {
+			return nil, 0, false, newPlayedHeadMiss(pmkEpLibsEmpty, 0)
 		}
 	}
 	// 已播段：用户 UMD（last_played_at 非空）联结投影赢家，按 live 已播
@@ -288,33 +362,34 @@ func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, a
 		`) w ORDER BY last_played_at DESC, sort_name DESC NULLS FIRST, item_id ASC`
 	prows, err := s.store.pool.Query(ctx, playedSQL, qargs...)
 	if err != nil {
-		return nil, 0, false, false
+		return nil, 0, false, newPlayedHeadMiss(pmkPlayedQueryErr, 0)
 	}
 	var playedIDs []int64
 	for prows.Next() {
 		var id int64
 		if err := prows.Scan(&id); err != nil {
 			prows.Close()
-			return nil, 0, false, false
+			return nil, 0, false, newPlayedHeadMiss(pmkPlayedScanErr, 0)
 		}
 		playedIDs = append(playedIDs, id)
 	}
 	prows.Close()
 	if err := prows.Err(); err != nil {
-		return nil, 0, false, false
+		return nil, 0, false, newPlayedHeadMiss(pmkPlayedQueryErr, 0)
 	}
+	P := len(playedIDs)
 	if len(playedIDs) > playedHeadMaxRows {
-		return nil, 0, false, false
+		return nil, 0, false, newPlayedHeadMiss(pmkPlayedRowsOverBudget, P)
 	}
 
 	// fetchUnplayed 取未播段 [off, off+need) 并判段内是否还有下一条。
-	fetchUnplayed := func(off, need int) ([]int64, bool, bool) {
+	fetchUnplayed := func(off, need int) ([]int64, bool, playedHeadMissReason) {
 		if need <= 0 {
-			return nil, false, true
+			return nil, false, ""
 		}
 		fetchK := off + need + 1
 		if fetchK > dpSortNameMaxFetch {
-			return nil, false, false
+			return nil, false, pmkUnplayedFetchLimit
 		}
 		excl := playedIDs
 		if excl == nil {
@@ -343,7 +418,7 @@ func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, a
 				  WHERE item_type = 'movie' AND is_winner AND item_id <> ALL($1)
 				  ORDER BY sort_name DESC NULLS FIRST, item_id ASC LIMIT $2`, excl, fetchK)
 			if err != nil || collect(mrows) != nil {
-				return nil, false, false
+				return nil, false, pmkUnplayedCandQueryErr
 			}
 		}
 		for _, libID := range epLibs {
@@ -352,39 +427,38 @@ func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, a
 				  WHERE library_id = $1 AND item_id <> ALL($2)
 				  ORDER BY sort_name DESC NULLS FIRST, item_id ASC LIMIT $3`, libID, excl, fetchK)
 			if err != nil || collect(erows) != nil {
-				return nil, false, false
+				return nil, false, pmkUnplayedCandQueryErr
 			}
 		}
 		if len(candIDs) == 0 {
-			return nil, false, true
+			return nil, false, ""
 		}
 		orows, err := s.store.pool.Query(ctx,
 			`SELECT item_id FROM unnest($1::bigint[], $2::text[]) AS w(item_id, sort_name)
 			  ORDER BY sort_name DESC NULLS FIRST, item_id ASC
 			  LIMIT $3 OFFSET $4`, candIDs, candNames, need+1, off)
 		if err != nil {
-			return nil, false, false
+			return nil, false, pmkUnplayedOrderQueryErr
 		}
 		var got []int64
 		for orows.Next() {
 			var id int64
 			if err := orows.Scan(&id); err != nil {
 				orows.Close()
-				return nil, false, false
+				return nil, false, pmkUnplayedOrderScanErr
 			}
 			got = append(got, id)
 		}
 		orows.Close()
 		if err := orows.Err(); err != nil {
-			return nil, false, false
+			return nil, false, pmkUnplayedOrderQueryErr
 		}
 		if len(got) > need {
-			return got[:need], true, true
+			return got[:need], true, ""
 		}
-		return got, false, true
+		return got, false, ""
 	}
 
-	P := len(playedIDs)
 	var uMore bool
 	if start < P {
 		end := start + limit
@@ -394,9 +468,9 @@ func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, a
 		page = append(page, playedIDs[start:end]...)
 		rem := limit - len(page)
 		if rem > 0 {
-			uPage, m, ok2 := fetchUnplayed(0, rem)
-			if !ok2 {
-				return nil, 0, false, false
+			uPage, m, r := fetchUnplayed(0, rem)
+			if r != "" {
+				return nil, 0, false, newPlayedHeadMiss(r, P)
 			}
 			page = append(page, uPage...)
 			uMore = m
@@ -404,16 +478,16 @@ func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, a
 			uMore = true
 		} else {
 			// 页恰贴满已播段：探一条未播段判 HasMore。
-			probe, _, ok2 := fetchUnplayed(0, 1)
-			if !ok2 {
-				return nil, 0, false, false
+			probe, _, r := fetchUnplayed(0, 1)
+			if r != "" {
+				return nil, 0, false, newPlayedHeadMiss(r, P)
 			}
 			uMore = len(probe) > 0
 		}
 	} else {
-		uPage, m, ok2 := fetchUnplayed(start-P, limit)
-		if !ok2 {
-			return nil, 0, false, false
+		uPage, m, r := fetchUnplayed(start-P, limit)
+		if r != "" {
+			return nil, 0, false, newPlayedHeadMiss(r, P)
 		}
 		page = uPage
 		uMore = m
@@ -422,5 +496,5 @@ func (s *Server) datePlayedSortNameProjPage(ctx context.Context, userID int64, a
 		total = int64(len(page))
 	}
 	hasMore = start+limit < P || uMore
-	return page, total, hasMore, true
+	return page, total, hasMore, newPlayedHeadMiss("", P)
 }

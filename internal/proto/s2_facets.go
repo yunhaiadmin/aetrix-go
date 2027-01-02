@@ -619,9 +619,30 @@ type personRow struct {
 	img  *string
 }
 
+const (
+	// personsTotalCacheTTL 是 /Persons 分组总数缓存的 TTL：名字集合
+	// 随扫描/刮削缓慢变化，翻页不必每次都做 151ms 的 Seq Scan +
+	// HashAggregate；5 分钟内总数最多滞后一轮新增/删名字。
+	personsTotalCacheTTL = 5 * time.Minute
+	// personsTotalCacheKey：总数查询无用户/库/分页维度，恒单键。
+	personsTotalCacheKey = "all"
+)
+
+// personsTotalCacheMap 返回分组总数 TTL 缓存（New 已初始化；极简
+// 测试 Server 直接 &Server{pool: pool} 时懒初始化一次，并发安全）。
+func (s *Server) personsTotalCacheMap() *readapi.TTLMap[string, int64] {
+	s.personsTotalOnce.Do(func() {
+		if s.personsTotalCache == nil {
+			s.personsTotalCache = readapi.NewTTLMap[string, int64](personsTotalCacheTTL)
+		}
+	})
+	return s.personsTotalCache
+}
+
 // personsPageRows 下推取一页分组行＋分组总数。总数用分组子查询
 // 计数（COUNT(DISTINCT name) 会漏掉 name 为 NULL 的组，与旧
-// 口径 len(全量组) 不一致，故不用）。
+// 口径 len(全量组) 不一致，故不用）；总数结果经进程内 TTL 缓存
+// （5 分钟），页查询仍每次现查。
 func (s *Server) personsPageRows(ctx context.Context, limit, start int) ([]personRow, int64, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT name, MIN(id), MAX(image) FROM emby_people
@@ -641,10 +662,16 @@ func (s *Server) personsPageRows(ctx context.Context, limit, start int) ([]perso
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	var total int64
-	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM (SELECT 1 FROM emby_people GROUP BY name) g`,
-	).Scan(&total); err != nil {
+	total, err := s.personsTotalCacheMap().Get(personsTotalCacheKey, func() (int64, error) {
+		var n int64
+		if err := s.pool.QueryRow(ctx,
+			`SELECT count(*) FROM (SELECT 1 FROM emby_people GROUP BY name) g`,
+		).Scan(&n); err != nil {
+			return 0, err
+		}
+		return n, nil
+	})
+	if err != nil {
 		return nil, 0, err
 	}
 	return page, total, nil

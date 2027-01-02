@@ -170,12 +170,14 @@ func splitPlayedRange(playedTotal, start, limit int) (playedOff, playedN, unplay
 // （后端长期优化第三步）。
 //
 // live 语义（items.go 普通分支，逐字复核）：
-//   ORDER BY (u.last_played_at IS NULL) ASC, u.last_played_at DESC, i.id ASC，
-//   其中 u 是按 (item_id, user_id) 左联的 emby_user_media_data；
-//   去重在排序之后（dedupPrimaryIDs），选主只看海报/tmdb/简介/id，
-//   不看播放状态——一组的“已播/未播”由其主记录自己的 UMD 行决定，
-//   非主副本播过不提升该组；总数 = 主记录数；EnableTotalRecordCount
-//   关时总数 = 本页条数、HasMore = 主记录数 > start+limit。
+//
+//	ORDER BY (u.last_played_at IS NULL) ASC, u.last_played_at DESC, i.id ASC，
+//	其中 u 是按 (item_id, user_id) 左联的 emby_user_media_data；
+//	去重在排序之后（dedupPrimaryIDs），选主只看海报/tmdb/简介/id，
+//	不看播放状态——一组的“已播/未播”由其主记录自己的 UMD 行决定，
+//	非主副本播过不提升该组；总数 = 主记录数；EnableTotalRecordCount
+//	关时总数 = 本页条数、HasMore = 主记录数 > start+limit。
+//
 // 由此拆成两段拼合：已播段 = 主记录中 last_played_at 非空者，按
 // last_played_at DESC, item_id ASC；未播段 = 其余主记录——注意 live
 // 里未播段的排序键全是 NULL、最终只剩 i.id ASC 的决胜键，所以未播段
@@ -280,18 +282,51 @@ func (s *Server) projectionDatePlayedPage(ctx context.Context, libraryID, userID
 //     回落——覆盖“库刚被禁用、工人已清掉其状态行与投影行，但
 //     live 全库查询仍含该库剧集”的窗口。生产实查（2026-12-05）
 //     此刻库外活剧集为 0 行，两探针均为索引查找级开销。
+//
 // 任一不过回 ok=false，由调用方回落 live；错误只记日志。
 // total = 全部库主记录数之和。
 func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, ok bool) {
+	total, reason := s.projectionAllLibrariesGateDiag(ctx)
+	return total, reason == ""
+}
+
+const (
+	pepNoWhitelist       playedHeadMissReason = "proj_ep_no_whitelist"
+	pepStateQueryErr     playedHeadMissReason = "proj_ep_state_query_err"
+	pepStateScanErr      playedHeadMissReason = "proj_ep_state_scan_err"
+	pepStateRowsErr      playedHeadMissReason = "proj_ep_state_rows_err"
+	pepStateEmpty        playedHeadMissReason = "proj_ep_state_empty"
+	pepCountsQueryErr    playedHeadMissReason = "proj_ep_counts_query_err"
+	pepCountsScanErr     playedHeadMissReason = "proj_ep_counts_scan_err"
+	pepMergeLibsQueryErr playedHeadMissReason = "proj_ep_merge_libs_query_err"
+	pepMergeLibsScanErr  playedHeadMissReason = "proj_ep_merge_libs_scan_err"
+	pepMergeLibsRowsErr  playedHeadMissReason = "proj_ep_merge_libs_rows_err"
+	pepWhitelistMissing  playedHeadMissReason = "proj_ep_whitelist_missing"
+	pepShelfGateMismatch playedHeadMissReason = "proj_ep_shelf_gate_mismatch"
+	pepMergeSameUnknown  playedHeadMissReason = "proj_ep_merge_same_unknown"
+	pepMergeSameMismatch playedHeadMissReason = "proj_ep_merge_same_mismatch"
+	pepStale             playedHeadMissReason = "proj_ep_stale"
+	pepCountMismatch     playedHeadMissReason = "proj_ep_count_mismatch"
+	pepExtraLib          playedHeadMissReason = "proj_ep_extra_lib"
+	pepOutsideProbeErr   playedHeadMissReason = "proj_ep_outside_probe_err"
+	pepOutsideRows       playedHeadMissReason = "proj_ep_outside_rows"
+)
+
+// projectionAllLibrariesGateDiag 是 projectionAllLibrariesGate 的带原因
+// 版本：第二返回值非空即回落（每道门对应一个 pep* 常量，逻辑与日志
+// 逐字不变）。
+func (s *Server) projectionAllLibrariesGateDiag(ctx context.Context) (total int64, reason playedHeadMissReason) {
 	if len(s.projLibs) == 0 {
-		return 0, false
+		return 0, pepNoWhitelist
 	}
 	rows, err := s.store.pool.Query(ctx,
 		`SELECT library_id, computed_at, row_count, shelf_gate, merge_same
 		 FROM emby_episode_projection_state`)
 	if err != nil {
-		s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
+		}
+		return 0, pepStateQueryErr
 	}
 	type stateRow struct {
 		computedAt time.Time
@@ -305,18 +340,22 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		var st stateRow
 		if err := rows.Scan(&libID, &st.computedAt, &st.rowCount, &st.shelfGate, &st.mergeSame); err != nil {
 			rows.Close()
-			s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
+			}
+			return 0, pepStateScanErr
 		}
 		states[libID] = st
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影状态读失败，回落现算", "error", err)
+		}
+		return 0, pepStateRowsErr
 	}
 	if len(states) == 0 {
-		return 0, false
+		return 0, pepStateEmpty
 	}
 	maxStale := s.projMaxStaleSec
 	if maxStale <= 0 {
@@ -326,22 +365,28 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 	crows, err := s.store.pool.Query(ctx,
 		`SELECT library_id, count(*) FROM emby_episode_sort_projection GROUP BY library_id`)
 	if err != nil {
-		s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
+		}
+		return 0, pepCountsQueryErr
 	}
 	for crows.Next() {
 		var libID, n int64
 		if err := crows.Scan(&libID, &n); err != nil {
 			crows.Close()
-			s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
+			}
+			return 0, pepCountsScanErr
 		}
 		counts[libID] = n
 	}
 	crows.Close()
 	if err := crows.Err(); err != nil {
-		s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影计数读失败，回落现算", "error", err)
+		}
+		return 0, pepCountsQueryErr
 	}
 	// merge_same 构建模式门（P2-5）：逐库与 emby_libraries 当前值比对，
 	// 空按开（与工人同口径）。状态值为 NULL（老表补列后未重建）、库行
@@ -353,8 +398,10 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 	lrows, err := s.store.pool.Query(ctx,
 		`SELECT id, merge_same FROM emby_libraries WHERE id = ANY($1)`, libIDs)
 	if err != nil {
-		s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
+		}
+		return 0, pepMergeLibsQueryErr
 	}
 	curMerge := map[int64]bool{}
 	for lrows.Next() {
@@ -362,50 +409,68 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		var ms *bool
 		if err := lrows.Scan(&libID, &ms); err != nil {
 			lrows.Close()
-			s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
+			}
+			return 0, pepMergeLibsScanErr
 		}
 		curMerge[libID] = ms == nil || *ms
 	}
 	lrows.Close()
 	if err := lrows.Err(); err != nil {
-		s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影库 merge_same 读失败，回落现算", "error", err)
+		}
+		return 0, pepMergeLibsRowsErr
 	}
 	for libID, st := range states {
 		if !s.projLibs[libID] {
-			s.log.Warn("全库剧集投影白名单未覆盖全部库，回落现算", "library_id", libID)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影白名单未覆盖全部库，回落现算", "library_id", libID)
+			}
+			return 0, pepWhitelistMissing
 		}
 		if st.shelfGate != s.gateShelf {
-			s.log.Warn("全库剧集投影货架门模式不一致，回落现算", "library_id", libID)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影货架门模式不一致，回落现算", "library_id", libID)
+			}
+			return 0, pepShelfGateMismatch
 		}
 		cur, hasLib := curMerge[libID]
 		if !hasLib || st.mergeSame == nil {
-			s.log.Warn("全库剧集投影 merge_same 构建模式未知，回落现算", "library_id", libID)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影 merge_same 构建模式未知，回落现算", "library_id", libID)
+			}
+			return 0, pepMergeSameUnknown
 		}
 		if *st.mergeSame != cur {
-			s.log.Warn("全库剧集投影 merge_same 模式不一致，回落现算",
-				"library_id", libID, "projected_merge_same", *st.mergeSame, "merge_same", cur)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影 merge_same 模式不一致，回落现算",
+					"library_id", libID, "projected_merge_same", *st.mergeSame, "merge_same", cur)
+			}
+			return 0, pepMergeSameMismatch
 		}
 		if nowWall().Sub(st.computedAt) > time.Duration(maxStale)*time.Second {
-			s.log.Warn("全库剧集投影已过期，回落现算", "library_id", libID, "computed_at", st.computedAt)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影已过期，回落现算", "library_id", libID, "computed_at", st.computedAt)
+			}
+			return 0, pepStale
 		}
 		if counts[libID] != st.rowCount {
-			s.log.Warn("全库剧集投影覆盖不全，回落现算",
-				"library_id", libID, "projected", counts[libID], "state_rows", st.rowCount)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影覆盖不全，回落现算",
+					"library_id", libID, "projected", counts[libID], "state_rows", st.rowCount)
+			}
+			return 0, pepCountMismatch
 		}
 		total += st.rowCount
 	}
 	for libID := range counts {
 		if _, ok := states[libID]; !ok {
-			s.log.Warn("全库剧集投影有状态表外的库，回落现算", "library_id", libID)
-			return 0, false
+			if s.log != nil {
+				s.log.Warn("全库剧集投影有状态表外的库，回落现算", "library_id", libID)
+			}
+			return 0, pepExtraLib
 		}
 	}
 	// 库外活剧集探针（见函数头注释）：任一命中即回落。
@@ -427,14 +492,18 @@ func (s *Server) projectionAllLibrariesGate(ctx context.Context) (total int64, o
 		         AND i.is_announced IS NOT TRUE
 		         AND i.deleted_at IS NULL AND ($1 OR i.has_identity IS TRUE))
 		 )`, !s.gateShelf).Scan(&outside); err != nil {
-		s.log.Warn("全库剧集投影库外探针读失败，回落现算", "error", err)
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影库外探针读失败，回落现算", "error", err)
+		}
+		return 0, pepOutsideProbeErr
 	}
 	if outside {
-		s.log.Warn("全库剧集投影库外仍有活剧集，回落现算")
-		return 0, false
+		if s.log != nil {
+			s.log.Warn("全库剧集投影库外仍有活剧集，回落现算")
+		}
+		return 0, pepOutsideRows
 	}
-	return total, true
+	return total, ""
 }
 
 // projectionDatePlayedAllPage 取全库 DatePlayed 降序形态的一页主记录

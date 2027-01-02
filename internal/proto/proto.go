@@ -73,6 +73,13 @@ type Server struct {
 	// 串人风险判定见 s2_facets.go 文件头）。
 	facets *facetCache
 
+	// personsTotalCache 是 /Persons 分组总数（SELECT count(*) FROM
+	// (SELECT 1 FROM emby_people GROUP BY name) g，生产实测 151ms）的
+	// 进程内 5 分钟 TTL 缓存；总数无用户/库维度，key 恒 "all"。
+	// 复用 readapi.TTLMap（newTTLMap 导出薄封装）。
+	personsTotalCache *readapi.TTLMap[string, int64]
+	personsTotalOnce  sync.Once
+
 	// scanBridge 是 S3 Library/Refresh 的扫描入队桥（与第 4 步
 	// 工人侧同一 drivechanges.RedisBridge 实现）；REDIS_URL 未
 	// 配时 redis 为 nil，入队恒错、handler 回 500 纯文本（与
@@ -142,14 +149,15 @@ func New(pool *pgxpool.Pool, cfg *config.Config) *Server {
 		redisMini = nil
 	}
 	srv := &Server{
-		pool:       pool,
-		cfg:        cfg,
-		shared:     readapi.New(pool, cfg),
-		log:        log,
-		logoFile:   resolveLogoFile(cfg),
-		tmdb:       wtmdb.New(cfg, workers.NewSysConfig(pool), nil),
-		facets:     newFacetCache(cfg),
-		scanBridge: drivechanges.NewRedisBridge(redisMini),
+		pool:              pool,
+		cfg:               cfg,
+		shared:            readapi.New(pool, cfg),
+		log:               log,
+		logoFile:          resolveLogoFile(cfg),
+		tmdb:              wtmdb.New(cfg, workers.NewSysConfig(pool), nil),
+		facets:            newFacetCache(cfg),
+		scanBridge:        drivechanges.NewRedisBridge(redisMini),
+		personsTotalCache: readapi.NewTTLMap[string, int64](personsTotalCacheTTL),
 	}
 	srv.notifySvc = notify.NewService(pool, bizcfg.New(pool), log)
 	if base := os.Getenv("TG_API_BASE"); base != "" {

@@ -28,6 +28,126 @@ func resetPlayedHeadHitsForTests() {
 	playedHeadMisses.Store(0)
 }
 
+// playedHeadMissReason 是 DatePlayed 头部快路径静默回落（ok=false）的
+// 原因常量。只做诊断打点（miss 日志与 Redis 统计键
+// items:list:stats:played_head_miss:<reason>），不参与任何判定——
+// 每个出口的查询逻辑与返回值逐字不变。
+type playedHeadMissReason string
+
+// playedHeadMiss 是一次回落的原因与上下文：reason 为空表示没有回落
+// （成功）；played 是已播段查询返回的行数（失败发生在查询之前时为 0）。
+type playedHeadMiss struct {
+	reason playedHeadMissReason
+	played int
+}
+
+func newPlayedHeadMiss(reason playedHeadMissReason, played int) playedHeadMiss {
+	return playedHeadMiss{reason: reason, played: played}
+}
+
+const (
+	// ---- datePlayedFastPage 出口 ----
+	phMissBadArgs              playedHeadMissReason = "bad_args"
+	phMissWhereArgsShort       playedHeadMissReason = "where_args_short"
+	phMissPlayedQueryErr       playedHeadMissReason = "played_query_err"
+	phMissPlayedRowsOverBudget playedHeadMissReason = "played_rows_over_budget"
+	phMissGroupBudgetPrecheck  playedHeadMissReason = "group_budget_precheck"
+	phMissSeriesKeyMapErr      playedHeadMissReason = "series_key_map_err"
+	phMissPlayedSiblingsErr    playedHeadMissReason = "played_siblings_err"
+	phMissDedupPrimaryIDsErr   playedHeadMissReason = "dedup_primary_ids_err"
+	phMissPlayedMoreProbeErr   playedHeadMissReason = "played_more_probe_err"
+	phMissPlayedNoMore         playedHeadMissReason = "played_no_more_without_extra"
+
+	// ---- unplayedDatePlayedPage 出口 ----
+	phMissUnplayedBadArgs             playedHeadMissReason = "unplayed_bad_args"
+	phMissUnplayedGroupBudgetPrecheck playedHeadMissReason = "unplayed_group_budget_precheck"
+	phMissUnplayedBatchQueryErr       playedHeadMissReason = "unplayed_batch_query_err"
+	phMissUnplayedScanBudget          playedHeadMissReason = "unplayed_scan_budget"
+	phMissUnplayedSeriesKeyMapErr     playedHeadMissReason = "unplayed_series_key_map_err"
+	phMissUnplayedGroupBudget         playedHeadMissReason = "unplayed_group_budget"
+	phMissUnplayedSiblingsErr         playedHeadMissReason = "unplayed_siblings_err"
+	phMissUnplayedSelfNotInGroup      playedHeadMissReason = "unplayed_self_not_in_group"
+	phMissUnplayedGroupWinnerErr      playedHeadMissReason = "unplayed_group_winner_err"
+
+	// ---- datePlayedHeadTotal 出口（投影门原因见 items_projection.go /
+	// items_dateplayed_total.go 的 proj_ep_* / proj_mv_* 常量） ----
+	phMissTotalNoTypes       playedHeadMissReason = "total_no_types"
+	phMissTotalSoftDeleteOff playedHeadMissReason = "total_softdelete_off"
+
+	// ---- 形态门控（items.go，DatePlayed 单键/多键形态命中但门不过） ----
+	phGateTypesUnsupported           playedHeadMissReason = "gate_types_unsupported"
+	phGateFiltersUnsupported         playedHeadMissReason = "gate_filters_unsupported"
+	phGateScopedWantTotal            playedHeadMissReason = "gate_scoped_want_total"
+	phGateNoProjectionLibs           playedHeadMissReason = "gate_no_projection_libs"
+	phGateWantTotalNoExplicitTypes   playedHeadMissReason = "gate_want_total_needs_explicit_types"
+	phGateWantTotalWithFilters       playedHeadMissReason = "gate_want_total_with_filters"
+	phGateMultiKeyScoped             playedHeadMissReason = "gate_multikey_scoped"
+	phGateMultiKeyNoProjectionLibs   playedHeadMissReason = "gate_multikey_no_projection_libs"
+	phGateMultiKeyTypesUnsupported   playedHeadMissReason = "gate_multikey_types_unsupported"
+	phGateMultiKeyNoExplicitTypes    playedHeadMissReason = "gate_multikey_no_explicit_types"
+	phGateMultiKeyFiltersUnsupported playedHeadMissReason = "gate_multikey_filters_unsupported"
+	phGateMultiKeyOrderUnsupported   playedHeadMissReason = "gate_multikey_order_unsupported"
+)
+
+// notePlayedHeadMiss 在快路径回落原分支时打一条 WARN 日志（带 reason、
+// start/limit/wantTotal/len(played) 等上下文）并记 Redis 统计键
+// played_head_miss:<reason>（经 dedupCacheStat 带 7 天 TTL）。s.log
+// 未设（极简测试 Server）时只记统计，日志绝不影响请求。
+func (s *Server) notePlayedHeadMiss(ctx context.Context, path string, miss playedHeadMiss,
+	start, limit int, wantTotal, desc, isUnplayed bool) {
+	if miss.reason == "" {
+		return
+	}
+	if s.log != nil {
+		s.log.Warn("DatePlayed head fast path fallback",
+			"path", path,
+			"reason", string(miss.reason),
+			"start", start,
+			"limit", limit,
+			"wantTotal", wantTotal,
+			"played", miss.played,
+			"desc", desc,
+			"isUnplayed", isUnplayed)
+	}
+	s.dedupCacheStat(ctx, "played_head_miss:"+string(miss.reason))
+}
+
+// notePlayedHeadGateMiss 记形态门控未接管的诊断（未进入快路径，
+// 不改 playedHeadMisses 计数口径）。
+func (s *Server) notePlayedHeadGateMiss(ctx context.Context, reason playedHeadMissReason,
+	start, limit int, wantTotal bool) {
+	if reason == "" {
+		return
+	}
+	if s.log != nil {
+		s.log.Warn("DatePlayed head fast path gate skip",
+			"reason", string(reason),
+			"start", start,
+			"limit", limit,
+			"wantTotal", wantTotal)
+	}
+	s.dedupCacheStat(ctx, "played_head_miss:"+string(reason))
+}
+
+// headWantTotalMissReason 在 single-key 头路径门控因 wantTotal 条件
+// 不满足而跳过时给出具体原因。
+func headWantTotalMissReason(wantTotal bool, allowed idSet, projLibsLen int, headTotalTypesOK bool, filtersLen int) playedHeadMissReason {
+	if !wantTotal {
+		return ""
+	}
+	switch {
+	case allowed != nil:
+		return phGateScopedWantTotal
+	case projLibsLen == 0:
+		return phGateNoProjectionLibs
+	case !headTotalTypesOK:
+		return phGateWantTotalNoExplicitTypes
+	case filtersLen != 0:
+		return phGateWantTotalWithFilters
+	}
+	return ""
+}
+
 // 本文件是 L-078 的 DatePlayed 头部快路径：全库 DatePlayed 单键、无
 // ParentId、无 IncludeItemTypes（MediaTypes=Video 后端未解析，
 // 候选集为全部类型）或 IncludeItemTypes 只含 movie/episode
@@ -337,13 +457,21 @@ func (s *Server) playedDatePlayedHead(ctx context.Context, user *User,
 // 返回 (pageIDs, hasMore, ok)；ok=false 时调用方回落原分支。
 func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 	baseWhere string, whereArgs []any, start, limit int, desc, isUnplayed bool) (pageIDs []int64, hasMore bool, ok bool) {
+	ids, hm, miss := s.datePlayedFastPageDiag(ctx, user, baseWhere, whereArgs, start, limit, desc, isUnplayed)
+	return ids, hm, miss.reason == ""
+}
+
+// datePlayedFastPageDiag 是 datePlayedFastPage 的带原因版本：miss.reason
+// 非空表示回落原分支（原因见 playedHeadMissReason 常量）。
+func (s *Server) datePlayedFastPageDiag(ctx context.Context, user *User,
+	baseWhere string, whereArgs []any, start, limit int, desc, isUnplayed bool) (pageIDs []int64, hasMore bool, miss playedHeadMiss) {
 	if user == nil || start < 0 || limit <= 0 {
-		return nil, false, false
+		return nil, false, newPlayedHeadMiss(phMissBadArgs, 0)
 	}
 	// 只带 baseWhere 实际引用的参数（见 maxWherePlaceholder）。
 	n := maxWherePlaceholder(baseWhere)
 	if n > len(whereArgs) {
-		return nil, false, false
+		return nil, false, newPlayedHeadMiss(phMissWhereArgsShort, 0)
 	}
 	baseArgs := append([]any(nil), whereArgs[:n]...)
 
@@ -376,17 +504,18 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 	}
 	played, err := s.store.queryCandRows(ctx, pSQL, pa.args...)
 	if err != nil {
-		return nil, false, false
+		return nil, false, newPlayedHeadMiss(phMissPlayedQueryErr, 0)
 	}
+	playedN := len(played)
 	// 生产单用户 UMD 行 ≤72；超过上限说明数据形态异常，回落原分支。
 	if len(played) > playedHeadMaxRows {
-		return nil, false, false
+		return nil, false, newPlayedHeadMiss(phMissPlayedRowsOverBudget, playedN)
 	}
 	// 大页预判：start+limit 扣掉已播段至多能贡献的条数后，未播段
 	// 仍必然超组解析预算时直接回落，不先做已播同组回取与未播段
 	// 256 次组解析再回落（见 datePlayedHeadOverGroupBudget）。
 	if datePlayedHeadOverGroupBudget(start, limit, len(played)) {
-		return nil, false, false
+		return nil, false, newPlayedHeadMiss(phMissGroupBudgetPrecheck, playedN)
 	}
 
 	var pSeq []int64
@@ -401,7 +530,7 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 		}
 		skm, err := s.seriesKeyMap(ctx, needSeries)
 		if err != nil {
-			return nil, false, false
+			return nil, false, newPlayedHeadMiss(phMissSeriesKeyMapErr, playedN)
 		}
 		// 系列行缺失的行由 episodeGroupKey / playedSiblings 按 live
 		// dedupGroups 的 __raw__|<series_id> 键处理，不在此 fail-closed。
@@ -420,7 +549,7 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 			seenGroup[key] = true
 			sibs, err := s.playedSiblings(ctx, r, skm, candWhere, candArgs)
 			if err != nil {
-				return nil, false, false
+				return nil, false, newPlayedHeadMiss(phMissPlayedSiblingsErr, playedN)
 			}
 			for _, sb := range sibs {
 				if !seenID[sb.ID] {
@@ -431,7 +560,7 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 		}
 		kept, err := s.dedupPrimaryIDs(ctx, union)
 		if err != nil {
-			return nil, false, false
+			return nil, false, newPlayedHeadMiss(phMissDedupPrimaryIDsErr, playedN)
 		}
 		keptSet := map[int64]bool{}
 		for _, id := range kept {
@@ -452,7 +581,7 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 	if start < Lp {
 		pEnd := start + limit
 		if pEnd < Lp {
-			return pSeq[start:pEnd], true, true
+			return pSeq[start:pEnd], true, newPlayedHeadMiss("", playedN)
 		}
 		if pEnd == Lp {
 			// 页恰贴满已播段：HasMore 恒 true 的前提是段外还有主
@@ -464,29 +593,31 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 			if err := s.store.pool.QueryRow(ctx,
 				`SELECT EXISTS(SELECT 1 FROM emby_items i WHERE `+candWhere+
 					` AND i.id <> ALL(`+ea.ph(unionIDs)+`))`,
-				ea.args...).Scan(&more); err != nil || !more {
-				return nil, false, false
+				ea.args...).Scan(&more); err != nil {
+				return nil, false, newPlayedHeadMiss(phMissPlayedMoreProbeErr, playedN)
+			} else if !more {
+				return nil, false, newPlayedHeadMiss(phMissPlayedNoMore, playedN)
 			}
-			return pSeq[start:pEnd], true, true
+			return pSeq[start:pEnd], true, newPlayedHeadMiss("", playedN)
 		}
 		// 跨段页：P 剩余 + U 段从 0 起。
 		pPart := pSeq[start:Lp]
 		uNeed := limit - len(pPart)
-		uPage, uMore, ok := s.unplayedDatePlayedPage(ctx, candWhere, candArgs, user.ID, 0, uNeed)
-		if !ok {
-			return nil, false, false
+		uPage, uMore, uReason := s.unplayedDatePlayedPageDiag(ctx, candWhere, candArgs, user.ID, 0, uNeed)
+		if uReason != "" {
+			return nil, false, newPlayedHeadMiss(uReason, playedN)
 		}
 		out := make([]int64, 0, len(pPart)+len(uPage))
 		out = append(out, pPart...)
 		out = append(out, uPage...)
-		return out, uMore, true
+		return out, uMore, newPlayedHeadMiss("", playedN)
 	}
 	// 整页落在未播段 U（含零已播：Lp=0）。
-	uPage, uMore, ok := s.unplayedDatePlayedPage(ctx, candWhere, candArgs, user.ID, start-Lp, limit)
-	if !ok {
-		return nil, false, false
+	uPage, uMore, uReason := s.unplayedDatePlayedPageDiag(ctx, candWhere, candArgs, user.ID, start-Lp, limit)
+	if uReason != "" {
+		return nil, false, newPlayedHeadMiss(uReason, playedN)
 	}
-	return uPage, uMore, true
+	return uPage, uMore, newPlayedHeadMiss("", playedN)
 }
 
 // unplayedDatePlayedPage 在未播段 U 中按 i.id 升序快取“组主记录”序列的
@@ -497,13 +628,20 @@ func (s *Server) datePlayedFastPage(ctx context.Context, user *User,
 // 由调用方回落原分支。
 func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, candArgs []any,
 	userID int64, start, limit int) (page []int64, hasMore bool, ok bool) {
+	p, hm, reason := s.unplayedDatePlayedPageDiag(ctx, candWhere, candArgs, userID, start, limit)
+	return p, hm, reason == ""
+}
+
+// unplayedDatePlayedPageDiag 是 unplayedDatePlayedPage 的带原因版本。
+func (s *Server) unplayedDatePlayedPageDiag(ctx context.Context, candWhere string, candArgs []any,
+	userID int64, start, limit int) (page []int64, hasMore bool, reason playedHeadMissReason) {
 	if start < 0 || limit <= 0 {
-		return nil, false, false
+		return nil, false, phMissUnplayedBadArgs
 	}
 	// 与 datePlayedFastPage 同口径预判（此处已播贡献为 0）：本段要
 	// 枚举的主记录数必然超组预算时不扫描、直接回落。
 	if datePlayedHeadOverGroupBudget(start, limit, 0) {
-		return nil, false, false
+		return nil, false, phMissUnplayedGroupBudgetPrecheck
 	}
 	target := start + limit + 1
 	resolved := map[string]int64{} // 组键 → 组主记录 id
@@ -517,7 +655,7 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 	for len(winners) < target {
 		batch, err := s.fetchUnplayedCandBatch(ctx, candWhere, candArgs, userID, cursor, unplayedHeadBatch)
 		if err != nil {
-			return nil, false, false
+			return nil, false, phMissUnplayedBatchQueryErr
 		}
 		if len(batch) == 0 {
 			break
@@ -525,7 +663,7 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 		cursor = batch[len(batch)-1].ID
 		scanned += len(batch)
 		if scanned > unplayedHeadScanBudget {
-			return nil, false, false
+			return nil, false, phMissUnplayedScanBudget
 		}
 		needSeries := map[int64]bool{}
 		for _, r := range batch {
@@ -538,7 +676,7 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 		if len(needSeries) > 0 {
 			m, err := s.seriesKeyMap(ctx, needSeries)
 			if err != nil {
-				return nil, false, false
+				return nil, false, phMissUnplayedSeriesKeyMapErr
 			}
 			for k, v := range m {
 				skmCache[k] = v
@@ -557,11 +695,11 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 				} else {
 					groupsResolved++
 					if groupsResolved > unplayedHeadGroupBudget {
-						return nil, false, false
+						return nil, false, phMissUnplayedGroupBudget
 					}
 					sibs, err := s.playedSiblings(ctx, r, skmCache, candWhere, candArgs)
 					if err != nil {
-						return nil, false, false
+						return nil, false, phMissUnplayedSiblingsErr
 					}
 					// 自身须在组内（组谓词与组键不一致时 fail-closed）。
 					selfIn := false
@@ -572,11 +710,11 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 						}
 					}
 					if !selfIn {
-						return nil, false, false
+						return nil, false, phMissUnplayedSelfNotInGroup
 					}
 					w, err := s.groupWinner(ctx, key, sibs)
 					if err != nil {
-						return nil, false, false
+						return nil, false, phMissUnplayedGroupWinnerErr
 					}
 					resolved[key] = w
 					winner = w
@@ -594,13 +732,13 @@ func (s *Server) unplayedDatePlayedPage(ctx context.Context, candWhere string, c
 		}
 	}
 	if len(winners) <= start {
-		return nil, false, true
+		return nil, false, ""
 	}
 	end := start + limit
 	if end > len(winners) {
 		end = len(winners)
 	}
-	return winners[start:end], len(winners) > end, true
+	return winners[start:end], len(winners) > end, ""
 }
 
 // fetchUnplayedCandBatch 按主键索引顺序取未播段下一批候选行：满足
