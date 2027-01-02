@@ -49,6 +49,7 @@ import (
 	"github.com/yunhaiadmin/aetrix-go/internal/config"
 	"github.com/yunhaiadmin/aetrix-go/internal/countsagg"
 	"github.com/yunhaiadmin/aetrix-go/internal/dbtrace"
+	"github.com/yunhaiadmin/aetrix-go/internal/dbx"
 	"github.com/yunhaiadmin/aetrix-go/internal/httpx"
 	"github.com/yunhaiadmin/aetrix-go/internal/notify"
 	"github.com/yunhaiadmin/aetrix-go/internal/plugins"
@@ -358,38 +359,33 @@ func (s *Server) Bootstrap(ctx context.Context, startTasks bool) {
 // Shutdown 停调度器（worker 角色）。
 func (s *Server) Shutdown() { s.host.Scheduler.Stop() }
 
-// startupEnsure 是一项启动期 DDL ensure（name 用于结构化日志）。
-type startupEnsure struct {
-	name string
-	fn   func(context.Context) error
-}
-
 // deferredDDLEnsures 列出非阻塞必需的启动期 DDL：CONCURRENTLY 索引与
 // 触发器 ensure。它们在 listen 就绪前不会被执行（读侧在索引就绪前
 // 最多慢一点，/api/health 与正常请求不受影响）；列/表 ensure 仍留在
-// Bootstrap 同步段，因为请求 SQL 直接引用它们。
-func (s *Server) deferredDDLEnsures() []startupEnsure {
-	return []startupEnsure{
-		{"calendar_premiere_index", s.ensureCalendarPremiereIndex},
-		{"probe_counts_index", s.ensureProbeCountsIndex},
-		{"enrich_counts_index", s.ensureEnrichCountsIndex},
-		{"enrich_recent_done_index", s.ensureEnrichRecentDoneIndex},
+// Bootstrap 同步段，因为请求 SQL 直接引用它们。执行器与 worker
+// 共用 dbx.RunDeferredEnsures（横切只许一套）。
+func (s *Server) deferredDDLEnsures() []dbx.DeferredEnsure {
+	return []dbx.DeferredEnsure{
+		{Name: "calendar_premiere_index", Fn: s.ensureCalendarPremiereIndex},
+		{Name: "probe_counts_index", Fn: s.ensureProbeCountsIndex},
+		{Name: "enrich_counts_index", Fn: s.ensureEnrichCountsIndex},
+		{Name: "enrich_recent_done_index", Fn: s.ensureEnrichRecentDoneIndex},
 		// tvdb_id 列本身由 readapi / worker enrich 启动 ensure（同列级
 		// 幂等建回）；biz 这侧顺带建的 btree 索引是纯加速的
 		// CONCURRENTLY 索引，与列一起挪到 listen 之后。
-		{"tvdb_id_column_and_index", s.ensureTvdbIDColumn},
+		{Name: "tvdb_id_column_and_index", Fn: s.ensureTvdbIDColumn},
 		// 多音字变体存量回填＋trigram 索引（分批有界、advisory
 		// lock 单跑；回填清 NULL 前变体搜索只命中新写行）。先
 		// 回填后建索引：索引一次建在终值上，避免回填逐批 UPDATE
 		// 往 gin 索引里塞条目＋留死元组、建完还要再清理；索引
 		// 已存在时 ensure 是目录预检空转，顺序无代价。单项失败
 		// 不挡后续项（回填失败索引照建，下次启动续填）。
-		{"pinyin_variants_backfill", s.backfillPinyinVariants},
-		{"pinyin_variants_index", s.ensurePinyinVariantsIndex},
-		{"people_indexes", s.ensurePeopleIndexes},
+		{Name: "pinyin_variants_backfill", Fn: s.backfillPinyinVariants},
+		{Name: "pinyin_variants_index", Fn: s.ensurePinyinVariantsIndex},
+		{Name: "people_indexes", Fn: s.ensurePeopleIndexes},
 		// /Items/Counts 物化聚合表＋语句级触发器（哈希门未变时只做
 		// 系统目录核实，完全跳过 DROP/CREATE TRIGGER）。
-		{"counts_agg_triggers", func(ctx context.Context) error { return countsagg.Ensure(ctx, s.pool) }},
+		{Name: "counts_agg_triggers", Fn: func(ctx context.Context) error { return countsagg.Ensure(ctx, s.pool) }},
 	}
 }
 
@@ -404,42 +400,16 @@ func (s *Server) MarkListening() {
 }
 
 // runDeferredDDL 等 listen 就绪（或 ctx 取消）后依次执行后台 DDL
-// ensure。单项失败只记结构化日志（尽力口径与原来一致），不影响
-// 其余项与进程存活。
-func (s *Server) runDeferredDDL(ctx context.Context, ensures []startupEnsure) {
+// ensure（共享执行器 dbx.RunDeferredEnsures：串行、panic 回收、
+// 逐项耗时日志；单项失败只记日志，不影响其余项与进程存活）。
+func (s *Server) runDeferredDDL(ctx context.Context, ensures []dbx.DeferredEnsure) {
 	select {
 	case <-s.listenReady:
 	case <-ctx.Done():
 		s.log.Warn("biz deferred ddl skipped before listen ready", "error", ctx.Err())
 		return
 	}
-	s.log.Info("biz deferred ddl started", "ensures", len(ensures))
-	for _, en := range ensures {
-		s.runDeferredEnsure(ctx, en)
-	}
-	s.log.Info("biz deferred ddl finished", "ensures", len(ensures))
-}
-
-// runDeferredEnsure 执行单项后台 ensure：panic 回收＋结构化日志
-// （成功 info、失败 warn、panic error，都带 ensure 名与耗时毫秒）。
-func (s *Server) runDeferredEnsure(ctx context.Context, en startupEnsure) {
-	start := time.Now()
-	defer func() {
-		if r := recover(); r != nil {
-			s.log.Error("biz deferred ddl panic",
-				"ensure", en.name, "panic", r,
-				"elapsed_ms", time.Since(start).Milliseconds())
-		}
-	}()
-	err := en.fn(ctx)
-	elapsed := time.Since(start).Milliseconds()
-	if err != nil {
-		s.log.Warn("biz deferred ddl ensure failed",
-			"ensure", en.name, "error", err, "elapsed_ms", elapsed)
-		return
-	}
-	s.log.Info("biz deferred ddl ensure done",
-		"ensure", en.name, "elapsed_ms", elapsed)
+	dbx.RunDeferredEnsures(ctx, s.log, "biz", ensures)
 }
 
 // Handler 返回全部 biz 路由。

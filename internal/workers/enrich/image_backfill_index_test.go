@@ -11,8 +11,6 @@ package enrich
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -94,9 +92,12 @@ func TestEnsureImageBackfillIndex(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `DROP TABLE IF EXISTS emby_items CASCADE`)
 	})
 
-	env := &Env{Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	env.ensureImageBackfillIndex(ctx)
-	env.ensureImageBackfillIndex(ctx)
+	if err := EnsureImageBackfillIndex(ctx, pool); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if err := EnsureImageBackfillIndex(ctx, pool); err != nil {
+		t.Fatalf("ensure again: %v", err)
+	}
 
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes

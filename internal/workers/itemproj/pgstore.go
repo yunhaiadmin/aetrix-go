@@ -31,9 +31,11 @@ const episodeCandidateIndexDDL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_it
   ON emby_items (library_id, id)
   WHERE ` + episodeCandidatePredicate
 
-// EnsureIndexes 幂等建 item_sort_projection 的剧集候选部分索引
-// （工人启动时调用一次；dbx.EnsureIndex 预检 + CONCURRENTLY，索引
-// 已存在且 valid 时不执行 DDL；失败由调用方只记日志、不挡启动）。
+// EnsureIndexes 幂等建 item_sort_projection 的剧集候选部分索引。
+// 纯加速索引（候选 SELECT 无它只是慢、结果不变，投影门看
+// computed_at/行数不看索引），cmd/worker 登记为非阻塞 deferred
+// ensure 后台建（FYMS 借鉴③）；dbx.EnsureIndex 预检 +
+// CONCURRENTLY，索引已存在且 valid 时不执行 DDL。
 func EnsureIndexes(ctx context.Context, q dbx.Querier) error {
 	_, err := dbx.EnsureIndex(ctx, q, "idx_item_episode_proj_cand", episodeCandidateIndexDDL)
 	return err

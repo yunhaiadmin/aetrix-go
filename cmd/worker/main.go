@@ -71,11 +71,17 @@ func taskEnabled(cfg *config.Config, name string) bool {
 
 // runnerPool 给单个 Runner 建独立小连接池（默认 MaxConns=2）。
 func runnerPool(ctx context.Context, dbURL string, cfg *config.Config, name string) (*pgxpool.Pool, error) {
+	return runnerPoolMax(ctx, dbURL, cfg, name, 2)
+}
+
+// runnerPoolMax 同 runnerPool，默认上限可调（deferred DDL 专用池
+// 只需 1 条：串行执行，CIC 在持锁连接上跑）。
+func runnerPoolMax(ctx context.Context, dbURL string, cfg *config.Config, name string, defMax int) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(dbURL)
 	if err != nil {
 		return nil, err
 	}
-	maxConns := 2
+	maxConns := defMax
 	if v := cfg.Get("GO_WORKER_"+name+"_POOL_MAX_CONNS", ""); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			maxConns = n
@@ -121,6 +127,40 @@ func main() {
 	if err != nil {
 		log.Warn("REDIS_URL invalid, redis features degraded", "error", err)
 		redis = nil
+	}
+
+	// 非阻塞索引 ensure 的专用小池（FYMS 借鉴③：先起工人、索引
+	// 后台逐个建）：串行执行只需 1 条连接，CIC 重建可达分钟级，
+	// 不占各 Runner 自己的池。首个 deferred 登记时才建。
+	var deferredPool *pgxpool.Pool
+	deferredIndexPool := func() *pgxpool.Pool {
+		if deferredPool != nil {
+			return deferredPool
+		}
+		pool, err := runnerPoolMax(ctx, dbURL, cfg, "DEFERRED_DDL", 1)
+		if err != nil {
+			log.Error("deferred_ddl pool config failed", "error", err)
+			os.Exit(1)
+		}
+		pools = append(pools, pool)
+		deferredPool = pool
+		return pool
+	}
+
+	// 投影相关列变更版本触发器（list/item 两投影共用）保留启动
+	// 同步段：它决定指纹口径——序列已存在但触发器缺失时指纹会
+	// 停在旧值、投影误判无变更（不是纯加速）；哈希门未变时只是
+	// 目录核实毫秒级。两工人只建一次（此前各调一次、第二次是
+	// 哈希门空转）。失败只记日志，指纹回落整表写计数口径。
+	projChangeEnsured := false
+	ensureProjChange := func(pool *pgxpool.Pool) {
+		if projChangeEnsured {
+			return
+		}
+		projChangeEnsured = true
+		if err := projchange.Ensure(ctx, pool); err != nil {
+			log.Warn("worker projchange ensure failed", "error", err)
+		}
 	}
 
 	// 试点工人：WebP 存量转换（规格 §4）。
@@ -331,16 +371,14 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
-		// 列表投影 MIN(date_added) 部分索引（幂等；预检到已存在时不
-		// 执行 DDL；失败只记日志、不挡启动）。
-		if err := listprojection.EnsureIndexes(ctx, pool); err != nil {
-			log.Warn("worker list_projection index ensure failed", "error", err)
-		}
-		// 投影相关列变更版本触发器（list/item 两投影共用；幂等、
-		// 哈希门；失败只记日志，指纹回落整表写计数口径）。
-		if err := projchange.Ensure(ctx, pool); err != nil {
-			log.Warn("worker projchange ensure failed", "error", err)
-		}
+		// 列表投影 MIN(date_added) 部分索引是纯加速索引：登记为
+		// 非阻塞 deferred ensure，Runner 先起、后台串行建并记耗时
+		// （索引缺失期间重建只是慢、结果不变）。
+		dp := deferredIndexPool()
+		sup.RegisterDeferred("list_projection_index", func(ctx context.Context) error {
+			return listprojection.EnsureIndexes(ctx, dp)
+		})
+		ensureProjChange(pool)
 		lcfg := listprojection.ConfigFromEnv(cfg)
 		sup.Register(listprojection.New(
 			lcfg,
@@ -356,16 +394,14 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
-		// 剧集排序投影候选部分索引（幂等；预检到已存在时不执行 DDL；
-		// 失败只记日志、不挡启动）。
-		if err := itemproj.EnsureIndexes(ctx, pool); err != nil {
-			log.Warn("worker item_sort_projection index ensure failed", "error", err)
-		}
-		// 同上：list_projection 未启用时也须建（哈希门下重复调用
-		// 只做目录核实）。
-		if err := projchange.Ensure(ctx, pool); err != nil {
-			log.Warn("worker projchange ensure failed", "error", err)
-		}
+		// 剧集排序投影候选部分索引同为纯加速索引：deferred 后台建。
+		dp := deferredIndexPool()
+		sup.RegisterDeferred("item_sort_projection_index", func(ctx context.Context) error {
+			return itemproj.EnsureIndexes(ctx, dp)
+		})
+		// list_projection 未启用时也须建触发器（ensureProjChange
+		// 内部去重，只建一次）。
+		ensureProjChange(pool)
 		sup.Register(itemproj.New(
 			itemproj.ConfigFromEnv(cfg),
 			itemproj.NewPgStore(pool),
@@ -381,8 +417,9 @@ func main() {
 			os.Exit(1)
 		}
 		pools = append(pools, pool)
-		// hero 指纹列幂等建回（dbx.EnsureColumns 预检到已存在时不执行
-		// DDL；失败只记日志、不挡启动）。
+		// hero 指纹列幂等建回，保留同步：coverrotation 的
+		// libraryCols SELECT 直接引用该列（dbx.EnsureColumns 预检
+		// 到已存在时不执行 DDL；失败只记日志、不挡启动）。
 		if err := coverrotation.EnsureSchema(ctx, pool); err != nil {
 			log.Warn("worker cover_daily_rotation schema ensure failed", "error", err)
 		}
@@ -556,6 +593,13 @@ func main() {
 				return doubanClient.BanRemaining() > 0
 			},
 		}
+		// 封面补全巡检部分索引是纯加速索引：deferred 后台建，
+		// 不再在 enrich startup 同步挡认领循环（认领列 ensure
+		// 仍在 startup 同步段，认领 SELECT 直接引用）。
+		dp := deferredIndexPool()
+		sup.RegisterDeferred("enrich_image_backfill_index", func(ctx context.Context) error {
+			return enrich.EnsureImageBackfillIndex(ctx, dp)
+		})
 		sup.Register(enrich.New(
 			enrich.NewEnv(pool, tmdbClient, doubanClient, msDeps, sharedSys, log),
 			log))
@@ -618,7 +662,8 @@ func main() {
 	if len(sup.Names()) == 0 {
 		log.Info("no worker tasks enabled (GO_WORKER_<NAME>_ENABLED all off), idling")
 	} else {
-		log.Info("worker starting", "runners", sup.Names())
+		log.Info("worker starting", "runners", sup.Names(),
+			"deferred_ensures", sup.DeferredNames())
 	}
 
 	if cfg.Get("GO_WORKER_ONCE", "") == "1" {
