@@ -1,7 +1,7 @@
 // 统一图片 URL 回归（2026-12-29 统一参数顺序；2026-12-30 治本：图片鉴权走
 // 同源 HttpOnly Cookie，网页端图片 URL 去 api_key；2026-12-30 补齐 #564：
 // 网页端图片一律走门户同源相对路径 /emby/...，不再拼账号卡 base_url 的
-// cdn.aetrix.love；档位收口到后端 EMBY_THUMB_WIDTHS 阶梯 160/320/600/640/1280）。
+// cdn.aetrix.love；档位收口到后端 EMBY_THUMB_WIDTHS 阶梯 160/240/320/400/600/640/1280）。
 //
 // 口径：所有条目图 URL 统一为 maxWidth（吸附阶梯）→ format=webp → 其余按名排序，
 // 绝不带 api_key；绝对 Emby 图片地址规整为门户同源相对路径 /emby/...。
@@ -63,8 +63,8 @@ check(
   '/emby/Items/123/Images/Backdrop?format=webp',
 )
 
-/* ---------------- 档位收口：对齐后端阶梯 160/320/600/640/1280 ---------------- */
-check('阶梯常量与后端 EMBY_THUMB_WIDTHS 默认一致', [...IMAGE_WIDTH_LADDER], [160, 320, 600, 640, 1280])
+/* ---------------- 档位收口：对齐后端阶梯 160/240/320/400/600/640/1280 ---------------- */
+check('阶梯常量与后端 EMBY_THUMB_WIDTHS 默认一致', [...IMAGE_WIDTH_LADDER], [160, 240, 320, 400, 600, 640, 1280])
 const snapCases = [
   [1, 160], [80, 160], [96, 160], [120, 160], [160, 160],
   [240, 320], [300, 320], [320, 320],
@@ -211,10 +211,10 @@ ok(
   !/key: 'api_key'|opts\.apiKey|apiKey/.test(imgUtil.slice(imgUtil.indexOf('export function canonicalImageUrl'))),
 )
 
-// 列表/搜索海报 srcset 描述符与收口后的档位一致（320w / 600w）
+// 列表/搜索海报 srcset 描述符与收口后的档位一致（240w / 320w / 400w）
 for (const p of ['../src/views/panel/SearchView.vue', '../src/views/panel/LibraryBrowseView.vue']) {
   const src = read(p)
-  ok(`${p} srcset 档位对齐 320w/600w`, src.includes('posterUrl(item, 320)') && src.includes('posterUrl(item, 600)') && !src.includes('posterUrl(item, 456)'))
+  ok(`${p} srcset 档位对齐 240w/320w/400w`, src.includes('posterUrl(item, 240)') && src.includes('posterUrl(item, 320)') && src.includes('posterUrl(item, 400)') && !src.includes('posterUrl(item, 600)'))
 }
 
 // 视频流 / 字幕 / 弹幕凭据不受影响：webPlayer 仍带 api_key，emby.ts 仍发 X-Emby-Token 头。
