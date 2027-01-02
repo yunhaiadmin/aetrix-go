@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/reqstats"
 )
 
 func TestScrubSQL(t *testing.T) {
@@ -75,5 +77,28 @@ func TestThresholdFromEnv(t *testing.T) {
 	t.Setenv("SLOW_QUERY_MS", "junk")
 	if got := ThresholdFromEnv(); got != time.Second {
 		t.Fatalf("非法回落缺省: %v", got)
+	}
+}
+
+func TestTracerAccumulatesReqStats(t *testing.T) {
+	tr := New(nil, 0)
+	ctx, counter := reqstats.WithCounter(context.Background())
+	for i := 0; i < 3; i++ {
+		c := tr.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: "SELECT $1", Args: []any{"x"}})
+		time.Sleep(2 * time.Millisecond)
+		tr.TraceQueryEnd(c, nil, pgx.TraceQueryEndData{})
+	}
+	snap := counter.Snapshot()
+	if snap.DBRoundTrips != 3 {
+		t.Fatalf("db_round_trips = %d, want 3", snap.DBRoundTrips)
+	}
+	if snap.DBTotalMs < 6 {
+		t.Fatalf("db_total_ms = %v, want >= 6", snap.DBTotalMs)
+	}
+	// 无计数器的 ctx（后台任务）不 panic、进程计数照常。
+	c := tr.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+	tr.TraceQueryEnd(c, nil, pgx.TraceQueryEndData{})
+	if got := tr.Stats().Queries; got != 4 {
+		t.Fatalf("进程计数 = %d, want 4", got)
 	}
 }
