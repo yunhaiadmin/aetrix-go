@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/reqstats"
 )
 
 // ThresholdFromEnv 读 SLOW_QUERY_MS：缺省 1 秒，0/负数关闭，
@@ -124,6 +126,10 @@ func (t *Tracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQ
 		t.errors.Add(1)
 	}
 	dur := time.Since(span.start)
+	// 请求级往返计数（FYMS 借鉴②）：ctx 带 reqstats 计数器时
+	// 累加（AccessLog 注入）；后台任务无计数器空转。只记次数
+	// 与耗时，不记 SQL/参数。
+	reqstats.AddDB(ctx, dur)
 	if t.threshold <= 0 || dur < t.threshold {
 		return
 	}

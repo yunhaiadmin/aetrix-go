@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/reqstats"
 )
 
 func accessLogLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
@@ -138,5 +141,44 @@ func TestAccessLogWritten500BeforeClientCancelStays500(t *testing.T) {
 	lines := accessLogLines(t, &buf)
 	if len(lines) != 1 || lines[0]["status"] != float64(500) || lines[0]["level"] != "ERROR" {
 		t.Fatalf("先写的真 500 应保持 ERROR 500：%v", lines)
+	}
+}
+
+func TestAccessLogReqStatsFields(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	h := AccessLog(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqstats.AddDB(r.Context(), 2*time.Millisecond)
+		reqstats.AddDB(r.Context(), 3*time.Millisecond)
+		reqstats.AddRedisOp(r.Context())
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/emby/Items", nil))
+	lines := accessLogLines(t, &buf)
+	if len(lines) != 1 {
+		t.Fatalf("行数 = %d, want 1", len(lines))
+	}
+	m := lines[0]
+	if m["db_round_trips"] != float64(2) || m["db_total_ms"] != float64(5) || m["redis_ops"] != float64(1) {
+		t.Fatalf("access 行往返计数字段不符：%v", m)
+	}
+	if m["bytes"] != float64(2) {
+		t.Fatalf("bytes（即 response_bytes）应沿用：%v", m)
+	}
+}
+
+// 无 DB/Redis 的请求三字段恒输出 0（稳定 schema，聚合不缺列）。
+func TestAccessLogReqStatsZeroWhenNoIO(t *testing.T) {
+	lines := runAccess(t, slog.LevelInfo, 200, "/emby/System/Info")
+	if len(lines) != 1 {
+		t.Fatalf("行数 = %d, want 1", len(lines))
+	}
+	m := lines[0]
+	for _, k := range []string{"db_round_trips", "db_total_ms", "redis_ops"} {
+		v, ok := m[k]
+		if !ok || v != float64(0) {
+			t.Fatalf("字段 %s 应恒输出 0：%v", k, m)
+		}
 	}
 }

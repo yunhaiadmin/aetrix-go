@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/reqstats"
 )
 
 // RedisMini 是框架的最小 Redis 客户端：实现工人框架当下需要的
@@ -70,6 +72,10 @@ func (r *RedisMini) dial(ctx context.Context) (*respConn, error) {
 	if r == nil {
 		return nil, errors.New("redis not configured")
 	}
+	// 请求级 redis_ops 计数（FYMS 借鉴②）：RedisMini 每命令
+	// 一次 dial，dial 即一次往返尝试（连接期 AUTH/SELECT 不
+	// 另计）；ctx 无 reqstats 计数器（后台/异步计数面）空转。
+	reqstats.AddRedisOp(ctx)
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", r.addr)
 	if err != nil {

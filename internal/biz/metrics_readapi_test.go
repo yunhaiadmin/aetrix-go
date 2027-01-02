@@ -2,6 +2,7 @@ package biz
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -103,7 +104,7 @@ func TestRenderMetricsReadapiDatePlayedHeadCounters(t *testing.T) {
 		"items:list:stats:played_head_misses": "3",
 	})
 	t.Setenv("REDIS_URL", dsn)
-	out := (&Server{}).renderMetrics()
+	out := (&Server{}).renderMetrics(context.Background())
 	for _, want := range []string{
 		"aetrix_readapi_items_dateplayed_head_hits_total 9",
 		"aetrix_readapi_items_dateplayed_head_misses_total 3",

@@ -10,11 +10,16 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/yunhaiadmin/aetrix-go/internal/reqstats"
 )
 
 // AccessLog 是请求完成日志中间件（工程攻坚批 12a）：每请求恰好
-// 一条结构化行——method、归一 path、status、duration_ms、bytes、
-// request_id。只记归一路径，永不记 query（播放签名、令牌可能在
+// 一条结构化行——method、归一 path、status、duration_ms、bytes
+// （即 response_bytes，沿用旧名不重复加字段）、db_round_trips、
+// db_total_ms、redis_ops、request_id。往返计数由本中间件注入
+// reqstats 计数器、dbtrace/RedisMini 出口累加；无 DB/Redis 的
+// 请求三字段恒记 0（稳定 schema）。只记归一路径，永不记 query（播放签名、令牌可能在
 // query 里）、不记请求头与 body。
 //
 // 定级（与 internal/logging 的级别口径一致）：
@@ -41,7 +46,9 @@ func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		aw := &accessResponseWriter{ResponseWriter: w, status: http.StatusInternalServerError, ctx: r.Context()}
+		ctx, counter := reqstats.WithCounter(r.Context())
+		r = r.WithContext(ctx)
+		aw := &accessResponseWriter{ResponseWriter: w, status: http.StatusInternalServerError, ctx: ctx}
 		next.ServeHTTP(aw, r)
 		if aw.hijacked {
 			return
@@ -51,12 +58,16 @@ func AccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 		// 服务端 Error；先写 5xx 后断开保持 5xx。
 		status := effectiveLogStatus(aw.status, aw.wrote, aw.canceledAtWrite, r.Context().Err())
 		path := NormalizeTimingPath(r.URL.Path)
+		snap := counter.Snapshot()
 		args := []any{
 			"method", strings.ToUpper(r.Method),
 			"path", path,
 			"status", status,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"bytes", aw.bytes,
+			"db_round_trips", snap.DBRoundTrips,
+			"db_total_ms", snap.DBTotalMs,
+			"redis_ops", snap.RedisOps,
 		}
 		if rid := RequestIDFromContext(r.Context()); rid != "" {
 			args = append(args, "request_id", rid)
