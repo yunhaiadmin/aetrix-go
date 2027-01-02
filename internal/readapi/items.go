@@ -1026,13 +1026,51 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 	// 限范围用户用它会误报全库总数，门控直接放行原分支（原分支按
 	// headBaseWhere 的范围过滤现算精确 total）。
 	headWantTotalOK := !wantTotal || (allowed == nil && len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0)
-	headCommonOK := projLibID == nil && !hasParent && recursive && headExplicitTypesOK && !randomSort &&
+	// headCoreShape 是形态门控中与类型/过滤无关的公共部分；
+	// headCommonOK 再加显式类型门（逐字等价于原判定）。
+	headCoreShape := projLibID == nil && !hasParent && recursive && !randomSort &&
 		(len(excludeTypes) == 0 || excludeTypes[0] == "") &&
 		search == "" && len(ids) == 0 && !hasProv &&
 		strings.ToLower(qget(r, "HasAnyProviderId")) != "true" &&
 		len(genreNames) == 0 && len(studioNames) == 0 && len(yearValues) == 0 &&
 		len(ratingValues) == 0 && len(tagNames) == 0 &&
 		dynamicJoin == "" && !dynamicRankOrder
+	headCommonOK := headCoreShape && headExplicitTypesOK
+	headSingleSort := len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed"
+	headMultiSort := len(sortBy) == 2 &&
+		strings.TrimSpace(sortBy[0]) == "DatePlayed" && strings.TrimSpace(sortBy[1]) == "SortName"
+	// 门控未接管同样记 reason（只做诊断：不改判定，也不改
+	// played_head_misses 计数口径；仅 DatePlayed 单键/多键形态才打）。
+	if headCoreShape && headSingleSort {
+		var gateReason playedHeadMissReason
+		switch {
+		case !headExplicitTypesOK:
+			gateReason = phGateTypesUnsupported
+		case !headFiltersOK:
+			gateReason = phGateFiltersUnsupported
+		case !headWantTotalOK:
+			gateReason = headWantTotalMissReason(wantTotal, allowed, len(s.projLibs), headTotalTypesOK, len(filters))
+		}
+		s.notePlayedHeadGateMiss(ctx, gateReason, start, limit, wantTotal)
+	}
+	if headCoreShape && headMultiSort {
+		var gateReason playedHeadMissReason
+		switch {
+		case allowed != nil:
+			gateReason = phGateMultiKeyScoped
+		case !explicitTypes:
+			gateReason = phGateMultiKeyNoExplicitTypes
+		case !headExplicitTypesOK:
+			gateReason = phGateMultiKeyTypesUnsupported
+		case len(filters) != 0:
+			gateReason = phGateMultiKeyFiltersUnsupported
+		case !desc:
+			gateReason = phGateMultiKeyOrderUnsupported
+		case len(s.projLibs) == 0:
+			gateReason = phGateMultiKeyNoProjectionLibs
+		}
+		s.notePlayedHeadGateMiss(ctx, gateReason, start, limit, wantTotal)
+	}
 	// emitHeadPage 回取本页宽行并组装响应；wantTotal 时 total 由调用方
 	// 给出（投影总数）且不带 HasMore，否则与 live 同口径 total=本页条数。
 	emitHeadPage := func(pageIDs []int64, total int64, hasMore bool) (M, *httpError) {
@@ -1058,14 +1096,17 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		s.fillListMediaSources(ctx, r, user, dc, res)
 		return res, nil
 	}
-	if headCommonOK && headFiltersOK &&
-		len(sortBy) == 1 && strings.TrimSpace(sortBy[0]) == "DatePlayed" && headWantTotalOK {
-		pageIDs, hasMore, ok := s.datePlayedFastPage(ctx, user, headBaseWhere, b.args, start, limit, desc, filters["isunplayed"])
+	if headCommonOK && headFiltersOK && headSingleSort && headWantTotalOK {
+		pageIDs, hasMore, miss := s.datePlayedFastPageDiag(ctx, user, headBaseWhere, b.args, start, limit, desc, filters["isunplayed"])
 		var headTotal int64
-		if ok && wantTotal {
-			headTotal, ok = s.datePlayedHeadTotal(ctx, headTypes["movie"], headTypes["episode"])
+		if miss.reason == "" && wantTotal {
+			var totalReason playedHeadMissReason
+			headTotal, totalReason = s.datePlayedHeadTotalDiag(ctx, headTypes["movie"], headTypes["episode"])
+			if totalReason != "" {
+				miss = newPlayedHeadMiss(totalReason, miss.played)
+			}
 		}
-		if ok {
+		if miss.reason == "" {
 			playedHeadHits.Add(1)
 			s.dedupCacheStat(ctx, "played_head_hits")
 			if res, herr := emitHeadPage(pageIDs, headTotal, hasMore); herr == nil {
@@ -1075,8 +1116,8 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 		playedHeadMisses.Add(1)
 		s.dedupCacheStat(ctx, "played_head_misses")
-	} else if headCommonOK && allowed == nil && desc && len(sortBy) == 2 &&
-		strings.TrimSpace(sortBy[0]) == "DatePlayed" && strings.TrimSpace(sortBy[1]) == "SortName" &&
+		s.notePlayedHeadMiss(ctx, "single_key", miss, start, limit, wantTotal, desc, filters["isunplayed"])
+	} else if headCommonOK && allowed == nil && desc && headMultiSort &&
 		len(s.projLibs) > 0 && headTotalTypesOK && len(filters) == 0 {
 		// 多键形态（生产 Noctra/iOS：SortBy=DatePlayed,SortName 降序＋
 		// EnableTotalRecordCount=true）：页与总数都走投影（见
@@ -1084,9 +1125,9 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		// 限范围用户（allowed != nil）不接管：投影页/总数均为全库口径，
 		// 会在页里漏出范围外库的条目（datePlayedSortNameProjPage 另有
 		// 同口径兜底门）。
-		pageIDs, headTotal, hasMore, ok := s.datePlayedSortNameProjPage(ctx, user.ID, allowed, start, limit,
+		pageIDs, headTotal, hasMore, miss := s.datePlayedSortNameProjPageDiag(ctx, user.ID, allowed, start, limit,
 			wantTotal, headTypes["movie"], headTypes["episode"])
-		if ok {
+		if miss.reason == "" {
 			playedHeadHits.Add(1)
 			s.dedupCacheStat(ctx, "played_head_hits")
 			if res, herr := emitHeadPage(pageIDs, headTotal, hasMore); herr == nil {
@@ -1096,6 +1137,7 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		}
 		playedHeadMisses.Add(1)
 		s.dedupCacheStat(ctx, "played_head_misses")
+		s.notePlayedHeadMiss(ctx, "multikey", miss, start, limit, wantTotal, desc, false)
 	}
 
 	// ---- 搜索分支 ----

@@ -423,6 +423,9 @@ func (s *Server) buildLatestPlan(parent *Library, gen int64, dynamicOn bool, all
 	if s.gateShelf {
 		where += " AND " + identityClauseSQL
 	}
+	// singleLib 表示本次 Latest 的结果必然落在单个库范围（ParentId
+	// 为普通库，或无 ParentId 但库范围集恰为单库）。
+	singleLib := false
 	if parent != nil {
 		if latestDynamicApplies(parent, dynamicOn) {
 			alias = "i"
@@ -433,14 +436,40 @@ func (s *Server) buildLatestPlan(parent *Library, gen int64, dynamicOn bool, all
 			order = "dyn.rank ASC, i.id ASC"
 		} else {
 			where += " AND library_id = " + b.ph(parent.ID)
+			singleLib = true
 		}
+	} else if allowed != nil && len(allowed) == 1 {
+		singleLib = true
 	}
 	if sf := scopeFilterSQL(allowed, alias, b); sf != "" {
 		where += " AND " + sf
 	}
+	limitN := strconv.Itoa(limit * 3)
+	if singleLib && alias == "" {
+		// 单库 movie+series：原 SQL 的 item_type IN ('movie','series')
+		// 无法让 idx_item_lib_type_added(library_id, item_type, date_added)
+		// 单棵 btree 保序，planner 会倒序深扫全局 idx_item_added 并逐行
+		// 跳过上万条 episode（单库 Latest 生产 38–100ms，长尾 845ms）。
+		// 拆成 movie / series 两段各自走部分索引 Backward Scan 取前 N
+		// 条，外层再按原同一排序（date_added DESC）合并取前 N 条：
+		// 两段各取前 N 的并集必含全局前 N，排序、去重与范围/身份过滤
+		// 语义与原单条 SQL 逐字一致。softDelete 关时虽无部分索引谓词
+		// 可用，两段合取前 N 与原 SQL 结果仍等价。
+		movieWhere := strings.Replace(where, "item_type IN ('movie','series')", "item_type = 'movie'", 1)
+		seriesWhere := strings.Replace(where, "item_type IN ('movie','series')", "item_type = 'series'", 1)
+		return latestPlan{
+			sql: "(SELECT " + cols + from + " WHERE " + movieWhere +
+				" ORDER BY " + order + " LIMIT " + limitN + ")" +
+				" UNION ALL " +
+				"(SELECT " + cols + from + " WHERE " + seriesWhere +
+				" ORDER BY " + order + " LIMIT " + limitN + ")" +
+				" ORDER BY " + order + " LIMIT " + limitN,
+			args: b.args,
+		}
+	}
 	return latestPlan{
 		sql: "SELECT " + cols + from + " WHERE " + where +
-			" ORDER BY " + order + " LIMIT " + strconv.Itoa(limit*3),
+			" ORDER BY " + order + " LIMIT " + limitN,
 		args: b.args,
 	}
 }

@@ -214,3 +214,20 @@ func (c *ttlMap[K, V]) get(key K, load func() (V, error)) (V, error) {
 	c.set(key, v)
 	return v, nil
 }
+
+// TTLMap 是 ttlMap 的导出薄封装，供其他包（如 internal/proto 的
+// /Persons 分组总数缓存）复用同一轻量短 TTL 缓存实现。
+type TTLMap[K comparable, V any] struct {
+	m *ttlMap[K, V]
+}
+
+// NewTTLMap 构造一个按 key 独立过期的短 TTL 缓存。
+func NewTTLMap[K comparable, V any](ttl time.Duration) *TTLMap[K, V] {
+	return &TTLMap[K, V]{m: newTTLMap[K, V](ttl)}
+}
+
+// Get 命中未过期快照直接返回，否则回源并刷新；回源失败不写缓存、
+// 错误原样返回。
+func (c *TTLMap[K, V]) Get(key K, load func() (V, error)) (V, error) {
+	return c.m.get(key, load)
+}
