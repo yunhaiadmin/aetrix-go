@@ -814,6 +814,58 @@ func (s *Server) queryItems(ctx context.Context, r *http.Request, user *User) (M
 		return M{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": start}, nil
 	}
 
+	// ---- 投影分支·C 形态（投影程序 C2 翻闸） ----
+	// 只接管纯 C 形态：无 ParentId＋类型集恰 {movie,series}
+	// （显式拼写或无 Recursive 无显式类型的缺省拼写）＋单键
+	// SortName 升序＋无搜索/Id 集/提供方/facet/用户态过滤/
+	// ExcludeItemTypes＋不限范围。形态判定与 C1 影子对拍共用
+	// msShadowVariant（pure 变体），保证翻闸的正是影子样本
+	// 证明过的形状；provider/userfilter 等近 C 变体不进本
+	// 分支、继续走普通分支。门不过（白名单/新鲜度/计数/
+	// merge_same/货架门模式/库外活候选，见
+	// projectionMovieSeriesAllGate）回落普通分支，逐字不变。
+	// 影子对拍保留作长期看护：近 C 形态到达普通分支时搭
+	// 便车合成 pure 采样，本分支回落时 pure 真实样本照常
+	// 采样（见普通分支尾部 maybeShadowMovieSeries）。
+	if variant, isC := msShadowVariant(msShadowShape{
+		hasParent:     hasParent,
+		explicitTypes: explicitTypes,
+		mappedTypes:   mapTypes(includeTypes),
+		recursive:     recursive,
+		sortBy:        sortBy,
+		desc:          desc,
+		search:        search,
+		hasIDs:        len(ids) > 0,
+		facet: len(genreNames) > 0 || len(studioNames) > 0 || len(yearValues) > 0 ||
+			len(ratingValues) > 0 || len(tagNames) > 0,
+		exclude:    len(excludeTypes) > 0 && excludeTypes[0] != "",
+		scoped:     allowed != nil,
+		dynamic:    dynamicJoin != "" || dynamicRankOrder,
+		provider:   hasProv || strings.ToLower(qget(r, "HasAnyProviderId")) == "true",
+		userFilter: len(filters) > 0,
+	}); isC && variant == "pure" && !randomSort {
+		segStart := time.Now()
+		if pageIDs, ptotal, phasMore, ok := s.projectionMovieSeriesPage(ctx, start, limit, wantTotal); ok {
+			page := make([]*Item, 0, len(pageIDs))
+			if len(pageIDs) > 0 {
+				byID, err := s.store.itemsByIDs(ctx, pageIDs)
+				if err != nil {
+					return nil, &httpError{Status: 500, Detail: "Internal Server Error"}
+				}
+				for _, id := range pageIDs {
+					if it := byID[id]; it != nil {
+						page = append(page, it)
+					}
+				}
+			}
+			res := buildResult(page, ptotal, phasMore)
+			s.fillListMediaSources(ctx, r, user, dc, res)
+			s.logProjectionSegments(ctx, "projection-c",
+				time.Since(segStart).Milliseconds(), len(page))
+			return res, nil
+		}
+	}
+
 	// ---- 投影分支（后端长期优化第二步） ----
 	// 只接管 A 形态：普通库 ParentId＋递归＋类型恰为 Episode＋
 	// SortName 升序单键＋无搜索/无 id 集/无 facet 与用户态过滤。
