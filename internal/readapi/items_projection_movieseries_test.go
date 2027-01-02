@@ -224,6 +224,9 @@ func TestMovieSeriesShadowEquivalence(t *testing.T) {
 		t.Fatalf("rebuild: %v", err)
 	}
 	s := projServer(t, pool, "2,3", "1")
+	// C2 翻闸后纯 C 请求走投影分支；live 参照须用白名单空
+	// 的服务器强制普通分支，否则变异探针的参照会被投影污染。
+	liveSrv := projServer(t, pool, "", "1")
 
 	cases := []struct {
 		name   string
@@ -265,7 +268,7 @@ func TestMovieSeriesShadowEquivalence(t *testing.T) {
 				filters: map[string]bool{"isresumable": true}}},
 	}
 	for _, c := range cases {
-		live, _ := msLiveSequence(t, s, c.query)
+		live, _ := msLiveSequence(t, liveSrv, c.query)
 		p := c.params
 		p.liveIDs = live
 		res := s.shadowMovieSeries(ctx, p)
@@ -287,7 +290,7 @@ func TestMovieSeriesShadowEquivalence(t *testing.T) {
 		SET sort_name = 'zzzz' WHERE item_id = 110`); err != nil {
 		t.Fatalf("mutate sort_name: %v", err)
 	}
-	live, _ := msLiveSequence(t, s, "Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName")
+	live, _ := msLiveSequence(t, liveSrv, "Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName")
 	res := s.shadowMovieSeries(ctx, msShadowParams{
 		variant: "pure", userID: 1, shelfEffective: true, liveIDs: live})
 	if res.Gate != "" || res.Match {
@@ -393,8 +396,9 @@ func TestSyntheticPureShadowEquivalence(t *testing.T) {
 		t.Fatalf("rebuild: %v", err)
 	}
 	s := projServer(t, pool, "2,3", "1")
+	liveSrv := projServer(t, pool, "", "1")
 
-	live, _ := msLiveSequence(t, s, "Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName")
+	live, _ := msLiveSequence(t, liveSrv, "Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName")
 	synth, err := s.livePureMovieSeriesIDs(ctx)
 	if err != nil {
 		t.Fatalf("livePureMovieSeriesIDs: %v", err)
@@ -413,5 +417,231 @@ func TestSyntheticPureShadowEquivalence(t *testing.T) {
 	}
 	if res.Gate != "" || !res.Match || res.LiveN != len(live) || res.ProjN != len(live) {
 		t.Fatalf("synthetic shadow = %+v, want match live_n=%d", res, len(live))
+	}
+}
+
+// TestMovieSeriesC2CutoverEquivalence 真库钉 C2 翻闸（计划
+// §7）：纯 C 两种拼写的投影页序/总数/hasMore 与普通分支
+// （白名单空强制 live）逐字相等；分支条件反例不命中 C
+// （投影序被改坏时反例结果不变、纯 C 结果随之变化，证明
+// 命中与否）；门不过（过期/计数/货架门模式/merge_same/
+// 库外活行）与清白名单（回滚演练）一律回落 live、结果
+// 不变。
+func TestMovieSeriesC2CutoverEquivalence(t *testing.T) {
+	pool := projTestPool(t)
+	msFixture(t, pool)
+	ctx := context.Background()
+	if _, err := itemproj.NewPgStore(pool).Rebuild(ctx, true); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	s := projServer(t, pool, "2,3", "1")
+	liveSrv := projServer(t, pool, "", "1")
+
+	pureQueries := []string{
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName",
+		"Recursive=true&IncludeItemTypes=Series,Movie&SortBy=SortName&SortOrder=Ascending",
+		"SortBy=SortName", // 缺省拼写：无 Recursive 无显式类型
+		"",                // SortBy 缺省即 SortName
+	}
+	var liveSeq []int64
+	var liveTotal int64
+	for i, q := range pureQueries {
+		seq, total := msLiveSequence(t, s, q)
+		ref, refTotal := msLiveSequence(t, liveSrv, q)
+		if total != refTotal || len(seq) != len(ref) {
+			t.Fatalf("pure[%d] %q: proj total=%d len=%d, live total=%d len=%d",
+				i, q, total, len(seq), refTotal, len(ref))
+		}
+		for j := range ref {
+			if seq[j] != ref[j] {
+				t.Fatalf("pure[%d] %q: seq[%d]=%d live=%d (%v vs %v)",
+					i, q, j, seq[j], ref[j], seq, ref)
+			}
+		}
+		if i == 0 {
+			liveSeq, liveTotal = ref, refTotal
+		}
+	}
+
+	// 总数与 hasMore 边界（直查取页函数）：start=0/总数/超
+	// 总数、limit=1/超总数、wantTotal 真/假两档。
+	n := int(liveTotal)
+	bounds := []struct{ start, limit int }{
+		{0, 1}, {0, n}, {0, n + 10}, {n - 1, 2}, {n, 2}, {n + 5, 2}, {1, 2},
+	}
+	for _, bd := range bounds {
+		for _, wantTotal := range []bool{true, false} {
+			page, total, hasMore, ok := s.projectionMovieSeriesPage(ctx, bd.start, bd.limit, wantTotal)
+			if !ok {
+				t.Fatalf("page start=%d limit=%d wantTotal=%v: gate closed", bd.start, bd.limit, wantTotal)
+			}
+			want := pageSlice(liveSeq, bd.start, bd.limit)
+			if len(page) != len(want) {
+				t.Fatalf("page start=%d limit=%d wantTotal=%v: len=%d want %d",
+					bd.start, bd.limit, wantTotal, len(page), len(want))
+			}
+			for j := range want {
+				if page[j] != want[j] {
+					t.Fatalf("page start=%d limit=%d: page[%d]=%d want %d",
+						bd.start, bd.limit, j, page[j], want[j])
+				}
+			}
+			if wantTotal {
+				if total != liveTotal || hasMore != nil {
+					t.Fatalf("wantTotal page: total=%d hasMore=%v, want %d/nil", total, hasMore, liveTotal)
+				}
+			} else {
+				wantHM := bd.start+bd.limit < n
+				if total != int64(len(want)) || hasMore == nil || *hasMore != wantHM {
+					t.Fatalf("!wantTotal page start=%d limit=%d: total=%d hasMore=%v, want %d/%v",
+						bd.start, bd.limit, total, hasMore, len(want), wantHM)
+				}
+			}
+		}
+	}
+
+	// 分支条件反例：先改坏投影赢家序（110 空 sort_name 改
+	// zzzz，纯 C 页序必变），反例形态结果须与 live 参照
+	// 逐字相等（证明没命中 C 分支）。
+	if _, err := pool.Exec(ctx, `UPDATE emby_movie_series_sort_projection
+		SET sort_name = 'zzzz' WHERE item_id = 110`); err != nil {
+		t.Fatalf("mutate sort_name: %v", err)
+	}
+	mutSeq, _ := msLiveSequence(t, s, pureQueries[0])
+	same := len(mutSeq) == len(liveSeq)
+	if same {
+		for j := range liveSeq {
+			if mutSeq[j] != liveSeq[j] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		t.Fatalf("mutated projection must change pure C sequence (branch not taken?)")
+	}
+	counterexamples := []string{
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName&SortOrder=Descending",
+		"Recursive=true&IncludeItemTypes=Movie&SortBy=SortName",
+		"Recursive=true&SortBy=SortName",
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=DateCreated",
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName&ExcludeItemTypes=Series",
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName&Filters=IsFavorite",
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName&HasAnyProviderId=true",
+		"Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName&AnyProviderIdEquals=tmdb.t1",
+		"ParentId=lib2-guid&Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName",
+	}
+	for _, q := range counterexamples {
+		got, gotTotal := msLiveSequence(t, s, q)
+		ref, refTotal := msLiveSequence(t, liveSrv, q)
+		if gotTotal != refTotal || len(got) != len(ref) {
+			t.Fatalf("counterexample %q: total=%d len=%d, live %d/%d", q, gotTotal, len(got), refTotal, len(ref))
+		}
+		for j := range ref {
+			if got[j] != ref[j] {
+				t.Fatalf("counterexample %q hit C branch: seq[%d]=%d live=%d", q, j, got[j], ref[j])
+			}
+		}
+	}
+	if _, err := itemproj.NewPgStore(pool).Rebuild(ctx, true); err != nil {
+		t.Fatalf("rebuild after mutation: %v", err)
+	}
+
+	// 门不过一律回落 live 且结果不变（逐项变异后恢复）。
+	assertFallback := func(name string) {
+		t.Helper()
+		if _, _, _, ok := s.projectionMovieSeriesPage(ctx, 0, 2, true); ok {
+			t.Fatalf("%s: gate must close", name)
+		}
+		seq, total := msLiveSequence(t, s, pureQueries[0])
+		if total != liveTotal || len(seq) != len(liveSeq) {
+			t.Fatalf("%s: fallback total=%d len=%d, want %d/%d", name, total, len(seq), liveTotal, len(liveSeq))
+		}
+		for j := range liveSeq {
+			if seq[j] != liveSeq[j] {
+				t.Fatalf("%s: fallback seq[%d]=%d want %d", name, j, seq[j], liveSeq[j])
+			}
+		}
+	}
+	rebuild := func(name string) {
+		t.Helper()
+		if _, err := itemproj.NewPgStore(pool).Rebuild(ctx, true); err != nil {
+			t.Fatalf("rebuild after %s: %v", name, err)
+		}
+	}
+	// 状态过期。
+	if _, err := pool.Exec(ctx, `UPDATE emby_movie_series_projection_state
+		SET computed_at = computed_at - interval '2 hours'`); err != nil {
+		t.Fatalf("age state: %v", err)
+	}
+	assertFallback("stale")
+	rebuild("stale")
+	// 删投影行 → 计数对不齐。
+	if _, err := pool.Exec(ctx, `DELETE FROM emby_movie_series_sort_projection
+		WHERE item_id = 110`); err != nil {
+		t.Fatalf("delete row: %v", err)
+	}
+	assertFallback("count_mismatch")
+	rebuild("count_mismatch")
+	// 货架门构建模式不一致（is_winner 是另一模式选的）。
+	if _, err := pool.Exec(ctx, `UPDATE emby_movie_series_projection_state
+		SET shelf_gate = false`); err != nil {
+		t.Fatalf("flip shelf_gate: %v", err)
+	}
+	assertFallback("shelf_gate_changed")
+	rebuild("shelf_gate_changed")
+	// merge_same 开关拨动未重建。
+	if _, err := pool.Exec(ctx, `UPDATE emby_libraries SET merge_same = true WHERE id = 3`); err != nil {
+		t.Fatalf("toggle merge_same: %v", err)
+	}
+	assertFallback("merge_same_changed")
+	if _, err := pool.Exec(ctx, `UPDATE emby_libraries SET merge_same = false WHERE id = 3`); err != nil {
+		t.Fatalf("restore merge_same: %v", err)
+	}
+	// 库外活行（禁用库）：回落且 live 结果含该行（总数 +1）。
+	if _, err := pool.Exec(ctx, `INSERT INTO emby_libraries
+		(id, guid, name, is_enabled, is_virtual, kind, sort_order, merge_same, enable_merge)
+		VALUES (4, 'lib4-guid', '禁用库', false, false, '', 3, true, false)`); err != nil {
+		t.Fatalf("lib4: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO emby_items
+		(id, guid, library_id, item_type, name, sort_name, tmdb_id, has_identity)
+		VALUES (401, 'g401', 4, 'movie', '卯片', 'm', 't40', true)`); err != nil {
+		t.Fatalf("outside item: %v", err)
+	}
+	if _, _, _, ok := s.projectionMovieSeriesPage(ctx, 0, 2, true); ok {
+		t.Fatalf("outside: gate must close")
+	}
+	// 新服务器避开去重缓存（旧服务器缓存的是库外行插入前
+	// 的序列，TTL 内回落结果本就滞后，与 C 分支无关）。
+	seq, total := msLiveSequence(t, projServer(t, pool, "2,3", "1"), pureQueries[0])
+	if total != liveTotal+1 || len(seq) != len(liveSeq)+1 {
+		t.Fatalf("outside fallback must include outside row: total=%d len=%d", total, len(seq))
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM emby_items WHERE id = 401`); err != nil {
+		t.Fatalf("delete outside item: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM emby_libraries WHERE id = 4`); err != nil {
+		t.Fatalf("delete lib4: %v", err)
+	}
+
+	// 回滚演练：清白名单即全关、回落 live、结果不变。
+	rollbackSrv := projServer(t, pool, "", "1")
+	if _, _, _, ok := rollbackSrv.projectionMovieSeriesPage(ctx, 0, 2, true); ok {
+		t.Fatalf("cleared whitelist must close C branch")
+	}
+	seq, total = msLiveSequence(t, rollbackSrv, pureQueries[0])
+	if total != liveTotal || len(seq) != len(liveSeq) {
+		t.Fatalf("rollback sequence mismatch: total=%d len=%d", total, len(seq))
+	}
+	for j := range liveSeq {
+		if seq[j] != liveSeq[j] {
+			t.Fatalf("rollback seq[%d]=%d want %d", j, seq[j], liveSeq[j])
+		}
+	}
+	// 白名单只覆盖部分库同样回落。
+	partialSrv := projServer(t, pool, "2", "1")
+	if _, _, _, ok := partialSrv.projectionMovieSeriesPage(ctx, 0, 2, true); ok {
+		t.Fatalf("partial whitelist must close C branch")
 	}
 }
